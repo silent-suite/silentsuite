@@ -59,11 +59,12 @@ class WebAppActivityRuntimeTest {
     private val context: Context get() = instrumentation.targetContext
     private val manager: AccountManager get() = AccountManager.get(context)
     private val profiles = LinkedHashSet<String>()
+    // Every launch names its account, so rows that exist on the device already are
+    // neither needed nor touched: the test removes only the rows it added.
+    private val added = LinkedHashSet<Account>()
 
     @Before
     fun setUp() {
-        // The screen picks "the only account"; rows another test left behind would change that.
-        for (account in manager.getAccountsByType(App.accountType)) removeAccountAndWait(account)
         WebAppActivity.assetsOverride = instrumentation.context.assets
     }
 
@@ -71,7 +72,7 @@ class WebAppActivityRuntimeTest {
     fun tearDown() {
         WebAppActivity.assetsOverride = null
         var failure: Throwable? = null
-        for (account in manager.getAccountsByType(App.accountType)) {
+        for (account in added.toList()) {
             try { removeAccountAndWait(account) } catch (t: Throwable) { if (failure == null) failure = t }
         }
         try { deleteProfiles() } catch (t: Throwable) { if (failure == null) failure = t }
@@ -79,10 +80,10 @@ class WebAppActivityRuntimeTest {
     }
 
     @Test
-    fun theStartPageLoadsFromTheBundleForTheOnlyHostedAccountAndNamesIt() {
+    fun theStartPageLoadsFromTheBundleAndNamesItsAccount() {
         if (refusedByAWebViewWithoutProfiles()) return
         val account = addHostedAccount("start")
-        launch(null).use { scenario ->
+        launch(account).use { scenario ->
             awaitPage(scenario, START_TITLE)
             val expected = "$ORIGIN/login/#android-account=" + Uri.encode(account.name)
             assertEquals(expected, url(scenario))
@@ -217,17 +218,11 @@ class WebAppActivityRuntimeTest {
     @Test
     fun launchesWithoutOneUsableHostedAccountShowTheMessageAndKeepRegisteredAccountsData() {
         if (refusedByAWebViewWithoutProfiles()) return
-        launch(null).use { scenario -> assertShowsOnlyTheMessage(scenario, NEEDS_ACCOUNT) }
-
         val kept = addHostedAccount("kept")
         launch(kept).use { scenario ->
             awaitPage(scenario, START_TITLE)
             store(scenario, "kept")
         }
-
-        // Two usable accounts and no name: the screen does not choose.
-        addHostedAccount("second")
-        launch(null).use { scenario -> assertShowsOnlyTheMessage(scenario, NEEDS_ACCOUNT) }
 
         val selfHosted = addAccount(uniqueName("self-hosted"), "self-hosted-row", "https://etebase.example.invalid/")
         launch(selfHosted).use { scenario -> assertShowsOnlyTheMessage(scenario, NEEDS_ACCOUNT) }
@@ -240,7 +235,7 @@ class WebAppActivityRuntimeTest {
             assertShowsOnlyTheMessage(scenario, NEEDS_ACCOUNT)
         }
 
-        // Every refused launch ran the clean-up of unused profiles; the registered account kept its data.
+        // No refused launch touched stored web data: the registered account kept its own.
         launch(kept).use { scenario ->
             awaitPage(scenario, START_TITLE)
             assertStored(scenario, "kept")
@@ -289,6 +284,7 @@ class WebAppActivityRuntimeTest {
     private fun addAccount(name: String, creationId: String?, server: String): Account {
         val account = Account(name, App.accountType)
         check(manager.addAccountExplicitly(account, null, null)) { "could not add $name" }
+        added += account
         // Fixture rows are not synced: no adapter may schedule work for them.
         ContentResolver.getSyncAdapterTypes()
             .filter { it.accountType == account.type }
@@ -329,9 +325,8 @@ class WebAppActivityRuntimeTest {
 
     // --- the screen ---
 
-    private fun launch(account: Account?): ActivityScenario<WebAppActivity> {
-        val intent = Intent(context, WebAppActivity::class.java)
-        if (account != null) intent.putExtra(WebAppActivity.EXTRA_ACCOUNT, account.name)
+    private fun launch(account: Account): ActivityScenario<WebAppActivity> {
+        val intent = Intent(context, WebAppActivity::class.java).putExtra(WebAppActivity.EXTRA_ACCOUNT, account.name)
         return ActivityScenario.launch<WebAppActivity>(intent)
     }
 

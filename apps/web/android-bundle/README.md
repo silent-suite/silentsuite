@@ -45,8 +45,11 @@ that variable the hosted and self-hosted builds are unchanged.
 The sync server accepts browser requests from `https://app.silentsuite.io`
 only, so the app answers the bundled files under that address itself and never
 fetches anything from it. Each page is sent with a policy that runs only the
-bundle's own scripts (inline ones by hash) and reaches only the two servers
-above. Requests to any other address are refused by the app as well.
+bundle's own scripts (inline ones by hash) and lets the page reach only the two
+servers above. The app also refuses requests to any other address. One gap is
+known: the app sees a request's first address only, so if one of the two
+servers answered a script's request with a redirect, the page policy alone
+would decide whether the redirect target is fetched.
 
 ## Known limits
 

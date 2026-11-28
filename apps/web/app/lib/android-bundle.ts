@@ -29,6 +29,22 @@ export function androidBoundAccount(): string | null {
   }
 }
 
+export type AndroidSessionCheck = 'allowed' | 'unknown' | 'mismatch'
+
+/**
+ * Whether a signed-in session may be shown inside the Android app.
+ * `unknown` means the session's email or the bound account is not known yet
+ * (billing can be unreachable on restore): the content stays hidden, but
+ * nothing is signed out, so edits waiting to sync are kept. Only a known
+ * email that differs from the bound account is a `mismatch`.
+ */
+export function checkAndroidSession(email: string | null | undefined, boundAccount: string | null): AndroidSessionCheck {
+  if (!isAndroidBundle) return 'allowed'
+  const known = email ? normalize(email) : ''
+  if (!known || boundAccount === null) return 'unknown'
+  return known === boundAccount ? 'allowed' : 'mismatch'
+}
+
 /** Whether a login for `email` may proceed. Always true outside the Android bundle. */
 export function isLoginAllowedForAndroidAccount(email: string, boundAccount: string | null): boolean {
   if (!isAndroidBundle) return true

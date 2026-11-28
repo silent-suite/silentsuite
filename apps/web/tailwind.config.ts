@@ -58,13 +58,15 @@ const config: Config = {
         // One variable per Inter subset file (app/fonts/inter-font.ts); the browser takes
         // each character from the first family whose range covers it.
         sans: [
-          'var(--font-inter-latin)',
           'var(--font-inter-latin-ext)',
           'var(--font-inter-cyrillic)',
           'var(--font-inter-cyrillic-ext)',
           'var(--font-inter-greek)',
           'var(--font-inter-greek-ext)',
           'var(--font-inter-vietnamese)',
+          // Last: this variable also names the metric-adjusted Arial fallback, which
+          // covers every character and must not come before another Inter subset.
+          'var(--font-inter-latin)',
           'system-ui',
           'sans-serif',
         ],

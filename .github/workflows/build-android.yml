@@ -859,7 +859,8 @@ jobs:
           for artifact in app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab; do
             unzip -Z1 "$artifact" > "$RUNNER_TEMP/release-listing.txt"
             test -s "$RUNNER_TEMP/release-listing.txt"
-            if grep -q '^assets/webapp/' "$RUNNER_TEMP/release-listing.txt"; then
+            # APK entries start with assets/; AAB entries with <module>/assets/.
+            if grep -Eq '(^|/)assets/webapp/' "$RUNNER_TEMP/release-listing.txt"; then
               echo "::error::$artifact carries the web bundle; only debug builds may" >&2
               exit 1
             fi

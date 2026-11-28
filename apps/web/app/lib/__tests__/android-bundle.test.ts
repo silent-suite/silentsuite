@@ -41,6 +41,17 @@ describe('android bundle account binding', () => {
     expect(bundle.isLoginAllowedForAndroidAccount('ada@example.org', null)).toBe(false)
   })
 
+  it('hides a session whose account is unknown and signs out only a confirmed other account', async () => {
+    const bundle = await load(true)
+    expect(bundle.checkAndroidSession('Ada@Example.org', 'ada@example.org')).toBe('allowed')
+    expect(bundle.checkAndroidSession('bob@example.org', 'ada@example.org')).toBe('mismatch')
+    // Billing unreachable on restore leaves the email empty: not a reason to sign out.
+    expect(bundle.checkAndroidSession('', 'ada@example.org')).toBe('unknown')
+    expect(bundle.checkAndroidSession(undefined, 'ada@example.org')).toBe('unknown')
+    expect(bundle.checkAndroidSession('ada@example.org', null)).toBe('unknown')
+    expect((await load(false)).checkAndroidSession('', null)).toBe('allowed')
+  })
+
   it('ignores other fragments and an empty account', async () => {
     const bundle = await load(true)
     window.location.hash = '#main-content'

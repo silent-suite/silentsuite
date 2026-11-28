@@ -40,6 +40,17 @@ class WebAppAccountBindingTest {
     }
 
     @Test
+    fun aLaunchPicksTheNamedAccountOrTheOnlyOne() {
+        val names = listOf("ada@example.org", "bob@example.org")
+        assertEquals("bob@example.org", WebAppAccountBinding.selected(names, "bob@example.org") { it })
+        assertNull(WebAppAccountBinding.selected(names, "eve@example.org") { it })
+        // Without a name the screen does not choose between several accounts.
+        assertNull(WebAppAccountBinding.selected(names, null) { it })
+        assertEquals("ada@example.org", WebAppAccountBinding.selected(listOf("ada@example.org"), null) { it })
+        assertNull(WebAppAccountBinding.selected(emptyList<String>(), null) { it })
+    }
+
+    @Test
     fun onlyProfilesOfUnregisteredAccountsAreStale() {
         val all = listOf("Default", "webapp-aaa", "webapp-bbb", "webapp-gone", "someone-elses")
         // Both registered accounts keep their profiles, whichever one a launch is for.

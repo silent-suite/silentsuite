@@ -37,6 +37,13 @@ internal object WebAppAccountBinding {
     }
 
     /**
+     * The account a launch is for: the one named [requested], or the only one
+     * when no name was given. Null when that does not pick exactly one account.
+     */
+    fun <T> selected(accounts: List<T>, requested: String?, name: (T) -> String): T? =
+        if (requested != null) accounts.firstOrNull { name(it) == requested } else accounts.singleOrNull()
+
+    /**
      * Profiles of this feature that belong to none of the registered accounts
      * ([live]) and must be deleted. Another account's profile is never stale:
      * it may hold edits that have not been synced yet.

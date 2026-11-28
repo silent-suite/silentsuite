@@ -78,12 +78,13 @@ class WebAppActivity : BaseActivity() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             return showMessage("This screen needs a newer Android System WebView.")
         }
-        deleteStaleProfiles(bundle)
         val account = selectedAccount()
-        val profile = account?.let { profileFor(it, bundle) }
+        val profile = account?.takeIf { isHosted(it, bundle) }?.let { profileOf(it) }
         if (account == null || profile == null) {
+            // A refused launch changes nothing, stored web data included.
             return showMessage("This screen needs one SilentSuite account on the hosted service.")
         }
+        deleteStaleProfiles()
         boundAccount = account
         boundProfile = profile
         // Saved history belongs to the profile it was made in; for any other account it is dropped.
@@ -105,12 +106,23 @@ class WebAppActivity : BaseActivity() {
     private fun closeUnlessStillBound() {
         val account = boundAccount ?: return
         val bundle = WebAppBundle.load(bundleAssets)
-        val stillBound = bundle != null && accountExists(account) && profileFor(account, bundle) == boundProfile
+        val stillBound = bundle != null && accountExists(account) && isHosted(account, bundle) && profileOf(account) == boundProfile
         if (!stillBound) {
             boundAccount = null
             destroyWebView()
             finish()
         }
+    }
+
+    override fun onPause() {
+        // The web view writes cookies to disk only now and then. Without this, a
+        // sign-in refreshed just before the app is killed is lost and the next
+        // start cannot restore the session.
+        val view = webView
+        if (view != null && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            WebViewCompat.getProfile(view).cookieManager.flush()
+        }
+        super.onPause()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -126,30 +138,33 @@ class WebAppActivity : BaseActivity() {
         super.onDestroy()
     }
 
-    private fun selectedAccount(): Account? {
-        val accounts = AccountManager.get(this).getAccountsByType(App.accountType)
-        val requested = intent.getStringExtra(EXTRA_ACCOUNT)
-        return if (requested != null) accounts.firstOrNull { it.name == requested } else accounts.singleOrNull()
-    }
+    private fun selectedAccount(): Account? = WebAppAccountBinding.selected(
+        AccountManager.get(this).getAccountsByType(App.accountType).toList(),
+        intent.getStringExtra(EXTRA_ACCOUNT),
+    ) { it.name }
 
     private fun accountExists(account: Account) =
         AccountManager.get(this).getAccountsByType(App.accountType).contains(account)
 
-    /** The account's profile name, or null when it is not a hosted account or has no creation ID. */
-    private fun profileFor(account: Account, bundle: WebAppBundle): String? {
-        val manager = AccountManager.get(this)
-        val server = manager.getUserData(account, AccountSettings.KEY_URI)
-        if (!WebAppAccountBinding.isHostedAccount(server, Constants.etebaseServiceUrl, bundle.syncServerOrigin)) return null
-        return WebAppAccountBinding.profileName(account.type, account.name, manager.getUserData(account, AccountSettings.KEY_CREATION_ID))
+    /** Whether the account syncs with the hosted service the bundle talks to. */
+    private fun isHosted(account: Account, bundle: WebAppBundle): Boolean {
+        val server = AccountManager.get(this).getUserData(account, AccountSettings.KEY_URI)
+        return WebAppAccountBinding.isHostedAccount(server, Constants.etebaseServiceUrl, bundle.syncServerOrigin)
     }
+
+    /** The profile name of an account row, or null when the row has no creation ID. */
+    private fun profileOf(account: Account): String? = WebAppAccountBinding.profileName(
+        account.type, account.name, AccountManager.get(this).getUserData(account, AccountSettings.KEY_CREATION_ID),
+    )
 
     /**
      * Deletes the profiles of accounts that are no longer registered. Every
-     * registered account keeps its profile, whichever account this launch is for.
+     * registered account row keeps its profile, whichever account this launch
+     * is for and whether or not that row may open this screen.
      */
-    private fun deleteStaleProfiles(bundle: WebAppBundle) {
+    private fun deleteStaleProfiles() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
-        val live = AccountManager.get(this).getAccountsByType(App.accountType).mapNotNull { profileFor(it, bundle) }.toSet()
+        val live = AccountManager.get(this).getAccountsByType(App.accountType).mapNotNull { profileOf(it) }.toSet()
         val store = ProfileStore.getInstance()
         for (name in WebAppAccountBinding.staleProfiles(store.allProfileNames, live)) {
             try {
