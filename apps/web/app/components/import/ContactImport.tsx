@@ -297,6 +297,7 @@ export default function ContactImport({ onImportComplete, heading }: ContactImpo
         birthday: contact.bday ?? null,
         birthdayIsText: contact.bdayIsText === true,
         photoUrl: contact.photo ?? null,
+        photoSourceLine: contact.photoSourceLine,
         categories: normalizeLabels(contact.categories ?? []),
         favorite: contact.favorite === true,
         unknownProperties: contact.unknownProperties,
