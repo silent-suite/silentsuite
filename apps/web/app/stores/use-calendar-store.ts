@@ -3,7 +3,7 @@
 import { create } from 'zustand'
 
 import type { CalendarEvent, SyncStatus, VAlarm } from '@silentsuite/core'
-import { deserializeCalendarEvent, serializeCalendarEvent, savedRevisionOf, eventOccurrenceWallClock, gapWallClock, occurrenceEnd, occurrenceWallClock, overridesBefore, overridesInForm, overridesWithout, recurrenceRuleFrom, recurrenceTimeZone, shiftRecurrenceExclusions, splitRetainedRecurrenceDates, untilDateBefore, untilTimeBefore } from '@silentsuite/core'
+import { deserializeCalendarEvent, serializeCalendarEvent, eventOccurrenceWallClock, gapWallClock, occurrenceEnd, occurrenceWallClock, overridesBefore, overridesInForm, overridesWithout, recurrenceRuleFrom, recurrenceTimeZone, shiftRecurrenceExclusions, splitRetainedRecurrenceDates, untilDateBefore, untilTimeBefore } from '@silentsuite/core'
 import type { RecurrenceScope } from '@/app/(app)/calendar/components/RecurrenceScopeDialog'
 import { overriddenOccurrence } from '@/app/(app)/calendar/lib/calendar-grid-events'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
@@ -244,7 +244,7 @@ async function syncEventToEtebase(
 
   let content: string | undefined
   try {
-    const { serializeCalendarEvent } = await import('@silentsuite/core')
+    const { serializeCalendarEvent, savedRevisionOf } = await import('@silentsuite/core')
     assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
     content = serializeCalendarEvent(event)
     if (mode === 'create') {
@@ -906,7 +906,7 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
     const etebase = useEtebaseStore.getState()
     if (etebase.account) {
       try {
-        const { serializeCalendarEvent } = await import('@silentsuite/core')
+        const { serializeCalendarEvent, savedRevisionOf } = await import('@silentsuite/core')
         const groups = new Map<string | undefined, number[]>()
         events.forEach((event, position) => {
           groups.set(event.calendarId, [...(groups.get(event.calendarId) ?? []), position])
