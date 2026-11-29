@@ -1621,8 +1621,8 @@ class SiblingRoutesRuntimeTest {
         }
 
         /** An address book with [entries] on the server, cached the way a collection refresh caches it. */
-        fun book(name: String, entries: List<Pair<String, String>>) {
-            val created = colMgr.create(Constants.ETEBASE_TYPE_ADDRESS_BOOK, com.etebase.client.ItemMetadata().apply { this.name = name }, "")
+        fun book(name: String, entries: List<Pair<String, String>>, type: String = Constants.ETEBASE_TYPE_ADDRESS_BOOK) {
+            val created = colMgr.create(type, com.etebase.client.ItemMetadata().apply { this.name = name }, "")
             colMgr.upload(created)
             colUid = created.uid
             upload(entries)
