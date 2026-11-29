@@ -134,6 +134,47 @@ def test_frozen_build_gives_openssl_the_host_library_path(
         assert BUNDLE_LIBS not in env.values()
 
 
+@pytest.mark.parametrize(
+    ("original", "expected"),
+    [("/opt/host/lib", "/opt/host/lib"), (None, None)],
+    ids=["restored", "unset"],
+)
+def test_frozen_linux_start_restores_the_host_library_path_for_children(
+    monkeypatch, capsys, original, expected
+):
+    """Host scripts such as xdg-open must not load the bundled libraries."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("LD_LIBRARY_PATH", BUNDLE_LIBS)
+    if original is None:
+        monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+    else:
+        monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", original)
+    monkeypatch.setattr(sys, "argv", ["silentsuite-bridge", "--version"])
+
+    with pytest.raises(SystemExit):
+        main_module.main()
+
+    assert os.environ.get("LD_LIBRARY_PATH") == expected
+    assert "SilentSuite Bridge v" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("frozen", "platform"), [(False, "linux"), (True, "darwin"), (True, "win32")]
+)
+def test_start_keeps_the_library_path_outside_frozen_linux(
+    monkeypatch, frozen, platform
+):
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/dev/lib")
+    monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+
+    main_module._restore_host_library_path()
+
+    assert os.environ["LD_LIBRARY_PATH"] == "/opt/dev/lib"
+
+
 def test_unfrozen_run_keeps_the_library_path(monkeypatch):
     monkeypatch.delattr(sys, "frozen", raising=False)
     monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/dev/lib")

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import { recordActivity, recordSyncOutcome } from '@/app/lib/sync-activity'
 import * as Sentry from '@sentry/nextjs'
 import type { SyncStatus } from '@silentsuite/core'
 import { useSyncStore } from '@/app/stores/use-sync-store'
@@ -148,6 +149,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           },
         })
         assertCurrentAccountEpoch(accountEpoch)
+        recordActivity(accountEpoch) // Prune the previous session's entries after the cache owner is bound.
         safeLogSyncTiming('etebase-initialize', etebaseStartedAt)
 
         // Wire SyncEngine change events
@@ -187,13 +189,18 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         }
         assertCurrentAccountEpoch(accountEpoch)
 
-        publishEngineStatus(useEtebaseStore.getState().syncEngine?.getStatus() ?? 'synced')
+        const initialized = useEtebaseStore.getState()
+        if (initialized.accountFingerprint && !initialized.syncEngine) {
+          recordSyncOutcome(accountEpoch, 'sync_init_failed')
+        }
+        publishEngineStatus(initialized.syncEngine?.getStatus() ?? 'synced')
         safeLogSyncTiming('initial-sync-complete', initStartedAt)
         if (replayed > 0) useSyncStore.getState().simulateSyncCycle()
       } catch (err) {
         if (!isCurrentAccountEpoch(accountEpoch)) return
         if (err instanceof AccountBoundaryChangedError) return
         safeLogSyncTiming('initial-sync-failed', initStartedAt, { errorCategory: safeTimingErrorCategory('unknown') })
+        recordSyncOutcome(accountEpoch, 'sync_init_failed')
         reportSyncError('init', err)
         setSyncStatus('error')
         setError('Sync initialization failed')

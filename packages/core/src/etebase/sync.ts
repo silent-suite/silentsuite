@@ -54,7 +54,7 @@ export class SyncEngine {
 
   readonly options: Required<SyncEngineOptions>;
 
-  constructor(options: SyncEngineOptions) {
+  constructor(options: SyncEngineOptions, private readonly onPollResult?: (success: boolean) => void) {
     this.options = {
       serverUrl: options.serverUrl,
       pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
@@ -66,11 +66,11 @@ export class SyncEngine {
   /**
    * Set the authenticated Etebase account and start syncing.
    */
-  async start(account: Etebase.Account): Promise<void> {
+  async start(account: Etebase.Account, onInitialResult?: (success: boolean) => void): Promise<void> {
     this.account = account;
     this.isDestroyed = false;
     this.reconnectAttempt = 0;
-    await this.syncNow();
+    await this.runSyncCycle(onInitialResult);
   }
 
   /**
@@ -167,18 +167,31 @@ export class SyncEngine {
   /**
    * Manually trigger a sync cycle.
    */
-  async syncNow(): Promise<void> {
+  async syncNow(onRefreshResult?: (success: boolean) => void): Promise<void> {
+    // The outer refresh owns its whole attempt, including this inner poll.
+    await this.runSyncCycle(onRefreshResult ?? this.onPollResult);
+  }
+
+  private async runSyncCycle(observer?: (success: boolean) => void): Promise<void> {
     if (!this.account || this.isDestroyed || this.paused) return;
     this.setStatus('syncing');
+    let success = false;
     try {
-      await this.syncAll();
-      if (this.isDestroyed || this.paused) return;
-      this.setStatus('synced');
-      this.reconnectAttempt = 0;
-      this.schedulePoll();
+      success = await this.syncAll();
+      if (!this.isDestroyed && !this.paused) {
+        this.setStatus('synced');
+        this.reconnectAttempt = 0;
+        this.schedulePoll();
+      }
     } catch {
       this.handleSyncError();
     }
+    this.reportOutcome(observer, success);
+  }
+
+  private reportOutcome(observer: ((success: boolean) => void) | undefined, success: boolean): void {
+    if (!observer || this.isDestroyed) return;
+    try { observer(success); } catch { /* Diagnostics must not interrupt sync. */ }
   }
 
   /**
@@ -250,8 +263,8 @@ export class SyncEngine {
     }
   }
 
-  private async syncAll(): Promise<void> {
-    if (!this.account) return;
+  private async syncAll(): Promise<boolean> {
+    if (!this.account) return false;
 
     const collections = Array.from(this.trackedCollections.values());
     const results = await Promise.allSettled(
@@ -271,10 +284,12 @@ export class SyncEngine {
     if (results.length > 0 && results.every((result) => result.status === 'rejected')) {
       throw new Error('Every tracked collection failed to sync');
     }
+    // Activity logging counts an incomplete poll even when other collections succeeded.
+    return results.every((result) => result.status === 'fulfilled' && result.value);
   }
 
-  private async syncCollection(tracked: TrackedCollection): Promise<void> {
-    if (!this.account) return;
+  private async syncCollection(tracked: TrackedCollection): Promise<boolean> {
+    if (!this.account) return false;
 
     const collectionManager = this.account.getCollectionManager();
 
@@ -282,8 +297,9 @@ export class SyncEngine {
     try {
       collection = await collectionManager.fetch(tracked.collectionUid);
     } catch (err) {
-      // A missing collection may not exist yet. Leave its tracking and stoken alone.
-      if (err instanceof Etebase.NotFoundError || (err instanceof Error && err.name === 'NotFoundError')) return;
+      // A missing collection stays tracked with its current stoken. The activity
+      // callback still knows that this poll did not read the collection.
+      if (err instanceof Etebase.NotFoundError || (err instanceof Error && err.name === 'NotFoundError')) return false;
       throw err;
     }
 
@@ -363,6 +379,7 @@ export class SyncEngine {
         });
       }
     }
+    return true;
   }
 
   /**

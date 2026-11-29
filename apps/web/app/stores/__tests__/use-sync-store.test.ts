@@ -4,6 +4,8 @@ import { getPendingCount, getStaleEntries, remove, replay } from '@/app/lib/offl
 import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 
+const activityOutcome = vi.hoisted(() => vi.fn())
+vi.mock('@/app/lib/sync-activity', () => ({ recordSyncOutcome: activityOutcome, recordActivity: vi.fn() }))
 const etebaseMock = vi.hoisted(() => ({
   state: {
     account: {} as unknown,
@@ -124,6 +126,19 @@ describe('useSyncStore', () => {
     resetStore()
   })
 
+  it('counts one failure when an inner poll handles an error and the outer refresh completes', async () => {
+    activityOutcome.mockClear()
+    // An incomplete poll can deliver other collections and leave the engine synced.
+    etebaseMock.state.syncEngine = {
+      syncNow: vi.fn(async (report: (success: boolean) => void) => report(false)),
+      getStatus: () => 'synced',
+    }
+    useSyncStore.getState().simulateSyncCycle()
+    await vi.waitFor(() => expect(activityOutcome).toHaveBeenCalledOnce())
+    expect(activityOutcome).toHaveBeenCalledWith(getAccountEpoch(), 'sync_failed')
+    expect(useSyncStore.getState().syncStatus).toBe('synced')
+  })
+
   it('setSyncStatus updates the status', () => {
     useSyncStore.getState().setSyncStatus('syncing')
     expect(useSyncStore.getState().syncStatus).toBe('syncing')
@@ -157,6 +172,7 @@ describe('useSyncStore', () => {
   })
 
   it('keeps a failed engine poll visible after successful full domain refreshes', async () => {
+    activityOutcome.mockClear()
     const previous = new Date('2026-01-01T00:00:00Z')
     useSyncStore.setState({ lastSyncedAt: previous })
     const getStatus = vi.fn(() => 'error')
@@ -168,6 +184,7 @@ describe('useSyncStore', () => {
     expect(calendarStoreMock.syncFromRemote).toHaveBeenCalled()
     expect(useSyncStore.getState()).toMatchObject({ syncStatus: 'error', lastSyncedAt: previous, partialLoad: false })
     expect(useSyncStore.getState().error).toBeTruthy()
+    expect(activityOutcome).toHaveBeenCalledExactlyOnceWith(getAccountEpoch(), 'sync_failed')
 
     getStatus.mockReturnValue('synced')
     useSyncStore.getState().simulateSyncCycle()
@@ -175,6 +192,7 @@ describe('useSyncStore', () => {
     expect(useSyncStore.getState().syncStatus).toBe('synced')
     expect(useSyncStore.getState().lastSyncedAt!.getTime()).toBeGreaterThan(previous.getTime())
     expect(useSyncStore.getState().error).toBeNull()
+    expect(activityOutcome.mock.calls).toEqual([[getAccountEpoch(), 'sync_failed'], [getAccountEpoch(), 'success']])
   })
 
   it('never age-purges unconfirmed or checkpointed queue entries during sync', async () => {

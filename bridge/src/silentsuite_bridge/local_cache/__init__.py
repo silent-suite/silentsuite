@@ -38,6 +38,29 @@ class DavUnresolvedItemsError(RuntimeError):
     """A sync applied safe changes but retained unresolved DAV conflicts."""
 
 
+def _unresolved_item_is_skipped(unresolved):
+    """Return whether a quarantined remote item no longer fails the cycle.
+
+    A live remote item that is no longer retried (exhausted retries, or a
+    legacy duplicate) and has no unsynced local change waiting on it only
+    stays hidden from DAV clients; failing every later cycle would keep the
+    account in error with nothing the user can do. Deletions, rows still
+    being retried and rows holding local intent keep failing the cycle.
+    """
+    if unresolved.deleted:
+        return False
+    if unresolved.local_item_id is not None:
+        local_item = models.ItemEntity.get_or_none(
+            models.ItemEntity.id == unresolved.local_item_id
+        )
+        if local_item is not None and (local_item.dirty or local_item.new):
+            return False
+    return (
+        unresolved.reason == "legacy_duplicate"
+        or unresolved.attempts >= DAV_UNRESOLVED_RETRY_LIMIT
+    )
+
+
 class DavCollectionPathError(ValueError):
     """A DAV collection path has more than one live owner."""
 
@@ -1200,18 +1223,27 @@ class Etebase:
                 (failure for failure in failures if is_session_refused(failure)),
                 failures[0],
             )
-        unresolved = (
+        unresolved = list(
             models.DavUnresolvedItem.select()
             .join(models.CollectionEntity)
             .where(
                 (models.CollectionEntity.local_user == self.user)
                 & (models.CollectionEntity.deleted == False)  # noqa: E712
             )
-            .exists()
         )
-        if unresolved:
+        skipped = [row for row in unresolved if _unresolved_item_is_skipped(row)]
+        if len(skipped) < len(unresolved):
             logger.warning("Sync completed with unresolved DAV conflicts")
             raise DavUnresolvedItemsError("DAV synchronization is incomplete")
+        if skipped:
+            # Aggregate count only: no identifiers.
+            logger.warning(
+                "Sync complete; %d server item(s) are not shown to DAV clients "
+                "because they could not be matched to a single local item "
+                "(usually another item in the same collection uses the same "
+                "name). They stay unchanged on the server.",
+                len(skipped),
+            )
         logger.info("=== Full sync cycle complete ===")
         self._after_successful_sync()
 

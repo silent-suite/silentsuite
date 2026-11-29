@@ -83,6 +83,30 @@ describe('SyncEngine', () => {
 
   // ── Construction ──
 
+  it('records terminal poll outcomes once and hands the inner result to the manual refresh', async () => {
+    const { account, mockItemManager, mockCollectionManager } = createMockAccount();
+    const pollResult = vi.fn();
+    const initialResult = vi.fn();
+    const engine = new SyncEngine(defaultOptions(), pollResult);
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    mockCollectionManager.fetch.mockRejectedValueOnce(new Error('offline'));
+    // @ts-expect-error - partial SDK fixture
+    await engine.start(account, initialResult);
+    expect(initialResult).toHaveBeenCalledExactlyOnceWith(false);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      mockItemManager.list.mockRejectedValueOnce(new Error('offline'));
+      await engine.syncNow();
+    }
+    const manual = vi.fn();
+    mockItemManager.list.mockRejectedValueOnce(new Error('offline'));
+    await engine.syncNow(manual);
+    expect(manual).toHaveBeenCalledExactlyOnceWith(false);
+    await engine.syncNow();
+    expect(pollResult.mock.calls).toEqual([[false], [false], [true]]);
+    expect(engine.getStatus()).toBe('synced');
+    engine.stop();
+  });
+
   describe('constructor', () => {
     it('sets default options', () => {
       const engine = new SyncEngine({ serverUrl: 'https://example.com' });
@@ -427,8 +451,10 @@ describe('SyncEngine', () => {
       engine.setStoken('col-1', 'prior');
       const advance = vi.fn();
       engine.onStokenAdvance(advance);
+      const initialResult = vi.fn();
       // @ts-expect-error - mock
-      await engine.start(account);
+      await engine.start(account, initialResult);
+      expect(initialResult).toHaveBeenCalledExactlyOnceWith(false);
       expect(engine.getStatus()).toBe('synced');
       expect(engine.getStoken('col-1')).toBe('prior');
       expect(advance).not.toHaveBeenCalled();
@@ -449,8 +475,10 @@ describe('SyncEngine', () => {
       engine.setStoken('col-1', 'prior');
       const change = vi.fn();
       engine.onChange(change);
+      const initialResult = vi.fn();
       // @ts-expect-error - mock
-      await engine.start(account);
+      await engine.start(account, initialResult);
+      expect(initialResult).toHaveBeenCalledExactlyOnceWith(false);
       expect(engine.getStatus()).toBe('synced');
       expect(change).toHaveBeenCalledWith(expect.objectContaining({ collectionUid: 'col-2', itemUids: ['item'] }));
       expect(engine.getStoken('col-1')).toBe('prior');

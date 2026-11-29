@@ -1,5 +1,7 @@
 'use client'
 
+import { recordActivity, recordSyncOutcome } from '@/app/lib/sync-activity'
+import { ACTIVITY_DOMAINS, DOMAIN_FAILURES } from '@/app/lib/activity-log'
 import { create } from 'zustand'
 import type { SyncStatus } from '@silentsuite/core'
 import { replay, getHeldCount, getPendingCount, getFailedCount, onCountChange, type ConfirmedRemoteMutation, type QueueEntry, type OfflineQueueAccountGuard, type ReplayCheckpoint } from '@/app/lib/offline-queue'
@@ -111,6 +113,13 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
     void import('@/app/stores/use-etebase-store').then(({ useEtebaseStore }) => {
       if (disposed) return
       unsubAccount = useEtebaseStore.subscribe((state, prev) => {
+        if (state.domainLoadState !== prev.domainLoadState && state.accountFingerprint) {
+          for (const domain of ACTIVITY_DOMAINS) {
+            if (state.domainLoadState[domain] === 'failed' && prev.domainLoadState[domain] !== 'failed') {
+              recordActivity(getAccountEpoch(), DOMAIN_FAILURES[domain])
+            }
+          }
+        }
         if (state.account && state.accountFingerprint && (state.accountFingerprint !== prev.accountFingerprint || !prev.account)) {
           void refreshCounts()
         }
@@ -246,10 +255,11 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
       // Then run the SyncEngine poll to advance stokens for active collections.
       const engine = reconciledEtebase.syncEngine
+      let pollSucceeded: boolean | undefined
       let pollStatus: SyncStatus | 'rejected' | undefined
       if (engine) {
         try {
-          await engine.syncNow()
+          await engine.syncNow((success: boolean) => { pollSucceeded = success })
           pollStatus = engine.getStatus()
         } catch (err) {
           assertCurrentAccountEpoch(accountEpoch)
@@ -343,6 +353,8 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       const currentEngineStatus = engine?.getStatus()
       const engineFailed = pollStatus === 'rejected' || currentEngineStatus === 'error'
         || (pollStatus === 'error' && currentEngineStatus !== 'synced')
+      const refreshFailed = pollSucceeded === false || pollStatus === 'error' || pollStatus === 'rejected'
+      recordSyncOutcome(accountEpoch, refreshFailed ? 'sync_failed' : 'success')
       set({
         ...(engineFailed
           ? { syncStatus: 'error', error: 'Sync error occurred' }
@@ -356,6 +368,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
     }).catch((err) => {
       if (err instanceof AccountBoundaryChangedError) return
       try { assertCurrentAccountEpoch(accountEpoch) } catch { return }
+      recordSyncOutcome(accountEpoch, 'sync_failed')
       console.error('[sync-store] Manual sync failed', getSafeErrorDetails(err))
       set({ syncStatus: 'error', error: 'Sync failed' })
       const isOnline = get().isOnline

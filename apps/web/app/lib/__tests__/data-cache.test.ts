@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import {
+  accessActivityLog,
   getItemsByType,
   putItem,
   getMeta,
@@ -431,5 +432,35 @@ describe('data-cache', () => {
       await clearAll()
       expect(await getItemsByType('tasks')).toEqual([])
     })
+  })
+})
+
+describe('account-owned activity log', () => {
+  const owner = { fingerprint: 'account-a', generation: 'one', isCurrent: () => true }
+  it('survives reopening IndexedDB without an envelope and clears only the activity key', async () => {
+    vi.stubGlobal('crypto', undefined)
+    try {
+      await ensureFingerprint(owner.fingerprint)
+      expect(await ensureEncryptedEnvelope()).toBe(false)
+      const written = await accessActivityLog(owner, 'calendar_load_failed')
+      await _resetForTests()
+      expect(await accessActivityLog(owner)).toEqual(written)
+      expect((await accessActivityLog(owner, 'clear')).entries).toEqual([])
+      expect((await accessActivityLog(owner)).entries).toEqual([])
+      expect((await getMeta())?.accountFingerprint).toBe(owner.fingerprint)
+    } finally { vi.unstubAllGlobals() }
+  })
+  it('rejects departing owners and starts empty after logout or account replacement', async () => {
+    await ensureFingerprint(owner.fingerprint)
+    await accessActivityLog(owner, 'sync_failed')
+    await expect(accessActivityLog({ ...owner, isCurrent: () => false }, 'clear')).rejects.toThrow()
+    expect((await accessActivityLog(owner)).entries).toHaveLength(1)
+    expect((await accessActivityLog({ ...owner, generation: 'two' })).entries).toEqual([])
+    await accessActivityLog(owner, 'sync_failed')
+    await ensureFingerprint('account-b')
+    await expect(accessActivityLog(owner, 'sync_failed')).rejects.toThrow()
+    expect((await accessActivityLog({ ...owner, fingerprint: 'account-b' })).entries).toEqual([])
+    await clearAll()
+    await expect(accessActivityLog(owner)).rejects.toThrow()
   })
 })
