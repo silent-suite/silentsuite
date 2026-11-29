@@ -3,7 +3,7 @@
 import { create } from 'zustand'
 
 import type { CalendarEvent, SyncStatus, VAlarm } from '@silentsuite/core'
-import { deserializeCalendarEvent, serializeCalendarEvent, savedRevisionOf, eventOccurrenceWallClock, gapWallClock, occurrenceEnd, occurrenceWallClock, overridesBefore, overridesInForm, overridesWithout, recurrenceRuleFrom, recurrenceTimeZone, splitRetainedRecurrenceDates, untilDateBefore, untilTimeBefore } from '@silentsuite/core'
+import { deserializeCalendarEvent, serializeCalendarEvent, savedRevisionOf, eventOccurrenceWallClock, gapWallClock, occurrenceEnd, occurrenceWallClock, overridesBefore, overridesInForm, overridesWithout, recurrenceRuleFrom, recurrenceTimeZone, shiftRecurrenceExclusions, splitRetainedRecurrenceDates, untilDateBefore, untilTimeBefore } from '@silentsuite/core'
 import type { RecurrenceScope } from '@/app/(app)/calendar/components/RecurrenceScopeDialog'
 import { overriddenOccurrence } from '@/app/(app)/calendar/lib/calendar-grid-events'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
@@ -649,12 +649,18 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
         const until = untilBeforeOccurrence(master, instanceDate)
         // Retained RDATEs at or after the cut leave the original series with its RRULE.
         const retainedDates = splitRetainedRecurrenceDates(master, instanceDate)
+        const earlierExclusions: Date[] = []
+        const laterExclusions: Date[] = []
+        for (const date of master.exceptions) {
+          (date < instanceDate ? earlierExclusions : laterExclusions).push(date)
+        }
         const updatedMaster = {
           ...master,
           recurrenceRule: master.recurrenceRule
             ? addUntilToRRule(master.recurrenceRule, until)
             : null,
           unknownProperties: retainedDates.before,
+          exceptions: earlierExclusions,
           // Overrides of occurrences from the cut on leave the original with them.
           ...overridesBefore(master, instanceDate),
           updated: now,
@@ -674,7 +680,7 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
           startDate: instanceDate,
           // A day or week DURATION keeps its wall-clock length at this occurrence.
           endDate: occurrenceEnd(master, instanceDate),
-          exceptions: [],
+          exceptions: laterExclusions,
         }, master, instanceDate)
         const newRecurring: StoredCalendarEvent = {
           ...mergeEventPatch(newRecurringBase, patch),
@@ -683,6 +689,8 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
           updated: now,
         }
 
+        newRecurring.exceptions = patch.exceptions
+          ?? shiftRecurrenceExclusions(master, newRecurringBase, newRecurring, laterExclusions)
         return saveScopedEdit(updatedMaster, newRecurring)
       }
       case 'all': {

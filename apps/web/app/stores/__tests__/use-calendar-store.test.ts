@@ -1985,3 +1985,74 @@ describe('useCalendarStore edits while the create is still being saved', () => {
     expect(useCalendarStore.getState().events).toEqual([])
   })
 })
+
+describe('exclusions on each side of a recurring split', () => {
+  beforeEach(resetStore)
+
+  function series(...lines: string[]) {
+    return deserializeCalendarEvent([
+      'BEGIN:VEVENT', 'UID:exclusions', 'SUMMARY:Series', 'RRULE:FREQ=DAILY;COUNT=6',
+      ...lines, 'END:VEVENT',
+    ].join('\r\n'))
+  }
+
+  async function split(master: CalendarEvent, cut: Date, patch: Partial<CalendarEvent>) {
+    useCalendarStore.setState({ events: [master] })
+    await useCalendarStore.getState().updateRecurringEvent(master.id, patch, 'this_and_future', cut)
+    return useCalendarStore.getState().events
+      .map((event) => deserializeCalendarEvent(serializeCalendarEvent(event))) as [CalendarEvent, CalendarEvent]
+  }
+
+  function starts(event: CalendarEvent) {
+    const range = { start: new Date(2026, 2, 1), end: new Date(2026, 2, 31) }
+    return expandEventsForRange([event], range).map((entry) => entry.startDate)
+  }
+
+  it('keeps exclusions before, at, and after the cutoff on the correct series after a title change', async () => {
+    const master = series('DTSTART:20260305T090000Z', 'DTEND:20260305T100000Z',
+      'EXDATE:20260306T090000Z,20260307T090000Z,20260309T090000Z')
+    const [prior, later] = await split(master, new Date('2026-03-07T09:00:00Z'), { title: 'New title' })
+
+    expect(prior.exceptions).toEqual([new Date('2026-03-06T09:00:00Z')])
+    expect(later.exceptions).toEqual([new Date('2026-03-07T09:00:00Z'), new Date('2026-03-09T09:00:00Z')])
+    expect(starts(prior)).toEqual([new Date('2026-03-05T09:00:00Z')])
+    expect(starts(later)).toEqual([new Date('2026-03-08T09:00:00Z'), new Date('2026-03-10T09:00:00Z')])
+    expect(later.recurrenceRule).toBe('FREQ=DAILY;COUNT=4')
+  })
+
+  it('shifts later zoned exclusions by a civil day across a DST change', async () => {
+    const master = series('DTSTART;TZID=America/New_York:20260305T090000',
+      'DTEND;TZID=America/New_York:20260305T100000',
+      'EXDATE;TZID=America/New_York:20260306T090000,20260307T090000,20260309T090000')
+    const [prior, later] = await split(master, new Date('2026-03-07T14:00:00Z'), {
+      startDate: new Date('2026-03-08T13:00:00Z'),
+      endDate: new Date('2026-03-08T14:00:00Z'),
+    })
+
+    expect(prior.exceptions).toEqual([new Date('2026-03-06T14:00:00Z')])
+    expect(later.exceptions).toEqual([new Date('2026-03-08T13:00:00Z'), new Date('2026-03-10T13:00:00Z')])
+    expect(starts(later)).toEqual([new Date('2026-03-09T13:00:00Z'), new Date('2026-03-11T13:00:00Z')])
+  })
+
+  it('shifts all-day exclusions by local calendar dates', async () => {
+    const master = series('DTSTART;VALUE=DATE:20260305', 'DTEND;VALUE=DATE:20260306',
+      'EXDATE;VALUE=DATE:20260306,20260307,20260309')
+    const [prior, later] = await split(master, new Date(2026, 2, 7), {
+      startDate: new Date(2026, 2, 9), endDate: new Date(2026, 2, 10),
+    })
+
+    expect(prior.exceptions).toEqual([new Date(2026, 2, 6)])
+    expect(later.exceptions).toEqual([new Date(2026, 2, 9), new Date(2026, 2, 11)])
+    expect(starts(later)).toEqual([new Date(2026, 2, 10), new Date(2026, 2, 12)])
+  })
+
+  it('uses an explicit exceptions patch for the new series', async () => {
+    const master = series('DTSTART:20260305T090000Z', 'DTEND:20260305T100000Z',
+      'EXDATE:20260306T090000Z,20260309T090000Z')
+    const supplied = new Date('2026-03-08T09:00:00Z')
+    const [prior, later] = await split(master, new Date('2026-03-07T09:00:00Z'), { exceptions: [supplied] })
+
+    expect(prior.exceptions).toEqual([new Date('2026-03-06T09:00:00Z')])
+    expect(later.exceptions).toEqual([supplied])
+  })
+})

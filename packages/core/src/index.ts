@@ -195,6 +195,7 @@ export {
   validStartWallClock,
   eventOccurrenceWallClock,
   recurrenceRuleFrom,
+  shiftRecurrenceExclusions,
   overridesWithout,
   overridesBefore,
   overridesInForm,
