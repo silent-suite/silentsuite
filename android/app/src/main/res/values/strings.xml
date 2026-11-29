@@ -715,6 +715,9 @@
     <string name="settings_birthdays_enabled_summary">After switching this on, open the menu on the dashboard’s Calendar card and tap Turn on Birthdays calendar to make it from your contacts.</string>
     <string name="create_notebook">Create notebook</string>
     <string name="create_notebook_display_name_hint">Notebook name</string>
+    <string name="web_calendar_missing_bundle">The web calendar is not available in this build.</string>
+    <string name="web_calendar_unsupported_webview">This screen needs a newer Android System WebView.</string>
+    <string name="web_calendar_needs_hosted_account">This screen needs one SilentSuite account on the hosted service.</string>
     <string name="notes_open">Open notes</string>
     <string name="notes_title">Notes</string>
     <string name="notes_empty_notebooks">No notebooks yet. Create one to start reading notes here, or accept an invitation to a shared notebook.</string>

@@ -12,7 +12,6 @@ import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.ContentResolver
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -174,7 +173,6 @@ class WebAppActivityRuntimeTest {
             assertStored(scenario, null)
             store(scenario, "second")
         }
-        // Each launch above ran the clean-up of unused profiles with the other account registered.
         launch(first).use { scenario ->
             awaitPage(scenario, START_TITLE)
             assertStored(scenario, "first")
@@ -326,7 +324,8 @@ class WebAppActivityRuntimeTest {
     // --- the screen ---
 
     private fun launch(account: Account): ActivityScenario<WebAppActivity> {
-        val intent = Intent(context, WebAppActivity::class.java).putExtra(WebAppActivity.EXTRA_ACCOUNT, account.name)
+        val creationId = manager.getUserData(account, AccountSettings.KEY_CREATION_ID)
+        val intent = WebAppActivity.newIntent(context, account, creationId)
         return ActivityScenario.launch<WebAppActivity>(intent)
     }
 

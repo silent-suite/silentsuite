@@ -15,9 +15,8 @@ import java.security.MessageDigest
  * Ties the web view's stored data to one Android account row.
  *
  * Each account gets its own web storage profile, named after the account's
- * type, name and creation ID. A removed account, another account, or a new
- * account with an old name therefore never sees an earlier profile, and
- * profiles that belong to no registered account are deleted.
+ * type, name and creation ID. A new account with the same name therefore
+ * opens a different profile.
  */
 internal object WebAppAccountBinding {
     const val PROFILE_PREFIX = "webapp-"
@@ -35,21 +34,6 @@ internal object WebAppAccountBinding {
         }
         return PROFILE_PREFIX + digest.digest().take(16).joinToString("") { "%02x".format(it) }
     }
-
-    /**
-     * The account a launch is for: the one named [requested], or the only one
-     * when no name was given. Null when that does not pick exactly one account.
-     */
-    fun <T> selected(accounts: List<T>, requested: String?, name: (T) -> String): T? =
-        if (requested != null) accounts.firstOrNull { name(it) == requested } else accounts.singleOrNull()
-
-    /**
-     * Profiles of this feature that belong to none of the registered accounts
-     * ([live]) and must be deleted. Another account's profile is never stale:
-     * it may hold edits that have not been synced yet.
-     */
-    fun staleProfiles(allProfiles: Collection<String>, live: Set<String>): List<String> =
-        allProfiles.filter { it.startsWith(PROFILE_PREFIX) && it !in live }
 
     /**
      * Whether the account syncs with the hosted service the bundle talks to.

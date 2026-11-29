@@ -159,6 +159,9 @@ class AboutActivity : BaseActivity() {
                 "AmbilWarna", null, "https://github.com/yukuku/ambilwarna",
                 "Yuku", R.string.about_license_info_no_warranty, "apache2.html"
         ), ComponentInfo(
+                "AndroidX WebKit", "1.11.0", "https://developer.android.com/jetpack/androidx/releases/webkit",
+                "The Android Open Source Project", R.string.about_license_info_no_warranty, "apache2.html"
+        ), ComponentInfo(
                 "Apache Commons", null, "http://commons.apache.org/",
                 "Apache Software Foundation", R.string.about_license_info_no_warranty, "apache2.html"
         ), ComponentInfo(

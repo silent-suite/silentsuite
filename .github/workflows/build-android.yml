@@ -866,8 +866,8 @@ jobs:
             fi
           done
           test -s build/privacy-evidence/dependencies/release-runtime.txt
-          if grep -q 'androidx.webkit' build/privacy-evidence/dependencies/release-runtime.txt; then
-            echo "::error::the release classpath carries androidx.webkit; it is a debug-only dependency" >&2
+          if ! grep -Eq '^[+\\]--- androidx\.webkit:webkit:1\.11\.0( \(\*\))?$' build/privacy-evidence/dependencies/release-runtime.txt; then
+            echo "::error::the release classpath must resolve androidx.webkit:webkit to 1.11.0" >&2
             exit 1
           fi
           ls -l "${debug_apk[0]}" app/build/outputs/apk/release/*.apk
