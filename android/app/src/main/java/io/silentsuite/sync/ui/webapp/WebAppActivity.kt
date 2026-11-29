@@ -37,6 +37,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.silentsuite.sync.App
+import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.R
 import io.silentsuite.sync.ui.BaseActivity
 import io.silentsuite.sync.ui.ExactAccountIdentity
@@ -295,5 +296,9 @@ class WebAppActivity : BaseActivity() {
         @VisibleForTesting
         @Volatile
         internal var assetsOverride: AssetManager? = null
+            set(value) {
+                check(BuildConfig.DEBUG)
+                field = value
+            }
     }
 }

@@ -54,7 +54,10 @@ internal class WebCalendar private constructor(private val context: Context) {
     private val profiles = WebCalendarProfiles(ledger::read, ledger::save, accounts, ::closeViews)
     private val listener = OnAccountsUpdateListener { reconcileRows() }
 
-    fun bundle(): WebAppBundle? = WebAppBundle.load(WebAppActivity.assetsOverride ?: context.assets)
+    fun bundle(): WebAppBundle? {
+        val fixture = if (BuildConfig.DEBUG) WebAppActivity.assetsOverride else null
+        return WebAppBundle.load(fixture ?: context.assets)
+    }
 
     fun availability(row: ExactAccountIdentity, bundle: WebAppBundle? = bundle()): Availability =
         webCalendarOperation(Availability.UNAVAILABLE) {
