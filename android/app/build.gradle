@@ -70,10 +70,10 @@ android {
         includeInBundle = false
     }
 
-    // Debug builds carry the bundled web app when it has been built
-    // (apps/web/android-bundle/build.mjs writes it there); release builds never do.
+    // This throwaway branch also packages the bundle in release for the F-Droid experiment.
     sourceSets {
         debug.assets.srcDirs += rootProject.file('../apps/web/android-bundle/dist')
+        release.assets.srcDirs += rootProject.file('../apps/web/android-bundle/dist')
     }
 
 

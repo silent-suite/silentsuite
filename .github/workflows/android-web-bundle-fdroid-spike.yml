@@ -1,0 +1,142 @@
+name: Android web bundle F-Droid spike
+
+on:
+  push:
+    branches: [spike/android-web-bundle-fdroid-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-bundle:
+    if: github.ref == 'refs/heads/spike/android-web-bundle-fdroid-build'
+    name: Build bundle (${{ matrix.producer }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - producer: ubuntu
+          - producer: debian
+            image: debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install tools in the slim container
+        if: matrix.producer == 'debian'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git xz-utils
+
+      - name: Checkout the experiment commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build with a fresh Node and pnpm installation
+        env:
+          PRODUCER: ${{ matrix.producer }}
+        run: |
+          if [[ "$PRODUCER" == debian ]]; then
+            build_home="$(mktemp -d)"
+            chown -R nobody:nogroup "$GITHUB_WORKSPACE" "$build_home"
+            runuser -u nobody -- env HOME="$build_home" bash scripts/android-web-bundle-spike/build-bundle.sh
+          else
+            bash scripts/android-web-bundle-spike/build-bundle.sh
+          fi
+
+      - name: Save the bundle for comparison
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: spike-bundle-${{ matrix.producer }}-${{ github.sha }}
+          path: apps/web/android-bundle/dist/webapp/
+          if-no-files-found: error
+          retention-days: 7
+
+  compare-producers:
+    name: Compare the Ubuntu and Debian bundles
+    needs: build-bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout the comparison script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download both producer bundles
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: spike-bundle-*-${{ github.sha }}
+          path: producer-bundles
+
+      - name: Compare every bundle file
+        run: |
+          python3 scripts/android-web-bundle-spike/compare-bundles.py \
+            "producer-bundles/spike-bundle-ubuntu-$GITHUB_SHA" \
+            "producer-bundles/spike-bundle-debian-$GITHUB_SHA"
+
+  build-fdroid:
+    if: github.ref == 'refs/heads/spike/android-web-bundle-fdroid-build'
+    name: Build the F-Droid recipe
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout the experiment commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run fdroid build inside the official fdroiddata CI image
+        run: |
+          mkdir "$RUNNER_TEMP/fdroid"
+          docker run --rm \
+            --env SOURCE_SHA="$GITHUB_SHA" \
+            --volume "$RUNNER_TEMP/fdroid:/experiment" \
+            --mount "type=bind,source=$PWD/scripts/android-web-bundle-spike/build-fdroid.sh,target=/build-fdroid.sh,readonly" \
+            --entrypoint /bin/bash \
+            registry.gitlab.com/fdroid/fdroidserver:buildserver-trixie@sha256:1ea8bef1820bff06c2974e31b4fc4c79c364cd24231b86e71fa4b926797e0dac \
+            /build-fdroid.sh
+
+      - name: Save the unsigned experiment APK for the comparison job
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: spike-fdroid-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/fdroid/tmp/io.silentsuite.android_39.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  compare-fdroid:
+    name: Compare the APK web assets with both producer bundles
+    needs: [build-bundle, build-fdroid]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout the comparison script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download both producer bundles
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: spike-bundle-*-${{ github.sha }}
+          path: producer-bundles
+
+      - name: Download the unsigned experiment APK
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: spike-fdroid-unsigned-${{ github.sha }}
+          path: recipe-output
+
+      - name: Compare every bundled web asset
+        run: |
+          python3 scripts/android-web-bundle-spike/compare-bundles.py \
+            "producer-bundles/spike-bundle-ubuntu-$GITHUB_SHA" \
+            "producer-bundles/spike-bundle-debian-$GITHUB_SHA" \
+            --apk recipe-output/io.silentsuite.android_39.apk
