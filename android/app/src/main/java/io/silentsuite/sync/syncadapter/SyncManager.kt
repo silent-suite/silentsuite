@@ -161,10 +161,11 @@ constructor(protected val context: Context, protected val account: Account, prot
 
             var itemList: ItemListResponse?
             // Read before any upload, so a destination that cannot say whether it is complete fails here.
-            replaying = replayFromStart()
-            var stoken = if (replaying) null else synchronized(etebaseLocalCache) {
+            val sharedToken = synchronized(etebaseLocalCache) {
                 etebaseLocalCache.collectionLoadStoken(cachedCollection.col.uid)
             }
+            replaying = replayFromStart(sharedToken)
+            var stoken = if (replaying) null else sharedToken
             // Push local changes
             var chunkPushItems: List<PushItem>
             do {
@@ -220,8 +221,9 @@ constructor(protected val context: Context, protected val account: Account, prot
             syncPhase = R.string.sync_phase_post_processing
             Logger.log.info("Sync phase: " + context.getString(syncPhase))
             postProcess()
-            // Only a listing from the start that reached its done page completes a replay.
-            if (replaying && itemList?.isDone == true) onReplayCompleted()
+            if (Thread.interrupted())
+                throw InterruptedException()
+            completeAppliedListing(itemList?.isDone, stoken, ::onListingCompleted)
 
             if (numDiscarded > 0) {
                 notifyDiscardedChange()
@@ -568,12 +570,20 @@ constructor(protected val context: Context, protected val account: Account, prot
     @Throws(CalendarStorageException::class, ContactsStorageException::class)
     protected open fun replayFromStart(): Boolean = false
 
+    protected open fun replayFromStart(sharedToken: String?): Boolean = replayFromStart()
+
     /**
      * Whether a server deletion [item] is left unapplied and uncached because a local change of that
      * entry is still to be uploaded. Off by default.
      */
     @Throws(CalendarStorageException::class, ContactsStorageException::class)
     protected open fun keepsLocalChange(item: Item): Boolean = false
+
+    /** Called after an actual listing has reached its done page and post-processing succeeded. */
+    protected open fun onListingCompleted(token: String?) {
+        if (replaying)
+            onReplayCompleted()
+    }
 
     /** Called once a listing from the start has reached its done page and post-processing succeeded. */
     @Throws(CalendarStorageException::class, ContactsStorageException::class)
@@ -607,4 +617,9 @@ constructor(protected val context: Context, protected val account: Account, prot
         private val MAX_FETCH = 50
         private val MAX_PUSH = 30
     }
+}
+
+internal fun completeAppliedListing(done: Boolean?, token: String?, onComplete: (String?) -> Unit) {
+    if (done == true)
+        onComplete(token)
 }

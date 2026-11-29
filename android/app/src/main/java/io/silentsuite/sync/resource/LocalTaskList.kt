@@ -32,6 +32,7 @@ class LocalTaskList private constructor(
 
         /** Holds [POPULATED] once one complete listing has filled this task list row. */
         private const val COLUMN_POPULATED = TaskLists.SYNC1
+        private const val COLUMN_APPLIED_TOKEN = TaskLists.SYNC2
 
         /**
          * A task list row created later (the tasks app was reinstalled or switched, or its data was
@@ -75,14 +76,21 @@ class LocalTaskList private constructor(
     fun update(cachedCollection: CachedCollection, updateColor: Boolean) =
             update(valuesFromCachedCollection(cachedCollection, updateColor))
 
-    /** Whether one complete listing has filled this task list row. */
-    fun populated(): Boolean =
-        provider.client.query(taskListSyncUri(), arrayOf(COLUMN_POPULATED), null, null, null)?.use { cursor ->
-            cursor.moveToNext() && cursor.getString(0) == POPULATED
-        } ?: false
+    internal fun completedListing(): TaskListListing =
+        provider.client.query(taskListSyncUri(), arrayOf(COLUMN_POPULATED, COLUMN_APPLIED_TOKEN),
+            null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst())
+                throw CalendarStorageException("The task list no longer exists")
+            TaskListListing(cursor.getString(0) == POPULATED, cursor.getString(1))
+        } ?: throw CalendarStorageException("Couldn't read the task list's last complete listing")
 
-    fun markPopulated() {
-        update(ContentValues(1).apply { put(COLUMN_POPULATED, POPULATED) })
+    internal fun markListingCompleted(token: String?) {
+        val values = ContentValues(2).apply {
+            put(COLUMN_POPULATED, POPULATED)
+            put(COLUMN_APPLIED_TOKEN, token)
+        }
+        if (update(values) != 1)
+            throw CalendarStorageException("Couldn't record the task list's complete listing")
     }
 
     /** Whether the task [id] has a local change or deletion that isn't uploaded yet. */
@@ -137,4 +145,8 @@ class LocalTaskList private constructor(
                 LocalTaskList(account, provider, id)
 
     }
+}
+
+internal data class TaskListListing(val populated: Boolean, val token: String?) {
+    fun needsReplay(sharedToken: String?): Boolean = !populated || token == null || token != sharedToken
 }
