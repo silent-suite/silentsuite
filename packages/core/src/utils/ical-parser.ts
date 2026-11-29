@@ -789,13 +789,13 @@ function retainedEventContent(event: VEvent): { properties: string[]; components
 }
 
 /**
- * A VCALENDAR item's VEVENTs: `main` is the event itself (the first VEVENT without RECURRENCE-ID,
- * else the first VEVENT), as text for {@link parseVEvent}. `overrides` are the other VEVENTs with
+ * A VCALENDAR item's VEVENTs or VTODOs: `main` is the event itself (the first VEVENT without RECURRENCE-ID,
+ * else the first component), as text for its parser. `overrides` are the other VEVENTs with
  * the same UID and a RECURRENCE-ID (changed occurrences of the series), `vtimezones` the item's
  * VTIMEZONE blocks; both as unfolded lines, only when valid to keep. Null when `ical` is not a
  * VCALENDAR or not well formed, so callers read it as before.
  */
-export function splitCalendarItem(ical: string): { main: string; overrides: string[][]; vtimezones: string[][] } | null {
+export function splitCalendarItem(ical: string, type: 'VEVENT' | 'VTODO' = 'VEVENT'): { main: string; overrides: string[][]; vtimezones: string[][] } | null {
   const all = unfoldLines(ical.trimStart()).split(/\r?\n/).filter((l) => l.length > 0);
   if (!/^BEGIN:VCALENDAR\s*$/i.test(all[0] ?? '')) return null;
   const blocks: string[][] = [];
@@ -818,15 +818,15 @@ export function splitCalendarItem(ical: string): { main: string; overrides: stri
   if (depth !== 0) return null;
 
   const named = (name: string) => blocks.filter((b) => b[0]!.toUpperCase() === `BEGIN:${name}`);
-  const events = named('VEVENT');
-  const main = events.find((b) => topLevelProperty(b, 'RECURRENCE-ID') === undefined) ?? events[0];
+  const components = named(type);
+  const main = components.find((b) => topLevelProperty(b, 'RECURRENCE-ID') === undefined) ?? components[0];
   if (!main) return null;
   const uid = topLevelProperty(main, 'UID')?.value;
   const overrides = uid
-    ? events.filter((b) => b !== main
+    ? components.filter((b) => b !== main
       && topLevelProperty(b, 'UID')?.value === uid
       && topLevelProperty(b, 'RECURRENCE-ID') !== undefined
-      && isRetainableComponent(b, TODO_FORBIDDEN_COMPONENTS, 'VEVENT'))
+      && isRetainableComponent(b, TODO_FORBIDDEN_COMPONENTS, type))
     : [];
   const vtimezones = named('VTIMEZONE').filter((b) => isRetainableComponent(b, TODO_FORBIDDEN_COMPONENTS, 'VTIMEZONE'));
   return { main: main.join('\r\n'), overrides, vtimezones };
@@ -845,10 +845,25 @@ export function topLevelProperty(block: readonly string[], name: string): { para
   return undefined;
 }
 
-/** A kept top-level component (`top`: VEVENT or VTIMEZONE), checked again and folded; null if invalid. */
-export function generateRetainedComponent(block: readonly string[], top: 'VEVENT' | 'VTIMEZONE'): string | null {
+/** A kept top-level component (`top`: VEVENT, VTODO or VTIMEZONE), checked again and folded; null if invalid. */
+export function generateRetainedComponent(block: readonly string[], top: 'VEVENT' | 'VTODO' | 'VTIMEZONE'): string | null {
   if (!isRetainableComponent(block, TODO_FORBIDDEN_COMPONENTS, top)) return null;
   return block.map(foldRetainedLine).join('\r\n');
+}
+
+/** Write only additional task occurrences that belong to the recurrence as serialized. */
+export function generateRetainedTodoOverrides(writtenTodo: string, blocks: string[][]): string[] {
+  const master = unfoldLines(writtenTodo).split('\r\n');
+  const uid = topLevelProperty(master, 'UID')?.value;
+  const start = topLevelProperty(master, 'DTSTART');
+  if (!uid || !start || !(topLevelProperty(master, 'RRULE') || topLevelProperty(master, 'RDATE'))) return [];
+  const startForm = retainedDateForm(start.value, start.params);
+  return blocks.flatMap((block) => {
+    const written = generateRetainedComponent(block, 'VTODO');
+    if (!written || topLevelProperty(block, 'UID')?.value !== uid) return [];
+    const slot = topLevelProperty(block, 'RECURRENCE-ID');
+    return slot && recurrenceIdMatchesStart(slot.value, slot.params, startForm) ? [written] : [];
+  });
 }
 
 /** Fold a logical content line at code-point boundaries without validating its content:

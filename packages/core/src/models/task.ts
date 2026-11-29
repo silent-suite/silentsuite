@@ -1,4 +1,4 @@
-import { parseVTodo, generateVTodo } from '../utils/ical-parser.js';
+import { parseVTodo, generateVTodo, splitCalendarItem, generateRetainedComponent, generateRetainedTodoOverrides } from '../utils/ical-parser.js';
 import type { VTodo } from '../utils/ical-parser.js';
 import { resolveTimeZone, wallTimeToInstant } from '../utils/zoned-time.js';
 import type { Priority } from './types.js';
@@ -50,6 +50,8 @@ export interface Task {
   /** Unsupported VTODO subcomponents such as VALARM, one array of logical
    *  lines per block, kept opaque across edits (WEBX-03). Absent when none. */
   unknownComponents?: string[][];
+  vtimezones?: string[][];
+  overrides?: string[][];
   listId?: string;
   created_at: Date;
   updated_at: Date;
@@ -269,7 +271,8 @@ export function toVTodo(task: Task): string {
  * Parse an iCalendar VTODO string into a Task.
  */
 export function fromVTodo(vtodoStr: string): Task {
-  const vtodo = parseVTodo(vtodoStr);
+  const item = splitCalendarItem(vtodoStr, 'VTODO');
+  const vtodo = parseVTodo(item?.main ?? vtodoStr);
   const now = new Date();
 
   const start = vtodo.dtstart ? taskICalDateFromProperty(vtodo.dtstart, vtodo.dtstartParams) : null;
@@ -302,6 +305,8 @@ export function fromVTodo(vtodoStr: string): Task {
     ...(vtodo.unknownComponents && vtodo.unknownComponents.length > 0
       ? { unknownComponents: vtodo.unknownComponents.map((block) => [...block]) }
       : {}),
+    ...(item?.vtimezones.length ? { vtimezones: item.vtimezones } : {}),
+    ...(item?.overrides.length ? { overrides: item.overrides } : {}),
     created_at: vtodo.created ? parseICalDateValue(vtodo.created) : now,
     updated_at: vtodo.lastModified ? parseICalDateValue(vtodo.lastModified) : now,
   };
@@ -317,7 +322,12 @@ export function serializeTask(task: Task): string {
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//SilentSuite//EN',
+    ...(task.vtimezones ?? []).flatMap((block) => {
+      const zone = generateRetainedComponent(block, 'VTIMEZONE');
+      return zone ? [zone] : [];
+    }),
     vtodo,
+    ...(task.overrides?.length ? generateRetainedTodoOverrides(vtodo, task.overrides) : []),
     'END:VCALENDAR',
   ].join('\r\n');
 }
