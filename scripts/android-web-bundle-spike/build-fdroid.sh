@@ -42,6 +42,8 @@ recipe = yaml.safe_load(Path("metadata-upstream.yml").read_text())
 latest = recipe["Builds"][-1]
 assert latest["versionCode"] == 38 and latest["versionName"] == "0.5.21-beta.2"
 latest.update(commit=source, versionName="0.5.22-beta", versionCode=39)
+# PyYAML reads bare "yes" as a boolean. F-Droid expects the literal Gradle mode.
+latest["gradle"] = ["yes"]
 # The image provisioning removes xz-utils. The verified Node tarball needs it.
 latest["sudo"].append("apt-get install -y xz-utils")
 latest["build"].append("(cd ../.. && bash scripts/android-web-bundle-spike/build-bundle.sh)")
