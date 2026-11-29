@@ -16,7 +16,8 @@ curl --fail --silent --show-error --location --retry 3 \
 printf '%s  %s\n' cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8 \
   "$tools_dir/$node_tarball" | sha256sum --check --strict
 tar -xJf "$tools_dir/$node_tarball" -C "$tools_dir"
-export PATH="$tools_dir/${node_tarball%.tar.xz}/bin:$PATH"
+node_bin="$tools_dir/${node_tarball%.tar.xz}/bin"
+export PATH="$node_bin:$PATH"
 test "$(node --version)" = "v$node_version"
 
 pnpm_release="$(node -p 'require("./package.json").packageManager')"
@@ -26,7 +27,7 @@ curl --fail --silent --show-error --location --retry 3 \
 printf '%s  %s\n' 7e8a946108e7baab119e51d27c24d6178b46545422643dbc91e34e2f1ee32e0f \
   "$tools_dir/pnpm.tgz" | sha256sum --check --strict
 tar -xzf "$tools_dir/pnpm.tgz" -C "$tools_dir"
-export PATH="$tools_dir/package/bin:$PATH"
+ln -s "$tools_dir/package/bin/pnpm.cjs" "$node_bin/pnpm"
 test "$(pnpm --version)" = "${pnpm_release#pnpm@}"
 
 # All three builds start with a new store and use the same workspace lockfile.
