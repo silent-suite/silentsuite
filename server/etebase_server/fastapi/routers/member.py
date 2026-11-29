@@ -1,6 +1,5 @@
 import typing as t
 
-from django.db import transaction
 from django.db.models import QuerySet
 from fastapi import APIRouter, Depends, status
 
@@ -102,7 +101,7 @@ def member_patch(
     data: CollectionMemberModifyAccessLevelIn,
     instance: models.CollectionMember = Depends(get_member),
 ):
-    with transaction.atomic():
+    with models.stoken_write_transaction():
         # We only allow updating accessLevel
         if instance.accessLevel != data.accessLevel:
             instance.stoken = models.Stoken.objects.create()
