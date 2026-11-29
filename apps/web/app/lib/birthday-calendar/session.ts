@@ -73,7 +73,7 @@ async function refreshCalendarsAfterWrite(origin: Origin): Promise<void> {
   const events = []
   for (const item of items) {
     try {
-      events.push({ ...deserializeCalendarEvent(item.content), id: item.uid, calendarId: item.collectionUid })
+      events.push({ ...deserializeCalendarEvent(item.content), id: item.uid, calendarId: item.collectionUid, ...(item.revision ? { revision: item.revision } : {}) })
     } catch {
       // An item that does not parse is left out; it must not hide the others.
     }

@@ -1,9 +1,10 @@
 'use client'
 
+import { recordSyncOutcome } from '@/app/lib/sync-activity'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { normalizeServerUrl } from '@/app/lib/server-url'
-import { canDeleteCollection } from '@/app/lib/collection-access'
+import { canDeleteCollection, canWriteCollection } from '@/app/lib/collection-access'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
 import { projectBirthdayMarkers, resetBirthdayMarkers } from '@/app/lib/birthday-calendar/markers'
 import type {
@@ -11,6 +12,7 @@ import type {
   CollectionType,
   ItemMeta,
   SyncChangeEvent,
+  ScopedCalendarItems,
 } from '@silentsuite/core'
 import {
   enqueue,
@@ -54,7 +56,7 @@ import {
   readLogoutGeneration,
   releaseLogoutGeneration,
 } from '@/app/lib/account-epoch'
-import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard } from '@/app/lib/offline-queue-account'
+import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard, isOfflineQueueBoundaryCancellation } from '@/app/lib/offline-queue-account'
 
 /**
  * Holds live Etebase SDK objects (Account, Collections, Items, SyncEngine).
@@ -104,6 +106,30 @@ type EtebaseCore = typeof import('@silentsuite/core')
 
 /** `revision` is paired from the same SDK item as `content` by core `savedRevisionOf` (#744); null when unknown. */
 type CachedContentItem = { uid: string; content: string; collectionUid: string; meta?: ItemMeta; revision: string | null }
+
+interface ScopedCalendarRequest {
+  masterUid: string
+  tempUid?: string
+  baseRevision: string
+  sourceCalendarUid: string
+  targetCalendarUid: string
+  masterContent: string
+  copyContent: string
+  intent: string
+}
+
+type ScopedCalendarResult =
+  | { kind: 'saved'; master: CachedContentItem; copy: CachedContentItem; moveUnconfirmed: boolean; previousIntent?: true }
+  | { kind: 'retry-online' | 'conflict' | 'failed' | 'unconfirmed' }
+
+interface ScopedCalendarProgress {
+  busy: boolean
+  pending?: { prepared: ScopedCalendarItems; request: ScopedCalendarRequest }
+  completedRevision?: string
+}
+
+const scopedCalendarProgress = new WeakMap<object, { epoch: number; items: Map<string, ScopedCalendarProgress> }>()
+
 
 /** One visible domain reaching a terminal state during initial restore. */
 export type InitialVisibleDomainKey = VisibleCollectionTypeKey
@@ -234,7 +260,7 @@ async function startSyncEngine(
   const engine = new core.SyncEngine({
     serverUrl,
     pollIntervalMs: 30_000,
-  })
+  }, success => recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed'))
 
   try {
     return await trackAndStartSyncEngine(engine, account, collections, accountEpoch, diagnostics)
@@ -265,7 +291,9 @@ async function trackAndStartSyncEngine(
   })
 
   diagnostics?.startPhase('syncEngineStart')
-  await engine.start(account)
+  await engine.start(account, diagnostics ? (success: boolean) => {
+    if (!success) recordSyncOutcome(accountEpoch, 'sync_init_failed')
+  } : undefined)
   if (!isCurrentAccountEpoch(accountEpoch)) {
     engine.stop()
     return null
@@ -2562,6 +2590,9 @@ interface EtebaseActions {
     },
   ) => Promise<'remote' | 'queued' | false>
 
+  /** Commit a recurring-series edit in its source collection, then move the saved copy if needed. */
+  saveScopedCalendarEdit: (request: ScopedCalendarRequest) => Promise<ScopedCalendarResult>
+
   /**
    * Move an existing item to another concrete collection by recreating it there.
    * Returns the new item UID, or the original UID if the target is unchanged.
@@ -2577,7 +2608,7 @@ interface EtebaseActions {
      * #744 §9: remove the source only at `sourceRevision`. On a conflict the copy is
      * taken back; offline, the source delete is admitted only conditionally.
      */
-    options?: { sourceRevision?: string; offlineAllowed?: boolean },
+    options?: { sourceRevision?: string; offlineAllowed?: boolean; suppressErrorToast?: boolean; onSaved?: (etag: string) => void },
   ) => Promise<string | null>
 
   /**
@@ -4213,6 +4244,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       newCache.set(itemUid, updated)
       set({ itemCache: newCache })
       assertCurrentAccountEpoch(accountEpoch)
+      if (type === 'calendar' && options?.onSaved) {
+        const revision = core.savedRevisionOf(updated)
+        if (revision) options.onSaved(revision)
+      }
       if (type === 'notes') {
         // A confirmed online save supersedes queued offline edits of this note;
         // replaying them later would resurrect the older cached body.
@@ -4239,7 +4274,139 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
   },
 
-  moveItem: async (type: CollectionTypeKey, itemUid: string, content: string, targetCollectionUid: string, sourceCollectionUid?: string, meta?: ItemMeta, options?: { sourceRevision?: string; offlineAllowed?: boolean }) => {
+  saveScopedCalendarEdit: async (request) => {
+    const { account, accountFingerprint } = get()
+    const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+    if (!account || !guard) return { kind: 'failed' }
+    if (!navigator.onLine) return { kind: 'retry-online' }
+    const { masterUid } = request
+    let scope = scopedCalendarProgress.get(account)
+    if (!scope || scope.epoch !== guard.accountEpoch) {
+      scope = { epoch: guard.accountEpoch, items: new Map() }
+      scopedCalendarProgress.set(account, scope)
+    }
+    const progress = scope.items.get(masterUid) ?? { busy: false }
+    if (progress.busy) return { kind: 'failed' }
+    if (progress.completedRevision === request.baseRevision) return { kind: 'conflict' }
+    progress.busy = true
+    scope.items.set(masterUid, progress)
+
+    const assertGuard = () => assertOfflineQueueAccountGuard(guard, get())
+    const hasOutstanding = async (write: ScopedCalendarRequest): Promise<boolean> => {
+      const uids = [write.masterUid, ...(write.tempUid ? [write.tempUid] : [])]
+      const entries = await Promise.all(uids.map((itemUid) => readOutstanding({ collectionType: 'calendar', itemUid }, guard)))
+      assertGuard()
+      return entries.some((matches) => matches.length > 0)
+    }
+
+    try {
+      const pending = progress.pending
+      const write = pending?.request ?? request
+      const current = get()
+      const source = resolveCollection(current.collections, 'calendar', write.sourceCalendarUid)
+      const target = () => resolveCollection(get().collections, 'calendar', write.targetCalendarUid)
+      if (!source || current.itemCollectionMap.get(masterUid) !== source.uid) return { kind: 'conflict' }
+      const core = await import('@silentsuite/core')
+      assertGuard()
+
+      let prepared = pending?.prepared
+      let saved: Awaited<ReturnType<typeof core.commitScopedCalendarItems>> | undefined
+      const reconcile = async (attempt: ScopedCalendarItems) => {
+        try {
+          assertGuard()
+          const result = await core.reconcileScopedCalendarItems(account, source, attempt)
+          assertGuard()
+          return result
+        } catch (err) {
+          assertGuard()
+          return { kind: 'unconfirmed' } as const
+        }
+      }
+      const sameIntent = write.baseRevision === request.baseRevision && write.intent === request.intent
+      if (prepared) {
+        const recovered = await reconcile(prepared)
+        if (recovered.kind === 'saved') saved = recovered
+        else if (recovered.kind !== 'retry' || !sameIntent) return { kind: 'unconfirmed' }
+      }
+      if (!saved) {
+        if (!canWriteCollection(source) || !canWriteCollection(target())) return { kind: 'failed' }
+        const master = get().itemCache.get(masterUid)
+        if (!master || master.isDeleted || !knownRevision(write.baseRevision)) return { kind: 'conflict' }
+        if (!prepared) {
+          prepared = await core.prepareScopedCalendarItems(account, source, master, write.baseRevision, write.masterContent, write.copyContent)
+        }
+        try {
+          if (await hasOutstanding(write)) return { kind: 'retry-online' }
+        } catch (err) {
+          assertGuard()
+          return { kind: 'retry-online' }
+        }
+        assertGuard()
+        if (!navigator.onLine) return { kind: 'retry-online' }
+        const liveSource = resolveCollection(get().collections, 'calendar', write.sourceCalendarUid)
+        if (!canWriteCollection(liveSource) || !canWriteCollection(target())) return { kind: 'failed' }
+        if (get().itemCollectionMap.get(masterUid) !== source.uid) return { kind: 'conflict' }
+
+        saved = await core.commitScopedCalendarItems(account, source, prepared)
+        assertGuard()
+        if (saved.kind === 'unconfirmed' || (pending && saved.kind !== 'saved')) {
+          progress.pending = { prepared, request: write }
+          const recovered = await reconcile(prepared)
+          if (recovered.kind !== 'saved') return { kind: 'unconfirmed' }
+          saved = recovered
+        }
+      }
+
+      if (saved.kind !== 'saved') return { kind: saved.kind === 'conflict' ? 'conflict' : 'failed' }
+      progress.pending = undefined
+      progress.completedRevision = write.baseRevision
+      const itemCache = new Map(get().itemCache)
+      const itemTypeMap = new Map(get().itemTypeMap)
+      const itemCollectionMap = new Map(get().itemCollectionMap)
+      for (const item of [saved.master, saved.copy]) {
+        itemCache.set(item.uid, item)
+        itemTypeMap.set(item.uid, 'calendar')
+        itemCollectionMap.set(item.uid, source.uid)
+      }
+      set({ itemCache, itemTypeMap, itemCollectionMap })
+      assertGuard()
+
+      const master = { uid: saved.master.uid, content: write.masterContent, collectionUid: source.uid, revision: core.savedRevisionOf(saved.master) }
+      const copy = { uid: saved.copy.uid, content: write.copyContent, collectionUid: source.uid, revision: core.savedRevisionOf(saved.copy) }
+      const destination = target()
+      let moveUnconfirmed = destination?.uid !== source.uid
+      if (moveUnconfirmed && copy.revision && navigator.onLine && canWriteCollection(destination)) {
+        try {
+          let destinationRevision: string | null = null
+          const movedUid = await get().moveItem('calendar', copy.uid, copy.content, destination.uid, source.uid, undefined, {
+            sourceRevision: copy.revision,
+            offlineAllowed: false,
+            suppressErrorToast: true,
+            onSaved: (etag) => { destinationRevision = etag },
+          })
+          assertGuard()
+          if (movedUid) {
+            copy.uid = movedUid
+            copy.revision = destinationRevision
+            copy.collectionUid = destination.uid
+            moveUnconfirmed = false
+          }
+        } catch (err) {
+          assertGuard()
+          logger.warn('[etebase-store] Scoped calendar move failed', getSafeErrorDetails(err))
+        }
+      }
+      return { kind: 'saved', master, copy, moveUnconfirmed, ...(!sameIntent ? { previousIntent: true } : {}) }
+    } catch (err) {
+      if (!isOfflineQueueBoundaryCancellation(err)) logger.warn('[etebase-store] Scoped calendar edit failed', getSafeErrorDetails(err))
+      return { kind: 'failed' }
+    } finally {
+      progress.busy = false
+      if (!progress.pending && !progress.completedRevision) scope.items.delete(masterUid)
+    }
+  },
+
+  moveItem: async (type: CollectionTypeKey, itemUid: string, content: string, targetCollectionUid: string, sourceCollectionUid?: string, meta?: ItemMeta, options?: { sourceRevision?: string; offlineAllowed?: boolean; suppressErrorToast?: boolean; onSaved?: (etag: string) => void }) => {
     const sourceRevision = options?.sourceRevision
     const accountEpoch = getAccountEpoch()
     const { account, collections, itemCache, itemCollectionMap, accountFingerprint } = get()
@@ -4268,7 +4435,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       let keepSourceUntilQueuedDelete = false
 
       const moveFailed = (): null => {
-        showErrorToast(`Failed to move ${collectionItemNoun(type).replace(/s$/, '')}. Please try again.`)
+        if (!options?.suppressErrorToast) showErrorToast(`Failed to move ${collectionItemNoun(type).replace(/s$/, '')}. Please try again.`)
         return null
       }
       // #744 §13: a failed conditional move takes its copy back, only at the copy's own
@@ -4364,11 +4531,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       newCollectionMap.set(created.uid, targetCollection.uid)
       assertCurrentAccountEpoch(accountEpoch)
       set({ itemCache: newCache, itemTypeMap: newTypeMap, itemCollectionMap: newCollectionMap })
+      assertCurrentAccountEpoch(accountEpoch)
+      const revision = core.savedRevisionOf(created)
+      if (revision) options?.onSaved?.(revision)
       return created.uid
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return null
       console.error(`[etebase-store] Failed to move ${type} item`, getSafeErrorDetails(err))
-      showErrorToast(`Failed to move ${collectionItemNoun(type).replace(/s$/, '')}. Please try again.`)
+      if (!options?.suppressErrorToast) showErrorToast(`Failed to move ${collectionItemNoun(type).replace(/s$/, '')}. Please try again.`)
       return null
     }
   },

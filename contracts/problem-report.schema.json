@@ -30,9 +30,35 @@
         "error_codes": { "type": "array", "maxItems": 10, "uniqueItems": true, "items": { "type": "string" } },
         "fields": { "type": "object" }
       }
+    },
+    "activity_log": {
+      "type": "object", "additionalProperties": false,
+      "required": ["version", "entries"],
+      "properties": {
+        "version": { "const": 1 },
+        "entries": {
+          "type": "array", "minItems": 1, "maxItems": 128,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["hours_ago", "code", "app_version", "count"],
+            "properties": {
+              "hours_ago": { "type": "integer", "minimum": 0, "maximum": 167 },
+              "code": { "$ref": "#/$defs/webActivityCode" },
+              "app_version": { "type": "string", "pattern": "^[A-Za-z0-9._+-]{1,32}$" },
+              "count": { "type": "integer", "minimum": 1, "maximum": 255 }
+            }
+          }
+        }
+      }
     }
   },
   "allOf": [
+    {
+      "if": { "properties": { "surface": { "enum": ["android", "bridge"] } } },
+      "then": { "properties": { "activity_log": { "properties": { "entries": { "items": {
+        "properties": { "code": { "$ref": "#/$defs/commonActivityCode" } }
+      } } } } } }
+    },
     {
       "if": { "properties": { "surface": { "const": "web" } }, "required": ["diagnostics"] },
       "then": { "properties": { "diagnostics": { "properties": {
@@ -56,6 +82,10 @@
     }
   ],
   "$defs": {
+    "commonActivityCode": { "enum": ["sync_failed", "sync_recovered"] },
+    "webActivityCode": {
+      "enum": ["sync_failed", "sync_recovered", "sync_init_failed", "calendar_load_failed", "contacts_load_failed", "tasks_load_failed", "notes_load_failed"]
+    },
     "userText": {
       "type": "string",
       "pattern": "^[^\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F]*$"

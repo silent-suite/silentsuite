@@ -28,6 +28,7 @@ const coreMock = vi.hoisted(() => {
     pause = vi.fn()
     resume = vi.fn()
     syncNow = vi.fn(async () => {})
+    getStatus = vi.fn(() => 'synced' as const)
     constructor() {
       engineControl.instances.push(this)
     }

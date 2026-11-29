@@ -28,6 +28,7 @@ interface NewContact {
   birthday?: string | null
   birthdayIsText?: boolean
   photoUrl?: string | null
+  photoSourceLine?: string
   categories?: string[]
   favorite?: boolean
   unknownProperties?: string[]
@@ -98,6 +99,7 @@ function buildContact(input: NewContact, uid: string, now: Date): Contact {
     birthday: input.birthday ?? null,
     ...(input.birthdayIsText === true && input.birthday ? { birthdayIsText: true } : {}),
     photoUrl: input.photoUrl ?? null,
+    ...(input.photoSourceLine ? { photoSourceLine: input.photoSourceLine } : {}),
     categories: input.categories ?? [],
     favorite: input.favorite ?? false,
     ...(input.unknownProperties?.length ? { unknownProperties: input.unknownProperties } : {}),
@@ -578,6 +580,10 @@ export const useContactStore = create<ContactState & ContactActions>()(
           ? refusedLedger.serverBase
           : base
         const draft: StoredContact = { ...base, ...patch, updated_at: new Date(), revision: null }
+        if ('photoUrl' in patch) {
+          delete draft.photoSourceLine
+          delete draft.photoIsUri
+        }
         // A birthday set without its own type is a date: a text type read with
         // the previous value must not carry over to it.
         if ('birthday' in patch && !('birthdayIsText' in patch)) delete draft.birthdayIsText

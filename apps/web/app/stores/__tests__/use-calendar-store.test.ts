@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { useCalendarStore } from '../use-calendar-store'
+import { useCalendarStore, type StoredCalendarEvent } from '../use-calendar-store'
 import { parseVCalendar, serializeCalendarEvent, deserializeCalendarEvent } from '@silentsuite/core'
 import type { CalendarEvent } from '@silentsuite/core'
 import { expandEventsForRange } from '@/app/(app)/calendar/lib/calendar-grid-events'
@@ -18,6 +18,8 @@ const etebaseMock = vi.hoisted(() => ({
     createItemsBatch: vi.fn(),
     updateItem: vi.fn(),
     moveItem: vi.fn(),
+    saveScopedCalendarEdit: vi.fn(),
+    refreshCollection: vi.fn(),
     deleteItem: vi.fn(),
     itemCache: new Map<string, unknown>(),
     itemCollectionMap: new Map<string, string>(),
@@ -45,6 +47,8 @@ function resetStore() {
   etebaseMock.state.createItemsBatch.mockReset()
   etebaseMock.state.updateItem.mockReset()
   etebaseMock.state.moveItem.mockReset()
+  etebaseMock.state.saveScopedCalendarEdit.mockReset()
+  etebaseMock.state.refreshCollection.mockReset().mockResolvedValue([])
   etebaseMock.state.deleteItem.mockReset()
   etebaseMock.state.itemCache = new Map()
   etebaseMock.state.itemCollectionMap = new Map()
@@ -294,19 +298,33 @@ const F1_S = gapIcs([
 const lineOf = (ics: string, name: string) => ics.split('\r\n').find((l) => l.startsWith(name))
 const isoList = (events: Array<{ startDate: Date }>) => events.map((e) => e.startDate.toISOString())
 
-/** Seed one reloaded event as a cached remote item so updates reach updateItem. */
-function seedRemote(ics: string): CalendarEvent {
-  const event = deserializeCalendarEvent(ics)
+/** Seed one reloaded event with the revision it was read at. */
+function seedRemote(ics: string): StoredCalendarEvent {
+  const event = { ...deserializeCalendarEvent(ics), calendarId: 'cal-1', revision: 'seeded-revision' }
   etebaseMock.state.account = {}
   etebaseMock.state.itemCache = new Map([[event.id, {}]])
   etebaseMock.state.itemCollectionMap = new Map()
-  etebaseMock.state.updateItem.mockResolvedValue(undefined)
-  etebaseMock.state.createItem.mockResolvedValue('remote-copy')
+  etebaseMock.state.updateItem.mockImplementation(async (_type, _id, _content, options) => {
+    options?.onSaved?.('updated-revision')
+    return 'remote'
+  })
+  mockScopedAcknowledgement()
   useCalendarStore.setState({ events: [event] })
   return event
 }
+
+function mockScopedAcknowledgement(copyUid = 'remote-copy') {
+  etebaseMock.state.saveScopedCalendarEdit.mockImplementation(async (request) => ({
+    kind: 'saved',
+    master: { uid: request.masterUid, content: request.masterContent, collectionUid: request.sourceCalendarUid, revision: 'shortened-revision' },
+    copy: { uid: copyUid, content: request.copyContent, collectionUid: request.targetCalendarUid, revision: 'copy-revision' },
+    moveUnconfirmed: false,
+  }))
+}
+
 const lastUpdated = () => etebaseMock.state.updateItem.mock.calls.at(-1)![2] as string
 const lastCreated = () => etebaseMock.state.createItem.mock.calls.at(-1)![1] as string
+const lastScoped = () => etebaseMock.state.saveScopedCalendarEdit.mock.calls.at(-1)![0]
 
 describe('useCalendarStore gap-start DTSTART identity (#886 F1)', () => {
   beforeEach(() => {
@@ -353,7 +371,7 @@ describe('useCalendarStore gap-start DTSTART identity (#886 F1)', () => {
     const master = seedRemote(F1_G2)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Copy' }, 'this', new Date('2027-03-14T10:30:00Z'))
 
-    const copy = lastCreated()
+    const copy = lastScoped().copyContent
     expect(lineOf(copy, 'DTSTART')).toBe('DTSTART;TZID=America/Los_Angeles:20270314T023000')
     expect(deserializeCalendarEvent(copy).startDate.toISOString()).toBe('2027-03-14T10:30:00.000Z')
   })
@@ -362,10 +380,10 @@ describe('useCalendarStore gap-start DTSTART identity (#886 F1)', () => {
     const master = seedRemote(F1_G2)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Split' }, 'this_and_future', new Date('2027-03-14T10:30:00Z'))
 
-    const masterIcs = lastUpdated()
+    const masterIcs = lastScoped().masterContent
     expect(lineOf(masterIcs, 'RRULE')).toBe('RRULE:FREQ=WEEKLY;UNTIL=20270314T102959Z') // control: cutover just before the occurrence
     expect(lineOf(masterIcs, 'DTSTART')).toBe('DTSTART;TZID=America/Los_Angeles:20260308T023000')
-    const series = lastCreated()
+    const series = lastScoped().copyContent
     expect(lineOf(series, 'DTSTART')).toBe('DTSTART;TZID=America/Los_Angeles:20270314T023000')
     const range = { start: new Date('2027-03-10T00:00:00Z'), end: new Date('2027-03-25T00:00:00Z') }
     expect(isoList(expandEventsForRange([deserializeCalendarEvent(series)], range))).toEqual([
@@ -378,7 +396,7 @@ describe('useCalendarStore gap-start DTSTART identity (#886 F1)', () => {
     const master = seedRemote(F1_N)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Copy' }, 'this', new Date('2027-03-28T01:30:00Z'))
 
-    const copy = lastCreated()
+    const copy = lastScoped().copyContent
     expect(lineOf(copy, 'DTSTART')).toBe('DTSTART;TZID=America/Nuuk:20270327T233000')
     expect(deserializeCalendarEvent(copy).startDate.toISOString()).toBe('2027-03-28T01:30:00.000Z')
   })
@@ -388,9 +406,9 @@ describe('useCalendarStore gap-start DTSTART identity (#886 F1)', () => {
     const selected = new Date('2027-03-28T01:30:00Z')
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Split' }, 'this_and_future', selected)
 
-    const masterIcs = lastUpdated()
+    const masterIcs = lastScoped().masterContent
     expect(lineOf(masterIcs, 'RRULE')).toBe('RRULE:FREQ=WEEKLY;UNTIL=20270328T012959Z') // control: cutover just before the occurrence
-    const series = lastCreated()
+    const series = lastScoped().copyContent
     expect(lineOf(series, 'DTSTART')).toBe('DTSTART;TZID=America/Nuuk:20270327T233000')
     const range = { start: new Date('2027-03-01T00:00:00Z'), end: new Date('2027-04-30T00:00:00Z') }
     const masterStarts = isoList(expandEventsForRange([deserializeCalendarEvent(masterIcs)], range))
@@ -404,12 +422,12 @@ describe('useCalendarStore gap-start DTSTART identity (#886 F1)', () => {
     const master = seedRemote(F1_D)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Split' }, 'this_and_future', new Date('2027-03-28T01:30:00Z'))
 
-    const masterIcs = lastUpdated()
+    const masterIcs = lastScoped().masterContent
     expect(lineOf(masterIcs, 'RRULE')).toBe('RRULE:FREQ=DAILY;UNTIL=20270328T012959Z')
     const range = { start: new Date('2027-03-20T00:00:00Z'), end: new Date('2027-04-05T00:00:00Z') }
     const masterStarts = isoList(expandEventsForRange([deserializeCalendarEvent(masterIcs)], range))
     expect(masterStarts).toEqual(['2027-03-26T01:30:00.000Z', '2027-03-27T01:30:00.000Z'])
-    const seriesStarts = isoList(expandEventsForRange([deserializeCalendarEvent(lastCreated())], range))
+    const seriesStarts = isoList(expandEventsForRange([deserializeCalendarEvent(lastScoped().copyContent)], range))
     const union = [...masterStarts, ...seriesStarts]
     expect(union.filter((s) => s === '2027-03-27T01:30:00.000Z')).toHaveLength(1)
     expect(union.filter((s) => s === '2027-03-28T01:30:00.000Z')).toHaveLength(1)
@@ -421,7 +439,7 @@ describe('useCalendarStore gap-start DTSTART identity (#886 F1)', () => {
     const master = seedRemote(F1_D)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Split' }, 'this_and_future', new Date('2027-03-28T01:30:00Z'))
 
-    const series = lastCreated()
+    const series = lastScoped().copyContent
     expect(lineOf(series, 'DTSTART')).toBe('DTSTART;TZID=America/Nuuk:20270327T233000')
     const range = { start: new Date('2027-03-27T00:00:00Z'), end: new Date('2027-03-30T00:00:00Z') }
     expect(isoList(expandEventsForRange([deserializeCalendarEvent(series)], range))).toEqual([
@@ -436,22 +454,22 @@ describe('useCalendarStore gap-start DTSTART identity (#886 F1)', () => {
 
     const copyEvent = useCalendarStore.getState().events.find((e) => e.id !== master.id)!
     expect(copyEvent).not.toHaveProperty('startWallClock') // control
-    expect(lineOf(lastCreated(), 'DTSTART')).toBe('DTSTART;TZID=America/Nuuk:20270328T010000') // control: derived
-    expect(lineOf(lastUpdated(), 'DTSTART')).toBe('DTSTART;TZID=America/Nuuk:20260328T233000')
+    expect(lineOf(lastScoped().copyContent, 'DTSTART')).toBe('DTSTART;TZID=America/Nuuk:20270328T010000') // control: derived
+    expect(lineOf(lastScoped().masterContent, 'DTSTART')).toBe('DTSTART;TZID=America/Nuuk:20260328T233000')
   })
 
   it('row 13 (control): "this" at a later ordinary occurrence writes its ordinary wall clock', async () => {
     const master = seedRemote(F1_G2)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Copy' }, 'this', new Date('2026-03-22T09:30:00Z'))
 
-    expect(lineOf(lastCreated(), 'DTSTART')).toBe('DTSTART;TZID=America/Los_Angeles:20260322T023000')
+    expect(lineOf(lastScoped().copyContent, 'DTSTART')).toBe('DTSTART;TZID=America/Los_Angeles:20260322T023000')
   })
 
   it('row 14: "this" at the first occurrence writes the original gap DTSTART', async () => {
     const master = seedRemote(F1_G2)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'First' }, 'this', new Date('2026-03-08T10:30:00Z'))
 
-    expect(lineOf(lastCreated(), 'DTSTART')).toBe('DTSTART;TZID=America/Los_Angeles:20260308T023000')
+    expect(lineOf(lastScoped().copyContent, 'DTSTART')).toBe('DTSTART;TZID=America/Los_Angeles:20260308T023000')
   })
 
   it('row 15: "all" title-only and an end-only edit keep the original DTSTART', async () => {
@@ -640,28 +658,44 @@ describe('useCalendarStore.updateRecurringEvent', () => {
   it.each([
     ['this', 'remote-exception-item'],
     ['this_and_future', 'remote-future-item'],
-  ] as const)('keeps the new VEVENT UID stable after %s creates a new Etebase item', async (scope, remoteItemUid) => {
-    const master = makeRecurringEvent()
+  ] as const)('publishes both revisions and keeps a distinct VEVENT UID after %s is acknowledged', async (scope, copyUid) => {
+    const master = { ...makeRecurringEvent(), revision: 'opened-revision' }
     etebaseMock.state.account = {}
-    etebaseMock.state.itemCache = new Map([[master.id, {}]])
-    etebaseMock.state.updateItem.mockResolvedValue(undefined)
-    etebaseMock.state.createItem.mockResolvedValue(remoteItemUid)
+    etebaseMock.state.itemCache = new Map([[master.id, { etag: 'newer-cache' }]])
+    const items = vi.fn(async (request) => ({
+      kind: 'saved',
+      master: { uid: master.id, collectionUid: master.calendarId, content: request.masterContent, revision: 'master-new' },
+      copy: { uid: copyUid, collectionUid: master.calendarId, content: request.copyContent, revision: 'copy-new' },
+      moveUnconfirmed: false,
+    }))
+    etebaseMock.state.saveScopedCalendarEdit.mockImplementation(items)
     useCalendarStore.setState({ events: [master] })
 
-    await useCalendarStore.getState().updateRecurringEvent(
-      master.id,
-      { title: 'Adjusted occurrence' },
-      scope,
-      new Date('2026-06-03T09:00:00Z'),
-    )
+    await expect(useCalendarStore.getState().updateRecurringEvent(
+      master.id, { title: 'Adjusted occurrence' }, scope, new Date('2026-06-03T09:00:00Z'), master,
+    )).resolves.toBe('saved')
 
-    const created = useCalendarStore.getState().events.find((event) => event.id === remoteItemUid)
-    expect(created).toBeDefined()
-    expect(created!.uid).not.toBe(remoteItemUid)
+    expect(items).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ baseRevision: 'opened-revision' }))
+    const [shortened, created] = useCalendarStore.getState().events
+    expect(shortened).toMatchObject({ id: master.id, revision: 'master-new', uid: master.uid })
+    expect(created).toMatchObject({ id: copyUid, revision: 'copy-new', title: 'Adjusted occurrence' })
+    expect(created!.uid).not.toBe(copyUid)
+    expect(created!.uid).not.toBe(master.uid)
+    expect(items.mock.calls[0]![0].copyContent).toContain('UID:' + created!.uid)
+    expect(etebaseMock.state.updateItem).not.toHaveBeenCalled()
+    expect(etebaseMock.state.createItem).not.toHaveBeenCalled()
+  })
 
-    const uploadedContent = etebaseMock.state.createItem.mock.calls[0]![1] as string
-    expect(uploadedContent).toContain(`UID:${created!.uid}`)
-    expect(uploadedContent).not.toContain(`UID:${remoteItemUid}`)
+  it('refreshes the source when the opened master has no revision', async () => {
+    const master = makeRecurringEvent()
+    etebaseMock.state.account = {}
+    useCalendarStore.setState({ events: [master] })
+    await expect(useCalendarStore.getState().updateRecurringEvent(
+      master.id, { title: 'Edit' }, 'this', new Date('2026-06-03T09:00:00Z'), master,
+    )).resolves.toBe('failed')
+    expect(etebaseMock.state.saveScopedCalendarEdit).not.toHaveBeenCalled()
+    expect(etebaseMock.state.refreshCollection).toHaveBeenCalledWith('calendar', master.calendarId)
+    expect(useCalendarStore.getState().events).toEqual([master])
   })
 })
 
@@ -918,6 +952,8 @@ describe('useCalendarStore.updateEvent calendar moves', () => {
       expect.any(String),
       'cal-b',
       'cal-a',
+      undefined,
+      { onSaved: expect.any(Function) },
     )
     expect(useCalendarStore.getState().events[0]!.id).toBe('item-new')
     expect(useCalendarStore.getState().events[0]!.calendarId).toBe('cal-b')
@@ -1293,10 +1329,10 @@ describe('useCalendarStore keeps unsupported event content (WEB-03)', () => {
     const master = seedRemote(SERIES)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Copy' }, 'this', new Date('2027-03-08T10:00:00Z'))
 
-    const copy = lastCreated()
+    const copy = lastScoped().copyContent
     expect(copy).toMatch(/^SUMMARY:Copy$/m)
     expect(copy).not.toMatch(/^(RDATE|ATTENDEE|X-EXAMPLE-PROP)[;:]/m)
-    const masterIcs = lastUpdated()
+    const masterIcs = lastScoped().masterContent
     expect(masterIcs).toMatch(/^RDATE:20270420T100000Z$/m)
     expect(masterIcs).toMatch(/^X-EXAMPLE-PROP:keep-me$/m)
   })
@@ -1305,10 +1341,10 @@ describe('useCalendarStore keeps unsupported event content (WEB-03)', () => {
     const master = seedRemote(SERIES)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Split' }, 'this_and_future', new Date('2027-03-15T10:00:00Z'))
 
-    const series = lastCreated()
+    const series = lastScoped().copyContent
     expect(series).toMatch(/^RDATE:20270420T100000Z$/m)
     expect(series).not.toMatch(/^(ATTENDEE|X-EXAMPLE-PROP)[;:]/m)
-    const masterIcs = lastUpdated()
+    const masterIcs = lastScoped().masterContent
     expect(masterIcs).toMatch(/^RRULE:FREQ=WEEKLY;UNTIL=20270315T095959Z$/m)
     expect(masterIcs).not.toMatch(/^RDATE/m)
     expect(masterIcs).toMatch(/^X-EXAMPLE-PROP:keep-me$/m)
@@ -1318,8 +1354,8 @@ describe('useCalendarStore keeps unsupported event content (WEB-03)', () => {
     const master = seedRemote(SERIES.replace('RDATE:20270420T100000Z', 'RDATE:20270310T100000Z,20270420T100000Z'))
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Split' }, 'this_and_future', new Date('2027-03-15T10:00:00Z'))
 
-    expect(lastUpdated()).toMatch(/^RDATE:20270310T100000Z$/m)
-    expect(lastCreated()).toMatch(/^RDATE:20270420T100000Z$/m)
+    expect(lastScoped().masterContent).toMatch(/^RDATE:20270310T100000Z$/m)
+    expect(lastScoped().copyContent).toMatch(/^RDATE:20270420T100000Z$/m)
   })
 
   const WEEK_SERIES = [
@@ -1339,7 +1375,7 @@ describe('useCalendarStore keeps unsupported event content (WEB-03)', () => {
     const master = seedRemote(WEEK_SERIES)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Copy' }, 'this', new Date('2026-03-05T15:00:00Z'))
 
-    const copy = lastCreated()
+    const copy = lastScoped().copyContent
     expect(copy).toMatch(/^DTSTART;TZID=America\/New_York:20260305T100000$/m)
     expect(copy).toMatch(/^DURATION:P1W$/m)
     expect(copy).not.toMatch(/^DTEND/m)
@@ -1350,11 +1386,11 @@ describe('useCalendarStore keeps unsupported event content (WEB-03)', () => {
     const master = seedRemote(WEEK_SERIES)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Split' }, 'this_and_future', new Date('2026-03-05T15:00:00Z'))
 
-    const series = lastCreated()
+    const series = lastScoped().copyContent
     expect(series).toMatch(/^DTSTART;TZID=America\/New_York:20260305T100000$/m)
     expect(series).toMatch(/^DURATION:P1W$/m)
     expect(series).not.toMatch(/^DTEND/m)
-    expect(lastUpdated()).toMatch(/^DURATION:P1W$/m)
+    expect(lastScoped().masterContent).toMatch(/^DURATION:P1W$/m)
   })
 
   it('after the series length is edited, a later "this" copy uses the edited length, not the old DURATION', async () => {
@@ -1364,7 +1400,7 @@ describe('useCalendarStore keeps unsupported event content (WEB-03)', () => {
 
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Copy' }, 'this', new Date('2026-03-05T15:00:00Z'))
 
-    const copy = lastCreated()
+    const copy = lastScoped().copyContent
     expect(copy).toMatch(/^DTEND;TZID=America\/New_York:20260305T120000$/m)
     expect(copy).not.toMatch(/^DURATION/m)
   })
@@ -1378,7 +1414,7 @@ describe('useCalendarStore keeps unsupported event content (WEB-03)', () => {
       new Date('2026-03-05T15:00:00Z'),
     )
 
-    const copy = lastCreated()
+    const copy = lastScoped().copyContent
     expect(copy).toMatch(/^DTEND;TZID=America\/New_York:20260305T120000$/m)
     expect(copy).not.toMatch(/^DURATION/m)
   })
@@ -1615,15 +1651,16 @@ describe('useCalendarStore keeps VTIMEZONE blocks and overrides of a series', ()
     if (action === 'edit') await useCalendarStore.getState().updateRecurringEvent(event.id, { title: 'Later' }, 'this_and_future', cut)
     else await useCalendarStore.getState().deleteRecurringEvent(event.id, 'this_and_future', cut)
 
-    expect(lastUpdated()).not.toMatch(/^RECURRENCE-ID/m)
-    expect(lastUpdated()).toContain(VTIMEZONE.join('\r\n'))
+    const written = action === 'edit' ? lastScoped().masterContent : lastUpdated()
+    expect(written).not.toMatch(/^RECURRENCE-ID/m)
+    expect(written).toContain(VTIMEZONE.join('\r\n'))
   })
 
   it('control: a "this and future" split after the override keeps it on the original', async () => {
     const event = seedRemote(ITEM)
     await useCalendarStore.getState().updateRecurringEvent(event.id, { title: 'Later' }, 'this_and_future', new Date('2027-03-22T09:00:00Z'))
 
-    expect(lastUpdated()).toContain(OVERRIDE.join('\r\n'))
+    expect(lastScoped().masterContent).toContain(OVERRIDE.join('\r\n'))
   })
 
   describe('after the series is converted from floating to a zone in the same session', () => {
@@ -1657,7 +1694,7 @@ describe('useCalendarStore keeps VTIMEZONE blocks and overrides of a series', ()
       const event = await convert()
       await useCalendarStore.getState().updateRecurringEvent(event.id, { title: 'Later' }, 'this_and_future', july(20))
 
-      const original = etebaseMock.state.updateItem.mock.calls.at(-1)![2] as string
+      const original = lastScoped().masterContent
       expect(original).toMatch(/^RRULE:.*UNTIL=/m)
       expect(original).not.toMatch(/^RECURRENCE-ID/m)
     })
@@ -1675,20 +1712,20 @@ describe('useCalendarStore keeps VTIMEZONE blocks and overrides of a series', ()
     const master = seedRemote(ITEM)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Copy' }, 'this', new Date('2027-03-08T09:00:00Z'))
 
-    expect(lastCreated()).not.toMatch(/^RECURRENCE-ID/m)
-    expect(lastUpdated()).toContain(OVERRIDE.join('\r\n'))
+    expect(lastScoped().copyContent).not.toMatch(/^RECURRENCE-ID/m)
+    expect(lastScoped().masterContent).toContain(OVERRIDE.join('\r\n'))
   })
 
   it('a "this" edit of the overridden occurrence keeps the override\'s time and title', async () => {
     const master = seedRemote(ITEM)
     await useCalendarStore.getState().updateRecurringEvent(master.id, { location: 'Room 2' }, 'this', new Date('2027-03-15T09:00:00Z'))
 
-    const copy = lastCreated()
+    const copy = lastScoped().copyContent
     expect(copy).toMatch(/^DTSTART;TZID=Europe\/Berlin:20270315T150000$/m)
     expect(copy).toMatch(/^DTEND;TZID=Europe\/Berlin:20270315T160000$/m)
     expect(copy).toMatch(/^SUMMARY:Moved$/m)
     expect(copy).toMatch(/^LOCATION:Room 2$/m)
-    expect(lastUpdated()).not.toMatch(/^RECURRENCE-ID/m)
+    expect(lastScoped().masterContent).not.toMatch(/^RECURRENCE-ID/m)
   })
 })
 
@@ -1708,7 +1745,7 @@ describe('useCalendarStore "this" edit of an occurrence moved to another time fo
     ].join('\r\n'))
     await useCalendarStore.getState().updateRecurringEvent(master.id, { location: 'Room 2' }, 'this', new Date(2027, 2, 15))
 
-    const copy = lastCreated()
+    const copy = lastScoped().copyContent
     expect(copy).toMatch(/^DTSTART:20270315T150000Z$/m)
     expect(copy).toMatch(/^DTEND:20270315T160000Z$/m)
     expect(copy).toMatch(/^LOCATION:Room 2$/m)
@@ -1726,7 +1763,7 @@ describe('useCalendarStore "this" edit of an occurrence moved to another time fo
     ].join('\r\n'))
     await useCalendarStore.getState().updateRecurringEvent(master.id, { location: 'Room 2' }, 'this', new Date('2027-03-15T09:00:00Z'))
 
-    const copy = lastCreated()
+    const copy = lastScoped().copyContent
     expect(copy).toMatch(/^DTSTART;VALUE=DATE:20270316$/m)
     expect(copy).toMatch(/^DTEND;VALUE=DATE:20270317$/m)
   })
@@ -1743,7 +1780,7 @@ describe('useCalendarStore "this" edit of an occurrence moved to another time fo
     ].join('\r\n'))
     await useCalendarStore.getState().updateRecurringEvent(master.id, { location: 'Room 2' }, 'this', new Date('2027-03-15T09:00:00Z'))
 
-    const copy = lastCreated()
+    const copy = lastScoped().copyContent
     expect(copy).toMatch(/^DTSTART;VALUE=DATE:20270316$/m)
     expect(copy).toMatch(/^DTEND;VALUE=DATE:20270317$/m)
   })
@@ -1777,19 +1814,22 @@ describe('file series import', () => {
 describe('useCalendarStore edits while the create is still being saved', () => {
   const input = { title: 'Quick', startDate: new Date('2026-06-01T09:00:00Z'), endDate: new Date('2026-06-01T10:00:00Z'), calendarId: 'cal-1' }
 
-  function deferredCreate() {
+  function deferredCreate(withRevision = true) {
     let finish!: () => void
     const gate = new Promise<void>((resolve) => { finish = resolve })
     etebaseMock.state.account = {}
     etebaseMock.state.accountFingerprint = TEST_FINGERPRINT
     etebaseMock.state.itemCache = new Map()
-    etebaseMock.state.createItem.mockImplementation(async () => {
+    etebaseMock.state.createItem.mockImplementation(async (_type, _body, _tempId, _calendar, _meta, onCommitted) => {
       await gate
-      etebaseMock.state.itemCache = new Map([...etebaseMock.state.itemCache, ['remote-event', {}]])
+      const item = withRevision ? { etag: 'create-revision', encryptedItem: { lastEtag: 'create-revision' } } : {}
+      etebaseMock.state.itemCache = new Map([...etebaseMock.state.itemCache, ['remote-event', item]])
+      onCommitted?.(item)
       return 'remote-event'
     })
     etebaseMock.state.updateItem.mockResolvedValue(undefined)
     etebaseMock.state.deleteItem.mockResolvedValue(undefined)
+    mockScopedAcknowledgement()
     return finish
   }
 
@@ -1837,8 +1877,8 @@ describe('useCalendarStore edits while the create is still being saved', () => {
 
   it.each([
     ['an "all" edit', (id: string) => useCalendarStore.getState().updateRecurringEvent(id, { title: 'Renamed' }, 'all', new Date('2026-06-03T09:00:00Z')), 'update'],
-    ['a "this" edit', (id: string) => useCalendarStore.getState().updateRecurringEvent(id, { title: 'Renamed' }, 'this', new Date('2026-06-03T09:00:00Z')), 'update'],
-    ['a "this and future" edit', (id: string) => useCalendarStore.getState().updateRecurringEvent(id, { title: 'Renamed' }, 'this_and_future', new Date('2026-06-03T09:00:00Z')), 'update'],
+    ['a "this" edit', (id: string) => useCalendarStore.getState().updateRecurringEvent(id, { title: 'Renamed' }, 'this', new Date('2026-06-03T09:00:00Z')), 'scoped'],
+    ['a "this and future" edit', (id: string) => useCalendarStore.getState().updateRecurringEvent(id, { title: 'Renamed' }, 'this_and_future', new Date('2026-06-03T09:00:00Z')), 'scoped'],
     ['a "this" delete', (id: string) => useCalendarStore.getState().deleteRecurringEvent(id, 'this', new Date('2026-06-03T09:00:00Z')), 'update'],
     ['a "this and future" delete', (id: string) => useCalendarStore.getState().deleteRecurringEvent(id, 'this_and_future', new Date('2026-06-03T09:00:00Z')), 'update'],
     ['an "all" delete', (id: string) => useCalendarStore.getState().deleteRecurringEvent(id, 'all', new Date('2026-06-03T09:00:00Z')), 'delete'],
@@ -1846,16 +1886,18 @@ describe('useCalendarStore edits while the create is still being saved', () => {
     const finish = deferredCreate()
     const creating = useCalendarStore.getState().createEvent({ ...input, recurrenceRule: 'FREQ=DAILY' })
     const tempId = useCalendarStore.getState().events[0]!.id
-    // A scoped copy is a new item of its own.
-    etebaseMock.state.createItem.mockImplementationOnce(etebaseMock.state.createItem.getMockImplementation()!)
-      .mockImplementationOnce(async () => 'remote-copy')
 
     const operation = run(tempId)
     finish()
     await creating
     await operation
 
-    if (kind === 'update') {
+    if (kind === 'scoped') {
+      expect(etebaseMock.state.saveScopedCalendarEdit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        masterUid: 'remote-event', tempUid: tempId, baseRevision: 'create-revision',
+      }))
+      expect(etebaseMock.state.updateItem).not.toHaveBeenCalled()
+    } else if (kind === 'update') {
       expect(etebaseMock.state.updateItem).toHaveBeenCalledTimes(1)
       expect(etebaseMock.state.updateItem.mock.calls[0]![1]).toBe('remote-event')
     } else {
@@ -1882,31 +1924,135 @@ describe('useCalendarStore edits while the create is still being saved', () => {
     expect(await getAll()).toHaveLength(0)
   })
 
-  it('a scoped copy edited before its create was acknowledged is uploaded under its item id', async () => {
-    const master = makeRecurringEvent()
+  it('first exposes a scoped copy at its acknowledged item id', async () => {
+    const master = { ...makeRecurringEvent(), revision: 'opened' }
     etebaseMock.state.account = {}
     etebaseMock.state.accountFingerprint = TEST_FINGERPRINT
     etebaseMock.state.itemCache = new Map([[master.id, {}]])
-    etebaseMock.state.updateItem.mockResolvedValue(undefined)
+    etebaseMock.state.updateItem.mockResolvedValue('remote')
+    mockScopedAcknowledgement()
+    const commit = etebaseMock.state.saveScopedCalendarEdit.getMockImplementation()!
     let finish!: () => void
     const gate = new Promise<void>((resolve) => { finish = resolve })
-    etebaseMock.state.createItem.mockImplementation(async () => {
+    etebaseMock.state.saveScopedCalendarEdit.mockImplementation(async (request) => {
       await gate
-      etebaseMock.state.itemCache = new Map([...etebaseMock.state.itemCache, ['remote-copy', {}]])
-      return 'remote-copy'
+      etebaseMock.state.itemCache.set('remote-copy', {})
+      return commit(request)
     })
     useCalendarStore.setState({ events: [master] })
 
-    const scoped = useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Copy' }, 'this', new Date('2026-06-03T09:00:00Z'))
-    await vi.waitFor(() => expect(etebaseMock.state.createItem).toHaveBeenCalled())
-    const copyId = useCalendarStore.getState().events.find((e) => e.id !== master.id)!.id
-    const editing = useCalendarStore.getState().updateEvent(copyId, { title: 'Copy renamed' })
+    const scoped = useCalendarStore.getState().updateRecurringEvent(master.id, { title: 'Copy' }, 'this', new Date('2026-06-03T09:00:00Z'), master)
+    await vi.waitFor(() => expect(etebaseMock.state.saveScopedCalendarEdit).toHaveBeenCalledTimes(1))
+    expect(useCalendarStore.getState().events).toEqual([master])
     finish()
-    await scoped
-    await editing
+    await expect(scoped).resolves.toBe('saved')
+    await useCalendarStore.getState().updateEvent('remote-copy', { title: 'Copy renamed' })
 
-    const copyUpdate = etebaseMock.state.updateItem.mock.calls.find((call) => call[1] === 'remote-copy')
-    expect(copyUpdate?.[2]).toContain('SUMMARY:Copy renamed')
+    expect(etebaseMock.state.updateItem.mock.calls.find((call) => call[1] === 'remote-copy')?.[2]).toContain('SUMMARY:Copy renamed')
     expect(await getAll()).toHaveLength(0)
+  })
+
+  it('refuses a pending create that did not acknowledge a revision for the submitted master', async () => {
+    const finish = deferredCreate(false)
+    const creating = useCalendarStore.getState().createEvent({ ...input, recurrenceRule: 'FREQ=DAILY' })
+    const opened = useCalendarStore.getState().events[0]!
+    const scoped = useCalendarStore.getState().updateRecurringEvent(opened.id, { title: 'Copy' }, 'this', opened.startDate, opened)
+    finish()
+    await creating
+    await expect(scoped).resolves.toBe('failed')
+    expect(etebaseMock.state.saveScopedCalendarEdit).not.toHaveBeenCalled()
+    expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['remote-event'])
+  })
+
+  it('does not publish an acknowledged scoped edit after the account changes', async () => {
+    const opened = { ...makeRecurringEvent(), revision: 'opened' }
+    etebaseMock.state.account = {}
+    useCalendarStore.setState({ events: [opened] })
+    let finish!: () => void
+    etebaseMock.state.saveScopedCalendarEdit.mockImplementation(() => new Promise((resolve) => {
+      finish = () => resolve({
+        kind: 'saved',
+        master: opened,
+        copy: { ...opened, id: 'old-account-copy' },
+      })
+    }))
+    const scoped = useCalendarStore.getState().updateRecurringEvent(opened.id, { title: 'Copy' }, 'this', opened.startDate, opened)
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    bumpAccountEpoch()
+    useCalendarStore.setState({ events: [] })
+    finish()
+    await expect(scoped).resolves.toBe('failed')
+    expect(useCalendarStore.getState().events).toEqual([])
+  })
+})
+
+describe('exclusions on each side of a recurring split', () => {
+  beforeEach(resetStore)
+
+  function series(...lines: string[]) {
+    return deserializeCalendarEvent([
+      'BEGIN:VEVENT', 'UID:exclusions', 'SUMMARY:Series', 'RRULE:FREQ=DAILY;COUNT=6',
+      ...lines, 'END:VEVENT',
+    ].join('\r\n'))
+  }
+
+  async function split(master: CalendarEvent, cut: Date, patch: Partial<CalendarEvent>) {
+    useCalendarStore.setState({ events: [master] })
+    await useCalendarStore.getState().updateRecurringEvent(master.id, patch, 'this_and_future', cut)
+    return useCalendarStore.getState().events
+      .map((event) => deserializeCalendarEvent(serializeCalendarEvent(event))) as [CalendarEvent, CalendarEvent]
+  }
+
+  function starts(event: CalendarEvent) {
+    const range = { start: new Date(2026, 2, 1), end: new Date(2026, 2, 31) }
+    return expandEventsForRange([event], range).map((entry) => entry.startDate)
+  }
+
+  it('keeps exclusions before, at, and after the cutoff on the correct series after a title change', async () => {
+    const master = series('DTSTART:20260305T090000Z', 'DTEND:20260305T100000Z',
+      'EXDATE:20260306T090000Z,20260307T090000Z,20260309T090000Z')
+    const [prior, later] = await split(master, new Date('2026-03-07T09:00:00Z'), { title: 'New title' })
+
+    expect(prior.exceptions).toEqual([new Date('2026-03-06T09:00:00Z')])
+    expect(later.exceptions).toEqual([new Date('2026-03-07T09:00:00Z'), new Date('2026-03-09T09:00:00Z')])
+    expect(starts(prior)).toEqual([new Date('2026-03-05T09:00:00Z')])
+    expect(starts(later)).toEqual([new Date('2026-03-08T09:00:00Z'), new Date('2026-03-10T09:00:00Z')])
+    expect(later.recurrenceRule).toBe('FREQ=DAILY;COUNT=4')
+  })
+
+  it('shifts later zoned exclusions by a civil day across a DST change', async () => {
+    const master = series('DTSTART;TZID=America/New_York:20260305T090000',
+      'DTEND;TZID=America/New_York:20260305T100000',
+      'EXDATE;TZID=America/New_York:20260306T090000,20260307T090000,20260309T090000')
+    const [prior, later] = await split(master, new Date('2026-03-07T14:00:00Z'), {
+      startDate: new Date('2026-03-08T13:00:00Z'),
+      endDate: new Date('2026-03-08T14:00:00Z'),
+    })
+
+    expect(prior.exceptions).toEqual([new Date('2026-03-06T14:00:00Z')])
+    expect(later.exceptions).toEqual([new Date('2026-03-08T13:00:00Z'), new Date('2026-03-10T13:00:00Z')])
+    expect(starts(later)).toEqual([new Date('2026-03-09T13:00:00Z'), new Date('2026-03-11T13:00:00Z')])
+  })
+
+  it('shifts all-day exclusions by local calendar dates', async () => {
+    const master = series('DTSTART;VALUE=DATE:20260305', 'DTEND;VALUE=DATE:20260306',
+      'EXDATE;VALUE=DATE:20260306,20260307,20260309')
+    const [prior, later] = await split(master, new Date(2026, 2, 7), {
+      startDate: new Date(2026, 2, 9), endDate: new Date(2026, 2, 10),
+    })
+
+    expect(prior.exceptions).toEqual([new Date(2026, 2, 6)])
+    expect(later.exceptions).toEqual([new Date(2026, 2, 9), new Date(2026, 2, 11)])
+    expect(starts(later)).toEqual([new Date(2026, 2, 10), new Date(2026, 2, 12)])
+  })
+
+  it('uses an explicit exceptions patch for the new series', async () => {
+    const master = series('DTSTART:20260305T090000Z', 'DTEND:20260305T100000Z',
+      'EXDATE:20260306T090000Z,20260309T090000Z')
+    const supplied = new Date('2026-03-08T09:00:00Z')
+    const [prior, later] = await split(master, new Date('2026-03-07T09:00:00Z'), { exceptions: [supplied] })
+
+    expect(prior.exceptions).toEqual([new Date('2026-03-06T09:00:00Z')])
+    expect(later.exceptions).toEqual([supplied])
   })
 })

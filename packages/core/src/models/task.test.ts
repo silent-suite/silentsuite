@@ -424,12 +424,24 @@ describe('DUE temporal preservation (#66)', () => {
     expect(task.due_date!.toISOString()).toBe('2026-06-01T13:00:00.000Z');
   });
 
+  it.each([
+    ['20260115', '2026-01-15T14:00:00.000Z', '2026-01-15T17:00:00.000Z'],
+    ['20260601', '2026-06-01T13:00:00.000Z', '2026-06-01T16:00:00.000Z'],
+  ])('resolves separate Windows start and due zones on %s', (day, startInstant, dueInstant) => {
+    const startLine = 'DTSTART;TZID="Eastern Standard Time":' + day + 'T090000';
+    const dueLine = 'DUE;TZID=Pacific Standard Time:' + day + 'T090000';
+    const { task, start, due } = roundTrip(startLine, dueLine);
+    expect(task.start_date!.toISOString()).toBe(startInstant);
+    expect(task.due_date!.toISOString()).toBe(dueInstant);
+    expect(start).toEqual([startLine]);
+    expect(due).toEqual([dueLine]);
+  });
+
   it('keeps an unknown TZID verbatim and falls back to local wall time', () => {
-    for (const tzid of ['Eastern Standard Time', '"/mozilla.org/20070129_1/Europe/Berlin"']) {
-      const { task, due } = roundTrip(`DUE;TZID=${tzid}:20260601T090000`);
-      expect(due).toEqual([`DUE;TZID=${tzid}:20260601T090000`]);
-      expect(task.due_date!.getTime()).toBe(new Date(2026, 5, 1, 9, 0, 0).getTime());
-    }
+    const line = 'DUE;TZID="/mozilla.org/20070129_1/Europe/Berlin":20260601T090000';
+    const { task, due } = roundTrip(line);
+    expect(due).toEqual([line]);
+    expect(task.due_date!.getTime()).toBe(new Date(2026, 5, 1, 9, 0, 0).getTime());
   });
 
   // RFC 5545 §3.3.5: a skipped local time uses the offset before the gap; a
@@ -952,5 +964,63 @@ describe('retained RDATE/EXDATE after task date edits (WEBX-03)', () => {
     expect(out.filter((l) => /^dtstart[;:]/i.test(l))).toEqual(['DTSTART:20261110T143000']);
     expect(setLines(out)).toEqual([]);
     expect(out.filter((l) => l === 'X-KEEP:1')).toHaveLength(1);
+  });
+});
+
+describe('recurring VTODO item envelope', () => {
+  const override = (uid: string, slot: string, title: string) => [
+    'BEGIN:VTODO', 'UID:' + uid, 'RECURRENCE-ID' + slot, 'SUMMARY:' + title, 'END:VTODO',
+  ];
+  const input = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    ...override('series', ';VALUE=DATE:20260317', 'Day override'),
+    'BEGIN:VTIMEZONE', 'TZID:Europe/Berlin', 'END:VTIMEZONE',
+    'BEGIN:VTODO', 'UID:series', 'SUMMARY:Master', 'DTSTART;VALUE=DATE:20260315',
+    'RRULE:FREQ=DAILY;COUNT=5', 'X-EXTRA:test',
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT15M', 'END:VALARM', 'END:VTODO',
+    ...override('other', ';VALUE=DATE:20260317', 'Unrelated'),
+    ...override('series', ':20260318T100000', 'Floating override'),
+    ...override('series', ':20260318T100000Z', 'UTC override'),
+    'BEGIN:VTIMEZONE', 'TZID:America/New_York', 'END:VTIMEZONE', 'END:VCALENDAR',
+  ].join('\r\n');
+
+  it('edits the master and keeps zones, alarm, and its compatible sibling', () => {
+    const task = deserializeTask(input);
+    expect(task.title).toBe('Master');
+    const written = serializeTask({ ...task, title: 'Renamed' });
+    for (const line of ['SUMMARY:Day override', 'TZID:America/New_York', 'TZID:Europe/Berlin',
+      'RRULE:FREQ=DAILY;COUNT=5', 'BEGIN:VALARM', 'X-EXTRA:test']) {
+      expect(written).toContain(line);
+    }
+    expect(written).not.toMatch(/Floating override|UTC override|Unrelated/);
+    expect(deserializeTask(written).title).toBe('Renamed');
+  });
+
+  it('drops orphan siblings when the start is removed', () => {
+    const written = serializeTask({ ...deserializeTask(input), start_date: null, start_ical: undefined });
+    expect(written).not.toMatch(/RRULE|RECURRENCE-ID/);
+  });
+
+  it('uses the written start form when keeping siblings', () => {
+    const written = serializeTask({
+      ...deserializeTask(input), start_date: new Date(2026, 2, 15, 10), start_ical: undefined,
+    });
+    expect(written).toContain('RRULE:FREQ=DAILY;COUNT=5');
+    expect(written).toContain('SUMMARY:Floating override');
+    expect(written).not.toMatch(/Day override|UTC override/);
+  });
+
+  it.each([
+    ['RDATE;VALUE=DATE:20260317', true],
+    ['', false],
+  ])('keeps a sibling only when recurrence survives (%s)', (rule, keepsOverride) => {
+    const written = serializeTask(deserializeTask(input.replace('RRULE:FREQ=DAILY;COUNT=5', rule)));
+    expect(written.includes('SUMMARY:Day override')).toBe(keepsOverride);
+  });
+
+  it('keeps an envelope whose only task is detached', () => {
+    const detached = ['BEGIN:VCALENDAR', ...override('series', ';VALUE=DATE:20260317', 'Detached'),
+      'END:VCALENDAR'].join('\r\n').replace('SUMMARY:Detached', 'DTSTART;VALUE=DATE:20260318\r\nSUMMARY:Detached');
+    expect(serializeTask(deserializeTask(detached))).toContain('RECURRENCE-ID;VALUE=DATE:20260317');
   });
 });

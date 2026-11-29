@@ -1,3 +1,5 @@
+import { fromVEvent, toVEvent } from '../models/calendar-event.js';
+import { fromVTodo, toVTodo } from '../models/task.js';
 import { describe, it, expect } from 'vitest';
 import {
   parseVEvent,
@@ -1751,4 +1753,28 @@ describe('retained RDATE/EXDATE follow DTSTART value type and local-time form (W
   ])('control: suppresses the line for %s', (_case, start, line) => {
     expect(setLines(roundTrip(start, 'RRULE:FREQ=DAILY;COUNT=5', line))).toEqual([]);
   });
+});
+
+
+it('generates a single DATE property for multiple all-day exclusions', () => {
+  const event = parseVEvent([
+    'BEGIN:VEVENT', 'UID:all-day', 'DTSTART;VALUE=DATE:20260315',
+    'EXDATE;VALUE=DATE:20260317,20260320', 'END:VEVENT',
+  ].join('\r\n'));
+  const written = generateVEvent(event);
+  expect(written).toContain('EXDATE;VALUE=DATE:20260317,20260320');
+  expect(parseVEvent(written).exdate).toEqual(['20260317', '20260320']);
+});
+
+it.each([
+  ['VEVENT', parseVEvent, (ics: string) => toVEvent({ ...fromVEvent(ics), title: 'Renamed' })],
+  ['VTODO', parseVTodo, (ics: string) => toVTodo({ ...fromVTodo(ics), title: 'Renamed' })],
+] as const)('keeps repeated CATEGORIES through a %s title edit', (type, parse, rename) => {
+  const input = [
+    'BEGIN:' + type, 'UID:labels', 'DTSTART:20260315T100000Z',
+    'CATEGORIES: Work , Side\\, Project,', 'CATEGORIES:,Personal,Work', 'END:' + type,
+  ].join('\r\n');
+  const labels = ['Work', 'Side, Project', 'Personal', 'Work'];
+  expect(parse(input).categories).toEqual(labels);
+  expect(parse(rename(input)).categories).toEqual(labels);
 });

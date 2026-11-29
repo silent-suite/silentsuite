@@ -428,3 +428,17 @@ describe('unsupported property preservation (#865)', () => {
     expect(customLinesOf(serializeContact(reloaded))).toEqual(customLines);
   });
 });
+
+it('keeps an oversized PHOTO on the card after a contact rename', () => {
+  const photo = 'item1.PHOTO;ENCODING=b;TYPE=PNG:' + 'AAAA'.repeat(250_001);
+  const raw = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:large', 'FN:Ada', photo, 'END:VCARD'].join('\r\n');
+  const contact = deserializeContact(raw);
+  expect(contact.photoUrl).toBeNull();
+  const serialized = serializeContact({ ...contact, displayName: 'Ada Lovelace' });
+  const unfolded = serialized.replace(/\r\n[ \t]/g, '');
+  expect(unfolded.includes(photo)).toBe(true);
+  const reread = deserializeContact(serialized);
+  expect(reread.displayName).toBe('Ada Lovelace');
+  expect(reread.photoUrl).toBeNull();
+  expect(reread.photoSourceLine === photo).toBe(true);
+});
