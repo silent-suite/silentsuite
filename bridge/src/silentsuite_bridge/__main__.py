@@ -677,6 +677,26 @@ def _host_tool_env() -> dict:
     return env
 
 
+def _restore_host_library_path() -> None:
+    """Let every host program the frozen Linux build starts load its own libraries.
+
+    The PyInstaller bootloader points LD_LIBRARY_PATH at the bundled
+    libraries, and child processes inherit it. Host shell scripts such as
+    xdg-open and xdg-settings (started to open the dashboard) then load the
+    bundled readline into /bin/sh and fail with a symbol lookup error. The
+    dynamic loader reads LD_LIBRARY_PATH once at process start, so this
+    process keeps using its bundled libraries; only children see the
+    restored value.
+    """
+    if not (getattr(sys, "frozen", False) and sys.platform.startswith("linux")):
+        return
+    original = os.environ.get("LD_LIBRARY_PATH_ORIG")
+    if original is None:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+    else:
+        os.environ["LD_LIBRARY_PATH"] = original
+
+
 def _harden_key_permissions(key_path: str) -> None:
     """Best-effort chmod the private key to 0600."""
     try:
@@ -1138,6 +1158,8 @@ def _print_check_result(result) -> None:
         print("No compatible release asset found.")
     elif result.status == UpdateStatus.FAILURE:
         print("Update check failed.")
+        if result.error_message:
+            print(result.error_message)
 
 
 def _check_result_exit_code(result) -> int:
@@ -1157,6 +1179,7 @@ def _check_result_exit_code(result) -> int:
 
 def main():
     """Main entry point for the bridge CLI."""
+    _restore_host_library_path()
     # --help/-h before anything else (including update flags)
     if "--help" in sys.argv or "-h" in sys.argv:
         print(f"SilentSuite Bridge v{__version__}")

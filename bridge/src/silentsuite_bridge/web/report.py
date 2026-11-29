@@ -17,6 +17,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
+from .. import tls
+
 REPORT_URL = "https://silentsuite.io/api/report"
 _ALLOWED_HOSTS = frozenset({"silentsuite.io"})
 _USER_AGENT = "SilentSuite-Bridge-Report"
@@ -430,7 +432,9 @@ def send_report(body, *, url=REPORT_URL, transport=None, timeout=SEND_TIMEOUT):
             return OUTCOME_UNKNOWN
     else:
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        opener = urllib.request.build_opener(_NoRedirect())
+        opener = urllib.request.build_opener(
+            _NoRedirect(), urllib.request.HTTPSHandler(context=tls.https_context())
+        )
         try:
             response = opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as err:

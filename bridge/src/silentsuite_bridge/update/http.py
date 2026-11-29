@@ -7,12 +7,14 @@ sanitized exceptions.  urllib is instructed never to auto-follow redirects.
 from __future__ import annotations
 
 import json
+import ssl
 import time
 import urllib.error
 import urllib.request
 from typing import Any
 from urllib.parse import urlparse
 
+from .. import tls
 from .types import HttpError
 
 # Exact hosts allowed for every hop — no wildcard subdomain acceptance.
@@ -153,19 +155,26 @@ def _bounded_download(
         # Injected fake transport (tests)
         try:
             resp = transport.get(url, timeout=request_timeout)
-        except Exception:
-            raise HttpError("Network error during download.") from None
+        except Exception as exc:
+            raise HttpError(
+                "Network error during download.", reason=_failure_reason(exc)
+            ) from None
     else:
         req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-        opener = urllib.request.build_opener(_NoRedirect())
+        opener = urllib.request.build_opener(
+            _NoRedirect(), urllib.request.HTTPSHandler(context=tls.https_context())
+        )
         try:
             resp = opener.open(req, timeout=request_timeout)
         except urllib.error.HTTPError as err:
             # Non-2xx from the real transport. Close and sanitize.
+            error = _status_error(err.code, err.headers)
             _close_response(err)
-            raise HttpError("Request failed.") from None
-        except Exception:
-            raise HttpError("Network error during download.") from None
+            raise error from None
+        except Exception as exc:
+            raise HttpError(
+                "Network error during download.", reason=_failure_reason(exc)
+            ) from None
 
     try:
         _ensure_before_deadline(deadline, clock)
@@ -191,8 +200,9 @@ def _bounded_download(
         )
 
     if status < 200 or status >= 300:
+        error = _status_error(status, getattr(resp, "headers", None))
         _close_response(resp)
-        raise HttpError("Request failed.")
+        raise error
 
     # Read body
     if transport is not None:
@@ -219,12 +229,43 @@ def _parse_release_page(body: bytes) -> list:
     try:
         data = json.loads(body)
     except (json.JSONDecodeError, ValueError):
-        raise HttpError("GitHub Releases API returned invalid JSON.")
+        raise HttpError(
+            "GitHub Releases API returned invalid JSON.", reason="invalid_response"
+        )
 
     if not isinstance(data, list):
-        raise HttpError("GitHub Releases API response is not a list.")
+        raise HttpError(
+            "GitHub Releases API response is not a list.", reason="invalid_response"
+        )
 
     return data
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """Map a transport exception to a fixed category, never its text."""
+    cause = getattr(exc, "reason", None)
+    for candidate in (exc, cause):
+        if isinstance(candidate, ssl.SSLCertVerificationError):
+            return "tls_verify"
+        if isinstance(candidate, ssl.SSLError):
+            return "tls"
+        if isinstance(candidate, TimeoutError):
+            return "timeout"
+    return "network"
+
+
+def _status_error(status, headers) -> HttpError:
+    """Build the sanitized error for a non-2xx status."""
+    remaining = None
+    if headers is not None and hasattr(headers, "get"):
+        remaining = headers.get("X-RateLimit-Remaining")
+    try:
+        code = int(status)
+    except (TypeError, ValueError):
+        code = None
+    if code == 429 or (code == 403 and str(remaining).strip() == "0"):
+        return HttpError("Request failed.", reason="rate_limited", status=code)
+    return HttpError("Request failed.", reason="http_status", status=code)
 
 
 def _extract_location(resp) -> str | None:
@@ -274,6 +315,13 @@ def _read_chunks(
                 chunk = next(iterator)
             except StopIteration:
                 break
+            except HttpError:
+                raise
+            except Exception as exc:
+                # A body read that fails after the headers, e.g. a timeout.
+                raise HttpError(
+                    "Network error during download.", reason=_failure_reason(exc)
+                ) from None
             _ensure_before_deadline(deadline, clock)
             if not isinstance(chunk, bytes):
                 raise HttpError("Unexpected response format.")
@@ -294,10 +342,10 @@ def _close_response(response) -> None:
 def _remaining_timeout(per_operation: float, deadline: float, clock) -> float:
     remaining = deadline - clock()
     if remaining <= 0:
-        raise HttpError("Update request timed out.")
+        raise HttpError("Update request timed out.", reason="timeout")
     return min(per_operation, remaining)
 
 
 def _ensure_before_deadline(deadline: float, clock) -> None:
     if clock() >= deadline:
-        raise HttpError("Update request timed out.")
+        raise HttpError("Update request timed out.", reason="timeout")

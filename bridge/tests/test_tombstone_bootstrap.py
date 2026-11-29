@@ -492,6 +492,74 @@ def test_char_live_same_name_collision_stays_unresolved(make_world, col_type, su
 
 
 @COLLECTION_TYPES
+def test_live_same_name_collision_stops_failing_once_retries_are_exhausted(
+    make_world, caplog, col_type, suffix
+):
+    """A live item that can never be matched no longer fails every cycle.
+
+    It keeps failing while it is retried. Once the retry cap freezes it, the
+    cycle completes, the item stays quarantined (hidden from DAV clients,
+    unchanged on the server) and only an aggregate count is logged.
+    """
+    caplog.set_level(logging.DEBUG, logger=local_cache.logger.name)
+    world = make_world(col_type)
+    bound = _seed_row(world, "n-name", "remote-b", href="n-name" + suffix)
+    before = _row(models.ItemEntity, bound.id)
+    _serve(
+        world,
+        _page("s0", _remote("remote-c", name="n-name")),
+        *[_page(f"s{cycle}") for cycle in range(1, DAV_UNRESOLVED_RETRY_LIMIT + 1)],
+    )
+
+    outcomes = [_sync_outcome(world) for _ in range(DAV_UNRESOLVED_RETRY_LIMIT)]
+    assert outcomes == ["unresolved"] * DAV_UNRESOLVED_RETRY_LIMIT
+
+    caplog.clear()
+    assert _sync_outcome(world) == "success"
+    (frozen,) = list(models.DavUnresolvedItem.select())
+    assert frozen.remote_uid == "remote-c"
+    assert frozen.attempts == DAV_UNRESOLVED_RETRY_LIMIT
+    assert _row(models.ItemEntity, bound.id) == before
+    assert "1 server item(s) are not shown" in caplog.text
+    assert "Full sync cycle complete" in caplog.text
+    for marker in ("remote-c", "remote-b", "n-name", COL_UID):
+        assert marker not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "case, skipped",
+    [
+        ("below_cap", False),
+        ("exhausted", True),
+        ("legacy_duplicate_below_cap", True),
+        ("exhausted_deletion", False),
+        ("exhausted_with_dirty_local_item", False),
+        ("exhausted_with_new_local_item", False),
+        ("exhausted_with_clean_local_item", True),
+    ],
+)
+def test_only_frozen_live_quarantines_stop_failing_the_cycle(
+    make_world, case, skipped
+):
+    world = make_world("etebase.vevent")
+    deleted = case == "exhausted_deletion"
+    attempts = 3 if case.endswith("below_cap") else DAV_UNRESOLVED_RETRY_LIMIT
+    reason = "legacy_duplicate" if case.startswith("legacy") else "remote_unresolved"
+    local_item = None
+    if "local_item" in case:
+        local_item = _seed_row(
+            world, "local-name", None,
+            dirty="dirty" in case, new="_new_" in case,
+        )
+    row = _seed_quarantine(
+        world, "remote-q", _remote("remote-q", name="q-name", deleted=deleted),
+        attempts=attempts, reason=reason, local_item=local_item,
+    )
+
+    assert local_cache._unresolved_item_is_skipped(row) is skipped
+
+
+@COLLECTION_TYPES
 @pytest.mark.parametrize(
     "meta", [{"name": "gone-name"}, {}], ids=["metadata", "no_metadata"]
 )
@@ -1179,5 +1247,31 @@ def test_sync_thread_recovers_persisted_tombstone_quarantine(
     assert thread.last_sync is not None
     assert _row(models.DavUnresolvedItem, row.id) == []
     assert _quarantined(world) == []
+    states = [call.args[0] for call in update_status.call_args_list]
+    assert states == ["connected"]
+
+
+@COLLECTION_TYPES
+def test_sync_thread_reports_connected_with_exhausted_live_quarantine(
+    make_world, caplog, col_type, suffix
+):
+    """The account is not left in error by one item frozen at the retry cap."""
+    world = make_world(col_type)
+    _seed_row(world, "live-name", "remote-kept", href="live-name" + suffix)
+    row = _seed_quarantine(
+        world,
+        "remote-live",
+        _remote("remote-live", name="live-name"),
+        attempts=DAV_UNRESOLVED_RETRY_LIMIT,
+    )
+    row_before = _row(models.DavUnresolvedItem, row.id)
+    _serve(world, _page("s1"))
+
+    thread, status, update_status, _ = _run_sync_thread(world, caplog)
+
+    assert status["state"] == "succeeded"
+    assert status["error_code"] is None
+    assert thread.last_sync is not None
+    assert _row(models.DavUnresolvedItem, row.id) == row_before
     states = [call.args[0] for call in update_status.call_args_list]
     assert states == ["connected"]
