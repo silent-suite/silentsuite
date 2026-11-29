@@ -253,7 +253,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           } else {
             const events = parseRemoteItems('calendar', items, (item) => {
               const event = core.deserializeCalendarEvent(item.content)
-              return { ...event, id: item.uid, calendarId: item.collectionUid }
+              return { ...event, id: item.uid, calendarId: item.collectionUid, ...(item.revision ? { revision: item.revision } : {}) }
             })
             domainItemCount = events.length
             useCalendarStore.getState().syncFromRemote(events)

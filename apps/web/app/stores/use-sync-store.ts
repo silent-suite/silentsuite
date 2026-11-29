@@ -311,7 +311,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
       const events = parseRemoteItems('calendar', eventItems, (item) => {
         const event = core.deserializeCalendarEvent(item.content)
-        return { ...event, id: item.uid, calendarId: item.collectionUid }
+        return { ...event, id: item.uid, calendarId: item.collectionUid, ...(item.revision ? { revision: item.revision } : {}) }
       })
       if (domainLoadState.calendar === 'loaded') {
         assertCurrentAccountEpoch(accountEpoch)

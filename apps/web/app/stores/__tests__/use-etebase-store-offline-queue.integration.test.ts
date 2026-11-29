@@ -38,6 +38,7 @@ vi.mock('@/app/stores/use-label-suggestions-store', () => ({ useLabelSuggestions
 
 import { useEtebaseStore } from '../use-etebase-store'
 import { useSyncStore } from '../use-sync-store'
+import { useCalendarStore } from '../use-calendar-store'
 import { useContactStore } from '../use-contact-store'
 import { useContactListStore } from '../use-contact-list-store'
 import { useTaskStore } from '../use-task-store'
@@ -1413,4 +1414,149 @@ describe('useEtebaseStore real guarded offline queue integration', () => {
       }
     })
   })
+
+  describe('scoped calendar writes with an existing series', () => {
+    const originalRequest = EtebaseRequest.default
+    const slot = new Date('2026-06-03T09:00:00Z')
+    let server: ReferenceServer
+    let writes: { collection: string; route: string }[]
+    let loseResponse: 'source' | 'target' | null
+    let blockSourceRead = false
+    let online = true
+
+    async function setupSeries() {
+      const core = await vi.importActual<typeof import('@silentsuite/core')>('@silentsuite/core')
+      coreMock.createItem.mockImplementation(core.createItem)
+      const { account } = await makeSavedNote('Fixture account', '')
+      const collections = account.getCollectionManager()
+      const source = await collections.create('etebase.vevent', { name: 'Source' }, '')
+      const target = await collections.create('etebase.vevent', { name: 'Target' }, '')
+      const manager = collections.getItemManager(source)
+      const base = core.deserializeCalendarEvent([
+        'BEGIN:VEVENT', 'UID:series', 'SUMMARY:Weekly meeting', 'DTSTART:20260601T090000Z',
+        'DTEND:20260601T100000Z', 'RRULE:FREQ=DAILY;COUNT=7', 'END:VEVENT',
+      ].join('\r\n'))
+      const sourceItem = await manager.create({ name: 'series' }, core.serializeCalendarEvent(base))
+      sourceItem.encryptedItem.__markSaved()
+      server.seed(source, [sourceItem])
+      server.seed(target, [])
+      const opened = { ...base, id: sourceItem.uid, calendarId: source.uid, revision: sourceItem.etag }
+      useEtebaseStore.setState({
+        account, accountFingerprint: TEST_FINGERPRINT,
+        collections: { calendar: [await collections.fetch(source.uid), await collections.fetch(target.uid)], tasks: [], contacts: [], notes: [], preferences: [] },
+        itemCache: new Map([[sourceItem.uid, sourceItem]]), itemTypeMap: new Map([[sourceItem.uid, 'calendar']]),
+        itemCollectionMap: new Map([[sourceItem.uid, source.uid]]), domainLoadState: { calendar: 'loaded', tasks: 'loaded', contacts: 'loaded', notes: 'loaded', preferences: 'unknown' },
+      } as any)
+      useCalendarStore.setState({ events: [opened] })
+      const realMove = useEtebaseStore.getState().moveItem
+      const moveItem = vi.fn(async (...args: Parameters<typeof realMove>) => {
+        const copy = useEtebaseStore.getState().itemCache.get(args[1])
+        expect(copy).toBeDefined()
+        expect(useEtebaseStore.getState().itemTypeMap.get(args[1])).toBe('calendar')
+        expect(useEtebaseStore.getState().itemCollectionMap.get(args[1])).toBe(source.uid)
+        expect(args[6]).toMatchObject({ sourceRevision: core.savedRevisionOf(copy), offlineAllowed: false, suppressErrorToast: true })
+        expect(writes.map((write) => write.route)).toEqual(['transaction'])
+        return realMove(...args)
+      })
+      useEtebaseStore.setState({ moveItem })
+      EtebaseRequest.default = async (url: string, options: any = {}) => {
+        const parts = new URL(url).pathname.split('/').filter(Boolean)
+        const method = String(options.method ?? 'get').toLowerCase()
+        const collection = parts[3]!
+        const route = parts[5]!
+        if (blockSourceRead && method === 'get' && collection === source.uid && parts[4] === 'item') throw offlineError()
+        if (method !== 'post' || (route !== 'transaction' && route !== 'batch')) return server.handle(url, options)
+        writes.push({ collection, route })
+        const response = await server.handle(url, options)
+        if (loseResponse === 'source' && collection === source.uid && route === 'transaction') throw offlineError()
+        if (loseResponse === 'target' && collection === target.uid && route === 'batch') throw offlineError()
+        return response
+      }
+      const list = async (col: any) => (await collections.getItemManager(col).list()).data.filter((item: any) => !item.isDeleted)
+      return { core, opened, source, target, manager, sourceItem, moveItem, list }
+    }
+
+    beforeEach(() => {
+      server = new ReferenceServer()
+      writes = []
+      loseResponse = null
+      blockSourceRead = false
+      online = true
+      EtebaseRequest.default = (url: string, options: any) => server.handle(url, options)
+      Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => online })
+      _setEncryptedQueuePersistenceAvailableForTests(false)
+      useAuthStore.setState({ canWrite: () => true } as any)
+    })
+
+    afterEach(() => {
+      EtebaseRequest.default = originalRequest
+      Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => true })
+    })
+
+    it.each(['offline', 'queued-delete'] as const)('leaves both the series and the queue alone when %s', async (reason) => {
+      const { opened, source, list } = await setupSeries()
+      if (reason === 'offline') online = false
+      else await enqueue({ type: 'delete', collectionType: 'calendar', collectionUid: source.uid, itemUid: opened.id }, queueGuard())
+      const priorQueue = await getAll(queueGuard())
+
+      await expect(useCalendarStore.getState().updateRecurringEvent(opened.id, { title: 'Edited' }, 'this', slot, opened)).resolves.toBe('retry-online')
+      expect(writes).toEqual([])
+      expect(await getAll(queueGuard())).toEqual(priorQueue)
+      expect(useCalendarStore.getState().events).toEqual([opened])
+      expect((await list(source)).map((item: any) => item.etag)).toEqual([opened.revision])
+    })
+
+    it('refuses a draft opened at revision A when the cached source is already at B', async () => {
+      const { core, opened, source, manager, sourceItem, list } = await setupSeries()
+      const newer = sourceItem._clone()
+      await newer.setContent(core.serializeCalendarEvent({ ...opened, title: 'Newer server title' }))
+      await manager.batch([newer])
+      useEtebaseStore.setState({ itemCache: new Map([[opened.id, newer]]) })
+      writes.length = 0
+
+      await expect(useCalendarStore.getState().updateRecurringEvent(opened.id, { title: 'Edited' }, 'this_and_future', slot, opened)).resolves.toBe('failed')
+      expect(writes).toEqual([{ collection: source.uid, route: 'transaction' }])
+      expect((await list(source)).map((item: any) => item.etag)).toEqual([newer.etag])
+      expect(useCalendarStore.getState().events).toMatchObject([{ title: 'Newer server title', revision: newer.etag }])
+    })
+
+    it.each([false, true])('moves a source-committed occurrence after confirming the transaction (lost destination response %s)', async (loseTarget) => {
+      const { core, opened, source, target, moveItem, list } = await setupSeries()
+      if (loseTarget) loseResponse = 'target'
+      const run = () => useCalendarStore.getState().updateRecurringEvent(opened.id, {
+        title: 'Edited', calendarId: target.uid,
+      }, 'this_and_future', slot, opened)
+      await expect(run()).resolves.toBe(loseTarget ? 'move-unconfirmed' : 'saved')
+
+      const sourceItems = await list(source)
+      const [targetCopy] = await list(target)
+      expect(sourceItems).toHaveLength(loseTarget ? 2 : 1)
+      expect(moveItem).toHaveBeenCalledTimes(1)
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+      const edited = useCalendarStore.getState().events.find((event) => event.title === 'Edited')!
+      expect(edited.calendarId).toBe(loseTarget ? source.uid : target.uid)
+      const itemInStore = loseTarget ? sourceItems.find((item: any) => item.uid === edited.id) : targetCopy
+      expect(edited.id).toBe(itemInStore.uid)
+      expect(edited.revision).toBe(itemInStore.etag)
+      expect(edited.uid).toBe(core.deserializeCalendarEvent(new TextDecoder().decode(await targetCopy.getContent())).uid)
+      await run()
+      expect(writes.filter((write) => write.collection === source.uid && write.route === 'transaction')).toHaveLength(loseTarget ? 1 : 2)
+      expect(moveItem).toHaveBeenCalledTimes(1)
+    })
+
+    it('reconciles the exact source transaction on retry after losing its response and the first read', async () => {
+      const { opened, source, list } = await setupSeries()
+      const run = () => useCalendarStore.getState().updateRecurringEvent(opened.id, { title: 'Edited' }, 'this', slot, opened)
+      loseResponse = 'source'
+      blockSourceRead = true
+      await expect(run()).resolves.toBe('unconfirmed')
+      expect(useCalendarStore.getState().events).toEqual([opened])
+      blockSourceRead = false
+      await expect(run()).resolves.toBe('saved')
+      expect(writes).toEqual([{ collection: source.uid, route: 'transaction' }])
+      expect(await list(source)).toHaveLength(2)
+      expect(useCalendarStore.getState().events.map((event) => event.title)).toEqual(['Weekly meeting', 'Edited'])
+    })
+  })
+
 })
