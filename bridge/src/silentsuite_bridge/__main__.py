@@ -1138,6 +1138,8 @@ def _print_check_result(result) -> None:
         print("No compatible release asset found.")
     elif result.status == UpdateStatus.FAILURE:
         print("Update check failed.")
+        if result.error_message:
+            print(result.error_message)
 
 
 def _check_result_exit_code(result) -> int:

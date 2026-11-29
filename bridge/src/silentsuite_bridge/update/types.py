@@ -59,4 +59,16 @@ class ChecksumError(ValueError):
 
 
 class HttpError(RuntimeError):
-    """Raised for HTTP / network errors."""
+    """Raised for HTTP / network errors.
+
+    ``reason`` is one fixed category the CLI may show ("tls", "network",
+    "timeout", "rate_limited", "http_status", "invalid_response") or None;
+    ``status`` is the HTTP status code for "http_status". Neither ever holds
+    raw exception text.
+    """
+
+    def __init__(self, message: str = "", *, reason: str | None = None,
+                 status: int | None = None):
+        super().__init__(message)
+        self.reason = reason
+        self.status = status

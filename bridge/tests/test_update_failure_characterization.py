@@ -186,8 +186,93 @@ def test_check_tls_verification_error_is_a_reported_failure(monkeypatch, capsys)
 
     assert code == 1
     assert "Update check failed." in out
+    assert "TLS certificate of api.github.com could not be verified" in out
     assert CHECK_CATCH_ALL not in err
     _assert_no_private_text(out, err)
+
+
+class _StatusTransport:
+    """Answers every request with one non-2xx status and fixed headers."""
+
+    def __init__(self, status, headers):
+        self._status = status
+        self._headers = headers
+
+    def get(self, url, timeout):
+        response = _Response(b"{}", status=self._status)
+        response.headers = dict(self._headers)
+        return response
+
+
+@pytest.mark.parametrize(
+    "transport, expected",
+    [
+        (_StatusTransport(403, {"X-RateLimit-Remaining": "0"}),
+         "GitHub's API rate limit for this network is used up"),
+        (_StatusTransport(429, {}),
+         "GitHub's API rate limit for this network is used up"),
+        (_StatusTransport(503, {}), "GitHub answered HTTP 503."),
+        (_StatusTransport(403, {"X-RateLimit-Remaining": "41"}),
+         "GitHub answered HTTP 403."),
+        (_Transport(error=ConnectionError(PRIVATE_MARKER)),
+         "api.github.com could not be reached."),
+        (_Transport(error=TimeoutError(PRIVATE_MARKER)),
+         "api.github.com did not answer in time."),
+        (_Transport(content=b"not json"), "GitHub sent an unexpected response."),
+    ],
+    ids=["rate_limit_403", "rate_limit_429", "status_503", "forbidden",
+         "network", "timeout", "invalid_json"],
+)
+def test_check_failure_prints_a_fixed_reason(monkeypatch, capsys, transport, expected):
+    _route_check(monkeypatch, http=_real_http(transport), platform=_mac(),
+                 current_version=CURRENT)
+
+    code, out, err = _run_cli(monkeypatch, capsys, "--check-update")
+
+    assert code == 1
+    assert "Update check failed." in out
+    assert f"Could not fetch release information: {expected}" in out
+    assert CHECK_CATCH_ALL not in err
+    _assert_no_private_text(out, err)
+
+
+def test_real_urllib_failures_map_to_fixed_reasons():
+    import urllib.error
+
+    from silentsuite_bridge.update import http as update_http
+
+    verify = ssl.SSLCertVerificationError(PRIVATE_MARKER)
+    assert update_http._failure_reason(urllib.error.URLError(verify)) == "tls"
+    assert update_http._failure_reason(verify) == "tls"
+    assert update_http._failure_reason(urllib.error.URLError(TimeoutError())) == "timeout"
+    assert update_http._failure_reason(urllib.error.URLError(OSError(PRIVATE_MARKER))) == "network"
+
+
+def test_real_release_request_uses_the_bridge_tls_context(monkeypatch):
+    import urllib.request
+
+    from silentsuite_bridge import tls
+    from silentsuite_bridge.update import http as update_http
+    from silentsuite_bridge.update.types import HttpError
+
+    context = ssl.create_default_context()
+    monkeypatch.setattr(tls, "https_context", lambda: context)
+    handlers = []
+
+    def build_opener(*given):
+        handlers.extend(given)
+        opener = MagicMock()
+        opener.open.side_effect = OSError(PRIVATE_MARKER)
+        return opener
+
+    monkeypatch.setattr(update_http.urllib.request, "build_opener", build_opener)
+
+    with pytest.raises(HttpError):
+        update_http.SilentSuiteHttpAdapter().fetch_releases()
+
+    https = [h for h in handlers if isinstance(h, urllib.request.HTTPSHandler)]
+    assert len(https) == 1
+    assert https[0]._context is context
 
 
 def test_check_unexpected_error_from_release_fetch_is_a_reported_failure(
