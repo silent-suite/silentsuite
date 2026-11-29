@@ -5,6 +5,7 @@ import android.accounts.AccountManager
 import android.content.ContentResolver
 import android.content.Context
 import android.os.SystemClock
+import android.webkit.WebView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.ProfileStore
@@ -128,9 +129,13 @@ class WebCalendarProcessBoundaryRuntimeTest {
                     } else {
                         val store = ProfileStore.getInstance()
                         val keptProfile = checkNotNull(keepName)
-                        assertTrue(keptProfile in store.allProfileNames)
-                        assertFalse(checkNotNull(deleteName) in store.allProfileNames)
-                        assertFalse(calendar.records()!!.any { it.name == deleteName })
+                        val names = store.allProfileNames
+                        val deleteState = calendar.records()!!.singleOrNull { it.name == deleteName }?.state
+                        val providerVersion = WebView.getCurrentWebViewPackage()?.versionName
+                        assertTrue("Kept profile survived restart (WebView $providerVersion)", keptProfile in names)
+                        assertFalse("Confirmed profile remains after startup (WebView $providerVersion, ledger state $deleteState)",
+                            checkNotNull(deleteName) in names)
+                        assertNull("The startup sweep cleared the confirmed deletion", deleteState)
                         val profile = checkNotNull(calendar.ownProfile(kept))
                         assertEquals(keepName, profile.name)
                         assertEquals(WebCalendarProfileState.KEPT, profile.state)

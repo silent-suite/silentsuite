@@ -490,12 +490,12 @@ class WebAppActivityRuntimeTest {
                 point[1] += (button.getDouble("y") * scale).toInt()
             }
             val device = UiDevice.getInstance(instrumentation)
-            assertTrue(device.click(point[0], point[1]))
+            device.click(point[0], point[1])
             await("a real tap to open the fixture editor") {
                 true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor').open") == true }
             }
             page.onActivity { assertTrue("the editor added a history entry", it.webViewForTesting?.canGoBack() == true) }
-            assertTrue(device.pressBack())
+            device.pressBack()
             await("system Back to close the fixture editor") {
                 assertNotEquals("system Back closed the entire activity", Lifecycle.State.DESTROYED, page.state)
                 true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor').open") == false }

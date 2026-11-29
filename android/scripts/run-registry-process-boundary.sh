@@ -124,7 +124,7 @@ run_web_calendar_step() {
   transcript="$(timeout --signal=TERM --kill-after=10s 300s adb shell am instrument -w -r \
     -e class "${web_calendar_class}#${method}" "${component}")"
   printf '%s\n' "${transcript}" | tr -d '\r'
-  python3 - "${web_calendar_class}" "${method}" "${transcript}" <<'PY'
+  if ! python3 - "${web_calendar_class}" "${method}" "${transcript}" <<'PY'
 import sys
 class_name, method, transcript = sys.argv[1:]
 lines = [line.strip() for line in transcript.replace("\r", "").splitlines()]
@@ -135,6 +135,10 @@ assert [line for line in lines if line.startswith("INSTRUMENTATION_STATUS_CODE: 
     "INSTRUMENTATION_STATUS_CODE: 1", "INSTRUMENTATION_STATUS_CODE: 0"]
 assert "INSTRUMENTATION_CODE: -1" in lines and "OK (1 test)" in lines
 PY
+  then
+    adb logcat -d -t 1500 | grep -F 'Web calendar operation failed (' || true
+    return 1
+  fi
 }
 
 run_web_calendar_step recordsAnOpenChoiceAndAConfirmedDeletionBeforeProcessDeath
