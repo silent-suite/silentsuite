@@ -285,6 +285,8 @@
     <string name="journal_item_relation">Relation</string>
     <string name="journal_item_member">Member</string>
     <string name="journal_item_member_count">Member count</string>
+    <string name="journal_item_unreadable">This entry couldn’t be read. You can still open the Raw tab.</string>
+    <string name="journal_item_restore_unreadable">This entry couldn’t be restored.</string>
     <string name="journal_item_restore_action">Restore state</string>
     <string name="journal_item_restore_dialog_body">Successfully restored the entry to previous state.</string>
     <string name="contact_restore_confirm_body">Restore this contact to the address book? It will sync to your other devices.</string>

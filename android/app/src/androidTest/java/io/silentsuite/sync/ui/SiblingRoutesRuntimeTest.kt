@@ -1075,6 +1075,9 @@ class SiblingRoutesRuntimeTest {
                 vcard("kept-contact", "Kept Person"), vcard("deleted-contact", "Deleted Person"))
             val sharedBook = collection(Constants.ETEBASE_TYPE_ADDRESS_BOOK, "Shared contacts",
                 vcard("shared-kept", "Shared Kept"), vcard("shared-deleted", "Shared Deleted"), readOnly = true)
+            val malformed = "Unreadable contact fixture\r\n  Raw text stays as written.\r\n"
+            val unreadableBook = collection(Constants.ETEBASE_TYPE_ADDRESS_BOOK, "Unreadable contact",
+                vcard("other-contact", "Other Person"), malformed)
             val siblings = mapOf(
                 Constants.ETEBASE_TYPE_CALENDAR to collection(Constants.ETEBASE_TYPE_CALENDAR, "Recovery calendar",
                     "BEGIN:VCALENDAR\r\nSUMMARY:Kept event\r\nEND:VCALENDAR\r\n", "BEGIN:VCALENDAR\r\nSUMMARY:Gone event\r\nEND:VCALENDAR\r\n"),
@@ -1084,7 +1087,7 @@ class SiblingRoutesRuntimeTest {
             )
             val provider = context.contentResolver.acquireContentProviderClient(contacts)!!
             val childOf = try {
-                listOf(book, sharedBook).associateWith { uid ->
+                listOf(book, sharedBook, unreadableBook).associateWith { uid ->
                     val cached = cache.collectionGet(colMgr, uid)
                     io.silentsuite.sync.resource.LocalAddressBook.create(context, provider, account, cached)
                     Account(io.silentsuite.sync.resource.LocalAddressBook.accountName(account, cached), App.addressBookAccountType).also {
@@ -1179,7 +1182,7 @@ class SiblingRoutesRuntimeTest {
                 s.onActivity { a -> ok = renderedContact(a, name) != null }
                 ok
             }
-            fun openDeletedContact(uid: String, name: String): ActivityScenario<CollectionActivity> {
+            fun openDeletedContact(uid: String, name: String? = null): ActivityScenario<CollectionActivity> {
                 val s = ActivityScenario.launch<CollectionActivity>(CollectionActivity.newRecoveryIntent(context, account, generation, uid))
                 waitUntil("recovery list of $uid") {
                     var ok = false
@@ -1195,7 +1198,7 @@ class SiblingRoutesRuntimeTest {
                         (list.listAdapter!!.getItem(0) as io.silentsuite.sync.CachedItem).item.isDeleted)
                     list.onItemClick(list.listView, list.listView, 0, 0L)
                 }
-                awaitItemScreen(s, name)
+                if (name != null) awaitItemScreen(s, name)
                 return s
             }
             fun dialogButton(id: Int) = onView(androidx.test.espresso.matcher.ViewMatchers.withId(id)).inRoot(isDialog())
@@ -1219,6 +1222,52 @@ class SiblingRoutesRuntimeTest {
             val restoreLabel = context.getString(R.string.journal_item_restore_action)
             val cancelLabel = context.getString(android.R.string.cancel)
             val child = childOf.getValue(book)
+
+            openDeletedContact(unreadableBook).use { s ->
+                fun awaitUnreadable() = waitUntil("unreadable contact error") {
+                    var shown = false
+                    s.onActivity { a ->
+                        val pretty = itemScreen(a)?.childFragmentManager?.fragments
+                            ?.filterIsInstance<PrettyFragment>()?.singleOrNull()?.view
+                        val error = pretty?.findViewById<TextView>(R.id.journal_item_loading_text)
+                        shown = error?.isShown == true && error.text.toString() == a.getString(R.string.journal_item_unreadable)
+                        if (shown && pretty != null) {
+                            assertEquals(View.GONE, pretty.findViewById<View>(R.id.event_info_progress_bar).visibility)
+                            assertEquals(View.GONE, pretty.findViewById<View>(R.id.content_container).visibility)
+                        }
+                    }
+                    shown
+                }
+                fun assertRawText() {
+                    s.onActivity { a ->
+                        itemScreen(a)!!.requireView().findViewById<androidx.viewpager.widget.ViewPager>(R.id.viewpager)
+                            .setCurrentItem(1, false)
+                    }
+                    waitUntil("unchanged text in Raw") {
+                        var shown = false
+                        s.onActivity { a ->
+                            val raw = itemScreen(a)?.childFragmentManager?.fragments
+                                ?.filterIsInstance<TextFragment>()?.singleOrNull()?.view
+                            shown = raw?.findViewById<TextView>(R.id.content)?.text?.toString() == malformed
+                        }
+                        shown
+                    }
+                }
+                awaitUnreadable()
+                // Recreate from Main before opening Raw, which also loads the adjacent Revisions tab.
+                s.recreate()
+                awaitUnreadable()
+                assertRawText()
+                s.onActivity { a -> itemScreen(a)!!.onOptionsItemSelected(restoreMenuItem(a)) }
+                answerRestoreConfirmation(android.R.id.button1, restoreLabel)
+                onView(withText(R.string.journal_item_restore_unreadable)).inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withText(R.string.journal_item_restore_dialog_body))
+                    .check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
+                dialogButton(android.R.id.button1).perform(click())
+                s.onActivity { a -> assertTrue(itemScreen(a)?.isAdded == true) }
+                assertEquals(emptyList<Int>(), dirtyFlags(childOf.getValue(unreadableBook)))
+                assertEquals(emptyList<Int>(), dirtyFlags(child))
+            }
 
             openDeletedContact(book, "Deleted Person").use { s ->
                 // A rotation keeps the opened contact shown and usable, with its exact identity and
