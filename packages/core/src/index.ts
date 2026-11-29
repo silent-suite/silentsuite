@@ -49,10 +49,13 @@ export {
   savedRevisionOf,
   fetchItemFresh,
   updateItemIfUnchanged,
+  prepareScopedCalendarItems,
+  commitScopedCalendarItems,
+  reconcileScopedCalendarItems,
   deleteItemIfUnchanged,
   deleteCollectionIfUnchanged,
 } from './etebase/collections.js';
-export type { CollectionMeta, CollectionMetaUpdate, ConditionalDeleteResult, ConditionalUpdateResult, ItemListResponse } from './etebase/collections.js';
+export type { CollectionMeta, CollectionMetaUpdate, ConditionalDeleteResult, ConditionalUpdateResult, ItemListResponse, ScopedCalendarItems } from './etebase/collections.js';
 
 // Sharing / invitations
 export {
@@ -192,6 +195,7 @@ export {
   validStartWallClock,
   eventOccurrenceWallClock,
   recurrenceRuleFrom,
+  shiftRecurrenceExclusions,
   overridesWithout,
   overridesBefore,
   overridesInForm,

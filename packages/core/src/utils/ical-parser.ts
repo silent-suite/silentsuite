@@ -318,8 +318,9 @@ export function parseVEvent(ical: string): VEvent {
         break;
       case 'EXDATE': {
         if (!event.exdate) event.exdate = [];
-        // Preserve TZID parameter for EXDATE roundtripping
-        if (prop.params['TZID'] && !event.exdateParams) {
+        if (prop.params['VALUE']?.toUpperCase() === 'DATE') {
+          event.exdateParams = { VALUE: 'DATE' };
+        } else if (prop.params['TZID'] && !event.exdateParams) {
           event.exdateParams = { TZID: prop.params['TZID'] };
         }
         // EXDATE can have multiple comma-separated values
@@ -341,7 +342,7 @@ export function parseVEvent(ical: string): VEvent {
         event.status = prop.value;
         break;
       case 'CATEGORIES':
-        event.categories = splitCommaValues(prop.value).map((c) => c.trim()).filter((c) => c.length > 0);
+        (event.categories ??= []).push(...splitCommaValues(prop.value).map((c) => c.trim()).filter((c) => c.length > 0));
         break;
       default:
         if (isRetainableProperty(line, EVENT_MODELLED_PROPERTIES)) unknownProperties.push(line);
@@ -407,7 +408,9 @@ export function generateVEvent(event: VEvent): string {
   if (event.location) lines.push(foldLine(`LOCATION:${escapeText(event.location)}`));
   if (event.rrule) lines.push(foldLine(`RRULE:${event.rrule}`));
 
-  if (event.exdate && event.exdate.length > 0) {
+  if (event.exdate?.length && event.exdateParams?.VALUE?.toUpperCase() === 'DATE' && event.exdate.every((date) => /^\d{8}$/.test(date))) {
+    lines.push(foldLine(`EXDATE;VALUE=DATE:${event.exdate.join(',')}`));
+  } else if (event.exdate?.length) {
     // One line per run of values sharing a zone; without per-value zones that is a single line.
     const runs: { zone: string | undefined; values: string[] }[] = [];
     event.exdate.forEach((value, i) => {
@@ -555,7 +558,7 @@ export function parseVTodo(ical: string): VTodo {
         todo.url = prop.value;
         break;
       case 'CATEGORIES':
-        todo.categories = splitCommaValues(prop.value).map((c) => c.trim()).filter((c) => c.length > 0);
+        (todo.categories ??= []).push(...splitCommaValues(prop.value).map((c) => c.trim()).filter((c) => c.length > 0));
         break;
       default:
         if (isRetainableProperty(line, TODO_MODELLED_PROPERTIES)) unknownProperties.push(line);
@@ -786,13 +789,13 @@ function retainedEventContent(event: VEvent): { properties: string[]; components
 }
 
 /**
- * A VCALENDAR item's VEVENTs: `main` is the event itself (the first VEVENT without RECURRENCE-ID,
- * else the first VEVENT), as text for {@link parseVEvent}. `overrides` are the other VEVENTs with
+ * A VCALENDAR item's VEVENTs or VTODOs: `main` is the event itself (the first VEVENT without RECURRENCE-ID,
+ * else the first component), as text for its parser. `overrides` are the other VEVENTs with
  * the same UID and a RECURRENCE-ID (changed occurrences of the series), `vtimezones` the item's
  * VTIMEZONE blocks; both as unfolded lines, only when valid to keep. Null when `ical` is not a
  * VCALENDAR or not well formed, so callers read it as before.
  */
-export function splitCalendarItem(ical: string): { main: string; overrides: string[][]; vtimezones: string[][] } | null {
+export function splitCalendarItem(ical: string, type: 'VEVENT' | 'VTODO' = 'VEVENT'): { main: string; overrides: string[][]; vtimezones: string[][] } | null {
   const all = unfoldLines(ical.trimStart()).split(/\r?\n/).filter((l) => l.length > 0);
   if (!/^BEGIN:VCALENDAR\s*$/i.test(all[0] ?? '')) return null;
   const blocks: string[][] = [];
@@ -815,15 +818,15 @@ export function splitCalendarItem(ical: string): { main: string; overrides: stri
   if (depth !== 0) return null;
 
   const named = (name: string) => blocks.filter((b) => b[0]!.toUpperCase() === `BEGIN:${name}`);
-  const events = named('VEVENT');
-  const main = events.find((b) => topLevelProperty(b, 'RECURRENCE-ID') === undefined) ?? events[0];
+  const components = named(type);
+  const main = components.find((b) => topLevelProperty(b, 'RECURRENCE-ID') === undefined) ?? components[0];
   if (!main) return null;
   const uid = topLevelProperty(main, 'UID')?.value;
   const overrides = uid
-    ? events.filter((b) => b !== main
+    ? components.filter((b) => b !== main
       && topLevelProperty(b, 'UID')?.value === uid
       && topLevelProperty(b, 'RECURRENCE-ID') !== undefined
-      && isRetainableComponent(b, TODO_FORBIDDEN_COMPONENTS, 'VEVENT'))
+      && isRetainableComponent(b, TODO_FORBIDDEN_COMPONENTS, type))
     : [];
   const vtimezones = named('VTIMEZONE').filter((b) => isRetainableComponent(b, TODO_FORBIDDEN_COMPONENTS, 'VTIMEZONE'));
   return { main: main.join('\r\n'), overrides, vtimezones };
@@ -842,10 +845,25 @@ export function topLevelProperty(block: readonly string[], name: string): { para
   return undefined;
 }
 
-/** A kept top-level component (`top`: VEVENT or VTIMEZONE), checked again and folded; null if invalid. */
-export function generateRetainedComponent(block: readonly string[], top: 'VEVENT' | 'VTIMEZONE'): string | null {
+/** A kept top-level component (`top`: VEVENT, VTODO or VTIMEZONE), checked again and folded; null if invalid. */
+export function generateRetainedComponent(block: readonly string[], top: 'VEVENT' | 'VTODO' | 'VTIMEZONE'): string | null {
   if (!isRetainableComponent(block, TODO_FORBIDDEN_COMPONENTS, top)) return null;
   return block.map(foldRetainedLine).join('\r\n');
+}
+
+/** Write only additional task occurrences that belong to the recurrence as serialized. */
+export function generateRetainedTodoOverrides(writtenTodo: string, blocks: string[][]): string[] {
+  const master = unfoldLines(writtenTodo).split('\r\n');
+  const uid = topLevelProperty(master, 'UID')?.value;
+  const start = topLevelProperty(master, 'DTSTART');
+  if (!uid || !start || !(topLevelProperty(master, 'RRULE') || topLevelProperty(master, 'RDATE'))) return [];
+  const startForm = retainedDateForm(start.value, start.params);
+  return blocks.flatMap((block) => {
+    const written = generateRetainedComponent(block, 'VTODO');
+    if (!written || topLevelProperty(block, 'UID')?.value !== uid) return [];
+    const slot = topLevelProperty(block, 'RECURRENCE-ID');
+    return slot && recurrenceIdMatchesStart(slot.value, slot.params, startForm) ? [written] : [];
+  });
 }
 
 /** Fold a logical content line at code-point boundaries without validating its content:

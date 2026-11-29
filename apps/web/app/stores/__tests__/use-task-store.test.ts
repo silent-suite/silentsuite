@@ -667,3 +667,27 @@ describe('C3b createTask outcome contract', () => {
     expect(useTaskStore.getState().tasks.map((task) => [task.id, task.title])).toEqual([['remote-task-1', 'C3b acknowledged']])
   })
 })
+
+it('uploads a renamed task master with its occurrence and calendar data', async () => {
+  resetStore()
+  const { updateItem } = acknowledgedAccount()
+  const synced = deserializeTask([
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VTODO', 'UID:series', 'RECURRENCE-ID;VALUE=DATE:20260316', 'SUMMARY:Override', 'END:VTODO',
+    'BEGIN:VTIMEZONE', 'TZID:Europe/Berlin', 'END:VTIMEZONE',
+    'BEGIN:VTODO', 'UID:series', 'SUMMARY:Master', 'DTSTART;VALUE=DATE:20260315', 'RRULE:FREQ=DAILY',
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT15M', 'END:VALARM', 'END:VTODO',
+    'BEGIN:VTODO', 'UID:other', 'RECURRENCE-ID;VALUE=DATE:20260316', 'SUMMARY:Unrelated', 'END:VTODO',
+    'BEGIN:VTIMEZONE', 'TZID:America/New_York', 'END:VTIMEZONE', 'END:VCALENDAR',
+  ].join('\r\n'))
+  useEtebaseStore.getState().itemCache.set('item', {} as never)
+  useTaskStore.setState({ tasks: [{ ...synced, id: 'item', listId: 'tasks-1' }] })
+  await expect(useTaskStore.getState().updateTask('item', { title: 'Renamed' })).resolves.toBe('remote')
+  const content = (updateItem.mock.calls[0] as unknown as [string, string, string])[2]
+  expect(deserializeTask(content).title).toBe('Renamed')
+  expect(content).toContain('SUMMARY:Override')
+  expect(content).toContain('TZID:Europe/Berlin')
+  expect(content).toContain('TZID:America/New_York')
+  expect(content).toContain('BEGIN:VALARM')
+  expect(content).not.toContain('UID:other')
+})

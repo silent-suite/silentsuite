@@ -70,17 +70,7 @@ export class SyncEngine {
     this.account = account;
     this.isDestroyed = false;
     this.reconnectAttempt = 0;
-    this.setStatus('syncing');
-
-    try {
-      const success = await this.syncAll();
-      this.setStatus('synced');
-      this.schedulePoll();
-      this.reportOutcome(onInitialResult, success);
-    } catch (err) {
-      this.handleSyncError(err);
-      this.reportOutcome(onInitialResult, false);
-    }
+    await this.runSyncCycle(onInitialResult);
   }
 
   /**
@@ -178,18 +168,25 @@ export class SyncEngine {
    * Manually trigger a sync cycle.
    */
   async syncNow(onRefreshResult?: (success: boolean) => void): Promise<void> {
+    // The outer refresh owns its whole attempt, including this inner poll.
+    await this.runSyncCycle(onRefreshResult ?? this.onPollResult);
+  }
+
+  private async runSyncCycle(observer?: (success: boolean) => void): Promise<void> {
     if (!this.account || this.isDestroyed || this.paused) return;
     this.setStatus('syncing');
     let success = false;
     try {
       success = await this.syncAll();
-      this.setStatus('synced');
-      this.reconnectAttempt = 0;
-    } catch (err) {
-      this.handleSyncError(err);
+      if (!this.isDestroyed && !this.paused) {
+        this.setStatus('synced');
+        this.reconnectAttempt = 0;
+        this.schedulePoll();
+      }
+    } catch {
+      this.handleSyncError();
     }
-    // The outer refresh owns its whole attempt, including this inner poll.
-    this.reportOutcome(onRefreshResult ?? this.onPollResult, success);
+    this.reportOutcome(observer, success);
   }
 
   private reportOutcome(observer: ((success: boolean) => void) | undefined, success: boolean): void {
@@ -284,7 +281,11 @@ export class SyncEngine {
         );
       }
     }
-    return results.every(result => result.status === 'fulfilled' && result.value);
+    if (results.length > 0 && results.every((result) => result.status === 'rejected')) {
+      throw new Error('Every tracked collection failed to sync');
+    }
+    // Activity logging counts an incomplete poll even when other collections succeeded.
+    return results.every((result) => result.status === 'fulfilled' && result.value);
   }
 
   private async syncCollection(tracked: TrackedCollection): Promise<boolean> {
@@ -295,9 +296,11 @@ export class SyncEngine {
     let collection: Etebase.Collection;
     try {
       collection = await collectionManager.fetch(tracked.collectionUid);
-    } catch {
-      // Collection may not exist yet
-      return false;
+    } catch (err) {
+      // A missing collection stays tracked with its current stoken. The activity
+      // callback still knows that this poll did not read the collection.
+      if (err instanceof Etebase.NotFoundError || (err instanceof Error && err.name === 'NotFoundError')) return false;
+      throw err;
     }
 
     const itemManager = collectionManager.getItemManager(collection);
@@ -392,47 +395,28 @@ export class SyncEngine {
     return /stoken|sync token|history|410|gone/i.test(msg);
   }
 
-  private schedulePoll(): void {
-    if (this.isDestroyed || this.paused) return;
-
+  private schedulePoll(delay = this.options.pollIntervalMs): void {
+    if (this.isDestroyed || this.paused || this.pollTimer !== null) return;
     this.pollTimer = setTimeout(() => {
-      this.syncNow()
-        .then(() => {
-          if (!this.isDestroyed) {
-            this.schedulePoll();
-          }
-        })
-        .catch((err) => {
-          // Prevent unhandled promise rejection — error is already
-          // handled inside syncNow via handleSyncError, but catch
-          // here as a safety net.
-          console.error('[SyncEngine] Unhandled error in poll cycle:', err);
-          if (!this.isDestroyed) {
-            this.schedulePoll();
-          }
-        });
-    }, this.options.pollIntervalMs);
+      this.pollTimer = null;
+      void this.syncNow();
+    }, delay);
   }
 
-  private handleSyncError(_err: unknown): void {
+  private handleSyncError(): void {
+    if (this.isDestroyed || this.paused) return;
     this.setStatus('error');
 
-    if (this.isDestroyed) return;
-
-    // Exponential backoff: 1s, 2s, 4s, 8s, 16s, max 30s
+    // Replace the normal poll with exponential backoff after a manual failure.
+    if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
     const delay = Math.min(
       BASE_RECONNECT_DELAY_MS * Math.pow(2, this.reconnectAttempt),
       this.options.maxReconnectDelayMs,
     );
     this.reconnectAttempt++;
-
-    this.pollTimer = setTimeout(async () => {
-      if (!this.isDestroyed) {
-        await this.syncNow();
-        if (this.status === 'synced') {
-          this.schedulePoll();
-        }
-      }
-    }, delay);
+    this.schedulePoll(delay);
   }
 }

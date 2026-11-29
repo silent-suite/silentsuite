@@ -107,7 +107,7 @@ const pwaConfig = withPWA({
   // Our routes first, then next-pwa's defaults unchanged (see pwa-runtime-caching.js).
   extendDefaultRuntimeCaching: true,
   workboxOptions: {
-    importScripts: ['/sw-cache-cleanup.js'],
+    importScripts: ['/sw-cache-cleanup.js', '/notification-worker.js'],
     runtimeCaching: runtimeCachingBeforeDefaults,
   },
 })(withNextIntl(nextConfig))

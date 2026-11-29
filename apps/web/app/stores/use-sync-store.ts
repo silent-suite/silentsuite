@@ -254,17 +254,22 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       }
 
       // Then run the SyncEngine poll to advance stokens for active collections.
-      let engineFailed = false
-      if (reconciledEtebase.syncEngine) {
+      const engine = reconciledEtebase.syncEngine
+      let pollSucceeded: boolean | undefined
+      let pollStatus: SyncStatus | 'rejected' | undefined
+      if (engine) {
         try {
-          await reconciledEtebase.syncEngine.syncNow((success: boolean) => { engineFailed = !success })
+          await engine.syncNow((success: boolean) => { pollSucceeded = success })
+          pollStatus = engine.getStatus()
         } catch (err) {
-          engineFailed = true
           assertCurrentAccountEpoch(accountEpoch)
           logger.error('SyncStore', 'SyncEngine.syncNow() failed', err)
-          set({ syncStatus: 'error' })
+          pollStatus = 'rejected'
         }
         assertCurrentAccountEpoch(accountEpoch)
+        if (pollStatus === 'error' || pollStatus === 'rejected') {
+          set({ syncStatus: 'error', error: 'Sync error occurred' })
+        }
       }
 
       // Then refresh every collection of each type from the server
@@ -316,7 +321,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
       const events = parseRemoteItems('calendar', eventItems, (item) => {
         const event = core.deserializeCalendarEvent(item.content)
-        return { ...event, id: item.uid, calendarId: item.collectionUid }
+        return { ...event, id: item.uid, calendarId: item.collectionUid, ...(item.revision ? { revision: item.revision } : {}) }
       })
       if (domainLoadState.calendar === 'loaded') {
         assertCurrentAccountEpoch(accountEpoch)
@@ -345,11 +350,15 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       // Refresh counts to ensure UI is accurate after sync
       const { pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc } = await readQueueCounts(guard)
       assertCurrentAccountEpoch(guard.accountEpoch)
-      recordSyncOutcome(accountEpoch, engineFailed ? 'sync_failed' : 'success')
+      const currentEngineStatus = engine?.getStatus()
+      const engineFailed = pollStatus === 'rejected' || currentEngineStatus === 'error'
+        || (pollStatus === 'error' && currentEngineStatus !== 'synced')
+      const refreshFailed = pollSucceeded === false || pollStatus === 'error' || pollStatus === 'rejected'
+      recordSyncOutcome(accountEpoch, refreshFailed ? 'sync_failed' : 'success')
       set({
-        syncStatus: 'synced',
-        lastSyncedAt: new Date(),
-        error: null,
+        ...(engineFailed
+          ? { syncStatus: 'error', error: 'Sync error occurred' }
+          : { syncStatus: 'synced', lastSyncedAt: new Date(), error: null }),
         pendingQueueCount: pc,
         failedQueueCount: fc,
         heldQueueCount: hc,
