@@ -45,12 +45,16 @@ import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.SyncResult
+import android.provider.CalendarContract
+import android.provider.CalendarContract.Events
 import android.provider.SyncStateContract
 import android.provider.ContactsContract
 import io.silentsuite.sync.EtebaseLocalCache
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.notes.FakeEtebaseServer
 import io.silentsuite.sync.resource.LocalAddressBook
+import io.silentsuite.sync.resource.LocalCalendar
+import io.silentsuite.sync.syncadapter.CalendarSyncManager
 import io.silentsuite.sync.syncadapter.ContactsSyncManager
 import io.silentsuite.sync.syncadapter.SyncManager
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -1723,6 +1727,9 @@ class SiblingRoutesRuntimeTest {
 
         fun holdItemList(): FakeEtebaseServer.Hold = fake.hold("GET", nativeItemList)
 
+        fun holdUpload(): FakeEtebaseServer.Hold =
+            fake.hold("POST", Regex(Regex.escape("collection/$colUid/item/batch/")), answerFirst = true)
+
         fun itemListRequests() = fake.requests.filter {
             it.startsWith("GET ") && nativeItemList.matches(it.removePrefix("GET ").substringBefore('?'))
         }
@@ -3075,6 +3082,141 @@ class SiblingRoutesRuntimeTest {
             f.fake.requests.clear()
             assertEquals(success, f.sync(native))
             assertEquals(setOf("a", "b"), f.members(native, f.groupId(native, "h")))
+        }
+        contactAndGroupEditsMadeDuringUploadStayQueued()
+        calendarEditMadeDuringUploadStaysQueued()
+    }
+
+    private fun contactAndGroupEditsMadeDuringUploadStayQueued() = withNativeStore("native-upload-race") { f ->
+        val native = f.populated("Contacts upload", people("a", "b", "c", "d") +
+            ("h" to nativeGroupVcard("h", "Group H", listOf("a"))))
+        val group = f.groupId(native, "h")
+        val a = f.rawId(native, "a")
+        val b = f.rawId(native, "b")
+        f.addPhone(a, "5550101")
+        f.retitleGroup(group, "Title being sent")
+        // Give the run an incremental listing that includes the batch it is about to send.
+        f.changeRemote("d", nativeVcard("d", "Person d from the server"))
+        f.recache()
+        f.fake.requests.clear()
+        val hold = f.holdUpload()
+        val run = f.syncInBackground(native)
+        try {
+            hold.awaitArrival()
+            f.addPhone(a, "5550102")
+            f.retitleGroup(group, "Title changed in flight")
+            f.removeFromGroup(a, group)
+            f.addToGroup(b, group)
+        } finally {
+            hold.release()
+        }
+        assertEquals(success, f.join(run))
+        assertTrue(f.itemListRequests().isNotEmpty())
+        assertEquals(1, f.itemUploadRequests().size)
+        assertTrue("the accepted contact is the payload sent before the edit", f.serverContent("a").contains("5550101"))
+        assertFalse(f.serverContent("a").contains("5550102"))
+        assertEquals("Title changed in flight", f.groupTitle(group))
+        assertTrue(f.groupDirty(group))
+        assertEquals(setOf("b"), f.members(native, group))
+        assertEquals(setOf("a"), f.cachedMembers(native, group))
+        assertEquals("1", f.rawString(a, ContactsContract.RawContacts.DIRTY))
+
+        f.recache()
+        val listings = f.itemListRequests().size
+        assertEquals(success, f.sync(native))
+        assertEquals("the upload without a listing leaves the contact revisions for the next fetch",
+            listings, f.itemListRequests().size)
+        assertTrue(f.serverContent("a").contains("5550102"))
+        assertTrue(f.serverContent("h").contains("Title changed in flight"))
+        assertTrue(f.serverContent("h").contains("urn:uuid:b"))
+        assertFalse(f.serverContent("h").contains("urn:uuid:a"))
+        assertEquals(setOf("b"), f.cachedMembers(native, group))
+        assertFalse("a quiet group acknowledgment clears the dirty flag", f.groupDirty(group))
+
+        // A membership-only edit dirties the raw contacts. The group row itself can acknowledge cleanly.
+        f.retitleGroup(group, "Stable title")
+        f.changeRemote("d", nativeVcard("d", "Person d updated again"))
+        f.recache()
+        val membershipHold = f.holdUpload()
+        val membershipRun = f.syncInBackground(native)
+        try {
+            membershipHold.awaitArrival()
+            f.removeFromGroup(b, group)
+            f.addToGroup(a, group)
+            assertTrue("adding membership dirties the raw contact", f.dirty(a))
+            assertTrue("removing membership dirties the raw contact", f.dirty(b))
+        } finally {
+            membershipHold.release()
+        }
+        assertEquals(success, f.join(membershipRun))
+        assertTrue("the held upload also fetches the earlier contact revisions", f.itemListRequests().size > listings)
+        assertFalse(f.groupDirty(group))
+        assertEquals(setOf("a"), f.members(native, group))
+        assertEquals(setOf("b"), f.cachedMembers(native, group))
+        assertTrue("the earlier contact revision leaves the membership addition queued", f.dirty(a))
+        assertTrue("the earlier contact revision leaves the membership removal queued", f.dirty(b))
+        assertEquals(success, f.sync(native))
+        assertTrue(f.serverContent("h").contains("urn:uuid:a"))
+        assertFalse(f.serverContent("h").contains("urn:uuid:b"))
+    }
+
+    private fun calendarEditMadeDuringUploadStaysQueued() = withNativeStore("calendar-upload-race") { f ->
+        fun ics(uid: String, title: String) =
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:$uid\r\n" +
+                "DTSTAMP:20300101T000000Z\r\nDTSTART:20300101T100000Z\r\nDTEND:20300101T110000Z\r\n" +
+                "SUMMARY:$title\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        f.book("Calendar upload", listOf("event" to ics("event", "Original"), "sibling" to ics("sibling", "Sibling")),
+            Constants.ETEBASE_TYPE_CALENDAR)
+        val account = requireNotNull(f.main)
+        val provider = requireNotNull(f.context.contentResolver.acquireContentProviderClient(CalendarContract.AUTHORITY))
+        try {
+            val cached = synchronized(f.cache) { f.cache.collectionGet(f.colMgr, f.colUid) }
+            LocalCalendar.create(account, provider, cached)
+            val local = requireNotNull(LocalCalendar.findByName(account, provider, LocalCalendar.Factory, f.colUid))
+            fun sync() = CalendarSyncManager(f.context, account, AccountSettings(f.context, account), Bundle(),
+                CalendarContract.AUTHORITY, SyncResult(), local, f.fake.baseUrl.toHttpUrl()).use { it.performSync() }
+            assertEquals(success, sync())
+            val id = requireNotNull(local.findByUid("event")?.id)
+            fun edit(title: String) {
+                assertEquals(1, f.context.contentResolver.update(ContentUris.withAppendedId(Events.CONTENT_URI, id),
+                    ContentValues().apply { put(Events.TITLE, title) }, null, null))
+            }
+            edit("Title being sent")
+            f.changeRemote("sibling", ics("sibling", "Updated elsewhere"))
+            f.recache()
+            f.fake.requests.clear()
+            val hold = f.holdUpload()
+            val outcome = AtomicReference<Any?>()
+            val thread = Thread { outcome.set(try { sync() } catch (t: Throwable) { t }) }
+            thread.start()
+            try {
+                hold.awaitArrival()
+                edit("Title changed in flight")
+            } finally {
+                hold.release()
+                thread.join(60_000)
+                if (thread.isAlive) thread.interrupt()
+            }
+            assertFalse(thread.isAlive)
+            assertEquals(success, outcome.get())
+            assertTrue(f.itemListRequests().isNotEmpty())
+            assertEquals(1, f.itemUploadRequests().size)
+            assertTrue(f.serverContent("event").contains("SUMMARY:Title being sent"))
+            assertEquals("Title changed in flight", local.findById(id).event?.summary)
+            assertTrue(local.hasPendingUpload(id))
+
+            f.recache()
+            assertEquals(success, sync())
+            assertTrue(f.serverContent("event").contains("SUMMARY:Title changed in flight"))
+            assertFalse(local.hasPendingUpload(id))
+        } finally {
+            provider.delete(CalendarContract.Calendars.CONTENT_URI.buildUpon()
+                .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+                .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, account.name)
+                .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, account.type).build(),
+                "${CalendarContract.Calendars.ACCOUNT_NAME}=? AND ${CalendarContract.Calendars.ACCOUNT_TYPE}=?",
+                arrayOf(account.name, account.type))
+            provider.release()
         }
     }
 

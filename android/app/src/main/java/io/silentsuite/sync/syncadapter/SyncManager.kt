@@ -53,6 +53,20 @@ internal fun aggregateDirectProviderOutcome(
     else -> current
 }
 
+internal class UploadRun {
+    private data class Accepted(val etag: String, val isPending: () -> Boolean)
+    private val accepted = HashMap<String, Accepted>()
+    val deferred = HashSet<String>()
+
+    fun record(uid: String, etag: String, upload: UploadSnapshot) {
+        accepted[uid] = Accepted(etag, upload.isPending)
+        if (!upload.acknowledge(etag)) deferred += uid
+    }
+
+    fun keepPending(uid: String, etag: String): Boolean =
+        accepted[uid]?.takeIf { it.etag == etag }?.isPending?.invoke() == true
+}
+
 abstract class SyncManager<T: LocalResource<*>>
 constructor(protected val context: Context, protected val account: Account, protected val settings: AccountSettings, protected val extras: Bundle, protected val authority: String, protected val syncResult: SyncResult, journalUid: String, protected val serviceType: CollectionInfo.Type, accountName: String): Closeable {
 
@@ -86,7 +100,14 @@ constructor(protected val context: Context, protected val account: Account, prot
     /**
      * Dirty and deleted resources. We need to save them so we safely ignore ones that were added after we started.
      */
-    private var localDeleted: List<T>? = null
+    private var localDeleted: List<T> = emptyList()
+    private var uploads = UploadRun()
+
+    private class PushItem(
+        val item: Item,
+        val upload: UploadSnapshot?,
+        val delete: (() -> Unit)? = null,
+    )
     protected var localDirty: List<T> = LinkedList()
 
     protected abstract val syncErrorTitle: String
@@ -119,6 +140,7 @@ constructor(protected val context: Context, protected val account: Account, prot
     enum class ProviderOutcome { SUCCESS, SKIPPED, FAILURE, CANCELLED }
 
     fun performSync(): ProviderOutcome {
+        uploads = UploadRun()
         syncItemsTotal = 0
         syncItemsDeleted = 0
         syncItemsChanged = 0
@@ -144,7 +166,7 @@ constructor(protected val context: Context, protected val account: Account, prot
                 etebaseLocalCache.collectionLoadStoken(cachedCollection.col.uid)
             }
             // Push local changes
-            var chunkPushItems: List<Item>
+            var chunkPushItems: List<PushItem>
             do {
                 if (Thread.interrupted())
                     throw InterruptedException()
@@ -349,6 +371,9 @@ constructor(protected val context: Context, protected val account: Account, prot
             i++
             Logger.log.info("Processing remote resource (${i}/${size}) deleted=${item.isDeleted}")
 
+            if (uploads.keepPending(item.uid, item.etag))
+                continue
+
             if (keepsLocalChange(item)) {
                 // Neither applied nor cached: the cached copy stays the base of the local change's upload.
                 Logger.log.info("Keeping a local change over a server deletion for the next upload")
@@ -359,60 +384,24 @@ constructor(protected val context: Context, protected val account: Account, prot
         }
     }
 
-    private fun pushItems(chunkPushItems_: List<Item>) {
-        var chunkPushItems = chunkPushItems_
-        // upload dirty contacts
-        var pushed = 0
-        try {
-            if (!chunkPushItems.isEmpty()) {
-                val items = chunkPushItems
-                itemMgr.batch(items.toTypedArray())
+    private fun pushItems(chunk: List<PushItem>) {
+        if (chunk.isEmpty())
+            return
+        itemMgr.batch(chunk.map { it.item }.toTypedArray())
 
-                // Persist the items
-                synchronized(etebaseLocalCache) {
-                    val colUid = cachedCollection.col.uid
+        synchronized(etebaseLocalCache) {
+            val colUid = cachedCollection.col.uid
+            for (pushed in chunk) {
+                val item = pushed.item
+                etebaseLocalCache.itemSet(itemMgr, colUid, item)
+                // The confirmed revision is cached, so the pending create can be retired.
+                etebaseLocalCache.pendingCreateRemove(colUid, item.uid)
+            }
+        }
 
-                    for (item in items) {
-                        etebaseLocalCache.itemSet(itemMgr, colUid, item)
-                        // Cached now, so the kept copy of a new item is no longer needed.
-                        etebaseLocalCache.pendingCreateRemove(colUid, item.uid)
-                    }
-                }
-
-                pushed += items.size
-            }
-        } finally {
-            // FIXME: A bit fragile, we assume the order in createPushItems
-            var remaining = pushed
-            for (local in localDeleted!!) {
-                if (remaining <= 0) break
-                remaining--
-                local.delete()
-            }
-            val deletedCount = pushed - remaining
-            if (deletedCount > 0) {
-                localDeleted = localDeleted?.drop(deletedCount)
-                chunkPushItems = chunkPushItems.drop(deletedCount)
-            }
-
-            val dirtyStart = remaining
-            var i = 0
-            for (local in localDirty) {
-                if (remaining <= 0) break
-                remaining--
-                Logger.log.info("Uploaded local ${resourceType(local)} resource")
-                local.clearDirty(chunkPushItems[i].etag)
-                i++
-            }
-            val dirtyCount = dirtyStart - remaining
-            if (dirtyCount > 0) {
-                localDirty = localDirty.drop(dirtyCount)
-                chunkPushItems = chunkPushItems.drop(dirtyCount)
-            }
-
-            if (remaining > 0) {
-                Logger.log.severe("Unprocessed localentries left, this should never happen!")
-            }
+        for (pushed in chunk) {
+            pushed.delete?.invoke()
+            pushed.upload?.let { uploads.record(pushed.item.uid, pushed.item.etag, it) }
         }
     }
 
@@ -422,7 +411,7 @@ constructor(protected val context: Context, protected val account: Account, prot
         item.meta = meta
     }
 
-    private fun prepareLocalItemForUpload(colUid: String, local: T): Item {
+    private fun prepareLocalItem(colUid: String, local: T): Item {
         val fileName = local.fileName
         val cacheItem = if (fileName != null) etebaseLocalCache.itemGet(itemMgr, colUid, fileName) else null
         // A new item whose upload was never confirmed: the server may have it or not. Uploading the
@@ -447,46 +436,41 @@ constructor(protected val context: Context, protected val account: Account, prot
             local.prepareForUpload(item.uid, uid)
         }
 
-        try {
-            item.setContent(local.content)
-        } catch (e: Exception) {
-            Logger.log.warning("Failed creating local ${resourceType(local)} resource")
-            throw e
-        }
-
         return item
     }
 
-    private fun createPushItems(): List<Item> {
-        val ret = LinkedList<Item>()
+    private fun createPushItems(): List<PushItem> {
+        val result = ArrayList<PushItem>(MAX_PUSH)
         val colUid = cachedCollection.col.uid
 
         synchronized(etebaseLocalCache) {
-            for (local in localDeleted!!) {
-                val item = prepareLocalItemForUpload(colUid, local)
+            for (local in localDeleted) {
+                val item = prepareLocalItem(colUid, local)
+                item.setContent(local.content)
                 item.delete()
+                result += PushItem(item, upload = null, delete = { local.delete() })
 
-                ret.add(item)
-
-                if (ret.size == MAX_PUSH) {
-                    return ret
-                }
+                if (result.size == MAX_PUSH)
+                    return result
             }
-        }
 
-        synchronized(etebaseLocalCache) {
             for (local in localDirty) {
-                val item = prepareLocalItemForUpload(colUid, local)
+                val item = prepareLocalItem(colUid, local)
+                val upload = try {
+                    local.captureUpload(item.uid)
+                } catch (e: Exception) {
+                    Logger.log.warning("Failed preparing local ${resourceType(local)} resource")
+                    throw e
+                } ?: continue
+                item.setContent(upload.content)
+                result += PushItem(item, upload)
 
-                ret.add(item)
-
-                if (ret.size == MAX_PUSH) {
-                    return ret
-                }
+                if (result.size == MAX_PUSH)
+                    return result
             }
         }
 
-        return ret
+        return result
     }
 
     /**
@@ -494,7 +478,8 @@ constructor(protected val context: Context, protected val account: Account, prot
     @Throws(CalendarStorageException::class, ContactsStorageException::class, FileNotFoundException::class)
     protected open fun prepareLocal() {
         localDeleted = processLocallyDeleted()
-        localDirty = localCollection!!.findDirty(MAX_PUSH)
+        localDirty = localCollection!!.findDirty(MAX_PUSH + uploads.deferred.size)
+            .filterNot { local -> local.fileName?.let { it in uploads.deferred } == true }
         // This is done after fetching the local dirty so all the ones we are using will be prepared
         prepareDirty()
     }

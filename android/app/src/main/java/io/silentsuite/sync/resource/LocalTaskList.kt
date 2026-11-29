@@ -88,24 +88,19 @@ class LocalTaskList private constructor(
     /** Whether the task [id] has a local change or deletion that isn't uploaded yet. */
     fun hasPendingChange(id: Long): Boolean =
         provider.client.query(tasksSyncUri(), arrayOf(Tasks._ID),
-                "${Tasks._ID}=? AND (${Tasks._DIRTY}!=0 OR ${Tasks._DELETED}!=0)", arrayOf(id.toString()), null)?.use { cursor ->
-            cursor.count > 0
-        } ?: false
+            "${Tasks._ID}=? AND ${Tasks.LIST_ID}=? AND " +
+                "(${Tasks._DELETED}!=0 OR ${pendingUpload(Tasks._DIRTY, LocalTask.COLUMN_UPLOAD)})",
+            arrayOf(id.toString(), this.id.toString(), UPLOAD_MARKER_PATTERN), null)?.use { it.moveToFirst() }
+            ?: throw CalendarStorageException("Couldn't read pending task changes")
 
     override fun findDeleted() = queryTasks("${Tasks._DELETED}!=0", null)
 
     override fun findDirty(limit: Int?): List<LocalTask> {
         val sortOrder = if (limit != null) "${Tasks._ID} ASC LIMIT $limit" else null
-        val tasks = queryTasks("${Tasks._DIRTY}!=0 AND ${Tasks._DELETED}==0", null, sortOrder)
-        for (localTask in tasks) {
-            val task = requireNotNull(localTask.task)
-            val sequence = task.sequence
-            if (sequence == null)    // sequence has not been assigned yet (i.e. this task was just locally created)
-                task.sequence = 0
-            else
-                task.sequence = sequence + 1
-        }
-        return tasks
+        return queryTasks(
+            "${pendingUpload(Tasks._DIRTY, LocalTask.COLUMN_UPLOAD)} AND ${Tasks._DELETED}=0",
+            arrayOf(UPLOAD_MARKER_PATTERN), sortOrder,
+        )
     }
 
     override fun findAll(): List<LocalTask>

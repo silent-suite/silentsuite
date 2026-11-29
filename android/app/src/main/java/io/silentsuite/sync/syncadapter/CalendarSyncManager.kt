@@ -103,14 +103,6 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         return cached.item.etag
     }
 
-    @Throws(CalendarStorageException::class, ContactsStorageException::class)
-    override fun prepareDirty() {
-        super.prepareDirty()
-
-        localCalendar().processDirtyExceptions()
-    }
-
-
     // helpers
 
     private fun localCalendar(): LocalCalendar {
@@ -138,7 +130,7 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
 
     /** What this run does with [item] given a local change of it that isn't uploaded yet. */
     private fun replayLocalChange(item: Item, local: LocalEvent?): ReplayLocalChange {
-        val pending = replaying && local?.id?.let { localCalendar().hasPendingChange(it) } == true
+        val pending = replaying && local?.id?.let { localCalendar().hasPendingUpload(it) } == true
         return replayLocalChange(replaying, item.isDeleted, pending)
     }
 
@@ -184,6 +176,7 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
 
     @Throws(CalendarStorageException::class, ContactsStorageException::class, IOException::class)
     override fun prepareLocal() {
+        localCalendar().processDirtyExceptions()
         super.prepareLocal()
 
         createInviteAttendeesNotification()
@@ -197,6 +190,7 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
             if (event?.attendees.isNullOrEmpty() || event?.organizer?.value?.replace("mailto:", "") != account.name) {
                 continue
             }
+            local.prepareOutgoingSequence()
             createInviteAttendeesNotification(event, local.content)
         }
     }
