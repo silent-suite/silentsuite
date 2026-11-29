@@ -19,6 +19,7 @@ import io.silentsuite.sync.log.Logger
 
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.ui.NotesRemovalAnswer
+import io.silentsuite.sync.ui.webapp.WebCalendarRemoval
 import io.silentsuite.sync.ui.setup.LoginActivity
 import java.util.logging.Level
 
@@ -110,7 +111,9 @@ class AccountAuthenticatorService: Service(), OnAccountsUpdateListener {
          */
         override fun getAccountRemovalAllowed(response: AccountAuthenticatorResponse?, account: Account?): Bundle =
             Bundle(1).apply {
-                putBoolean(AccountManager.KEY_BOOLEAN_RESULT, NotesRemovalAnswer.allowedOnDevice(context, account))
+                putBoolean(AccountManager.KEY_BOOLEAN_RESULT, WebCalendarRemoval.allowsSystemRemoval(context, account) {
+                    NotesRemovalAnswer.allowedOnDevice(context, account)
+                })
             }
     }
 }

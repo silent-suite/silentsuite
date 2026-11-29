@@ -426,7 +426,8 @@ class UnsyncedNotesRemovalContractTest {
         // Every file whose code names the allowance, so a file that starts to use it shows here; of these, the answer
         // alone asks it, by a call or a function reference.
         assertEquals(listOf("NotesRemovalAllowance.kt", "NotesRemovalAnswer.kt", "NotesRemovalDialogFragment.kt",
-            "NotesRemovalOffer.kt", "UnsyncedNotesFragment.kt"), naming(Regex("""\bNotesRemovalAllowance\b""")))
+            "NotesRemovalOffer.kt", "UnsyncedNotesFragment.kt", "WebCalendarRemoval.kt"),
+            naming(Regex("""\bNotesRemovalAllowance\b""")))
         assertEquals(listOf("NotesRemovalAnswer.kt"), naming(Regex("""NotesRemovalAllowance\b[^\n]*""" +
             """(\.\s*`?answer`?\s*\(|::\s*`?answer\b)|allowance`?\s*(\.\s*`?answer`?\s*\(|::\s*`?answer\b)""")))
         // Any member it is named with is one of these: its nested types and the process instance.
@@ -441,7 +442,7 @@ class UnsyncedNotesRemovalContractTest {
             """(?!`?\s*\.\s*`?(Counts|Fingerprint|FolderStat|Key|Mint|Shown)\b)""")
         val reaching = sources.filterValues { reach.containsMatchIn(it) }
         assertEquals(listOf("NotesRemovalAllowance.kt", "NotesRemovalAnswer.kt", "NotesRemovalDialogFragment.kt",
-            "NotesRemovalOffer.kt"), reaching.keys.map { it.name }.sorted())
+            "NotesRemovalOffer.kt", "WebCalendarRemoval.kt"), reaching.keys.map { it.name }.sorted())
         assertEquals(listOf("NotesRemovalAllowance.kt", "NotesRemovalAnswer.kt"),
             reaching.filterValues { Regex("""\banswer\b""").containsMatchIn(it) }.keys.map { it.name }.sorted())
         // The allowance names its answer once, where it declares it, so no member of its own hands it on under another
@@ -473,14 +474,16 @@ class UnsyncedNotesRemovalContractTest {
         assertEquals("one log line, with no name",
             listOf("Logger.log.info(\"Notes removal answer: \$verdict, allowed \$allowed\")"),
             answer.lines().filter { "Logger." in it }.map { it.trim() })
-        // The authenticator answers through it alone, with a result and never an intent: the whole override is this.
+        // The authenticator asks Notes only after the web calendar admits removal, never returning an intent.
         val authenticator = code(File(main, "io/silentsuite/sync/syncadapter/AccountAuthenticatorService.kt"))
         val override = authenticator.substringAfter("override fun getAccountRemovalAllowed(", "")
             .substringBefore("\n    }\n")
         assertEquals("response: AccountAuthenticatorResponse?, account: Account?): Bundle =\n" +
             "            Bundle(1).apply {\n" +
             "                putBoolean(AccountManager.KEY_BOOLEAN_RESULT, " +
-            "NotesRemovalAnswer.allowedOnDevice(context, account))\n" +
+            "WebCalendarRemoval.allowsSystemRemoval(context, account) {\n" +
+            "                    NotesRemovalAnswer.allowedOnDevice(context, account)\n" +
+            "                })\n" +
             "            }", override.trimEnd())
         assertEquals(1, Regex("""NotesRemovalAnswer\.""").findAll(authenticator).count())
         // And no other code asks the device's answer, so only Android's own question gets it.

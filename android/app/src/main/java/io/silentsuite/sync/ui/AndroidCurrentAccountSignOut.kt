@@ -19,6 +19,7 @@ import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.notes.edit.UnsyncedNotes
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.syncadapter.SyncStatusStore
+import io.silentsuite.sync.ui.webapp.WebCalendar
 import io.silentsuite.sync.utils.AndroidCompat
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -79,6 +80,8 @@ internal class AndroidCurrentAccountSignOut(
         }
         return CurrentAccountSignOutSnapshot(main, children, AccountSwitcherPolicy.ordered(siblings))
     }
+
+    override fun allowsWebCalendarRemoval(main: ExactAccountIdentity) = WebCalendar.get().allowsRemoval(main)
 
     override fun cancelSync(identity: Pair<String, String>) {
         ContentResolver.cancelSync(Account(identity.second, identity.first), null)
@@ -224,7 +227,8 @@ class CurrentAccountSignOutViewModel(application: Application) : AndroidViewMode
         exactAccount == ExactAccountIdentity(account.type, account.name, creationId)
 
     fun hasStarted() = coordinator?.state?.let {
-        it !is CurrentAccountSignOutState.Idle && it !is CurrentAccountSignOutState.Refused
+        it !is CurrentAccountSignOutState.Idle && it !is CurrentAccountSignOutState.Refused &&
+            it !is CurrentAccountSignOutState.WebCalendarBlocked
     } == true
 
     fun ownsCurrentGeneration() = exactAccount?.let { identity ->

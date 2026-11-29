@@ -464,7 +464,7 @@ class WebAppActivityRuntimeTest {
         const val START_TITLE = "fixture start"
         const val SECOND_TITLE = "fixture second"
         const val NOT_FOUND_TITLE = "fixture not found"
-        const val NEEDS_ACCOUNT = "This screen needs one SilentSuite account on the hosted service."
+        const val NEEDS_ACCOUNT = "The web calendar is available for hosted SilentSuite accounts."
         const val NEEDS_NEWER_WEBVIEW = "This screen needs a newer Android System WebView."
         const val SHA256_OF_ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     }

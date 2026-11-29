@@ -66,3 +66,11 @@ For every Play Console release, the operator must:
 
 Never upload an AAB and a symbol ZIP from different tags or workflow runs; the
 symbol ZIP is validated only against the AAB built in the same job.
+
+### Web calendar rollback
+
+A rollback that removes the calendar screen or its bundle must keep the profile
+ledger and startup reconciliation for at least one release. Startup turns open
+profiles into kept data and clears the per-account opt-in. Only profiles whose
+deletion the user already confirmed are deleted. A build with the bundle can
+offer the kept data again under Settings → Account → Experimental.

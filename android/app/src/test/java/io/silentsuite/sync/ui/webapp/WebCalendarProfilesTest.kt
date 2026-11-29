@@ -123,6 +123,46 @@ class WebCalendarProfilesTest {
         assertEquals(owned, f.enabled(row).name)
     }
 
+    @Test fun aLiveChoiceSurvivesAnAccountChangeAndOnlyDeleteClosesTheView() {
+        val f = Fixture(row, sibling)
+        assertTrue(f.profiles.enable(row) { true })
+        val active = f.enabled(row)
+        val first = checkNotNull(f.profiles.beginChoice(row))
+        assertEquals(WebCalendarProfileState.ASKING_ACTIVE, f.enabled(row).state)
+        f.rows.remove(sibling.name)
+        f.profiles.reconcileRows()
+        assertEquals(WebCalendarProfileState.ASKING_ACTIVE, f.enabled(row).state)
+        assertTrue(f.closed.isEmpty())
+        assertEquals(active, f.profiles.settleChoice(first, delete = false))
+        val second = checkNotNull(f.profiles.beginChoice(row))
+        assertNull(f.profiles.settleChoice(first, delete = true))
+        f.onWrite = { target, value ->
+            if (target == row && value == null) {
+                assertEquals(WebCalendarProfileState.DELETE, f.ledger.profiles.single().state)
+                assertTrue(f.closed.isEmpty())
+            }
+        }
+        assertEquals(WebCalendarProfileState.DELETE, f.profiles.settleChoice(second, delete = true)?.state)
+        assertEquals(listOf(active.name), f.closed)
+        assertNull(f.consent(row))
+        assertNull(f.profiles.enabledProfile(row))
+        f.profiles.reconcileRows()
+        assertEquals(WebCalendarProfileState.DELETE, f.profiles.records().single().state)
+    }
+
+    @Test fun cancelingAKeptChoiceDoesNotActivateItOrRestoreConsent() {
+        val f = Fixture(row)
+        assertTrue(f.profiles.enable(row) { true })
+        f.profiles.reconcileAtStart(bundlePresent = false, profileNames = emptyList()) { error("unconfirmed deletion") }
+        val kept = f.profiles.records().single()
+        val choice = checkNotNull(f.profiles.beginChoice(row, kept.offer()))
+        assertEquals(WebCalendarProfileState.ASKING_KEPT, f.profiles.records().single().state)
+        assertNull(f.profiles.enabledProfile(row))
+        assertEquals(WebCalendarProfileState.KEPT, f.profiles.settleChoice(choice, delete = false)?.state)
+        assertNull(f.consent(row))
+        assertFalse(f.profiles.deleteKept(kept.offer()))
+    }
+
     private class Fixture(vararg identities: ExactAccountIdentity) : WebCalendarProfiles.Accounts {
         var ledger = WebCalendarLedger()
         val rows = identities.associateBy { it.name }.toMutableMap()

@@ -34,6 +34,7 @@ sealed class CurrentAccountSignOutState {
      * and the view model does not count it as a started sign-out.
      */
     object Refused : CurrentAccountSignOutState()
+    object WebCalendarBlocked : CurrentAccountSignOutState()
     /**
      * Clearing the account's pending Notes store failed, stopped partway or deleted nothing, so the account was
      * not removed. Another confirmed sign-out can finish the clear. With [notesDiscarded], the store held unsynced
@@ -109,6 +110,7 @@ internal class CurrentAccountSignOutCoordinator(
 
     interface Seams {
         fun snapshot(): CurrentAccountSignOutSnapshot?
+        fun allowsWebCalendarRemoval(main: ExactAccountIdentity): Boolean = true
         fun cancelSync(identity: Pair<String, String>)
         /** Asked off the main thread. [callback] may come on any thread; the coordinator takes it on the main one. */
         fun removeMain(main: ExactAccountIdentity, callback: (Boolean) -> Unit)
@@ -175,6 +177,10 @@ internal class CurrentAccountSignOutCoordinator(
         }
         if (mainRemovalConfirmed || state is CurrentAccountSignOutState.CleanupFailed) {
             cleanup(captured)
+            return
+        }
+        if (!runCatching { seams.allowsWebCalendarRemoval(captured.main) }.getOrDefault(false)) {
+            transition(CurrentAccountSignOutState.WebCalendarBlocked)
             return
         }
         val confirmed = given?.takeIf { it.first == captured.main }?.second
@@ -381,7 +387,8 @@ internal class CurrentAccountSignOutCoordinator(
      * call when it has taken note of a refusal.
      */
     fun acknowledgeRefusal() {
-        if (state is CurrentAccountSignOutState.Refused) transition(CurrentAccountSignOutState.Idle)
+        if (state is CurrentAccountSignOutState.Refused || state is CurrentAccountSignOutState.WebCalendarBlocked)
+            transition(CurrentAccountSignOutState.Idle)
     }
 
     fun hasObservedMainGenerationInvalidation() =

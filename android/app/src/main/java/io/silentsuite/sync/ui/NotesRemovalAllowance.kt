@@ -184,6 +184,13 @@ internal class NotesRemovalAllowance(
             clock() - taken.tapped < WINDOW_MS && rows.moveIfUnchanged(taken.rows)
     }
 
+    /** A web-calendar veto uses up the exact row's allowance without taking a Notes save hold. */
+    fun consume(key: Key) {
+        synchronized(lock) {
+            if (slot?.key == key) slot = null
+        }
+    }
+
     /** Test seam: no confirmation and no slot, as at process start. The counters are never reset. */
     fun resetForTesting() {
         synchronized(lock) {

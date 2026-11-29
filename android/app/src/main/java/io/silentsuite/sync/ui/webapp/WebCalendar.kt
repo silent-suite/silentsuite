@@ -83,18 +83,57 @@ internal class WebCalendar private constructor(private val context: Context) {
 
     @MainThread
     fun recover(offer: WebCalendarOffer, row: ExactAccountIdentity): Boolean = webCalendarOperation(false) {
-        profiles.recover(offer, row) { availability(row) == Availability.AVAILABLE }
+        profiles.recover(offer, row) { availability(row) == Availability.AVAILABLE }.also { recovered ->
+            if (recovered) WebCalendarNotice.clear(context, offer.profileName)
+        }
     }
 
     @MainThread
-    fun deleteKept(offer: WebCalendarOffer): Boolean = webCalendarOperation(false) { profiles.deleteKept(offer) }
+    fun deleteKept(offer: WebCalendarOffer): Boolean = webCalendarOperation(false) {
+        profiles.deleteKept(offer).also { deleted ->
+            if (deleted) WebCalendarNotice.clear(context, offer.profileName)
+        }
+    }
+
+    @MainThread
+    fun beginChoice(row: ExactAccountIdentity, expected: WebCalendarOffer? = null): WebCalendarChoice? =
+        webCalendarOperation(null) {
+            profiles.beginChoice(row, expected)?.also { WebCalendarNotice.clear(context, it.profile.name) }
+        }
+
+    @MainThread
+    fun settleChoice(choice: WebCalendarChoice, delete: Boolean): WebCalendarProfile? =
+        webCalendarOperation(null) {
+            profiles.settleChoice(choice, delete)?.also { WebCalendarNotice.clear(context, it.name) }
+        }
+
+    fun row(account: Account): ExactAccountIdentity? =
+        manager.getUserData(account, AccountSettings.KEY_CREATION_ID)?.takeIf { it.isNotBlank() }?.let {
+            ExactAccountIdentity(account.type, account.name, it)
+        }
+
+    fun current(row: ExactAccountIdentity): Boolean = webCalendarOperation(false) { accounts.current(row) }
+
+    fun matchingRow(profile: WebCalendarProfile): ExactAccountIdentity? = webCalendarOperation(null) {
+        accounts.identities().singleOrNull { profile.sameAccount(it) }
+    }
+
+    fun ownProfile(row: ExactAccountIdentity): WebCalendarProfile? =
+        records()?.singleOrNull { it.owner == row && it.live }
+
+    fun allowsRemoval(row: ExactAccountIdentity): Boolean = webCalendarOperation(false) {
+        !accounts.current(row) || profiles.records().none { it.owner == row && it.live }
+    }
 
     // A null result means the ledger was unreadable. Callers which remove accounts must refuse.
     fun records(): List<WebCalendarProfile>? = webCalendarOperation(null, profiles::records)
 
     @MainThread
     fun reconcileRows() {
-        webCalendarOperation(Unit, profiles::reconcileRows)
+        webCalendarOperation(Unit) {
+            profiles.reconcileRows()
+            postKeptNotices()
+        }
     }
 
     @MainThread
@@ -134,9 +173,22 @@ internal class WebCalendar private constructor(private val context: Context) {
                     } else false
                 }
             }
+            postKeptNotices()
         }
         webCalendarOperation(Unit) {
             manager.addOnAccountsUpdatedListener(listener, Handler(Looper.getMainLooper()), false, arrayOf(App.accountType))
+        }
+    }
+
+    private fun postKeptNotices() {
+        val buildCanOpen = bundle() != null
+        for (profile in profiles.records()) {
+            if (profile.state == WebCalendarProfileState.KEPT) {
+                if (!buildCanOpen || profile.owner?.let(accounts::current) != true)
+                    WebCalendarNotice.kept(context, profile, buildCanOpen)
+            } else {
+                WebCalendarNotice.clearKept(context, profile.name)
+            }
         }
     }
 

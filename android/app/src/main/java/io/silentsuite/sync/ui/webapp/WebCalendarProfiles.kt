@@ -47,6 +47,9 @@ internal data class WebCalendarOffer(val profileName: String, val generation: Lo
 
 internal fun WebCalendarProfile.offer() = WebCalendarOffer(name, generation, keptCount)
 
+/** An open removal or disable prompt, valid only in the process that created it. */
+internal class WebCalendarChoice(val profile: WebCalendarProfile)
+
 /**
  * Serializes ledger updates and their AccountManager writes. The lock coordinates this process;
  * Android can still remove or replace an account between AccountManager calls.
@@ -57,6 +60,8 @@ internal class WebCalendarProfiles(
     private val accounts: Accounts,
     private val closeViews: (String) -> Unit,
 ) {
+    private val choices = mutableMapOf<String, WebCalendarChoice>()
+
     interface Accounts {
         fun identities(): List<ExactAccountIdentity>
         fun current(row: ExactAccountIdentity): Boolean
@@ -167,6 +172,42 @@ internal class WebCalendarProfiles(
         return true
     }
 
+    @Synchronized
+    fun beginChoice(row: ExactAccountIdentity, expected: WebCalendarOffer? = null): WebCalendarChoice? {
+        if (!accounts.current(row)) return null
+        val ledger = read()
+        val profile = ledger.profiles.singleOrNull { it.owner == row && it.live } ?: return null
+        if (expected != null && !expected.matches(profile)) return null
+        val asking = when (profile.state) {
+            WebCalendarProfileState.ACTIVE -> WebCalendarProfileState.ASKING_ACTIVE
+            WebCalendarProfileState.KEPT -> WebCalendarProfileState.ASKING_KEPT
+            else -> return null
+        }
+        save(ledger.replacing(profile.copy(state = asking)))
+        return WebCalendarChoice(profile).also { choices[profile.name] = it }
+    }
+
+    @Synchronized
+    fun settleChoice(choice: WebCalendarChoice, delete: Boolean): WebCalendarProfile? {
+        val name = choice.profile.name
+        if (choices[name] !== choice) return null
+        val ledger = read()
+        val asking = ledger.profiles.singleOrNull { it.name == name } ?: return null
+        val next = if (delete) asking.copy(state = WebCalendarProfileState.DELETE) else asking.restoreChoice()
+        save(ledger.replacing(next))
+        choices.remove(name)
+        if (delete) {
+            try {
+                val row = checkNotNull(asking.owner)
+                val consent = checkNotNull(asking.consent)
+                if (!clearConsentIfMatches(row, consent)) return null
+            } finally {
+                closeViews(name)
+            }
+        }
+        return next
+    }
+
     private fun writeConsentFor(profile: WebCalendarProfile): Boolean {
         val row = checkNotNull(profile.owner)
         val consent = checkNotNull(profile.consent)
@@ -178,10 +219,9 @@ internal class WebCalendarProfiles(
         return false
     }
 
-    private fun clearConsentIfMatches(row: ExactAccountIdentity, consent: String, requireCurrent: Boolean = true) {
-        if ((!requireCurrent || accounts.current(row)) && accounts.consent(row) == consent)
+    private fun clearConsentIfMatches(row: ExactAccountIdentity, consent: String, requireCurrent: Boolean = true): Boolean =
+        (requireCurrent && !accounts.current(row)) || accounts.consent(row) != consent ||
             accounts.writeConsent(row, null)
-    }
 
     private fun WebCalendarLedger.replacing(profile: WebCalendarProfile) =
         copy(profiles = profiles.map { if (it.name == profile.name) profile else it })

@@ -78,6 +78,18 @@ class NotesRemovalAllowanceTest {
         assertFalse("used once", answer())
     }
 
+    @Test fun `the web veto consumes only the exact row's allowance and does not advance the counter`() {
+        val row = b.copy(creationId = "current")
+        assertTrue(minted(row) is Mint.Done)
+        allowance.consume(row.copy(creationId = "previous"))
+        assertTrue(answer(row))
+        assertTrue(minted(row) is Mint.Done)
+        val before = rows.count()
+        allowance.consume(row)
+        assertEquals(before, rows.count())
+        assertFalse(answer(row))
+    }
+
     @Test fun `another name or type answers false and leaves the slot live, and an allowed one moves the counter`() {
         assertTrue(minted() is Mint.Done)
         assertFalse(answer(Key(TYPE, "d", null)))
