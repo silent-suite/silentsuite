@@ -30,6 +30,8 @@ import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.UiDevice
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
@@ -341,8 +343,16 @@ class WebAppActivityRuntimeTest {
         launch(account).use { page ->
             awaitPage(page, START_TITLE)
             store(page, "before-disable")
-            settings(account).use { preferences ->
-                preferences.onActivity { calendarSwitch(it).performClick() }
+            // A second ActivityScenario launch clears the task. Open Settings from the live view instead.
+            page.onActivity { it.startActivity(settingsIntent(account)) }
+            val preferences = await("Settings to resume above the live web calendar") {
+                onMain {
+                    ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<AppSettingsActivity>().singleOrNull()
+                }
+            }
+            try {
+                onMain { calendarSwitch(preferences).performClick() }
                 removeAccountAndWait(unrelated)
                 onMain {
                     WebCalendar.get().reconcileRows()
@@ -351,7 +361,7 @@ class WebAppActivityRuntimeTest {
                 page.onActivity { assertTrue(it.webViewForTesting != null) }
                 onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click())
                 onMain { assertEquals(original, WebCalendar.get().enabledProfile(row)) }
-                preferences.onActivity { calendarSwitch(it).performClick() }
+                onMain { calendarSwitch(preferences).performClick() }
                 onView(withText(R.string.web_calendar_delete_data)).inRoot(isDialog()).perform(click())
                 await("the deleted profile's view to close") {
                     true.takeIf { page.state == Lifecycle.State.DESTROYED }
@@ -363,7 +373,9 @@ class WebAppActivityRuntimeTest {
                         calendar.records()!!.single { it.name == original.name }.state)
                     assertTrue(original.name in ProfileStore.getInstance().allProfileNames)
                 }
-                preferences.onActivity { calendarSwitch(it).performClick() }
+                onMain { calendarSwitch(preferences).performClick() }
+            } finally {
+                onMain { preferences.finish() }
             }
         }
         launch(account).use { page ->
@@ -453,17 +465,39 @@ class WebAppActivityRuntimeTest {
         launch(account).use { page ->
             awaitPage(page, START_TITLE)
             val original = url(page)
-            assertEquals(true, evaluate(page, """
+            val button = JSONObject(evaluate(page, """
                 const editor = document.createElement('dialog');
                 editor.id = 'fixture-editor';
                 document.body.appendChild(editor);
-                history.pushState({editor: true}, '', '#fixture-editor');
-                window.addEventListener('popstate', () => editor.close(), {once: true});
-                editor.showModal();
-                editor.open;
-            """.trimIndent()))
-            UiDevice.getInstance(instrumentation).pressBack()
+                const open = document.createElement('button');
+                open.textContent = 'Open fixture editor';
+                document.body.prepend(open);
+                open.addEventListener('click', () => {
+                    history.pushState({editor: true}, '', '#fixture-editor');
+                    window.addEventListener('popstate', () => editor.close(), {once: true});
+                    editor.showModal();
+                });
+                const bounds = open.getBoundingClientRect();
+                JSON.stringify({x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2,
+                    viewportWidth: window.innerWidth});
+            """.trimIndent()) as String)
+            val point = IntArray(2)
+            page.onActivity { activity ->
+                val view = checkNotNull(activity.webViewForTesting)
+                view.getLocationOnScreen(point)
+                val scale = view.width / button.getDouble("viewportWidth")
+                point[0] += (button.getDouble("x") * scale).toInt()
+                point[1] += (button.getDouble("y") * scale).toInt()
+            }
+            val device = UiDevice.getInstance(instrumentation)
+            assertTrue(device.click(point[0], point[1]))
+            await("a real tap to open the fixture editor") {
+                true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor').open") == true }
+            }
+            page.onActivity { assertTrue("the editor added a history entry", it.webViewForTesting?.canGoBack() == true) }
+            assertTrue(device.pressBack())
             await("system Back to close the fixture editor") {
+                assertNotEquals("system Back closed the entire activity", Lifecycle.State.DESTROYED, page.state)
                 true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor').open") == false }
             }
             assertEquals(original, url(page))
@@ -523,7 +557,10 @@ class WebAppActivityRuntimeTest {
         checkNotNull(manager.getUserData(account, AccountSettings.KEY_CREATION_ID)))
 
     private fun settings(account: Account): ActivityScenario<AppSettingsActivity> =
-        ActivityScenario.launch(AppSettingsActivity.newIntent(context, account, identity(account).creationId, SettingsCategory.ACCOUNT))
+        ActivityScenario.launch(settingsIntent(account))
+
+    private fun settingsIntent(account: Account) =
+        AppSettingsActivity.newIntent(context, account, identity(account).creationId, SettingsCategory.ACCOUNT)
 
     private fun category(activity: AppSettingsActivity): AppSettingsActivity.CategoryFragment {
         activity.supportFragmentManager.executePendingTransactions()
