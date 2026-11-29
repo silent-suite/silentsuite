@@ -4,6 +4,7 @@ import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.ContentResolver
 import android.content.Context
+import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.ProfileStore
@@ -11,12 +12,17 @@ import androidx.webkit.WebViewFeature
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.ui.ExactAccountIdentity
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** The shell runner stops the app between these methods. The debug APK for this lane has no bundle. */
@@ -35,21 +41,42 @@ class WebCalendarProcessBoundaryRuntimeTest {
         val removed = addRow("removed", nonce)
         check(fixture.edit().putString("nonce", nonce.toString()).putString("epoch", App.processEpoch).commit())
         withFixtureBundle {
-            main {
+            val cookieWritten = CountDownLatch(1)
+            val cookieAccepted = AtomicBoolean()
+            val names = main {
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                     assertEquals(WebCalendar.Availability.UNSUPPORTED_WEBVIEW, calendar.availability(kept))
                     assertFalse(calendar.enable(kept))
                     assertFalse(calendar.enable(removed))
+                    null
                 } else {
                     assertTrue(calendar.enable(kept))
                     assertTrue(calendar.enable(removed))
                     val store = ProfileStore.getInstance()
                     val keepName = checkNotNull(calendar.enabledProfile(kept)).name
                     val deleteName = checkNotNull(calendar.enabledProfile(removed)).name
-                    val cookies = store.getOrCreateProfile(keepName).cookieManager
-                    cookies.setCookie(ORIGIN, "process-boundary=kept")
-                    cookies.flush()
+                    store.getOrCreateProfile(keepName).cookieManager.setCookie(
+                        ORIGIN, "process-boundary=kept; Max-Age=3600; Path=/; Secure",
+                    ) { accepted ->
+                        cookieAccepted.set(accepted)
+                        cookieWritten.countDown()
+                    }
                     store.getOrCreateProfile(deleteName)
+                    keepName to deleteName
+                }
+            }
+            if (names != null) {
+                val (keepName, deleteName) = names
+                assertTrue("WebView did not answer the fixture cookie write", cookieWritten.await(10, TimeUnit.SECONDS))
+                assertTrue("WebView refused the fixture cookie", cookieAccepted.get())
+                // Chromium commits the profile catalog separately from CookieManager.flush().
+                // Establish both entries on disk before leaving a choice open and forcing a restart.
+                awaitPersistedProfileNames(setOf(keepName, deleteName))
+                main {
+                    val store = ProfileStore.getInstance()
+                    val cookies = checkNotNull(store.getProfile(keepName)).cookieManager
+                    assertTrue(cookies.getCookie(ORIGIN).orEmpty().contains("process-boundary=kept"))
+                    cookies.flush()
                     val toKeep = checkNotNull(calendar.beginChoice(kept))
                     assertEquals(toKeep.profile.name, keepName)
                     assertEquals(WebCalendarProfileState.ASKING_ACTIVE, calendar.enabledProfile(kept)?.state)
@@ -61,6 +88,22 @@ class WebCalendarProcessBoundaryRuntimeTest {
             }
         }
         assertTrue(manager.removeAccountExplicitly(removed.account()))
+    }
+
+    private fun awaitPersistedProfileNames(expected: Set<String>) {
+        // Test-only read of Chromium WebView's preferences under the app data directory.
+        val catalog = File(context.dataDir, "app_webview/pref_store")
+        val deadline = SystemClock.uptimeMillis() + 30_000
+        while (true) {
+            val names = runCatching {
+                val entries = JSONObject(catalog.readText()).getJSONObject("profile").getJSONArray("list")
+                (0 until entries.length()).map { entries.getJSONObject(it).getString("name") }
+            }.getOrDefault(emptyList())
+            if (names.containsAll(expected)) return
+            if (SystemClock.uptimeMillis() >= deadline)
+                throw AssertionError("WebView did not commit both fixture profiles before restart")
+            SystemClock.sleep(100)
+        }
     }
 
     @Test fun nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile() {
@@ -135,10 +178,10 @@ class WebCalendarProcessBoundaryRuntimeTest {
         }
     }
 
-    private fun main(work: () -> Unit) {
-        val result = AtomicReference<Result<Unit>>()
+    private fun <T> main(work: () -> T): T {
+        val result = AtomicReference<Result<T>>()
         instrumentation.runOnMainSync { result.set(runCatching(work)) }
-        result.get().getOrThrow()
+        return result.get().getOrThrow()
     }
 
     private companion object {

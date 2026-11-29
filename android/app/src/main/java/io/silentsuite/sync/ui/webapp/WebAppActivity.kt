@@ -208,7 +208,7 @@ class WebAppActivity : BaseActivity() {
         }
         setContentView(container)
         webView = view
-        WebCalendar.get().register(profile, this)
+        WebCalendar.get().attachView(profile, this)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -260,7 +260,7 @@ class WebAppActivity : BaseActivity() {
     private fun destroyWebView() {
         val view = webView ?: return
         webView = null
-        boundProfile?.let { WebCalendar.get().unregister(it, this) }
+        boundProfile?.let { WebCalendar.get().detachView(it, this) }
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
     }

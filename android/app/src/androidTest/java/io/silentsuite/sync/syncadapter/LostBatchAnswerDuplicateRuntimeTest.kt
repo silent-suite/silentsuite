@@ -79,6 +79,8 @@ class LostBatchAnswerDuplicateRuntimeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val manager = AccountManager.get(context)
     private var fake = FakeEtebaseServer()
+    private var fixtureSession: String? = null
+    private val session get() = fixtureSession ?: defaultSession
     private val names = mutableSetOf<String>()
     private var previousMasterSync = true
     private var provider: ContentProviderClient? = null
@@ -141,6 +143,7 @@ class LostBatchAnswerDuplicateRuntimeTest {
         // The OkHttp interceptor owns every request to this fixture, including requests using the hosted URI.
         fake = FakeEtebaseServer("https://server.silentsuite.io/")
         HttpClient.testInterceptor = fake
+        fixtureSession = signUpFixture(fake)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         WebAppActivity.assetsOverride = instrumentation.context.assets
         val creationId = "native-with-web"
@@ -388,11 +391,12 @@ class LostBatchAnswerDuplicateRuntimeTest {
         private const val EVENT_START = 1_900_000_000_000L
         private val username = "lost-batch-${System.nanoTime()}"
 
-        /** One Etebase signup for the whole class; the session works against any stand-in server. */
-        private val session: String by lazy {
-            val fake = FakeEtebaseServer()
+        /** The fixture session retains the hostname it was issued for. */
+        private val defaultSession: String by lazy { signUpFixture(FakeEtebaseServer()) }
+
+        private fun signUpFixture(fake: FakeEtebaseServer): String {
             val client = Client.create(OkHttpClient.Builder().addInterceptor(fake).build(), fake.baseUrl)
-            com.etebase.client.Account.signup(client, User(username, "lost-batch@example.invalid"), "stand-in-server-only").save(null)
+            return com.etebase.client.Account.signup(client, User(username, "lost-batch@example.invalid"), "stand-in-server-only").save(null)
         }
     }
 }

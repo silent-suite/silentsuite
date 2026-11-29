@@ -140,12 +140,12 @@ internal class WebCalendar private constructor(private val context: Context) {
     }
 
     @MainThread
-    fun register(profile: String, activity: WebAppActivity) {
+    fun attachView(profile: String, activity: WebAppActivity) {
         views.getOrPut(profile) { mutableSetOf() }.add(activity)
     }
 
     @MainThread
-    fun unregister(profile: String, activity: WebAppActivity) {
+    fun detachView(profile: String, activity: WebAppActivity) {
         val activities = views[profile] ?: return
         activities.remove(activity)
         if (activities.isEmpty()) views.remove(profile)
