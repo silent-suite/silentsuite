@@ -52,6 +52,7 @@ import android.provider.ContactsContract
 import io.silentsuite.sync.EtebaseLocalCache
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.notes.FakeEtebaseServer
+import io.silentsuite.sync.notes.TestMsgPack
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.syncadapter.CalendarSyncManager
@@ -846,19 +847,126 @@ class SiblingRoutesRuntimeTest {
             ?.findViewById(android.R.id.list)
 
     @Test
-    fun collectionExportCompletionReturnsToExactRenderedCollection() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext; val manager = AccountManager.get(context)
-        val account = addAccount(manager, "ac41-export", "ac41-export-generation"); val state = fixture(); val exported = AtomicInteger(); val completion = AtomicInteger()
-        runtimeFixtureOverride = exactFixture(account, "ac41-export-generation", state.uid, null) { state }
-        ViewCollectionFragment.collectionExportDocumentLauncherOverride = { _, intent, code -> assertEquals(6385, code); assertEquals(android.content.Intent.ACTION_CREATE_DOCUMENT, intent.action); assertTrue(intent.hasCategory(android.content.Intent.CATEGORY_OPENABLE)); assertEquals("text/calendar", intent.type); assertTrue(requireNotNull(intent.getStringExtra(android.content.Intent.EXTRA_TITLE)).matches(Regex("AC41-calendar-\\d{8}\\.ics"))) }
-        ViewCollectionFragment.collectionExportOverride = { _, id, type, contents, uri -> assertEquals(account, id.account); assertEquals("ac41-export-generation", id.creationId); assertEquals(state.uid, id.collectionUid); assertEquals(state.type, id.collectionType); assertEquals(state.type, type); assertEquals(listOf("one", "two"), contents); assertEquals("content://ac41/collection", uri.toString()); exported.incrementAndGet(); true }
-        ViewCollectionFragment.collectionExportCompletionOverride = { id -> assertEquals(account, id.account); assertEquals("ac41-export-generation", id.creationId); assertEquals(state.uid, id.collectionUid); completion.incrementAndGet() }
-        try { ActivityScenario.launchActivityForResult<CollectionActivity>(CollectionActivity.newIntent(context, account, "ac41-export-generation", state.uid)).use { scenario ->
-            waitUntil("fixture view") { var yes=false; scenario.onActivity { yes=it.supportFragmentManager.findFragmentById(R.id.fragment_container) is ViewCollectionFragment }; yes }
-            scenario.onActivity { a -> val f=a.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment; f.onOptionsItemSelected(MenuBuilder(a).add(0, R.id.on_export, 0, "Export")); a.recreate() }
-            scenario.onActivity { a -> (a.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment).onActivityResult(6385, android.app.Activity.RESULT_OK, android.content.Intent().setData(android.net.Uri.parse("content://ac41/collection"))) }
-            waitUntil("export") { exported.get() == 1 && completion.get() == 1 }; scenario.onActivity { assertEquals(Lifecycle.State.RESUMED, it.lifecycle.currentState); assertEquals(state.name, it.findViewById<TextView>(R.id.display_name).text.toString()); it.onBackPressedDispatcher.onBackPressed() }; waitUntil("collection export return") { scenario.state == Lifecycle.State.DESTROYED }; assertEquals(Lifecycle.State.DESTROYED, scenario.state); assertEquals(android.app.Activity.RESULT_CANCELED, scenario.result.resultCode)
-        }} finally { ViewCollectionFragment.collectionExportCompletionOverride=null; ViewCollectionFragment.collectionExportOverride=null; ViewCollectionFragment.collectionExportDocumentLauncherOverride=null; runtimeFixtureOverride=null; removeAccountAndWait(manager, account) }
+    fun collectionExportCompletionReturnsToExactRenderedCollection() = withNativeStore("collection-export") { f ->
+        f.book("Export calendar", emptyList(), Constants.ETEBASE_TYPE_CALENDAR)
+        val account = requireNotNull(f.main)
+        val uid = f.colUid
+        val state = fixture().copy(uid = uid, name = "Export calendar", itemContents = emptyList())
+        val cached = synchronized(f.cache) { f.cache.collectionGet(f.colMgr, uid) }
+        val itemMgr = f.colMgr.getItemManager(cached.col)
+        fun item(name: String, content: String) = itemMgr.create(com.etebase.client.ItemMetadata().apply {
+            this.name = name
+            mtime = 2_000L
+        }, content)
+        val live = listOf(item("live-first", "First live entry"), item("live-second", "Second live entry"))
+        val tombstone = item("old-entry", "Deleted entry").also { it.delete() }
+        synchronized(f.cache) {
+            (live + tombstone).forEach { f.cache.itemSet(itemMgr, uid, it) }
+        }
+
+        val uri = android.net.Uri.parse("content://ac41/collection")
+        val writes = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        val completion = AtomicInteger()
+        val failures = AtomicInteger()
+        val picker = AtomicInteger()
+        // The route fixture keeps the display list unloaded. The export receives a real account holder
+        // below and must read that holder's cache for every document result.
+        runtimeFixtureOverride = exactFixture(account, f.generation, uid, null) { state }
+        ViewCollectionFragment.collectionExportDocumentLauncherOverride = { _, intent, code ->
+            assertEquals(6385, code)
+            assertEquals(android.content.Intent.ACTION_CREATE_DOCUMENT, intent.action)
+            assertTrue(intent.hasCategory(android.content.Intent.CATEGORY_OPENABLE))
+            assertEquals("text/calendar", intent.type)
+            assertTrue(requireNotNull(intent.getStringExtra(android.content.Intent.EXTRA_TITLE)).matches(Regex("Export-calendar-\\d{8}\\.ics")))
+            picker.incrementAndGet()
+        }
+        ViewCollectionFragment.collectionExportOverride = { _, identity, type, contents, destination ->
+            assertEquals(CollectionLifecycleIdentity.existing(account, f.generation, uid, state.type), identity)
+            assertEquals(state.type, type)
+            assertEquals(uri, destination)
+            writes += contents.sorted()
+            true
+        }
+        ViewCollectionFragment.collectionExportCompletionOverride = { completion.incrementAndGet() }
+        ViewCollectionFragment.collectionExportFailureOverride = { failures.incrementAndGet() }
+        try {
+            ActivityScenario.launchActivityForResult<CollectionActivity>(
+                CollectionActivity.newIntent(f.context, account, f.generation, uid),
+            ).use { scenario ->
+                fun fragment(a: CollectionActivity) =
+                    a.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment
+                fun export(recreate: Boolean = false) {
+                    scenario.onActivity { a ->
+                        fragment(a).onOptionsItemSelected(MenuBuilder(a).add(0, R.id.on_export, 0, "Export"))
+                    }
+                    if (recreate) scenario.recreate()
+                    scenario.onActivity { a ->
+                        assertEquals(null, androidx.lifecycle.ViewModelProvider(a)[ItemsViewModel::class.java].value)
+                        fragment(a).onActivityResult(6385, android.app.Activity.RESULT_OK, android.content.Intent().setData(uri))
+                    }
+                }
+
+                waitUntil("fixture view") {
+                    var visible = false
+                    scenario.onActivity { a -> visible = a.supportFragmentManager.findFragmentById(R.id.fragment_container) is ViewCollectionFragment }
+                    visible
+                }
+                export()
+                waitUntil("missing holder export failure") { failures.get() == 1 }
+                assertTrue(writes.isEmpty())
+                assertEquals(0, completion.get())
+
+                scenario.onActivity { a ->
+                    androidx.lifecycle.ViewModelProvider(a)[AccountViewModel::class.java].loadAccount(a, account, f.generation)
+                }
+                waitUntil("real account holder") {
+                    var available = false
+                    scenario.onActivity { a -> available = androidx.lifecycle.ViewModelProvider(a)[AccountViewModel::class.java].value != null }
+                    available
+                }
+                export(recreate = true)
+                waitUntil("cached export") { completion.get() == 1 }
+                assertEquals(listOf(listOf("First live entry", "Second live entry")), writes.toList())
+
+                synchronized(f.cache) { live.forEach { f.cache.itemUnset(itemMgr, uid, it.uid) } }
+                export()
+                waitUntil("empty export") { completion.get() == 2 }
+                assertEquals(emptyList<String>(), writes.last())
+
+                val unreadable = item("unreadable", "Unreadable live entry").also {
+                    // A numeric name cannot be decoded by the typed Etebase metadata reader.
+                    it.setMetaRaw(TestMsgPack.encode(linkedMapOf("name" to 7L, "mtime" to 100L)))
+                }
+                synchronized(f.cache) {
+                    f.cache.itemSet(itemMgr, uid, unreadable)
+                    var skipped = 0
+                    assertTrue(f.cache.decodableItemList(itemMgr, uid) { _, _ -> skipped++ }.isEmpty())
+                    assertEquals(1, skipped)
+                }
+                export()
+                waitUntil("unreadable live cache export failure") { failures.get() == 2 }
+                synchronized(f.cache) { f.cache.collectionUnset(f.colMgr, uid) }
+                export()
+                waitUntil("missing collection export failure") { failures.get() == 3 }
+                assertEquals(5, picker.get())
+                assertEquals(2, writes.size)
+                assertEquals(2, completion.get())
+
+                scenario.onActivity {
+                    assertEquals(Lifecycle.State.RESUMED, it.lifecycle.currentState)
+                    assertEquals(state.name, it.findViewById<TextView>(R.id.display_name).text.toString())
+                    it.onBackPressedDispatcher.onBackPressed()
+                }
+                waitUntil("collection export return") { scenario.state == Lifecycle.State.DESTROYED }
+                assertEquals(android.app.Activity.RESULT_CANCELED, scenario.result.resultCode)
+            }
+        } finally {
+            ViewCollectionFragment.collectionExportCompletionOverride = null
+            ViewCollectionFragment.collectionExportFailureOverride = null
+            ViewCollectionFragment.collectionExportOverride = null
+            ViewCollectionFragment.collectionExportDocumentLauncherOverride = null
+            runtimeFixtureOverride = null
+        }
     }
 
     /**

@@ -24,7 +24,9 @@ import io.silentsuite.sync.model.CollectionInfo
 import io.silentsuite.sync.ui.importlocal.ImportActivity
 import io.silentsuite.sync.ui.importlocal.ImportFragment
 import io.silentsuite.sync.utils.TaskProviderHandling
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.logging.Level
@@ -347,30 +349,34 @@ class ViewCollectionFragment : Fragment() {
             return
         }
 
-        val fixture = runtimeFixture(requireContext(), identity)
-        val cachedCollection = collectionModel.value
-        if (fixture == null && cachedCollection == null) {
-            Toast.makeText(context, R.string.loading_error_title, Toast.LENGTH_LONG).show()
-            return
-        }
-        val itemContents = fixture?.itemContents ?: itemsModel.value
-            ?.filter { !it.item.isDeleted }
-            ?.map { it.content }
-            ?: emptyList()
-        val collectionType = fixture?.type ?: requireNotNull(cachedCollection).collectionType
+        val accountHolder = accountModel.value
 
         val applicationContext = requireContext().applicationContext
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val exported = withContext(Dispatchers.IO) {
                     if (!identity.validate(applicationContext)) return@withContext false
-                    val completed = collectionExportOverride?.invoke(applicationContext, identity, collectionType, itemContents, uri)
+                    val holder = requireNotNull(accountHolder)
+                    check(holder.account == identity.account)
+                    val uid = requireNotNull(identity.collectionUid)
+                    val cache = holder.etebaseLocalCache
+                    val itemContents = synchronized(cache) {
+                        if (!identity.validate(applicationContext)) return@withContext false
+                        val collection = cache.collectionGet(holder.colMgr, uid)
+                        check(collection.col.uid == uid && !collection.col.isDeleted &&
+                            collection.collectionType == identity.collectionType)
+                        val itemMgr = holder.colMgr.getItemManager(collection.col)
+                        cache.itemList(itemMgr, uid, withDeleted = false).map { it.content }
+                    }
+                    ensureActive()
+                    if (!identity.validate(applicationContext)) return@withContext false
+                    val completed = collectionExportOverride?.invoke(applicationContext, identity, identity.collectionType, itemContents, uri)
                         ?: run {
                             AndroidDataExporter.writeCollectionExport(
                                 applicationContext,
                                 identity.account,
                                 identity.creationId,
-                                collectionType,
+                                identity.collectionType,
                                 itemContents,
                                 uri,
                             )
@@ -392,9 +398,10 @@ class ViewCollectionFragment : Fragment() {
                 // remains the Toast above when no observer is installed.
                 collectionExportCompletionOverride?.invoke(identity)
             } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                io.silentsuite.sync.log.Logger.log.log(Level.SEVERE, "Collection data export failed", e)
+                if (e is CancellationException) throw e
+                io.silentsuite.sync.log.Logger.log.warning("Collection data export failed: ${e.javaClass.name}")
                 Toast.makeText(requireContext(), R.string.export_data_failed, Toast.LENGTH_LONG).show()
+                collectionExportFailureOverride?.invoke(identity)
             }
         }
     }
@@ -404,6 +411,7 @@ class ViewCollectionFragment : Fragment() {
         @Volatile internal var collectionExportDocumentLauncherOverride: ((ViewCollectionFragment, Intent, Int) -> Unit)? = null
         @Volatile internal var collectionExportOverride: ((android.content.Context, CollectionLifecycleIdentity, String, List<String>, android.net.Uri) -> Boolean)? = null
         @Volatile internal var collectionExportCompletionOverride: ((CollectionLifecycleIdentity) -> Unit)? = null
+        @Volatile internal var collectionExportFailureOverride: ((CollectionLifecycleIdentity) -> Unit)? = null
 
         fun newInstance(identity: CollectionLifecycleIdentity) = ViewCollectionFragment().apply {
             arguments = identity.toBundle()
