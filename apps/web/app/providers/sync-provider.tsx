@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react'
 import * as Sentry from '@sentry/nextjs'
+import type { SyncStatus } from '@silentsuite/core'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
@@ -177,8 +178,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         }
         assertCurrentAccountEpoch(accountEpoch)
 
-        setSyncStatus('synced')
-        setLastSynced(new Date())
+        publishEngineStatus(useEtebaseStore.getState().syncEngine?.getStatus() ?? 'synced')
         safeLogSyncTiming('initial-sync-complete', initStartedAt)
         if (replayed > 0) useSyncStore.getState().simulateSyncCycle()
       } catch (err) {
@@ -375,24 +375,22 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
             logger.warn('[sync-provider] Preferences refresh failed', getSafeErrorDetails(err))
           }
         }
-
-        assertCurrentAccountEpoch(accountEpoch)
-        setLastSynced(new Date())
       })
     }
 
+    function publishEngineStatus(status: SyncStatus) {
+      if (!isCurrentAccountEpoch(accountEpoch)) return
+      setSyncStatus(status)
+      if (status === 'synced') {
+        setLastSynced(new Date())
+        setError(null)
+      } else if (status === 'error') {
+        setError('Sync error occurred')
+      }
+    }
+
     function wireStatusHandler(): (() => void) | null {
-      const etebase = useEtebaseStore.getState()
-      return etebase.onStatusChange((status: string) => {
-        if (!isCurrentAccountEpoch(accountEpoch)) return
-        setSyncStatus(status as any)
-        if (status === 'synced') {
-          setLastSynced(new Date())
-          setError(null)
-        } else if (status === 'error') {
-          setError('Sync error occurred')
-        }
-      })
+      return useEtebaseStore.getState().onStatusChange((status) => publishEngineStatus(status as SyncStatus))
     }
 
     /**
@@ -407,6 +405,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         if (wiring.disposed || !isCurrentAccountEpoch(accountEpoch)) return
         if (!unsubChange) unsubChange = wireChangeHandler()
         if (!unsubStatus) unsubStatus = wireStatusHandler()
+        publishEngineStatus(state.syncEngine.getStatus())
       })
     }
 

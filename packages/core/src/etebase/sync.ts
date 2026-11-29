@@ -70,15 +70,7 @@ export class SyncEngine {
     this.account = account;
     this.isDestroyed = false;
     this.reconnectAttempt = 0;
-    this.setStatus('syncing');
-
-    try {
-      await this.syncAll();
-      this.setStatus('synced');
-      this.schedulePoll();
-    } catch (err) {
-      this.handleSyncError(err);
-    }
+    await this.syncNow();
   }
 
   /**
@@ -180,10 +172,12 @@ export class SyncEngine {
     this.setStatus('syncing');
     try {
       await this.syncAll();
+      if (this.isDestroyed || this.paused) return;
       this.setStatus('synced');
       this.reconnectAttempt = 0;
-    } catch (err) {
-      this.handleSyncError(err);
+      this.schedulePoll();
+    } catch {
+      this.handleSyncError();
     }
   }
 
@@ -274,6 +268,9 @@ export class SyncEngine {
         );
       }
     }
+    if (results.length > 0 && results.every((result) => result.status === 'rejected')) {
+      throw new Error('Every tracked collection failed to sync');
+    }
   }
 
   private async syncCollection(tracked: TrackedCollection): Promise<void> {
@@ -284,9 +281,10 @@ export class SyncEngine {
     let collection: Etebase.Collection;
     try {
       collection = await collectionManager.fetch(tracked.collectionUid);
-    } catch {
-      // Collection may not exist yet
-      return;
+    } catch (err) {
+      // A missing collection may not exist yet. Leave its tracking and stoken alone.
+      if (err instanceof Etebase.NotFoundError || (err instanceof Error && err.name === 'NotFoundError')) return;
+      throw err;
     }
 
     const itemManager = collectionManager.getItemManager(collection);
@@ -380,47 +378,28 @@ export class SyncEngine {
     return /stoken|sync token|history|410|gone/i.test(msg);
   }
 
-  private schedulePoll(): void {
-    if (this.isDestroyed || this.paused) return;
-
+  private schedulePoll(delay = this.options.pollIntervalMs): void {
+    if (this.isDestroyed || this.paused || this.pollTimer !== null) return;
     this.pollTimer = setTimeout(() => {
-      this.syncNow()
-        .then(() => {
-          if (!this.isDestroyed) {
-            this.schedulePoll();
-          }
-        })
-        .catch((err) => {
-          // Prevent unhandled promise rejection — error is already
-          // handled inside syncNow via handleSyncError, but catch
-          // here as a safety net.
-          console.error('[SyncEngine] Unhandled error in poll cycle:', err);
-          if (!this.isDestroyed) {
-            this.schedulePoll();
-          }
-        });
-    }, this.options.pollIntervalMs);
+      this.pollTimer = null;
+      void this.syncNow();
+    }, delay);
   }
 
-  private handleSyncError(_err: unknown): void {
+  private handleSyncError(): void {
+    if (this.isDestroyed || this.paused) return;
     this.setStatus('error');
 
-    if (this.isDestroyed) return;
-
-    // Exponential backoff: 1s, 2s, 4s, 8s, 16s, max 30s
+    // Replace the normal poll with exponential backoff after a manual failure.
+    if (this.pollTimer !== null) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
     const delay = Math.min(
       BASE_RECONNECT_DELAY_MS * Math.pow(2, this.reconnectAttempt),
       this.options.maxReconnectDelayMs,
     );
     this.reconnectAttempt++;
-
-    this.pollTimer = setTimeout(async () => {
-      if (!this.isDestroyed) {
-        await this.syncNow();
-        if (this.status === 'synced') {
-          this.schedulePoll();
-        }
-      }
-    }, delay);
+    this.schedulePoll(delay);
   }
 }

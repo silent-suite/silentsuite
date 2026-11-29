@@ -245,13 +245,21 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       }
 
       // Then run the SyncEngine poll to advance stokens for active collections.
-      if (reconciledEtebase.syncEngine) {
-        try { await reconciledEtebase.syncEngine.syncNow() } catch (err) {
+      const engine = reconciledEtebase.syncEngine
+      let pollStatus: SyncStatus | 'rejected' | undefined
+      if (engine) {
+        try {
+          await engine.syncNow()
+          pollStatus = engine.getStatus()
+        } catch (err) {
           assertCurrentAccountEpoch(accountEpoch)
           logger.error('SyncStore', 'SyncEngine.syncNow() failed', err)
-          set({ syncStatus: 'error' })
+          pollStatus = 'rejected'
         }
         assertCurrentAccountEpoch(accountEpoch)
+        if (pollStatus === 'error' || pollStatus === 'rejected') {
+          set({ syncStatus: 'error', error: 'Sync error occurred' })
+        }
       }
 
       // Then refresh every collection of each type from the server
@@ -332,10 +340,13 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       // Refresh counts to ensure UI is accurate after sync
       const { pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc } = await readQueueCounts(guard)
       assertCurrentAccountEpoch(guard.accountEpoch)
+      const currentEngineStatus = engine?.getStatus()
+      const engineFailed = pollStatus === 'rejected' || currentEngineStatus === 'error'
+        || (pollStatus === 'error' && currentEngineStatus !== 'synced')
       set({
-        syncStatus: 'synced',
-        lastSyncedAt: new Date(),
-        error: null,
+        ...(engineFailed
+          ? { syncStatus: 'error', error: 'Sync error occurred' }
+          : { syncStatus: 'synced', lastSyncedAt: new Date(), error: null }),
         pendingQueueCount: pc,
         failedQueueCount: fc,
         heldQueueCount: hc,

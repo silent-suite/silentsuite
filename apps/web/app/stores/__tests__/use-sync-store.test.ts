@@ -8,7 +8,7 @@ const etebaseMock = vi.hoisted(() => ({
   state: {
     account: {} as unknown,
     accountFingerprint: 'test-account',
-    syncEngine: null as { syncNow: ReturnType<typeof vi.fn> } | null,
+    syncEngine: null as { syncNow: ReturnType<typeof vi.fn>; getStatus: () => string } | null,
     domainLoadState: { tasks: 'loaded', contacts: 'loaded', calendar: 'loaded', notes: 'loaded', preferences: 'unknown' },
     reconcileCollections: vi.fn().mockResolvedValue(undefined),
     refreshCollection: vi.fn().mockResolvedValue([]),
@@ -156,6 +156,27 @@ describe('useSyncStore', () => {
     expect(preferencesSyncMock.pushNow).not.toHaveBeenCalled()
   })
 
+  it('keeps a failed engine poll visible after successful full domain refreshes', async () => {
+    const previous = new Date('2026-01-01T00:00:00Z')
+    useSyncStore.setState({ lastSyncedAt: previous })
+    const getStatus = vi.fn(() => 'error')
+    etebaseMock.state.syncEngine = { syncNow: vi.fn().mockResolvedValue(undefined), getStatus }
+    useSyncStore.getState().simulateSyncCycle()
+    await flushPromises()
+
+    expect(etebaseMock.state.refreshCollection).toHaveBeenCalledTimes(4)
+    expect(calendarStoreMock.syncFromRemote).toHaveBeenCalled()
+    expect(useSyncStore.getState()).toMatchObject({ syncStatus: 'error', lastSyncedAt: previous, partialLoad: false })
+    expect(useSyncStore.getState().error).toBeTruthy()
+
+    getStatus.mockReturnValue('synced')
+    useSyncStore.getState().simulateSyncCycle()
+    await flushPromises()
+    expect(useSyncStore.getState().syncStatus).toBe('synced')
+    expect(useSyncStore.getState().lastSyncedAt!.getTime()).toBeGreaterThan(previous.getTime())
+    expect(useSyncStore.getState().error).toBeNull()
+  })
+
   it('never age-purges unconfirmed or checkpointed queue entries during sync', async () => {
     vi.mocked(getStaleEntries).mockResolvedValueOnce([{
       id: 'old-unconfirmed', type: 'move', collectionType: 'calendar',
@@ -216,7 +237,7 @@ describe('useSyncStore', () => {
 
   it('reconciles collection deletion from another device before refreshing items', async () => {
     const syncNow = vi.fn().mockResolvedValue(undefined)
-    etebaseMock.state.syncEngine = { syncNow }
+    etebaseMock.state.syncEngine = { syncNow, getStatus: () => 'synced' }
 
     useSyncStore.getState().simulateSyncCycle()
 
@@ -359,7 +380,7 @@ describe('useSyncStore', () => {
   it('replays the queue once reconcile recovers discovery and starts the SyncEngine, before refreshing', async () => {
     const syncNow = vi.fn().mockResolvedValue(undefined)
     etebaseMock.state.reconcileCollections.mockImplementationOnce(async () => {
-      etebaseMock.state.syncEngine = { syncNow }
+      etebaseMock.state.syncEngine = { syncNow, getStatus: () => 'synced' }
     })
     vi.mocked(replay).mockClear()
     vi.mocked(getPendingCount).mockResolvedValueOnce(1)
@@ -378,7 +399,7 @@ describe('useSyncStore', () => {
   it('quietly cancels the recovery cycle when the account epoch changes during its replay', async () => {
     const syncNow = vi.fn().mockResolvedValue(undefined)
     etebaseMock.state.reconcileCollections.mockImplementationOnce(async () => {
-      etebaseMock.state.syncEngine = { syncNow }
+      etebaseMock.state.syncEngine = { syncNow, getStatus: () => 'synced' }
     })
     vi.mocked(replay).mockClear()
     vi.mocked(getPendingCount).mockResolvedValueOnce(1)
@@ -402,7 +423,7 @@ describe('useSyncStore', () => {
   // Guard: a steady-state cycle (engine already running) does not replay, so a
   // manual sync never spends retry budget beyond the existing replay callers.
   it('does not replay the queue from a cycle whose SyncEngine was already running', async () => {
-    etebaseMock.state.syncEngine = { syncNow: vi.fn().mockResolvedValue(undefined) }
+    etebaseMock.state.syncEngine = { syncNow: vi.fn().mockResolvedValue(undefined), getStatus: () => 'synced' }
     vi.mocked(replay).mockClear()
     vi.mocked(getPendingCount).mockResolvedValue(1)
 

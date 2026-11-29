@@ -312,10 +312,8 @@ describe('SyncEngine', () => {
       engine.stop();
     });
 
-    it('transitions to synced even when individual collections fail (errors are logged)', async () => {
+    it('reports startup failure when the only collection listing fails', async () => {
       const { account, mockItemManager } = createMockAccount();
-      // itemManager.list rejects, but syncAll uses Promise.allSettled so the
-      // error is logged per-collection and doesn't propagate.
       mockItemManager.list.mockRejectedValueOnce(new Error('network error'));
 
       const engine = new SyncEngine(defaultOptions());
@@ -327,9 +325,7 @@ describe('SyncEngine', () => {
       // @ts-expect-error - mock account doesn't fully implement Etebase.Account
       await engine.start(account);
 
-      expect(statuses).toContain('syncing');
-      // With Promise.allSettled, individual collection errors are swallowed
-      expect(statuses).toContain('synced');
+      expect(statuses).toEqual(['syncing', 'error']);
 
       engine.stop();
     });
@@ -374,65 +370,91 @@ describe('SyncEngine', () => {
   // ── Exponential backoff ──
 
   describe('exponential backoff', () => {
-    it('does not enter error state when individual collections fail (Promise.allSettled)', async () => {
+    it('replaces a pending normal poll with backoff on total manual failure, then recovers', async () => {
       const { account, mockItemManager } = createMockAccount();
-
-      // Make itemManager.list always fail — but syncAll uses Promise.allSettled
-      // so individual collection errors are logged, not thrown.
-      mockItemManager.list.mockRejectedValue(new Error('network error'));
-
-      const engine = new SyncEngine(
-        defaultOptions({ pollIntervalMs: 60_000, maxReconnectDelayMs: 30_000 }),
-      );
+      const engine = new SyncEngine(defaultOptions());
       engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
-
-      const statuses: SyncStatus[] = [];
-      engine.onStatusChange((s) => statuses.push(s));
-
-      // @ts-expect-error - mock account doesn't fully implement Etebase.Account
+      // @ts-expect-error - mock
       await engine.start(account);
-
-      // With Promise.allSettled, the engine reaches 'synced' even when
-      // individual collections fail — errors are logged per-collection.
       expect(engine.getStatus()).toBe('synced');
-      expect(statuses).toContain('syncing');
-      expect(statuses).toContain('synced');
+      expect(vi.getTimerCount()).toBe(1);
 
-      // Verify that the list was called (the collection was attempted)
-      expect(mockItemManager.list).toHaveBeenCalledTimes(1);
-
-      // Poll timer fires after pollIntervalMs; advance and verify re-sync
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(mockItemManager.list).toHaveBeenCalledTimes(2);
-
+      await vi.advanceTimersByTimeAsync(500);
+      mockItemManager.list.mockRejectedValueOnce(new Error('network error'));
+      mockItemManager.list.mockRejectedValueOnce(new Error('network error'));
+      await expect(engine.syncNow()).resolves.toBeUndefined();
+      expect(engine.getStatus()).toBe('error');
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(mockItemManager.list).toHaveBeenCalledTimes(3);
+      expect(engine.getStatus()).toBe('error');
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(mockItemManager.list).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mockItemManager.list).toHaveBeenCalledTimes(4);
+      expect(engine.getStatus()).toBe('synced');
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(mockItemManager.list).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mockItemManager.list).toHaveBeenCalledTimes(5);
       engine.stop();
     });
 
-    it('continues polling on schedule even when collections keep failing', async () => {
-      const { account, mockItemManager } = createMockAccount();
-
-      // First call fails, second succeeds with empty list
-      mockItemManager.list
-        .mockRejectedValueOnce(new Error('fail'))
-        .mockResolvedValue(createMockListResponse([]));
-
-      const engine = new SyncEngine(
-        defaultOptions({ pollIntervalMs: 60_000, maxReconnectDelayMs: 30_000 }),
-      );
+    it('reports a total collection fetch failure and backs off', async () => {
+      const { account, mockCollectionManager, mockItemManager } = createMockAccount();
+      mockCollectionManager.fetch.mockRejectedValue(new Error('server unavailable'));
+      const engine = new SyncEngine(defaultOptions());
       engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
-
+      engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-2');
       // @ts-expect-error - mock
       await engine.start(account);
+      expect(engine.getStatus()).toBe('error');
+      expect(mockItemManager.list).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(mockCollectionManager.fetch).toHaveBeenCalledTimes(4);
+      engine.pause();
+      expect(vi.getTimerCount()).toBe(0);
+      engine.stop();
+    });
 
-      // Promise.allSettled swallows the error, so status is synced
+    it('treats a missing collection as settled and keeps its current stoken', async () => {
+      const { account, mockCollectionManager, mockItemManager } = createMockAccount();
+      mockCollectionManager.fetch.mockRejectedValue(Object.assign(new Error('missing'), { name: 'NotFoundError' }));
+      const engine = new SyncEngine(defaultOptions());
+      engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+      engine.setStoken('col-1', 'prior');
+      const advance = vi.fn();
+      engine.onStokenAdvance(advance);
+      // @ts-expect-error - mock
+      await engine.start(account);
       expect(engine.getStatus()).toBe('synced');
+      expect(engine.getStoken('col-1')).toBe('prior');
+      expect(advance).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(mockCollectionManager.fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(mockCollectionManager.fetch).toHaveBeenCalledTimes(2);
+      expect(mockItemManager.list).not.toHaveBeenCalled();
+      engine.stop();
+    });
 
-      // Advance past poll interval — second sync should succeed
-      await vi.advanceTimersByTimeAsync(60_000);
-
+    it('delivers healthy changes when another tracked collection fails', async () => {
+      const { account, mockItemManager } = createMockAccount(createMockListResponse([createMockItem('item')]));
+      mockItemManager.list.mockRejectedValueOnce(new Error('server unavailable'));
+      const engine = new SyncEngine(defaultOptions());
+      engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+      engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-2');
+      engine.setStoken('col-1', 'prior');
+      const change = vi.fn();
+      engine.onChange(change);
+      // @ts-expect-error - mock
+      await engine.start(account);
       expect(engine.getStatus()).toBe('synced');
-      expect(mockItemManager.list).toHaveBeenCalledTimes(2);
-
+      expect(change).toHaveBeenCalledWith(expect.objectContaining({ collectionUid: 'col-2', itemUids: ['item'] }));
+      expect(engine.getStoken('col-1')).toBe('prior');
+      expect(engine.getStoken('col-2')).toBe('stoken-1');
       engine.stop();
     });
   });
@@ -698,9 +720,8 @@ describe('SyncEngine', () => {
       // @ts-expect-error - mock
       await engine.start(account);
 
-      // Promise.allSettled at the syncAll level swallows it as a logged
-      // rejection — but the original error must NOT have been re-tried
-      // as a stoken-stale fallback (only one list call).
+      // The original error does not trigger the stoken-stale fallback.
+      expect(engine.getStatus()).toBe('error');
       expect(mockItemManager.list).toHaveBeenCalledTimes(1);
       // Stoken should remain unchanged on a non-stale error.
       expect(engine.getStoken('col-1')).toBe('stk-x');

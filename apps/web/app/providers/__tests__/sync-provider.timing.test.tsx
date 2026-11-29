@@ -58,12 +58,14 @@ const etebaseMock = vi.hoisted(() => {
       return vi.fn()
     }),
     isInitialized: false,
+    syncEngine: null as { getStatus: () => 'error' | 'synced' } | null,
     accountFingerprint: null as string | null,
     refreshCollection: vi.fn(),
     domainLoadState: { tasks: 'loaded', contacts: 'loaded', calendar: 'loaded', notes: 'loaded', preferences: 'unknown' },
   }
   return {
     state,
+    subscribe: vi.fn((_handler: (state: typeof state) => void) => vi.fn()),
     defaultInitialize,
     getSyncChangeHandler: () => syncChangeHandler,
     getSyncStatusHandler: () => syncStatusHandler,
@@ -137,7 +139,7 @@ vi.mock('@/app/stores/use-etebase-store', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/app/stores/use-etebase-store')>(),
   useEtebaseStore: Object.assign(
     (selector: (state: typeof etebaseMock.state) => unknown) => selector(etebaseMock.state),
-    { getState: () => etebaseMock.state },
+    { getState: () => etebaseMock.state, subscribe: etebaseMock.subscribe },
   ),
 }))
 
@@ -199,6 +201,7 @@ describe('SyncProvider timing instrumentation', () => {
     syncStoreMock.simulateSyncCycle.mockClear()
     etebaseMock.state.domainLoadState = { tasks: 'loaded', contacts: 'loaded', calendar: 'loaded', notes: 'loaded', preferences: 'unknown' }
     etebaseMock.state.accountFingerprint = null
+    etebaseMock.state.syncEngine = null
     etebaseMock.state.initialize.mockImplementation(etebaseMock.defaultInitialize)
     etebaseMock.state.fetchAllItems.mockImplementation(async (type: DomainKey) => {
       order.push(`fetchAllItems:${type}`)
@@ -268,6 +271,7 @@ describe('SyncProvider timing instrumentation', () => {
       'wireStatusHandler',
       'setSyncStatus:synced',
       'setLastSynced',
+      'setError:null',
     ])
     expect(timingMock.logSyncTiming).toHaveBeenCalledWith('initial-sync-complete', 100, {})
   })
@@ -444,6 +448,47 @@ describe('SyncProvider timing instrumentation', () => {
     await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
     expect(syncStoreMock.setSyncStatus).toHaveBeenCalledWith('synced')
     expect(sentryMock.captureException).toHaveBeenCalled()
+  })
+
+  it('keeps the previous success time when the startup engine poll fails', async () => {
+    etebaseMock.state.syncEngine = { getStatus: () => 'error' }
+    renderProvider()
+    await waitFor(() => expect(syncStoreMock.setSyncStatus).toHaveBeenLastCalledWith('error'))
+    expect(syncStoreMock.setLastSynced).not.toHaveBeenCalled()
+    expect(syncStoreMock.setError).toHaveBeenCalledWith('Sync error occurred')
+    etebaseMock.getSyncStatusHandler()!('synced')
+    expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1)
+    expect(syncStoreMock.setError).toHaveBeenLastCalledWith(null)
+  })
+
+  it('publishes an existing error when Retry attaches a recovered engine', async () => {
+    etebaseMock.state.onStatusChange.mockReturnValueOnce(null as never)
+    renderProvider()
+    await waitFor(() => expect(etebaseMock.subscribe).toHaveBeenCalledTimes(1))
+    syncStoreMock.setLastSynced.mockClear()
+    etebaseMock.state.syncEngine = { getStatus: () => 'error' }
+    etebaseMock.subscribe.mock.calls[0]![0](etebaseMock.state)
+
+    expect(syncStoreMock.setSyncStatus).toHaveBeenLastCalledWith('error')
+    expect(syncStoreMock.setLastSynced).not.toHaveBeenCalled()
+    expect(syncStoreMock.setError).toHaveBeenLastCalledWith('Sync error occurred')
+  })
+
+  it('keeps an older refresh from advancing the last success time after a failed poll', async () => {
+    renderProvider()
+    await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
+    let release!: (items: never[]) => void
+    etebaseMock.state.refreshCollection.mockImplementation(() => new Promise<never[]>((resolve) => { release = resolve }))
+    const change = etebaseMock.getSyncChangeHandler()!({
+      collectionType: 'etebase.vevent', collectionUid: 'calendar-one', itemUids: ['item'], changeType: 'change',
+    })
+    await waitFor(() => expect(release).toBeTypeOf('function'))
+    etebaseMock.getSyncStatusHandler()!('error')
+    release([])
+    await change
+
+    expect(syncStoreMock.setSyncStatus).toHaveBeenLastCalledWith('error')
+    expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1)
   })
 
   it('does not full-replace a failed domain after a scoped change refresh succeeds', async () => {
