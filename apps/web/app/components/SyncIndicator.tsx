@@ -1,6 +1,12 @@
 'use client'
 
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { useSyncFailures } from '@/app/lib/sync-activity'
+import { getAccountEpoch } from '@/app/lib/account-epoch'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { ACTIVITY_DOMAINS } from '@/app/lib/activity-log'
+import { ReportFailureLink } from './report-failure-link'
 import { RefreshCw } from 'lucide-react'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { formatTimeAgo } from '@/app/lib/format-time-ago'
@@ -51,6 +57,9 @@ export function SyncIndicator() {
   const [tooltipText, setTooltipText] = useState('')
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
+  const online = useSyncStore(s => s.isOnline)
+  const repeatedFailure = useSyncFailures(s => s.epoch === getAccountEpoch() && s.count >= 2)
+  const domainBanner = useEtebaseStore(s => !s.restoreBlocked && ACTIVITY_DOMAINS.some(domain => s.domainLoadState[domain] === 'failed'))
   const isSyncing = syncStatus === 'syncing'
   const isOffline = syncStatus === 'offline'
   const isError = syncStatus === 'error'
@@ -94,6 +103,7 @@ export function SyncIndicator() {
         )}
       </div>
 
+      {!isAndroidBundle && repeatedFailure && online && !isOffline && !(partialLoad && domainBanner) && <ReportFailureLink reason="sync" />}
       {/* Error label */}
       {preferenceIntegrity === 'failed' && (
         <span

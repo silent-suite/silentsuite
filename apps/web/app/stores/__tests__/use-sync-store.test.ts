@@ -4,6 +4,8 @@ import { getPendingCount, getStaleEntries, remove, replay } from '@/app/lib/offl
 import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 
+const activityOutcome = vi.hoisted(() => vi.fn())
+vi.mock('@/app/lib/sync-activity', () => ({ recordSyncOutcome: activityOutcome, recordActivity: vi.fn() }))
 const etebaseMock = vi.hoisted(() => ({
   state: {
     account: {} as unknown,
@@ -122,6 +124,15 @@ function flushPromises() {
 describe('useSyncStore', () => {
   beforeEach(() => {
     resetStore()
+  })
+
+  it('counts one failure when an inner poll handles an error and the outer refresh completes', async () => {
+    activityOutcome.mockClear()
+    etebaseMock.state.syncEngine = { syncNow: vi.fn(async (report: (success: boolean) => void) => report(false)) }
+    useSyncStore.getState().simulateSyncCycle()
+    await vi.waitFor(() => expect(activityOutcome).toHaveBeenCalledOnce())
+    expect(activityOutcome).toHaveBeenCalledWith(getAccountEpoch(), 'sync_failed')
+    expect(useSyncStore.getState().syncStatus).toBe('synced')
   })
 
   it('setSyncStatus updates the status', () => {
