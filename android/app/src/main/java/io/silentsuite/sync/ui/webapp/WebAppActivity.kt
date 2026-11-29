@@ -34,15 +34,12 @@ import androidx.activity.OnBackPressedCallback
 import androidx.annotation.VisibleForTesting
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
-import io.silentsuite.sync.Constants
 import io.silentsuite.sync.R
 import io.silentsuite.sync.ui.BaseActivity
-import io.silentsuite.sync.ui.setup.ExactAccountRouting
+import io.silentsuite.sync.ui.ExactAccountIdentity
 import java.io.ByteArrayInputStream
 
 /**
@@ -59,14 +56,10 @@ import java.io.ByteArrayInputStream
  */
 class WebAppActivity : BaseActivity() {
     private var webView: WebView? = null
-    private var boundAccount: Account? = null
-    private var boundCreationId: String? = null
+    private var boundRow: ExactAccountIdentity? = null
     private var boundProfile: String? = null
     private var listeningForAccounts = false
     private val accountsListener = OnAccountsUpdateListener { closeUnlessStillBound() }
-
-    /** Where the bundle is read from: the app's own files, unless a test put its fixture in place. */
-    private val bundleAssets: AssetManager get() = assetsOverride ?: assets
 
     /** The web view on screen, or null while a message is shown instead. Read by tests only. */
     @get:VisibleForTesting
@@ -75,28 +68,31 @@ class WebAppActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val bundle = WebAppBundle.load(bundleAssets) ?: return showMessage(R.string.web_calendar_missing_bundle)
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            return showMessage(R.string.web_calendar_unsupported_webview)
-        }
+        val calendar = WebCalendar.get()
+        val bundle = calendar.bundle() ?: return showMessage(R.string.web_calendar_missing_bundle)
         val name = intent.getStringExtra(EXTRA_ACCOUNT)
         val type = intent.getStringExtra(EXTRA_ACCOUNT_TYPE)
         val creationId = intent.getStringExtra(EXTRA_CREATION_ID)
-        val requested = if (!name.isNullOrBlank() && !type.isNullOrBlank()) Account(name, type) else null
-        val account = ExactAccountRouting.validate(requested, creationId, App.accountType, AccountManager.get(this))
-        val profile = account?.takeIf { isHosted(it, bundle) }?.let {
-            WebAppAccountBinding.profileName(it.type, it.name, creationId)
+        if (name.isNullOrBlank() || type.isNullOrBlank() || creationId.isNullOrBlank()) {
+            finish()
+            return
         }
-        if (account == null || profile == null) {
-            // A refused launch changes nothing, stored web data included.
-            return showMessage(R.string.web_calendar_needs_hosted_account)
+        val row = ExactAccountIdentity(type, name, creationId)
+        when (calendar.availability(row, bundle)) {
+            WebCalendar.Availability.AVAILABLE -> Unit
+            WebCalendar.Availability.MISSING_BUNDLE -> return showMessage(R.string.web_calendar_missing_bundle)
+            WebCalendar.Availability.UNSUPPORTED_WEBVIEW -> return showMessage(R.string.web_calendar_unsupported_webview)
+            WebCalendar.Availability.HOSTED_ACCOUNT_REQUIRED -> return showMessage(R.string.web_calendar_needs_hosted_account)
+            WebCalendar.Availability.UNAVAILABLE -> return finish()
         }
-        boundAccount = account
-        boundCreationId = creationId
-        boundProfile = profile
-        // Saved history belongs to the profile it was made in; for any other account it is dropped.
-        val history = savedInstanceState?.takeIf { it.getString(STATE_PROFILE) == profile }
-        showWebView(bundle, account, profile, history)
+        val profile = calendar.enabledProfile(row, bundle) ?: return finish()
+        boundRow = row
+        boundProfile = profile.name
+        // Saved history belongs to this profile and to the exact row that saved it.
+        val history = savedInstanceState?.takeIf {
+            it.getString(STATE_PROFILE) == profile.name && it.getString(EXTRA_CREATION_ID) == row.creationId
+        }
+        showWebView(bundle, name, profile.name, history)
         AccountManager.get(this).addOnAccountsUpdatedListener(accountsListener, null, false, arrayOf(App.accountType))
         listeningForAccounts = true
     }
@@ -111,16 +107,8 @@ class WebAppActivity : BaseActivity() {
      * again. Runs on every resume and whenever the app's accounts change.
      */
     private fun closeUnlessStillBound() {
-        val account = boundAccount ?: return
-        val bundle = WebAppBundle.load(bundleAssets)
-        val stillBound = bundle != null &&
-            ExactAccountRouting.validate(account, boundCreationId, App.accountType, AccountManager.get(this)) != null &&
-            isHosted(account, bundle)
-        if (!stillBound) {
-            boundAccount = null
-            destroyWebView()
-            finish()
-        }
+        val row = boundRow ?: return
+        if (WebCalendar.get().enabledProfile(row)?.name != boundProfile) closeProfile()
     }
 
     override fun onPause() {
@@ -139,6 +127,7 @@ class WebAppActivity : BaseActivity() {
         val view = webView ?: return
         view.saveState(outState)
         outState.putString(STATE_PROFILE, boundProfile)
+        outState.putString(EXTRA_CREATION_ID, boundRow?.creationId)
     }
 
     override fun onDestroy() {
@@ -147,20 +136,19 @@ class WebAppActivity : BaseActivity() {
         super.onDestroy()
     }
 
-    /** Whether the account syncs with the hosted service the bundle talks to. */
-    private fun isHosted(account: Account, bundle: WebAppBundle): Boolean {
-        val server = AccountManager.get(this).getUserData(account, AccountSettings.KEY_URI)
-        return WebAppAccountBinding.isHostedAccount(server, Constants.etebaseServiceUrl, bundle.syncServerOrigin)
-    }
-
     @SuppressLint("SetJavaScriptEnabled")
-    private fun showWebView(bundle: WebAppBundle, account: Account, profile: String, savedInstanceState: Bundle?) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
+    private fun showWebView(bundle: WebAppBundle, accountName: String, profile: String, savedInstanceState: Bundle?) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+            return showMessage(R.string.web_calendar_unsupported_webview)
         val policy = WebAppRequestPolicy(bundle.origin, bundle.connectOrigins, bundle.paths)
         val view = WebView(this)
         // Must happen before the view does anything else.
-        ProfileStore.getInstance().getOrCreateProfile(profile)
-        WebViewCompat.setProfile(view, profile)
+        try {
+            WebViewCompat.setProfile(view, profile)
+        } catch (_: RuntimeException) {
+            view.destroy()
+            return showMessage(R.string.web_calendar_unsupported_webview)
+        }
         WebViewCompat.getProfile(view).serviceWorkerController.setServiceWorkerClient(object : ServiceWorkerClient() {
             // The bundle registers no service worker; one that appears anyway gets nothing.
             override fun shouldInterceptRequest(request: WebResourceRequest) = blocked()
@@ -219,6 +207,7 @@ class WebAppActivity : BaseActivity() {
         }
         setContentView(container)
         webView = view
+        WebCalendar.get().register(profile, this)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -233,7 +222,7 @@ class WebAppActivity : BaseActivity() {
 
         if (savedInstanceState == null || view.restoreState(savedInstanceState) == null) {
             // The fragment tells the login page which account this view belongs to.
-            view.loadUrl(bundle.originUrl + bundle.startPath + "#android-account=" + Uri.encode(account.name))
+            view.loadUrl(bundle.originUrl + bundle.startPath + "#android-account=" + Uri.encode(accountName))
         }
     }
 
@@ -270,8 +259,15 @@ class WebAppActivity : BaseActivity() {
     private fun destroyWebView() {
         val view = webView ?: return
         webView = null
+        boundProfile?.let { WebCalendar.get().unregister(it, this) }
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
+    }
+
+    internal fun closeProfile() {
+        boundRow = null
+        destroyWebView()
+        finish()
     }
 
     private fun showMessage(message: Int) {

@@ -27,6 +27,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
+import io.silentsuite.sync.ui.ExactAccountIdentity
 import io.silentsuite.sync.utils.AndroidCompat
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -205,6 +206,12 @@ class WebAppActivityRuntimeTest {
             store(scenario, "original")
         }
         removeAccountAndWait(original)
+        onMain {
+            val calendar = WebCalendar.get()
+            calendar.reconcileRows()
+            val kept = calendar.records()!!.single { it.owner?.name == original.name }
+            check(calendar.deleteKept(kept.offer()))
+        }
         val replacement = addAccount(original.name, "second-row", HOSTED_SERVER)
         assertEquals(original, replacement)
         launch(replacement).use { scenario ->
@@ -227,10 +234,10 @@ class WebAppActivityRuntimeTest {
 
         val withoutCreationId = addAccount(uniqueName("no-creation-id"), null, HOSTED_SERVER)
         assertNull(manager.getUserData(withoutCreationId, AccountSettings.KEY_CREATION_ID))
-        launch(withoutCreationId).use { scenario -> assertShowsOnlyTheMessage(scenario, NEEDS_ACCOUNT) }
+        launch(withoutCreationId).use { scenario -> assertEquals(Lifecycle.State.DESTROYED, scenario.state) }
 
         launch(Account(uniqueName("never-added"), App.accountType)).use { scenario ->
-            assertShowsOnlyTheMessage(scenario, NEEDS_ACCOUNT)
+            assertEquals(Lifecycle.State.DESTROYED, scenario.state)
         }
 
         // No refused launch touched stored web data: the registered account kept its own.
@@ -294,7 +301,14 @@ class WebAppActivityRuntimeTest {
         check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_SETTINGS_VERSION, AccountSettings.CURRENT_VERSION.toString()))
         check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_URI, server))
         if (creationId != null) check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_CREATION_ID, creationId))
-        WebAppAccountBinding.profileName(account.type, account.name, creationId)?.let { profiles += it }
+        if (server == HOSTED_SERVER && creationId != null) onMain {
+            val calendar = WebCalendar.get()
+            val row = ExactAccountIdentity(account.type, account.name, creationId)
+            if (calendar.availability(row) == WebCalendar.Availability.AVAILABLE) {
+                check(calendar.enable(row)) { "could not enable fixture web calendar" }
+                profiles += checkNotNull(calendar.enabledProfile(row)).name
+            }
+        }
         return account
     }
 

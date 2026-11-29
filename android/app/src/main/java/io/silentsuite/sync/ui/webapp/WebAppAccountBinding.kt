@@ -20,19 +20,21 @@ import java.security.MessageDigest
  */
 internal object WebAppAccountBinding {
     const val PROFILE_PREFIX = "webapp-"
+    val legacyProfile = Regex("webapp-[0-9a-f]{32}")
 
     /** The profile name for an account row, or null when the row cannot be bound. */
-    fun profileName(accountType: String, accountName: String, creationId: String?): String? {
+    fun profileName(accountType: String, accountName: String, creationId: String?, generation: Long? = null): String? {
         if (accountType.isBlank() || accountName.isBlank() || creationId.isNullOrBlank()) return null
         val digest = MessageDigest.getInstance("SHA-256")
-        for (part in listOf(accountType, accountName, creationId)) {
+        for (part in listOfNotNull(accountType, accountName, creationId, generation?.toString())) {
             val bytes = part.toByteArray(Charsets.UTF_8)
             // Length-prefixed, so no two different rows share one input.
             digest.update(bytes.size.toString().toByteArray(Charsets.US_ASCII))
             digest.update(0)
             digest.update(bytes)
         }
-        return PROFILE_PREFIX + digest.digest().take(16).joinToString("") { "%02x".format(it) }
+        val prefix = if (generation == null) PROFILE_PREFIX else "webapp-v2-"
+        return prefix + digest.digest().take(16).joinToString("") { "%02x".format(it) }
     }
 
     /**
