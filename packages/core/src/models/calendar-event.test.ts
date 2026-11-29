@@ -466,6 +466,20 @@ describe('edge cases', () => {
     expect(event.updated.getTime()).toBeLessThanOrEqual(after);
   });
 
+  it.each([
+    ['20260131', '20260201', new Date(2026, 0, 31), new Date(2026, 1, 1)],
+    ['20260308', '20260309', new Date(2026, 2, 8), new Date(2026, 2, 9)],
+  ])('roundtrips the implicit all-day end for %s', (start, end, startDate, endDate) => {
+    const event = fromVEvent([
+      'BEGIN:VEVENT', 'UID:one-day', 'DTSTART;VALUE=DATE:' + start, 'END:VEVENT',
+    ].join('\r\n'));
+    expect(event.startDate).toEqual(startDate);
+    expect(event.endDate).toEqual(endDate);
+    const serialized = serializeCalendarEvent({ ...event, title: 'Renamed' });
+    expect(serialized).toContain('DTEND;VALUE=DATE:' + end);
+    expect(deserializeCalendarEvent(serialized).endDate).toEqual(endDate);
+  });
+
   it('handles missing DTEND (defaults to DTSTART)', () => {
     const ical = [
       'BEGIN:VEVENT',

@@ -410,7 +410,12 @@ function readVEvent(veventStr: string): CalendarEvent {
     : null;
   const endParsed = vevent.dtend
     ? parseICalDateValue(vevent.dtend, endTzid)
-    : { date: endFromDuration ?? new Date(startParsed.date.getTime()), allDay: startParsed.allDay };
+    : {
+      date: endFromDuration
+        ?? (isAllDay && !vevent.duration ? addICalDuration(startParsed.date, 'P1D', true, undefined) : null)
+        ?? new Date(startParsed.date),
+      allDay: startParsed.allDay,
+    };
 
   const noZoneTzid = isAllDay ? undefined : startTzid;
   const exdateTzid = vevent.exdateParams?.['TZID'] ?? noZoneTzid;
