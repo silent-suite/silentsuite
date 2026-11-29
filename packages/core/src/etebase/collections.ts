@@ -176,14 +176,19 @@ export async function createItem(
 ): Promise<Etebase.Item> {
   const collectionManager = account.getCollectionManager();
   const itemManager = collectionManager.getItemManager(collection);
+  const item = await prepareItem(itemManager, content, meta);
+  await itemManager.batch([item]);
+  return item;
+}
+
+async function prepareItem(itemManager: Etebase.ItemManager, content: string, meta?: ItemMeta): Promise<Etebase.Item> {
   const item = await itemManager.create(toEtebaseItemMeta(meta ?? {}), content);
-  // Ensure meta.name is set for bridge/EteSync compatibility
+  // Ensure meta.name is set for bridge/EteSync compatibility.
   const itemMeta = item.getMeta();
   if (!itemMeta.name) {
     itemMeta.name = item.uid;
     item.setMeta(itemMeta);
   }
-  await itemManager.batch([item]);
   return item;
 }
 
@@ -293,6 +298,68 @@ export async function updateItemIfUnchanged(
     throw err;
   }
   return { kind: 'saved', item: clone, etag: (clone as any).encryptedItem.lastEtag };
+}
+
+export interface ScopedCalendarItems {
+  master: Etebase.Item;
+  copy: Etebase.Item;
+  baseRevision: string;
+}
+
+type SavedScopedCalendarItems = { kind: 'saved'; master: Etebase.Item; copy: Etebase.Item };
+
+/** Prepare both items without mutating the cached master, using the revision shown to the editor. */
+export async function prepareScopedCalendarItems(
+  account: Etebase.Account,
+  collection: Etebase.Collection,
+  item: Etebase.Item,
+  baseRevision: string,
+  masterContent: string,
+  copyContent: string,
+): Promise<ScopedCalendarItems> {
+  const itemManager = account.getCollectionManager().getItemManager(collection);
+  const master = (item as any)._clone() as Etebase.Item;
+  (master as any).encryptedItem.lastEtag = baseRevision;
+  await master.setContent(masterContent);
+  const copy = await prepareItem(itemManager, copyContent);
+  return { master, copy, baseRevision };
+}
+
+/** Commit a series edit and its additional event together within the source calendar. */
+export async function commitScopedCalendarItems(
+  account: Etebase.Account,
+  collection: Etebase.Collection,
+  attempt: ScopedCalendarItems,
+): Promise<SavedScopedCalendarItems | { kind: 'conflict' | 'refused' | 'unconfirmed' }> {
+  const itemManager = account.getCollectionManager().getItemManager(collection);
+  const { master, copy } = attempt;
+  try {
+    await itemManager.transaction([master, copy]);
+    return { kind: 'saved', master, copy };
+  } catch (err) {
+    if (isConflictError(err)) return { kind: 'conflict' };
+    if (err instanceof Etebase.PermissionDeniedError || err instanceof Etebase.UnauthorizedError
+      || err instanceof Etebase.NotFoundError) return { kind: 'refused' };
+    return { kind: 'unconfirmed' };
+  }
+}
+
+/** An uncertain attempt can be retried with these same items only if its starting state still holds. */
+export async function reconcileScopedCalendarItems(
+  account: Etebase.Account,
+  collection: Etebase.Collection,
+  attempt: ScopedCalendarItems,
+): Promise<SavedScopedCalendarItems | { kind: 'retry' | 'unconfirmed' }> {
+  const [master, copy] = await Promise.all([
+    fetchItemFresh(account, collection, attempt.master.uid),
+    fetchItemFresh(account, collection, attempt.copy.uid),
+  ]);
+  if (master && !master.isDeleted && master.etag === attempt.master.etag
+    && copy && !copy.isDeleted && copy.etag === attempt.copy.etag) return { kind: 'saved', master, copy };
+  if (master && !master.isDeleted && savedRevisionOf(master) === attempt.baseRevision && copy === null) {
+    return { kind: 'retry' };
+  }
+  return { kind: 'unconfirmed' };
 }
 
 export type ConditionalDeleteResult = { kind: 'deleted' } | { kind: 'conflict' };

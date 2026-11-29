@@ -359,3 +359,61 @@ describe('saving over metadata that is not a map', () => {
     expect(itemManager.batch).toHaveBeenCalledWith([item]);
   });
 });
+
+describe('scoped calendar item transaction', () => {
+  const fixture = (outcome?: Error) => {
+    const item = (uid: string, etag: string, lastEtag: string | null) => ({
+      uid, etag, encryptedItem: { lastEtag }, isDeleted: false,
+      getMeta: () => ({}), setMeta: vi.fn(), setContent: vi.fn(),
+    });
+    const changed = item('master', 'written-master', 'newer-cached');
+    const master = { ...item('master', 'newer-cached', 'newer-cached'), _clone: () => changed };
+    const copy = item('copy', 'written-copy', null);
+    const transaction = vi.fn(async () => {
+      if (outcome) throw outcome;
+      changed.encryptedItem.lastEtag = changed.etag;
+      copy.encryptedItem.lastEtag = copy.etag;
+    });
+    const fresh = { master: item('master', changed.etag, changed.etag), copy: item('copy', copy.etag, copy.etag) };
+    const fetch = vi.fn(async (uid: 'master' | 'copy') => fresh[uid]);
+    const manager = { create: vi.fn(async () => copy), transaction, fetch };
+    const account = { getCollectionManager: () => ({ getItemManager: () => manager }) };
+    return { account: account as any, collection: { uid: 'source' } as any, master, changed, copy, manager, fresh };
+  };
+
+  it('submits the master and copy together at the opened revision', async () => {
+    const { prepareScopedCalendarItems, commitScopedCalendarItems } = await import('./collections.js');
+    const { account, collection, master, changed, copy, manager } = fixture();
+    const attempt = await prepareScopedCalendarItems(account, collection, master as any, 'opened', 'shortened', 'edited copy');
+    const result = await commitScopedCalendarItems(account, collection, attempt);
+    expect(manager.transaction).toHaveBeenCalledExactlyOnceWith([changed, copy]);
+    expect(copy.setMeta).toHaveBeenCalledWith({ name: 'copy' });
+    expect(changed.setContent).toHaveBeenCalledWith('shortened');
+    expect(manager.create.mock.calls[0]?.[1]).toBe('edited copy');
+    expect(result).toMatchObject({ kind: 'saved', master: changed, copy });
+    expect(master.encryptedItem.lastEtag).toBe('newer-cached');
+  });
+
+  it('preserves the original on conflict and applies the captured revision to the clone', async () => {
+    const { prepareScopedCalendarItems, commitScopedCalendarItems } = await import('./collections.js');
+    const { account, collection, master, changed, manager } = fixture(Object.assign(new Error('conflict'), { name: 'ConflictError' }));
+    const attempt = await prepareScopedCalendarItems(account, collection, master as any, 'opened', 'shortened', 'edited copy');
+    expect(changed.encryptedItem.lastEtag).toBe('opened');
+    await expect(commitScopedCalendarItems(account, collection, attempt)).resolves.toEqual({ kind: 'conflict' });
+    expect(manager.transaction).toHaveBeenCalledTimes(1);
+    expect(master.encryptedItem.lastEtag).toBe('newer-cached');
+    expect(master.setContent).not.toHaveBeenCalled();
+  });
+
+  it('confirms a lost response by reading the two prepared revisions without creating another copy', async () => {
+    const { prepareScopedCalendarItems, commitScopedCalendarItems, reconcileScopedCalendarItems } = await import('./collections.js');
+    const { account, collection, master, manager, fresh } = fixture(new Error('connection lost'));
+    const attempt = await prepareScopedCalendarItems(account, collection, master as any, 'opened', 'shortened', 'edited copy');
+    await expect(commitScopedCalendarItems(account, collection, attempt)).resolves.toEqual({ kind: 'unconfirmed' });
+    const recovered = await reconcileScopedCalendarItems(account, collection, attempt);
+    expect(recovered).toEqual({ kind: 'saved', ...fresh });
+    expect(manager.fetch.mock.calls).toEqual([['master'], ['copy']]);
+    expect(manager.transaction).toHaveBeenCalledTimes(1);
+    expect(manager.create).toHaveBeenCalledTimes(1);
+  });
+});

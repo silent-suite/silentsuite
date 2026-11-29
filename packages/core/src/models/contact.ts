@@ -35,6 +35,8 @@ export interface Contact {
    *  Optional so existing callers keep compiling; absence means a date. */
   birthdayIsText?: boolean;
   photoUrl: string | null;
+  /** Original oversized PHOTO property, kept for serialization only. */
+  photoSourceLine?: string;
   /** The photo was declared as a URI, so it is never rewritten as base64.
    *  Optional so existing callers keep compiling; absence means guess from the value. */
   photoIsUri?: boolean;
@@ -75,6 +77,7 @@ export function toVCard(contact: Contact): string {
     bday: contact.birthday ?? undefined,
     bdayIsText: contact.birthdayIsText === true ? true : undefined,
     photo: contact.photoUrl ?? undefined,
+    photoSourceLine: contact.photoSourceLine,
     photoIsUri: contact.photoIsUri === true ? true : undefined,
     favorite: contact.favorite === true ? true : undefined,
     rev: formatRevTimestamp(contact.updated_at),
@@ -121,6 +124,7 @@ export function fromVCard(vcardStr: string): Contact {
     birthday: vcard.bday ?? null,
     ...(vcard.bdayIsText === true ? { birthdayIsText: true } : {}),
     photoUrl: vcard.photo ?? null,
+    ...(vcard.photoSourceLine ? { photoSourceLine: vcard.photoSourceLine } : {}),
     ...(vcard.photoIsUri === true ? { photoIsUri: true } : {}),
     // Preserve CATEGORIES for round-trip; default to [] for legacy records
     categories: vcard.categories ?? [],

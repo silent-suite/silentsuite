@@ -364,7 +364,7 @@ def process_revisions_for_item(item: models.CollectionItem, revision_data: Colle
 
 
 def _create(data: CollectionIn, user: UserType):
-    with transaction.atomic():
+    with models.stoken_write_transaction():
         if data.item.etag is not None:
             raise ValidationError("bad_etag", "etag is not null")
         instance = models.Collection(uid=data.item.uid, owner=user)
@@ -531,7 +531,7 @@ def item_bulk_common(
         raise HttpError("too_many_items", "Request has too many items.", status_code=status.HTTP_400_BAD_REQUEST)
 
     queryset = get_collection_queryset(user)
-    with transaction.atomic():  # We need this for locking the collection object
+    with models.stoken_write_transaction():
         collection_object = queryset.select_for_update().get(uid=uid)
 
         if stoken and stoken != collection_object.stoken:

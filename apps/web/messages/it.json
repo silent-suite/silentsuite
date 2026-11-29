@@ -181,6 +181,18 @@
     }
   },
   "SettingsReport": {
+    "sendReport": "Invia una segnalazione",
+    "summarySync": "La sincronizzazione continua a non riuscire",
+    "summaryDomain": "Impossibile caricare alcuni elenchi",
+    "includeActivity": "Includi il registro delle attività recenti ({count, plural, one {# voce} other {# voci}})",
+    "timestampHint": "Gli orari indicano approssimativamente quando hai usato l’app, con precisione di un’ora.",
+    "activityPreview": "Registro delle attività che sarà incluso",
+    "clearLog": "Cancella registro",
+    "logCleared": "Registro delle attività cancellato.",
+    "logClearFailed": "Impossibile cancellare il registro delle attività. Riprova.",
+    "logUnavailable": "Il registro delle attività non è disponibile in questo browser.",
+    "replyIncluded": "La segnalazione includerà il tuo indirizzo email per la risposta.",
+    "reportTooLarge": "La segnalazione è troppo grande. Accorcia la descrizione o escludi il registro delle attività.",
     "title": "Segnala un problema",
     "intro": "Segnalaci un problema o suggerisci una funzione. Non viene inviato nulla finché non premi Invia.",
     "kindLabel": "Cosa vuoi segnalare?",

@@ -628,3 +628,43 @@ describe('unsupported property preservation (#865)', () => {
     expect(customLinesOf(regenerated)).toEqual(customLines);
   });
 });
+
+describe('large PHOTO preservation', () => {
+  const card = (...photos: string[]) => [
+    'BEGIN:VCARD', 'VERSION:3.0', 'UID:large-photo', 'FN:Ada', ...photos, 'END:VCARD',
+  ].join('\r\n');
+  const prefix = 'item1.PHOTO;ENCODING=b;TYPE=PNG:';
+  const atLimit = 'A'.repeat(1_000_000);
+  const payload = atLimit + 'AAA=';
+  const large = prefix + payload;
+  const folded = prefix + payload.slice(0, 24) + '\r\n ' + payload.slice(24);
+  const small = 'PHOTO;VALUE=URI:https://example.invalid/photo';
+
+  it('retains only the unfolded source when the photo exceeds the display threshold', () => {
+    const within = parseVCard(card(prefix + atLimit));
+    expect(within.photo?.length).toBe(atLimit.length + 'data:image/png;base64,'.length);
+    expect(within.photoSourceLine).toBeUndefined();
+
+    const parsed = parseVCard(card(folded, 'X-TOO-LARGE:' + payload));
+    expect(parsed.photo).toBeUndefined();
+    expect(parsed.unknownProperties).toBeUndefined();
+    const written = generateVCard({ ...parsed, fn: 'Ada Lovelace' }).replace(/\r\n[ \t]/g, '');
+    expect(written.split('\r\n').filter((line) => /(?:^|\.)PHOTO[;:]/.test(line))).toEqual([large]);
+    expect(parseVCard(written).photoSourceLine === large).toBe(true);
+  });
+
+  it('uses the last PHOTO whether it is large or small', () => {
+    expect(parseVCard(card(folded, small)).photoSourceLine).toBeUndefined();
+    expect(parseVCard(card(folded, small)).photo).toBe('https://example.invalid/photo');
+    const lastLarge = parseVCard(card(small, folded));
+    expect(lastLarge.photo).toBeUndefined();
+    expect(lastLarge.photoIsUri).toBeUndefined();
+    expect(lastLarge.photoSourceLine === large).toBe(true);
+  });
+
+  it('drops a malformed or injected retained photo line', () => {
+    const parsed = parseVCard(card(folded));
+    expect(generateVCard({ ...parsed, photoSourceLine: large + '\r\nFN:Injected' })).not.toContain('PHOTO');
+    expect(generateVCard({ ...parsed, photoSourceLine: 'item1.NOTE:' + payload })).not.toContain('NOTE');
+  });
+});

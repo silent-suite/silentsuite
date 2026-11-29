@@ -1,5 +1,8 @@
 import 'fake-indexeddb/auto'
 import { act, render, screen, waitFor } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import { activityOwner } from '@/app/lib/sync-activity'
+import { accessActivityLog } from '@/app/lib/data-cache'
 import { StrictMode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { enqueue, getAll } from '@/app/lib/offline-queue'
@@ -36,6 +39,7 @@ const coreMock = vi.hoisted(() => {
     pause = vi.fn()
     resume = vi.fn()
     syncNow = vi.fn(async () => {})
+    getStatus = vi.fn(() => 'synced' as const)
     constructor() {
       engineControl.instances.push(this)
     }
@@ -280,7 +284,7 @@ describe('useEtebaseStore collection discovery error state', () => {
     useAuthStore.setState({ isAuthenticated: true })
     useTaskStore.setState({ tasks: [{ id: 'cached-task', title: 'Cached task', listId: 'tasks-1' } as any] })
 
-    render(
+    renderWithIntl(
       <SyncProvider>
         <PartialLoadBanner />
       </SyncProvider>,
@@ -291,6 +295,16 @@ describe('useEtebaseStore collection discovery error state', () => {
     expect(useTaskStore.getState().tasks.map((task) => task.id)).toContain('cached-task')
     expect(screen.queryByText(/Some of your data could not be loaded/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /retry sync/i })).toBeEnabled()
+    expect(screen.getByRole('link', { name: 'Send a report' })).toHaveAttribute('href', '/settings/report?reason=domain')
+    const owner = activityOwner()
+    expect(owner).not.toBeNull()
+    await waitFor(async () => {
+      const { entries } = await accessActivityLog(owner!)
+      expect(entries.map(row => row.code)).toEqual(expect.arrayContaining([
+        'calendar_load_failed', 'contacts_load_failed', 'tasks_load_failed', 'notes_load_failed', 'sync_init_failed',
+      ]))
+      expect(JSON.stringify(entries)).not.toMatch(/cached-task|tasks-1|calendar-1|example\.com/)
+    })
   })
 
   it('treats an offline discovery failure as failed domains without a toast and keeps local work', async () => {
@@ -375,7 +389,7 @@ describe('useEtebaseStore collection discovery error state', () => {
     })
     useAuthStore.setState({ isAuthenticated: true })
 
-    render(
+    renderWithIntl(
       <SyncProvider>
         <PartialLoadBanner />
       </SyncProvider>,
