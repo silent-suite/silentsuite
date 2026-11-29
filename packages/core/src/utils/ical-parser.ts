@@ -342,7 +342,7 @@ export function parseVEvent(ical: string): VEvent {
         event.status = prop.value;
         break;
       case 'CATEGORIES':
-        event.categories = splitCommaValues(prop.value).map((c) => c.trim()).filter((c) => c.length > 0);
+        (event.categories ??= []).push(...splitCommaValues(prop.value).map((c) => c.trim()).filter((c) => c.length > 0));
         break;
       default:
         if (isRetainableProperty(line, EVENT_MODELLED_PROPERTIES)) unknownProperties.push(line);
@@ -558,7 +558,7 @@ export function parseVTodo(ical: string): VTodo {
         todo.url = prop.value;
         break;
       case 'CATEGORIES':
-        todo.categories = splitCommaValues(prop.value).map((c) => c.trim()).filter((c) => c.length > 0);
+        (todo.categories ??= []).push(...splitCommaValues(prop.value).map((c) => c.trim()).filter((c) => c.length > 0));
         break;
       default:
         if (isRetainableProperty(line, TODO_MODELLED_PROPERTIES)) unknownProperties.push(line);
