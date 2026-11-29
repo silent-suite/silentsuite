@@ -117,8 +117,8 @@ internal class WebCalendarProfiles(
     @Synchronized
     fun reconcileAtStart(
         bundlePresent: Boolean,
-        profileNames: Collection<String>,
-        deleteProfile: (String) -> Boolean,
+        profileNames: Collection<String>?,
+        deleteProfile: (String) -> Unit,
     ) {
         val ledger = read()
         val rows = accounts.identities()
@@ -130,7 +130,7 @@ internal class WebCalendarProfiles(
         }.toMutableList()
         var generation = ledger.lastGeneration
         val legacyOwners = rows.associateBy { WebAppAccountBinding.profileName(it.type, it.name, it.creationId) }
-        for (name in profileNames) {
+        for (name in profileNames.orEmpty()) {
             if (!WebAppAccountBinding.legacyProfile.matches(name) || restored.any { it.name == name }) continue
             val owner = legacyOwners[name]
             // A generation already bound to this row takes precedence. Preserve both on disk.
@@ -146,8 +146,14 @@ internal class WebCalendarProfiles(
             if (restored.none { it.owner == row && it.allowsCalendar && it.consent == consent })
                 clearConsentIfMatches(row, consent)
         }
-        val remaining = restored.filterNot { it.state == WebCalendarProfileState.DELETE && deleteProfile(it.name) }
+        // The catalog was read before any deletion this process. WebView can acknowledge a
+        // deletion before persisting its catalog, so the request alone cannot clear the ledger.
+        if (profileNames == null) return
+        val remaining = restored.filterNot { it.state == WebCalendarProfileState.DELETE && it.name !in profileNames }
         if (remaining.size != restored.size) save(reconciled.copy(profiles = remaining))
+        for (profile in remaining) {
+            if (profile.state == WebCalendarProfileState.DELETE) deleteProfile(profile.name)
+        }
     }
 
     @Synchronized

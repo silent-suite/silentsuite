@@ -33,6 +33,7 @@ class WebCalendarProcessBoundaryRuntimeTest {
     private val context = instrumentation.targetContext
     private val manager = AccountManager.get(context)
     private val fixture = context.getSharedPreferences("web_calendar_process_fixture", Context.MODE_PRIVATE)
+    private val startupProbe get() = File(context.noBackupFilesDir, WebCalendar.STARTUP_PROBE_FILE)
     private val calendar get() = WebCalendar.get()
 
     @Test fun recordsAnOpenChoiceAndAConfirmedDeletionBeforeProcessDeath() {
@@ -40,6 +41,8 @@ class WebCalendarProcessBoundaryRuntimeTest {
         val nonce = System.nanoTime()
         val kept = addRow("kept", nonce)
         val removed = addRow("removed", nonce)
+        check(!startupProbe.exists())
+        startupProbe.writeText("${App.processEpoch}\n")
         check(fixture.edit().putString("nonce", nonce.toString()).putString("epoch", App.processEpoch).commit())
         withFixtureBundle {
             val cookieWritten = CountDownLatch(1)
@@ -91,7 +94,7 @@ class WebCalendarProcessBoundaryRuntimeTest {
         assertTrue(manager.removeAccountExplicitly(removed.account()))
     }
 
-    private fun awaitPersistedProfileNames(expected: Set<String>) {
+    private fun awaitPersistedProfileNames(expected: Set<String>, absent: Set<String> = emptySet()) {
         // Test-only read of Chromium WebView's preferences under the app data directory.
         val catalog = File(context.dataDir, "app_webview/pref_store")
         val deadline = SystemClock.uptimeMillis() + 30_000
@@ -100,9 +103,9 @@ class WebCalendarProcessBoundaryRuntimeTest {
                 val entries = JSONObject(catalog.readText()).getJSONObject("profile").getJSONArray("list")
                 (0 until entries.length()).map { entries.getJSONObject(it).getString("name") }
             }.getOrDefault(emptyList())
-            if (names.containsAll(expected)) return
+            if (names.containsAll(expected) && absent.none { it in names }) return
             if (SystemClock.uptimeMillis() >= deadline)
-                throw AssertionError("WebView did not commit both fixture profiles before restart")
+                throw AssertionError("WebView did not commit the expected profile catalog before restart")
             SystemClock.sleep(100)
         }
     }
@@ -112,7 +115,9 @@ class WebCalendarProcessBoundaryRuntimeTest {
         val kept = row("kept", nonce)
         val removed = row("removed", nonce)
         try {
-            assertTrue(App.processEpoch != fixture.getString("epoch", null))
+            val writer = checkNotNull(fixture.getString("epoch", null))
+            assertEquals("The reader is the first startup after seeding", listOf(writer, App.processEpoch), startupProbe.readLines())
+            assertFalse(writer == App.processEpoch)
             assertNull(calendar.bundle())
             assertTrue(calendar.current(kept))
             assertFalse(calendar.current(removed))
@@ -135,7 +140,8 @@ class WebCalendarProcessBoundaryRuntimeTest {
                         assertTrue("Kept profile survived restart (WebView $providerVersion)", keptProfile in names)
                         assertFalse("Confirmed profile remains after startup (WebView $providerVersion, ledger state $deleteState)",
                             checkNotNull(deleteName) in names)
-                        assertNull("The startup sweep cleared the confirmed deletion", deleteState)
+                        assertEquals("This startup has yet to confirm the deletion is durable",
+                            WebCalendarProfileState.DELETE, deleteState)
                         val profile = checkNotNull(calendar.ownProfile(kept))
                         assertEquals(keepName, profile.name)
                         assertEquals(WebCalendarProfileState.KEPT, profile.state)
@@ -147,11 +153,38 @@ class WebCalendarProcessBoundaryRuntimeTest {
                         assertTrue(calendar.settleChoice(checkNotNull(calendar.beginChoice(kept)), delete = true) != null)
                     }
                 }
+                if (keepName != null && deleteName != null)
+                    awaitPersistedProfileNames(setOf(keepName), absent = setOf(deleteName))
             }
+            check(fixture.edit().putString("sweepEpoch", App.processEpoch).commit())
         } finally {
             if (calendar.current(kept)) manager.removeAccountExplicitly(kept.account())
             if (calendar.current(removed)) manager.removeAccountExplicitly(removed.account())
-            fixture.edit().clear().commit()
+        }
+    }
+
+    @Test fun laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord() {
+        try {
+            val writer = checkNotNull(fixture.getString("epoch", null))
+            val sweeper = checkNotNull(fixture.getString("sweepEpoch", null))
+            assertEquals("The confirmation is the first startup after the sweep",
+                listOf(writer, sweeper, App.processEpoch), startupProbe.readLines())
+            assertTrue(App.processEpoch != sweeper && App.processEpoch != writer)
+            val deleteName = fixture.getString("deleteProfile", null)
+            main {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                    checkNotNull(deleteName)
+                    assertFalse("The confirmed profile is absent after a later startup",
+                        deleteName in ProfileStore.getInstance().allProfileNames)
+                    assertFalse("This startup cleared the deletion record",
+                        calendar.records()!!.any { it.name == deleteName })
+                } else {
+                    assertNull(deleteName)
+                }
+            }
+        } finally {
+            check(startupProbe.delete())
+            check(fixture.edit().clear().commit())
         }
     }
 

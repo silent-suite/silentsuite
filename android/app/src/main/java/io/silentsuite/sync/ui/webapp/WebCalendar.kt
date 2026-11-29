@@ -162,18 +162,17 @@ internal class WebCalendar private constructor(private val context: Context) {
         webCalendarOperation(Unit) {
             val bundlePresent = bundle() != null
             val inspectProfiles = bundlePresent || BuildConfig.DEBUG || ledgerPath.exists()
-            val names = webCalendarOperation(emptyList<String>()) {
+            val names = webCalendarOperation<Set<String>?>(null) {
                 if (inspectProfiles && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
-                    ProfileStore.getInstance().allProfileNames
-                else emptyList()
+                    ProfileStore.getInstance().allProfileNames.toSet()
+                else null
             }
             profiles.reconcileAtStart(bundlePresent, names) { name ->
                 // WebViews cannot have loaded a profile in this process yet.
-                webCalendarOperation(false) {
+                webCalendarOperation<Unit>(Unit) {
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                        val store = ProfileStore.getInstance()
-                        store.deleteProfile(name) || name !in store.allProfileNames
-                    } else false
+                        ProfileStore.getInstance().deleteProfile(name)
+                    }
                 }
             }
             postKeptNotices()
@@ -197,11 +196,17 @@ internal class WebCalendar private constructor(private val context: Context) {
 
     companion object {
         private lateinit var instance: WebCalendar
+        internal const val STARTUP_PROBE_FILE = "web_calendar_startup_probe"
 
         /** Called synchronously from Application.onCreate, before any activity can construct a WebView. */
         @MainThread
         fun start(context: Context) {
             instance = WebCalendar(context.applicationContext)
+            if (BuildConfig.DEBUG) webCalendarOperation<Unit>(Unit) {
+                // Instrumentation creates the probe only while checking the process boundary.
+                val probe = File(context.noBackupFilesDir, STARTUP_PROBE_FILE)
+                if (probe.isFile) probe.appendText("${App.processEpoch}\n")
+            }
             instance.start()
         }
 

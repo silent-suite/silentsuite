@@ -143,6 +143,7 @@ PY
 
 run_web_calendar_step recordsAnOpenChoiceAndAConfirmedDeletionBeforeProcessDeath
 run_web_calendar_step nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile
+run_web_calendar_step laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord
 
 # Notes runs before the registry's last pair leaves an unreadable registry behind.
 run_notes_step control controlRemovesTheRowWithASlotMintedInTheSameProcess

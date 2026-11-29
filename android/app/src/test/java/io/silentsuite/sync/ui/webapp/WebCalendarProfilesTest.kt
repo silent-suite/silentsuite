@@ -79,9 +79,17 @@ class WebCalendarProfilesTest {
         val deleted = mutableListOf<String>()
         f.profiles.reconcileAtStart(bundlePresent = true, profileNames = listOf(active.name)) {
             deleted += it
-            true
         }
         assertEquals(listOf(active.name), deleted)
+        assertEquals(WebCalendarProfileState.DELETE, f.profiles.records().first().state)
+        // An unavailable catalog cannot prove that the previous startup finished the deletion.
+        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = null) { error("catalog unavailable") }
+        assertEquals(WebCalendarProfileState.DELETE, f.profiles.records().first().state)
+        // The provider may list it again if it had only acknowledged the first deletion in memory.
+        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = listOf(active.name)) { deleted += it }
+        assertEquals(listOf(active.name, active.name), deleted)
+        assertEquals(WebCalendarProfileState.DELETE, f.profiles.records().first().state)
+        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = emptyList()) { error("profile already absent") }
         assertEquals(f.enabled(row), f.profiles.records().single())
     }
 
