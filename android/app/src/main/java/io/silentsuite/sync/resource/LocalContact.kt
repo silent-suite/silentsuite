@@ -13,6 +13,7 @@ import android.content.ContentValues
 import android.net.Uri
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.GroupMembership
+import android.provider.ContactsContract.RawContacts
 import android.provider.ContactsContract.RawContacts.Data
 import android.text.TextUtils
 import at.bitfire.vcard4android.AndroidAddressBook
@@ -42,6 +43,7 @@ class LocalContact : AndroidContact, LocalAddress {
          * Whether this row's label-group memberships (vCard CATEGORIES) are complete. Cleared by the first
          * operation of every add/update; set only after a fully committed write or a successful upload.
          */
+        internal const val COLUMN_UPLOAD = RawContacts.SYNC3
         const val COLUMN_CATEGORIES = ContactsContract.RawContacts.SYNC4
         const val CATEGORIES_CERTIFIED = "silentsuite.categories.v1"
         /** Uncertified, but a completed listing found no live server item for this row. */
@@ -98,12 +100,36 @@ class LocalContact : AndroidContact, LocalAddress {
         addressBook.provider?.update(rawContactSyncURI(), values, null, null)
     }
 
+    override fun captureUpload(itemUid: String): UploadSnapshot? {
+        val rowId = requireNotNull(id)
+        val guard = markerUpload(
+            addressBook.requireProvider(), addressBook.rawContactsSyncUri(),
+            "${RawContacts._ID}=? AND ${RawContacts.DELETED}=0 AND ${AndroidContact.COLUMN_FILENAME}=?",
+            arrayOf(rowId.toString(), itemUid),
+            COLUMN_UPLOAD, RawContacts.DIRTY, AndroidContact.COLUMN_ETAG,
+            allowLegacyContactHash = true,
+        ) { ContactsStorageException("The contacts provider rejected the upload guard") }
+        val marker = guard.claim() ?: return null
+        val fresh = addressBook.findContactByID(rowId) as LocalContact
+        val content = fresh.content
+        val cleanValues = ContentValues(1).apply { put(COLUMN_CATEGORIES, CATEGORIES_CERTIFIED) }
+        return UploadSnapshot(content, { fresh.hasPendingUpload() }) { etag -> guard.acknowledge(marker, etag, cleanValues) }
+    }
+
+    internal fun hasPendingUpload(): Boolean =
+        addressBook.requireProvider().query(addressBook.rawContactsSyncUri(),
+            arrayOf(RawContacts.DIRTY, COLUMN_UPLOAD, RawContacts.DELETED),
+            "${RawContacts._ID}=?", arrayOf(requireNotNull(id).toString()), null)?.use { cursor ->
+            cursor.moveToNext() && (cursor.getInt(2) != 0 || isPendingUpload(cursor.getInt(0) != 0, cursor.getString(1)))
+        } ?: throw ContactsStorageException("Couldn't read pending contact changes")
+
     override fun clearDirty(eTag: String?) {
         val values = ContentValues(3)
         if (eTag != null) {
             values.put(AndroidContact.COLUMN_ETAG, eTag)
         }
         values.put(ContactsContract.RawContacts.DIRTY, 0)
+        values.putNull(COLUMN_UPLOAD)
         // The upload just made the provider's label memberships the server's labels.
         values.put(COLUMN_CATEGORIES, CATEGORIES_CERTIFIED)
 

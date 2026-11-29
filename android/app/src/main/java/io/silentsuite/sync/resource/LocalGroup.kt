@@ -82,6 +82,12 @@ class LocalGroup : AndroidGroup, LocalAddress {
         }
     }
 
+    private val loadedMemberIds = LinkedHashSet<Long>()
+
+    override fun onMemberLoaded(rawContactId: Long) {
+        loadedMemberIds += rawContactId
+    }
+
     private var saveAsDirty = false // When true, the resource will be saved as dirty
 
     override val uuid: String?
@@ -126,9 +132,58 @@ class LocalGroup : AndroidGroup, LocalAddress {
         return values
     }
 
-    override fun clearDirty(eTag: String?) {
-        val id = requireNotNull(id)
+    override fun captureUpload(itemUid: String): UploadSnapshot? {
+        val rowId = requireNotNull(id)
+        val book = addressBook as LocalAddressBook
+        val provider = book.requireProvider()
+        val uri = book.groupsSyncUri()
+        val selection = "${Groups._ID}=? AND ${Groups.DELETED}=0 AND ${AndroidGroup.COLUMN_FILENAME}=?"
+        val args = arrayOf(rowId.toString(), itemUid)
+        val rejected = { ContactsStorageException("The contacts provider rejected the group upload guard") }
+        val guard = GroupUploadGuard(
+            read = {
+                val cursor = provider.query(uri, arrayOf(Groups.VERSION, Groups.DIRTY, AndroidGroup.COLUMN_ETAG),
+                    selection, args, null) ?: throw rejected()
+                cursor.use {
+                    if (!it.moveToFirst()) null
+                    else {
+                        if (it.count != 1 || it.isNull(0) || it.isNull(1)) throw rejected()
+                        GroupUploadState(it.getLong(0), it.getInt(1) != 0, it.getString(2))
+                    }
+                }
+            },
+            write = { state, dirty, etag ->
+                val values = ContentValues(2).apply {
+                    put(Groups.DIRTY, if (dirty) 1 else 0)
+                    put(AndroidGroup.COLUMN_ETAG, etag)
+                }
+                provider.update(uri, values, "$selection AND ${Groups.VERSION}=?", args + state.version.toString())
+            },
+            failure = rejected,
+        )
+        val original = book.admitGroupUpload(guard) ?: return null
+        if (!original.dirty)
+            return null
+        val fresh = book.findGroupById(rowId)
+        val content = fresh.content
+        val sentMembers = fresh.loadedMemberIds.toSet()
+        return UploadSnapshot(content, {
+            val now = guard.current()
+            now?.dirty == true || (now != null && fresh.hasPendingMemberships()) || book.isGroupDeleted(rowId)
+        }) { etag ->
+            // Write the accepted membership baseline before settling the group row. A failed cache write
+            // leaves the group dirty. This writes only Data rows.
+            if (guard.current() != null)
+                fresh.replaceCachedMemberships(sentMembers)
+            book.acknowledgeGroupUpload(guard, original, etag)
+        }
+    }
 
+    private fun hasPendingMemberships(): Boolean =
+        memberRawIds(GroupMembership.CONTENT_ITEM_TYPE, GroupMembership.GROUP_ROW_ID) !=
+            memberRawIds(CachedGroupMembership.CONTENT_ITEM_TYPE, CachedGroupMembership.GROUP_ID)
+
+    override fun clearDirty(eTag: String?) {
         val values = ContentValues(2)
         values.put(Groups.DIRTY, 0)
         this.eTag = eTag
@@ -136,8 +191,11 @@ class LocalGroup : AndroidGroup, LocalAddress {
             values.put(AndroidGroup.COLUMN_ETAG, eTag)
         }
         update(values)
+        replaceCachedMemberships(getMembers())
+    }
 
-        // update cached group memberships
+    private fun replaceCachedMemberships(sentMembers: Collection<Long>) {
+        val id = requireNotNull(id)
         val batch = BatchOperation(addressBook.provider!!)
 
         // delete cached group memberships
@@ -149,7 +207,7 @@ class LocalGroup : AndroidGroup, LocalAddress {
         )
 
         // insert updated cached group memberships
-        for (member in getMembers())
+        for (member in sentMembers)
             batch.enqueue(BatchOperation.CpoBuilder.newInsert(addressBook.syncAdapterURI(ContactsContract.Data.CONTENT_URI))
                             .withValue(CachedGroupMembership.MIMETYPE, CachedGroupMembership.CONTENT_ITEM_TYPE)
                             .withValue(CachedGroupMembership.RAW_CONTACT_ID, member)

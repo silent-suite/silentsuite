@@ -216,7 +216,15 @@ class LostBatchAnswerDuplicateRuntimeTest {
         assertEquals("the server applied the creation (item A)", 1, committed.size)
         val afterLoss = localRows(local).single()
         assertEquals("the row already carries A as its file name", committed.single(), afterLoss.syncId)
-        assertEquals("the row is still dirty", 1L, afterLoss.dirty)
+        val marker = checkNotNull(checkNotNull(provider).query(
+            asSyncAdapter(ContentUris.withAppendedId(Events.CONTENT_URI, afterLoss.id), local.account),
+            arrayOf(Events.SYNC_DATA2), null, null, null,
+        )).use {
+            check(it.moveToFirst())
+            it.getString(0)
+        }
+        assertTrue("the row is still queued for upload", afterLoss.dirty != 0L ||
+            marker?.startsWith(io.silentsuite.sync.resource.UPLOAD_MARKER_PREFIX) == true)
         assertTrue("A is kept on the device until its upload is confirmed", committed.single() in pendingCreates())
         return committed.single()
     }

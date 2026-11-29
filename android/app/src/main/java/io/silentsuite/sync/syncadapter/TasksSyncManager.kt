@@ -67,19 +67,15 @@ class TasksSyncManager(
         return localCollection as LocalTaskList
     }
 
-    /**
-     * A task list row that no complete listing has filled yet is listed from the start, as the
-     * collection's saved sync token may already be past entries this row never received.
-     */
-    override fun replayFromStart(): Boolean {
-        if (localTaskList().populated())
-            return false
-        Logger.log.info("Listing this task list from the start, as it isn't marked complete")
-        return true
+    override fun replayFromStart(sharedToken: String?): Boolean {
+        val replay = localTaskList().completedListing().needsReplay(sharedToken)
+        if (replay)
+            Logger.log.info("Listing from the start because this task list has not applied the saved collection cursor")
+        return replay
     }
 
-    override fun onReplayCompleted() {
-        localTaskList().markPopulated()
+    override fun onListingCompleted(token: String?) {
+        localTaskList().markListingCompleted(token)
     }
 
     /** What this run does with [item] given a local change of it that isn't uploaded yet. */

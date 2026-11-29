@@ -45,12 +45,17 @@ import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.SyncResult
+import android.provider.CalendarContract
+import android.provider.CalendarContract.Events
 import android.provider.SyncStateContract
 import android.provider.ContactsContract
 import io.silentsuite.sync.EtebaseLocalCache
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.notes.FakeEtebaseServer
+import io.silentsuite.sync.notes.TestMsgPack
 import io.silentsuite.sync.resource.LocalAddressBook
+import io.silentsuite.sync.resource.LocalCalendar
+import io.silentsuite.sync.syncadapter.CalendarSyncManager
 import io.silentsuite.sync.syncadapter.ContactsSyncManager
 import io.silentsuite.sync.syncadapter.SyncManager
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -842,19 +847,126 @@ class SiblingRoutesRuntimeTest {
             ?.findViewById(android.R.id.list)
 
     @Test
-    fun collectionExportCompletionReturnsToExactRenderedCollection() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext; val manager = AccountManager.get(context)
-        val account = addAccount(manager, "ac41-export", "ac41-export-generation"); val state = fixture(); val exported = AtomicInteger(); val completion = AtomicInteger()
-        runtimeFixtureOverride = exactFixture(account, "ac41-export-generation", state.uid, null) { state }
-        ViewCollectionFragment.collectionExportDocumentLauncherOverride = { _, intent, code -> assertEquals(6385, code); assertEquals(android.content.Intent.ACTION_CREATE_DOCUMENT, intent.action); assertTrue(intent.hasCategory(android.content.Intent.CATEGORY_OPENABLE)); assertEquals("text/calendar", intent.type); assertTrue(requireNotNull(intent.getStringExtra(android.content.Intent.EXTRA_TITLE)).matches(Regex("AC41-calendar-\\d{8}\\.ics"))) }
-        ViewCollectionFragment.collectionExportOverride = { _, id, type, contents, uri -> assertEquals(account, id.account); assertEquals("ac41-export-generation", id.creationId); assertEquals(state.uid, id.collectionUid); assertEquals(state.type, id.collectionType); assertEquals(state.type, type); assertEquals(listOf("one", "two"), contents); assertEquals("content://ac41/collection", uri.toString()); exported.incrementAndGet(); true }
-        ViewCollectionFragment.collectionExportCompletionOverride = { id -> assertEquals(account, id.account); assertEquals("ac41-export-generation", id.creationId); assertEquals(state.uid, id.collectionUid); completion.incrementAndGet() }
-        try { ActivityScenario.launchActivityForResult<CollectionActivity>(CollectionActivity.newIntent(context, account, "ac41-export-generation", state.uid)).use { scenario ->
-            waitUntil("fixture view") { var yes=false; scenario.onActivity { yes=it.supportFragmentManager.findFragmentById(R.id.fragment_container) is ViewCollectionFragment }; yes }
-            scenario.onActivity { a -> val f=a.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment; f.onOptionsItemSelected(MenuBuilder(a).add(0, R.id.on_export, 0, "Export")); a.recreate() }
-            scenario.onActivity { a -> (a.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment).onActivityResult(6385, android.app.Activity.RESULT_OK, android.content.Intent().setData(android.net.Uri.parse("content://ac41/collection"))) }
-            waitUntil("export") { exported.get() == 1 && completion.get() == 1 }; scenario.onActivity { assertEquals(Lifecycle.State.RESUMED, it.lifecycle.currentState); assertEquals(state.name, it.findViewById<TextView>(R.id.display_name).text.toString()); it.onBackPressedDispatcher.onBackPressed() }; waitUntil("collection export return") { scenario.state == Lifecycle.State.DESTROYED }; assertEquals(Lifecycle.State.DESTROYED, scenario.state); assertEquals(android.app.Activity.RESULT_CANCELED, scenario.result.resultCode)
-        }} finally { ViewCollectionFragment.collectionExportCompletionOverride=null; ViewCollectionFragment.collectionExportOverride=null; ViewCollectionFragment.collectionExportDocumentLauncherOverride=null; runtimeFixtureOverride=null; removeAccountAndWait(manager, account) }
+    fun collectionExportCompletionReturnsToExactRenderedCollection() = withNativeStore("collection-export") { f ->
+        f.book("Export calendar", emptyList(), Constants.ETEBASE_TYPE_CALENDAR)
+        val account = requireNotNull(f.main)
+        val uid = f.colUid
+        val state = fixture().copy(uid = uid, name = "Export calendar", itemContents = emptyList())
+        val cached = synchronized(f.cache) { f.cache.collectionGet(f.colMgr, uid) }
+        val itemMgr = f.colMgr.getItemManager(cached.col)
+        fun item(name: String, content: String) = itemMgr.create(com.etebase.client.ItemMetadata().apply {
+            this.name = name
+            mtime = 2_000L
+        }, content)
+        val live = listOf(item("live-first", "First live entry"), item("live-second", "Second live entry"))
+        val tombstone = item("old-entry", "Deleted entry").also { it.delete() }
+        synchronized(f.cache) {
+            (live + tombstone).forEach { f.cache.itemSet(itemMgr, uid, it) }
+        }
+
+        val uri = android.net.Uri.parse("content://ac41/collection")
+        val writes = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        val completion = AtomicInteger()
+        val failures = AtomicInteger()
+        val picker = AtomicInteger()
+        // The route fixture keeps the display list unloaded. The export receives a real account holder
+        // below and must read that holder's cache for every document result.
+        runtimeFixtureOverride = exactFixture(account, f.generation, uid, null) { state }
+        ViewCollectionFragment.collectionExportDocumentLauncherOverride = { _, intent, code ->
+            assertEquals(6385, code)
+            assertEquals(android.content.Intent.ACTION_CREATE_DOCUMENT, intent.action)
+            assertTrue(intent.hasCategory(android.content.Intent.CATEGORY_OPENABLE))
+            assertEquals("text/calendar", intent.type)
+            assertTrue(requireNotNull(intent.getStringExtra(android.content.Intent.EXTRA_TITLE)).matches(Regex("Export-calendar-\\d{8}\\.ics")))
+            picker.incrementAndGet()
+        }
+        ViewCollectionFragment.collectionExportOverride = { _, identity, type, contents, destination ->
+            assertEquals(CollectionLifecycleIdentity.existing(account, f.generation, uid, state.type), identity)
+            assertEquals(state.type, type)
+            assertEquals(uri, destination)
+            writes += contents.sorted()
+            true
+        }
+        ViewCollectionFragment.collectionExportCompletionOverride = { completion.incrementAndGet() }
+        ViewCollectionFragment.collectionExportFailureOverride = { failures.incrementAndGet() }
+        try {
+            ActivityScenario.launchActivityForResult<CollectionActivity>(
+                CollectionActivity.newIntent(f.context, account, f.generation, uid),
+            ).use { scenario ->
+                fun fragment(a: CollectionActivity) =
+                    a.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment
+                fun export(recreate: Boolean = false) {
+                    scenario.onActivity { a ->
+                        fragment(a).onOptionsItemSelected(MenuBuilder(a).add(0, R.id.on_export, 0, "Export"))
+                    }
+                    if (recreate) scenario.recreate()
+                    scenario.onActivity { a ->
+                        assertEquals(null, androidx.lifecycle.ViewModelProvider(a)[ItemsViewModel::class.java].value)
+                        fragment(a).onActivityResult(6385, android.app.Activity.RESULT_OK, android.content.Intent().setData(uri))
+                    }
+                }
+
+                waitUntil("fixture view") {
+                    var visible = false
+                    scenario.onActivity { a -> visible = a.supportFragmentManager.findFragmentById(R.id.fragment_container) is ViewCollectionFragment }
+                    visible
+                }
+                export()
+                waitUntil("missing holder export failure") { failures.get() == 1 }
+                assertTrue(writes.isEmpty())
+                assertEquals(0, completion.get())
+
+                scenario.onActivity { a ->
+                    androidx.lifecycle.ViewModelProvider(a)[AccountViewModel::class.java].loadAccount(a, account, f.generation)
+                }
+                waitUntil("real account holder") {
+                    var available = false
+                    scenario.onActivity { a -> available = androidx.lifecycle.ViewModelProvider(a)[AccountViewModel::class.java].value != null }
+                    available
+                }
+                export(recreate = true)
+                waitUntil("cached export") { completion.get() == 1 }
+                assertEquals(listOf(listOf("First live entry", "Second live entry")), writes.toList())
+
+                synchronized(f.cache) { live.forEach { f.cache.itemUnset(itemMgr, uid, it.uid) } }
+                export()
+                waitUntil("empty export") { completion.get() == 2 }
+                assertEquals(emptyList<String>(), writes.last())
+
+                val unreadable = item("unreadable", "Unreadable live entry").also {
+                    // A numeric name cannot be decoded by the typed Etebase metadata reader.
+                    it.setMetaRaw(TestMsgPack.encode(linkedMapOf("name" to 7L, "mtime" to 100L)))
+                }
+                synchronized(f.cache) {
+                    f.cache.itemSet(itemMgr, uid, unreadable)
+                    var skipped = 0
+                    assertTrue(f.cache.decodableItemList(itemMgr, uid) { _, _ -> skipped++ }.isEmpty())
+                    assertEquals(1, skipped)
+                }
+                export()
+                waitUntil("unreadable live cache export failure") { failures.get() == 2 }
+                synchronized(f.cache) { f.cache.collectionUnset(f.colMgr, uid) }
+                export()
+                waitUntil("missing collection export failure") { failures.get() == 3 }
+                assertEquals(5, picker.get())
+                assertEquals(2, writes.size)
+                assertEquals(2, completion.get())
+
+                scenario.onActivity {
+                    assertEquals(Lifecycle.State.RESUMED, it.lifecycle.currentState)
+                    assertEquals(state.name, it.findViewById<TextView>(R.id.display_name).text.toString())
+                    it.onBackPressedDispatcher.onBackPressed()
+                }
+                waitUntil("collection export return") { scenario.state == Lifecycle.State.DESTROYED }
+                assertEquals(android.app.Activity.RESULT_CANCELED, scenario.result.resultCode)
+            }
+        } finally {
+            ViewCollectionFragment.collectionExportCompletionOverride = null
+            ViewCollectionFragment.collectionExportFailureOverride = null
+            ViewCollectionFragment.collectionExportOverride = null
+            ViewCollectionFragment.collectionExportDocumentLauncherOverride = null
+            runtimeFixtureOverride = null
+        }
     }
 
     /**
@@ -963,6 +1075,9 @@ class SiblingRoutesRuntimeTest {
                 vcard("kept-contact", "Kept Person"), vcard("deleted-contact", "Deleted Person"))
             val sharedBook = collection(Constants.ETEBASE_TYPE_ADDRESS_BOOK, "Shared contacts",
                 vcard("shared-kept", "Shared Kept"), vcard("shared-deleted", "Shared Deleted"), readOnly = true)
+            val malformed = "Unreadable contact fixture\r\n  Raw text stays as written.\r\n"
+            val unreadableBook = collection(Constants.ETEBASE_TYPE_ADDRESS_BOOK, "Unreadable contact",
+                vcard("other-contact", "Other Person"), malformed)
             val siblings = mapOf(
                 Constants.ETEBASE_TYPE_CALENDAR to collection(Constants.ETEBASE_TYPE_CALENDAR, "Recovery calendar",
                     "BEGIN:VCALENDAR\r\nSUMMARY:Kept event\r\nEND:VCALENDAR\r\n", "BEGIN:VCALENDAR\r\nSUMMARY:Gone event\r\nEND:VCALENDAR\r\n"),
@@ -972,7 +1087,7 @@ class SiblingRoutesRuntimeTest {
             )
             val provider = context.contentResolver.acquireContentProviderClient(contacts)!!
             val childOf = try {
-                listOf(book, sharedBook).associateWith { uid ->
+                listOf(book, sharedBook, unreadableBook).associateWith { uid ->
                     val cached = cache.collectionGet(colMgr, uid)
                     io.silentsuite.sync.resource.LocalAddressBook.create(context, provider, account, cached)
                     Account(io.silentsuite.sync.resource.LocalAddressBook.accountName(account, cached), App.addressBookAccountType).also {
@@ -1067,7 +1182,7 @@ class SiblingRoutesRuntimeTest {
                 s.onActivity { a -> ok = renderedContact(a, name) != null }
                 ok
             }
-            fun openDeletedContact(uid: String, name: String): ActivityScenario<CollectionActivity> {
+            fun openDeletedContact(uid: String, name: String? = null): ActivityScenario<CollectionActivity> {
                 val s = ActivityScenario.launch<CollectionActivity>(CollectionActivity.newRecoveryIntent(context, account, generation, uid))
                 waitUntil("recovery list of $uid") {
                     var ok = false
@@ -1083,7 +1198,7 @@ class SiblingRoutesRuntimeTest {
                         (list.listAdapter!!.getItem(0) as io.silentsuite.sync.CachedItem).item.isDeleted)
                     list.onItemClick(list.listView, list.listView, 0, 0L)
                 }
-                awaitItemScreen(s, name)
+                if (name != null) awaitItemScreen(s, name)
                 return s
             }
             fun dialogButton(id: Int) = onView(androidx.test.espresso.matcher.ViewMatchers.withId(id)).inRoot(isDialog())
@@ -1107,6 +1222,52 @@ class SiblingRoutesRuntimeTest {
             val restoreLabel = context.getString(R.string.journal_item_restore_action)
             val cancelLabel = context.getString(android.R.string.cancel)
             val child = childOf.getValue(book)
+
+            openDeletedContact(unreadableBook).use { s ->
+                fun awaitUnreadable() = waitUntil("unreadable contact error") {
+                    var shown = false
+                    s.onActivity { a ->
+                        val pretty = itemScreen(a)?.childFragmentManager?.fragments
+                            ?.filterIsInstance<PrettyFragment>()?.singleOrNull()?.view
+                        val error = pretty?.findViewById<TextView>(R.id.journal_item_loading_text)
+                        shown = error?.isShown == true && error.text.toString() == a.getString(R.string.journal_item_unreadable)
+                        if (shown && pretty != null) {
+                            assertEquals(View.GONE, pretty.findViewById<View>(R.id.event_info_progress_bar).visibility)
+                            assertEquals(View.GONE, pretty.findViewById<View>(R.id.content_container).visibility)
+                        }
+                    }
+                    shown
+                }
+                fun assertRawText() {
+                    s.onActivity { a ->
+                        itemScreen(a)!!.requireView().findViewById<androidx.viewpager.widget.ViewPager>(R.id.viewpager)
+                            .setCurrentItem(1, false)
+                    }
+                    waitUntil("unchanged text in Raw") {
+                        var shown = false
+                        s.onActivity { a ->
+                            val raw = itemScreen(a)?.childFragmentManager?.fragments
+                                ?.filterIsInstance<TextFragment>()?.singleOrNull()?.view
+                            shown = raw?.findViewById<TextView>(R.id.content)?.text?.toString() == malformed
+                        }
+                        shown
+                    }
+                }
+                awaitUnreadable()
+                // Recreate from Main before opening Raw, which also loads the adjacent Revisions tab.
+                s.recreate()
+                awaitUnreadable()
+                assertRawText()
+                s.onActivity { a -> itemScreen(a)!!.onOptionsItemSelected(restoreMenuItem(a)) }
+                answerRestoreConfirmation(android.R.id.button1, restoreLabel)
+                onView(withText(R.string.journal_item_restore_unreadable)).inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withText(R.string.journal_item_restore_dialog_body))
+                    .check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist())
+                dialogButton(android.R.id.button1).perform(click())
+                s.onActivity { a -> assertTrue(itemScreen(a)?.isAdded == true) }
+                assertEquals(emptyList<Int>(), dirtyFlags(childOf.getValue(unreadableBook)))
+                assertEquals(emptyList<Int>(), dirtyFlags(child))
+            }
 
             openDeletedContact(book, "Deleted Person").use { s ->
                 // A rotation keeps the opened contact shown and usable, with its exact identity and
@@ -1621,8 +1782,8 @@ class SiblingRoutesRuntimeTest {
         }
 
         /** An address book with [entries] on the server, cached the way a collection refresh caches it. */
-        fun book(name: String, entries: List<Pair<String, String>>) {
-            val created = colMgr.create(Constants.ETEBASE_TYPE_ADDRESS_BOOK, com.etebase.client.ItemMetadata().apply { this.name = name }, "")
+        fun book(name: String, entries: List<Pair<String, String>>, type: String = Constants.ETEBASE_TYPE_ADDRESS_BOOK) {
+            val created = colMgr.create(type, com.etebase.client.ItemMetadata().apply { this.name = name }, "")
             colMgr.upload(created)
             colUid = created.uid
             upload(entries)
@@ -1722,6 +1883,9 @@ class SiblingRoutesRuntimeTest {
         }
 
         fun holdItemList(): FakeEtebaseServer.Hold = fake.hold("GET", nativeItemList)
+
+        fun holdUpload(): FakeEtebaseServer.Hold =
+            fake.hold("POST", Regex(Regex.escape("collection/$colUid/item/batch/")), answerFirst = true)
 
         fun itemListRequests() = fake.requests.filter {
             it.startsWith("GET ") && nativeItemList.matches(it.removePrefix("GET ").substringBefore('?'))
@@ -3075,6 +3239,141 @@ class SiblingRoutesRuntimeTest {
             f.fake.requests.clear()
             assertEquals(success, f.sync(native))
             assertEquals(setOf("a", "b"), f.members(native, f.groupId(native, "h")))
+        }
+        contactAndGroupEditsMadeDuringUploadStayQueued()
+        calendarEditMadeDuringUploadStaysQueued()
+    }
+
+    private fun contactAndGroupEditsMadeDuringUploadStayQueued() = withNativeStore("native-upload-race") { f ->
+        val native = f.populated("Contacts upload", people("a", "b", "c", "d") +
+            ("h" to nativeGroupVcard("h", "Group H", listOf("a"))))
+        val group = f.groupId(native, "h")
+        val a = f.rawId(native, "a")
+        val b = f.rawId(native, "b")
+        f.addPhone(a, "5550101")
+        f.retitleGroup(group, "Title being sent")
+        // Give the run an incremental listing that includes the batch it is about to send.
+        f.changeRemote("d", nativeVcard("d", "Person d from the server"))
+        f.recache()
+        f.fake.requests.clear()
+        val hold = f.holdUpload()
+        val run = f.syncInBackground(native)
+        try {
+            hold.awaitArrival()
+            f.addPhone(a, "5550102")
+            f.retitleGroup(group, "Title changed in flight")
+            f.removeFromGroup(a, group)
+            f.addToGroup(b, group)
+        } finally {
+            hold.release()
+        }
+        assertEquals(success, f.join(run))
+        assertTrue(f.itemListRequests().isNotEmpty())
+        assertEquals(1, f.itemUploadRequests().size)
+        assertTrue("the accepted contact is the payload sent before the edit", f.serverContent("a").contains("5550101"))
+        assertFalse(f.serverContent("a").contains("5550102"))
+        assertEquals("Title changed in flight", f.groupTitle(group))
+        assertTrue(f.groupDirty(group))
+        assertEquals(setOf("b"), f.members(native, group))
+        assertEquals(setOf("a"), f.cachedMembers(native, group))
+        assertEquals("1", f.rawString(a, ContactsContract.RawContacts.DIRTY))
+
+        f.recache()
+        val listings = f.itemListRequests().size
+        assertEquals(success, f.sync(native))
+        assertEquals("the upload without a listing leaves the contact revisions for the next fetch",
+            listings, f.itemListRequests().size)
+        assertTrue(f.serverContent("a").contains("5550102"))
+        assertTrue(f.serverContent("h").contains("Title changed in flight"))
+        assertTrue(f.serverContent("h").contains("urn:uuid:b"))
+        assertFalse(f.serverContent("h").contains("urn:uuid:a"))
+        assertEquals(setOf("b"), f.cachedMembers(native, group))
+        assertFalse("a quiet group acknowledgment clears the dirty flag", f.groupDirty(group))
+
+        // A membership-only edit dirties the raw contacts. The group row itself can acknowledge cleanly.
+        f.retitleGroup(group, "Stable title")
+        f.changeRemote("d", nativeVcard("d", "Person d updated again"))
+        f.recache()
+        val membershipHold = f.holdUpload()
+        val membershipRun = f.syncInBackground(native)
+        try {
+            membershipHold.awaitArrival()
+            f.removeFromGroup(b, group)
+            f.addToGroup(a, group)
+            assertTrue("adding membership dirties the raw contact", f.dirty(a))
+            assertTrue("removing membership dirties the raw contact", f.dirty(b))
+        } finally {
+            membershipHold.release()
+        }
+        assertEquals(success, f.join(membershipRun))
+        assertTrue("the held upload also fetches the earlier contact revisions", f.itemListRequests().size > listings)
+        assertFalse(f.groupDirty(group))
+        assertEquals(setOf("a"), f.members(native, group))
+        assertEquals(setOf("b"), f.cachedMembers(native, group))
+        assertTrue("the earlier contact revision leaves the membership addition queued", f.dirty(a))
+        assertTrue("the earlier contact revision leaves the membership removal queued", f.dirty(b))
+        assertEquals(success, f.sync(native))
+        assertTrue(f.serverContent("h").contains("urn:uuid:a"))
+        assertFalse(f.serverContent("h").contains("urn:uuid:b"))
+    }
+
+    private fun calendarEditMadeDuringUploadStaysQueued() = withNativeStore("calendar-upload-race") { f ->
+        fun ics(uid: String, title: String) =
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:$uid\r\n" +
+                "DTSTAMP:20300101T000000Z\r\nDTSTART:20300101T100000Z\r\nDTEND:20300101T110000Z\r\n" +
+                "SUMMARY:$title\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        f.book("Calendar upload", listOf("event" to ics("event", "Original"), "sibling" to ics("sibling", "Sibling")),
+            Constants.ETEBASE_TYPE_CALENDAR)
+        val account = requireNotNull(f.main)
+        val provider = requireNotNull(f.context.contentResolver.acquireContentProviderClient(CalendarContract.AUTHORITY))
+        try {
+            val cached = synchronized(f.cache) { f.cache.collectionGet(f.colMgr, f.colUid) }
+            LocalCalendar.create(account, provider, cached)
+            val local = requireNotNull(LocalCalendar.findByName(account, provider, LocalCalendar.Factory, f.colUid))
+            fun sync() = CalendarSyncManager(f.context, account, AccountSettings(f.context, account), Bundle(),
+                CalendarContract.AUTHORITY, SyncResult(), local, f.fake.baseUrl.toHttpUrl()).use { it.performSync() }
+            assertEquals(success, sync())
+            val id = requireNotNull(local.findByUid("event")?.id)
+            fun edit(title: String) {
+                assertEquals(1, f.context.contentResolver.update(ContentUris.withAppendedId(Events.CONTENT_URI, id),
+                    ContentValues().apply { put(Events.TITLE, title) }, null, null))
+            }
+            edit("Title being sent")
+            f.changeRemote("sibling", ics("sibling", "Updated elsewhere"))
+            f.recache()
+            f.fake.requests.clear()
+            val hold = f.holdUpload()
+            val outcome = AtomicReference<Any?>()
+            val thread = Thread { outcome.set(try { sync() } catch (t: Throwable) { t }) }
+            thread.start()
+            try {
+                hold.awaitArrival()
+                edit("Title changed in flight")
+            } finally {
+                hold.release()
+                thread.join(60_000)
+                if (thread.isAlive) thread.interrupt()
+            }
+            assertFalse(thread.isAlive)
+            assertEquals(success, outcome.get())
+            assertTrue(f.itemListRequests().isNotEmpty())
+            assertEquals(1, f.itemUploadRequests().size)
+            assertTrue(f.serverContent("event").contains("SUMMARY:Title being sent"))
+            assertEquals("Title changed in flight", local.findById(id).event?.summary)
+            assertTrue(local.hasPendingUpload(id))
+
+            f.recache()
+            assertEquals(success, sync())
+            assertTrue(f.serverContent("event").contains("SUMMARY:Title changed in flight"))
+            assertFalse(local.hasPendingUpload(id))
+        } finally {
+            provider.delete(CalendarContract.Calendars.CONTENT_URI.buildUpon()
+                .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+                .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, account.name)
+                .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, account.type).build(),
+                "${CalendarContract.Calendars.ACCOUNT_NAME}=? AND ${CalendarContract.Calendars.ACCOUNT_TYPE}=?",
+                arrayOf(account.name, account.type))
+            provider.release()
         }
     }
 

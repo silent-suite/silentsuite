@@ -88,6 +88,7 @@ open class AndroidGroup(
                             if (!uid.isNullOrEmpty()) {
                                 Constants.log.fine("Found member of group: $uid")
                                 c.members += uid
+                                onMemberLoaded(contactID)
                             }
                         }
                     }
@@ -98,6 +99,8 @@ open class AndroidGroup(
             return c
         }
 
+
+    protected open fun onMemberLoaded(rawContactId: Long) {}
 
     @CallSuper
     protected open fun contentValues(): ContentValues {
