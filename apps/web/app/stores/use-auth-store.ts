@@ -10,7 +10,8 @@ import { COOKIE_MAX_AGE_SELF_HOSTED, COOKIE_MAX_AGE_HOSTED } from '@/app/lib/con
 import { secureGet, secureSet, secureRemove, secureRemoveIfEqual, secureClear, migrateFromLocalStorage, SESSION_OWNER_KEY } from '@/app/lib/secure-storage'
 import { bindTabSession, readTabSessionOwner, removePersistentNames, removeTabMaterial, removeTabNames, setSessionScope } from '@/app/lib/session-scope'
 import { clearAll as clearLocalDataCache } from '@/app/lib/data-cache'
-import { clearAll as clearOfflineQueue, clearOtherAccounts as clearOtherAccountsOfflineQueue } from '@/app/lib/offline-queue'
+import { clearAccount as clearAccountOfflineQueue, clearAll as clearOfflineQueue, clearOtherAccounts as clearOtherAccountsOfflineQueue } from '@/app/lib/offline-queue'
+import { androidBoundAccount, checkAndroidSession, isAndroidBundle, rememberAndroidLoginFingerprint } from '@/app/lib/android-bundle'
 import { clearScheduledAlarms } from '@/app/lib/notification-alarms'
 import { createLoginSessionPersistenceDiagnostics } from '@/app/lib/sync-restore-diagnostics'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
@@ -205,6 +206,7 @@ interface AuthState {
   login: (email: string, password: string, serverUrl?: string, rememberDevice?: boolean) => Promise<void>
   unlockEtebaseSession: (email: string, password: string, serverUrl?: string) => Promise<void>
   logout: () => Promise<void>
+  invalidateAndroidSession: () => Promise<void>
   refreshSession: () => Promise<boolean>
   restoreSession: () => Promise<void>
   fetchSubscription: () => Promise<void>
@@ -1150,6 +1152,9 @@ async function clearLocalAuthMaterial(reason: 'logout' | 'invalid-hosted-auth', 
   // later teardown may only replace it with the token that teardown produced.
   const owner: AccountBoundaryOwner = { epoch: getAccountEpoch(), etebaseDestroyed: false }
   const current = () => !ownerCurrent || ownerCurrent(owner.epoch)
+  const signedInFingerprint = isAndroidBundle && reason === 'logout'
+    ? useEtebaseStore.getState().accountFingerprint
+    : null
   // Clear decrypted account-scoped state before persistent cleanup. This is
   // required even when the next account's restore is only partially successful.
   // Continue clearing persistent credentials if a store module fails to load;
@@ -1180,7 +1185,8 @@ async function clearLocalAuthMaterial(reason: 'logout' | 'invalid-hosted-auth', 
 
   try {
     if (!current()) return
-    await clearOfflineQueue()
+    if (!isAndroidBundle) await clearOfflineQueue()
+    else if (reason === 'logout') await clearAccountOfflineQueue(signedInFingerprint)
   } catch (err) {
     logger.warn(`[auth-store] Failed to clear offline queue during ${reason}:`, err)
   }
@@ -1963,22 +1969,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
       const { savedSession, accountFingerprint } = await etebaseLogIn(email, password, serverUrl)
-      // A successful Etebase login may be an account switch in the same browser
-      // profile. The offline queue holds item/collection UIDs and sealed
-      // custody. After the credentials are verified but before storing a new
-      // Etebase session, drop every record that does not belong to the account
-      // that just signed in, so queued work from one account cannot replay into
-      // another. The signing-in account keeps its own pending changes (e.g. a
-      // re-login after a Billing outage signed this tab out). Without a
-      // fingerprint the account is unknown, so the whole queue is cleared.
-      // Failed login attempts never reach this point.
       // Reset all decrypted account-scoped stores at the same verified account
       // boundary so a partial restore cannot retain the prior account's data.
       await resetInMemoryAccountState('login')
       // A later sign-in in this tab takes over from here.
       const loginEpoch = getAccountEpoch()
-      if (accountFingerprint) await clearOtherAccountsOfflineQueue(accountFingerprint)
-      else await clearOfflineQueue()
+      if (!isAndroidBundle) {
+        // A shared browser keeps only queue entries the new login can prove it owns.
+        if (accountFingerprint) await clearOtherAccountsOfflineQueue(accountFingerprint)
+        else await clearOfflineQueue()
+      }
       if (!isSelfHosted && !isCustomServer(serverUrl)) clearHostedValidationMarkers()
       // Hosted: tab only until the token exchange confirms "Keep me signed in".
       await secureSet('etebase_session', savedSession, { persist: keepsSessionOnDevice(serverUrl, false) })
@@ -2055,6 +2055,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       syncAdminCookie(isAdmin, confirmedRememberDevice)
       markHostedValidation(data.id, confirmedRememberDevice)
       clearSignupInProgressMarker()
+      if (isAndroidBundle) rememberAndroidLoginFingerprint(loginEpoch, accountFingerprint)
       set({
         user: { id: data.id, email: data.email ?? email, planId: data.planId ?? 'free', isAdmin, emailVerified: data.emailVerified ?? false, rememberDevice: data.rememberDevice === true, etebasePrincipal: parseEtebasePrincipal(data.etebasePrincipal), onboardedAt: data.onboardedAt ?? null },
         isAuthenticated: true,
@@ -2175,6 +2176,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
     if (get().user !== null || !isCurrentAccountEpoch(logoutEpoch)) return
     await clearLocalAuthMaterial('logout', epoch => get().user === null && getAccountEpoch() === epoch)
+  },
+
+  invalidateAndroidSession: async () => {
+    const { isAuthenticated, user } = get()
+    if (!isAndroidBundle || !isAuthenticated || checkAndroidSession(user?.email, androidBoundAccount()) !== 'mismatch') return
+    const epoch = getAccountEpoch()
+    syncAdminCookie(false)
+    set({ user: null, isAuthenticated: false, isLoading: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
+    if (get().user !== null || !isCurrentAccountEpoch(epoch)) return
+    await deleteHostedServerSession('invalid-hosted-auth')
+    if (get().user !== null || !isCurrentAccountEpoch(epoch)) return
+    await clearLocalAuthMaterial('invalid-hosted-auth', boundary => get().user === null && getAccountEpoch() === boundary)
   },
 
   refreshSession: async () => {
