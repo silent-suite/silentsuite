@@ -173,8 +173,7 @@ internal class NotesRemovalAllowance(
      * slot's count. A slot for another row stays.
      */
     fun answer(key: Key, verdict: Verdict, fingerprint: Fingerprint?): Boolean = synchronized(lock) {
-        val taken = slot?.takeIf { it.key.type == key.type && it.key.name == key.name }
-        if (taken != null) slot = null
+        val taken = takeSlot(key.type, key.name)
         if (verdict == Verdict.ALLOW) {
             rows.before()
             return@synchronized true
@@ -184,11 +183,17 @@ internal class NotesRemovalAllowance(
             clock() - taken.tapped < WINDOW_MS && rows.moveIfUnchanged(taken.rows)
     }
 
-    /** A web-calendar veto uses up the exact row's allowance without taking a Notes save hold. */
-    fun consume(key: Key) {
+    /** A web veto uses up the allowance Android's removal request would have taken, without a save hold. */
+    fun consume(type: String, name: String) {
         synchronized(lock) {
-            if (slot?.key == key) slot = null
+            takeSlot(type, name)
         }
+    }
+
+    private fun takeSlot(type: String, name: String): Slot? {
+        val taken = slot?.takeIf { it.key.type == type && it.key.name == name }
+        if (taken != null) slot = null
+        return taken
     }
 
     /** Test seam: no confirmation and no slot, as at process start. The counters are never reset. */

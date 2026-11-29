@@ -17,7 +17,7 @@ internal object WebCalendarRemoval {
         return webFirst(
             webAllows = { calendar.allowsRemoval(row) },
             onWebVeto = {
-                NotesRemovalAllowance.process.consume(NotesRemovalAllowance.Key(row.type, row.name, row.creationId))
+                NotesRemovalAllowance.process.consume(row.type, row.name)
                 calendar.ownProfile(row)?.let { WebCalendarNotice.removalRefused(context, it, row) }
             },
             notesAnswer = notesAnswer,
