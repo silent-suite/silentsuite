@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.ExtendedProperties
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.GroupMembership
 import android.provider.ContactsContract.CommonDataKinds.StructuredName
@@ -27,6 +28,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import at.bitfire.ical4android.AndroidCalendar
+import at.bitfire.ical4android.AndroidEvent.Companion.EXT_CATEGORIES
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.R
@@ -141,10 +143,39 @@ class DeviceImportRuntimeTest {
         assertTrue("every copied row is dirty: $copied", copied.all { it.dirty == 1 })
         assertEquals("the calendar sync uploads all three copies", 3, destination.findDirty(null).size)
 
-        val again = DeviceImporter.copyCalendar(source, destination, stillCurrent = { true })
-        assertEquals(0L, again.added)
-        assertEquals(3L, again.updated)
-        assertCompleteCopy(destination)
+        val master = copied.single { it.title == "Weekly" && it.originalId == null }
+        val sourceMaster = rows(source).single { it.title == "Weekly" && it.originalId == null }
+        insertProperty(destination, master.id, EXT_CATEGORIES, "Home\\Home\\home")
+        assertEquals(listOf("Home", "home"), destination.findById(master.id)?.event?.categories)
+        insertProperty(destination, master.id, EXT_CATEGORIES, "Home\\ Home \\Work")
+        val historical = checkNotNull(destination.findById(master.id)?.event).categories
+        assertEquals(4, historical.size)
+        assertEquals(setOf("Home", "home", " Home ", "Work"), historical.toSet())
+        val unrelated = "device-import-fixture" to "keep"
+        insertProperty(destination, master.id, unrelated.first, unrelated.second)
+        insertProperty(destination, allDay.id, EXT_CATEGORIES, "Sibling")
+        insertProperty(source, allDayRow, EXT_CATEGORIES, "Sibling")
+
+        val changed = listOf("Updated", " Updáted ", "updated")
+        val encoded = changed.joinToString("\\")
+        insertProperty(source, sourceMaster.id, EXT_CATEGORIES, "$encoded\\Updated")
+        fun reimportAndCheck(expected: List<String>) {
+            val again = DeviceImporter.copyCalendar(source, destination, stillCurrent = { true })
+            assertEquals(0L, again.added)
+            assertEquals(3L, again.updated)
+            assertEquals(0L, again.failed)
+            assertCompleteCopy(destination)
+            assertEquals(expected, destination.findById(master.id)?.event?.categories)
+            val properties = eventProperties(destination, master.id)
+            assertEquals(listOf(unrelated), properties.filter { it.first == unrelated.first })
+            assertEquals(if (expected.isEmpty()) emptyList() else listOf(EXT_CATEGORIES to encoded),
+                properties.filter { it.first == EXT_CATEGORIES })
+            assertEquals(listOf("Sibling"), destination.findById(allDay.id)?.event?.categories)
+        }
+        repeat(2) { reimportAndCheck(changed) }
+        calendarProvider.delete(calendarSyncUri(ExtendedProperties.CONTENT_URI, source.account),
+            "${ExtendedProperties.EVENT_ID}=? AND ${ExtendedProperties.NAME}=?", arrayOf(sourceMaster.id.toString(), EXT_CATEGORIES))
+        reimportAndCheck(emptyList())
     }
 
     @Test
@@ -392,6 +423,23 @@ class DeviceImportRuntimeTest {
         values.put(Events.CALENDAR_ID, calendar.id)
         return ContentUris.parseId(checkNotNull(calendarProvider.insert(calendarSyncUri(Events.CONTENT_URI, calendar.account), values)))
     }
+
+    private fun insertProperty(calendar: LocalCalendar, eventId: Long, name: String, value: String) {
+        checkNotNull(calendarProvider.insert(calendarSyncUri(ExtendedProperties.CONTENT_URI, calendar.account), ContentValues().apply {
+            put(ExtendedProperties.EVENT_ID, eventId)
+            put(ExtendedProperties.NAME, name)
+            put(ExtendedProperties.VALUE, value)
+        }))
+    }
+
+    private fun eventProperties(calendar: LocalCalendar, eventId: Long): List<Pair<String, String>> =
+        checkNotNull(calendarProvider.query(calendarSyncUri(ExtendedProperties.CONTENT_URI, calendar.account),
+            arrayOf(ExtendedProperties.NAME, ExtendedProperties.VALUE),
+            "${ExtendedProperties.EVENT_ID}=?", arrayOf(eventId.toString()), null)).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getString(1))
+            }
+        }
 
     private fun localCalendarAccount() =
         Account("device-import-source-${System.nanoTime()}", CalendarContract.ACCOUNT_TYPE_LOCAL).also { localCalendarAccounts += it }
