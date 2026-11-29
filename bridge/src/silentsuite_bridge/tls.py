@@ -3,15 +3,17 @@
 The frozen Linux release bundles the OpenSSL of its Ubuntu build host, which
 looks for CA certificates under /usr/lib/ssl. Distributions such as Arch,
 Fedora and openSUSE have no such directory, so every certificate check from
-that bundle failed. When the default locations hold no CA certificates and
-neither SSL_CERT_FILE nor SSL_CERT_DIR is set (an empty value counts as set),
-the host's CA bundle is loaded from its usual path. Verification itself is
-never relaxed.
+that bundle failed. When neither SSL_CERT_FILE nor SSL_CERT_DIR is set (an
+empty value counts as set), the default CA file supplied no certificates and
+the default CA directory has no certificates OpenSSL can look up, the host's
+CA bundle is loaded from its usual path. Verification itself is never
+relaxed.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import ssl
 import sys
 
@@ -35,8 +37,9 @@ def https_context(ca_files=SYSTEM_CA_FILES) -> ssl.SSLContext:
         return context
     if context.cert_store_stats().get("x509_ca"):
         return context
-    # A default CA directory is loaded lazily and may be empty or unhashed.
-    # Adding the host bundle on top of a working one adds the same roots.
+    if _has_hashed_certificates(ssl.get_default_verify_paths().capath):
+        # A working CA directory loads lazily, so it counts zero CAs here.
+        return context
     for path in ca_files:
         if not os.path.isfile(path):
             continue
@@ -46,3 +49,22 @@ def https_context(ca_files=SYSTEM_CA_FILES) -> ssl.SSLContext:
             continue
         return context
     return context
+
+
+# The names OpenSSL's directory lookup opens: subject hash, ".", index.
+# CRL entries (".r0") are not certificates.
+_HASHED_CERT_NAME = re.compile(r"^[0-9a-f]{8}\.[0-9]+$")
+
+
+def _has_hashed_certificates(directory) -> bool:
+    """Return whether ``directory`` holds a certificate OpenSSL can look up."""
+    if not directory:
+        return False
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return False
+    return any(
+        _HASHED_CERT_NAME.match(name) and os.path.exists(os.path.join(directory, name))
+        for name in names
+    )

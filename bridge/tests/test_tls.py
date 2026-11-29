@@ -2,6 +2,7 @@
 
 import ssl
 import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -29,6 +30,10 @@ def frozen_linux(monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.setattr(
+        tls.ssl, "get_default_verify_paths",
+        lambda: SimpleNamespace(cafile=None, capath=None),
+    )
 
     def install(ca_count):
         context = _Context(ca_count)
@@ -74,20 +79,56 @@ def test_frozen_linux_with_default_cas_is_unchanged(frozen_linux, tmp_path):
     assert context.loaded == []
 
 
+def _default_ca_dir(monkeypatch, directory):
+    monkeypatch.setattr(
+        tls.ssl, "get_default_verify_paths",
+        lambda: SimpleNamespace(cafile=None, capath=str(directory)),
+    )
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [[], ["unhashed-bundle.pem"], ["0123abcd.r0"], ["dangling:0123abcd.0"], "missing"],
+    ids=["empty", "unhashed", "crl_only", "dangling_link", "missing_dir"],
+)
 def test_frozen_linux_with_an_unusable_default_ca_directory_loads_the_host_bundle(
-    frozen_linux, tmp_path
+    frozen_linux, monkeypatch, tmp_path, entries
 ):
-    """An existing but empty or unhashed default directory supplies no roots."""
+    """A default directory without lookup-able certificates supplies no roots."""
     context = frozen_linux(0)
     default_dir = tmp_path / "usr-lib-ssl-certs"
-    default_dir.mkdir()
-    (default_dir / "unhashed-bundle.pem").write_text("x")
+    if entries != "missing":
+        default_dir.mkdir()
+        for entry in entries:
+            if entry.startswith("dangling:"):
+                (default_dir / entry.split(":", 1)[1]).symlink_to(tmp_path / "gone.pem")
+            else:
+                (default_dir / entry).write_text("x")
+    _default_ca_dir(monkeypatch, default_dir)
     bundle = tmp_path / "bundle.pem"
     bundle.write_text("x")
 
     tls.https_context(ca_files=(str(bundle),))
 
     assert context.loaded == [str(bundle)]
+
+
+def test_frozen_linux_with_a_hashed_default_ca_directory_is_unchanged(
+    frozen_linux, monkeypatch, tmp_path
+):
+    """A working hashed directory loads lazily and counts zero CAs; keep it alone."""
+    context = frozen_linux(0)
+    default_dir = tmp_path / "usr-lib-ssl-certs"
+    default_dir.mkdir()
+    (default_dir / "narrow-root.pem").write_text("x")
+    (default_dir / "0123abcd.0").symlink_to(default_dir / "narrow-root.pem")
+    _default_ca_dir(monkeypatch, default_dir)
+    bundle = tmp_path / "bundle.pem"
+    bundle.write_text("x")
+
+    tls.https_context(ca_files=(str(bundle),))
+
+    assert context.loaded == []
 
 
 @pytest.mark.parametrize("variable", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
