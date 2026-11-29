@@ -62,8 +62,12 @@ def _has_hashed_certificates(directory) -> bool:
         return False
     try:
         names = os.listdir(directory)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
+    except OSError:
+        # OpenSSL opens hash names directly and needs no listing permission,
+        # so an unlistable directory may still work: keep the default store.
+        return True
     return any(
         _HASHED_CERT_NAME.match(name) and os.path.exists(os.path.join(directory, name))
         for name in names

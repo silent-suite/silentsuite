@@ -113,6 +113,27 @@ def test_frozen_linux_with_an_unusable_default_ca_directory_loads_the_host_bundl
     assert context.loaded == [str(bundle)]
 
 
+def test_frozen_linux_with_an_unlistable_default_ca_directory_is_unchanged(
+    frozen_linux, monkeypatch, tmp_path
+):
+    """OpenSSL needs no listing permission, so an unlistable directory may work."""
+    context = frozen_linux(0)
+    default_dir = tmp_path / "usr-lib-ssl-certs"
+    default_dir.mkdir()
+    _default_ca_dir(monkeypatch, default_dir)
+
+    def denied(path):
+        raise PermissionError("listing denied")
+
+    monkeypatch.setattr(tls.os, "listdir", denied)
+    bundle = tmp_path / "bundle.pem"
+    bundle.write_text("x")
+
+    tls.https_context(ca_files=(str(bundle),))
+
+    assert context.loaded == []
+
+
 def test_frozen_linux_with_a_hashed_default_ca_directory_is_unchanged(
     frozen_linux, monkeypatch, tmp_path
 ):
