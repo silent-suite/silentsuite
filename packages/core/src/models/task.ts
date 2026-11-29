@@ -1,6 +1,6 @@
 import { parseVTodo, generateVTodo } from '../utils/ical-parser.js';
 import type { VTodo } from '../utils/ical-parser.js';
-import { wallTimeToInstant } from '../utils/zoned-time.js';
+import { resolveTimeZone, wallTimeToInstant } from '../utils/zoned-time.js';
 import type { Priority } from './types.js';
 
 export type TaskStatus = 'needs-action' | 'in-process' | 'completed' | 'cancelled';
@@ -149,10 +149,11 @@ const ICAL_DATE_VALUE = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/
  * The instant of a wall-clock time in `timeZone`, or null when Intl does not
  * know the zone. Per RFC 5545 §3.3.5 a repeated local time means its first
  * occurrence and a skipped one uses the offset from before the gap.
- * (Shared conversion in utils/zoned-time; a quoted TZID parameter is unquoted here.)
+ * Windows labels and quoted parameters use the shared time zone resolver.
  */
 function zonedWallTimeToDate(tzid: string, wallAsUtcMs: number): Date | null {
-  const timeZone = tzid.replace(/^"(.*)"$/, '$1');
+  const timeZone = resolveTimeZone(tzid);
+  if (!timeZone) return null;
   const instant = wallTimeToInstant(timeZone, wallAsUtcMs);
   return instant === null ? null : new Date(instant);
 }

@@ -424,12 +424,24 @@ describe('DUE temporal preservation (#66)', () => {
     expect(task.due_date!.toISOString()).toBe('2026-06-01T13:00:00.000Z');
   });
 
+  it.each([
+    ['20260115', '2026-01-15T14:00:00.000Z', '2026-01-15T17:00:00.000Z'],
+    ['20260601', '2026-06-01T13:00:00.000Z', '2026-06-01T16:00:00.000Z'],
+  ])('resolves separate Windows start and due zones on %s', (day, startInstant, dueInstant) => {
+    const startLine = 'DTSTART;TZID="Eastern Standard Time":' + day + 'T090000';
+    const dueLine = 'DUE;TZID=Pacific Standard Time:' + day + 'T090000';
+    const { task, start, due } = roundTrip(startLine, dueLine);
+    expect(task.start_date!.toISOString()).toBe(startInstant);
+    expect(task.due_date!.toISOString()).toBe(dueInstant);
+    expect(start).toEqual([startLine]);
+    expect(due).toEqual([dueLine]);
+  });
+
   it('keeps an unknown TZID verbatim and falls back to local wall time', () => {
-    for (const tzid of ['Eastern Standard Time', '"/mozilla.org/20070129_1/Europe/Berlin"']) {
-      const { task, due } = roundTrip(`DUE;TZID=${tzid}:20260601T090000`);
-      expect(due).toEqual([`DUE;TZID=${tzid}:20260601T090000`]);
-      expect(task.due_date!.getTime()).toBe(new Date(2026, 5, 1, 9, 0, 0).getTime());
-    }
+    const line = 'DUE;TZID="/mozilla.org/20070129_1/Europe/Berlin":20260601T090000';
+    const { task, due } = roundTrip(line);
+    expect(due).toEqual([line]);
+    expect(task.due_date!.getTime()).toBe(new Date(2026, 5, 1, 9, 0, 0).getTime());
   });
 
   // RFC 5545 §3.3.5: a skipped local time uses the offset before the gap; a
