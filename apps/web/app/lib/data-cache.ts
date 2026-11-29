@@ -19,6 +19,8 @@
  */
 import { logger } from '@/app/lib/logger'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { updateActivityRecord, type ActivityCode, type ActivityLog } from './activity-log'
+import { DISPLAY_VERSION } from './constants'
 
 export type CollectionTypeKey = 'calendar' | 'tasks' | 'contacts' | 'notes' | 'preferences'
 
@@ -541,6 +543,42 @@ export async function putMeta(meta: CacheMeta): Promise<void> {
   } catch (err) {
     logger.warn('[data-cache] putMeta failed', err)
   }
+}
+
+export interface ActivityOwner {
+  fingerprint: string
+  generation: string | null
+  isCurrent: () => boolean
+}
+
+/** The same transaction checks the cache owner, prunes the ring, and commits the change. */
+export async function accessActivityLog(owner: ActivityOwner, action?: ActivityCode | 'clear'): Promise<ActivityLog> {
+  const db = await openDB()
+  const key = 'activity-log-v1'
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_META, 'readwrite')
+    const store = tx.objectStore(STORE_META)
+    const meta = store.get(META_KEY)
+    const stored = store.get(key)
+    let log: ActivityLog = { version: 1, entries: [] }
+    stored.onsuccess = () => {
+      if (!owner.isCurrent() || meta.result?.accountFingerprint !== owner.fingerprint) {
+        tx.abort()
+        return
+      }
+      if (action === 'clear') {
+        store.delete(key)
+        return
+      }
+      const updated = updateActivityRecord(stored.result, owner.generation, Date.now(), DISPLAY_VERSION, action)
+      log = updated.log
+      if (log.entries.length) store.put(updated.record, key)
+      else if (stored.result !== undefined) store.delete(key)
+    }
+    tx.oncomplete = () => owner.isCurrent() ? resolve(log) : reject(new AccountBoundaryChangedError())
+    tx.onabort = () => reject(tx.error ?? new AccountBoundaryChangedError())
+    tx.onerror = () => reject(tx.error)
+  })
 }
 
 // ── Whole-cache operations ──

@@ -1,5 +1,6 @@
 'use client'
 
+import { recordSyncOutcome } from '@/app/lib/sync-activity'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { normalizeServerUrl } from '@/app/lib/server-url'
@@ -234,7 +235,7 @@ async function startSyncEngine(
   const engine = new core.SyncEngine({
     serverUrl,
     pollIntervalMs: 30_000,
-  })
+  }, success => recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed'))
 
   try {
     return await trackAndStartSyncEngine(engine, account, collections, accountEpoch, diagnostics)
@@ -265,7 +266,9 @@ async function trackAndStartSyncEngine(
   })
 
   diagnostics?.startPhase('syncEngineStart')
-  await engine.start(account)
+  await engine.start(account, diagnostics ? (success: boolean) => {
+    if (!success) recordSyncOutcome(accountEpoch, 'sync_init_failed')
+  } : undefined)
   if (!isCurrentAccountEpoch(accountEpoch)) {
     engine.stop()
     return null

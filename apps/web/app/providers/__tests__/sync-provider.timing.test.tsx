@@ -5,6 +5,8 @@ import { SyncProvider } from '../sync-provider'
 import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 
+const activityOutcome = vi.hoisted(() => vi.fn())
+vi.mock('@/app/lib/sync-activity', () => ({ recordSyncOutcome: activityOutcome, recordActivity: vi.fn() }))
 const order: string[] = []
 
 const syncStoreMock = vi.hoisted(() => ({
@@ -512,6 +514,13 @@ describe('SyncProvider timing instrumentation', () => {
     expect(calendarStoreMock.syncFromRemote).not.toHaveBeenCalled()
     expect(syncStoreMock.setLastSynced).not.toHaveBeenCalled()
     expect(sentryMock.captureException).not.toHaveBeenCalled()
+  })
+
+  it('records a rejected startup attempt once', async () => {
+    etebaseMock.state.initialize.mockRejectedValueOnce(new Error('private details'))
+    renderProvider()
+    await waitFor(() => expect(activityOutcome).toHaveBeenCalledWith(getAccountEpoch(), 'sync_init_failed'))
+    expect(activityOutcome.mock.calls.filter(call => call[1] === 'sync_init_failed')).toHaveLength(1)
   })
 
   it('ignores status callbacks from an old account epoch', async () => {

@@ -47,7 +47,7 @@ export function releaseLogoutGeneration(): void {
 }
 
 /** The bound generation, compared by identity so a later binding is never mistaken for it. */
-export function boundLogoutGeneration(): object | null {
+export function boundLogoutGeneration(): Readonly<{ value: string | null; epoch: number }> | null {
   return ownedGeneration
 }
 
