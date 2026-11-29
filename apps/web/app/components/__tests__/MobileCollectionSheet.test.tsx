@@ -2,6 +2,9 @@ import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
+const build = vi.hoisted(() => ({ android: false }))
+vi.mock('@/app/lib/android-bundle', () => ({ get isAndroidBundle() { return build.android } }))
+
 // Mock the three collection panels so the sheet is tested in isolation.
 vi.mock('../CalendarListPanel', () => ({
   CalendarListPanel: () => <div data-testid="cal-panel">calendar</div>,
@@ -101,6 +104,51 @@ describe('MobileCollectionSheet', () => {
       <MobileCollectionSheet type="calendar" open={false} onClose={() => {}} />,
     )
     expect(container).toBeEmptyDOMElement()
+  })
+})
+
+describe('calendar collection sheet Back', () => {
+  function Calendar() {
+    const [open, setOpen] = useState(false)
+    return (
+      <main>
+        <h1>Calendar</h1>
+        <button onClick={() => setOpen(true)}>Open collections</button>
+        <MobileCollectionSheet type="calendar" open={open} onClose={() => setOpen(false)} />
+      </main>
+    )
+  }
+
+  beforeEach(() => {
+    window.history.pushState({}, '', '/login/')
+    window.history.pushState({ calendar: true }, '', '/calendar/')
+  })
+
+  afterEach(() => { build.android = false })
+
+  it('closes the Android collection sheet and leaves the calendar open', async () => {
+    build.android = true
+    const length = window.history.length
+    render(<Calendar />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open collections' }))
+    expect(screen.getByRole('dialog', { name: 'Collections' })).toBeVisible()
+    await waitFor(() => expect(window.history.length).toBe(length + 1))
+
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Collections' })).toBeNull())
+    expect(window.location.pathname).toBe('/calendar/')
+    expect(window.history.state).toEqual({ calendar: true })
+    expect(screen.getByRole('heading', { name: 'Calendar' })).toBeVisible()
+  })
+
+  it('leaves history alone in the hosted collection sheet', async () => {
+    const length = window.history.length
+    render(<Calendar />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open collections' }))
+    expect(screen.getByRole('dialog', { name: 'Collections' })).toBeVisible()
+    await Promise.resolve()
+    expect(window.history.length).toBe(length)
+    expect(window.history.state).toEqual({ calendar: true })
   })
 })
 

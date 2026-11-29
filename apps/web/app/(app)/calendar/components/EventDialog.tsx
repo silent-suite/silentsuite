@@ -45,6 +45,7 @@ function makeFormatTime(hour12: boolean, tz: string) {
   }
 }
 import { useFocusTrap } from '@/app/lib/use-focus-trap'
+import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 
 type EventTimeFormat = '12h' | '24h'
 
@@ -501,6 +502,9 @@ export function EventDialog({
     /** The same changes applied to the series' own slot of the occurrence, for "this and future". */
     futurePatch?: Partial<CalendarEvent>
   } | null>(null)
+
+  useAndroidOverlayBack(true, onClose)
+  useAndroidOverlayBack(scopeDialog !== null, () => setScopeDialog(null))
 
   // Refs
   const dialogRef = useRef<HTMLDivElement>(null)
