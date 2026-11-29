@@ -170,7 +170,7 @@ def incoming_accept(
 ):
     invitation = get_object_or_404(queryset.select_related("fromMember__collection"), uid=invitation_uid)
 
-    with transaction.atomic():
+    with models.stoken_write_transaction():
         # Removal takes the same collection lock. Re-read after acquiring it:
         # an invitation loaded before removal must not recreate membership.
         models.Collection.objects.select_for_update().get(pk=invitation.collection.pk)
