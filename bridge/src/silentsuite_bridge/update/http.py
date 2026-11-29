@@ -245,6 +245,8 @@ def _failure_reason(exc: BaseException) -> str:
     """Map a transport exception to a fixed category, never its text."""
     cause = getattr(exc, "reason", None)
     for candidate in (exc, cause):
+        if isinstance(candidate, ssl.SSLCertVerificationError):
+            return "tls_verify"
         if isinstance(candidate, ssl.SSLError):
             return "tls"
         if isinstance(candidate, TimeoutError):
@@ -313,6 +315,13 @@ def _read_chunks(
                 chunk = next(iterator)
             except StopIteration:
                 break
+            except HttpError:
+                raise
+            except Exception as exc:
+                # A body read that fails after the headers, e.g. a timeout.
+                raise HttpError(
+                    "Network error during download.", reason=_failure_reason(exc)
+                ) from None
             _ensure_before_deadline(deadline, clock)
             if not isinstance(chunk, bytes):
                 raise HttpError("Unexpected response format.")

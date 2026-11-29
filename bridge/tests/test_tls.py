@@ -2,7 +2,6 @@
 
 import ssl
 import sys
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -30,10 +29,6 @@ def frozen_linux(monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
-    monkeypatch.setattr(
-        tls.ssl, "get_default_verify_paths",
-        lambda: SimpleNamespace(cafile=None, capath=None),
-    )
 
     def install(ca_count):
         context = _Context(ca_count)
@@ -79,26 +74,30 @@ def test_frozen_linux_with_default_cas_is_unchanged(frozen_linux, tmp_path):
     assert context.loaded == []
 
 
-def test_frozen_linux_with_a_default_ca_directory_is_unchanged(
-    frozen_linux, monkeypatch, tmp_path
+def test_frozen_linux_with_an_unusable_default_ca_directory_loads_the_host_bundle(
+    frozen_linux, tmp_path
 ):
+    """An existing but empty or unhashed default directory supplies no roots."""
     context = frozen_linux(0)
-    monkeypatch.setattr(
-        tls.ssl, "get_default_verify_paths",
-        lambda: SimpleNamespace(cafile=None, capath=str(tmp_path)),
-    )
+    default_dir = tmp_path / "usr-lib-ssl-certs"
+    default_dir.mkdir()
+    (default_dir / "unhashed-bundle.pem").write_text("x")
     bundle = tmp_path / "bundle.pem"
     bundle.write_text("x")
 
     tls.https_context(ca_files=(str(bundle),))
 
-    assert context.loaded == []
+    assert context.loaded == [str(bundle)]
 
 
 @pytest.mark.parametrize("variable", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
-def test_an_explicit_ca_setting_is_respected(frozen_linux, monkeypatch, tmp_path, variable):
+@pytest.mark.parametrize("value", ["chosen", ""], ids=["path", "empty"])
+def test_an_explicit_ca_setting_is_respected(
+    frozen_linux, monkeypatch, tmp_path, variable, value
+):
+    """Any value, even an empty one, is the caller's choice of trust store."""
     context = frozen_linux(0)
-    monkeypatch.setenv(variable, str(tmp_path / "chosen"))
+    monkeypatch.setenv(variable, str(tmp_path / value) if value else "")
     bundle = tmp_path / "bundle.pem"
     bundle.write_text("x")
 

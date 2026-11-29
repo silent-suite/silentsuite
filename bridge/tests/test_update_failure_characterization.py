@@ -204,6 +204,20 @@ class _StatusTransport:
         return response
 
 
+class _BodyTimeoutTransport:
+    """Sends a 200 with headers, then the body read times out."""
+
+    def get(self, url, timeout):
+        response = _Response(None)
+
+        def iter_content(*_args, **_kwargs):
+            raise TimeoutError(PRIVATE_MARKER)
+            yield b""  # pragma: no cover - makes this a generator
+
+        response.iter_content = iter_content
+        return response
+
+
 @pytest.mark.parametrize(
     "transport, expected",
     [
@@ -218,10 +232,13 @@ class _StatusTransport:
          "api.github.com could not be reached."),
         (_Transport(error=TimeoutError(PRIVATE_MARKER)),
          "api.github.com did not answer in time."),
+        (_BodyTimeoutTransport(), "api.github.com did not answer in time."),
+        (_Transport(error=ssl.SSLError(PRIVATE_MARKER)),
+         "a secure connection to api.github.com could not be set up."),
         (_Transport(content=b"not json"), "GitHub sent an unexpected response."),
     ],
     ids=["rate_limit_403", "rate_limit_429", "status_503", "forbidden",
-         "network", "timeout", "invalid_json"],
+         "network", "timeout", "body_timeout", "tls_other", "invalid_json"],
 )
 def test_check_failure_prints_a_fixed_reason(monkeypatch, capsys, transport, expected):
     _route_check(monkeypatch, http=_real_http(transport), platform=_mac(),
@@ -242,8 +259,10 @@ def test_real_urllib_failures_map_to_fixed_reasons():
     from silentsuite_bridge.update import http as update_http
 
     verify = ssl.SSLCertVerificationError(PRIVATE_MARKER)
-    assert update_http._failure_reason(urllib.error.URLError(verify)) == "tls"
-    assert update_http._failure_reason(verify) == "tls"
+    assert update_http._failure_reason(urllib.error.URLError(verify)) == "tls_verify"
+    assert update_http._failure_reason(verify) == "tls_verify"
+    protocol = ssl.SSLError(PRIVATE_MARKER)
+    assert update_http._failure_reason(urllib.error.URLError(protocol)) == "tls"
     assert update_http._failure_reason(urllib.error.URLError(TimeoutError())) == "timeout"
     assert update_http._failure_reason(urllib.error.URLError(OSError(PRIVATE_MARKER))) == "network"
 

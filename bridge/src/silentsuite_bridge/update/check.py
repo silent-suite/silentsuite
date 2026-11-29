@@ -114,11 +114,12 @@ def _parse_numeric_parts(s: str) -> list[int]:
 
 
 _FETCH_FAILURE_MESSAGES = {
-    "tls": (
+    "tls_verify": (
         "Could not fetch release information: the TLS certificate of "
         "api.github.com could not be verified. Check that the system CA "
         "certificates are installed."
     ),
+    "tls": "Could not fetch release information: a secure connection to api.github.com could not be set up.",
     "network": "Could not fetch release information: api.github.com could not be reached.",
     "timeout": "Could not fetch release information: api.github.com did not answer in time.",
     "rate_limited": (

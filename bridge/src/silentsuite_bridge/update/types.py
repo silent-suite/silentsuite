@@ -61,7 +61,7 @@ class ChecksumError(ValueError):
 class HttpError(RuntimeError):
     """Raised for HTTP / network errors.
 
-    ``reason`` is one fixed category the CLI may show ("tls", "network",
+    ``reason`` is one fixed category the CLI may show ("tls_verify", "tls", "network",
     "timeout", "rate_limited", "http_status", "invalid_response") or None;
     ``status`` is the HTTP status code for "http_status". Neither ever holds
     raw exception text.

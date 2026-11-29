@@ -4,8 +4,9 @@ The frozen Linux release bundles the OpenSSL of its Ubuntu build host, which
 looks for CA certificates under /usr/lib/ssl. Distributions such as Arch,
 Fedora and openSUSE have no such directory, so every certificate check from
 that bundle failed. When the default locations hold no CA certificates and
-neither SSL_CERT_FILE nor SSL_CERT_DIR is set, the host's CA bundle is
-loaded from its usual path. Verification itself is never relaxed.
+neither SSL_CERT_FILE nor SSL_CERT_DIR is set (an empty value counts as set),
+the host's CA bundle is loaded from its usual path. Verification itself is
+never relaxed.
 """
 
 from __future__ import annotations
@@ -29,14 +30,13 @@ def https_context(ca_files=SYSTEM_CA_FILES) -> ssl.SSLContext:
     context = ssl.create_default_context()
     if not (sys.platform.startswith("linux") and getattr(sys, "frozen", False)):
         return context
-    if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+    if "SSL_CERT_FILE" in os.environ or "SSL_CERT_DIR" in os.environ:
+        # The caller chose the trust store, even an empty one.
         return context
     if context.cert_store_stats().get("x509_ca"):
         return context
-    defaults = ssl.get_default_verify_paths()
-    if defaults.capath and os.path.isdir(defaults.capath):
-        # A hashed certificate directory loads lazily; it is usable as is.
-        return context
+    # A default CA directory is loaded lazily and may be empty or unhashed.
+    # Adding the host bundle on top of a working one adds the same roots.
     for path in ca_files:
         if not os.path.isfile(path):
             continue
