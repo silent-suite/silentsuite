@@ -1239,11 +1239,10 @@ class Etebase:
             # Aggregate count only: no identifiers.
             logger.warning(
                 "Sync complete; %d server item(s) are not shown to DAV clients "
-                "because they could not be matched after %d attempts (usually "
-                "another item in the same collection uses the same name). "
-                "They stay unchanged on the server.",
+                "because they could not be matched to a single local item "
+                "(usually another item in the same collection uses the same "
+                "name). They stay unchanged on the server.",
                 len(skipped),
-                DAV_UNRESOLVED_RETRY_LIMIT,
             )
         logger.info("=== Full sync cycle complete ===")
         self._after_successful_sync()
