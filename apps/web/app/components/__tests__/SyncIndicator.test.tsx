@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import { useAuthStore } from '@/app/stores/use-auth-store'
+import { getAccountEpoch, bumpAccountEpoch } from '@/app/lib/account-epoch'
+import { recordSyncOutcome } from '@/app/lib/sync-activity'
 import { SyncIndicator } from '../SyncIndicator'
 import type { SyncStatus } from '@silentsuite/core'
 
@@ -11,6 +15,7 @@ const mockSyncState = {
   pendingQueueCount: 0,
   heldQueueCount: 0,
   partialLoad: false,
+  isOnline: true,
   simulateSyncCycle: vi.fn(),
 }
 const mockPreferenceState = { integrity: 'valid' as 'valid' | 'failed' }
@@ -45,6 +50,30 @@ describe('SyncIndicator', () => {
     const dot = screen.getByRole('status')
     expect(dot).toHaveAttribute('aria-label', 'Sync status: synced')
     expect(dot.className).toContain('bg-emerald-500')
+  })
+
+  it('offers a report after two failed attempts and hides the link offline, after recovery and for a new account', () => {
+    const epoch = bumpAccountEpoch()
+    useAuthStore.setState({ isAuthenticated: true })
+    recordSyncOutcome(epoch, 'sync_init_failed')
+    const { rerender } = renderWithIntl(<SyncIndicator />)
+    expect(screen.queryByRole('link', { name: 'Send a report' })).toBeNull()
+    act(() => recordSyncOutcome(epoch, 'sync_failed'))
+    expect(screen.getByRole('link', { name: 'Send a report' })).toHaveAttribute('href', '/settings/report?reason=sync')
+    mockSyncState.isOnline = false
+    rerender(<SyncIndicator />)
+    expect(screen.queryByRole('link', { name: 'Send a report' })).toBeNull()
+    mockSyncState.isOnline = true
+    mockSyncState.syncStatus = 'offline'
+    rerender(<SyncIndicator />)
+    expect(screen.queryByRole('link', { name: 'Send a report' })).toBeNull()
+    mockSyncState.syncStatus = 'synced'
+    act(() => recordSyncOutcome(epoch, 'success'))
+    expect(screen.queryByRole('link', { name: 'Send a report' })).toBeNull()
+    bumpAccountEpoch()
+    act(() => recordSyncOutcome(epoch, 'sync_failed'))
+    expect(screen.queryByRole('link', { name: 'Send a report' })).toBeNull()
+    useAuthStore.setState({ isAuthenticated: false })
   })
 
   it('renders syncing status with amber color', () => {

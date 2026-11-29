@@ -6,6 +6,7 @@
  * messages, URLs, hostnames or account data. Anything unmapped becomes "other".
  */
 
+import { APP_VERSION_RE, validActivityLog, type ActivityLog } from './activity-log'
 import { REPORT_RELAY_URL } from '@/app/lib/config'
 
 export { REPORT_RELAY_URL }
@@ -62,6 +63,7 @@ export interface ProblemReportPayload {
   summary: string
   description: string
   contact_email?: string
+  activity_log?: ActivityLog
   diagnostics?: WebDiagnostics
 }
 
@@ -189,7 +191,7 @@ export function buildWebDiagnostics(input: DiagnosticsInput): WebDiagnostics {
   const restore = restoreStatus(input.restoreSnapshot)
   if (restore === 'failed') addCode('restore_failed')
 
-  const appVersion = /^[A-Za-z0-9._+-]{1,32}$/.test(input.appVersion) ? input.appVersion : 'unknown'
+  const appVersion = APP_VERSION_RE.test(input.appVersion) ? input.appVersion : 'unknown'
 
   return {
     app_version: appVersion,
@@ -255,6 +257,7 @@ export interface ReportInput {
   summary: string
   description: string
   contactEmail: string
+  activityLog?: ActivityLog | null
   diagnostics: WebDiagnostics | null
 }
 
@@ -279,6 +282,7 @@ export function buildProblemReport(input: ReportInput): BuildResult {
     surface: 'web',
     summary: normalizeUserText(input.summary),
     description: normalizeUserText(input.description),
+    ...(validActivityLog(input.activityLog) ? { activity_log: input.activityLog } : {}),
     ...(contact ? { contact_email: contact } : {}),
     ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
   }
@@ -299,6 +303,7 @@ export function formatReportText(payload: ProblemReportPayload): string {
   ]
   if (payload.contact_email) lines.push('', `Reply email: ${payload.contact_email}`)
   if (payload.diagnostics) lines.push('', 'Diagnostic info:', formatDiagnostics(payload.diagnostics))
+  if (payload.activity_log) lines.push('', 'Recent activity log:', JSON.stringify(payload.activity_log, null, 2))
   return lines.join('\n')
 }
 

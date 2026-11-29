@@ -181,6 +181,18 @@
     }
   },
   "SettingsReport": {
+    "sendReport": "Send a report",
+    "summarySync": "Sync keeps failing",
+    "summaryDomain": "Some lists could not be loaded",
+    "includeActivity": "Include recent activity log ({count, plural, one {# entry} other {# entries}})",
+    "timestampHint": "Timestamps show roughly when you used the app, rounded to the hour.",
+    "activityPreview": "Activity log that will be included",
+    "clearLog": "Clear log",
+    "logCleared": "Activity log cleared.",
+    "logClearFailed": "Couldn’t clear the activity log. Try again.",
+    "logUnavailable": "The activity log is unavailable in this browser.",
+    "replyIncluded": "Your reply email will be included in this report.",
+    "reportTooLarge": "This report is too large. Shorten the description or leave out the activity log.",
     "title": "Report a problem",
     "intro": "Tell us about a problem or suggest a feature. Nothing is sent until you press Send.",
     "kindLabel": "What are you reporting?",
