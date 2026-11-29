@@ -25,6 +25,7 @@ const coreMock = vi.hoisted(() => {
     pause = vi.fn()
     resume = vi.fn()
     syncNow = vi.fn(async () => {})
+    getStatus = vi.fn(() => 'synced' as const)
   }
   return { restoreSession: vi.fn(), getAccountFingerprint: vi.fn(), SyncEngine: FakeSyncEngine }
 })
