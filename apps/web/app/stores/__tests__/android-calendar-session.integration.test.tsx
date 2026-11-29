@@ -241,14 +241,18 @@ describe('Android calendar session and offline deletions', () => {
     expect(await pendingItems()).toEqual([])
   })
 
-  it('invalidates a restored email mismatch without mounting the calendar or erasing a deletion', async () => {
+  it('invalidates a refreshed email mismatch with the vault open without mounting the calendar or erasing a deletion', async () => {
     await login()
     await initializeVault()
     await queueOfflineDeletion('event-a')
-    useEtebaseStore.getState().destroy()
-    useAuthStore.setState(useAuthStore.getInitialState())
-    refresh.mockResolvedValueOnce(Response.json(billingUser({ email: 'different@example.test' })))
-    await useAuthStore.getState().restoreSession()
+    const queued = await getAll(queueOwner(fingerprintA))
+    expect(queued).toEqual([expect.objectContaining({ itemUid: 'event-a' })])
+
+    const refreshedEmail = 'different@example.test'
+    refresh.mockResolvedValueOnce(Response.json(billingUser({ email: refreshedEmail })))
+    await expect(useAuthStore.getState().refreshSession()).resolves.toBe(true)
+    expect(useAuthStore.getState().user?.email).toBe(refreshedEmail)
+    expect(useEtebaseStore.getState().accountFingerprint).toBe(fingerprintA)
 
     const calendarMounted = vi.fn()
     function Calendar() {
@@ -261,7 +265,7 @@ describe('Android calendar session and offline deletions', () => {
     expect(await secureGet('etebase_session', { storedOnly: true })).toBeNull()
     expect(calendarMounted).not.toHaveBeenCalled()
     expect(router.replace).toHaveBeenCalledWith('/login?returnTo=%2Fcalendar%2F')
-    expect(await pendingItems()).toEqual(['event-a'])
+    expect(await getAll(queueOwner(fingerprintA))).toEqual(queued)
   })
 
   it('retries the real session restore and shows the calendar once billing answers', async () => {
