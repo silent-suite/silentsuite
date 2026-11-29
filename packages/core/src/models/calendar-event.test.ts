@@ -265,21 +265,16 @@ describe('recurring event', () => {
     ]);
   });
 
-  it('roundtrips an all-day recurring event with EXDATE', () => {
-    const original = makeFullEvent({
-      allDay: true,
-      startDate: new Date(2026, 2, 15),
-      endDate: new Date(2026, 2, 16),
-      recurrenceRule: 'FREQ=DAILY;COUNT=7',
-      exceptions: [new Date(2026, 2, 17), new Date(2026, 2, 20)],
-    });
-
-    const ical = toVEvent(original);
+  it('writes typed exclusions from a legacy all-day recurring event', () => {
+    const original = fromVEvent([
+      'BEGIN:VEVENT', 'UID:all-day', 'DTSTART;VALUE=DATE:20260315',
+      'DTEND;VALUE=DATE:20260316', 'RRULE:FREQ=DAILY;COUNT=7',
+      'EXDATE:20260317,20260320', 'END:VEVENT',
+    ].join('\r\n'));
+    const ical = toVEvent({ ...original, title: 'Renamed' });
+    expect(ical).toContain('EXDATE;VALUE=DATE:20260317,20260320');
     const restored = fromVEvent(ical);
-
-    expect(restored.allDay).toBe(true);
-    expect(restored.recurrenceRule).toBe('FREQ=DAILY;COUNT=7');
-    expect(restored.exceptions).toHaveLength(2);
+    expect(restored.exceptions).toEqual([new Date(2026, 2, 17), new Date(2026, 2, 20)]);
   });
 });
 

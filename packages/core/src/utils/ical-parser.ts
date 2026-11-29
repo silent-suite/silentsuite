@@ -318,8 +318,9 @@ export function parseVEvent(ical: string): VEvent {
         break;
       case 'EXDATE': {
         if (!event.exdate) event.exdate = [];
-        // Preserve TZID parameter for EXDATE roundtripping
-        if (prop.params['TZID'] && !event.exdateParams) {
+        if (prop.params['VALUE']?.toUpperCase() === 'DATE') {
+          event.exdateParams = { VALUE: 'DATE' };
+        } else if (prop.params['TZID'] && !event.exdateParams) {
           event.exdateParams = { TZID: prop.params['TZID'] };
         }
         // EXDATE can have multiple comma-separated values
@@ -407,7 +408,9 @@ export function generateVEvent(event: VEvent): string {
   if (event.location) lines.push(foldLine(`LOCATION:${escapeText(event.location)}`));
   if (event.rrule) lines.push(foldLine(`RRULE:${event.rrule}`));
 
-  if (event.exdate && event.exdate.length > 0) {
+  if (event.exdate?.length && event.exdateParams?.VALUE?.toUpperCase() === 'DATE' && event.exdate.every((date) => /^\d{8}$/.test(date))) {
+    lines.push(foldLine(`EXDATE;VALUE=DATE:${event.exdate.join(',')}`));
+  } else if (event.exdate?.length) {
     // One line per run of values sharing a zone; without per-value zones that is a single line.
     const runs: { zone: string | undefined; values: string[] }[] = [];
     event.exdate.forEach((value, i) => {

@@ -1752,3 +1752,14 @@ describe('retained RDATE/EXDATE follow DTSTART value type and local-time form (W
     expect(setLines(roundTrip(start, 'RRULE:FREQ=DAILY;COUNT=5', line))).toEqual([]);
   });
 });
+
+
+it('generates a single DATE property for multiple all-day exclusions', () => {
+  const event = parseVEvent([
+    'BEGIN:VEVENT', 'UID:all-day', 'DTSTART;VALUE=DATE:20260315',
+    'EXDATE;VALUE=DATE:20260317,20260320', 'END:VEVENT',
+  ].join('\r\n'));
+  const written = generateVEvent(event);
+  expect(written).toContain('EXDATE;VALUE=DATE:20260317,20260320');
+  expect(parseVEvent(written).exdate).toEqual(['20260317', '20260320']);
+});

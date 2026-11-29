@@ -350,8 +350,8 @@ export function toVEvent(event: CalendarEvent): string {
         ? event.exceptions.map((d, i) => (exdateUtc[i] ? formatICalDateTime(d) : formatTimed(d)))
         : undefined,
     exdateParams:
-      event.exceptions.length > 0 && tzid
-        ? { TZID: tzid }
+      event.exceptions.length > 0
+        ? event.allDay ? { VALUE: 'DATE' } : tzid ? { TZID: tzid } : undefined
         : undefined,
     exdateTzids: anyExdateUtc ? exdateUtc.map((utc) => (utc ? undefined : tzid)) : undefined,
     valarms: event.alarms.length > 0 ? event.alarms : undefined,
