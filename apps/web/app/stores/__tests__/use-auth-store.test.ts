@@ -3444,3 +3444,171 @@ describe('accountNotice (store)', () => {
     await vi.waitFor(() => expect(subscriptionCalls()).toBe(2))
   })
 })
+
+describe('unfinished paid signup', () => {
+  const UNFINISHED = "Your signup isn't finished, so there's no active account for this email yet. Continue signup to choose how to pay."
+  const NEEDS_SUPPORT = 'This account needs a manual check before it can open. Email support@silentsuite.io.'
+  const LEGACY = 'Account not fully set up. Please complete signup first.'
+  const problem = (status: number, code: string) => new Response(JSON.stringify({
+    type: `https://api.silentsuite.io/errors/${code}`, title: code, status, detail: 'server detail',
+  }), { status, headers: { 'Content-Type': 'application/problem+json' } })
+
+  beforeEach(() => {
+    resetStore()
+    useAuthStore.setState({ signupUnfinished: false, signupPrefillEmail: null })
+    vi.mocked(fetch).mockReset()
+    vi.stubGlobal('BroadcastChannel', undefined)
+    secureStore = {}
+    storedOnlyStore = {}
+    localStorage.clear()
+    sessionStorage.clear()
+  })
+
+  describe('login token exchange', () => {
+    it('404 user-not-found says signup is unfinished and keeps the typed email in memory only', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce(problem(404, 'user-not-found'))
+      await useAuthStore.getState().login('Typed@Example.com', 'password123')
+      const state = useAuthStore.getState()
+      expect(state.error).toBe(UNFINISHED)
+      expect(state.signupUnfinished).toBe(true)
+      expect(state.signupPrefillEmail).toBe('Typed@Example.com')
+      expect(state.isAuthenticated).toBe(false)
+      // Local auth cleanup is unchanged.
+      expect(secureStore.etebase_session).toBeUndefined()
+      expect(window.location.href).not.toContain('Typed')
+      expect(JSON.stringify({ ...sessionStorage })).not.toContain('Typed@Example.com')
+      expect(JSON.stringify({ ...localStorage })).not.toContain('Typed@Example.com')
+    })
+
+    it('409 incomplete-signup gets support copy and no signup link', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce(problem(409, 'incomplete-signup'))
+      await useAuthStore.getState().login('held@example.com', 'password123')
+      expect(useAuthStore.getState()).toMatchObject({ error: NEEDS_SUPPORT, signupUnfinished: false, signupPrefillEmail: null })
+      expect(secureStore.etebase_session).toBeUndefined()
+    })
+
+    it.each([
+      ['an unrelated 404 problem', () => problem(404, 'not-found')],
+      ['a foreign user-not-found type', () => new Response(JSON.stringify({ type: 'https://example.test/errors/user-not-found' }), { status: 404 })],
+      ['a foreign incomplete-signup type', () => new Response(JSON.stringify({ type: 'https://example.test/errors/incomplete-signup' }), { status: 409 })],
+      ['a 404 without a body', () => new Response('not json', { status: 404 })],
+      ['409 user-not-found', () => problem(409, 'user-not-found')],
+      ['404 incomplete-signup', () => problem(404, 'incomplete-signup')],
+      ['an unrelated 409 problem', () => problem(409, 'authority-in-progress')],
+    ])('%s keeps today\'s text', async (_label, response) => {
+      vi.mocked(fetch).mockResolvedValueOnce(response())
+      await useAuthStore.getState().login('other@example.com', 'password123')
+      expect(useAuthStore.getState()).toMatchObject({ error: LEGACY, signupUnfinished: false, signupPrefillEmail: null })
+    })
+
+    it('other failures keep their text', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce(problem(500, 'internal'))
+      await useAuthStore.getState().login('other@example.com', 'password123')
+      expect(useAuthStore.getState()).toMatchObject({ error: 'Login failed. Please check your credentials.', signupUnfinished: false })
+    })
+
+    it('the next login attempt and clearError reset the unfinished flag', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce(problem(404, 'user-not-found'))
+      await useAuthStore.getState().login('typed@example.com', 'password123')
+      useAuthStore.getState().clearError()
+      // The prefill waits for the signup page; only the message goes.
+      expect(useAuthStore.getState()).toMatchObject({ error: null, signupUnfinished: false, signupPrefillEmail: 'typed@example.com' })
+      vi.mocked(fetch).mockResolvedValueOnce(problem(500, 'internal'))
+      await useAuthStore.getState().login('typed@example.com', 'password123')
+      expect(useAuthStore.getState()).toMatchObject({ signupUnfinished: false, signupPrefillEmail: null })
+    })
+  })
+
+  describe('payment start with a retired recovery identity', () => {
+    const checkoutIntentToken = 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG'
+    const start = () => useAuthStore.getState().startAnnualSignupPayment(checkoutIntentToken, 'btcpay', 'http://localhost:3000/signup/pending-payment', 'annual')
+    const bitcoin = (secret: string) => new Response(JSON.stringify({
+      contractVersion: 2, kind: 'btcpay', cryptoCheckoutUrl: 'https://btcpay.silentsuite.io/i/inv_new',
+      cryptoInvoiceId: 'inv_new', cryptoInvoiceLookupToken: secret, paymentSessionToken: secret,
+    }))
+    const bodies = () => vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as Record<string, string>)
+
+    it('retires exactly the identity just sent and starts once more with a fresh one', async () => {
+      useAuthStore.getState().prepareSignupDraft('again@example.com')
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(problem(409, 'payment-identity-retired'))
+        .mockImplementationOnce(async (_input, init) => bitcoin(JSON.parse(String(init?.body)).recoverySecret))
+      const result = await start()
+      const [first, second] = bodies()
+      expect(bodies()).toHaveLength(2)
+      expect(second.requestKey).toMatch(UUID_PATTERN)
+      expect(second.requestKey).not.toBe(first.requestKey)
+      expect(second.recoverySecret).not.toBe(first.recoverySecret)
+      expect(result.cryptoInvoiceId).toBe('inv_new')
+      expect(persistedPaidSignupIdentities()).toEqual([expect.objectContaining({ requestKey: second.requestKey, recoverySecret: second.recoverySecret })])
+      expect(useAuthStore.getState().pendingSignup).toMatchObject({ paymentSessionRequestKey: second.requestKey, paymentSessionToken: second.recoverySecret })
+      expect(sessionStorage.getItem('silentsuite-signup-redirect-state')).toContain(second.requestKey)
+      expect(sessionStorage.getItem('silentsuite-signup-redirect-state')).not.toContain(first.requestKey)
+    })
+
+    it('retries only once', async () => {
+      useAuthStore.getState().prepareSignupDraft('again@example.com')
+      vi.mocked(fetch).mockImplementation(async () => problem(409, 'payment-identity-retired'))
+      await expect(start()).rejects.toThrow('server detail')
+      expect(bodies()).toHaveLength(2)
+    })
+
+    it('leaves a different identity alone when the registry no longer holds the sent pair', async () => {
+      useAuthStore.getState().prepareSignupDraft('again@example.com')
+      let replacement = ''
+      vi.mocked(fetch).mockImplementationOnce(async () => {
+        // A newer identity for the same scope replaced the one just sent.
+        const registry = JSON.parse(sessionStorage.getItem('silentsuite-paid-signup-recovery')!)
+        const scope = Object.keys(registry.identities)[0]
+        registry.identities[scope] = { scope, requestKey: crypto.randomUUID(), recoverySecret: 'R'.repeat(43) }
+        replacement = registry.identities[scope].requestKey
+        sessionStorage.setItem('silentsuite-paid-signup-recovery', JSON.stringify(registry))
+        return problem(409, 'payment-identity-retired')
+      })
+      await expect(start()).rejects.toThrow('server detail')
+      expect(bodies()).toHaveLength(1)
+      expect(persistedPaidSignupIdentities()).toEqual([expect.objectContaining({ requestKey: replacement })])
+    })
+
+    it('other conflicts keep today\'s handling and the same identity', async () => {
+      useAuthStore.getState().prepareSignupDraft('again@example.com')
+      vi.mocked(fetch).mockResolvedValueOnce(problem(409, 'payment-flow-in-progress'))
+      await expect(start()).rejects.toThrow('server detail')
+      expect(bodies()).toHaveLength(1)
+      expect(persistedPaidSignupIdentities()).toEqual([expect.objectContaining({ requestKey: bodies()[0].requestKey })])
+    })
+  })
+
+  describe('retiring a released predecessor', () => {
+    it('removes only the identity and checkpoint with that requestKey', async () => {
+      const keys: string[] = []
+      vi.mocked(fetch).mockImplementation(async (_input, init) => {
+        const body = JSON.parse(String(init?.body))
+        keys.push(body.requestKey)
+        throw new TypeError('Network response lost')
+      })
+      useAuthStore.getState().prepareSignupDraft('other-user@example.com')
+      await expect(useAuthStore.getState().startAnnualSignupPayment('abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG', 'btcpay', 'http://localhost:3000/signup/pending-payment', 'annual')).rejects.toThrow()
+      useAuthStore.getState().prepareSignupDraft('returning@example.com')
+      await expect(useAuthStore.getState().startAnnualSignupPayment('abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG', 'btcpay', 'http://localhost:3000/signup/pending-payment', 'annual')).rejects.toThrow()
+      sessionStorage.setItem('silentsuite-pending-crypto-recovery-context', JSON.stringify({ email: 'returning@example.com', requestKey: keys[1] }))
+      sessionStorage.setItem('silentsuite-pending-crypto-invoice', 'inv_old')
+      expect(persistedPaidSignupIdentities()).toHaveLength(2)
+
+      useAuthStore.getState().retirePaidSignupRecoveryIdentity(crypto.randomUUID())
+      expect(persistedPaidSignupIdentities()).toHaveLength(2)
+      expect(sessionStorage.getItem('silentsuite-signup-redirect-state')).toContain(keys[1])
+
+      useAuthStore.getState().retirePaidSignupRecoveryIdentity(keys[1])
+      expect(persistedPaidSignupIdentities()).toEqual([expect.objectContaining({ requestKey: keys[0] })])
+      expect(sessionStorage.getItem('silentsuite-signup-redirect-state')).toBeNull()
+      expect(sessionStorage.getItem('silentsuite-pending-crypto-recovery-context')).toBeNull()
+      expect(sessionStorage.getItem('silentsuite-pending-crypto-invoice')).toBeNull()
+      expect(useAuthStore.getState().pendingSignup?.paymentSessionRequestKey).toBeUndefined()
+
+      // An empty key never clears everything.
+      useAuthStore.getState().retirePaidSignupRecoveryIdentity('')
+      expect(persistedPaidSignupIdentities()).toHaveLength(1)
+    })
+  })
+})

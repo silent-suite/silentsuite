@@ -1,6 +1,6 @@
 import { emailOwnershipToken as signedEmailProof, checkoutIntentToken as signedCheckoutIntent } from '@/src/__tests__/fixtures/annual-authority'
 import { describe, expect, it, vi } from 'vitest'
-import { BillingResponseError, cancelUnclaimedAnnualSelection, activateAnnualCheckout, activateAuthenticatedAnnualCheckout, buildSameOriginReturnUrl, cancelAnonymousPaymentSessionRecovery, consumeSignupEmailOwnership, fetchAnonymousAnnualOffer, fetchAuthenticatedAnnualOffer, getAnonymousPaymentSessionRecovery, isAnnualOfferAuthenticationError, isRenewableAnnualOfferError, reconcileAnonymousPaymentSessionRecovery, requestSignupEmailOwnership, startAuthenticatedAnnualPayment, startSignupAnnualPayment, type BillingV2Fetch } from '../billing-v2'
+import { BillingResponseError, inspectUnfinishedSignupCheckout, isBillingProblem, releaseUnfinishedSignupCheckout, cancelUnclaimedAnnualSelection, activateAnnualCheckout, activateAuthenticatedAnnualCheckout, buildSameOriginReturnUrl, cancelAnonymousPaymentSessionRecovery, consumeSignupEmailOwnership, fetchAnonymousAnnualOffer, fetchAuthenticatedAnnualOffer, getAnonymousPaymentSessionRecovery, isAnnualOfferAuthenticationError, isRenewableAnnualOfferError, reconcileAnonymousPaymentSessionRecovery, requestSignupEmailOwnership, startAuthenticatedAnnualPayment, startSignupAnnualPayment, type BillingV2Fetch } from '../billing-v2'
 
 const requestId = 'e91a6d70-0d4e-4352-9bdc-426d1f76d771'
 const requestKey = '5fd4d86d-34de-4b82-9a66-9598ddf6e02f'
@@ -279,5 +279,46 @@ describe('billing v2 public authority client', () => {
     await expect(reconcileAnonymousPaymentSessionRecovery(params)).resolves.toEqual({ contractVersion: 2, state: 'closed', flow: null })
     await expect(cancelAnonymousPaymentSessionRecovery({ ...params, paymentSessionToken: 'Z'.repeat(43) })).rejects.toThrow('recovery context')
     expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('unfinished signup checkout client', () => {
+  const params = { billingApiUrl: 'https://billing.example.test/', email: 'customer@example.test', requestId, emailOwnershipToken: signedEmailProof }
+  const predecessor = { authorityId, requestKey, invoiceId: 'Inv0ld42' }
+  const reply = (body: unknown, status = 200) => vi.fn<BillingV2Fetch>(async () => new Response(JSON.stringify(body), { status }))
+
+  it('inspects with the exact closed body and accepts only closed states', async () => {
+    const fetcher = reply({ contractVersion: 2, state: 'restartable', predecessor })
+    await expect(inspectUnfinishedSignupCheckout({ ...params, fetcher })).resolves.toEqual({ contractVersion: 2, state: 'restartable', predecessor })
+    expect(fetcher.mock.calls[0][0]).toBe('https://billing.example.test/auth/signup/unfinished-checkout/v2')
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({ contractVersion: 2, email: params.email, requestId, emailOwnershipToken: signedEmailProof })
+    for (const state of ['none', 'needs-support']) {
+      await expect(inspectUnfinishedSignupCheckout({ ...params, fetcher: reply({ contractVersion: 2, state }) })).resolves.toEqual({ contractVersion: 2, state })
+    }
+  })
+
+  it.each([
+    { contractVersion: 2, state: 'restartable' },
+    { contractVersion: 2, state: 'needs-support', predecessor },
+    { contractVersion: 2, state: 'restartable', predecessor: { ...predecessor, requestKey: 'not-a-uuid' } },
+    { contractVersion: 2, state: 'restartable', predecessor: { ...predecessor, extra: true } },
+    { contractVersion: 1, state: 'none' },
+    { contractVersion: 2, state: 'released' },
+  ])('rejects a malformed inspect reply %#', async (body) => {
+    await expect(inspectUnfinishedSignupCheckout({ ...params, fetcher: reply(body) })).rejects.toThrow('valid unfinished checkout state')
+  })
+
+  it('releases with literal confirmation and surfaces typed refusals', async () => {
+    const fetcher = reply({ contractVersion: 2, state: 'released' })
+    await releaseUnfinishedSignupCheckout({ ...params, fetcher, authorityId, invoiceId: 'Inv0ld42' })
+    expect(fetcher.mock.calls[0][0]).toBe('https://billing.example.test/auth/signup/unfinished-checkout/v2/release')
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({
+      contractVersion: 2, email: params.email, requestId, emailOwnershipToken: signedEmailProof, authorityId, invoiceId: 'Inv0ld42', confirmNoBitcoinSent: true,
+    })
+    const refused = releaseUnfinishedSignupCheckout({ ...params, authorityId, invoiceId: 'Inv0ld42',
+      fetcher: reply({ type: 'https://api.silentsuite.io/errors/checkout-changed', detail: 'changed' }, 409) })
+    await expect(refused).rejects.toSatisfy((err: unknown) => isBillingProblem(err, 409, 'checkout-changed'))
+    await expect(releaseUnfinishedSignupCheckout({ ...params, authorityId, invoiceId: 'Inv0ld42', fetcher: reply({ contractVersion: 2, state: 'open' }) }))
+      .rejects.toThrow('did not confirm')
   })
 })

@@ -24,7 +24,7 @@ type LoginFormData = z.infer<typeof loginSchema>
 export default function LoginPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { login, unlockEtebaseSession, restoreSession, fetchSubscription, isLoading, error, clearError, isAuthenticated } = useAuthStore()
+  const { login, unlockEtebaseSession, restoreSession, fetchSubscription, isLoading, error, clearError, isAuthenticated, signupUnfinished } = useAuthStore()
   const [serverUrl, setServerUrl] = useState('')
   const [isRetryingRestore, setIsRetryingRestore] = useState(false)
   const [rememberDevice, setRememberDevice] = useState(false)
@@ -120,6 +120,12 @@ export default function LoginPage() {
         {error && (
           <div role="alert" className="rounded-md border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
             {error}
+            {/* Plain link: the typed email waits in memory, never in the URL. */}
+            {signupUnfinished && !isAndroidBundle && (
+              <Link href="/signup" className="mt-2 block font-medium text-emerald-500 hover:underline">
+                Continue signup
+              </Link>
+            )}
           </div>
         )}
 

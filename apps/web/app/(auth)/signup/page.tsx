@@ -39,10 +39,14 @@ import {
   fetchAnonymousAnnualOffer,
   cancelUnclaimedAnnualSelection,
   BillingResponseError,
+  inspectUnfinishedSignupCheckout,
+  isBillingProblem,
   isRenewableAnnualOfferError,
+  releaseUnfinishedSignupCheckout,
   requestSignupEmailOwnership,
   type AnnualCheckoutActivation,
   type AnnualOfferResponse,
+  type UnfinishedSignupCheckout,
 } from '@/app/lib/billing-v2'
 import {
   annualOfferAnnualLabel,
@@ -241,6 +245,19 @@ function isUuid(value: unknown): value is string {
 function isHostedSignupRefusal(err: unknown): boolean {
   return err instanceof Error && err.name === 'HostedSignupRefusedError'
 }
+
+/** The store's ExistingAccountPasswordError: the earlier account's password is needed. */
+function isExistingAccountPasswordError(err: unknown): err is Error {
+  return err instanceof Error && err.name === 'ExistingAccountPasswordError'
+}
+
+/** An earlier checkout that holds this email: support-only, or one named predecessor that may be cancelled. */
+type UnfinishedCheckoutPanel = {
+  result: Exclude<UnfinishedSignupCheckout, { state: 'none' }>
+  /** Where the person returns when the panel closes. */
+  returnView: PlanView
+}
+const UNFINISHED_NEEDS_SUPPORT = { contractVersion: 2, state: 'needs-support' } as const
 
 function describePaymentStartError(err: unknown): string {
   return err instanceof BillingResponseError
@@ -1498,6 +1515,10 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
   const startAnnualSignupPayment = useAuthStore((s) => s.startAnnualSignupPayment)
   const finalizePaidSignup = useAuthStore((s) => s.finalizePaidSignup)
   const completeSignup = useAuthStore((s) => s.completeSignup)
+  const retirePaidSignupRecoveryIdentity = useAuthStore((s) => s.retirePaidSignupRecoveryIdentity)
+  // Read once from memory (login's "Continue signup"), then forgotten; never from the URL.
+  const [prefillEmail] = useState(() => useAuthStore.getState().signupPrefillEmail)
+  useEffect(() => { if (useAuthStore.getState().signupPrefillEmail) useAuthStore.setState({ signupPrefillEmail: null }) }, [])
   const [step, setStep] = useState<Step>('account')
   const [recordSignupStep] = useState(createSignupStepRecorder)
   const [serverUrl, setServerUrl] = useState('')
@@ -1542,6 +1563,11 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
   // sent the refused request; memory only.
   const [cancelCooldown, setCancelCooldown] = useState<{ identity: string; until: number } | null>(null)
   const [selectionCancellation, setSelectionCancellation] = useState<'confirm' | 'unknown' | 'refused' | 'verify' | null>(null)
+  const [unfinishedCheckout, setUnfinishedCheckout] = useState<UnfinishedCheckoutPanel | null>(null)
+  const [unfinishedAcknowledged, setUnfinishedAcknowledged] = useState(false)
+  const [unfinishedError, setUnfinishedError] = useState<string | null>(null)
+  // Neutral, non-error line above the plan choices.
+  const [planNotice, setPlanNotice] = useState<string | null>(null)
   const pendingAnnualClaimRef = useRef(pendingAnnualClaim)
   pendingAnnualClaimRef.current = pendingAnnualClaim
   const [recoveredSignupEmail, setRecoveredSignupEmail] = useState<string | null>(null)
@@ -1916,6 +1942,118 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     }
   }, [annualOfferRequestId, recoveredSignupEmail])
 
+  /**
+   * Activation was refused because an earlier checkout still holds this email.
+   * Read-only: ask Billing which one, and show what can be done. Starts nothing.
+   */
+  const showUnfinishedCheckout = useCallback(async (returnView: PlanView) => {
+    setUnfinishedAcknowledged(false)
+    setUnfinishedError(null)
+    if (!annualOffer || !emailOwnershipToken || !recoveredSignupEmail) {
+      setUnfinishedCheckout({ result: UNFINISHED_NEEDS_SUPPORT, returnView })
+      return
+    }
+    try {
+      const result = await inspectUnfinishedSignupCheckout({
+        fetcher: fetch, billingApiUrl: BILLING_API_URL,
+        email: recoveredSignupEmail, requestId: annualOffer.requestId, emailOwnershipToken,
+      })
+      if (!mountedRef.current) return
+      if (result.state === 'none') {
+        setUnfinishedCheckout(null)
+        setPlanNotice('Something was still finishing. Try again.')
+        setPlanView(returnView)
+        return
+      }
+      setUnfinishedCheckout({ result, returnView })
+    } catch (err) {
+      if (!mountedRef.current) return
+      // A Billing without this route cannot release anything: support only.
+      if (err instanceof BillingResponseError && err.billingStatus === 404) {
+        setUnfinishedCheckout({ result: UNFINISHED_NEEDS_SUPPORT, returnView })
+        return
+      }
+      setUnfinishedCheckout(null)
+      setProvisionError('The earlier payment could not be checked. Try again in a moment.')
+      setPlanView(returnView)
+    }
+  }, [annualOffer, emailOwnershipToken, recoveredSignupEmail])
+
+  /** Cancel exactly the predecessor inspect named, after the person confirmed no cryptocurrency was sent. */
+  const handleReleaseUnfinishedCheckout = useCallback(async () => {
+    const current = unfinishedCheckout
+    if (!current || current.result.state !== 'restartable' || !unfinishedAcknowledged || operationRef.current) return
+    if (!annualOffer || !emailOwnershipToken || !recoveredSignupEmail) return
+    const { predecessor } = current.result
+    operationRef.current = true
+    setProvisioning(true)
+    setUnfinishedError(null)
+    try {
+      await releaseUnfinishedSignupCheckout({
+        fetcher: fetch, billingApiUrl: BILLING_API_URL,
+        email: recoveredSignupEmail, requestId: annualOffer.requestId, emailOwnershipToken,
+        authorityId: predecessor.authorityId, invoiceId: predecessor.invoiceId,
+      })
+      if (!mountedRef.current) return
+      // Only the released predecessor's local capability; the next start mints a fresh one.
+      retirePaidSignupRecoveryIdentity(predecessor.requestKey)
+      setUnfinishedCheckout(null)
+      setPlanNotice('The earlier payment is cancelled. Choose how to pay.')
+      setPlanView(current.returnView)
+    } catch (err) {
+      if (!mountedRef.current) return
+      if (isBillingProblem(err, 409, 'checkout-changed')) {
+        await showUnfinishedCheckout(current.returnView)
+      } else if (isBillingProblem(err, 409, 'unfinished-checkout-needs-support')
+        || (err instanceof BillingResponseError && err.billingStatus === 404)) {
+        setUnfinishedCheckout({ result: UNFINISHED_NEEDS_SUPPORT, returnView: current.returnView })
+      } else {
+        // Only a typed Billing refusal proves nothing was released. A lost or
+        // unreadable reply may hide a release: keep the predecessor so a retry
+        // replays the same idempotent release.
+        const refused = err instanceof BillingResponseError && err.billingProblemType !== null
+          && (err.billingStatus < 500 || isBillingProblem(err, 503, 'provider-unavailable'))
+        setUnfinishedError(refused
+          ? 'The earlier payment was not cancelled. Try again in a moment.'
+          : "Couldn't confirm whether the earlier payment was cancelled. Try again.")
+      }
+    } finally {
+      operationRef.current = false
+      if (mountedRef.current) setProvisioning(false)
+    }
+  }, [annualOffer, emailOwnershipToken, recoveredSignupEmail, retirePaidSignupRecoveryIdentity, showUnfinishedCheckout, unfinishedAcknowledged, unfinishedCheckout])
+
+  /** The earlier account's password is needed: nothing was written, so let the person correct it. */
+  const returnToPasswordStep = useCallback((message: string) => {
+    const data = formDataRef.current
+    if (data) formDataRef.current = { ...data, password: '', confirmPassword: '' }
+    setProvisionError(message)
+    setStep('verifiedAccount')
+  }, [])
+
+  /**
+   * One encrypted-account step for a checkout intent. A wrong password for an
+   * earlier signup's account is definitive: no attempt in this tab wrote it, so
+   * the account markers are cleared and the password stays editable.
+   */
+  const createAccountForIntent = useCallback(async (password: string, normalizedUrl: string | undefined, checkoutIntentToken: string) => {
+    const accountEmail = formDataRef.current?.email
+    if (!accountEmail) throw new Error('Please enter your account details again.')
+    if (encryptedAccountAttemptedRef.current) accountOutcomeUncertainRef.current = true
+    encryptedAccountAttemptedRef.current = true
+    try {
+      await createEtebaseAccount(accountEmail, password, normalizedUrl, undefined, { kind: 'intent', checkoutIntentToken })
+    } catch (err) {
+      // The existing account rejects this tab's password, so no attempt in this
+      // tab (passwords cannot change mid-journey) created it: nothing to recover.
+      if (isExistingAccountPasswordError(err)) {
+        encryptedAccountAttemptedRef.current = false
+        accountOutcomeUncertainRef.current = false
+      }
+      throw err
+    }
+  }, [createEtebaseAccount])
+
   const handleSelectFree = useCallback(async () => {
     if (operationRef.current) return
     if (clientSecret || cryptoPaymentSession) {
@@ -1932,6 +2070,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     operationRef.current = true
     setProvisioning(true)
     setProvisionError(null)
+    setPlanNotice(null)
     try {
       const data = formDataRef.current
       if (!data) throw new Error('Please enter your account details again.')
@@ -1953,13 +2092,17 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
         await renewAnnualOfferAndRequireConsent(annualOffer)
         return
       }
+      if (isBillingProblem(err, 409, 'authority-in-progress')) {
+        await showUnfinishedCheckout('cards')
+        return
+      }
       const message = err instanceof Error ? err.message : 'Failed to set up your account'
       setProvisionError(message)
     } finally {
       operationRef.current = false
       setProvisioning(false)
     }
-  }, [annualOffer, clientSecret, cryptoPaymentSession, emailOwnershipToken, pendingAnnualClaim, recoveredSignupEmail, renewAnnualOfferAndRequireConsent])
+  }, [annualOffer, clientSecret, cryptoPaymentSession, emailOwnershipToken, pendingAnnualClaim, recoveredSignupEmail, renewAnnualOfferAndRequireConsent, showUnfinishedCheckout])
 
   /**
    * Starts the provider payment for a reserved paid claim. The caller owns
@@ -1984,9 +2127,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     if (!data) throw new Error('Please enter your account details again.')
     const normalizedUrl = serverUrl.trim() ? normalizeServerUrl(serverUrl) : undefined
     if (navigation.currentPhase() !== 'payment') navigation.markMutation('setup')
-    if (encryptedAccountAttemptedRef.current) accountOutcomeUncertainRef.current = true
-    encryptedAccountAttemptedRef.current = true
-    await createEtebaseAccount(data.email, data.password, normalizedUrl, undefined, { kind: 'intent', checkoutIntentToken: pending.activation.checkoutIntentToken })
+    await createAccountForIntent(data.password, normalizedUrl, pending.activation.checkoutIntentToken)
     navigation.markMutation('payment')
     claimAttemptedRef.current = true
     const returnPath = pending.provider === 'stripe' ? '/signup' : '/signup/pending-payment'
@@ -2031,7 +2172,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     setPendingAnnualClaim(null)
     trackCheckoutInitiated(annualOffer.offer, 'btcpay')
     setPlanView('crypto')
-  }, [annualOffer, createEtebaseAccount, navigation, recoveredSignupEmail, returnTo, serverUrl, startAnnualSignupPayment])
+  }, [annualOffer, createAccountForIntent, navigation, recoveredSignupEmail, returnTo, serverUrl, startAnnualSignupPayment])
 
   const handleSelectPaid = useCallback(async () => {
     if (operationRef.current) return
@@ -2050,6 +2191,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     }
     operationRef.current = true
     setProvisionError(null)
+    setPlanNotice(null)
     setProvisioning(true)
     let claim: PendingAnnualClaim | null = null
     try {
@@ -2075,7 +2217,12 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
         await renewAnnualOfferAndRequireConsent(annualOffer)
         return
       }
+      if (!claim && isBillingProblem(err, 409, 'authority-in-progress')) {
+        await showUnfinishedCheckout('method')
+        return
+      }
       if (isHostedSignupRefusal(err)) { setSignupNeedsVerification(true); return }
+      if (isExistingAccountPasswordError(err)) { returnToPasswordStep(err.message); return }
       setProvisionError(claim ? describePaymentStartError(err) : err instanceof Error ? err.message : 'Failed to set up your account')
       // A reserved claim keeps its retry surface; a failed reservation returns to the methods.
       setPlanView(claim ? 'confirm' : 'method')
@@ -2083,7 +2230,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
       operationRef.current = false
       setProvisioning(false)
     }
-  }, [annualOffer, clientSecret, cryptoPaymentSession, emailOwnershipToken, pendingAnnualClaim, recoveredSignupEmail, renewAnnualOfferAndRequireConsent, startAnnualPayment])
+  }, [annualOffer, clientSecret, cryptoPaymentSession, emailOwnershipToken, pendingAnnualClaim, recoveredSignupEmail, renewAnnualOfferAndRequireConsent, returnToPasswordStep, showUnfinishedCheckout, startAnnualPayment])
 
   const handleSelectCrypto = useCallback(async () => {
     if (operationRef.current) return
@@ -2102,6 +2249,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     }
     operationRef.current = true
     setProvisionError(null)
+    setPlanNotice(null)
     setProvisioning(true)
     let claim: PendingAnnualClaim | null = null
     try {
@@ -2132,14 +2280,19 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
         await renewAnnualOfferAndRequireConsent(annualOffer)
         return
       }
+      if (!claim && isBillingProblem(err, 409, 'authority-in-progress')) {
+        await showUnfinishedCheckout('method')
+        return
+      }
       if (isHostedSignupRefusal(err)) { setSignupNeedsVerification(true); return }
+      if (isExistingAccountPasswordError(err)) { returnToPasswordStep(err.message); return }
       setProvisionError(claim ? describePaymentStartError(err) : err instanceof Error ? err.message : 'Failed to start crypto checkout')
       if (claim) setPlanView('confirm')
     } finally {
       operationRef.current = false
       setProvisioning(false)
     }
-  }, [annualOffer, clientSecret, cryptoPaymentSession, emailOwnershipToken, pendingAnnualClaim, recoveredSignupEmail, renewAnnualOfferAndRequireConsent, startAnnualPayment])
+  }, [annualOffer, clientSecret, cryptoPaymentSession, emailOwnershipToken, pendingAnnualClaim, recoveredSignupEmail, renewAnnualOfferAndRequireConsent, returnToPasswordStep, showUnfinishedCheckout, startAnnualPayment])
 
   const handleConfirmAnnualClaim = useCallback(async () => {
     const pending = pendingAnnualClaim
@@ -2159,13 +2312,18 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
       if (pending.provider === 'none') {
         // Reached only through the ticked password-loss acknowledgement.
         navigation.markMutation('setup')
+        const priorClaimAttempted = claimAttemptedRef.current
         claimAttemptedRef.current = true
         const data = formDataRef.current
         if (!data) throw new Error('Please enter your account details again.')
         const normalizedUrl = serverUrl.trim() ? normalizeServerUrl(serverUrl) : undefined
-        if (encryptedAccountAttemptedRef.current) accountOutcomeUncertainRef.current = true
-        encryptedAccountAttemptedRef.current = true
-        await createEtebaseAccount(data.email, data.password, normalizedUrl, undefined, { kind: 'intent', checkoutIntentToken: pending.activation.checkoutIntentToken })
+        try {
+          await createAccountForIntent(data.password, normalizedUrl, pending.activation.checkoutIntentToken)
+        } catch (err) {
+          // Nothing was written for this claim: it stays unattempted.
+          if (isExistingAccountPasswordError(err)) claimAttemptedRef.current = priorClaimAttempted
+          throw err
+        }
         await provisionAnnualNoCard(pending.activation.checkoutIntentToken)
         setPendingAnnualClaim(null)
         setNoCardAcknowledged(true)
@@ -2179,12 +2337,13 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
         return
       }
       if (isHostedSignupRefusal(err)) { setSignupNeedsVerification(true); return }
+      if (isExistingAccountPasswordError(err)) { returnToPasswordStep(err.message); return }
       setProvisionError(describePaymentStartError(err))
     } finally {
       operationRef.current = false
       setProvisioning(false)
     }
-  }, [annualOffer, createEtebaseAccount, navigation, pendingAnnualClaim, provisionAnnualNoCard, renewAnnualOfferAndRequireConsent, serverUrl, startAnnualPayment])
+  }, [annualOffer, createAccountForIntent, navigation, pendingAnnualClaim, provisionAnnualNoCard, renewAnnualOfferAndRequireConsent, returnToPasswordStep, serverUrl, startAnnualPayment])
 
   const handleCancelSelection = useCallback(async () => {
     const pending = pendingAnnualClaim
@@ -2237,6 +2396,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
 
   const handlePlanBack = useCallback(() => {
     if (operationRef.current) return
+    setPlanNotice(null)
     if (useAuthStore.getState().pendingSignup?.provisionedUser) {
       setProvisionError('Your account is already created. Continue setup to establish your session; no new trial or payment is needed.')
       return
@@ -2434,7 +2594,28 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
           {selectionCancellation === 'verify' && <Button variant="outline" disabled={provisioning} onClick={handleVerifySelectionOwnership}>Verify email again</Button>}
           {selectionCancellation !== 'confirm' && <Button onClick={() => { setSelectionCancellation(null); setPlanView('confirm') }}>Continue current selection</Button>}
         </section>}
-        {step === 'plan' && !selectionCancellation && planView !== 'confirm' && pendingAnnualClaim && <Button variant="outline" disabled={provisioning} className="mb-4 w-full" onClick={() => { setProvisionError(null); setPlanView('confirm') }}>Return to current selection</Button>}
+        {step === 'plan' && unfinishedCheckout && <section className="space-y-4" aria-label="Earlier payment">
+          {unfinishedCheckout.result.state === 'restartable' ? <>
+            <h2 className="text-xl font-semibold">An earlier payment for this email wasn&apos;t finished.</h2>
+            <p className="text-sm">Sent cryptocurrency for it, or not sure? Don&apos;t start again: email <a href="mailto:support@silentsuite.io" className="underline">support@silentsuite.io</a>.</p>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={unfinishedAcknowledged} disabled={provisioning}
+                onChange={(event) => setUnfinishedAcknowledged(event.target.checked)} className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>I have not sent cryptocurrency for this payment.</span>
+            </label>
+            {unfinishedError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{unfinishedError}</p>}
+            <Button className="w-full" disabled={!unfinishedAcknowledged || provisioning} onClick={() => { void handleReleaseUnfinishedCheckout() }}>
+              {provisioning ? 'Cancelling...' : 'Cancel it and start again'}
+            </Button>
+          </> : <p role="alert" className="text-sm">An earlier payment for this email needs a manual check before you can start again. Email <a href="mailto:support@silentsuite.io" className="underline">support@silentsuite.io</a>.</p>}
+          <Button variant="outline" className="w-full" disabled={provisioning} onClick={() => {
+            if (operationRef.current) return
+            setPlanView(unfinishedCheckout.returnView)
+            setUnfinishedCheckout(null)
+          }}>Back</Button>
+        </section>}
+        {step === 'plan' && !selectionCancellation && !unfinishedCheckout && planNotice && <p role="status" className="mb-4 text-sm text-[rgb(var(--muted))]">{planNotice}</p>}
+        {step === 'plan' && !selectionCancellation && !unfinishedCheckout && planView !== 'confirm' && pendingAnnualClaim && <Button variant="outline" disabled={provisioning} className="mb-4 w-full" onClick={() => { setProvisionError(null); setPlanView('confirm') }}>Return to current selection</Button>}
         {step === 'account' && (
           <>
             {emailProofBusy && <p role="status" className="mb-4 text-sm text-[rgb(var(--muted))]">{requestingEmailProof ? 'Requesting a new verification email...' : 'Verifying your email and loading trial options...'}</p>}
@@ -2465,7 +2646,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
               onNext={handleAccountComplete}
               serverUrl={serverUrl}
               setServerUrl={setServerUrl}
-              initialData={formDataRef.current}
+              initialData={formDataRef.current ?? (prefillEmail ? { email: prefillEmail, confirmEmail: prefillEmail, password: '', confirmPassword: '' } : null)}
               rememberDevice={rememberDevice}
               onRememberDeviceChange={setRememberDevice}
             />}
@@ -2523,7 +2704,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
             setPlanView('method')
           }} />}
         <div aria-hidden={paymentSwitch ? true : undefined} inert={Boolean(paymentSwitch)}>
-        {step === 'plan' && !selectionCancellation && (
+        {step === 'plan' && !selectionCancellation && !unfinishedCheckout && (
           annualOffer ? <StepChoosePlan
             key={`${annualOffer.requestId}:${annualOffer.offer.offerToken}:${selectionGeneration}`}
             annualOffer={annualOffer}
