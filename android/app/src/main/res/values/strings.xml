@@ -733,7 +733,7 @@
     <string name="web_calendar_open_kept">Open it to sync</string>
     <string name="web_calendar_keep">Keep for now</string>
     <string name="web_calendar_delete_data">Delete web calendar data</string>
-    <string name="web_calendar_delete_kept">Delete it</string>
+    <string name="web_calendar_delete_kept">Delete earlier data</string>
     <string name="web_calendar_removal_refused">Review the web calendar data before removing the account.</string>
     <string name="web_calendar_try_removal_again">You can now try removing the account again.</string>
     <string name="notes_open">Open notes</string>

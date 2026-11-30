@@ -20,7 +20,7 @@ class WebCalendarChoiceContractTest {
         assertEquals("Delete web calendar data", strings["web_calendar_delete_data"])
         assertEquals("Open it to sync", strings["web_calendar_open_kept"])
         assertEquals("Keep for now", strings["web_calendar_keep"])
-        assertEquals("Delete it", strings["web_calendar_delete_kept"])
+        assertEquals("Delete earlier data", strings["web_calendar_delete_kept"])
 
         val layout = parser.parse(File("src/main/res/layout/dialog_web_calendar_actions.xml")).documentElement
         assertEquals("vertical", layout.getAttribute("android:orientation"))
@@ -32,6 +32,7 @@ class WebCalendarChoiceContractTest {
             assertEquals("false", button.getAttribute("app:textAllCaps"))
             assertEquals("false", button.getAttribute("android:singleLine"))
             assertEquals("none", button.getAttribute("android:ellipsize"))
+            assertEquals("3", button.getAttribute("android:maxLines"))
         }
         assertEquals("@color/semantic_error", buttons.last().getAttribute("android:textColor"))
     }
