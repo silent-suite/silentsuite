@@ -779,6 +779,19 @@ def test_release_producers_build_web_assets_outside_signing():
     assert "--check-web-assets" in ci["Verify the web bundle in the APKs and AAB"]["run"]
 
 
+def test_debian_gradle_can_read_the_bundle_inputs_in_the_mounted_checkout():
+    safe_directory = (
+        'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"'
+    )
+    for path in (RELEASE_WORKFLOW, DRILL_WORKFLOW):
+        rebuild = steps(workflow(path)["jobs"][REBUILD_JOB])
+        assert safe_directory in rebuild["Build the reproducible web bundle"]["run"]
+        assert (
+            f"{safe_directory} \\\n./gradlew assembleRelease --no-daemon"
+            in rebuild["Build the unsigned release APK"]["run"]
+        )
+
+
 def test_web_assets_comparator_requires_the_same_manifest_payload_and_notices(tmp_path):
     bundle = tmp_path / "webapp"
     (bundle / "files").mkdir(parents=True)

@@ -18,6 +18,7 @@ Run `bash android/scripts/build-web-bundle.sh` from the repository root before
 local release assembly. The helper rejects root and reserves a fresh private
 directory at `/tmp/silentsuite-reproducible-web-build`. Ubuntu invokes it as the
 runner, Debian as `nobody`, and the F-Droid recipe as the normal build user.
+Remove a leftover build directory after checking that no build is using it.
 The signer receives the closed unsigned handoff after the comparison passes.
 
 The manifest's `inputStamp` is SHA-256 over the NUL-delimited `sha256sum`
@@ -37,7 +38,8 @@ the web app, Inter and dependency licence notices. The AAB comparison uses
 `base/assets/webapp/` and the APK comparison uses `assets/webapp/`.
 
 The F-Droid recipe change under consideration adds `xz-utils` to its existing
-`sudo` setup and runs the helper before Gradle. In the recipe's `android/app`
+`sudo` setup and runs the helper before Gradle. Both commands need a Git
+checkout with a readable index. In the recipe's `android/app`
 subdirectory, the additional lines are:
 
 ```yaml
