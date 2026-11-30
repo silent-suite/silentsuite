@@ -17,7 +17,9 @@
     "LGPL-3.0-only (Qt Gui) with retained notices: qgrayraster.c (FTL elected over GPL-2.0-only; FreeType credit in README-dev-build.txt), qimagescale.cpp (BSD-2-Clause AND Imlib2), qopengles2ext.h (MIT-Khronos-old, Khronos Group copyright), qfontsubset_agl.cpp (BSD-3-Clause, Adobe copyright), harfbuzz-ng and md4c (MIT), emoji-segmenter (Apache-2.0); bundled FreeType with its Zlib, BDF (MIT) and PCF (MIT AND MIT-open-group) sub-licences",
     "LGPL-3.0-only (Qt Multimedia) with the MIT notice of pipewire/qpipewire_spa_compat_p.h retained",
     "LGPL-3.0-only (QML module glue from qtdeclarative with no sources of its own; the style libraries it links are traced separately)",
-    "LGPL-3.0-only for the Qt-authored code; Chromium third-party notices are carried as a superset under NOTICES/shared/qtwebengine-6.140.0* (required_notices); no completeness or binary-inclusion claim"
+    "LGPL-3.0-only for the Qt-authored code; Chromium third-party notices are carried as a superset under NOTICES/shared/qtwebengine-6.140.0* (required_notices); no completeness or binary-inclusion claim",
+    "MIT AND LicenseRef-setuptools-84.2.1-vendored-notices",
+    "LicenseRef-SQLite-Public-Domain"
   ],
   "distributions": {
     "PySide6": {
@@ -48,14 +50,6 @@
       "licence": "MIT",
       "version": "1.4.4"
     },
-    "certifi": {
-      "licence": "MPL-2.0",
-      "version": "2026.10.23"
-    },
-    "charset-normalizer": {
-      "licence": "MIT",
-      "version": "3.5.2"
-    },
     "defusedxml": {
       "licence": "PSF-2.0",
       "version": "0.7.1"
@@ -63,10 +57,6 @@
     "etebase": {
       "licence": "BSD-3-Clause",
       "version": "0.32.0"
-    },
-    "idna": {
-      "licence": "BSD-3-Clause",
-      "version": "3.20"
     },
     "msgpack": {
       "licence": "Apache-2.0",
@@ -96,13 +86,9 @@
       "licence": "MIT",
       "version": "2026.6"
     },
-    "requests": {
-      "licence": "Apache-2.0",
-      "version": "2.34.2"
-    },
     "setuptools": {
-      "licence": "MIT",
-      "version": "65.5.0"
+      "licence": "MIT AND LicenseRef-setuptools-84.2.1-vendored-notices",
+      "version": "84.2.1"
     },
     "shiboken6": {
       "licence": "LGPL-3.0-only",
@@ -112,6 +98,10 @@
       "licence": "MIT",
       "version": "1.17.0"
     },
+    "trove-classifiers": {
+      "licence": "Apache-2.0",
+      "version": "2026.9.21.13"
+    },
     "typing_extensions": {
       "licence": "PSF-2.0",
       "version": "4.16.0"
@@ -119,10 +109,6 @@
     "tzdata": {
       "licence": "Apache-2.0",
       "version": "2026.6"
-    },
-    "urllib3": {
-      "licence": "MIT",
-      "version": "2.8.0"
     },
     "vobject": {
       "licence": "Apache-2.0",
@@ -139,14 +125,14 @@
       "NOTICES/windows-x86_64/distributions/packaging/licenses/LICENSE",
       "NOTICES/windows-x86_64/distributions/packaging/licenses/LICENSE.APACHE",
       "NOTICES/windows-x86_64/distributions/packaging/licenses/LICENSE.BSD",
-      "NOTICES/windows-x86_64/distributions/requests/licenses/LICENSE",
-      "NOTICES/windows-x86_64/distributions/requests/licenses/NOTICE",
       "NOTICES/windows-x86_64/distributions/tzdata/licenses/LICENSE",
       "NOTICES/windows-x86_64/distributions/tzdata/licenses/licenses/LICENSE_APACHE",
       "NOTICES/windows-x86_64/distributions/vobject/LICENSE-2.0.txt",
       "NOTICES/shared/pyinstaller/notice-0.txt",
       "NOTICES/shared/pyinstaller/notice-1.txt",
-      "NOTICES/shared/pyinstaller/notice-2.txt"
+      "NOTICES/shared/pyinstaller/notice-2.txt",
+      "NOTICES/windows-x86_64/distributions/trove-classifiers/licenses/LICENSE",
+      "NOTICES/windows-x86_64/runtime/openssl-3.0.16/NOTICE.txt"
     ],
     "Apache-2.0 AND BSD-3-Clause": [
       "NOTICES/Apache-2.0.txt",
@@ -154,7 +140,6 @@
     ],
     "BSD-3-Clause": [
       "NOTICES/windows-x86_64/distributions/etebase/licenses/LICENSE",
-      "NOTICES/windows-x86_64/distributions/idna/licenses/LICENSE.md",
       "NOTICES/windows-x86_64/distributions/pika/licenses/LICENSE"
     ],
     "GPL-2.0-or-later WITH Bootloader-exception": [
@@ -228,26 +213,45 @@
       "NOTICES/LGPL-3.0.txt",
       "NOTICES/GPL-3.0.txt"
     ],
+    "LicenseRef-SQLite-Public-Domain": [
+      "NOTICES/windows-x86_64/runtime/sqlite-3.49.1.0/NOTICE.txt"
+    ],
     "LicenseRef-passlib-LICENSE": [
       "NOTICES/windows-x86_64/distributions/passlib/LICENSE"
     ],
     "MIT": [
       "NOTICES/windows-x86_64/distributions/appdirs/LICENSE.txt",
-      "NOTICES/windows-x86_64/distributions/charset-normalizer/licenses/LICENSE",
       "NOTICES/windows-x86_64/distributions/peewee/licenses/LICENSE",
       "NOTICES/windows-x86_64/distributions/pytz/LICENSE.txt",
-      "NOTICES/windows-x86_64/distributions/setuptools/LICENSE",
       "NOTICES/windows-x86_64/distributions/six/LICENSE",
-      "NOTICES/windows-x86_64/distributions/urllib3/licenses/LICENSE.txt"
+      "NOTICES/windows-x86_64/runtime/libffi-3.4.4/NOTICE.txt"
+    ],
+    "MIT AND LicenseRef-setuptools-84.2.1-vendored-notices": [
+      "NOTICES/windows-x86_64/distributions/setuptools/licenses/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/backports.tarfile-1.2.0.dist-info/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/importlib_metadata-8.7.1.dist-info/licenses/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/jaraco.text-4.0.0.dist-info/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/jaraco_context-6.1.0.dist-info/licenses/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/jaraco_functools-4.4.0.dist-info/licenses/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/more_itertools-10.8.0.dist-info/licenses/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/packaging-26.3.dist-info/licenses/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/packaging-26.3.dist-info/licenses/LICENSE.APACHE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/packaging-26.3.dist-info/licenses/LICENSE.BSD",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/platformdirs-4.4.0.dist-info/licenses/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/tomli-2.4.0.dist-info/licenses/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/wheel-0.46.3.dist-info/licenses/LICENSE.txt",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/zipp-3.23.0.dist-info/licenses/LICENSE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/config/NOTICE",
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/config/_validate_pyproject/NOTICE"
     ],
     "MPL-2.0": [
-      "NOTICES/windows-x86_64/distributions/certifi/licenses/LICENSE"
+      "NOTICES/windows-x86_64/distributions/setuptools/setuptools/config/_validate_pyproject/NOTICE"
     ],
     "No licence notice required (PyInstaller-generated Qt path configuration)": [],
     "PSF-2.0": [
       "NOTICES/windows-x86_64/distributions/defusedxml/LICENSE",
       "NOTICES/windows-x86_64/distributions/typing_extensions/licenses/LICENSE",
-      "NOTICES/shared/cpython-3.10.11/LICENSE"
+      "NOTICES/shared/cpython-3.12.10/LICENSE"
     ]
   },
   "licence_texts": {
@@ -604,7 +608,32 @@
     "NOTICES/shared/qtwebengine-6.140.0-overinclusion/per-file/OpenGL-Registry@200cea4030cb49d3e40677379e6368a5f0e8c27b/NOTICE-per-file.txt",
     "NOTICES/shared/qtwebengine-6.140.0-overinclusion/per-file/EGL-Registry@7dea2ed79187cd13f76183c4b9100159b9e3e071/NOTICE-per-file.txt",
     "NOTICES/shared/qtwebengine-6.140.0-overinclusion/per-file/OpenCL-Docs@774114e8761920b976d538d47fad8178d05984ec/NOTICE-per-file.txt",
-    "NOTICES/shared/qt-6.12.0-carriers/qtbase/src/gui/painting/NOTICE-qimagescale.txt"
+    "NOTICES/shared/qt-6.12.0-carriers/qtbase/src/gui/painting/NOTICE-qimagescale.txt",
+    "NOTICES/windows-x86_64/distributions/setuptools/licenses/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/autocommand-2.2.2.dist-info/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/backports.tarfile-1.2.0.dist-info/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/importlib_metadata-8.7.1.dist-info/licenses/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/jaraco.text-4.0.0.dist-info/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/jaraco_context-6.1.0.dist-info/licenses/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/jaraco_functools-4.4.0.dist-info/licenses/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/more_itertools-10.8.0.dist-info/licenses/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/packaging-26.3.dist-info/licenses/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/packaging-26.3.dist-info/licenses/LICENSE.APACHE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/packaging-26.3.dist-info/licenses/LICENSE.BSD",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/platformdirs-4.4.0.dist-info/licenses/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/tomli-2.4.0.dist-info/licenses/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/wheel-0.46.3.dist-info/licenses/LICENSE.txt",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/_vendor/zipp-3.23.0.dist-info/licenses/LICENSE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/config/NOTICE",
+    "NOTICES/windows-x86_64/distributions/setuptools/setuptools/config/_validate_pyproject/NOTICE",
+    "NOTICES/windows-x86_64/distributions/trove-classifiers/licenses/LICENSE",
+    "NOTICES/shared/cpython-3.12.10/LICENSE",
+    "NOTICES/shared/cpython-3.12.10/Expat-COPYING",
+    "NOTICES/shared/cpython-3.12.10/HACL-LICENSE.txt",
+    "NOTICES/windows-x86_64/runtime/openssl-3.0.16/NOTICE.txt",
+    "NOTICES/windows-x86_64/runtime/libffi-3.4.4/NOTICE.txt",
+    "NOTICES/windows-x86_64/runtime/sqlite-3.49.1.0/NOTICE.txt",
+    "NOTICES/windows-x86_64/runtime/zlib-1.3.1/NOTICE.txt"
   ],
   "required_statements": [
     {
@@ -824,6 +853,14 @@
       "pattern": "SilentSuite Bridge.exe"
     },
     {
+      "basis": "notice-source dispositions.r2.json PROPOSE_ADMIT; the final build must observe these exact bytes",
+      "licence": "No licence notice required (PyInstaller-generated Qt path configuration)",
+      "owner": "PyInstaller Qt hook (generated [Paths] configuration)",
+      "pattern": "_internal/PySide6/qt.conf",
+      "sha256": "7712b1f9e1ccfab81569eeb9551791b96ff8b3db7df89086cddc2336c8527bd6",
+      "size": 21
+    },
+    {
       "licence": "PSF-2.0",
       "owner": "CPython",
       "pattern": "_internal/VCRUNTIME140.dll"
@@ -906,6 +943,11 @@
     {
       "licence": "PSF-2.0",
       "owner": "CPython",
+      "pattern": "_internal/_wmi.pyd"
+    },
+    {
+      "licence": "PSF-2.0",
+      "owner": "CPython",
       "pattern": "_internal/_zoneinfo.pyd"
     },
     {
@@ -914,19 +956,25 @@
       "pattern": "_internal/base_library.zip"
     },
     {
-      "licence": "PSF-2.0",
-      "owner": "CPython",
-      "pattern": "_internal/libcrypto-1_1.dll"
+      "licence": "Apache-2.0",
+      "owner": "OpenSSL",
+      "pattern": "_internal/libcrypto-3.dll",
+      "sha256": "ccfffddcd3defb8d899026298af9af43bc186130f8483d77e97c93233d5f27d7",
+      "size": 5231472
     },
     {
-      "licence": "PSF-2.0",
-      "owner": "CPython",
-      "pattern": "_internal/libffi-7.dll"
+      "licence": "MIT",
+      "owner": "libffi",
+      "pattern": "_internal/libffi-8.dll",
+      "sha256": "eff52743773eb550fcc6ce3efc37c85724502233b6b002a35496d828bd7b280a",
+      "size": 39696
     },
     {
-      "licence": "PSF-2.0",
-      "owner": "CPython",
-      "pattern": "_internal/libssl-1_1.dll"
+      "licence": "Apache-2.0",
+      "owner": "OpenSSL",
+      "pattern": "_internal/libssl-3.dll",
+      "sha256": "007142039f04d04e0ed607bda53de095e5bc6a8a10d26ecedde94ea7d2d7eefe",
+      "size": 794992
     },
     {
       "licence": "PSF-2.0",
@@ -941,7 +989,7 @@
     {
       "licence": "PSF-2.0",
       "owner": "CPython",
-      "pattern": "_internal/python310.dll"
+      "pattern": "_internal/python312.dll"
     },
     {
       "licence": "PSF-2.0",
@@ -949,22 +997,16 @@
       "pattern": "_internal/select.pyd"
     },
     {
-      "licence": "PSF-2.0",
-      "owner": "CPython",
-      "pattern": "_internal/sqlite3.dll"
+      "licence": "LicenseRef-SQLite-Public-Domain",
+      "owner": "SQLite",
+      "pattern": "_internal/sqlite3.dll",
+      "sha256": "8daa45684bf6688fca28d956b2e8942f2fa98f656675ce68e6d61dd869848a7a",
+      "size": 1583608
     },
     {
       "licence": "PSF-2.0",
       "owner": "CPython",
       "pattern": "_internal/unicodedata.pyd"
-    },
-    {
-      "basis": "notice-source dispositions.r2.json PROPOSE_ADMIT; the final build must observe these exact bytes",
-      "licence": "No licence notice required (PyInstaller-generated Qt path configuration)",
-      "owner": "PyInstaller Qt hook (generated [Paths] configuration)",
-      "pattern": "_internal/PySide6/qt.conf",
-      "sha256": "7712b1f9e1ccfab81569eeb9551791b96ff8b3db7df89086cddc2336c8527bd6",
-      "size": 21
     }
   ],
   "runtime_modules": [
@@ -1006,6 +1048,11 @@
     {
       "licence": "AGPL-3.0-only",
       "module": "silentsuite_bridge.autostart",
+      "owner": "SilentSuite Bridge"
+    },
+    {
+      "licence": "AGPL-3.0-only",
+      "module": "silentsuite_bridge.birthdays",
       "owner": "SilentSuite Bridge"
     },
     {
@@ -1100,6 +1147,11 @@
     },
     {
       "licence": "AGPL-3.0-only",
+      "module": "silentsuite_bridge.tls",
+      "owner": "SilentSuite Bridge"
+    },
+    {
+      "licence": "AGPL-3.0-only",
       "module": "silentsuite_bridge.tray",
       "owner": "SilentSuite Bridge"
     },
@@ -1151,6 +1203,16 @@
     {
       "licence": "AGPL-3.0-only",
       "module": "silentsuite_bridge.web",
+      "owner": "SilentSuite Bridge"
+    },
+    {
+      "licence": "AGPL-3.0-only",
+      "module": "silentsuite_bridge.web.report",
+      "owner": "SilentSuite Bridge"
+    },
+    {
+      "licence": "AGPL-3.0-only",
+      "module": "silentsuite_bridge.windows_background",
       "owner": "SilentSuite Bridge"
     },
     {
@@ -2224,22 +2286,52 @@
       "version": "6.22.3"
     },
     {
-      "file": "Python-3.10.11.tar.xz",
-      "name": "cpython",
-      "sha256": "3c3bc3048303721c904a03eb8326b631e921f11cc3be2988456a42f115daf04c",
-      "version": "3.10.11"
-    },
-    {
-      "file": "certifi-2026.10.23.tar.gz",
-      "name": "certifi",
-      "sha256": "a9895e6e2758b371e0545e321a3a8fd1fcfd9829ada8824a936dfb16aaaf36cd",
-      "version": "2026.10.23"
-    },
-    {
       "file": "radicale-3.2.3.tar.gz",
       "name": "Radicale",
       "sha256": "12414266520b958e709165579654969c434909b6fa644b9e18e613400ca5fd1e",
       "version": "3.2.3"
+    },
+    {
+      "file": "setuptools-84.2.1.tar.gz",
+      "name": "setuptools",
+      "sha256": "3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc",
+      "version": "84.2.1"
+    },
+    {
+      "file": "trove_classifiers-2026.9.21.13.tar.gz",
+      "name": "trove-classifiers",
+      "sha256": "0a9ebc8d4e2f3e8a22848c5258033035bec17a3012ac3fea16dbaa764489eb71",
+      "version": "2026.9.21.13"
+    },
+    {
+      "file": "Python-3.12.10.tar.xz",
+      "name": "cpython",
+      "sha256": "07ab697474595e06f06647417d3c7fa97ded07afc1a7e4454c5639919b46eaea",
+      "version": "3.12.10"
+    },
+    {
+      "file": "openssl-3.0.16.tar.gz",
+      "name": "openssl",
+      "sha256": "6bb739ecddbd2cfb6d255eb5898437a9b5739277dee931338d3275bac5d96ba2",
+      "version": "3.0.16"
+    },
+    {
+      "file": "libffi-3.4.4.tar.gz",
+      "name": "libffi",
+      "sha256": "9d802681adfea27d84cae0487a785fb9caa925bdad44c401b364c59ab2b8edda",
+      "version": "3.4.4"
+    },
+    {
+      "file": "sqlite-3.49.1.0.tar.gz",
+      "name": "sqlite",
+      "sha256": "e335aeb44fa36cde60ecbb6a9f8be6f5d449d645ce9b0199ee53a7e6728d19d2",
+      "version": "3.49.1.0"
+    },
+    {
+      "file": "zlib-1.3.1.tar.gz",
+      "name": "zlib",
+      "sha256": "e3f3fb32564952006eb18b091ca8464740e5eca29d328cfb0b2da22768e0b638",
+      "version": "1.3.1"
     }
   ]
 }

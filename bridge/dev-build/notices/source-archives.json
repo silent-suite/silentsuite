@@ -6,21 +6,6 @@
   },
   "linux-x86_64": [
     {
-      "bytes": 19907500,
-      "file": "Python-3.10.22.tar.xz",
-      "kind": "source",
-      "name": "cpython",
-      "note": "publisher Sigstore bundle; the packaging source job verifies the signature",
-      "sha256": "c61fe9b1a1a7ec2a0b0388e664187c378a5325a89e3606d220abf5bdfccb2543",
-      "sigstore": {
-        "bundle_url": "https://www.python.org/ftp/python/3.10.22/Python-3.10.22.tar.xz.sigstore",
-        "identity": "pablogsal@python.org",
-        "issuer": "https://accounts.google.com"
-      },
-      "url": "https://www.python.org/ftp/python/3.10.22/Python-3.10.22.tar.xz",
-      "version": "3.10.22"
-    },
-    {
       "bytes": 3010,
       "file": "alsa-lib_1.2.6.1-1ubuntu1.2.dsc",
       "kind": "source",
@@ -2661,16 +2646,6 @@
       "version": "zlib_1:1.2.11.dfsg-2ubuntu9.2"
     },
     {
-      "bytes": 136225,
-      "file": "certifi-2026.10.23.tar.gz",
-      "kind": "source",
-      "name": "certifi",
-      "note": "publisher sdist, digest verified",
-      "sha256": "a9895e6e2758b371e0545e321a3a8fd1fcfd9829ada8824a936dfb16aaaf36cd",
-      "url": "https://files.pythonhosted.org/packages/fd/11/b524cbd9bbdaca58608e4cf4053fd463417549e1959fa8d3aa18319f9555/certifi-2026.10.23.tar.gz",
-      "version": "2026.10.23"
-    },
-    {
       "bytes": 131496,
       "file": "radicale-3.2.3.tar.gz",
       "kind": "source",
@@ -2679,6 +2654,38 @@
       "sha256": "12414266520b958e709165579654969c434909b6fa644b9e18e613400ca5fd1e",
       "url": "https://files.pythonhosted.org/packages/08/c9/4c5beb7d6fc8d8dce2fd07d9c4209388270337a80be4c3907e513bec88c2/radicale-3.2.3.tar.gz",
       "version": "3.2.3"
+    },
+    {
+      "bytes": 1230289,
+      "file": "setuptools-84.2.1.tar.gz",
+      "kind": "source",
+      "name": "setuptools",
+      "sha256": "3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc",
+      "url": "https://files.pythonhosted.org/packages/70/b3/c19426f783614d625699a4b247faf628ea9ab1db228674491767b417f9e1/setuptools-84.2.1.tar.gz",
+      "version": "84.2.1"
+    },
+    {
+      "bytes": 17085,
+      "file": "trove_classifiers-2026.9.21.13.tar.gz",
+      "kind": "source",
+      "name": "trove-classifiers",
+      "sha256": "0a9ebc8d4e2f3e8a22848c5258033035bec17a3012ac3fea16dbaa764489eb71",
+      "url": "https://files.pythonhosted.org/packages/bf/93/af436dfaa845cab5d96f0adbc1e4f3730532d37fa249e4eb796fb1d7fc82/trove_classifiers-2026.9.21.13.tar.gz",
+      "version": "2026.9.21.13"
+    },
+    {
+      "bytes": 20839652,
+      "file": "Python-3.12.16.tar.xz",
+      "kind": "source",
+      "name": "cpython",
+      "sha256": "b5796915dc45ff745cfb4e990a7e7c93d6f546328a102ce31448d69ebc37575c",
+      "sigstore": {
+        "bundle_url": "https://www.python.org/ftp/python/3.12.16/Python-3.12.16.tar.xz.sigstore",
+        "identity": "thomas@python.org",
+        "issuer": "https://accounts.google.com"
+      },
+      "url": "https://www.python.org/ftp/python/3.12.16/Python-3.12.16.tar.xz",
+      "version": "3.12.16"
     }
   ],
   "shared": [
@@ -2695,12 +2702,11 @@
     {
       "bytes": 584649116,
       "file": "6.12.0-0-202609281005qtwebengine-everywhere-src-6.140.0.tar.xz",
-      "final_url": "https://ftp.fau.de/qtproject/online/qtsdkrepository/all_os/extensions/qtwebengine/6120/61400/src_doc_examples/extensions.qtwebengine.6120.61400.src/6.12.0-0-202609281005qtwebengine-everywhere-src-6.140.0.tar.xz",
       "kind": "source",
       "name": "qtwebengine-everywhere-src",
-      "note": "WebEngine and Pdf payload/source association accepted with limits",
+      "note": "WebEngine and Pdf payload/source association accepted with limits. Original Qt source URL https://download.qt.io/online/qtsdkrepository/all_os/extensions/qtwebengine/6120/61400/src_doc_examples/extensions.qtwebengine.6120.61400.src/6.12.0-0-202609281005qtwebengine-everywhere-src-6.140.0.tar.xz.",
       "sha256": "141e9b230e5ec9ee65a7357ca4b87d702e4badc515289eeade1047a788bb96e7",
-      "url": "https://download.qt.io/online/qtsdkrepository/all_os/extensions/qtwebengine/6120/61400/src_doc_examples/extensions.qtwebengine.6120.61400.src/6.12.0-0-202609281005qtwebengine-everywhere-src-6.140.0.tar.xz",
+      "url": "https://github.com/silent-suite/silentsuite/releases/download/bridge-desktop-sources-qtwebengine-6.140.0/6.12.0-0-202609281005qtwebengine-everywhere-src-6.140.0.tar.xz",
       "version": "6.140.0"
     },
     {
@@ -4471,31 +4477,6 @@
   },
   "windows-x86_64": [
     {
-      "bytes": 19640792,
-      "file": "Python-3.10.11.tar.xz",
-      "kind": "source",
-      "name": "cpython",
-      "note": "publisher Sigstore bundle; the packaging source job verifies the signature",
-      "sha256": "3c3bc3048303721c904a03eb8326b631e921f11cc3be2988456a42f115daf04c",
-      "sigstore": {
-        "bundle_url": "https://www.python.org/ftp/python/3.10.11/Python-3.10.11.tar.xz.sigstore",
-        "identity": "pablogsal@python.org",
-        "issuer": "https://accounts.google.com"
-      },
-      "url": "https://www.python.org/ftp/python/3.10.11/Python-3.10.11.tar.xz",
-      "version": "3.10.11"
-    },
-    {
-      "bytes": 136225,
-      "file": "certifi-2026.10.23.tar.gz",
-      "kind": "source",
-      "name": "certifi",
-      "note": "publisher sdist, digest verified",
-      "sha256": "a9895e6e2758b371e0545e321a3a8fd1fcfd9829ada8824a936dfb16aaaf36cd",
-      "url": "https://files.pythonhosted.org/packages/fd/11/b524cbd9bbdaca58608e4cf4053fd463417549e1959fa8d3aa18319f9555/certifi-2026.10.23.tar.gz",
-      "version": "2026.10.23"
-    },
-    {
       "bytes": 131496,
       "file": "radicale-3.2.3.tar.gz",
       "kind": "source",
@@ -4504,6 +4485,74 @@
       "sha256": "12414266520b958e709165579654969c434909b6fa644b9e18e613400ca5fd1e",
       "url": "https://files.pythonhosted.org/packages/08/c9/4c5beb7d6fc8d8dce2fd07d9c4209388270337a80be4c3907e513bec88c2/radicale-3.2.3.tar.gz",
       "version": "3.2.3"
+    },
+    {
+      "bytes": 1230289,
+      "file": "setuptools-84.2.1.tar.gz",
+      "kind": "source",
+      "name": "setuptools",
+      "sha256": "3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc",
+      "url": "https://files.pythonhosted.org/packages/70/b3/c19426f783614d625699a4b247faf628ea9ab1db228674491767b417f9e1/setuptools-84.2.1.tar.gz",
+      "version": "84.2.1"
+    },
+    {
+      "bytes": 17085,
+      "file": "trove_classifiers-2026.9.21.13.tar.gz",
+      "kind": "source",
+      "name": "trove-classifiers",
+      "sha256": "0a9ebc8d4e2f3e8a22848c5258033035bec17a3012ac3fea16dbaa764489eb71",
+      "url": "https://files.pythonhosted.org/packages/bf/93/af436dfaa845cab5d96f0adbc1e4f3730532d37fa249e4eb796fb1d7fc82/trove_classifiers-2026.9.21.13.tar.gz",
+      "version": "2026.9.21.13"
+    },
+    {
+      "bytes": 20520960,
+      "file": "Python-3.12.10.tar.xz",
+      "kind": "source",
+      "name": "cpython",
+      "sha256": "07ab697474595e06f06647417d3c7fa97ded07afc1a7e4454c5639919b46eaea",
+      "sigstore": {
+        "bundle_url": "https://www.python.org/ftp/python/3.12.10/Python-3.12.10.tar.xz.sigstore",
+        "identity": "thomas@python.org",
+        "issuer": "https://accounts.google.com"
+      },
+      "url": "https://www.python.org/ftp/python/3.12.10/Python-3.12.10.tar.xz",
+      "version": "3.12.10"
+    },
+    {
+      "bytes": 15487961,
+      "file": "openssl-3.0.16.tar.gz",
+      "kind": "source",
+      "name": "openssl",
+      "sha256": "6bb739ecddbd2cfb6d255eb5898437a9b5739277dee931338d3275bac5d96ba2",
+      "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/openssl-3.0.16.tar.gz",
+      "version": "3.0.16"
+    },
+    {
+      "bytes": 1375889,
+      "file": "libffi-3.4.4.tar.gz",
+      "kind": "source",
+      "name": "libffi",
+      "sha256": "9d802681adfea27d84cae0487a785fb9caa925bdad44c401b364c59ab2b8edda",
+      "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/libffi-3.4.4.tar.gz",
+      "version": "3.4.4"
+    },
+    {
+      "bytes": 2825549,
+      "file": "sqlite-3.49.1.0.tar.gz",
+      "kind": "source",
+      "name": "sqlite",
+      "sha256": "e335aeb44fa36cde60ecbb6a9f8be6f5d449d645ce9b0199ee53a7e6728d19d2",
+      "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/sqlite-3.49.1.0.tar.gz",
+      "version": "3.49.1.0"
+    },
+    {
+      "bytes": 1570732,
+      "file": "zlib-1.3.1.tar.gz",
+      "kind": "source",
+      "name": "zlib",
+      "sha256": "e3f3fb32564952006eb18b091ca8464740e5eca29d328cfb0b2da22768e0b638",
+      "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/zlib-1.3.1.tar.gz",
+      "version": "1.3.1"
     }
   ]
 }
