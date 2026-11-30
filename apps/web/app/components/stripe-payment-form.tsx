@@ -141,7 +141,10 @@ function PaymentFormInner({ onSuccess, onError, submitLabel, mode, selectedInter
             layout: { type: 'tabs', defaultCollapsed: false },
             fields: { billingDetails: { name: 'never' } },
             paymentMethodOrder: ['card'],
-            wallets: { applePay: 'never', googlePay: 'never' },
+            // Link is switched off here, not only in the Stripe Dashboard: its optional
+            // "save my information" block asks for a phone number, and a trial user took it as
+            // required and gave up on the card step.
+            wallets: { applePay: 'never', googlePay: 'never', link: 'never' },
           }}
         />
       </div>
