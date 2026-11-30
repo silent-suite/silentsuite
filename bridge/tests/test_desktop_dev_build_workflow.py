@@ -387,8 +387,9 @@ def test_dev_caller_gates_and_reverifies_the_archive(caller):
         assert needed in gate, needed
     archive = steps["archive"]["run"]
     renderer_test = "test_frozen_linux_renders_with_bundled_libraries_and_opens_external_urls"
-    for needed in ("archive_texts.py build-info", "archive_texts.py verify", renderer_test,
-                   'SILENTSUITE_EXTRACTED_BUNDLE="$RUNNER_TEMP/pkg/check/$bundle_name"'):
+    for needed in ("archive_texts.py build-info", "archive_texts.py verify", f"test_desktop_frozen.py::{renderer_test}",
+                   'SILENTSUITE_EXTRACTED_BUNDLE="$RUNNER_TEMP/pkg/check/$bundle_name"',
+                   '--junitxml="$renderer_receipt"', 'for status in ("skipped", "failure", "error")'):
         assert needed in archive, needed
     assert archive.index("archive_texts.py build-info") < archive.index("archive_texts.py verify") < archive.index(
         renderer_test

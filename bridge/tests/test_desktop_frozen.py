@@ -450,7 +450,10 @@ def _relink_inspector():
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="inspects Linux renderer libraries and xdg-open")
-def test_frozen_linux_renders_with_bundled_libraries_and_opens_external_urls(tmp_path):
+@pytest.mark.parametrize("with_host_library_path", [True, False], ids=["host-path", "no-host-path"])
+def test_frozen_linux_renders_with_bundled_libraries_and_opens_external_urls(
+    tmp_path, monkeypatch, with_host_library_path,
+):
     extracted = os.environ.get(EXTRACTED_ENV)
     if not extracted:
         pytest.skip("the renderer test runs on the caller's exact extracted Linux archive")
@@ -463,26 +466,32 @@ def test_frozen_linux_renders_with_bundled_libraries_and_opens_external_urls(tmp
             resolved = path.resolve(strict=True)
             assert resolved.is_relative_to(root), f"bundled library link escapes: {path.name}"
             inventory.setdefault(path.name, set()).add(resolved)
-    assert "libnss3.so" in inventory, "the bundle lacks the NSS library to use as a renderer witness"
+    bundled_nss = root / "_internal/libnss3.so"
+    assert bundled_nss.is_file() and inventory.get("libnss3.so") == {bundled_nss.resolve()}, (
+        "the bundle lacks the admitted NSS library to use as a renderer witness"
+    )
 
     host_libs = tmp_path / "host-libraries"
     host_libs.mkdir()
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
     open_marker = tmp_path / "xdg-open-ok"
     launcher = tmp_path / "xdg-open"
     launcher.write_text(
         '#!/bin/sh\n'
         '[ "$1" = "https://docs.silentsuite.io/user-guide/apps/dav-bridge" ] &&\n'
-        '[ "${LD_LIBRARY_PATH-}" = "$SILENTSUITE_SMOKE_HOST_LIBS" ] &&\n'
+        '[ "${LD_LIBRARY_PATH-unset}" = "$SILENTSUITE_SMOKE_HOST_LIBS" ] &&\n'
         'printf "ok\\n" > "$SILENTSUITE_SMOKE_XDG_OPEN_MARKER"\n',
         encoding="utf-8",
     )
     launcher.chmod(0o700)
     env = {
-        "LD_LIBRARY_PATH": str(host_libs),
         "PATH": os.pathsep.join((str(tmp_path), os.environ["PATH"])),
-        "SILENTSUITE_SMOKE_HOST_LIBS": str(host_libs),
+        "SILENTSUITE_SMOKE_HOST_LIBS": str(host_libs) if with_host_library_path else "unset",
         "SILENTSUITE_SMOKE_XDG_OPEN_MARKER": str(open_marker),
     }
+    if with_host_library_path:
+        env["LD_LIBRARY_PATH"] = str(host_libs)
     inspector = _relink_inspector()
     mapped = set()
     with _packaged_smoke(executable, tmp_path, env) as app:
@@ -548,6 +557,7 @@ def test_frozen_windows_uses_schannel_for_verified_tls(canonical, tmp_path):
                 break
             time.sleep(0.25)
         log = _read(tmp_path / "app.log") or ""
+        assert "Packaged smoke TLS verification failed" not in log, log[-1800:]
         assert any(line.endswith(marker) for line in log.splitlines()), (
             f"the frozen app did not verify the local TLS server with Schannel: {log[-1800:]}"
         )

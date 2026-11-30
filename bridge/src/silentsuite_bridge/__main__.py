@@ -1270,6 +1270,9 @@ def main(flavor="cli"):
     """
     if flavor not in _FLAVORS:
         raise ValueError(f"unknown bridge flavor: {flavor!r}")
+    bundle_library_path = None
+    if flavor == "desktop" and sys.platform == "linux" and getattr(sys, "frozen", False):
+        bundle_library_path = os.environ.get("LD_LIBRARY_PATH")
     _restore_host_library_path()
     # --help/-h before anything else (including update flags)
     if "--help" in sys.argv or "-h" in sys.argv:
@@ -1627,6 +1630,13 @@ def main(flavor="cli"):
             # The window is the dashboard: never open a system browser tab.
             if not _prepare_server_start(open_browser=False):
                 sys.exit(1)
+
+            # WebEngine launches its renderer from the Qt event loop and
+            # inherits this path. Host tools in the desktop window use their
+            # own environment. Keep the legacy gate and CLI on the host path.
+            if bundle_library_path is not None:
+                os.environ["LD_LIBRARY_PATH"] = bundle_library_path
+                ownership.callback(_restore_host_library_path)
 
             code = run_desktop(
                 build_configuration=build_radicale_configuration,

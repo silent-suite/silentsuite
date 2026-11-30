@@ -344,9 +344,20 @@ jobs:
           python bridge/dev-build/archive_texts.py verify --build-info "$RUNNER_TEMP/pkg/check/BUILD-INFO.json" \
             --bundle "$RUNNER_TEMP/pkg/check/$bundle_name"
           if [ "$RUNNER_OS" = "Linux" ]; then
+            renderer_receipt="$RUNNER_TEMP/pkg/linux-renderer-junit.xml"
             (cd bridge && SILENTSUITE_EXTRACTED_BUNDLE="$RUNNER_TEMP/pkg/check/$bundle_name" \
-              xvfb-run -a -s "-screen 0 1280x800x24" python -m pytest tests/test_desktop_frozen.py \
-              -k test_frozen_linux_renders_with_bundled_libraries_and_opens_external_urls -v -p no:cacheprovider)
+              xvfb-run -a -s "-screen 0 1280x800x24" python -m pytest \
+              tests/test_desktop_frozen.py::test_frozen_linux_renders_with_bundled_libraries_and_opens_external_urls \
+              --junitxml="$renderer_receipt" -v -p no:cacheprovider)
+            python - "$renderer_receipt" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 2 or any(case.find(status) is not None for case in cases
+                                    for status in ("skipped", "failure", "error")):
+              raise SystemExit("Expected two passing renderer checks on the extracted Linux archive")
+          PY
           fi
           (cd "$RUNNER_TEMP/pkg/out" && sha256sum "$base".* | tee SHA256SUMS)
 

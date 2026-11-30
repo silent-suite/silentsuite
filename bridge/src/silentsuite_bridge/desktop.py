@@ -327,6 +327,16 @@ def run_desktop(*, build_configuration, start_workers, serve, ipc=None, backgrou
         return 1
 
     app = _qt_application()
+    frozen = getattr(sys, "frozen", False)
+    if frozen and sys.platform == "win32":
+        from PySide6.QtNetwork import QSslSocket
+
+        # Select before creating the browser profile or using Qt TLS. The
+        # OpenSSL DLLs bundled for CPython also make Qt's OpenSSL backend loadable.
+        if not QSslSocket.setActiveBackend("schannel"):
+            logger.error("The desktop window could not select the Windows Schannel TLS backend")
+            return 1
+
     # Close and Quit decide when the event loop ends (stop_bridge below); a
     # hidden window must not end it.
     app.setQuitOnLastWindowClosed(False)
@@ -427,13 +437,31 @@ def run_desktop(*, build_configuration, start_workers, serve, ipc=None, backgrou
             settings.setAttribute(attribute, False)
 
     def open_external(url):
-        if is_allowed_external(url.toString()):
+        if not is_allowed_external(url.toString()):
+            return
+        if frozen and sys.platform == "linux":
+            from PySide6.QtCore import QProcess, QProcessEnvironment
+
+            # Pass a host environment to the launcher alone. Changing the
+            # Bridge environment here could race another WebEngine child.
+            env = QProcessEnvironment.systemEnvironment()
+            if env.contains("LD_LIBRARY_PATH_ORIG"):
+                env.insert("LD_LIBRARY_PATH", env.value("LD_LIBRARY_PATH_ORIG"))
+            else:
+                env.remove("LD_LIBRARY_PATH")
+            launcher = QProcess()
+            launcher.setProgram("xdg-open")
+            launcher.setArguments([url.toString(QUrl.ComponentFormattingOption.FullyEncoded)])
+            launcher.setProcessEnvironment(env)
+            if not launcher.startDetached():
+                logger.warning("Could not open the documentation link in the system browser")
+        else:
             QDesktopServices.openUrl(url)
 
     page.newWindowRequested.connect(lambda request: open_external(request.requestedUrl()))
 
-    # The package's CI launch observes the real view and desktop-services path.
-    packaged_smoke = getattr(sys, "frozen", False) and os.environ.get("SILENTSUITE_PACKAGED_SMOKE") == "1"
+    # The package's CI launch observes the real view and external link opener.
+    packaged_smoke = frozen and os.environ.get("SILENTSUITE_PACKAGED_SMOKE") == "1"
     if packaged_smoke and sys.platform == "linux":
         def inspect_dashboard(ok):
             if not ok or not window.isVisible() or page.url().path() != "/.web":
