@@ -75,7 +75,7 @@ internal class WebCalendar private constructor(private val context: Context) {
 
     fun enabledProfile(row: ExactAccountIdentity, bundle: WebAppBundle? = bundle()): WebCalendarProfile? =
         webCalendarOperation(null) {
-            if (availability(row, bundle) == Availability.AVAILABLE) profiles.enabledProfile(row) else null
+            profiles.enabledProfile(row) { availability(row, bundle) == Availability.AVAILABLE }
         }
 
     @MainThread

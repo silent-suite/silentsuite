@@ -26,6 +26,19 @@ class WebCalendarProfilesTest {
         assertNull(f.profiles.enabledProfile(row))
     }
 
+    @Test fun enabledProfileSkipsAvailabilityWithoutConsent() {
+        val f = Fixture(row)
+        assertTrue(f.profiles.enable(row) { true })
+        val profile = f.enabled(row)
+        assertEquals(profile, f.profiles.enabledProfile(row) { true })
+        assertNull(f.profiles.enabledProfile(row) { false })
+
+        f.consent.remove(row.name)
+        assertNull(f.profiles.enabledProfile(row) {
+            throw AssertionError("Checked WebView availability without stored consent")
+        })
+    }
+
     @Test fun aReplacementDuringTheWriteCannotInheritConsent() {
         val f = Fixture(row, sibling)
         assertTrue(f.profiles.enable(sibling) { true })
