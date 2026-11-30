@@ -584,3 +584,50 @@ export function cancelAnonymousPaymentSessionRecovery(params: AnonymousPaymentSe
 export function reconcileAnonymousPaymentSessionRecovery(params: AnonymousPaymentSessionRecoveryRequest) {
   return anonymousPaymentSessionRecovery('/reconcile', params)
 }
+
+/** An earlier anonymous signup checkout still holding this email's checkout lock. */
+export type UnfinishedSignupCheckout =
+  | { contractVersion: 2; state: 'none' | 'needs-support' }
+  | { contractVersion: 2; state: 'restartable'; predecessor: { authorityId: string; requestKey: string; invoiceId: string } }
+
+type UnfinishedSignupCheckoutRequest = { fetcher: BillingV2Fetch; billingApiUrl: string; email: string; requestId: string; emailOwnershipToken: string }
+
+const BILLING_PROBLEM_PREFIX = 'https://api.silentsuite.io/errors/'
+
+/** Exact Billing problem-type match for a non-2xx reply. */
+export function isBillingProblem(error: unknown, status: number, code: string): error is BillingResponseError {
+  return error instanceof BillingResponseError && error.billingStatus === status
+    && error.billingProblemType === `${BILLING_PROBLEM_PREFIX}${code}`
+}
+
+function isUnfinishedSignupCheckout(value: unknown): value is UnfinishedSignupCheckout {
+  if (!isObject(value) || value.contractVersion !== 2) return false
+  if (value.state === 'none' || value.state === 'needs-support') return hasExactKeys(value, ['contractVersion', 'state'])
+  if (value.state !== 'restartable' || !hasExactKeys(value, ['contractVersion', 'state', 'predecessor'])) return false
+  const predecessor = value.predecessor
+  return isObject(predecessor) && hasExactKeys(predecessor, ['authorityId', 'requestKey', 'invoiceId'])
+    && isUuid(predecessor.authorityId) && isUuid(predecessor.requestKey)
+    && typeof predecessor.invoiceId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(predecessor.invoiceId)
+}
+
+/** Read-only: which earlier checkout, if any, holds this email. Starts and releases nothing. */
+export async function inspectUnfinishedSignupCheckout(params: UnfinishedSignupCheckoutRequest): Promise<UnfinishedSignupCheckout> {
+  const { fetcher } = params
+  const body = await jsonOrThrow(await fetcher(api(params.billingApiUrl, '/auth/signup/unfinished-checkout/v2'), jsonInit('POST', {
+    contractVersion: 2, email: params.email, requestId: params.requestId, emailOwnershipToken: params.emailOwnershipToken,
+  })))
+  if (!isUnfinishedSignupCheckout(body)) throw new Error('Billing did not return a valid unfinished checkout state')
+  return body
+}
+
+/** Cancel exactly the predecessor named by inspect, after the person confirmed no cryptocurrency was sent. */
+export async function releaseUnfinishedSignupCheckout(params: UnfinishedSignupCheckoutRequest & { authorityId: string; invoiceId: string }): Promise<void> {
+  const { fetcher } = params
+  const body = await jsonOrThrow(await fetcher(api(params.billingApiUrl, '/auth/signup/unfinished-checkout/v2/release'), jsonInit('POST', {
+    contractVersion: 2, email: params.email, requestId: params.requestId, emailOwnershipToken: params.emailOwnershipToken,
+    authorityId: params.authorityId, invoiceId: params.invoiceId, confirmNoBitcoinSent: true,
+  })))
+  if (!isObject(body) || !hasExactKeys(body, ['contractVersion', 'state']) || body.contractVersion !== 2 || body.state !== 'released') {
+    throw new Error('Billing did not confirm the earlier payment was cancelled')
+  }
+}
