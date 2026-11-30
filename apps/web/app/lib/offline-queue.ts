@@ -4,7 +4,7 @@
  * and replays them in FIFO order when connectivity returns.
  */
 import { logger } from '@/app/lib/logger'
-import { AccountBoundaryChangedError, assertCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 
 type CollectionTypeKey = 'calendar' | 'tasks' | 'contacts' | 'notes' | 'preferences'
 type MutationType = 'create' | 'update' | 'delete' | 'move' | 'sealed-update'
@@ -737,23 +737,39 @@ export async function clearAll(): Promise<void> {
  * changes. An empty fingerprint keeps nothing.
  */
 export async function clearOtherAccounts(accountFingerprint: string): Promise<void> {
+  await clearMatchingEntries((entry) => !accountFingerprint || entry.accountFingerprint !== accountFingerprint)
+}
+
+/** Android Log out removes only changes the signed-in account owns. */
+export async function clearAccount(accountFingerprint: string | null): Promise<void> {
+  if (!accountFingerprint) return
+  const guard = { accountEpoch: getAccountEpoch(), accountFingerprint }
+  await clearMatchingEntries((entry) => entry.accountFingerprint === accountFingerprint, guard)
+}
+
+async function clearMatchingEntries(matches: (entry: QueueEntry) => boolean, guard?: OfflineQueueAccountGuard): Promise<void> {
   const db = await openDB()
+  assertGuard(guard)
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite')
-    const request = tx.objectStore(STORE_NAME).openCursor()
+    const store = tx.objectStore(STORE_NAME)
+    const request = store.openCursor()
     request.onsuccess = () => {
       const cursor = request.result
-      if (!cursor) return
+      if (!cursor) {
+        queueCommitGuard(store, tx, guard)
+        return
+      }
       const entry = cursor.value as QueueEntry
-      if (!accountFingerprint || entry.accountFingerprint !== accountFingerprint) cursor.delete()
+      if (matches(entry)) cursor.delete()
       cursor.continue()
     }
     tx.oncomplete = () => {
-      notifyListeners()
+      notifyListeners(guard)
       resolve()
     }
     tx.onerror = () => reject(tx.error)
-    tx.onabort = () => reject(tx.error)
+    tx.onabort = () => reject(guard ? new AccountBoundaryChangedError() : tx.error)
   })
 }
 

@@ -1,10 +1,14 @@
+import { StrictMode, useState } from 'react'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, beforeEach, vi } from 'vitest'
+import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest'
 import type { CalendarEvent } from '@silentsuite/core'
 import { deserializeCalendarEvent, serializeCalendarEvent } from '@silentsuite/core'
 import { expandEventRecurrence, fromVEvent } from '@silentsuite/core'
 import { EventDialog, formatEventDateInput, formatEventTimeInput, parseEventDateInput, parseEventTimeInput } from '../EventDialog'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+
+const build = vi.hoisted(() => ({ android: false }))
+vi.mock('@/app/lib/android-bundle', () => ({ get isAndroidBundle() { return build.android } }))
 
 const mocks = vi.hoisted(() => ({
   createEvent: vi.fn(),
@@ -98,6 +102,88 @@ function makeEvent(overrides?: Partial<CalendarEvent>): CalendarEvent {
     ...overrides,
   }
 }
+
+describe('Android event editor Back', () => {
+  const calendarState = { routerFixture: true }
+
+  function Calendar() {
+    const [open, setOpen] = useState(false)
+    return (
+      <main>
+        <h1>Calendar</h1>
+        <button onClick={() => setOpen(true)}>Open event</button>
+        {open && <EventDialog mode="edit" event={makeEvent({ recurrenceRule: 'FREQ=DAILY;COUNT=5' })} onClose={() => setOpen(false)} />}
+      </main>
+    )
+  }
+
+  beforeEach(() => {
+    build.android = true
+    window.history.pushState({}, '', '/login/')
+    window.history.pushState(calendarState, '', '/calendar/')
+  })
+
+  afterEach(() => { build.android = false })
+
+  it('adds one history entry and closes the editor on Back without leaving the calendar', async () => {
+    const length = window.history.length
+    renderWithIntl(<StrictMode><Calendar /></StrictMode>)
+    fireEvent.click(screen.getByRole('button', { name: 'Open event' }))
+    expect(screen.getByRole('dialog', { name: 'Edit event' })).toBeVisible()
+    await waitFor(() => expect(window.history.length).toBe(length + 1))
+
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit event' })).toBeNull())
+    expect(window.history.state).toEqual(calendarState)
+    expect(window.location.pathname).toBe('/calendar/')
+    expect(screen.getByRole('heading', { name: 'Calendar' })).toBeVisible()
+  })
+
+  it('backs out of the recurrence choice before closing the editor', async () => {
+    renderWithIntl(<Calendar />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open event' }))
+    await waitFor(() => expect(window.history.state).not.toEqual(calendarState))
+    const editorState = window.history.state
+    fireEvent.change(screen.getByPlaceholderText('Event title'), { target: { value: 'Unsaved event title' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(await screen.findByRole('dialog', { name: 'Edit recurring event' })).toBeVisible()
+    await waitFor(() => expect(window.history.state).not.toEqual(editorState))
+
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit recurring event' })).toBeNull())
+    expect(window.history.state).toEqual(editorState)
+    expect(screen.getByRole('dialog', { name: 'Edit event' })).toBeVisible()
+    expect(screen.getByPlaceholderText('Event title')).toHaveValue('Unsaved event title')
+    expect(window.location.pathname).toBe('/calendar/')
+
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit event' })).toBeNull())
+    expect(window.history.state).toEqual(calendarState)
+  })
+
+  it('rewinds the history entry when the editor is dismissed on screen', async () => {
+    renderWithIntl(<Calendar />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open event' }))
+    await waitFor(() => expect(window.history.state).not.toEqual(calendarState))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(window.history.state).toEqual(calendarState))
+    expect(screen.queryByRole('dialog', { name: 'Edit event' })).toBeNull()
+
+    window.history.back()
+    await waitFor(() => expect(window.location.pathname).toBe('/login/'))
+  })
+
+  it('leaves history alone in the hosted editor', async () => {
+    build.android = false
+    const length = window.history.length
+    renderWithIntl(<Calendar />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open event' }))
+    expect(screen.getByRole('dialog', { name: 'Edit event' })).toBeVisible()
+    await Promise.resolve()
+    expect(window.history.length).toBe(length)
+    expect(window.history.state).toEqual(calendarState)
+  })
+})
 
 describe('EventDialog edit calendar selection', () => {
   beforeEach(() => {

@@ -3,6 +3,17 @@
 // only, so links to every other page are left out.
 export const isAndroidBundle = process.env.NEXT_PUBLIC_ANDROID_BUNDLE === 'true'
 
+let loginQueueOwner: { epoch: number; fingerprint: string | undefined } | undefined
+
+/** Record the proof for a fresh login in this document. A restored session proves its own key. */
+export function rememberAndroidLoginFingerprint(epoch: number, fingerprint: string | undefined): void {
+  loginQueueOwner = { epoch, fingerprint }
+}
+
+export function allowsAndroidQueueReplay(epoch: number, fingerprint: string): boolean {
+  return loginQueueOwner?.epoch !== epoch || loginQueueOwner.fingerprint === fingerprint
+}
+
 const BOUND_ACCOUNT_KEY = 'silentsuite-android-account'
 const BOUND_ACCOUNT_HASH = '#android-account='
 

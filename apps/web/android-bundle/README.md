@@ -43,13 +43,12 @@ that variable the hosted and self-hosted builds are unchanged.
 ## How the app serves it
 
 The sync server accepts browser requests from `https://app.silentsuite.io`
-only, so the app answers the bundled files under that address itself and never
-fetches anything from it. Each page is sent with a policy that runs only the
-bundle's own scripts (inline ones by hash) and lets the page reach only the two
-servers above. The app also refuses requests to any other address. One gap is
-known: the app sees a request's first address only, so if one of the two
-servers answered a script's request with a redirect, the page policy alone
-would decide whether the redirect target is fetched.
+only, so the app serves the bundled files locally under that address. Each
+page is sent with a policy that runs only the bundle's own scripts (inline
+ones by hash) and limits connections to the servers above and the bundle's
+own origin. The app checks a request's first address and refuses addresses
+outside those origins. If one of the servers responds with a redirect, the
+page policy alone decides whether the redirect target is fetched.
 
 ## Known limits
 
@@ -57,4 +56,7 @@ would decide whether the redirect target is fetched.
   (`android-web-bundle.yml`). The build downloads nothing: the font files are in
   `app/fonts/inter/`.
 - Reminders do not come from this view; Android's calendar sync provides them.
-- After an offline start the calendar is empty, as in the hosted web app.
+- Without a connection the calendar cannot save new or changed events and says
+  so. Deleting an event without a connection is remembered on this device and
+  sent when the connection returns. Opening the calendar without a connection
+  shows no events until it is back.

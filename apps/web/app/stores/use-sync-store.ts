@@ -10,6 +10,7 @@ import { showErrorToast } from '@/app/stores/use-toast-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { allowsAndroidQueueReplay, isAndroidBundle } from '@/app/lib/android-bundle'
 
 async function captureQueueGuard(): Promise<OfflineQueueAccountGuard> {
   const accountEpoch = getAccountEpoch()
@@ -147,6 +148,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
   replayOfflineQueue: async () => {
     try {
     const guard = await captureQueueGuard()
+    if (isAndroidBundle && !allowsAndroidQueueReplay(guard.accountEpoch, guard.accountFingerprint)) return 0
     const count = await getPendingCount(guard)
     assertCurrentAccountEpoch(guard.accountEpoch)
     if (count === 0) return 0
