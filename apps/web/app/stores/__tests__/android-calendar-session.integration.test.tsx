@@ -48,6 +48,7 @@ const sdk = vi.hoisted(() => ({
     onChange = vi.fn(() => vi.fn())
     onStatusChange = vi.fn(() => vi.fn())
     syncNow = vi.fn()
+    getStatus = vi.fn(() => 'synced' as const)
   },
 }))
 vi.mock('@silentsuite/core', async (importOriginal) => ({
