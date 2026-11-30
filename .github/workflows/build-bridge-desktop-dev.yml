@@ -205,7 +205,8 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/silentsuite-admitted-snapshot.list
           mapfile -t pins < <(python3 bridge/dev-build/os_packages.py apt-pins \
             --policy bridge/dev-build/notices/policy-linux-x86_64.json)
-          sudo apt-get update -qq
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::Languages=none \
+            -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false update -qq
           sudo apt-get install -y --allow-downgrades --no-install-recommends "${pins[@]}"
           dpkg-query -W -f='${Package}:${Architecture}=${Version}\n' | sort > "$RUNNER_TEMP/installed.txt"
           printf '%s\n' "${pins[@]}" | sort | comm -23 - "$RUNNER_TEMP/installed.txt" > "$RUNNER_TEMP/not-pinned.txt"
