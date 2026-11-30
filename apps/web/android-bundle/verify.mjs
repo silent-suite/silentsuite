@@ -6,19 +6,25 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ALLOWED_PAGE_PREFIXES, inlineScriptHashes } from './bundle-contract.mjs'
+import { ALLOWED_PAGE_PREFIXES, BUNDLE_NOTICES, STATIC_JAVASCRIPT, THIRD_PARTY_NOTICE, hasStaticJavaScriptAttribution, inlineScriptHashes } from './bundle-contract.mjs'
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist', 'webapp')
 const manifest = JSON.parse(readFileSync(path.join(dist, 'manifest.json'), 'utf8'))
 const problems = []
 const listed = new Set()
 const pages = []
+if (manifest.inputStamp !== undefined && !/^[0-9a-f]{64}$/.test(manifest.inputStamp)) {
+  problems.push('invalid release input stamp')
+}
 
 for (const [urlPath, entry] of Object.entries(manifest.files)) {
   listed.add(path.basename(entry.asset))
   const content = readFileSync(path.join(dist, entry.asset))
   const sha256 = createHash('sha256').update(content).digest('hex')
   if (sha256 !== entry.sha256 || !entry.asset.startsWith(`files/${sha256}.`)) problems.push(`${urlPath}: content does not match its hash`)
+  if (STATIC_JAVASCRIPT.test(urlPath) && !hasStaticJavaScriptAttribution(urlPath, entry)) {
+    problems.push(`${urlPath}: no verified licence attribution`)
+  }
   if (entry.contentType !== 'text/html') {
     if (entry.contentSecurityPolicy) problems.push(`${urlPath}: only pages carry a policy`)
     continue
@@ -40,8 +46,17 @@ if (JSON.stringify(pages.sort()) !== JSON.stringify(expectedPages)) problems.pus
 for (const name of readdirSync(path.join(dist, 'files'))) {
   if (!listed.has(name)) problems.push(`files/${name} is not in the manifest`)
 }
-for (const name of readdirSync(dist)) {
-  if (!['files', 'manifest.json', 'LICENSE-AGPL-3.0.txt'].includes(name)) problems.push(`unexpected ${name} in the bundle`)
+const expected = ['files', 'manifest.json', THIRD_PARTY_NOTICE, ...Object.keys(BUNDLE_NOTICES)].sort()
+if (JSON.stringify(readdirSync(dist).sort()) !== JSON.stringify(expected)) {
+  problems.push(`expected exactly ${expected.join(', ')} in the bundle`)
+}
+const notices = readFileSync(path.join(dist, THIRD_PARTY_NOTICE))
+if (!notices.toString('utf8').trim() || createHash('sha256').update(notices).digest('hex') !== manifest.thirdPartyNoticesSha256) {
+  problems.push('third-party notices are empty or do not match the manifest')
+}
+for (const [name, source] of Object.entries(BUNDLE_NOTICES)) {
+  const original = readFileSync(path.join(dist, '../../..', source))
+  if (!original.equals(readFileSync(path.join(dist, name)))) problems.push(`${name}: notice bytes differ`)
 }
 
 if (problems.length > 0) {

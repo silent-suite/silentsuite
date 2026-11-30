@@ -12,6 +12,66 @@ expected native inventory; `sign-release` signs the AAB, and
 `attach-release-assets` attaches deterministic artifacts to the draft umbrella
 GitHub release.
 
+## Web calendar bundle
+
+Run `bash android/scripts/build-web-bundle.sh` from the repository root before
+local release assembly. The helper rejects root and reserves a fresh private
+directory at `/tmp/silentsuite-reproducible-web-build`. Ubuntu invokes it as the
+runner, Debian as `nobody`, and the F-Droid recipe as the normal build user.
+The signer receives the closed unsigned handoff after the comparison passes.
+
+The manifest's `inputStamp` is SHA-256 over the NUL-delimited `sha256sum`
+records, in Git index order, for the tracked files copied to the bundle's build
+workspace. The records include each relative path and the digest of its
+working-tree bytes. The list covers `apps`, `packages`, `patches`, the root
+licence and pnpm workspace inputs, and the Android bundle tool scripts.
+Git IDs and absolute checkout paths are outside the digest. The release asset
+merge recomputes the stamp from the current checkout and rejects a missing or
+stale bundle.
+
+The reproducibility gate compares both unsigned APKs as before, including
+their container SHA-256. It also compares each decompressed web asset in the
+Ubuntu APK and AAB and the independent Debian APK against the files from the
+independent bundle. That includes the raw manifest, every file it lists and
+the web app, Inter and dependency licence notices. The AAB comparison uses
+`base/assets/webapp/` and the APK comparison uses `assets/webapp/`.
+
+The F-Droid recipe change under consideration adds `xz-utils` to its existing
+`sudo` setup and runs the helper before Gradle. In the recipe's `android/app`
+subdirectory, the additional lines are:
+
+```yaml
+sudo:
+  - apt-get install -y xz-utils
+build:
+  - (cd ../.. && bash android/scripts/build-web-bundle.sh)
+```
+
+F-Droid's build experiment covered the asset bytes. F-Droid has yet to review
+the Node, pnpm and npm downloads, including prebuilt tools such as SWC that
+were fetched after its source scan. Run `android-reproducibility-drill.yml` on
+the exact candidate before making a reproducibility claim.
+
+For the later QA network capture, record the APK SHA-256, app UID and raw
+capture digest through the existing restricted evidence workflow. Keep the
+native scenarios and their one-request rule for reporting. `web_calendar_off`
+uses the native endpoint policy and forbids `app.silentsuite.io`.
+For `web_calendar_on`, use a fresh QA install with one hosted test account,
+contacts permission unset, no address-book child account and master automatic
+sync off. Check `dumpsys content` for the app's accounts and authorities before,
+during and after opening the view, signing in, loading the calendar and closing
+it. Discard the capture if any native sync was active or pending. An accepted
+capture must show at least one app-UID request to each of `server.silentsuite.io`
+and `api.silentsuite.io` and zero to any other host. The request filter checks
+the first address. The page policy handles redirects. The capture establishes
+which hosts were observed during that run.
+
+If a rollback build removes the bundle, retain the profile ledger and sweeper.
+The app clears consent and keeps previous calendar data available for explicit
+recovery in a later build. It continues retrying deletions already requested.
+
+## Play Console artifacts
+
 Native inventory of the release AAB, for arm64-v8a, armeabi-v7a, x86, and
 x86_64:
 

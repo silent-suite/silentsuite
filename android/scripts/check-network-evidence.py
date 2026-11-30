@@ -10,11 +10,14 @@ from pathlib import Path
 REQUIRED_SCENARIOS = {
     "clean_launch", "idle_5m", "account_setup", "login", "foreground_sync",
     "background_sync", "network_failure", "logout",
+    "web_calendar_off", "web_calendar_on",
     # Report a problem: only report_send may reach the report endpoint (exact host silentsuite.io); the others are negative probes.
     "report_open", "report_toggle_diagnostics", "report_cancel", "report_background", "report_send",
 }
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SCOPED_RULE_RE = re.compile(r"^([a-z0-9.-]+)\s+scenario=([a-z0-9_]+)$")
+WEB_CALENDAR_HOSTS = {"server.silentsuite.io", "api.silentsuite.io"}
+WEB_BUNDLE_ORIGIN = "app.silentsuite.io"
 
 
 def load_policy(path: Path) -> tuple[set[str], dict[str, str]]:
@@ -49,6 +52,7 @@ def main() -> int:
     seen = set()
     seen_uids = set()
     scoped_requests = {}
+    web_calendar_seen_hosts = set()
     failures = []
     try:
         allowed, scoped = load_policy(args.allowlist)
@@ -75,7 +79,14 @@ def main() -> int:
                 raise ValueError(f"line {number}: inconsistent request count/host")
             seen.add(scenario)
             host_rule = None if host is None else str(host).lower()
-            if host_rule in scoped:
+            if scenario == "web_calendar_on":
+                if host_rule in WEB_CALENDAR_HOSTS:
+                    web_calendar_seen_hosts.add(host_rule)
+                elif host_rule is not None:
+                    failures.append(f"line {number}: web_calendar_on forbids {host}")
+            elif scenario == "web_calendar_off" and host_rule == WEB_BUNDLE_ORIGIN:
+                failures.append(f"line {number}: web_calendar_off forbids {host}")
+            elif host_rule in scoped:
                 if scenario != scoped[host_rule]:
                     failures.append(f"line {number}: {host} is allowed only in {scoped[host_rule]}, not {scenario}")
                 else:
@@ -91,6 +102,9 @@ def main() -> int:
         return 3
     if args.require_complete and seen != REQUIRED_SCENARIOS:
         failures.append("missing scenarios: " + ", ".join(sorted(REQUIRED_SCENARIOS - seen)))
+    if "web_calendar_on" in seen:
+        for host in sorted(WEB_CALENDAR_HOSTS - web_calendar_seen_hosts):
+            failures.append(f"web_calendar_on requires at least one request to {host}")
     # One user action is one request: more means a retry; none in a complete run means the probe did not run.
     for host, scenario in sorted(scoped.items()):
         count = scoped_requests.get(host, 0)

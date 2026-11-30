@@ -5,6 +5,28 @@ import { createHash } from 'node:crypto'
 /** Pages the bundle carries. Everything else the web app has stays out. */
 export const ALLOWED_PAGE_PREFIXES = ['/login/', '/calendar/']
 
+export const BUNDLE_NOTICES = {
+  'LICENSE-AGPL-3.0.txt': '../../LICENSE',
+  'OFL.txt': 'app/fonts/inter/OFL.txt',
+}
+export const THIRD_PARTY_NOTICE = 'THIRD-PARTY-NOTICES.txt'
+
+export const STATIC_JAVASCRIPT = /^\/_next\/static\/.+\.js$/
+export const NEXT_NOMODULE = /^\/_next\/static\/chunks\/polyfills-[0-9a-f]+\.js$/
+export const WEBPACK_RUNTIME = /^\/_next\/static\/chunks\/webpack-[0-9a-f]+\.js$/
+export const NEXT_GENERATED_MANIFEST = /^\/_next\/static\/android-bundle\/_(build|ssg)Manifest\.js$/
+export const NEXT_NOMODULE_SHA256 = '0973c1d64c88adc8e3c950410cb58b288f72118d5965b78049438deb8f2f9683'
+
+export function hasStaticJavaScriptAttribution(urlPath, { sha256, attribution }) {
+  if (NEXT_NOMODULE.test(urlPath)) {
+    return attribution?.source === 'next-nomodule' && sha256 === NEXT_NOMODULE_SHA256
+  }
+  if (WEBPACK_RUNTIME.test(urlPath)) return attribution?.source === 'webpack-runtime'
+  if (NEXT_GENERATED_MANIFEST.test(urlPath)) return attribution?.source === 'next-generated-manifest'
+  return attribution?.source === 'webpack-chunk' &&
+    Number.isSafeInteger(attribution.resources) && attribution.resources > 0
+}
+
 const ALLOWED_ROUTE_SEGMENTS = new Set(['login', 'calendar', '_not-found'])
 
 export const CONTENT_TYPES = {

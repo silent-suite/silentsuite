@@ -9,9 +9,9 @@
 package io.silentsuite.sync.ui
 
 import android.annotation.SuppressLint
+import android.content.res.AssetManager
 import android.os.Bundle
 import android.text.Html
-import android.text.Spanned
 import android.text.util.Linkify
 import android.view.LayoutInflater
 import android.view.View
@@ -47,7 +47,7 @@ class AboutActivity : BaseActivity() {
         supportActionBar!!.setDisplayHomeAsUpEnabled(true)
 
         val viewPager = findViewById<View>(R.id.viewpager) as ViewPager
-        viewPager.adapter = TabsAdapter(supportFragmentManager)
+        viewPager.adapter = TabsAdapter(supportFragmentManager, visibleComponents(assets))
 
         val tabLayout = findViewById<View>(R.id.tabs) as TabLayout
         tabLayout.setupWithViewPager(viewPager)
@@ -56,7 +56,8 @@ class AboutActivity : BaseActivity() {
     private class ComponentInfo internal constructor(internal val title: String, internal val version: String?, internal val website: String, internal val copyright: String, internal val licenseInfo: Int, internal val licenseTextFile: String)
 
 
-    private class TabsAdapter(fm: FragmentManager) : FragmentPagerAdapter(fm, BEHAVIOR_RESUME_ONLY_CURRENT_FRAGMENT) {
+    private class TabsAdapter(fm: FragmentManager, private val components: Array<ComponentInfo>) :
+        FragmentPagerAdapter(fm, BEHAVIOR_RESUME_ONLY_CURRENT_FRAGMENT) {
 
         override fun getCount(): Int {
             return components.size
@@ -76,7 +77,7 @@ class AboutActivity : BaseActivity() {
         @SuppressLint("SetTextI18n")
         override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View? {
             val position = requireArguments().getInt(KEY_POSITION)
-            val info = components[position]
+            val info = visibleComponents(requireContext().assets)[position]
 
             val v = inflater.inflate(R.layout.about_component, container, false)
 
@@ -109,18 +110,18 @@ class AboutActivity : BaseActivity() {
 
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
-            val info = components[requireArguments().getInt(KEY_POSITION)]
+            val info = visibleComponents(requireContext().assets)[requireArguments().getInt(KEY_POSITION)]
             loadLicense(view, info.licenseTextFile)
         }
 
         private fun loadLicense(v: View, fileName: String) {
             val assets = requireContext().applicationContext.resources.assets
             viewLifecycleOwner.lifecycleScope.launch {
-                val license = withContext(Dispatchers.IO) {
+                val license: CharSequence? = withContext(Dispatchers.IO) {
                     Logger.log.fine("Loading license file $fileName")
                     try {
-                        val raw = assets.open(fileName).use { it.readBytes() }
-                        Html.fromHtml(String(raw)) as Spanned
+                        val raw = assets.open(fileName).bufferedReader().use { it.readText() }
+                        if (fileName.endsWith(".html")) Html.fromHtml(raw) else raw
                     } catch (e: IOException) {
                         Logger.log.log(Level.SEVERE, "Couldn't read license file", e)
                         null
@@ -150,6 +151,19 @@ class AboutActivity : BaseActivity() {
     }
 
     companion object {
+
+        private fun visibleComponents(assets: AssetManager): Array<ComponentInfo> = try {
+            if (assets.list("webapp")?.contains("manifest.json") == true) components + webComponents else components
+        } catch (_: IOException) {
+            components
+        }
+
+        private val webComponents = arrayOf(
+            ComponentInfo("SilentSuite web calendar (AGPL-3.0)", null, "https://github.com/silent-suite/silentsuite/tree/main/apps/web",
+                "SilentSuite", R.string.about_license_info_no_warranty, "webapp/LICENSE-AGPL-3.0.txt"),
+            ComponentInfo("Inter (OFL-1.1)", null, "https://github.com/rsms/inter",
+                "The Inter Project Authors", R.string.about_license_info_no_warranty, "webapp/OFL.txt"),
+        )
 
         private val components = arrayOf(ComponentInfo(
                 App.appName, BuildConfig.VERSION_NAME, Constants.webUri.toString(),

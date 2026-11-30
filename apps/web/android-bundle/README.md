@@ -1,27 +1,45 @@
 # Android web bundle
 
-Android debug builds carry a static copy of this web app's login and calendar
-pages and show it in a web view (`android/app/src/debug/.../ui/webapp/`). It is
-an experiment: release builds contain neither the pages nor the screen, and
-nothing changes for people using the app.
+Android packages a static copy of the login and calendar pages and serves it
+from a WebView. The experimental calendar is off until someone turns it on
+for their hosted account. The Android code is under
+`android/app/src/main/java/io/silentsuite/sync/ui/webapp/`.
 
 ## Build
 
+For release, run this command from the repository root as a regular user.
+
+```sh
+bash android/scripts/build-web-bundle.sh
 ```
+
+The helper copies tracked workspace inputs to
+`/tmp/silentsuite-reproducible-web-build`, pins Node and pnpm by archive
+checksum, and installs from the frozen lockfile into a fresh store. It builds
+and verifies the bundle there before copying it back. An occupied build path
+causes the helper to stop. F-Droid's recipe runs the same command as its build
+user. See the [release runbook](../../../runbooks/android-release.md) for the
+recipe and comparison details.
+
+For a local debug build with workspace dependencies already installed:
+
+```sh
 node apps/web/android-bundle/build.mjs    # next build (static export), then package
 node apps/web/android-bundle/verify.mjs   # check the packaged result
 ```
 
-The result lands in `android-bundle/dist/webapp/` (not committed), and the
-Android debug build packages that folder as `assets/webapp/`. Without it the
-screen says the build carries no bundle.
+The generated result lands in `android-bundle/dist/webapp/`. Android packages
+that folder as `assets/webapp/` in the APK and `base/assets/webapp/` in the AAB.
+Release assembly requires a bundle with a matching input stamp. Debug builds
+can omit it and show that the calendar is unavailable in that build.
 
 - `manifest.json` lists every URL path the app answers, the stored file, its
   content type and SHA-256, and for each page its Content-Security-Policy.
 - `files/` holds the files under their hash. Android's packager drops folders
   whose names start with an underscore, which is where Next.js keeps scripts.
-- `LICENSE-AGPL-3.0.txt` is the licence of the bundled web code. The Android
-  app itself is GPL-3.0; the source of both is this repository.
+- `LICENSE-AGPL-3.0.txt` and `OFL.txt` cover the web code and Inter. The
+  component notices for bundled JavaScript are in `THIRD-PARTY-NOTICES.txt`.
+  The Android app is GPL-3.0 and the corresponding source is in this repository.
 
 ## What differs from the hosted build
 
@@ -52,9 +70,10 @@ page policy alone decides whether the redirect target is fetched.
 
 ## Known limits
 
-- Two builds of one commit are compared byte for byte in CI
-  (`android-web-bundle.yml`). The build downloads nothing: the font files are in
-  `app/fonts/inter/`.
+- `android-web-bundle.yml` compares two builds of one commit. The release helper
+  downloads Node, pnpm and frozen npm dependencies, which include prebuilt
+  build tools such as SWC. F-Droid has yet to review those downloads. The font
+  files are checked into `app/fonts/inter/`.
 - Reminders do not come from this view; Android's calendar sync provides them.
 - Without a connection the calendar cannot save new or changed events and says
   so. Deleting an event without a connection is remembered on this device and
