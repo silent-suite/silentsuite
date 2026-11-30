@@ -417,7 +417,9 @@ abstract class AndroidEvent(
             when (row.getAsString(ExtendedProperties.NAME)) {
                 EXT_CATEGORIES -> {
                     val rawCategories = row.getAsString(ExtendedProperties.VALUE)
-                    event.categories += rawCategories.split(EXT_CATEGORIES_SEPARATOR)
+                    for (category in rawCategories.split(EXT_CATEGORIES_SEPARATOR))
+                        if (category !in event.categories)
+                            event.categories += category
                 }
 
                 EXT_UNKNOWN_PROPERTY -> {
@@ -634,8 +636,8 @@ abstract class AndroidEvent(
                     .enqueue(CpoBuilder
                             .newDelete(calendar.syncAdapterURI(ExtendedProperties.CONTENT_URI))
                             .withSelection(
-                                    "${ExtendedProperties.EVENT_ID}=? AND ${ExtendedProperties.NAME}=?",
-                                    arrayOf(existingId.toString(), UnknownProperty.CONTENT_ITEM_TYPE)
+                                    "${ExtendedProperties.EVENT_ID}=? AND ${ExtendedProperties.NAME} IN (?,?)",
+                                    arrayOf(existingId.toString(), UnknownProperty.CONTENT_ITEM_TYPE, EXT_CATEGORIES)
                             ))
 
             addOrUpdateRows(batch)
@@ -929,11 +931,10 @@ abstract class AndroidEvent(
     }
 
     protected open fun insertCategories(batch: BatchOperation, idxEvent: Int?) {
-        val rawCategories = event!!.categories      // concatenate, separate by backslash
-                .joinToString(EXT_CATEGORIES_SEPARATOR.toString()) { category ->
-                    // drop occurrences of EXT_CATEGORIES_SEPARATOR in category names
-                    category.filter { it != EXT_CATEGORIES_SEPARATOR }
-                }
+        val rawCategories = event!!.categories
+                .map { category -> category.filter { it != EXT_CATEGORIES_SEPARATOR } }
+                .distinct()
+                .joinToString(EXT_CATEGORIES_SEPARATOR.toString())
         val builder = CpoBuilder
                 .newInsert(calendar.syncAdapterURI(ExtendedProperties.CONTENT_URI))
                 .withEventId(ExtendedProperties.EVENT_ID, idxEvent)

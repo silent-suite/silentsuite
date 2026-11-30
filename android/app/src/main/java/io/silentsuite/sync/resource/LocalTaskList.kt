@@ -32,6 +32,7 @@ class LocalTaskList private constructor(
 
         /** Holds [POPULATED] once one complete listing has filled this task list row. */
         private const val COLUMN_POPULATED = TaskLists.SYNC1
+        private const val COLUMN_APPLIED_TOKEN = TaskLists.SYNC2
 
         /**
          * A task list row created later (the tasks app was reinstalled or switched, or its data was
@@ -75,37 +76,39 @@ class LocalTaskList private constructor(
     fun update(cachedCollection: CachedCollection, updateColor: Boolean) =
             update(valuesFromCachedCollection(cachedCollection, updateColor))
 
-    /** Whether one complete listing has filled this task list row. */
-    fun populated(): Boolean =
-        provider.client.query(taskListSyncUri(), arrayOf(COLUMN_POPULATED), null, null, null)?.use { cursor ->
-            cursor.moveToNext() && cursor.getString(0) == POPULATED
-        } ?: false
+    internal fun completedListing(): TaskListListing =
+        provider.client.query(taskListSyncUri(), arrayOf(COLUMN_POPULATED, COLUMN_APPLIED_TOKEN),
+            null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst())
+                throw CalendarStorageException("The task list no longer exists")
+            TaskListListing(cursor.getString(0) == POPULATED, cursor.getString(1))
+        } ?: throw CalendarStorageException("Couldn't read the task list's last complete listing")
 
-    fun markPopulated() {
-        update(ContentValues(1).apply { put(COLUMN_POPULATED, POPULATED) })
+    internal fun markListingCompleted(token: String?) {
+        val values = ContentValues(2).apply {
+            put(COLUMN_POPULATED, POPULATED)
+            put(COLUMN_APPLIED_TOKEN, token)
+        }
+        if (update(values) != 1)
+            throw CalendarStorageException("Couldn't record the task list's complete listing")
     }
 
     /** Whether the task [id] has a local change or deletion that isn't uploaded yet. */
     fun hasPendingChange(id: Long): Boolean =
         provider.client.query(tasksSyncUri(), arrayOf(Tasks._ID),
-                "${Tasks._ID}=? AND (${Tasks._DIRTY}!=0 OR ${Tasks._DELETED}!=0)", arrayOf(id.toString()), null)?.use { cursor ->
-            cursor.count > 0
-        } ?: false
+            "${Tasks._ID}=? AND ${Tasks.LIST_ID}=? AND " +
+                "(${Tasks._DELETED}!=0 OR ${pendingUpload(Tasks._DIRTY, LocalTask.COLUMN_UPLOAD)})",
+            arrayOf(id.toString(), this.id.toString(), UPLOAD_MARKER_PATTERN), null)?.use { it.moveToFirst() }
+            ?: throw CalendarStorageException("Couldn't read pending task changes")
 
     override fun findDeleted() = queryTasks("${Tasks._DELETED}!=0", null)
 
     override fun findDirty(limit: Int?): List<LocalTask> {
         val sortOrder = if (limit != null) "${Tasks._ID} ASC LIMIT $limit" else null
-        val tasks = queryTasks("${Tasks._DIRTY}!=0 AND ${Tasks._DELETED}==0", null, sortOrder)
-        for (localTask in tasks) {
-            val task = requireNotNull(localTask.task)
-            val sequence = task.sequence
-            if (sequence == null)    // sequence has not been assigned yet (i.e. this task was just locally created)
-                task.sequence = 0
-            else
-                task.sequence = sequence + 1
-        }
-        return tasks
+        return queryTasks(
+            "${pendingUpload(Tasks._DIRTY, LocalTask.COLUMN_UPLOAD)} AND ${Tasks._DELETED}=0",
+            arrayOf(UPLOAD_MARKER_PATTERN), sortOrder,
+        )
     }
 
     override fun findAll(): List<LocalTask>
@@ -142,4 +145,8 @@ class LocalTaskList private constructor(
                 LocalTaskList(account, provider, id)
 
     }
+}
+
+internal data class TaskListListing(val populated: Boolean, val token: String?) {
+    fun needsReplay(sharedToken: String?): Boolean = !populated || token == null || token != sharedToken
 }

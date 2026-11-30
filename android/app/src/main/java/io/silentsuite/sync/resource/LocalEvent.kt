@@ -31,6 +31,7 @@ class LocalEvent : AndroidEvent, LocalResource<Event> {
         }
 
         internal const val COLUMN_ETAG = CalendarContract.Events.SYNC_DATA1
+        internal const val COLUMN_UPLOAD = Events.SYNC_DATA2
         internal const val COLUMN_UID = Events.UID_2445
         internal const val COLUMN_SEQUENCE = CalendarContract.Events.SYNC_DATA3
     }
@@ -146,9 +147,37 @@ class LocalEvent : AndroidEvent, LocalResource<Event> {
         calendar.provider.update(eventSyncURI(), values, null, null)
     }
 
+    internal fun prepareOutgoingSequence() {
+        val data = requireNotNull(event)
+        val sequence = data.sequence
+        if (sequence == null)
+            data.sequence = 0
+        else if (weAreOrganizer)
+            data.sequence = sequence + 1
+    }
+
+    override fun captureUpload(itemUid: String): UploadSnapshot? {
+        val rowId = requireNotNull(id)
+        val localCalendar = calendar as LocalCalendar
+        val guard = markerUpload(
+            calendar.provider, calendar.syncAdapterURI(Events.CONTENT_URI),
+            "${Events._ID}=? AND ${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_ID} IS NULL AND " +
+                "${Events.DELETED}=0 AND ${Events._SYNC_ID}=?",
+            arrayOf(rowId.toString(), calendar.id.toString(), itemUid),
+            COLUMN_UPLOAD, Events.DIRTY, COLUMN_ETAG,
+        ) { CalendarStorageException("The calendar provider rejected the upload guard") }
+        val marker = guard.claim() ?: return null
+        val fresh = localCalendar.findById(rowId)
+        fresh.prepareOutgoingSequence()
+        val content = fresh.content
+        val cleanValues = ContentValues(1).apply { put(COLUMN_SEQUENCE, fresh.event?.sequence) }
+        return UploadSnapshot(content, { localCalendar.hasPendingUpload(rowId) }) { etag -> guard.acknowledge(marker, etag, cleanValues) }
+    }
+
     override fun clearDirty(eTag: String?) {
         val values = ContentValues(2)
         values.put(CalendarContract.Events.DIRTY, 0)
+        values.putNull(COLUMN_UPLOAD)
         if (eTag != null) {
             values.put(COLUMN_ETAG, eTag)
         }

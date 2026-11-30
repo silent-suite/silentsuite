@@ -180,22 +180,19 @@ class LocalCalendar private constructor(
             queryEvents("${Events.DELETED}!=0 AND ${Events.ORIGINAL_ID} IS NULL", null)
 
     override fun findDirty(limit: Int?): List<LocalEvent> {
-        val dirty = LinkedList<LocalEvent>()
         val sortOrder = if (limit != null) "${Events._ID} ASC LIMIT $limit" else null
-
-        // get dirty events which are required to have an increased SEQUENCE value
-        for (localEvent in queryEvents("${Events.DIRTY}!=0 AND ${Events.DELETED}==0 AND ${Events.ORIGINAL_ID} IS NULL", null, sortOrder)) {
-            val event = localEvent.event!!
-            val sequence = event.sequence
-            if (event.sequence == null)      // sequence has not been assigned yet (i.e. this event was just locally created)
-                event.sequence = 0
-            else if (localEvent.weAreOrganizer)
-                event.sequence = sequence!! + 1
-            dirty += localEvent
-        }
-
-        return dirty
+        return queryEvents(
+            "${pendingUpload(Events.DIRTY, LocalEvent.COLUMN_UPLOAD)} AND ${Events.DELETED}=0 AND ${Events.ORIGINAL_ID} IS NULL",
+            arrayOf(UPLOAD_MARKER_PATTERN), sortOrder,
+        )
     }
+
+    fun hasPendingUpload(id: Long): Boolean =
+        provider.query(syncAdapterURI(Events.CONTENT_URI), arrayOf(Events._ID),
+            "${Events.CALENDAR_ID}=? AND (${Events._ID}=? OR ${Events.ORIGINAL_ID}=?) AND " +
+                "(${Events.DELETED}!=0 OR ${pendingUpload(Events.DIRTY, LocalEvent.COLUMN_UPLOAD)})",
+            arrayOf(this.id.toString(), id.toString(), id.toString(), UPLOAD_MARKER_PATTERN), null)?.use { it.moveToFirst() }
+            ?: throw CalendarStorageException("Couldn't read pending calendar changes")
 
     override fun findWithoutFileName(): List<LocalEvent>
             = queryEvents(Events._SYNC_ID + " IS NULL AND " + Events.ORIGINAL_ID + " IS NULL", null)
@@ -302,8 +299,8 @@ class LocalCalendar private constructor(
     @Throws(CalendarStorageException::class)
     fun fixEtags() {
         val newEtag = "1111111111111111111111111111111111111111111111111111111111111111"
-        val where = Events.CALENDAR_ID + "=? AND " + Events.DIRTY + "=0 AND " + LocalEvent.COLUMN_ETAG + " IS NULL"
-        val whereArgs = arrayOf(id.toString())
+        val where = "${Events.CALENDAR_ID}=? AND ${cleanUpload(Events.DIRTY, LocalEvent.COLUMN_UPLOAD)} AND ${LocalEvent.COLUMN_ETAG} IS NULL"
+        val whereArgs = arrayOf(id.toString(), UPLOAD_MARKER_PATTERN)
 
         val values = ContentValues(1)
         values.put(LocalEvent.COLUMN_ETAG, newEtag)
