@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
@@ -368,10 +369,11 @@ class WebAppActivityRuntimeTest {
                     assertEquals(WebCalendarProfileState.ASKING_ACTIVE, WebCalendar.get().enabledProfile(row)?.state)
                 }
                 page.onActivity { assertTrue(it.webViewForTesting != null) }
-                onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click())
+                assertCalendarChoiceActions()
+                onView(withId(R.id.web_calendar_choice_keep)).inRoot(isDialog()).perform(click())
                 onMain { assertEquals(original, WebCalendar.get().enabledProfile(row)) }
                 onMain { calendarSwitch(preferences).performClick() }
-                onView(withText(R.string.web_calendar_delete_data)).inRoot(isDialog()).perform(click())
+                onView(withId(R.id.web_calendar_choice_delete)).inRoot(isDialog()).perform(click())
                 await("the deleted profile's view to close") {
                     true.takeIf { page.state == Lifecycle.State.DESTROYED }
                 }
@@ -433,7 +435,8 @@ class WebAppActivityRuntimeTest {
                 assertFalse(calendarSwitch(it).isEnabled)
                 keptPreferences(it).single().performClick()
             }
-            onView(withText(R.string.web_calendar_open_kept)).inRoot(isDialog()).perform(click())
+            assertCalendarChoiceActions(kept = true)
+            onView(withId(R.id.web_calendar_choice_open)).inRoot(isDialog()).perform(click())
             onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
             onMain {
                 val calendar = WebCalendar.get()
@@ -499,7 +502,8 @@ class WebAppActivityRuntimeTest {
                     assertEquals(pending, notes.unsynced())
                     assertTrue(cancellations.isEmpty())
 
-                    onView(withText(R.string.web_calendar_delete_data)).inRoot(isDialog()).perform(click())
+                    assertCalendarChoiceActions()
+                    onView(withId(R.id.web_calendar_choice_delete)).inRoot(isDialog()).perform(click())
                     await("the calendar view to close") { true.takeIf { page.state == Lifecycle.State.DESTROYED } }
                     onMain {
                         assertEquals(WebCalendarProfileState.DELETE,
@@ -666,6 +670,33 @@ class WebAppActivityRuntimeTest {
             }
             assertEquals(original, url(page))
             assertEquals(START_TITLE, evaluate(page, "document.title"))
+        }
+    }
+
+    private fun assertCalendarChoiceActions(kept: Boolean = false) {
+        val actions = listOf(
+            R.id.web_calendar_choice_open to if (kept) R.string.web_calendar_open_kept else R.string.web_calendar_open_to_sync,
+            R.id.web_calendar_choice_keep to if (kept) R.string.web_calendar_keep else android.R.string.cancel,
+            R.id.web_calendar_choice_delete to if (kept) R.string.web_calendar_delete_kept else R.string.web_calendar_delete_data,
+        )
+        var previousBottom = 0
+        for ((id, label) in actions) {
+            onView(withId(id)).inRoot(isDialog()).check { view, missing ->
+                if (missing != null) throw missing
+                val button = view as TextView
+                assertTrue(button.isShown)
+                val text = button.transformationMethod?.getTransformation(button.text, button) ?: button.text
+                assertEquals(button.context.getString(label), text.toString())
+                val layout = checkNotNull(button.layout)
+                assertEquals("The full $text label must fit", text.length, layout.getLineEnd(layout.lineCount - 1))
+                for (line in 0 until layout.lineCount) {
+                    assertEquals("$text must not be ellipsized", 0, layout.getEllipsisCount(line))
+                }
+                assertTrue("$text must be below the preceding action", button.top >= previousBottom)
+                previousBottom = button.bottom
+                val color = if (id == R.id.web_calendar_choice_delete) R.color.semantic_error else R.color.semantic_action_text
+                assertEquals(ContextCompat.getColor(button.context, color), button.currentTextColor)
+            }
         }
     }
 

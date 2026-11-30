@@ -1,12 +1,17 @@
 package io.silentsuite.sync.ui.webapp
 
 import android.accounts.Account
+import android.view.LayoutInflater
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.view.ContextThemeWrapper
+import androidx.core.view.isVisible
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.silentsuite.sync.R
+import io.silentsuite.sync.databinding.DialogWebCalendarActionsBinding
 import io.silentsuite.sync.ui.ExactAccountIdentity
 
 internal object WebCalendarPrompts {
@@ -26,18 +31,12 @@ internal object WebCalendarPrompts {
         }
         val kept = choice.profile.state == WebCalendarProfileState.KEPT
         var choiceMade = false
-        val builder = MaterialAlertDialogBuilder(activity)
-            .setTitle(R.string.web_calendar_data_title)
-            .setMessage(if (kept) R.string.web_calendar_kept_body else R.string.web_calendar_choice_body)
-            .setPositiveButton(R.string.web_calendar_delete_data) { _, _ ->
-                choiceMade = true
-                if (calendar.settleChoice(choice, delete = true) == null) changed(activity)
-                else onDelete()
-                onClose()
-            }
-            .setNegativeButton(if (kept) R.string.web_calendar_keep else android.R.string.cancel, null)
-        if (calendar.availability(row) == WebCalendar.Availability.AVAILABLE) {
-            builder.setNeutralButton(if (kept) R.string.web_calendar_open_kept else R.string.web_calendar_open_to_sync) { _, _ ->
+        val dialog = choiceDialog(
+            activity,
+            body = activity.getString(if (kept) R.string.web_calendar_kept_body else R.string.web_calendar_choice_body),
+            kept = kept,
+            canOpen = calendar.availability(row) == WebCalendar.Availability.AVAILABLE,
+            onOpen = {
                 choiceMade = true
                 val restored = calendar.settleChoice(choice, delete = false)
                 when {
@@ -51,9 +50,14 @@ internal object WebCalendarPrompts {
                         onClose()
                     }
                 }
-            }
-        }
-        val dialog = builder.create()
+            },
+            onDelete = {
+                choiceMade = true
+                if (calendar.settleChoice(choice, delete = true) == null) changed(activity)
+                else onDelete()
+                onClose()
+            },
+        )
         val observer = object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) {
                 if (!choiceMade) {
@@ -100,23 +104,55 @@ internal object WebCalendarPrompts {
             else -> activity.getString(R.string.web_calendar_kept_body)
         }
         var confirmingOpen = false
-        val builder = MaterialAlertDialogBuilder(activity)
-            .setTitle(R.string.web_calendar_data_title)
-            .setMessage(body)
-            .setNegativeButton(R.string.web_calendar_keep, null)
-            .setPositiveButton(R.string.web_calendar_delete_data) { _, _ ->
-                if (!calendar.deleteKept(offer)) changed(activity)
-            }
-        if (canOpen && row != null) {
-            builder.setNeutralButton(R.string.web_calendar_open_kept) { _, _ ->
+        choiceDialog(
+            activity,
+            body = body,
+            kept = true,
+            canOpen = canOpen,
+            onOpen = {
                 confirmingOpen = true
-                confirmRecovery(activity, offer, row, onClose)
-            }
-        }
-        builder.create().apply {
+                confirmRecovery(activity, offer, requireNotNull(row), onClose)
+            },
+            onDelete = { if (!calendar.deleteKept(offer)) changed(activity) },
+        ).apply {
             setOnDismissListener { if (!confirmingOpen) onClose() }
             show()
         }
+    }
+
+    private fun choiceDialog(
+        activity: AppCompatActivity,
+        body: CharSequence,
+        kept: Boolean,
+        canOpen: Boolean,
+        onOpen: () -> Unit,
+        onDelete: () -> Unit,
+    ): AlertDialog {
+        val builder = dialogBuilder(activity)
+        val actions = DialogWebCalendarActionsBinding.inflate(LayoutInflater.from(builder.context))
+        actions.webCalendarChoiceOpen.apply {
+            isVisible = canOpen
+            setText(if (kept) R.string.web_calendar_open_kept else R.string.web_calendar_open_to_sync)
+        }
+        actions.webCalendarChoiceKeep.setText(if (kept) R.string.web_calendar_keep else android.R.string.cancel)
+        actions.webCalendarChoiceDelete.setText(if (kept) R.string.web_calendar_delete_kept else R.string.web_calendar_delete_data)
+        val dialog = builder.setTitle(R.string.web_calendar_data_title).setMessage(body).setView(actions.root).create()
+        actions.webCalendarChoiceOpen.setOnClickListener {
+            onOpen()
+            dialog.dismiss()
+        }
+        actions.webCalendarChoiceKeep.setOnClickListener { dialog.dismiss() }
+        actions.webCalendarChoiceDelete.setOnClickListener {
+            onDelete()
+            dialog.dismiss()
+        }
+        return dialog
+    }
+
+    private fun dialogBuilder(activity: AppCompatActivity): MaterialAlertDialogBuilder {
+        // Settings still uses the legacy theme. Start with the same Material 3 theme on every host.
+        val theme = activity.resources.newTheme().apply { applyStyle(R.style.AppTheme_Material3, true) }
+        return MaterialAlertDialogBuilder(ContextThemeWrapper(activity, theme))
     }
 
     private fun confirmRecovery(
@@ -125,7 +161,7 @@ internal object WebCalendarPrompts {
         row: ExactAccountIdentity,
         onClose: () -> Unit,
     ) {
-        MaterialAlertDialogBuilder(activity)
+        dialogBuilder(activity)
             .setTitle(R.string.web_calendar_open_kept)
             .setMessage(R.string.web_calendar_recovery_confirmation)
             .setNegativeButton(android.R.string.cancel, null)
@@ -136,6 +172,8 @@ internal object WebCalendarPrompts {
             .create().apply {
                 setOnDismissListener { onClose() }
                 show()
+                getButton(AlertDialog.BUTTON_NEGATIVE).setAllCaps(false)
+                getButton(AlertDialog.BUTTON_POSITIVE).setAllCaps(false)
             }
     }
 

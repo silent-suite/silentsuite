@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="end"
+    android:orientation="vertical"
+    android:paddingHorizontal="@dimen/spacing_16"
+    android:paddingVertical="@dimen/spacing_8">
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/web_calendar_choice_open"
+        style="@style/Widget.Material3.Button.TextButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:ellipsize="none"
+        android:maxLines="3"
+        android:minHeight="@dimen/touch_target_min"
+        android:singleLine="false"
+        android:textAllCaps="false"
+        android:textColor="@color/button_secondary_text"
+        app:textAllCaps="false" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/web_calendar_choice_keep"
+        style="@style/Widget.Material3.Button.TextButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:ellipsize="none"
+        android:maxLines="3"
+        android:minHeight="@dimen/touch_target_min"
+        android:singleLine="false"
+        android:textAllCaps="false"
+        android:textColor="@color/button_secondary_text"
+        app:textAllCaps="false" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/web_calendar_choice_delete"
+        style="@style/Widget.Material3.Button.TextButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:ellipsize="none"
+        android:maxLines="3"
+        android:minHeight="@dimen/touch_target_min"
+        android:singleLine="false"
+        android:textAllCaps="false"
+        android:textColor="@color/semantic_error"
+        app:textAllCaps="false" />
+</LinearLayout>
