@@ -542,6 +542,8 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
+          # The Gradle bundle stamp reads Git metadata from the mounted checkout.
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
           ./gradlew assembleRelease --no-daemon \
             -PrequireEtebase16Kb=true \
             -PrequireConscryptR28=true \
