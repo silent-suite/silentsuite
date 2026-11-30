@@ -8,6 +8,7 @@ import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.notes.edit.PendingNotesStore.RemovalHold
 import io.silentsuite.sync.ui.PendingNotesRemovalGuard
+import io.silentsuite.sync.ui.webapp.WebCalendarRemoval
 
 /**
  * Setup recovery's removal of an incomplete account ([RecoveryRemovalCoordinator.Seams.begin]). Android removes that row
@@ -77,7 +78,7 @@ internal object GuardedRecoveryRemoval {
     /** The guard's yes for [account] on this device, with nothing to confirm; each store checked takes [hold]. */
     @WorkerThread
     fun allowsOnDevice(context: Context, account: Account, hold: RemovalHold): Boolean =
-        PendingNotesRemovalGuard.allows(context, account, hold)
+        WebCalendarRemoval.allowsRecoveryRemoval(context, account) && PendingNotesRemovalGuard.allows(context, account, hold)
 
     /** Whether [account]'s row on this device is still the generation [creationId] that recovery owns. */
     @WorkerThread

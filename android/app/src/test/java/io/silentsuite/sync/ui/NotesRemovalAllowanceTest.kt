@@ -78,6 +78,18 @@ class NotesRemovalAllowanceTest {
         assertFalse("used once", answer())
     }
 
+    @Test fun `the web veto consumes the allowance for that removal and does not advance the counter`() {
+        assertTrue(minted(b) is Mint.Done)
+        allowance.consume(b.type, "another-row")
+        assertTrue(answer(b))
+        // A generationless row can get its creation ID between the Notes mint and the web check.
+        assertTrue(minted(b) is Mint.Done)
+        val before = rows.count()
+        allowance.consume(b.type, b.name)
+        assertEquals(before, rows.count())
+        assertFalse(answer(b))
+    }
+
     @Test fun `another name or type answers false and leaves the slot live, and an allowed one moves the counter`() {
         assertTrue(minted() is Mint.Done)
         assertFalse(answer(Key(TYPE, "d", null)))

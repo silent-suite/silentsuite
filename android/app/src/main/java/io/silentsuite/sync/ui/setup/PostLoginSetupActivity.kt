@@ -35,6 +35,8 @@ import io.silentsuite.sync.ui.BaseActivity
 import io.silentsuite.sync.ui.UnsyncedNotesEntry
 import io.silentsuite.sync.ui.WebViewActivity
 import io.silentsuite.sync.ui.applySystemBarInsetsAsPadding
+import io.silentsuite.sync.ui.webapp.WebCalendar
+import io.silentsuite.sync.ui.webapp.WebCalendarPrompts
 import io.silentsuite.sync.utils.NotificationUtils
 import java.util.UUID
 
@@ -403,7 +405,7 @@ class PostLoginSetupActivity : BaseActivity() {
             }
             PostLoginSetupOrchestrator.Decision.ClearOwnedRecordAndReturnToLogin -> {
                 model.clearUserDecision()
-                model.beginRecoveryRemoval()
+                beginRecoveryRemoval()
                 false
             }
             PostLoginSetupOrchestrator.Decision.ReturnToLogin -> {
@@ -412,9 +414,19 @@ class PostLoginSetupActivity : BaseActivity() {
             }
             PostLoginSetupOrchestrator.Decision.RemoveIncompleteAccount -> {
                 model.clearUserDecision()
-                model.beginRecoveryRemoval()
+                beginRecoveryRemoval()
                 false
             }
+        }
+    }
+
+    private fun beginRecoveryRemoval() {
+        val calendar = WebCalendar.get()
+        val row = runCatching { calendar.row(account) }.getOrNull()
+        if (row != null && row.creationId == accountCreationId && !calendar.allowsRemoval(row)) {
+            WebCalendarPrompts.endUse(this, row, onDelete = model::beginRecoveryRemoval)
+        } else {
+            model.beginRecoveryRemoval()
         }
     }
 

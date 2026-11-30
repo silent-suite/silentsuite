@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.Reminders
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -29,11 +30,17 @@ import io.silentsuite.sync.EtebaseLocalCache
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.notes.FakeEtebaseServer
 import io.silentsuite.sync.resource.LocalCalendar
+import io.silentsuite.sync.ui.ExactAccountIdentity
+import io.silentsuite.sync.ui.webapp.WebAppActivity
+import io.silentsuite.sync.ui.webapp.WebCalendar
 import io.silentsuite.sync.utils.AndroidCompat
+import io.silentsuite.sync.widgets.WidgetEventReader
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -41,6 +48,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.net.URI
+import java.time.Instant
+import java.time.ZoneId
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -69,7 +78,9 @@ class LostBatchAnswerDuplicateRuntimeTest {
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val manager = AccountManager.get(context)
-    private val fake = FakeEtebaseServer()
+    private var fake = FakeEtebaseServer()
+    private var fixtureSession: String? = null
+    private val session get() = fixtureSession ?: defaultSession
     private val names = mutableSetOf<String>()
     private var previousMasterSync = true
     private var provider: ContentProviderClient? = null
@@ -126,6 +137,63 @@ class LostBatchAnswerDuplicateRuntimeTest {
 
         assertEquals("one server item", 1, liveServerItems(remote).size)
         assertEquals("one local event: ${localRows(local)}", 1, localRows(local).size)
+    }
+
+    @Test fun nativeCalendarSyncReminderAndWidgetReadWithWebCalendarOffAndOn() {
+        // The OkHttp interceptor owns every request to this fixture, including requests using the hosted URI.
+        fake = FakeEtebaseServer("https://server.silentsuite.io/")
+        HttpClient.testInterceptor = fake
+        fixtureSession = signUpFixture(fake)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        WebAppActivity.assetsOverride = instrumentation.context.assets
+        val creationId = "native-with-web"
+        val calendar = WebCalendar.get()
+        val (account, remote, local) = syncedEmptyCalendar(creationId)
+        val row = ExactAccountIdentity(account.type, account.name, creationId)
+        try {
+            assertTrue(AccountSettings.writeWidgetsEnabled(manager, account, true))
+            val eventId = insertAsCalendarApp(local, "Native reminder")
+            checkNotNull(context.contentResolver.insert(Reminders.CONTENT_URI, ContentValues().apply {
+                put(Reminders.EVENT_ID, eventId)
+                put(Reminders.MINUTES, 10)
+                put(Reminders.METHOD, Reminders.METHOD_ALERT)
+            }))
+            val widgetDay = Instant.ofEpochMilli(EVENT_START).atZone(ZoneId.systemDefault()).toLocalDate()
+            fun verifyNativeCalendar(title: String) {
+                assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(account, local))
+                val remoteContent = serverContent(remote, liveServerItems(remote).single())
+                assertTrue(remoteContent.contains("BEGIN:VALARM"))
+                assertTrue(remoteContent.contains("SUMMARY:$title"))
+                val found = WidgetEventReader.read(context, widgetDay, 1)
+                assertFalse(found.failed)
+                assertEquals(title, found.days.flatMap { it.events }
+                    .single { it.accountName == account.name && it.eventId == eventId }.title)
+                context.contentResolver.query(Reminders.CONTENT_URI, arrayOf(Reminders.MINUTES, Reminders.METHOD),
+                    "${Reminders.EVENT_ID}=?", arrayOf(eventId.toString()), null).use { reminders ->
+                    val reminder = checkNotNull(reminders)
+                    assertTrue(reminder.moveToFirst())
+                    assertEquals(10, reminder.getInt(0))
+                    assertEquals(Reminders.METHOD_ALERT, reminder.getInt(1))
+                }
+            }
+            assertNull(calendar.enabledProfile(row))
+            verifyNativeCalendar("Native reminder")
+            instrumentation.runOnMainSync {
+                if (calendar.availability(row) == WebCalendar.Availability.UNSUPPORTED_WEBVIEW)
+                    assertFalse(calendar.enable(row))
+                else {
+                    assertTrue(calendar.enable(row))
+                    assertTrue(calendar.enabledProfile(row) != null)
+                }
+            }
+            assertEquals(1, editAsCalendarApp(eventId, "Native reminder updated"))
+            verifyNativeCalendar("Native reminder updated")
+        } finally {
+            instrumentation.runOnMainSync {
+                calendar.beginChoice(row)?.let { checkNotNull(calendar.settleChoice(it, delete = true)) }
+            }
+            WebAppActivity.assetsOverride = null
+        }
     }
 
     /** CONTROL: an already-cached edit whose answer is lost reuses its item, so no duplicate appears. */
@@ -264,7 +332,7 @@ class LostBatchAnswerDuplicateRuntimeTest {
 
     /** A new event as a calendar app inserts it (not as the sync adapter), so it is dirty with no file name. */
     private fun insertAsCalendarApp(calendar: LocalCalendar, title: String): Long {
-        val start = 1_900_000_000_000L
+        val start = EVENT_START
         val uri = checkNotNull(context.contentResolver.insert(Events.CONTENT_URI, ContentValues().apply {
             put(Events.CALENDAR_ID, calendar.id)
             put(Events.TITLE, title)
@@ -328,13 +396,15 @@ class LostBatchAnswerDuplicateRuntimeTest {
         .build()
 
     companion object {
+        private const val EVENT_START = 1_900_000_000_000L
         private val username = "lost-batch-${System.nanoTime()}"
 
-        /** One Etebase signup for the whole class; the session works against any stand-in server. */
-        private val session: String by lazy {
-            val fake = FakeEtebaseServer()
+        /** The fixture session retains the hostname it was issued for. */
+        private val defaultSession: String by lazy { signUpFixture(FakeEtebaseServer()) }
+
+        private fun signUpFixture(fake: FakeEtebaseServer): String {
             val client = Client.create(OkHttpClient.Builder().addInterceptor(fake).build(), fake.baseUrl)
-            com.etebase.client.Account.signup(client, User(username, "lost-batch@example.invalid"), "stand-in-server-only").save(null)
+            return com.etebase.client.Account.signup(client, User(username, "lost-batch@example.invalid"), "stand-in-server-only").save(null)
         }
     }
 }

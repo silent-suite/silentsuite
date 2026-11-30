@@ -26,6 +26,7 @@ import at.bitfire.ical4android.TaskProvider.Companion.TASK_PROVIDERS
 import at.bitfire.vcard4android.ContactsStorageException
 import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.ui.settings.AppPreferences
+import io.silentsuite.sync.ui.webapp.WebCalendar
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.utils.HintManager
@@ -64,6 +65,7 @@ class App : Application() {
         // Raw, synchronous bootstrap makes pre-existing rows safe before login can create one.
         // The process owner records its typed outcome for the blocked-startup report.
         postLoginBootstrapSucceeded = io.silentsuite.sync.ui.setup.PostLoginStartupChecks.runAtLaunch(this)
+        WebCalendar.start(this)
 
         loadLanguage()
         loadTheme()

@@ -56,6 +56,8 @@ import io.silentsuite.sync.ui.settings.MigrationCommitStage
 import io.silentsuite.sync.ui.settings.SettingsCategory
 import io.silentsuite.sync.ui.setup.AuthenticatorResponseController
 import io.silentsuite.sync.ui.setup.GuardedRecoveryRemoval
+import io.silentsuite.sync.ui.webapp.WebAppActivity
+import io.silentsuite.sync.ui.webapp.WebCalendar
 import io.silentsuite.sync.ui.setup.LoginActivity
 import io.silentsuite.sync.ui.setup.LoginFlowOwnerRegistry
 import io.silentsuite.sync.ui.setup.SetupSecretHolder
@@ -1203,6 +1205,45 @@ class SettingsRuntimeTest {
             assertRefusalNotice(context, R.string.notes_removal_refused_store, account)
             assertEquals(listOf(NotesRemovalSection.Row(account.type, account.name, NotesRemovalNotice.Kind.STORE)),
                 NotesRemovalSection.read(context).rows)
+
+            // A web veto on the same row leaves the existing Notes refusal and draft alone.
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            val webCalendar = WebCalendar.get()
+            val row = ExactAccountIdentity(account.type, account.name, generation)
+            check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_URI, "https://server.silentsuite.io/"))
+            WebAppActivity.assetsOverride = instrumentation.context.assets
+            try {
+                val availability = java.util.concurrent.atomic.AtomicReference<WebCalendar.Availability>()
+                instrumentation.runOnMainSync {
+                    availability.set(webCalendar.availability(row))
+                    if (availability.get() == WebCalendar.Availability.AVAILABLE) assertTrue(webCalendar.enable(row))
+                    else assertEquals(WebCalendar.Availability.UNSUPPORTED_WEBVIEW, availability.get())
+                }
+                if (availability.get() == WebCalendar.Availability.AVAILABLE) {
+                    val existingNotice = awaitRefusalNotice(context)
+                    val checks = java.util.concurrent.atomic.AtomicInteger()
+                    notes.probe.listing = { dir ->
+                        if (dir.name == folder) checks.incrementAndGet()
+                        dir.listFiles()
+                    }
+                    try {
+                        assertFalse(removeThroughAndroid(manager, account))
+                        assertEquals("the web refusal never asks the Notes store", 0, checks.get())
+                        assertEquals(existingNotice.postTime, awaitRefusalNotice(context).postTime)
+                        assertTrue(account in manager.getAccountsByType(App.accountType))
+                        notes.assertFiles("after the web refusal", folder, files)
+                    } finally {
+                        notes.probe.listing = null
+                    }
+                    instrumentation.runOnMainSync {
+                        val choice = checkNotNull(webCalendar.beginChoice(row))
+                        checkNotNull(webCalendar.settleChoice(choice, delete = true))
+                    }
+                    assertFalse("the Notes veto still applies on the next request", removeThroughAndroid(manager, account))
+                }
+            } finally {
+                WebAppActivity.assetsOverride = null
+            }
 
             // 3. Discarded as Unsynced Notes does, it goes, and the notification with it.
             val shown = PendingNotesStore.forIdentity(context, account.type, account.name, generation).unsynced()

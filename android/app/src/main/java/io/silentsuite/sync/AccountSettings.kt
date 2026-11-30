@@ -206,6 +206,7 @@ constructor(internal val context: Context, internal val account: Account) {
         const val KEY_INITIAL_SYNC_REQUEST_ID = "post_login_initial_sync_request_id_v1"
         const val KEY_CONTEXTUAL_PERMISSION_DENIALS = "post_login_contextual_permission_denials_v1"
         const val KEY_NOTES_ENABLED = "notes_enabled_v1"
+        const val KEY_WEB_CALENDAR_ENABLED = "web_calendar_enabled_v1"
         const val KEY_BIRTHDAYS_ENABLED = "birthdays_enabled_v1"
         const val KEY_WIDGETS_ENABLED = "home_screen_widgets_enabled_v1"
         const val KEY_COLLECTION_LIST_TYPES = "collection_list_types_v1"

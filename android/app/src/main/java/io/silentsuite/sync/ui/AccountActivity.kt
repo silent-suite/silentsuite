@@ -64,6 +64,8 @@ import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.notes.edit.UnsyncedNotes
 import io.silentsuite.sync.ui.notes.NotesActivity
+import io.silentsuite.sync.ui.webapp.WebCalendar
+import io.silentsuite.sync.ui.webapp.WebCalendarPrompts
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.syncadapter.requestSync
@@ -495,6 +497,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             swipeRefreshLayout?.post { updateSwipeRefreshState() }
         }
         updateSwipeRefreshState()
+        findViewById<NavigationView>(R.id.nav_view).menu.findItem(R.id.nav_web_calendar).isVisible =
+            WebCalendar.get().enabledProfile(ExactAccountIdentity(account.type, account.name, accountCreationId)) != null
         // The Notes toggle lives in Settings; returning here must reflect it without a sync event.
         accountInfo?.let { info ->
             if (info.notesEnabled != AccountSettings.notesEnabled(AccountManager.get(this), account)) model.loadAccount()
@@ -600,6 +604,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 InvitationsActivity.newIntent(this, account, accountCreationId))
             R.id.nav_notes -> launchExactAccountRoute(
                 NotesActivity.newIntent(this, account, accountCreationId))
+            R.id.nav_web_calendar -> WebCalendarPrompts.open(
+                this, ExactAccountIdentity(account.type, account.name, accountCreationId))
             R.id.nav_logout -> confirmLogout()
             R.id.nav_sync_overview -> Unit
         }
@@ -707,6 +713,11 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         // A sign-out message that is still showing goes while the question is asked. When a dialog
         // reports that it ended without a sign-out and the last attempt failed, it is shown again.
         signOutErrorSnackbar?.dismiss()
+        val row = signOutModel.identity()
+        if (row != null && !WebCalendar.get().allowsRemoval(row)) {
+            WebCalendarPrompts.endUse(this, row, onDelete = ::confirmLogout)
+            return
+        }
         withUnsyncedNotes { unsynced ->
             when (val next = UnsyncedNotesSignOutPolicy.start(unsynced)) {
                 is UnsyncedNotesSignOutPolicy.Next.ShowCount ->
@@ -927,6 +938,11 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             // removed or cleared. The refusal is acknowledged first, then the sign-out question is
             // asked again from the start: the count while the store holds anything, else the plain
             // question.
+            signOutModel.acknowledgeRefusal()
+            confirmLogout()
+            return
+        }
+        if (state is CurrentAccountSignOutState.WebCalendarBlocked) {
             signOutModel.acknowledgeRefusal()
             confirmLogout()
             return

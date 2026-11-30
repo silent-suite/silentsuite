@@ -1161,6 +1161,7 @@ class PostLoginSetupRuntimeTest {
 
             val creationId = manager.getUserData(account, AccountSettings.KEY_CREATION_ID)
             assertTrue("Legacy row did not receive a creation ID", !creationId.isNullOrBlank())
+            assertEquals(null, manager.getUserData(account, AccountSettings.KEY_WEB_CALENDAR_ENABLED))
             assertEquals(PostLoginSetupState.RECOVERY_REQUIRED.name,
                 manager.getUserData(account, AccountSettings.KEY_POST_LOGIN_SETUP_STATE))
             assertEquals(PostLoginSetupState.RECOVERY_REQUIRED, AccountSettings.setupState(manager, account, true))

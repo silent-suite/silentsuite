@@ -45,6 +45,11 @@ import io.silentsuite.sync.ui.report.ReportProblemActivity
 import io.silentsuite.sync.ui.settings.AppPreferences
 import io.silentsuite.sync.ui.settings.SettingsCategory
 import io.silentsuite.sync.ui.setup.ExactAccountRouting
+import io.silentsuite.sync.ui.webapp.WebCalendar
+import io.silentsuite.sync.ui.webapp.WebCalendarProfileState
+import io.silentsuite.sync.ui.webapp.WebCalendarPrompts
+import io.silentsuite.sync.ui.webapp.offer
+import io.silentsuite.sync.ui.webapp.sameAccount
 import io.silentsuite.sync.utils.HintManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -394,6 +399,7 @@ class AppSettingsActivity : BaseActivity() {
             get() = SettingsCategory.fromRoute(requireArguments().getString(ARG_CATEGORY))
         private val host: AppSettingsActivity get() = requireActivity() as AppSettingsActivity
         private lateinit var appPreferences: AppPreferences
+        private val keptCalendarPreferences = mutableListOf<Preference>()
         /** The open "Remove saved network?" dialog, for the runtime tests. */
         @VisibleForTesting internal var savedNetworkDialog: AlertDialog? = null
 
@@ -402,6 +408,11 @@ class AppSettingsActivity : BaseActivity() {
             savedNetworkDialog?.dismiss()
             savedNetworkDialog = null
             super.onDestroyView()
+        }
+
+        override fun onResume() {
+            super.onResume()
+            if (category == SettingsCategory.ACCOUNT) renderWebCalendarSettings()
         }
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
@@ -452,6 +463,7 @@ class AppSettingsActivity : BaseActivity() {
 
         private fun setupAccount() {
             val account = exactSelectedAccount()
+            renderWebCalendarSettings()
             requirePreference<Preference>("account_identity").summary =
                 account?.name ?: getString(R.string.settings_account_not_available)
             requirePreference<Preference>("manage_account").apply {
@@ -535,6 +547,79 @@ class AppSettingsActivity : BaseActivity() {
                     io.silentsuite.sync.widgets.WidgetSettings.applyComponentState(context)
                     true
                 }
+            }
+        }
+
+        private fun webCalendarRow(): ExactAccountIdentity? {
+            val account = exactSelectedAccount() ?: return null
+            val creationId = host.selectedCreationId ?: return null
+            return ExactAccountIdentity(account.type, account.name, creationId)
+        }
+
+        private fun renderWebCalendarSettings() {
+            val calendar = WebCalendar.get()
+            calendar.reconcileRows()
+            val row = webCalendarRow()
+            val bundle = calendar.bundle()
+            val availability = when {
+                bundle == null -> WebCalendar.Availability.MISSING_BUNDLE
+                row == null -> WebCalendar.Availability.UNAVAILABLE
+                else -> calendar.availability(row, bundle)
+            }
+            val records = calendar.records()
+            val kept = if (row == null) emptyList() else records.orEmpty().filter {
+                it.state == WebCalendarProfileState.KEPT && it.sameAccount(row) &&
+                    (availability == WebCalendar.Availability.AVAILABLE || it.owner == row &&
+                        availability != WebCalendar.Availability.HOSTED_ACCOUNT_REQUIRED)
+            }
+            val enabled = row != null && calendar.enabledProfile(row, bundle) != null
+            requirePreference<SwitchPreferenceCompat>("web_calendar_enabled").apply {
+                isChecked = enabled
+                isEnabled = records != null && availability == WebCalendar.Availability.AVAILABLE &&
+                    (enabled || kept.isEmpty())
+                setSummary(when {
+                    availability == WebCalendar.Availability.MISSING_BUNDLE -> R.string.web_calendar_missing_bundle
+                    availability == WebCalendar.Availability.UNSUPPORTED_WEBVIEW -> R.string.web_calendar_unsupported_webview
+                    availability == WebCalendar.Availability.HOSTED_ACCOUNT_REQUIRED -> R.string.web_calendar_needs_hosted_account
+                    availability == WebCalendar.Availability.UNAVAILABLE || records == null -> R.string.settings_account_not_available
+                    !enabled && kept.isNotEmpty() -> R.string.web_calendar_kept_body
+                    else -> R.string.web_calendar_summary
+                })
+                setOnPreferenceChangeListener { _, value ->
+                    val exact = webCalendarRow() ?: return@setOnPreferenceChangeListener false
+                    if (value == true) {
+                        if (!calendar.enable(exact)) {
+                            WebCalendarPrompts.changed(host)
+                            renderWebCalendarSettings()
+                            false
+                        } else {
+                            renderWebCalendarSettings()
+                            true
+                        }
+                    } else {
+                        WebCalendarPrompts.endUse(host, exact, onDelete = {}, onClose = ::renderWebCalendarSettings)
+                        false
+                    }
+                }
+            }
+            val experimental = requirePreference<PreferenceCategory>("experimental")
+            for (preference in keptCalendarPreferences) experimental.removePreference(preference)
+            keptCalendarPreferences.clear()
+            if (row == null) return
+            for (profile in kept) {
+                val offer = profile.offer()
+                val preference = Preference(requireContext()).apply {
+                    isPersistent = false
+                    setTitle(R.string.web_calendar_data_title)
+                    summary = if (profile.owner == row) getString(R.string.web_calendar_kept_body)
+                        else getString(R.string.web_calendar_earlier_data, row.name)
+                    setOnPreferenceClickListener {
+                        WebCalendarPrompts.kept(host, offer, row, ::renderWebCalendarSettings)
+                        true
+                    }
+                }
+                experimental.addPreference(preference)
+                keptCalendarPreferences += preference
             }
         }
 

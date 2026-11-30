@@ -234,7 +234,7 @@ dependencies {
     androidTestImplementation 'net.sf.kxml:kxml2:2.3.0'
     // Debug builds only: separate web storage profiles for the bundled web app screen
     // (ui/webapp/WebAppActivity). Release builds do not carry this library.
-    debugImplementation 'androidx.webkit:webkit:1.11.0'
+    implementation 'androidx.webkit:webkit:1.11.0'
 
     testImplementation 'junit:junit:4.13.2'
     // JSON parser for ProblemReport assertions only; nothing in the APK uses Gson.

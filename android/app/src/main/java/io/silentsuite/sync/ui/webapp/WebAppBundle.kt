@@ -13,7 +13,7 @@ import org.json.JSONObject
 import java.io.InputStream
 
 /**
- * The static copy of the web app packaged into debug builds under
+ * The static copy of the web app, when packaged under
  * `assets/webapp/` by `apps/web/android-bundle/build.mjs`.
  */
 internal class WebAppBundle private constructor(

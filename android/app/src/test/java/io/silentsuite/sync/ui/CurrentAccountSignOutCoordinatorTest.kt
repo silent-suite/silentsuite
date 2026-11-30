@@ -19,11 +19,31 @@ class CurrentAccountSignOutCoordinatorTest {
     private val two = UnsyncedNotes(2, 7, false)
     private val uncounted = UnsyncedNotes(0, 0, unreadable = true)
 
+    @Test fun webCalendarVetoPrecedesNotesAndSyncSideEffects() {
+        val fake = Fake().apply {
+            webAllows = false
+            unsynced = two
+        }
+        val signOut = CurrentAccountSignOutCoordinator(fake)
+        signOut.begin()
+        assertEquals(CurrentAccountSignOutState.WebCalendarBlocked, signOut.state)
+        assertEquals(listOf("snapshot"), fake.events)
+        assertEquals(0, fake.removeCalls)
+        assertTrue(fake.discardedWith.isEmpty())
+        signOut.acknowledgeRefusal()
+        fake.webAllows = true
+        signOut.begin()
+        assertEquals(CurrentAccountSignOutState.Refused, signOut.state)
+        assertTrue("Notes resumes its own checks", "count" in fake.events)
+        assertTrue(fake.discardedWith.isEmpty())
+    }
+
     private inner class Fake : CurrentAccountSignOutCoordinator.Seams {
         val events = mutableListOf<String>()
         var captured: CurrentAccountSignOutSnapshot? = CurrentAccountSignOutSnapshot(
             target, listOf("child" to "book"), listOf(target, sibling))
         var absent = false
+        var webAllows = true
         var cache = true
         var status = true
         var active = true
@@ -54,6 +74,7 @@ class CurrentAccountSignOutCoordinatorTest {
             if (offMainNow()) offMainEvents += event
         }
         override fun snapshot() = captured.also { record("snapshot") }
+        override fun allowsWebCalendarRemoval(main: ExactAccountIdentity) = webAllows
         override fun cancelSync(identity: Pair<String, String>) {
             if (cancelThrows) throw IllegalStateException("cancel failed")
             record("cancel:${identity.first}:${identity.second}")

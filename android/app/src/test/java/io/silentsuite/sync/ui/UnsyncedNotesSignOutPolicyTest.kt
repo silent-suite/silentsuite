@@ -175,9 +175,10 @@ class UnsyncedNotesSignOutPolicyTest {
                 closed.indexOf("recreate()") > closed.indexOf("signOutOnly && state is"))
 
         val model = source("AndroidCurrentAccountSignOut.kt")
-        assertTrue("a refusal does not count as a started sign-out", model.contains(
+        assertTrue("neither the Notes refusal nor the web veto counts as a started sign-out", model.contains(
             "fun hasStarted() = coordinator?.state?.let {\n        it !is CurrentAccountSignOutState.Idle && " +
-                "it !is CurrentAccountSignOutState.Refused\n    } == true"))
+                "it !is CurrentAccountSignOutState.Refused &&\n" +
+                "            it !is CurrentAccountSignOutState.WebCalendarBlocked\n    } == true"))
         assertTrue("the screen's acknowledgment reaches the coordinator",
             model.contains("internal fun acknowledgeRefusal() { coordinator?.acknowledgeRefusal() }"))
         assertTrue("the screen's confirmation reaches the coordinator for the owner's exact account",

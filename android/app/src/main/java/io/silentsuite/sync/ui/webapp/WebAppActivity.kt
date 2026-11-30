@@ -13,6 +13,7 @@ import android.accounts.AccountManager
 import android.accounts.OnAccountsUpdateListener
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.res.AssetManager
 import android.net.Uri
@@ -33,18 +34,17 @@ import androidx.activity.OnBackPressedCallback
 import androidx.annotation.VisibleForTesting
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
-import io.silentsuite.sync.Constants
+import io.silentsuite.sync.BuildConfig
+import io.silentsuite.sync.R
 import io.silentsuite.sync.ui.BaseActivity
+import io.silentsuite.sync.ui.ExactAccountIdentity
 import java.io.ByteArrayInputStream
 
 /**
- * Debug builds only: shows the web app's login and calendar pages from files
- * packaged into the app.
+ * Shows the web app's login and calendar pages from files packaged into the app.
  *
  * The pages are answered locally under the hosted web app's address, because
  * the sync server accepts browser requests from that address only; nothing is
@@ -53,19 +53,14 @@ import java.io.ByteArrayInputStream
  * Its stored data lives in a web storage profile of its own, one per Android
  * account (see [WebAppAccountBinding]). Hosted accounts only.
  *
- * Start it with:
- * `adb shell am start -n io.silentsuite.android/io.silentsuite.sync.ui.webapp.WebAppActivity`
- * (add `--es account <name>` when the device has several accounts).
+ * The debug alias accepts the same account name, type and creation ID as [newIntent].
  */
 class WebAppActivity : BaseActivity() {
     private var webView: WebView? = null
-    private var boundAccount: Account? = null
+    private var boundRow: ExactAccountIdentity? = null
     private var boundProfile: String? = null
     private var listeningForAccounts = false
     private val accountsListener = OnAccountsUpdateListener { closeUnlessStillBound() }
-
-    /** Where the bundle is read from: the app's own files, unless a test put its fixture in place. */
-    private val bundleAssets: AssetManager get() = assetsOverride ?: assets
 
     /** The web view on screen, or null while a message is shown instead. Read by tests only. */
     @get:VisibleForTesting
@@ -74,22 +69,31 @@ class WebAppActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val bundle = WebAppBundle.load(bundleAssets) ?: return showMessage("This build carries no web bundle.")
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            return showMessage("This screen needs a newer Android System WebView.")
+        val calendar = WebCalendar.get()
+        val bundle = calendar.bundle() ?: return showMessage(R.string.web_calendar_missing_bundle)
+        val name = intent.getStringExtra(EXTRA_ACCOUNT)
+        val type = intent.getStringExtra(EXTRA_ACCOUNT_TYPE)
+        val creationId = intent.getStringExtra(EXTRA_CREATION_ID)
+        if (name.isNullOrBlank() || type.isNullOrBlank() || creationId.isNullOrBlank()) {
+            finish()
+            return
         }
-        val account = selectedAccount()
-        val profile = account?.takeIf { isHosted(it, bundle) }?.let { profileOf(it) }
-        if (account == null || profile == null) {
-            // A refused launch changes nothing, stored web data included.
-            return showMessage("This screen needs one SilentSuite account on the hosted service.")
+        val row = ExactAccountIdentity(type, name, creationId)
+        when (calendar.availability(row, bundle)) {
+            WebCalendar.Availability.AVAILABLE -> Unit
+            WebCalendar.Availability.MISSING_BUNDLE -> return showMessage(R.string.web_calendar_missing_bundle)
+            WebCalendar.Availability.UNSUPPORTED_WEBVIEW -> return showMessage(R.string.web_calendar_unsupported_webview)
+            WebCalendar.Availability.HOSTED_ACCOUNT_REQUIRED -> return showMessage(R.string.web_calendar_needs_hosted_account)
+            WebCalendar.Availability.UNAVAILABLE -> return finish()
         }
-        deleteStaleProfiles()
-        boundAccount = account
-        boundProfile = profile
-        // Saved history belongs to the profile it was made in; for any other account it is dropped.
-        val history = savedInstanceState?.takeIf { it.getString(STATE_PROFILE) == profile }
-        showWebView(bundle, account, profile, history)
+        val profile = calendar.enabledProfile(row, bundle) ?: return finish()
+        boundRow = row
+        boundProfile = profile.name
+        // Saved history belongs to this profile and to the exact row that saved it.
+        val history = savedInstanceState?.takeIf {
+            it.getString(STATE_PROFILE) == profile.name && it.getString(EXTRA_CREATION_ID) == row.creationId
+        }
+        showWebView(bundle, name, profile.name, history)
         AccountManager.get(this).addOnAccountsUpdatedListener(accountsListener, null, false, arrayOf(App.accountType))
         listeningForAccounts = true
     }
@@ -104,14 +108,8 @@ class WebAppActivity : BaseActivity() {
      * again. Runs on every resume and whenever the app's accounts change.
      */
     private fun closeUnlessStillBound() {
-        val account = boundAccount ?: return
-        val bundle = WebAppBundle.load(bundleAssets)
-        val stillBound = bundle != null && accountExists(account) && isHosted(account, bundle) && profileOf(account) == boundProfile
-        if (!stillBound) {
-            boundAccount = null
-            destroyWebView()
-            finish()
-        }
+        val row = boundRow ?: return
+        if (WebCalendar.get().enabledProfile(row)?.name != boundProfile) closeProfile()
     }
 
     override fun onPause() {
@@ -130,6 +128,7 @@ class WebAppActivity : BaseActivity() {
         val view = webView ?: return
         view.saveState(outState)
         outState.putString(STATE_PROFILE, boundProfile)
+        outState.putString(EXTRA_CREATION_ID, boundRow?.creationId)
     }
 
     override fun onDestroy() {
@@ -138,52 +137,19 @@ class WebAppActivity : BaseActivity() {
         super.onDestroy()
     }
 
-    private fun selectedAccount(): Account? = WebAppAccountBinding.selected(
-        AccountManager.get(this).getAccountsByType(App.accountType).toList(),
-        intent.getStringExtra(EXTRA_ACCOUNT),
-    ) { it.name }
-
-    private fun accountExists(account: Account) =
-        AccountManager.get(this).getAccountsByType(App.accountType).contains(account)
-
-    /** Whether the account syncs with the hosted service the bundle talks to. */
-    private fun isHosted(account: Account, bundle: WebAppBundle): Boolean {
-        val server = AccountManager.get(this).getUserData(account, AccountSettings.KEY_URI)
-        return WebAppAccountBinding.isHostedAccount(server, Constants.etebaseServiceUrl, bundle.syncServerOrigin)
-    }
-
-    /** The profile name of an account row, or null when the row has no creation ID. */
-    private fun profileOf(account: Account): String? = WebAppAccountBinding.profileName(
-        account.type, account.name, AccountManager.get(this).getUserData(account, AccountSettings.KEY_CREATION_ID),
-    )
-
-    /**
-     * Deletes the profiles of accounts that are no longer registered. Every
-     * registered account row keeps its profile, whichever account this launch
-     * is for and whether or not that row may open this screen.
-     */
-    private fun deleteStaleProfiles() {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
-        val live = AccountManager.get(this).getAccountsByType(App.accountType).mapNotNull { profileOf(it) }.toSet()
-        val store = ProfileStore.getInstance()
-        for (name in WebAppAccountBinding.staleProfiles(store.allProfileNames, live)) {
-            try {
-                store.deleteProfile(name)
-            } catch (_: IllegalStateException) {
-                // A profile this process has already loaded cannot be deleted; the
-                // first start in a new process deletes it.
-            }
-        }
-    }
-
     @SuppressLint("SetJavaScriptEnabled")
-    private fun showWebView(bundle: WebAppBundle, account: Account, profile: String, savedInstanceState: Bundle?) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
+    private fun showWebView(bundle: WebAppBundle, accountName: String, profile: String, savedInstanceState: Bundle?) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+            return showMessage(R.string.web_calendar_unsupported_webview)
         val policy = WebAppRequestPolicy(bundle.origin, bundle.connectOrigins, bundle.paths)
         val view = WebView(this)
         // Must happen before the view does anything else.
-        ProfileStore.getInstance().getOrCreateProfile(profile)
-        WebViewCompat.setProfile(view, profile)
+        try {
+            WebViewCompat.setProfile(view, profile)
+        } catch (_: RuntimeException) {
+            view.destroy()
+            return showMessage(R.string.web_calendar_unsupported_webview)
+        }
         WebViewCompat.getProfile(view).serviceWorkerController.setServiceWorkerClient(object : ServiceWorkerClient() {
             // The bundle registers no service worker; one that appears anyway gets nothing.
             override fun shouldInterceptRequest(request: WebResourceRequest) = blocked()
@@ -242,6 +208,7 @@ class WebAppActivity : BaseActivity() {
         }
         setContentView(container)
         webView = view
+        WebCalendar.get().attachView(profile, this)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -256,7 +223,7 @@ class WebAppActivity : BaseActivity() {
 
         if (savedInstanceState == null || view.restoreState(savedInstanceState) == null) {
             // The fragment tells the login page which account this view belongs to.
-            view.loadUrl(bundle.originUrl + bundle.startPath + "#android-account=" + Uri.encode(account.name))
+            view.loadUrl(bundle.originUrl + bundle.startPath + "#android-account=" + Uri.encode(accountName))
         }
     }
 
@@ -293,13 +260,20 @@ class WebAppActivity : BaseActivity() {
     private fun destroyWebView() {
         val view = webView ?: return
         webView = null
+        boundProfile?.let { WebCalendar.get().detachView(it, this) }
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
     }
 
-    private fun showMessage(message: String) {
+    internal fun closeProfile() {
+        boundRow = null
+        destroyWebView()
+        finish()
+    }
+
+    private fun showMessage(message: Int) {
         val text = TextView(this)
-        text.text = message
+        text.setText(message)
         text.gravity = Gravity.CENTER
         val padding = (24 * resources.displayMetrics.density).toInt()
         text.setPadding(padding, padding, padding, padding)
@@ -307,13 +281,24 @@ class WebAppActivity : BaseActivity() {
     }
 
     companion object {
-        /** Name of the account to open; without it the device's only account is used. */
-        const val EXTRA_ACCOUNT = "account"
+        private const val EXTRA_ACCOUNT = "account"
+        private const val EXTRA_ACCOUNT_TYPE = "accountType"
+        private const val EXTRA_CREATION_ID = "creationId"
         private const val STATE_PROFILE = "webapp.profile"
+
+        internal fun newIntent(context: Context, account: Account, creationId: String?): Intent =
+            Intent(context, WebAppActivity::class.java)
+                .putExtra(EXTRA_ACCOUNT, account.name)
+                .putExtra(EXTRA_ACCOUNT_TYPE, account.type)
+                .putExtra(EXTRA_CREATION_ID, creationId)
 
         /** Instrumentation seam: tests load a small fixture bundle from their own APK. Null everywhere else. */
         @VisibleForTesting
         @Volatile
         internal var assetsOverride: AssetManager? = null
+            set(value) {
+                check(BuildConfig.DEBUG)
+                field = value
+            }
     }
 }

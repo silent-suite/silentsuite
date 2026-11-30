@@ -31,6 +31,7 @@ notes_class="io.silentsuite.sync.ui.NotesRemovalProcessBoundaryRuntimeTest"
 notes_output="app/build/outputs/androidTest-results/notes-removal-process-boundary"
 upgrade_class="io.silentsuite.sync.AppUpgradeProcessBoundaryRuntimeTest"
 upgrade_output="app/build/outputs/androidTest-results/app-upgrade-boundary"
+web_calendar_class="io.silentsuite.sync.ui.webapp.WebCalendarProcessBoundaryRuntimeTest"
 
 command -v timeout >/dev/null 2>&1
 rm -rf -- "${output}" "${notes_output}" "${upgrade_output}"
@@ -115,7 +116,36 @@ install_times() {
   adb shell dumpsys package "${package}" | tr -d '\r' | grep -E '^\s*(firstInstallTime|lastUpdateTime)=' | sed 's/^\s*//'
 }
 
-# Notes first: the registry's last pair leaves an unreadable registry behind.
+# The profile writer leaves an unanswered choice and a separate confirmed deletion on disk.
+# The reader runs the actual Application startup sweeper in a different process.
+run_web_calendar_step() {
+  local method="$1" transcript
+  terminate_app_process
+  transcript="$(timeout --signal=TERM --kill-after=10s 300s adb shell am instrument -w -r \
+    -e class "${web_calendar_class}#${method}" "${component}")"
+  printf '%s\n' "${transcript}" | tr -d '\r'
+  if ! python3 - "${web_calendar_class}" "${method}" "${transcript}" <<'PY'
+import sys
+class_name, method, transcript = sys.argv[1:]
+lines = [line.strip() for line in transcript.replace("\r", "").splitlines()]
+for field, expected in (("class", class_name), ("test", method)):
+    prefix = f"INSTRUMENTATION_STATUS: {field}="
+    assert {line.removeprefix(prefix) for line in lines if line.startswith(prefix)} == {expected}
+assert [line for line in lines if line.startswith("INSTRUMENTATION_STATUS_CODE: ")] == [
+    "INSTRUMENTATION_STATUS_CODE: 1", "INSTRUMENTATION_STATUS_CODE: 0"]
+assert "INSTRUMENTATION_CODE: -1" in lines and "OK (1 test)" in lines
+PY
+  then
+    adb logcat -d -t 1500 | grep -F 'Web calendar operation failed (' || true
+    return 1
+  fi
+}
+
+run_web_calendar_step recordsAnOpenChoiceAndAConfirmedDeletionBeforeProcessDeath
+run_web_calendar_step nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile
+run_web_calendar_step laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord
+
+# Notes runs before the registry's last pair leaves an unreadable registry behind.
 run_notes_step control controlRemovesTheRowWithASlotMintedInTheSameProcess
 run_notes_step write writerMintsAnAllowanceAndStopsBeforeTheAnswer
 run_notes_step read readerInAFreshProcessIsRefusedWithTheSameVerdictAndFingerprint

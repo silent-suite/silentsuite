@@ -321,6 +321,16 @@
             android:name=".ui.WebViewActivity"
             android:exported="false"
             />
+        <activity
+            android:name=".ui.webapp.WebAppActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:theme="@style/AppTheme.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".ui.webapp.WebCalendarChoiceActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.Material3" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
