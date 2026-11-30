@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { HostedSignupRefusedError, useAuthStore } from '../use-auth-store'
+import { ExistingAccountPasswordError, HostedSignupRefusedError, useAuthStore } from '../use-auth-store'
 
 // Hosted signup pass (contract v2, task-evidence contract.md). The shared JSON
 // fixture was not available when these tests were written; the shapes below
@@ -61,12 +61,34 @@ describe('pass fetch outcomes on hosted signup', () => {
     expect(mocks.logIn).toHaveBeenCalledWith(email, password, undefined)
   })
 
-  it('a wrong password after name-taken shows the existing "account exists" message', async () => {
+  it('a wrong password after name-taken is a typed, unremapped error that writes nothing', async () => {
     passResponses = [billing(409, { code: 'signup-name-taken' })]
     mocks.logIn.mockRejectedValueOnce(sdkError('UnauthorizedError'))
-    await expect(useAuthStore.getState().createEtebaseAccount(email, password, undefined, undefined, intent))
-      .rejects.toThrow('An account with this email already exists. Please log in instead.')
+    const attempt = useAuthStore.getState().createEtebaseAccount(email, password, undefined, undefined, intent)
+    await expect(attempt).rejects.toBeInstanceOf(ExistingAccountPasswordError)
+    await expect(attempt).rejects.toThrow('This email has an account from your earlier signup. Enter the password you chose then.')
+    expect(useAuthStore.getState().error).toBe('This email has an account from your earlier signup. Enter the password you chose then.')
     expect(mocks.signUp).not.toHaveBeenCalled()
+    expect(mocks.session).toBeNull()
+    expect(useAuthStore.getState().pendingSignup?.etebaseAccountReady).toBeUndefined()
+  })
+
+  it('the corrected password then opens the same earlier account', async () => {
+    passResponses = [billing(409, { code: 'signup-name-taken' }), billing(409, { code: 'signup-name-taken' })]
+    mocks.logIn.mockRejectedValueOnce(sdkError('UnauthorizedError'))
+    await expect(useAuthStore.getState().createEtebaseAccount(email, 'WrongPass1', undefined, undefined, intent)).rejects.toBeInstanceOf(ExistingAccountPasswordError)
+    await useAuthStore.getState().createEtebaseAccount(email, password, undefined, undefined, intent)
+    expect(mocks.logIn.mock.calls).toEqual([[email, 'WrongPass1', undefined], [email, password, undefined]])
+    expect(mocks.signUp).not.toHaveBeenCalled()
+    expect(useAuthStore.getState().pendingSignup?.etebaseAccountReady).toBe(true)
+  })
+
+  it.each(['ConflictError', 'PermissionDeniedError', 'NotFoundError'])('a %s from the earlier-account login keeps the "account exists" message', async (name) => {
+    passResponses = [billing(409, { code: 'signup-name-taken' })]
+    mocks.logIn.mockRejectedValueOnce(sdkError(name))
+    const attempt = useAuthStore.getState().createEtebaseAccount(email, password, undefined, undefined, intent)
+    await expect(attempt).rejects.toThrow('An account with this email already exists. Please log in instead.')
+    await expect(attempt).rejects.not.toBeInstanceOf(ExistingAccountPasswordError)
   })
 
   it.each([
