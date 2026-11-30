@@ -244,6 +244,18 @@ def test_callee_binary_uploads_are_suppressed_for_the_dev_caller(callees):
     assert not failures, failures
 
 
+@pytest.mark.parametrize("name", ("test-bridge-linux.yml", "test-bridge-windows.yml", "test-bridge-macos.yml"))
+def test_cli_callees_have_distinct_concurrency_groups(callees, name):
+    # Each callee inherits the same GitHub context from the desktop caller.
+    concurrency = callees[name]["concurrency"]
+    suffix = (
+        "${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)"
+        " || format('run-{0}', github.run_id) }}"
+    )
+    assert concurrency["group"] == f"{Path(name).stem}-{suffix}"
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+
+
 def test_shared_desktop_callees_separate_called_and_standalone_concurrency(yaml, callees, dev_callee):
     documents = {**callees, DEV_CALLEE: dev_callee}
     failures = []
