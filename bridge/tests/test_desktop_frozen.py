@@ -27,6 +27,7 @@ built executable unmodified.
 Runs only in that workflow (SILENTSUITE_REQUIRE_DESKTOP_FROZEN=1); skipped elsewhere.
 """
 
+import importlib.util
 import json
 import os
 import plistlib
@@ -37,6 +38,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -48,6 +50,7 @@ BRIDGE_ROOT = Path(__file__).resolve().parents[1]
 CANONICAL_INPUTS = ("entrypoint_desktop.py", "silentsuite-bridge-desktop.spec")
 REQUIRE_ENV = "SILENTSUITE_REQUIRE_DESKTOP_FROZEN"
 OUT_ENV = "SILENTSUITE_FROZEN_OUT"
+EXTRACTED_ENV = "SILENTSUITE_EXTRACTED_BUNDLE"
 BRAND = "SilentSuite Bridge"
 DESKTOP_LOG_FILENAME = "silentsuite-bridge.log"  # __main__.DESKTOP_LOG_FILENAME
 T0_TIMEOUT = 360
@@ -411,6 +414,143 @@ def test_frozen_app_releases_its_port_and_lock_after_fixture_termination(started
     assert started["stop_outcome"] in ("terminated", "killed"), started["stop_outcome"]
     assert started["returncode"] is not None and started["port_released"] is True, started
     assert started["lock_after"] == "FREE", started
+
+
+@contextmanager
+def _packaged_smoke(executable, root, settings):
+    env = _isolated_env(root)
+    env.update({
+        "SILENTSUITE_DATA_DIR": str(root / "data"),
+        "SILENTSUITE_LISTEN_ADDRESS": "127.0.0.1",
+        "SILENTSUITE_LISTEN_PORT": str(_free_port()),
+        "SILENTSUITE_LOG_FILE": str(root / "app.log"),
+        "SILENTSUITE_PACKAGED_SMOKE": "1",
+        **settings,
+    })
+    with (root / "stderr.log").open("w", encoding="utf-8") as stderr:
+        app = subprocess.Popen([str(executable)], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=stderr)
+        try:
+            yield app
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                try:
+                    app.wait(timeout=STOP_SECONDS)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+                    app.wait(timeout=STOP_SECONDS)
+
+
+def _relink_inspector():
+    path = BRIDGE_ROOT / "dev-build" / "relink_control.py"
+    spec = importlib.util.spec_from_file_location("bridge_relink_smoke", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inspects Linux renderer libraries and xdg-open")
+def test_frozen_linux_renders_with_bundled_libraries_and_opens_external_urls(tmp_path):
+    extracted = os.environ.get(EXTRACTED_ENV)
+    if not extracted:
+        pytest.skip("the renderer test runs on the caller's exact extracted Linux archive")
+    root = Path(extracted).resolve()
+    executable = root / root.name
+    assert executable.is_file(), "the tested bundle does not contain its own executable"
+    inventory = {}
+    for path in (root / "_internal").rglob("*.so*"):
+        if path.is_file():
+            resolved = path.resolve(strict=True)
+            assert resolved.is_relative_to(root), f"bundled library link escapes: {path.name}"
+            inventory.setdefault(path.name, set()).add(resolved)
+    assert "libnss3.so" in inventory, "the bundle lacks the NSS library to use as a renderer witness"
+
+    host_libs = tmp_path / "host-libraries"
+    host_libs.mkdir()
+    open_marker = tmp_path / "xdg-open-ok"
+    launcher = tmp_path / "xdg-open"
+    launcher.write_text(
+        '#!/bin/sh\n'
+        '[ "$1" = "https://docs.silentsuite.io/user-guide/apps/dav-bridge" ] &&\n'
+        '[ "${LD_LIBRARY_PATH-}" = "$SILENTSUITE_SMOKE_HOST_LIBS" ] &&\n'
+        'printf "ok\\n" > "$SILENTSUITE_SMOKE_XDG_OPEN_MARKER"\n',
+        encoding="utf-8",
+    )
+    launcher.chmod(0o700)
+    env = {
+        "LD_LIBRARY_PATH": str(host_libs),
+        "PATH": os.pathsep.join((str(tmp_path), os.environ["PATH"])),
+        "SILENTSUITE_SMOKE_HOST_LIBS": str(host_libs),
+        "SILENTSUITE_SMOKE_XDG_OPEN_MARKER": str(open_marker),
+    }
+    inspector = _relink_inspector()
+    mapped = set()
+    with _packaged_smoke(executable, tmp_path, env) as app:
+        deadline = time.monotonic() + STARTUP_SECONDS
+        while app.poll() is None and time.monotonic() < deadline:
+            stderr = _read(tmp_path / "stderr.log") or ""
+            assert "error while loading shared libraries" not in stderr, stderr[-1600:]
+            if "Packaged smoke rendered the dashboard" in (_read(tmp_path / "app.log") or ""):
+                for pid, paths in inspector._modules(app.pid).items():
+                    try:
+                        child = Path(f"/proc/{pid}/exe").readlink()
+                    except OSError:
+                        continue
+                    if pid == app.pid or child.name != "QtWebEngineProcess":
+                        continue
+                    assert child.is_relative_to(root), "QtWebEngineProcess must run from the tested bundle"
+                    for path in paths:
+                        name = Path(path.removesuffix(" (deleted)")).name
+                        if name in inventory:
+                            assert Path(path).resolve() in inventory[name], (
+                                f"QtWebEngineProcess mapped a host copy of bundled {name}: {path}"
+                            )
+                            mapped.add(name)
+                if "libnss3.so" in mapped and _read(open_marker) == "ok":
+                    break
+            time.sleep(0.25)
+        assert app.poll() is None, "the packaged desktop exited during the renderer check"
+        assert "Packaged smoke rendered the dashboard" in (_read(tmp_path / "app.log") or "")
+        assert "libnss3.so" in mapped, f"no bundled NSS witness in a live QtWebEngineProcess: {sorted(mapped)}"
+        assert _read(open_marker) == "ok", "xdg-open did not run with the restored host library environment"
+    assert "error while loading shared libraries" not in (_read(tmp_path / "stderr.log") or "")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows bundle must use Schannel")
+def test_frozen_windows_uses_schannel_for_verified_tls(canonical, tmp_path):
+    bundle = canonical["bundle"]
+    assert bundle is not None, "the frozen bundle is missing"
+    ca, key, cert = (tmp_path / name for name in ("ca.pem", "server.key", "server.pem"))
+    extensions = tmp_path / "server.ext"
+    extensions.write_text("subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n", encoding="ascii")
+    commands = [
+        ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Bridge CI root",
+         "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", "ca.key", "-out", ca.name],
+        ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1",
+         "-keyout", key.name, "-out", "server.csr"],
+        ["x509", "-req", "-in", "server.csr", "-CA", ca.name, "-CAkey", "ca.key", "-CAcreateserial",
+         "-days", "2", "-extfile", extensions.name, "-out", cert.name],
+    ]
+    for command in commands:
+        subprocess.run(["openssl", *command], cwd=tmp_path, check=True, capture_output=True, timeout=30)
+    env = {
+        "SILENTSUITE_BRIDGE_SSL": "1",
+        "SILENTSUITE_BRIDGE_SSL_CERT": str(cert),
+        "SILENTSUITE_BRIDGE_SSL_KEY": str(key),
+        "SILENTSUITE_PACKAGED_SMOKE_CA": str(ca),
+    }
+    marker = "Packaged smoke TLS established with schannel"
+    with _packaged_smoke(bundle["exe"], tmp_path, env) as app:
+        deadline = time.monotonic() + STARTUP_SECONDS
+        while app.poll() is None and time.monotonic() < deadline:
+            log = _read(tmp_path / "app.log") or ""
+            if "Packaged smoke TLS" in log:
+                break
+            time.sleep(0.25)
+        log = _read(tmp_path / "app.log") or ""
+        assert any(line.endswith(marker) for line in log.splitlines()), (
+            f"the frozen app did not verify the local TLS server with Schannel: {log[-1800:]}"
+        )
 
 
 def test_frozen_desktop_refuses_the_updater_without_side_effects(canonical, tmp_path):

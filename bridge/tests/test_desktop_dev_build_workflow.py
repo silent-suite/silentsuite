@@ -386,9 +386,13 @@ def test_dev_caller_gates_and_reverifies_the_archive(caller):
                    "bridge/dev-build/notices/policy.json"):
         assert needed in gate, needed
     archive = steps["archive"]["run"]
-    for needed in ("archive_texts.py build-info", "archive_texts.py verify"):
+    renderer_test = "test_frozen_linux_renders_with_bundled_libraries_and_opens_external_urls"
+    for needed in ("archive_texts.py build-info", "archive_texts.py verify", renderer_test,
+                   'SILENTSUITE_EXTRACTED_BUNDLE="$RUNNER_TEMP/pkg/check/$bundle_name"'):
         assert needed in archive, needed
-    assert archive.index("archive_texts.py build-info") < archive.index("archive_texts.py verify")
+    assert archive.index("archive_texts.py build-info") < archive.index("archive_texts.py verify") < archive.index(
+        renderer_test
+    )
 
 
 def test_dev_caller_qualifies_the_exact_package_by_relinking_before_upload(caller):

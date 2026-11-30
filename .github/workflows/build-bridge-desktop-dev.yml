@@ -136,6 +136,17 @@ jobs:
             --platforms linux-x86_64,windows-x86_64 --dir "$dir" \
             --application "$dir/silentsuite-bridge-$GITHUB_SHA.tar.gz" --git-sha "$GITHUB_SHA" \
             --artifact "bridge-desktop-dev-sources-$GITHUB_SHA" --out "$dir/source-verification.json"
+          # The same genuine source and bundle already passed verification with the 3.12 signer.
+          cpython="$dir/Python-3.12.16.tar.xz"
+          test -s "$cpython"
+          test -s "$cpython.sigstore"
+          if python -m sigstore verify identity --bundle "$cpython.sigstore" \
+            --cert-identity pablogsal@python.org --cert-oidc-issuer https://accounts.google.com "$cpython" \
+            > "$RUNNER_TEMP/sigstore-old-signer.log" 2>&1; then
+            echo "::error::The 3.12 source signature accepted the old 3.10 signer"
+            exit 1
+          fi
+          grep -F "Certificate's SANs do not match" "$RUNNER_TEMP/sigstore-old-signer.log"
           # gzip keeps the receipt well under the 128 KiB limit of one environment string downstream.
           echo "receipt=$(gzip -9n < "$dir/source-verification.json" | base64 -w0)" >> "$GITHUB_OUTPUT"
 
@@ -332,6 +343,11 @@ jobs:
           fi
           python bridge/dev-build/archive_texts.py verify --build-info "$RUNNER_TEMP/pkg/check/BUILD-INFO.json" \
             --bundle "$RUNNER_TEMP/pkg/check/$bundle_name"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            (cd bridge && SILENTSUITE_EXTRACTED_BUNDLE="$RUNNER_TEMP/pkg/check/$bundle_name" \
+              xvfb-run -a -s "-screen 0 1280x800x24" python -m pytest tests/test_desktop_frozen.py \
+              -k test_frozen_linux_renders_with_bundled_libraries_and_opens_external_urls -v -p no:cacheprovider)
+          fi
           (cd "$RUNNER_TEMP/pkg/out" && sha256sum "$base".* | tee SHA256SUMS)
 
       # Q7 on the exact archive written above (assessment.r2.md section 4). The qtbase

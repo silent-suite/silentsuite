@@ -426,12 +426,28 @@ def run_desktop(*, build_configuration, start_workers, serve, ipc=None, backgrou
         if attribute is not None:
             settings.setAttribute(attribute, False)
 
-    def on_new_window(request):
-        url = request.requestedUrl()
+    def open_external(url):
         if is_allowed_external(url.toString()):
             QDesktopServices.openUrl(url)
 
-    page.newWindowRequested.connect(on_new_window)
+    page.newWindowRequested.connect(lambda request: open_external(request.requestedUrl()))
+
+    # The package's CI launch observes the real view and desktop-services path.
+    packaged_smoke = getattr(sys, "frozen", False) and os.environ.get("SILENTSUITE_PACKAGED_SMOKE") == "1"
+    if packaged_smoke and sys.platform == "linux":
+        def inspect_dashboard(ok):
+            if not ok or not window.isVisible() or page.url().path() != "/.web":
+                return
+
+            def rendered(has_dashboard):
+                if has_dashboard is True:
+                    logger.info("Packaged smoke rendered the dashboard")
+                    open_external(QUrl("https://docs.silentsuite.io/user-guide/apps/dav-bridge"))
+
+            page.runJavaScript("document.title === 'SilentSuite Bridge' && !!document.getElementById('syncNowBtn')",
+                               rendered)
+
+        view.loadFinished.connect(inspect_dashboard)
 
     registry = get_registry()
     server_errors = []
@@ -461,12 +477,39 @@ def run_desktop(*, build_configuration, start_workers, serve, ipc=None, backgrou
     server_thread = threading.Thread(target=serve_bridge, name="silentsuite-bridge-server", daemon=True)
     outcome = {"code": 0, "deadline": time.monotonic() + _DASHBOARD_DEADLINE_SECONDS}
 
+    def inspect_windows_tls(url):
+        from PySide6.QtNetwork import QSslCertificate, QSslSocket
+
+        ca_path = os.environ.get("SILENTSUITE_PACKAGED_SMOKE_CA")
+        if url.scheme() != "https" or not ca_path:
+            return
+        certificates = QSslCertificate.fromPath(ca_path)
+        if len(certificates) != 1:
+            logger.error("Packaged smoke TLS expected one certificate authority")
+            return
+        connection = QSslSocket(view)
+        ssl_config = connection.sslConfiguration()
+        ssl_config.setCaCertificates(certificates)
+        connection.setSslConfiguration(ssl_config)
+        connection.setPeerVerifyMode(QSslSocket.PeerVerifyMode.VerifyPeer)
+
+        def encrypted():
+            logger.info("Packaged smoke TLS established with %s", QSslSocket.activeBackend())
+            connection.disconnectFromHost()
+
+        connection.encrypted.connect(encrypted)
+        connection.sslErrors.connect(lambda _errors: logger.error("Packaged smoke TLS verification failed"))
+        connection.connectToHostEncrypted(url.host(), url.port())
+
     def show_dashboard_when_bound():
         url = registry.dashboard_url(config.SSL_ENABLED)
         if url is not None:
             poll.stop()
             policy.bind(url)
-            view.load(QUrl(url))
+            dashboard = QUrl(url)
+            view.load(dashboard)
+            if packaged_smoke and sys.platform == "win32":
+                inspect_windows_tls(dashboard)
             return
         if server_errors or registry.is_stopped or time.monotonic() > outcome["deadline"]:
             poll.stop()

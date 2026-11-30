@@ -17,6 +17,8 @@ CLI:
 Rules (each fails closed):
 - schema_version 1 for facts and policy; a present "admitted" must be true; a policy
   "platform" must equal facts["platform"];
+- a CPython source row must match the observed interpreter patch and the reviewed
+  bundled runtime library for that platform;
 - distributions: listed, exact version, allowed licence; each vendor licence/notice
   file recorded with text and SHA256 and preserved under NOTICES/ with identical
   bytes (by hash, not by filename); no declared licence file missing; no duplicates;
@@ -169,6 +171,45 @@ class _Check:
         if "platform" in self.policy and self.facts.get("platform") != self.policy["platform"]:
             self.fail(f"facts platform {self.facts.get('platform')!r} is not the policy platform "
                       f"{self.policy['platform']!r}")
+
+    def cpython_runtime(self) -> None:
+        rows = [row for row in self.policy.get("source_archives") or [] if row.get("name") == "cpython"]
+        paths = {rule.get("pattern") for rule in self.policy.get("runtime_files") or []
+                 if rule.get("owner") == "CPython" and isinstance(rule.get("pattern"), str)}
+        if not rows and not any(re.fullmatch(r"_internal/(?:libpython3\.\d+\.so\.1\.0|python3\d+\.dll)", path)
+                                for path in paths):
+            return  # Generic policies without a CPython runtime have no CPython source to bind.
+        if len(rows) != 1:
+            self.fail("CPython requires exactly one corresponding source archive")
+            return
+        row = rows[0]
+        version = row.get("version")
+        patch = re.fullmatch(r"(3)\.(\d+)\.\d+", version) if isinstance(version, str) else None
+        if patch is None or row.get("file") != f"Python-{version}.tar.xz":
+            self.fail("invalid CPython source version or archive name")
+            return
+        platform = self.facts.get("platform")
+        major, minor = patch.groups()
+        if platform == "linux-x86_64":
+            runtime = f"_internal/libpython{major}.{minor}.so.1.0"
+            sys_platform = "linux"
+        elif platform == "windows-x86_64":
+            runtime = f"_internal/python{major}{minor}.dll"
+            sys_platform = "win32"
+        else:
+            self.fail("CPython source archive has no supported bundle platform")
+            return
+        observed = (self.facts.get("observations") or {}).get("python")
+        expected = {"version": version, "implementation": "cpython", "platform": sys_platform}
+        if not isinstance(observed, dict) or any(observed.get(key) != value for key, value in expected.items()):
+            self.fail(f"observed CPython identity {observed!r} does not match the source archive {expected!r}")
+        origin = (self.facts.get("file_origins") or {}).get(runtime) or {}
+        bundle_paths = {entry.get("path") for entry in self.facts.get("bundle_files") or []}
+        if (origin.get("class") != "interpreter-runtime" or runtime not in bundle_paths
+                or runtime not in (self.facts.get("unmapped_files") or [])):
+            self.fail(f"CPython runtime {runtime} was not observed from the build interpreter")
+        if runtime not in paths:
+            self.fail(f"CPython runtime {runtime} has no exact reviewed file rule")
 
     def distributions(self) -> None:
         listed = {_norm(name): (name, rule) for name, rule in (self.policy.get("distributions") or {}).items()}
@@ -434,6 +475,7 @@ class _Check:
 
     def run(self) -> list[str]:
         self.identity()
+        self.cpython_runtime()
         self.distributions()
         self.runtime_files()
         self.runtime_modules()

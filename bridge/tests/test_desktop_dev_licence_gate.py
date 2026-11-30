@@ -205,6 +205,46 @@ def test_gate_passes_only_a_complete_synthetic_fixture(gate, tmp_path):
     assert gate.check(_facts(), _policy(), archive, sources) == []
 
 
+@pytest.mark.parametrize(
+    "platform, version, sys_platform, runtime",
+    [
+        ("linux-x86_64", "3.12.16", "linux", "_internal/libpython3.12.so.1.0"),
+        ("windows-x86_64", "3.12.10", "win32", "_internal/python312.dll"),
+    ],
+)
+def test_gate_binds_cpython_source_to_the_measured_runtime(gate, tmp_path, platform, version, sys_platform, runtime):
+    archive, sources = _archive(tmp_path)
+    policy = _policy()
+    facts = _facts()
+    facts["platform"] = policy["platform"] = platform
+    facts["bundle_files"][1]["path"] = runtime
+    facts["unmapped_files"] = [runtime]
+    facts["file_origins"] = {runtime: {"class": "interpreter-runtime"}}
+    facts["observations"] = {"python": {"version": version, "implementation": "cpython", "platform": sys_platform}}
+    policy["runtime_files"][0]["pattern"] = runtime
+    source = f"Python-{version}.tar.xz"
+    policy["source_archives"].append(
+        {"name": "cpython", "version": version, "file": source, "sha256": _sha(SOURCE_BYTES)}
+    )
+    (sources / source).write_bytes(SOURCE_BYTES)
+    assert gate.check(facts, policy, archive, sources) == []
+
+    observed = facts["observations"]["python"]
+    for identity in ({}, {**observed, "version": "3.12.9"}, {**observed, "implementation": "pypy"}):
+        facts["observations"]["python"] = identity
+        assert any("observed CPython identity" in failure for failure in gate.check(facts, policy, archive, sources))
+    del facts["observations"]
+    assert any("observed CPython identity" in failure for failure in gate.check(facts, policy, archive, sources))
+
+    facts["observations"] = {"python": observed}
+    facts["file_origins"][runtime]["class"] = "unknown"
+    assert any("was not observed from the build interpreter" in failure
+               for failure in gate.check(facts, policy, archive, sources))
+    policy["source_archives"].pop()
+    assert any("exactly one corresponding source archive" in failure
+               for failure in gate.check(facts, policy, archive, sources))
+
+
 def _mutations():
     def drop_notice(facts, policy, archive, sources):
         (archive / "NOTICES" / "GPL-3.0.txt").unlink()
