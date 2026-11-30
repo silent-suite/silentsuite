@@ -1,7 +1,24 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
-import { contentSecurityPolicy, inlineScriptHashes, isBundledPath, urlPathFor } from './bundle-contract.mjs'
+import { contentSecurityPolicy, hasStaticJavaScriptAttribution, inlineScriptHashes, isBundledPath, NEXT_NOMODULE_SHA256, urlPathFor } from './bundle-contract.mjs'
+
+test('bundled scripts need module sources or a matching explicit attribution', () => {
+  const chunk = '/_next/static/chunks/1-123abc.js'
+  const polyfills = '/_next/static/chunks/polyfills-123abc.js'
+  const runtime = '/_next/static/chunks/webpack-123abc.js'
+  const manifest = '/_next/static/android-bundle/_buildManifest.js'
+  assert.equal(hasStaticJavaScriptAttribution(chunk, {}), false)
+  assert.equal(hasStaticJavaScriptAttribution(chunk, { attribution: { source: 'webpack-chunk', resources: 0 } }), false)
+  assert.equal(hasStaticJavaScriptAttribution(chunk, { attribution: { source: 'webpack-chunk', resources: 1 } }), true)
+  assert.equal(hasStaticJavaScriptAttribution(chunk, { attribution: { source: 'webpack-runtime' } }), false)
+  assert.equal(hasStaticJavaScriptAttribution(runtime, {}), false)
+  assert.equal(hasStaticJavaScriptAttribution(runtime, { attribution: { source: 'webpack-runtime' } }), true)
+  const nextPolyfills = { sha256: NEXT_NOMODULE_SHA256, attribution: { source: 'next-nomodule' } }
+  assert.equal(hasStaticJavaScriptAttribution(polyfills, nextPolyfills), true)
+  assert.equal(hasStaticJavaScriptAttribution(polyfills, { ...nextPolyfills, sha256: 'different' }), false)
+  assert.equal(hasStaticJavaScriptAttribution(manifest, { attribution: { source: 'next-generated-manifest' } }), true)
+})
 
 test('only the login and calendar pages are bundled', () => {
   for (const kept of ['index.html', 'index.txt', '404.html', '404/index.html', 'login/index.html', 'login/index.txt', 'calendar/index.html', 'favicon.ico', 'logo-shield.svg', 'manifest.json']) {

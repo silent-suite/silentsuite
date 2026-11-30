@@ -395,9 +395,7 @@ def test_dependency_gate_is_exactly_specified(candidate):
 
 
 def test_build_pr_uses_the_preinstalled_python_strategy(candidate):
-    """build-pr sets up no Python and installs no packages; its helpers run as
-    `python3 scripts/...` on the runner's preinstalled interpreter. This does not
-    pin or prove one interpreter version: hosted CI must run every helper."""
+    """build-pr uses the runner's preinstalled Python and reviewed helper paths."""
     job = candidate["jobs"]["build-pr"]
     steps = job["steps"]
     assert [step.get("name") for step in steps if _uses(step).startswith(SETUP_PYTHON)] == []
@@ -409,7 +407,9 @@ def test_build_pr_uses_the_preinstalled_python_strategy(candidate):
     ]
     assert [line for line in operative if any(marker in line for marker in STATIC_PROVISIONING_MARKERS)] == []
     invocations = _python_invocations(job)
-    assert invocations and all(line.startswith("python3 scripts/") for line in invocations), invocations
+    bundle_verifier = "python3 ../scripts/verify-android-build-reproducibility.py \\"
+    assert invocations.count(bundle_verifier) == 1, invocations
+    assert all(line.startswith("python3 scripts/") or line == bundle_verifier for line in invocations), invocations
 
 
 def test_release_unsigned_build_shares_the_preinstalled_python_strategy():
@@ -635,7 +635,7 @@ def test_only_android_build_inputs_start_the_build_jobs(candidate):
 
     detect = next(step for step in jobs[CHANGES_JOB]["steps"] if step.get("id") == "detect")["run"]
     assert "-- android .github/workflows/build-android.yml" in detect
-    # Debug builds package the web bundle, so the web app and its install inputs build too.
+    # Both variants package the web bundle, so the web app and its install inputs build too.
     assert "apps/web packages patches package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc" in detect
     assert jobs[CHANGES_JOB]["outputs"] == {"android": "${{ steps.detect.outputs.android }}"}
     assert jobs[CHANGES_JOB]["permissions"] == {"contents": "read"}
@@ -654,6 +654,8 @@ def test_only_android_build_inputs_start_the_build_jobs(candidate):
         ("patches/example.patch", "true"),
         ("pnpm-lock.yaml", "true"),
         (".npmrc", "true"),
+        ("LICENSE", "true"),
+        ("scripts/verify-android-build-reproducibility.py", "true"),
         ("apps/docs/index.md", "false"),
         ("docs/android/notes.md", "false"),
         (".github/workflows/ci.yml", "false"),

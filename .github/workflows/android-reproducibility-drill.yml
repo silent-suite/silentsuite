@@ -111,12 +111,16 @@ jobs:
         working-directory: android
         run: scripts/build-conscrypt-android-r28.sh
 
-      - name: Build the unsigned release APK
+      - name: Build the reproducible web bundle
+        working-directory: ${{ github.workspace }}
+        run: bash android/scripts/build-web-bundle.sh
+
+      - name: Build the unsigned release APK and AAB
         working-directory: android
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon \
+          ./gradlew assembleRelease bundleRelease --no-daemon \
             -PrequireEtebase16Kb=true \
             -PrequireConscryptR28=true \
             -PrequireReproducibleJdk=true
@@ -131,7 +135,8 @@ jobs:
             || { echo "expected exactly one unsigned APK, found ${#built[@]}" >&2; exit 1; }
           mkdir -p build/drill-ubuntu
           cp "${built[0]}" build/drill-ubuntu/app-release-unsigned.apk
-          sha256sum build/drill-ubuntu/app-release-unsigned.apk
+          cp app/build/outputs/bundle/release/app-release.aab build/drill-ubuntu/app-release.aab
+          sha256sum build/drill-ubuntu/app-release-unsigned.apk build/drill-ubuntu/app-release.aab
 
       - name: Publish the Ubuntu build to the drill comparison
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -238,6 +243,19 @@ jobs:
         shell: bash
         run: scripts/build-conscrypt-android-r28.sh
 
+      - name: Build the reproducible web bundle
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_home="$(mktemp -d)"
+          trap 'rm -rf -- "$build_home"' EXIT
+          chown nobody:nogroup "$build_home"
+          install -d -o nobody -g nogroup apps/web/android-bundle/dist
+          runuser -u nobody -- env HOME="$build_home" \
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
+            bash android/scripts/build-web-bundle.sh
+
       - name: Build the unsigned release APK
         working-directory: android
         shell: bash
@@ -260,6 +278,7 @@ jobs:
             || { echo "expected exactly one rebuilt APK, found ${#rebuilt[@]}" >&2; exit 1; }
           mkdir -p build/fdroid-rebuild
           cp "${rebuilt[0]}" build/fdroid-rebuild/app-release-unsigned.apk
+          cp -a ../apps/web/android-bundle/dist/webapp build/fdroid-rebuild/
           sha256sum build/fdroid-rebuild/app-release-unsigned.apk
 
       - name: Publish the independent rebuild to the drill comparison
@@ -307,6 +326,8 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/verify-android-build-reproducibility.py" \
             --reference "$GITHUB_WORKSPACE/ubuntu-build/app-release-unsigned.apk" \
             --candidate "$GITHUB_WORKSPACE/fdroid-rebuild/app-release-unsigned.apk" \
+            --aab "$GITHUB_WORKSPACE/ubuntu-build/app-release.aab" \
+            --web-bundle "$GITHUB_WORKSPACE/fdroid-rebuild/webapp" \
             --report "$GITHUB_WORKSPACE/reproducibility/drill-verdict.json"
 
       - name: Upload the drill verdict

@@ -115,6 +115,15 @@ jobs:
           bash scripts/build-conscrypt-android-r28.sh
       - name: Provision the pinned release JDK (release builds require it)
         run: bash scripts/reproducible-build-contract.sh provision-jdk
+      - name: Build the web bundle when the checked-out ref provides the helper
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          # Older releases predate the bundle. The candidate's Gradle build
+          # still fails if its required bundle is missing or stale.
+          if [[ -f android/scripts/build-web-bundle.sh ]]; then
+            bash android/scripts/build-web-bundle.sh
+          fi
       - name: Build the release variant (unsigned)
         run: |
           set -euo pipefail

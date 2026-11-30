@@ -22,6 +22,7 @@
 #
 #   reproducible-build-contract.sh print          dump the pinned contract
 #   reproducible-build-contract.sh provision-jdk  install and verify the JDK
+#   reproducible-build-contract.sh provision-node install and verify Node and pnpm in a fresh tools directory
 #   reproducible-build-contract.sh github-env     append JAVA_HOME/PATH to $GITHUB_ENV
 
 set -euo pipefail
@@ -218,6 +219,37 @@ ss_provision_release_jdk() {
   printf '%s\n' "$SILENTSUITE_RELEASE_JDK_HOME"
 }
 
+# Called from the copied workspace by the unprivileged bundle producer. Never
+# use a cached installation or resolve a different pnpm from the npm registry.
+ss_provision_release_node() {
+  local tools="${1:?fresh tool directory required}"
+  local version=22.23.5
+  local archive="node-v${version}-linux-x64.tar.xz"
+  local node_dir="$tools/${archive%.tar.xz}"
+  [[ "$(uname -s)-$(uname -m)" == Linux-x86_64 ]] || ss_die "no pinned bundle toolchain for this host"
+  [[ "$EUID" != 0 ]] || ss_die "run Node provisioning as an unprivileged user"
+  mkdir -m 700 -- "$tools"
+  curl --fail --location --silent --show-error --retry 3 \
+    "https://nodejs.org/dist/v${version}/$archive" --output "$tools/$archive"
+  printf '%s  %s\n' cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8 \
+    "$tools/$archive" | sha256sum --check --strict >&2
+  tar -xJf "$tools/$archive" -C "$tools"
+  [[ "$("$node_dir/bin/node" --version)" == "v$version" ]] || ss_die "unexpected pinned Node version"
+
+  local pnpm_release
+  pnpm_release="$("$node_dir/bin/node" -p 'require("./package.json").packageManager')"
+  [[ "$pnpm_release" == pnpm@10.34.9 ]] || ss_die "update the pnpm archive checksum for $pnpm_release"
+  curl --fail --location --silent --show-error --retry 3 \
+    "https://registry.npmjs.org/pnpm/-/pnpm-${pnpm_release#pnpm@}.tgz" --output "$tools/pnpm.tgz"
+  printf '%s  %s\n' 7e8a946108e7baab119e51d27c24d6178b46545422643dbc91e34e2f1ee32e0f \
+    "$tools/pnpm.tgz" | sha256sum --check --strict >&2
+  tar -xzf "$tools/pnpm.tgz" -C "$tools"
+  ln -s "$tools/package/bin/pnpm.cjs" "$node_dir/bin/pnpm"
+  [[ "$(PATH="$node_dir/bin:$PATH" pnpm --version)" == "${pnpm_release#pnpm@}" ]] \
+    || ss_die "unexpected pinned pnpm version"
+  printf '%s\n' "$node_dir/bin"
+}
+
 # Put CARGO_HOME and RUSTUP_HOME at their canonical paths, overriding whatever
 # the environment set. Exported rather than returned: every cargo and rustup
 # invocation that follows has to see them, including the ones cargo spawns.
@@ -260,6 +292,9 @@ EOF
       ;;
     provision-jdk)
       ss_provision_release_jdk
+      ;;
+    provision-node)
+      ss_provision_release_node "${2:-}"
       ;;
     github-env)
       ss_provision_release_jdk >/dev/null

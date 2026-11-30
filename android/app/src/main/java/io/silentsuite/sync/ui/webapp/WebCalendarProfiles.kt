@@ -38,6 +38,7 @@ internal data class WebCalendarProfile(
 internal data class WebCalendarLedger(
     val lastGeneration: Long = 0,
     val profiles: List<WebCalendarProfile> = emptyList(),
+    val legacyProfilesAdopted: Boolean = false,
 )
 
 internal data class WebCalendarOffer(val profileName: String, val generation: Long, val keptCount: Long) {
@@ -93,9 +94,9 @@ internal class WebCalendarProfiles(
         val name = WebAppAccountBinding.profileName(row.type, row.name, row.creationId, generation) ?: return false
         val profile = WebCalendarProfile(name, row, generation, WebCalendarProfileState.ACTIVE)
         // A crash after this write leaves a recoverable record. No view can open without consent.
-        save(WebCalendarLedger(generation, ledger.profiles + profile))
+        save(ledger.copy(lastGeneration = generation, profiles = ledger.profiles + profile))
         if (writeConsentFor(profile)) return true
-        save(WebCalendarLedger(generation, ledger.profiles))
+        save(ledger.copy(lastGeneration = generation))
         return false
     }
 
@@ -117,10 +118,14 @@ internal class WebCalendarProfiles(
     @Synchronized
     fun reconcileAtStart(
         bundlePresent: Boolean,
-        profileNames: Collection<String>?,
+        allowLegacyAdoption: Boolean = bundlePresent,
+        readProfileNames: () -> Collection<String>?,
         deleteProfile: (String) -> Unit,
     ) {
         val ledger = read()
+        val adoptLegacy = allowLegacyAdoption && !ledger.legacyProfilesAdopted
+        val profileNames = if (adoptLegacy || ledger.profiles.any { it.state == WebCalendarProfileState.DELETE })
+            readProfileNames() else null
         val rows = accounts.identities()
         val restored = ledger.profiles.map { it.restoreChoice() }.map { profile ->
             val owner = profile.owner
@@ -130,7 +135,7 @@ internal class WebCalendarProfiles(
         }.toMutableList()
         var generation = ledger.lastGeneration
         val legacyOwners = rows.associateBy { WebAppAccountBinding.profileName(it.type, it.name, it.creationId) }
-        for (name in profileNames.orEmpty()) {
+        for (name in if (adoptLegacy) profileNames.orEmpty() else emptyList()) {
             if (!WebAppAccountBinding.legacyProfile.matches(name) || restored.any { it.name == name }) continue
             val owner = legacyOwners[name]
             // A generation already bound to this row takes precedence. Preserve both on disk.
@@ -138,7 +143,11 @@ internal class WebCalendarProfiles(
             generation = Math.incrementExact(generation)
             restored += WebCalendarProfile(name, unclaimedOwner, generation, WebCalendarProfileState.KEPT, keptCount = 1)
         }
-        val reconciled = WebCalendarLedger(generation, restored)
+        val reconciled = ledger.copy(
+            lastGeneration = generation,
+            profiles = restored,
+            legacyProfilesAdopted = ledger.legacyProfilesAdopted || (adoptLegacy && profileNames != null),
+        )
         if (reconciled != ledger) save(reconciled)
 
         for (row in rows) {

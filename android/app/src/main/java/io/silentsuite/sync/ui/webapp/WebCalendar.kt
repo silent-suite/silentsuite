@@ -32,8 +32,7 @@ internal class WebCalendar private constructor(private val context: Context) {
     }
 
     private val manager = AccountManager.get(context)
-    private val ledgerPath = File(context.noBackupFilesDir, "web_profiles")
-    private val ledger = WebCalendarLedgerFile(ledgerPath)
+    private val ledger = WebCalendarLedgerFile(File(context.noBackupFilesDir, "web_profiles"))
     private val views = mutableMapOf<String, MutableSet<WebAppActivity>>()
     private val accounts = object : WebCalendarProfiles.Accounts {
         override fun identities() = manager.getAccountsByType(App.accountType).mapNotNull { account ->
@@ -161,13 +160,17 @@ internal class WebCalendar private constructor(private val context: Context) {
     private fun start() {
         webCalendarOperation(Unit) {
             val bundlePresent = bundle() != null
-            val inspectProfiles = bundlePresent || BuildConfig.DEBUG || ledgerPath.exists()
-            val names = webCalendarOperation<Set<String>?>(null) {
-                if (inspectProfiles && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
-                    ProfileStore.getInstance().allProfileNames.toSet()
-                else null
-            }
-            profiles.reconcileAtStart(bundlePresent, names) { name ->
+            profiles.reconcileAtStart(
+                bundlePresent,
+                allowLegacyAdoption = bundlePresent || BuildConfig.DEBUG,
+                readProfileNames = {
+                    webCalendarOperation<Set<String>?>(null) {
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+                            ProfileStore.getInstance().allProfileNames.toSet()
+                        else null
+                    }
+                },
+            ) { name ->
                 // WebViews cannot have loaded a profile in this process yet.
                 webCalendarOperation<Unit>(Unit) {
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
