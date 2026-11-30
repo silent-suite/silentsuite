@@ -12,10 +12,22 @@ module.exports = {
         function collect(module) {
           const resource = module.nameForCondition?.()
           if (resource && path.isAbsolute(resource)) resources.add(resource)
+          // Next's virtual entry modules have no resource file. Their entry
+          // loaders are the sources of the code they emit.
+          else for (const { loader } of module.loaders ?? []) {
+            if (path.isAbsolute(loader) && /\/(next-flight-client-entry-loader|next-client-pages-loader)\.js$/.test(loader)) {
+              resources.add(loader)
+            }
+          }
           for (const nested of module.modules ?? []) collect(nested)
         }
         for (const module of compilation.chunkGraph.getChunkModulesIterable(chunk)) collect(module)
-        for (const file of chunk.files) sources[file] = [...resources]
+        for (const file of chunk.files) {
+          sources[file] = {
+            resources: [...resources],
+            runtime: chunk.hasRuntime() && compilation.chunkGraph.getNumberOfRuntimeModules(chunk) > 0,
+          }
+        }
       }
       writeFileSync(path.join(compiler.outputPath, 'android-bundle-sources.json'), JSON.stringify(sources))
     })

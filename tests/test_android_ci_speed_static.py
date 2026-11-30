@@ -395,9 +395,7 @@ def test_dependency_gate_is_exactly_specified(candidate):
 
 
 def test_build_pr_uses_the_preinstalled_python_strategy(candidate):
-    """build-pr sets up no Python and installs no packages; its helpers run as
-    `python3 scripts/...` on the runner's preinstalled interpreter. This does not
-    pin or prove one interpreter version: hosted CI must run every helper."""
+    """build-pr uses the runner's preinstalled Python and reviewed helper paths."""
     job = candidate["jobs"]["build-pr"]
     steps = job["steps"]
     assert [step.get("name") for step in steps if _uses(step).startswith(SETUP_PYTHON)] == []
@@ -409,7 +407,9 @@ def test_build_pr_uses_the_preinstalled_python_strategy(candidate):
     ]
     assert [line for line in operative if any(marker in line for marker in STATIC_PROVISIONING_MARKERS)] == []
     invocations = _python_invocations(job)
-    assert invocations and all(line.startswith("python3 scripts/") for line in invocations), invocations
+    bundle_verifier = "python3 ../scripts/verify-android-build-reproducibility.py \\"
+    assert invocations.count(bundle_verifier) == 1, invocations
+    assert all(line.startswith("python3 scripts/") or line == bundle_verifier for line in invocations), invocations
 
 
 def test_release_unsigned_build_shares_the_preinstalled_python_strategy():

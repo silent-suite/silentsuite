@@ -64,11 +64,9 @@ function packageBundle() {
   mkdirSync(path.join(distDir, 'files'), { recursive: true })
 
   const files = {}
-  const bundledPaths = new Set()
   let bytes = 0
   for (const relative of walk(exportDir)) {
     if (!isBundledPath(relative)) continue
-    bundledPaths.add(relative)
     const extension = path.extname(relative).toLowerCase()
     const contentType = CONTENT_TYPES[extension]
     if (!contentType) throw new Error(`no content type for bundled file ${relative}`)
@@ -95,6 +93,9 @@ function packageBundle() {
     if (!files[prefix]) throw new Error(`the export has no page for ${prefix}`)
   }
 
+  const { notices, javaScriptAttribution } = thirdPartyNotices(webRoot, files)
+  for (const [urlPath, attribution] of javaScriptAttribution) files[urlPath].attribution = attribution
+
   const manifest = {
     schemaVersion: 1,
     inputStamp: process.env.SILENTSUITE_WEB_BUNDLE_INPUT_STAMP,
@@ -103,12 +104,13 @@ function packageBundle() {
     notFoundPath: '/404.html',
     syncServerOrigin: SYNC_SERVER,
     connectOrigins: [SYNC_SERVER, BILLING_API],
+    thirdPartyNoticesSha256: createHash('sha256').update(notices).digest('hex'),
     files: Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
   }
   for (const [name, source] of Object.entries(BUNDLE_NOTICES)) {
     cpSync(path.join(webRoot, source), path.join(distDir, name))
   }
-  writeFileSync(path.join(distDir, THIRD_PARTY_NOTICE), thirdPartyNotices(webRoot, bundledPaths))
+  writeFileSync(path.join(distDir, THIRD_PARTY_NOTICE), notices)
   writeFileSync(path.join(distDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   console.log(`android bundle: ${Object.keys(files).length} files, ${(bytes / 1024 / 1024).toFixed(2)} MB in ${path.relative(webRoot, distDir)}`)
 }

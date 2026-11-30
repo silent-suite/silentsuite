@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { hasStaticJavaScriptAttribution, NEXT_GENERATED_MANIFEST, NEXT_NOMODULE, STATIC_JAVASCRIPT, WEBPACK_RUNTIME } from './bundle-contract.mjs'
 
 const PACKAGE_PATH = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//
 const NEXT_VENDOR_PATH = /^dist\/compiled\/([^/]+)\//
@@ -36,12 +37,39 @@ function readAttribution(root, bundledIn = null) {
   return [header, body]
 }
 
-export function thirdPartyNotices(webRoot, bundledPaths) {
+export function thirdPartyNotices(webRoot, files) {
   const sourceFiles = JSON.parse(readFileSync(path.join(webRoot, '.next/android-bundle-sources.json'), 'utf8'))
+  const require = createRequire(path.join(webRoot, 'package.json'))
+  const nextRoot = path.dirname(require.resolve('next/package.json'))
   const packageRoots = new Map()
   const embeddedNotices = new Map()
-  for (const [chunk, resources] of Object.entries(sourceFiles)) {
-    if (!bundledPaths.has(`_next/${chunk}`)) continue
+  const javaScriptAttribution = new Map()
+  for (const [urlPath, asset] of Object.entries(files)) {
+    if (!urlPath.startsWith('/_next/')) continue
+    const chunk = sourceFiles[urlPath.slice('/_next/'.length)]
+    const resources = chunk?.resources ?? []
+    if (STATIC_JAVASCRIPT.test(urlPath)) {
+      let attribution = { source: 'webpack-chunk', resources: resources.length }
+      if (NEXT_NOMODULE.test(urlPath)) {
+        attribution = { source: 'next-nomodule' }
+        packageRoots.set(nextRoot, null)
+        embeddedNotices.set('next-nomodule.txt', nextRoot)
+      } else if (WEBPACK_RUNTIME.test(urlPath) && chunk?.runtime) {
+        attribution = { source: 'webpack-runtime' }
+        packageRoots.set(path.join(nextRoot, 'dist/compiled/webpack'), 'Next.js')
+      } else if (NEXT_GENERATED_MANIFEST.test(urlPath)) {
+        // Next emits these route-data scripts outside its chunk graph.
+        const emitted = readFileSync(path.join(webRoot, '.next', urlPath.slice('/_next/'.length)))
+        if (createHash('sha256').update(emitted).digest('hex') === asset.sha256) {
+          attribution = { source: 'next-generated-manifest' }
+          packageRoots.set(nextRoot, null)
+        }
+      }
+      if (!hasStaticJavaScriptAttribution(urlPath, { sha256: asset.sha256, attribution })) {
+        throw new Error(`No verified licence attribution for ${urlPath}`)
+      }
+      javaScriptAttribution.set(urlPath, attribution)
+    }
     for (const resource of resources) {
       const resolved = realpathSync(resource)
       const root = PACKAGE_PATH.exec(resolved)?.[1]
@@ -61,9 +89,8 @@ export function thirdPartyNotices(webRoot, bundledPaths) {
   if (packageRoots.size === 0) throw new Error('The Android web bundle has no recorded client dependencies')
 
   // Tailwind generates CSS rather than a module in the client chunk graph.
-  const css = [...bundledPaths].filter((name) => name.endsWith('.css'))
-  if (css.some((name) => /tailwindcss v\d/.test(readFileSync(path.join(webRoot, 'out', name), 'utf8')))) {
-    const require = createRequire(path.join(webRoot, 'package.json'))
+  const css = Object.keys(files).filter((name) => name.endsWith('.css'))
+  if (css.some((name) => /tailwindcss v\d/.test(readFileSync(path.join(webRoot, 'out', name.slice(1)), 'utf8')))) {
     packageRoots.set(path.dirname(require.resolve('tailwindcss/package.json')), null)
   }
 
@@ -83,5 +110,5 @@ export function thirdPartyNotices(webRoot, bundledPaths) {
     sections.push(readFileSync(path.join(webRoot, 'android-bundle/notices', notice), 'utf8').trimEnd())
   }
   console.log(`android bundle third-party components: ${[...new Set(entries.map(([header]) => header))].sort(byName).join(', ')}`)
-  return `${sections.join('\n\n------------------------------------------------------------------------\n\n')}\n`
+  return { notices: `${sections.join('\n\n------------------------------------------------------------------------\n\n')}\n`, javaScriptAttribution }
 }

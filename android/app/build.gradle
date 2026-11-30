@@ -258,8 +258,7 @@ dependencies {
     androidTestImplementation "androidx.test.uiautomator:uiautomator:${androidX.uiAutomator}"
     androidTestImplementation "androidx.test.espresso:espresso-core:${androidX.espresso}"
     androidTestImplementation 'net.sf.kxml:kxml2:2.3.0'
-    // Separate WebView storage profiles for the bundled web app
-    // (ui/webapp/WebAppActivity). Release builds do not carry this library.
+    // Separate WebView storage profiles for the bundled web app in both variants.
     implementation 'androidx.webkit:webkit:1.11.0'
 
     testImplementation 'junit:junit:4.13.2'
