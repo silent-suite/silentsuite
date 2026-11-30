@@ -417,16 +417,22 @@ def test_dev_caller_qualifies_the_exact_package_by_relinking_before_upload(calle
         ("test-bridge-desktop-relink.yml", "relink"),
     ],
 )
-def test_snapshot_apt_update_skips_optional_indexes_and_retries(yaml, workflow, job_id):
+def test_snapshot_apt_retries_indexes_and_pinned_packages(yaml, workflow, job_id):
     document = yaml.safe_load((WORKFLOWS / workflow).read_text())
     job = document["jobs"][job_id]
     (step,) = [step for step in _steps(job) if "os_packages.py apt-pins" in step.get("run", "")]
-    update = [line for line in step["run"].replace(chr(92) + "\n", "").splitlines() if " update -qq" in line]
+    commands = [" ".join(line.split()) for line in step["run"].replace("\\\n", "").splitlines()]
+    update = [line for line in commands if " update -qq" in line]
     assert len(update) == 1
     for option in ("Acquire::Retries=5", "Acquire::Languages=none",
                    "Acquire::IndexTargets::deb::CNF::DefaultEnabled=false"):
         assert "-o " + option in update[0]
-    assert "--allow-downgrades" in step["run"] and "dpkg-query" in step["run"]
+    install = 'sudo apt-get -o Acquire::Retries=5 install -y --allow-downgrades --no-install-recommends "${pins[@]}"'
+    attempts = [line for line in commands if "apt-get " in line and " install " in line]
+    assert attempts == [f"if ! {install}; then", install]
+    version_check = next(line for line in commands if line.startswith("dpkg-query "))
+    assert commands.index(attempts[0]) < commands.index("sleep 30") < commands.index(install)
+    assert commands.index(install) < commands.index(version_check)
 
 
 def test_dev_caller_builds_linux_with_the_admitted_os_package_versions(caller):

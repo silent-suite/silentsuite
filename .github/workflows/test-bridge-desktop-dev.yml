@@ -224,7 +224,13 @@ jobs:
             --policy bridge/dev-build/notices/policy-linux-x86_64.json)
           sudo apt-get -o Acquire::Retries=5 -o Acquire::Languages=none \
             -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false update -qq
-          sudo apt-get install -y --allow-downgrades --no-install-recommends "${pins[@]}"
+          if ! sudo apt-get -o Acquire::Retries=5 install -y --allow-downgrades \
+            --no-install-recommends "${pins[@]}"; then
+            echo "Snapshot package install failed. Retrying in 30 seconds."
+            sleep 30
+            sudo apt-get -o Acquire::Retries=5 install -y --allow-downgrades \
+              --no-install-recommends "${pins[@]}"
+          fi
           dpkg-query -W -f='${Package}:${Architecture}=${Version}\n' | sort > "$RUNNER_TEMP/installed.txt"
           printf '%s\n' "${pins[@]}" | sort | comm -23 - "$RUNNER_TEMP/installed.txt" > "$RUNNER_TEMP/not-pinned.txt"
           if [ -s "$RUNNER_TEMP/not-pinned.txt" ]; then
