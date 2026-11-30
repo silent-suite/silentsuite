@@ -30,7 +30,7 @@ import {
 } from '@/app/lib/account-epoch'
 import type * as EtebaseStoreModule from '@/app/stores/use-etebase-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
-import { BillingResponseError, requestSignupPass, startSignupAnnualPayment, type AnnualOffer, type SignupPassAuthority } from '@/app/lib/billing-v2'
+import { BillingResponseError, isBillingProblem, requestSignupPass, startSignupAnnualPayment, type AnnualOffer, type SignupPassAuthority } from '@/app/lib/billing-v2'
 import type { OwnerSignupOptions } from '@/app/lib/etebase-auth'
 
 export interface User {
@@ -172,6 +172,10 @@ interface AuthState {
   isAuthenticated: boolean
   isLoading: boolean
   error: string | null
+  /** Login found a valid encrypted account whose paid signup was never finished. */
+  signupUnfinished: boolean
+  /** Memory only, never a URL: the email typed at login, read once by the signup page. */
+  signupPrefillEmail: string | null
   pendingSignup: PendingSignup | null
   /** Checkpoint durability only, never payment or authenticated-session authority. */
   signupRecoveryDurability: 'none' | 'memory-only' | 'persisted'
@@ -198,6 +202,8 @@ interface AuthState {
   startAnnualSignupPayment: (checkoutIntentToken: string, provider: 'stripe' | 'btcpay', returnUrl: string, selectedInterval: AnnualOffer['billingInterval']) => Promise<SignupResult>
   /** Clear only this exact authority after Billing proved it terminal/cancelled. */
   clearPendingSignupPaymentRecovery: (identity: PaidSignupRecoveryRelease) => void
+  /** Billing released this exact earlier checkout: forget only its local recovery capability. */
+  retirePaidSignupRecoveryIdentity: (requestKey: string) => void
   finalizePaidSignup: () => Promise<SignupResult>
   /** Restore only session authority for an already completed signup receipt. */
   recoverCompletedSignupSession: (password?: string) => Promise<void>
@@ -394,6 +400,13 @@ class SignupRedirectCheckpoint {
     this.publishDurability(durability)
   }
 
+  /** Clear only a checkpoint that carries this exact payment recovery key. */
+  clearIfRequestKey(requestKey: string) {
+    const stored = this.read()
+    if (this.current?.pendingSignup.paymentSessionRequestKey === requestKey
+      || stored?.pendingSignup.paymentSessionRequestKey === requestKey) this.clear()
+  }
+
   restore(retain: boolean): RedirectSignupState | null {
     const data = this.read()
     if (!data || !this.live(data)) {
@@ -507,6 +520,8 @@ const HOSTED_ACTIVE_TAB_HEARTBEAT_MS = 5_000
 const HOSTED_ACTIVE_TAB_BROADCAST = 'silentsuite-hosted-session-tabs'
 const HOSTED_ACTIVE_TAB_PING_TIMEOUT_MS = 1000
 
+const SIGNUP_UNFINISHED_MESSAGE = "Your signup isn't finished, so there's no active account for this email yet. Continue signup to choose how to pay."
+const SIGNUP_NEEDS_SUPPORT_MESSAGE = 'This account needs a manual check before it can open. Email support@silentsuite.io.'
 const AUTH_RATE_LIMIT_MESSAGE =
   'Too many sign-in attempts. Please wait a few minutes before trying again. Your encrypted data is safe.'
 const AUTH_TEMPORARY_UNAVAILABLE_MESSAGE =
@@ -679,6 +694,16 @@ function releaseExactPaidSignupRecoveryIdentity(release: PaidSignupRecoveryRelea
     delete registry.identities[scope]
     writePaidSignupRecoveryRegistry(registry)
   }
+  return true
+}
+
+/** Remove the scope's identity only while it is still exactly this pair. */
+function retireExactPaidSignupRecoveryIdentity(scope: string, identity: PaidSignupRecoveryIdentity): boolean {
+  const registry = readPaidSignupRecoveryRegistry()
+  const stored = registry.identities[scope]
+  if (!stored || stored.requestKey !== identity.requestKey || stored.recoverySecret !== identity.recoverySecret) return false
+  delete registry.identities[scope]
+  writePaidSignupRecoveryRegistry(registry)
   return true
 }
 
@@ -1329,6 +1354,18 @@ export class HostedSignupRefusedError extends Error {
   }
 }
 
+/**
+ * Signup reached an Etebase account made by an earlier signup for this email,
+ * and the typed password does not open it. Nothing was written: the person
+ * can correct the password and continue the same signup.
+ */
+export class ExistingAccountPasswordError extends Error {
+  constructor() {
+    super('This email has an account from your earlier signup. Enter the password you chose then.')
+    this.name = 'ExistingAccountPasswordError'
+  }
+}
+
 /** Patched-SDK errors carry no status or server text we rely on; branch on the class name only. */
 function isSdkError(err: unknown, name: 'ConflictError' | 'PermissionDeniedError' | 'UnauthorizedError' | 'NotFoundError'): boolean {
   return err instanceof Error && err.name === name
@@ -1346,8 +1383,10 @@ async function hostedEtebaseSignUp(email: string, password: string, serverUrl: s
     try {
       return await etebaseLogIn(email, password, serverUrl)
     } catch (err) {
-      // Wrong password, or the SDK's own signup fallback refused (409/403): never a new account.
-      if (isSdkError(err, 'UnauthorizedError') || isSdkError(err, 'ConflictError')
+      // Wrong password for the earlier account: definitive, nothing written.
+      if (isSdkError(err, 'UnauthorizedError')) throw new ExistingAccountPasswordError()
+      // The SDK's own signup fallback refused (409/403): never a new account.
+      if (isSdkError(err, 'ConflictError')
         || isSdkError(err, 'PermissionDeniedError') || isSdkError(err, 'NotFoundError')) throw new Error(ACCOUNT_EXISTS_MESSAGE)
       throw err
     }
@@ -1545,6 +1584,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isAuthenticated: false,
   isLoading: false,
   error: null,
+  signupUnfinished: false,
+  signupPrefillEmail: null,
   pendingSignup: null,
   signupRecoveryDurability: 'none',
   subscriptionStatus: null,
@@ -1652,7 +1693,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         isLoading: false,
       })
     } catch (err) {
-      if (isOwnerOperationFailure(err) || err instanceof HostedSignupRefusedError) {
+      if (isOwnerOperationFailure(err) || err instanceof HostedSignupRefusedError || err instanceof ExistingAccountPasswordError) {
         // Keep the typed error and its fixed message; never remap it as an account conflict.
         if (get().pendingSignup === existing) set({ error: err.message, isLoading: false })
         throw err
@@ -1710,25 +1751,40 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const pending = get().pendingSignup
     if (!pending || isSelfHosted || isCustomServer(pending.serverUrl)) throw new Error('No hosted annual checkout is ready.')
     const recoveryScope = paidSignupRecoveryScope(pending.email, pending.wantsProductUpdates, pending.rememberDevice)
-    const recovery = getOrCreatePaidSignupRecoveryIdentity(recoveryScope)
+    let recovery = getOrCreatePaidSignupRecoveryIdentity(recoveryScope)
     const attemptId = crypto.randomUUID()
     set({ pendingSignup: { ...pending, paidSignupAttemptId: attemptId }, isLoading: true, error: null })
     try {
       const parsedReturnUrl = new URL(returnUrl, window.location.origin)
       if (parsedReturnUrl.origin !== window.location.origin) throw new Error('Annual signup return URL must stay on this origin.')
       const absoluteReturnUrl = parsedReturnUrl.toString()
-      // A lost start response is not evidence no payment authority exists.
-      // Attach the exact existing recovery identity before dispatch so the
-      // pending route can reconcile it without minting a replacement.
-      // Initialize before dispatch, even when this tab has never redirected.
-      // Flush the warning into the rendered UI before the next fallible operation.
-      flushSync(() => {
-        set({ pendingSignup: { ...pending, paidSignupAttemptId: attemptId,
-          billingContractVersion: 2, paymentSessionToken: recovery.recoverySecret,
-          paymentSessionRequestKey: recovery.requestKey, paymentMethod: provider } })
-        signupRedirectCheckpoint.save(get().pendingSignup!, selectedInterval)
-      })
-      const payment = await startSignupAnnualPayment({ fetcher: fetch, billingApiUrl: BILLING_API_URL, checkoutIntentToken, email: pending.email, requestKey: recovery.requestKey, recoverySecret: recovery.recoverySecret, wantsProductUpdates: pending.wantsProductUpdates === true, rememberDevice: pending.rememberDevice === true, returnUrl: absoluteReturnUrl })
+      const dispatch = (identity: PaidSignupRecoveryIdentity) => {
+        // A lost start response is not evidence no payment authority exists.
+        // Attach the exact existing recovery identity before dispatch so the
+        // pending route can reconcile it without minting a replacement.
+        // Initialize before dispatch, even when this tab has never redirected.
+        // Flush the warning into the rendered UI before the next fallible operation.
+        flushSync(() => {
+          set({ pendingSignup: { ...pending, paidSignupAttemptId: attemptId,
+            billingContractVersion: 2, paymentSessionToken: identity.recoverySecret,
+            paymentSessionRequestKey: identity.requestKey, paymentMethod: provider } })
+          signupRedirectCheckpoint.save(get().pendingSignup!, selectedInterval)
+        })
+        return startSignupAnnualPayment({ fetcher: fetch, billingApiUrl: BILLING_API_URL, checkoutIntentToken, email: pending.email, requestKey: identity.requestKey, recoverySecret: identity.recoverySecret, wantsProductUpdates: pending.wantsProductUpdates === true, rememberDevice: pending.rememberDevice === true, returnUrl: absoluteReturnUrl })
+      }
+      let payment: Awaited<ReturnType<typeof startSignupAnnualPayment>>
+      try {
+        payment = await dispatch(recovery)
+      } catch (err) {
+        // Billing names only the key just presented: its session was released by
+        // email proof. Retire exactly that pair, then start once with a fresh one.
+        if (!isBillingProblem(err, 409, 'payment-identity-retired')
+          || get().pendingSignup?.paidSignupAttemptId !== attemptId
+          || !retireExactPaidSignupRecoveryIdentity(recoveryScope, recovery)) throw err
+        signupRedirectCheckpoint.clearIfRequestKey(recovery.requestKey)
+        recovery = getOrCreatePaidSignupRecoveryIdentity(recoveryScope)
+        payment = await dispatch(recovery)
+      }
       if (payment.kind !== provider) throw new Error('Billing returned the wrong payment provider.')
       const current = get().pendingSignup
       if (!current || current.paidSignupAttemptId !== attemptId || paidSignupRecoveryScope(current.email, current.wantsProductUpdates, current.rememberDevice) !== recoveryScope) throw new Error('Signup was superseded.')
@@ -1779,6 +1835,23 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         paidSignupAttemptId: undefined,
       },
     })
+  },
+
+  retirePaidSignupRecoveryIdentity: (requestKey) => {
+    // An empty key would clear every identity; only an exact key is retired.
+    if (!requestKey) return
+    clearPaidSignupRecoveryIdentity(requestKey)
+    signupRedirectCheckpoint.clearIfRequestKey(requestKey)
+    try {
+      const context = JSON.parse(sessionStorage.getItem('silentsuite-pending-crypto-recovery-context') ?? 'null') as { requestKey?: unknown } | null
+      if (context?.requestKey === requestKey) {
+        for (const key of ['silentsuite-pending-crypto-invoice', 'silentsuite-pending-crypto-token', 'silentsuite-pending-crypto-recovery-context', 'silentsuite-pending-crypto-return-to']) sessionStorage.removeItem(key)
+      }
+    } catch { /* Unreadable storage holds no usable capability. */ }
+    const pending = get().pendingSignup
+    if (pending?.paymentSessionRequestKey === requestKey && !pending.provisionedUser) {
+      set({ pendingSignup: { ...pending, paymentSessionToken: undefined, paymentSessionRequestKey: undefined, paymentMethod: undefined } })
+    }
   },
 
   signup: async (planId: string, trialPath: string) => {
@@ -1965,7 +2038,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   login: async (email: string, password: string, serverUrl?: string, rememberDevice?: boolean) => {
-    set({ isLoading: true, error: null })
+    set({ isLoading: true, error: null, signupUnfinished: false, signupPrefillEmail: null })
     try {
       const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
       const { savedSession, accountFingerprint } = await etebaseLogIn(email, password, serverUrl)
@@ -2026,7 +2099,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         set({ isLoading: false, error: AUTH_RATE_LIMIT_MESSAGE }); return
       }
       if (res.status === 404 || res.status === 409) {
+        const problem = await Promise.resolve().then(() => res.json()).catch(() => null)
+        const type = problem && typeof problem === 'object' ? (problem as { type?: unknown }).type : null
+        const isProblem = (code: string) => type === `https://api.silentsuite.io/errors/${code}`
         await clearLocalAuthMaterial('invalid-hosted-auth')
+        if (res.status === 404 && isProblem('user-not-found')) {
+          set({ isLoading: false, error: SIGNUP_UNFINISHED_MESSAGE, signupUnfinished: true, signupPrefillEmail: email }); return
+        }
+        if (res.status === 409 && isProblem('incomplete-signup')) {
+          set({ isLoading: false, error: SIGNUP_NEEDS_SUPPORT_MESSAGE }); return
+        }
         set({ isLoading: false, error: 'Account not fully set up. Please complete signup first.' }); return
       }
       if (!res.ok) {
@@ -2686,7 +2768,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   setUser: (user: User | null) => set({ user, isAuthenticated: user !== null, ...tupleForIdentity(get().user, user?.id) }),
-  clearError: () => set({ error: null }),
+  clearError: () => set({ error: null, signupUnfinished: false }),
 
   saveSignupStateForRedirect: (selectedInterval) => {
     const pending = get().pendingSignup
