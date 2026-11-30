@@ -3489,6 +3489,8 @@ describe('unfinished paid signup', () => {
 
     it.each([
       ['an unrelated 404 problem', () => problem(404, 'not-found')],
+      ['a foreign user-not-found type', () => new Response(JSON.stringify({ type: 'https://example.test/errors/user-not-found' }), { status: 404 })],
+      ['a foreign incomplete-signup type', () => new Response(JSON.stringify({ type: 'https://example.test/errors/incomplete-signup' }), { status: 409 })],
       ['a 404 without a body', () => new Response('not json', { status: 404 })],
       ['409 user-not-found', () => problem(409, 'user-not-found')],
       ['404 incomplete-signup', () => problem(404, 'incomplete-signup')],

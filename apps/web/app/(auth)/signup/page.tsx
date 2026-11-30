@@ -2008,7 +2008,14 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
         || (err instanceof BillingResponseError && err.billingStatus === 404)) {
         setUnfinishedCheckout({ result: UNFINISHED_NEEDS_SUPPORT, returnView: current.returnView })
       } else {
-        setUnfinishedError('The earlier payment was not cancelled. Try again in a moment.')
+        // Only a typed Billing refusal proves nothing was released. A lost or
+        // unreadable reply may hide a release: keep the predecessor so a retry
+        // replays the same idempotent release.
+        const refused = err instanceof BillingResponseError && err.billingProblemType !== null
+          && (err.billingStatus < 500 || isBillingProblem(err, 503, 'provider-unavailable'))
+        setUnfinishedError(refused
+          ? 'The earlier payment was not cancelled. Try again in a moment.'
+          : "Couldn't confirm whether the earlier payment was cancelled. Try again.")
       }
     } finally {
       operationRef.current = false
@@ -2026,21 +2033,22 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
 
   /**
    * One encrypted-account step for a checkout intent. A wrong password for an
-   * earlier signup's account is definitive and wrote nothing, so this attempt's
-   * markers are undone and the password stays editable.
+   * earlier signup's account is definitive: no attempt in this tab wrote it, so
+   * the account markers are cleared and the password stays editable.
    */
   const createAccountForIntent = useCallback(async (password: string, normalizedUrl: string | undefined, checkoutIntentToken: string) => {
     const email = formDataRef.current?.email
     if (!email) throw new Error('Please enter your account details again.')
-    const prior = { attempted: encryptedAccountAttemptedRef.current, uncertain: accountOutcomeUncertainRef.current }
     if (encryptedAccountAttemptedRef.current) accountOutcomeUncertainRef.current = true
     encryptedAccountAttemptedRef.current = true
     try {
       await createEtebaseAccount(email, password, normalizedUrl, undefined, { kind: 'intent', checkoutIntentToken })
     } catch (err) {
+      // The existing account rejects this tab's password, so no attempt in this
+      // tab (passwords cannot change mid-journey) created it: nothing to recover.
       if (isExistingAccountPasswordError(err)) {
-        encryptedAccountAttemptedRef.current = prior.attempted
-        accountOutcomeUncertainRef.current = prior.uncertain
+        encryptedAccountAttemptedRef.current = false
+        accountOutcomeUncertainRef.current = false
       }
       throw err
     }

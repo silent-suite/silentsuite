@@ -295,6 +295,31 @@ describe('activation refused by an earlier checkout', () => {
 })
 
 describe('restart journeys through replacement checkout, finalize and login', () => {
+  it('a lost account reply, then a wrong password on Retry, still lets the corrected password through', async () => {
+    const api = billing({})
+    openEmailLink()
+    await choosePassword('WrongGuess1')
+    await openMethods()
+    // The first existing-account login never answers; the Retry is refused as a wrong password.
+    mocks.logIn.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    mocks.logIn.mockRejectedValueOnce(Object.assign(new Error('Wrong password for user.'), { name: 'UnauthorizedError' }))
+    await payByCard()
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry card setup' }))
+    expect(await screen.findByText('This email has an account from your earlier signup. Enter the password you chose then.')).toBeVisible()
+
+    await choosePassword(PASSWORD)
+    expect(screen.queryByText(/Account setup has started/)).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Return to current selection' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry card setup' }))
+    await screen.findByRole('button', { name: /start free trial/i })
+    expect(mocks.logIn.mock.calls.map(call => call[1])).toEqual(['WrongGuess1', 'WrongGuess1', PASSWORD])
+    expect(mocks.signUp).not.toHaveBeenCalled()
+    expect(api.to('/auth/offers/v2/activate')).toHaveLength(1)
+    expect(api.to('/auth/signup/payment-session/v2')).toHaveLength(1)
+    await finishAndLogIn()
+    expect(api.to('/auth/signup/payment-session/v2')).toHaveLength(1)
+  })
+
   it('same tab: retires only the predecessor identity and starts with a fresh one', async () => {
     seedSameTabPredecessor()
     const api = billing({ activate: [inUse], inspect: [restartable], release: [released] })
@@ -335,7 +360,8 @@ describe('restart journeys through replacement checkout, finalize and login', ()
     await openMethods()
     await payByCard()
     await cancelEarlierPayment()
-    expect(await screen.findByText('The earlier payment was not cancelled. Try again in a moment.')).toBeVisible()
+    expect(await screen.findByText("Couldn't confirm whether the earlier payment was cancelled. Try again.")).toBeVisible()
+    expect(screen.queryByText(/was not cancelled/)).not.toBeInTheDocument()
     expect(identities().map(identity => identity.requestKey)).toContain(predecessor.requestKey)
 
     first.unmount()
@@ -349,6 +375,29 @@ describe('restart journeys through replacement checkout, finalize and login', ()
     expect(starts.map(call => call.body.requestKey === predecessor.requestKey)).toEqual([true, false])
     expect(identities().map(identity => identity.requestKey).sort()).toEqual([starts[1].body.requestKey, 'd9428888-122b-41a2-a2a4-9d9d0c5b8a11'].sort())
     await finishAndLogIn()
+  })
+
+  it.each([
+    ['a lost reply', () => new TypeError('Failed to fetch')],
+    ['an unreadable reply', () => new Response('<html>bad gateway</html>', { status: 502 })],
+  ])('after %s the outcome is unconfirmed and a second click replays the same release', async (_label, lost) => {
+    seedSameTabPredecessor()
+    const api = billing({ activate: [inUse], inspect: [restartable], release: [lost, released] })
+    openEmailLink()
+    await choosePassword(PASSWORD)
+    await openMethods()
+    await payByCard()
+    await cancelEarlierPayment()
+    expect(await screen.findByText("Couldn't confirm whether the earlier payment was cancelled. Try again.")).toBeVisible()
+    // The exact predecessor stays on screen, acknowledged, for the idempotent retry.
+    expect(screen.getByRole('checkbox', { name: 'I have not sent cryptocurrency for this payment.' })).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel it and start again' }))
+    expect(await screen.findByText('The earlier payment is cancelled. Choose how to pay.')).toBeVisible()
+    const releases = api.to('/auth/signup/unfinished-checkout/v2/release')
+    expect(releases).toHaveLength(2)
+    expect(releases[1].body).toEqual(releases[0].body)
+    expect(identities().map(identity => identity.requestKey)).not.toContain(predecessor.requestKey)
+    expect(api.to('/auth/signup/payment-session/v2')).toHaveLength(0)
   })
 
   it('fresh browser: restart through a new checkout', async () => {

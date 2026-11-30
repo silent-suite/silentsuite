@@ -2101,7 +2101,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (res.status === 404 || res.status === 409) {
         const problem = await Promise.resolve().then(() => res.json()).catch(() => null)
         const type = problem && typeof problem === 'object' ? (problem as { type?: unknown }).type : null
-        const isProblem = (code: string) => typeof type === 'string' && type.endsWith(`/errors/${code}`)
+        const isProblem = (code: string) => type === `https://api.silentsuite.io/errors/${code}`
         await clearLocalAuthMaterial('invalid-hosted-auth')
         if (res.status === 404 && isProblem('user-not-found')) {
           set({ isLoading: false, error: SIGNUP_UNFINISHED_MESSAGE, signupUnfinished: true, signupPrefillEmail: email }); return
