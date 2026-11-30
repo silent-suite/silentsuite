@@ -2037,12 +2037,12 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
    * the account markers are cleared and the password stays editable.
    */
   const createAccountForIntent = useCallback(async (password: string, normalizedUrl: string | undefined, checkoutIntentToken: string) => {
-    const email = formDataRef.current?.email
-    if (!email) throw new Error('Please enter your account details again.')
+    const accountEmail = formDataRef.current?.email
+    if (!accountEmail) throw new Error('Please enter your account details again.')
     if (encryptedAccountAttemptedRef.current) accountOutcomeUncertainRef.current = true
     encryptedAccountAttemptedRef.current = true
     try {
-      await createEtebaseAccount(email, password, normalizedUrl, undefined, { kind: 'intent', checkoutIntentToken })
+      await createEtebaseAccount(accountEmail, password, normalizedUrl, undefined, { kind: 'intent', checkoutIntentToken })
     } catch (err) {
       // The existing account rejects this tab's password, so no attempt in this
       // tab (passwords cannot change mid-journey) created it: nothing to recover.
