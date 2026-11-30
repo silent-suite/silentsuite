@@ -1726,6 +1726,19 @@ def test_apt_pins_refuses_ambiguous_or_unsafe_pins(ospkg, case):
         ospkg.apt_pins({"runtime_files": [{"pattern": f"p{i}", "os_package": p} for i, p in enumerate(pins)]})
 
 
+def test_apt_pins_install_the_data_companion_at_the_pinned_alsa_version(ospkg):
+    alsa = {"package": "libasound2:amd64", "version": "1.2.6.1-1ubuntu1.2",
+            "source": "ubuntu:alsa-lib_1.2.6.1-1ubuntu1.2"}
+    rule = {"pattern": "_internal/libasound.so.2", "os_package": alsa}
+    assert ospkg.apt_pins({"runtime_files": [rule]}) == [
+        "libasound2-data:all=1.2.6.1-1ubuntu1.2",
+        "libasound2:amd64=1.2.6.1-1ubuntu1.2",
+    ]
+    incompatible_data = {**alsa, "package": "libasound2-data:all", "version": "1.2.6.1-1ubuntu1.3"}
+    with pytest.raises(ospkg.InputError, match="must match the pinned libasound2"):
+        ospkg.apt_pins({"runtime_files": [rule, {"os_package": incompatible_data}]})
+
+
 def test_apt_source_names_the_admitted_snapshot(ospkg):
     lines = ospkg.apt_source({"ubuntu_archive": UBUNTU})
     assert lines == [f"deb https://snapshot.ubuntu.com/ubuntu/{UBUNTU['snapshot']} jammy-updates main"]

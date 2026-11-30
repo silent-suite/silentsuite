@@ -41,6 +41,12 @@ def apt_pins(policy) -> list[str]:
             raise InputError(f"{rule.get('pattern')}: unsafe or missing package/version")
         if versions.setdefault(package, version) != version:
             raise InputError(f"{package}: pinned to two versions")
+    # A newer libasound2-data declares Breaks against the older library.
+    # Downgrade its data-only companion for the install; the licence policy
+    # continues to cover the library the bundle actually ships.
+    alsa_version = versions.get("libasound2:amd64")
+    if alsa_version and versions.setdefault("libasound2-data:all", alsa_version) != alsa_version:
+        raise InputError("libasound2-data:all must match the pinned libasound2:amd64 version")
     return [f"{package}={version}" for package, version in sorted(versions.items())]
 
 
