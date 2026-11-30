@@ -81,6 +81,10 @@ internal class WebCalendarProfiles(
             ?.takeIf { accounts.current(row) }
     }
 
+    // Checking availability can load WebView. Resolve consent and the ledger first.
+    fun enabledProfile(row: ExactAccountIdentity, available: () -> Boolean): WebCalendarProfile? =
+        enabledProfile(row)?.takeIf { available() }
+
     @Synchronized
     fun enable(row: ExactAccountIdentity, eligible: () -> Boolean): Boolean {
         val ledger = read()
