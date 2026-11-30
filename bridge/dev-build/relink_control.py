@@ -91,8 +91,7 @@ def _inside(dest: Path, name: str) -> bool:
 
 
 def _extract_member(tar: tarfile.TarFile, member: tarfile.TarInfo, dest: Path) -> None:
-    """The tarfile 'data' filter where this Python has it; else the same checks done here
-    (Windows runners ship CPython 3.10.11, which predates the filter backport)."""
+    """Use the tarfile 'data' filter, with equivalent checks for older interpreters."""
     if hasattr(tarfile, "data_filter"):
         tar.extract(member, dest, filter="data")
         return

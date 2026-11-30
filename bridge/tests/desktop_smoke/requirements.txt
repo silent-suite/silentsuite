@@ -1,7 +1,26 @@
-# T0 capability probe only. Never installed by the Bridge package or release builds.
-# PySide6 6.12.0: version, Python >=3.10 support and LGPL-3.0-only OR GPL-2.0-only OR
-# GPL-3.0-only licence were read from https://pypi.org/pypi/PySide6/json (2026-11-01).
-# The aggregate package pins PySide6_Essentials==6.12.0, PySide6_Addons==6.12.0 and
-# PySide6_WebEngine==6.12.0.140 itself. Hash pinning is a follow-up: no verified hashes
-# were available when this file was written.
-PySide6==6.12.0
+# Qt wheels for the Bridge desktop and its capability probe.
+# Hashes from PyPI wheel metadata for Linux x86_64, macOS universal2, and Windows x64.
+PySide6==6.12.0 \
+    --hash=sha256:d13ed4d0053cc20f3e4e0fdbf12790a9b7f958d7e22c0843411ecfa8c799e2a9 \
+    --hash=sha256:efea4c2f2aa54403c45de825865a902a1960a1cc9d5aaa92d4ebb8f4c4cd0708 \
+    --hash=sha256:31a8d2893f2f28ab483b1534dde0438f27af6e234593de30425cb4729052d8f8
+PySide6_Addons==6.12.0 \
+    --hash=sha256:4ab38c0017f0453671a9313d3a53ca1c0e378924f54b07e596bcea94a9642391 \
+    --hash=sha256:1d9bcd294ce1c9829194c7d13b01f771a2254b86cb3462cc3399321d2797fdac \
+    --hash=sha256:98d8d62010da6605344cee83e5c96fb846170a1f2d924523f10f5d92078b02b0
+PySide6_Essentials==6.12.0 \
+    --hash=sha256:16f4b5e41daf49235ae048458243da9efe5f3d8040f9cc5aa454ce69893d3bd9 \
+    --hash=sha256:0867b709a724db28b161227c7d6ecb5ed10cc09226a53542417ac6dee1308239 \
+    --hash=sha256:c9a95102aa23c1f86516a30d5a9be37552d324eee7e567eb7508973f1218cb42
+PySide6_Pdf==6.12.0.140 \
+    --hash=sha256:0c94370b6b9d65fbfe54f9d6d25df0677db0cdcfd0a842a63958a3603a42007c \
+    --hash=sha256:74287989dd24a82ac1604e27a2d4530a0ab71ff03cdf878c16fdbcf5144373fb \
+    --hash=sha256:4971ba1a0ca15e7c29cfd808e9600aeb46b2305dad01456eb09fa3197166268e
+PySide6_WebEngine==6.12.0.140 \
+    --hash=sha256:c041c9921d7c91c9e51a2c027f434d05c3c59baa2c8f17b71dc8194e77791f06 \
+    --hash=sha256:9a1de2da360d1817c08e9400a2a2fc5234beb3022a22123e15355169e183074e \
+    --hash=sha256:f9b61b1d457a591ee590a6b80515f25a3e61e2576a2a0a70566380f9d9de4ab0
+shiboken6==6.12.0 \
+    --hash=sha256:3bde565bb0890044b5c7f63808adddede5abc241e9395a2bfed61919884d6240 \
+    --hash=sha256:47105e05baf57d35453e07d240bbe59cb4b8d9565377ea5134ff9fb37d4f5c02 \
+    --hash=sha256:a1906cb8116869178c64b6bab52623bbc8b4ceed7b30bfc3c9aa0f6e67f6438e

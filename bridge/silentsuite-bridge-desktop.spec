@@ -89,7 +89,6 @@ a = Analysis(  # noqa: F821
         *safe_copy_metadata("vobject"),
         *safe_copy_metadata("radicale"),
         *safe_copy_metadata("etebase"),
-        *safe_copy_metadata("requests"),
         *safe_copy_metadata("peewee"),
         *safe_copy_metadata("msgpack"),
         *safe_copy_metadata("appdirs"),
@@ -102,7 +101,7 @@ a = Analysis(  # noqa: F821
     hiddenimports=[
         # etebase — the Rust extension exposes submodules dynamically
         "etebase",
-        "etebase._etebase",
+        "etebase.etebase_python",
 
         # Radicale core modules (plugins are referenced by string in config)
         "radicale",
@@ -194,14 +193,6 @@ a = Analysis(  # noqa: F821
         "playhouse",
         "playhouse.sqlite_ext",
         "appdirs",
-        "requests",
-        "requests.adapters",
-        "requests.auth",
-        "requests.packages",
-        "urllib3",
-        "certifi",
-        "charset_normalizer",
-        "idna",
 
         # jaraco namespace packages — required by pkg_resources at runtime
         "jaraco",
@@ -298,9 +289,9 @@ a.datas = [entry for entry in a.datas if not _excluded_qt_family(entry[0])]
 # destination basename (case-insensitive, as Windows file names are).
 #  - W1a: Windows API-set forwarders and ucrtbase.dll; the system copies are
 #    used on the Qt 6.12 GUI's supported Windows 10 (1809+) and 11 x86_64.
-#  - W1b: OpenSSL 3, which Qt's TLS plugin loads only at runtime; without it
-#    Qt selects schannel. python3.dll, python310.dll, OpenSSL 1.1, VCRUNTIME and
-#    MSVCP runtimes, Qt and its TLS plugins are not matched and stay.
+#  - W1b: Qt's architecture-suffixed OpenSSL DLL names, which its TLS
+#    plugin loads at runtime. Qt uses Schannel. CPython 3.12 uses its own
+#    libcrypto-3.dll and libssl-3.dll, with separate names.
 if sys.platform == "win32":
     W1A_SYSTEM_DLLS = (
         "api-ms-win-core-console-l1-1-0.dll", "api-ms-win-core-datetime-l1-1-0.dll",

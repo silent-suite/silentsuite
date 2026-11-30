@@ -10,6 +10,7 @@ on:
   push:
     branches: [feat/bridge-gui-171]
     paths:
+      - 'bridge/requirements-build.txt'
       - 'bridge/tests/desktop_smoke/probe.py'
       - 'bridge/tests/desktop_smoke/requirements.txt'
       - 'bridge/tests/desktop_smoke/README.md'
@@ -33,15 +34,19 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
+            python: "3.12.16"
             label: linux-x86_64
             exe: t0-probe
           - runner: macos-15
+            python: "3.12"
             label: macos-arm64
             exe: t0-probe
           - runner: macos-15-intel
+            python: "3.12"
             label: macos-x86_64
             exe: t0-probe
           - runner: windows-latest
+            python: "3.12.10"
             label: windows-x86_64
             exe: t0-probe.exe
     env:
@@ -56,10 +61,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.10
+      - name: Set up Python for the desktop build
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.10"
+          python-version: ${{ matrix.python }}
 
       - name: Install Linux display and Qt runtime libraries (runner only)
         if: runner.os == 'Linux'
@@ -82,8 +87,8 @@ jobs:
           python -m venv "$RUNNER_TEMP/t0-venv"
           if [ "$RUNNER_OS" = "Windows" ]; then PY="$RUNNER_TEMP/t0-venv/Scripts/python.exe"; else PY="$RUNNER_TEMP/t0-venv/bin/python"; fi
           echo "T0_PY=$PY" >> "$GITHUB_ENV"
-          "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install -r bridge/tests/desktop_smoke/requirements.txt
+          "$PY" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r bridge/tests/desktop_smoke/requirements.txt
+          "$PY" -m pip check
           "$PY" -m pip show PySide6 | sed -n '1,2p'
 
       - name: Prepare isolated probe directories
@@ -123,15 +128,14 @@ jobs:
           [ -f "$out" ] && cat "$out"
           exit "$rc"
 
-      - name: Freeze probe with PyInstaller (version recorded, not pinned)
+      - name: Freeze probe with the pinned PyInstaller
         if: ${{ !cancelled() }}
         timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
-          # Neighbouring Bridge workflows install PyInstaller unpinned; no verified
-          # PySide6-6.12-compatible pin was available. The exact version is printed.
-          "$T0_PY" -m pip install pyinstaller
+          "$T0_PY" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r bridge/requirements-build.txt
+          "$T0_PY" -m pip check
           "$T0_PY" -m PyInstaller --version
           "$T0_PY" -m PyInstaller --noconfirm --onedir --name t0-probe \
             --distpath "$RUNNER_TEMP/t0-dist" --workpath "$RUNNER_TEMP/t0-build" \

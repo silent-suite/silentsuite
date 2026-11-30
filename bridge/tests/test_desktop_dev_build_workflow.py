@@ -70,6 +70,8 @@ DEV_CALLEE_PATHS = {
     "bridge/entrypoint_desktop.py",
     "bridge/silentsuite-bridge-desktop.spec",
     "bridge/pyproject.toml",
+    "bridge/requirements-build.txt",
+    "bridge/requirements-lock.txt",
     "bridge/tests/desktop_smoke/requirements.txt",
     ROOT_PERMISSION_TEST,
 }
@@ -271,6 +273,31 @@ def test_dev_caller_triggers_on_every_artifact_input(caller):
     missing = CALLER_PATHS - set(triggers["push"]["paths"])
     assert not missing, sorted(missing)
     assert caller["concurrency"]["group"].startswith("bridge-desktop-dev-build-")
+
+
+def test_desktop_archive_builds_use_the_same_pinned_inputs(caller, dev_callee, yaml):
+    pins = {"ubuntu-22.04": "3.12.16", "windows-latest": "3.12.10"}
+    workflows = [
+        (caller, "package"),
+        (dev_callee, "facts"),
+        (yaml.safe_load((WORKFLOWS / "test-bridge-desktop-frozen.yml").read_text()), "frozen"),
+    ]
+    installs = []
+    for document, job_id in workflows:
+        job = document["jobs"][job_id]
+        rows = job["strategy"]["matrix"]["include"]
+        assert {row["runner"]: row["python"] for row in rows if row["runner"] in pins} == pins
+        setup = next(step["with"] for step in _steps(job) if "actions/setup-python@" in step.get("uses", ""))
+        assert setup["python-version"] == "${{ matrix.python }}"
+        assert "check-latest" not in setup
+        install = next(step["run"] for step in _steps(job) if step["name"] == "Install dependencies")
+        commands = install.replace("\\\n", "").splitlines()
+        installs.append([" ".join(command.split(" --report ", 1)[0].split()) for command in commands])
+        if job_id in ("package", "facts"):
+            collect = next(step["run"] for step in _steps(job) if "collect_bundle_facts.py --dist" in step.get("run", ""))
+            assert '--python-version "${{ matrix.python }}"' in collect
+    assert installs[0] == installs[1] == installs[2]
+    assert sum("--require-hashes" in command for command in installs[0]) == 3
 
 
 def test_dev_caller_requires_every_callee_at_its_sha(caller):

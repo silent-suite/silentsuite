@@ -643,11 +643,11 @@ W1_FAMILIES = {"W1a": W1A_NAMES, "W1b": W1B_NAMES}
 W1_FAMILY_LABELS = {"W1a": "Windows API-set/UCRT (W1a)", "W1b": "OpenSSL 3 (W1b)"}
 # Real witnesses (non-vacuous coverage) and unweakened file controls, all observed
 # at these exact paths in the current Windows facts.
-W1_WITNESSES = ("_internal/python310.dll", "_internal/etebase/etebase_python.pyd",
+W1_WITNESSES = ("_internal/python312.dll", "_internal/etebase/etebase_python.pyd", "_internal/_ssl.pyd",
                 "_internal/PySide6/Qt6Core.dll", "_internal/PySide6/Qt6Pdf.dll",
                 "_internal/PySide6/Qt6WebEngineCore.dll")
 W1_KEPT_FILES = (
-    "_internal/python310.dll", "_internal/libssl-1_1.dll", "_internal/libcrypto-1_1.dll",
+    "_internal/python312.dll", "_internal/libssl-3.dll", "_internal/libcrypto-3.dll",
     "_internal/VCRUNTIME140.dll", "_internal/VCRUNTIME140_1.dll", "_internal/PySide6/MSVCP140.dll",
     "_internal/PySide6/Qt6Core.dll", "_internal/PySide6/Qt6Network.dll",
     "_internal/PySide6/Qt6WebEngineCore.dll", "_internal/PySide6/Qt6Pdf.dll",

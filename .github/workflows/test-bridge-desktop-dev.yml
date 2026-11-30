@@ -16,6 +16,8 @@ on:
   push:
     branches: [feat/bridge-gui-171]
     paths:
+      - 'bridge/requirements-lock.txt'
+      - 'bridge/requirements-build.txt'
       - '.github/workflows/test-bridge-desktop-dev.yml'
       - '.github/workflows/build-bridge-desktop-dev.yml'
       - '.github/workflows/test-bridge-linux.yml'
@@ -100,15 +102,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.10
+      - name: Set up Python 3.12.16
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.10"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
-        with:
-          toolchain: "1.63.0"
+          python-version: "3.12.16"
 
       # bridge/tests/conftest.py imports the Bridge package, so the tests need
       # the same install as the ordinary Linux suite, plus PyYAML for parsing.
@@ -117,9 +114,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]" || pip install -e .
-          pip install pytest PyYAML==6.0.3
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-build.txt
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-lock.txt
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
+          python -m pip install --disable-pip-version-check PyYAML==6.0.3
+          python -m pip check
 
       # A failure here is a missing prerequisite, not a contract RED.
       - name: Check prerequisites
@@ -165,8 +164,10 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
+            python: "3.12.16"
             label: linux-x86_64
           - runner: windows-latest
+            python: "3.12.10"
             label: windows-x86_64
     env:
       PYTHONDONTWRITEBYTECODE: '1'
@@ -191,17 +192,11 @@ jobs:
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Set up Python 3.10
+      - name: Set up Python for the desktop build
         if: ${{ steps.helper.outputs.present == 'true' }}
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.10"
-
-      - name: Install Rust toolchain
-        if: ${{ steps.helper.outputs.present == 'true' }}
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
-        with:
-          toolchain: "1.63.0"
+          python-version: ${{ matrix.python }}
 
       - name: Install Linux Qt runtime libraries (runner only)
         if: ${{ steps.helper.outputs.present == 'true' && runner.os == 'Linux' }}
@@ -241,10 +236,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]" || pip install -e .
-          pip install -r tests/desktop_smoke/requirements.txt
-          pip install pyinstaller
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-build.txt
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: \
+            -r requirements-lock.txt --report "$RUNNER_TEMP/dev-facts/runtime-install.json"
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: \
+            -r tests/desktop_smoke/requirements.txt --report "$RUNNER_TEMP/dev-facts/qt-install.json"
+          python -m pip check
 
       # Builds into RUNNER_TEMP only; the bundle is read by the collector and
       # never uploaded.
@@ -260,7 +258,7 @@ jobs:
           (cd bridge && python -m PyInstaller silentsuite-bridge-desktop.spec --noconfirm --clean \
             --distpath "$build/dist" --workpath "$build/work") > "$out/build.log" 2>&1
           python bridge/dev-build/collect_bundle_facts.py --dist "$build/dist" --workpath "$build/work" \
-            --out "$out/facts.json" 2>&1 | tee "$out/collector.txt"
+            --python-version "${{ matrix.python }}" --out "$out/facts.json" 2>&1 | tee "$out/collector.txt"
           exit "${PIPESTATUS[0]}"
 
       - name: Upload facts receipt (text and JSON only)

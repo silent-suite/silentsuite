@@ -20,6 +20,8 @@ on:
   push:
     branches: [feat/bridge-gui-171]
     paths:
+      - 'bridge/requirements-lock.txt'
+      - 'bridge/requirements-build.txt'
       - 'bridge/src/silentsuite_bridge/**'
       - 'bridge/tests/test_instance_lock.py'
       - 'bridge/tests/test_desktop_settings_api.py'
@@ -75,17 +77,14 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
+            python: "3.12.16"
             label: linux-x86_64
-            rust: "1.63.0"
-            etebase_git: false
           - runner: macos-15
+            python: "3.12"
             label: macos-arm64
-            rust: "1.96.0"
-            etebase_git: true
           - runner: windows-latest
+            python: "3.12.10"
             label: windows-x86_64
-            rust: "1.63.0"
-            etebase_git: false
 
     steps:
       - name: Checkout
@@ -93,29 +92,20 @@ jobs:
         with:
           persist-credentials: false
 
-      # etebase-py 0.31.5 uses cpython 0.7.x which doesn't support Python 3.12+
-      - name: Set up Python 3.10
+      - name: Set up Python for the desktop build
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.10"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
-        with:
-          toolchain: ${{ matrix.rust }}
+          python-version: ${{ matrix.python }}
 
       - name: Install dependencies
         working-directory: bridge
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          if [ "${{ matrix.etebase_git }}" = "true" ]; then
-            # Mirrors test-bridge-macos.yml: no PyPI etebase arm64 wheel.
-            pip install "git+https://github.com/etesync/etebase-py.git@c5afd1a546b8f030d1b97bcecfc5e8bf9799827b"
-          fi
-          pip install -e ".[dev]" || pip install -e .
-          pip install pytest
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-build.txt
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-lock.txt
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
+          python -m pip check
 
       # A failure here is a missing prerequisite, not a behavioural RED.
       - name: Check test prerequisites
@@ -214,17 +204,14 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
+            python: "3.12.16"
             label: linux-x86_64
-            rust: "1.63.0"
-            etebase_git: false
           - runner: macos-15
+            python: "3.12"
             label: macos-arm64
-            rust: "1.96.0"
-            etebase_git: true
           - runner: windows-latest
+            python: "3.12.10"
             label: windows-x86_64
-            rust: "1.63.0"
-            etebase_git: false
     env:
       # Same probe-only rendering flag T0 used; the Chromium sandbox stays on.
       QTWEBENGINE_CHROMIUM_FLAGS: --disable-gpu
@@ -236,15 +223,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.10
+      - name: Set up Python for the desktop build
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.10"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
-        with:
-          toolchain: ${{ matrix.rust }}
+          python-version: ${{ matrix.python }}
 
       - name: Install Linux display and Qt runtime libraries (runner only)
         if: runner.os == 'Linux'
@@ -264,14 +246,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          if [ "${{ matrix.etebase_git }}" = "true" ]; then
-            pip install "git+https://github.com/etesync/etebase-py.git@c5afd1a546b8f030d1b97bcecfc5e8bf9799827b"
-          fi
-          pip install -e ".[dev]" || pip install -e .
-          pip install pytest
-          # PySide6 pin shared with the T0 probe.
-          pip install -r tests/desktop_smoke/requirements.txt
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-build.txt
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-lock.txt
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r tests/desktop_smoke/requirements.txt
+          python -m pip check
 
       # A failure here is a missing prerequisite, not a behavioural RED.
       - name: Check native test prerequisites

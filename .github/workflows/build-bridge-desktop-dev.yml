@@ -21,6 +21,8 @@ on:
   push:
     branches: [feat/bridge-gui-171]
     paths:
+      - 'bridge/requirements-lock.txt'
+      - 'bridge/requirements-build.txt'
       - '.github/workflows/build-bridge-desktop-dev.yml'
       - '.github/workflows/test-bridge-desktop-dev.yml'
       - '.github/workflows/test-bridge-linux.yml'
@@ -159,8 +161,10 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
+            python: "3.12.16"
             label: linux-x86_64
           - runner: windows-latest
+            python: "3.12.10"
             label: windows-x86_64
     env:
       QTWEBENGINE_CHROMIUM_FLAGS: --disable-gpu
@@ -172,15 +176,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.10
+      - name: Set up Python for the desktop build
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.10"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
-        with:
-          toolchain: "1.63.0"
+          python-version: ${{ matrix.python }}
 
       - name: Install Linux display and Qt runtime libraries (runner only)
         if: runner.os == 'Linux'
@@ -219,11 +218,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]" || pip install -e .
-          pip install pytest
-          pip install -r tests/desktop_smoke/requirements.txt
-          pip install pyinstaller
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-build.txt
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-lock.txt
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r tests/desktop_smoke/requirements.txt
+          python -m pip check
 
       - name: Build the bundler control and the canonical desktop app
         id: build
@@ -265,7 +264,8 @@ jobs:
         run: |
           set -euo pipefail
           python bridge/dev-build/collect_bundle_facts.py --dist "$RUNNER_TEMP/frozen/dist" \
-            --workpath "$RUNNER_TEMP/frozen/build" --out "$RUNNER_TEMP/pkg/facts.json"
+            --workpath "$RUNNER_TEMP/frozen/build" --python-version "${{ matrix.python }}" \
+            --out "$RUNNER_TEMP/pkg/facts.json"
 
       # Assemble the texts beside the bundle, then gate them against the facts.
       - name: Assemble the archive texts and run the licence gate

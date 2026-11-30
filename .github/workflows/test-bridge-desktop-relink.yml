@@ -19,10 +19,15 @@ on:
   push:
     branches: [feat/bridge-gui-171]
     paths:
+      - 'bridge/dev-build/notices/*.json'
+      - 'bridge/dev-build/os_packages.py'
+      - 'bridge/requirements-lock.txt'
+      - 'bridge/requirements-build.txt'
       - '.github/workflows/test-bridge-desktop-relink.yml'
       - 'bridge/dev-build/relink_control.py'
       - 'bridge/entrypoint_desktop.py'
       - 'bridge/silentsuite-bridge-desktop.spec'
+      - 'bridge/tests/desktop_smoke/requirements.txt'
       - 'bridge/tests/test_desktop_frozen.py'
   workflow_dispatch:
   workflow_call:
@@ -54,10 +59,12 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
+            python: "3.12.16"
             label: linux-x86_64
             sdk_url: https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_6120/qt6_6120/qt.qt6.6120.linux_gcc_64/6.12.0-0-202609280346qtbase-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z
             sdk_sha256: 943023b929d0c08eafe7341700b5ed7601284410b7afd6093f950be291d1d7cd
           - runner: windows-latest
+            python: "3.12.10"
             label: windows-x86_64
             sdk_url: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6120/qt6_6120_msvc2022_64/qt.qt6.6120.win64_msvc2022_64/6.12.0-0-202609280346qtbase-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z
             sdk_sha256: 219d1b86def3be418e31d704572bc4acc91b2ec373c65595c9fb12b42bf098dc
@@ -71,15 +78,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.10
+      - name: Set up Python for the desktop build
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.10"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
-        with:
-          toolchain: "1.63.0"
+          python-version: ${{ matrix.python }}
 
       - name: Install Linux display and Qt runtime libraries (runner only)
         if: runner.os == 'Linux'
@@ -94,16 +96,37 @@ jobs:
             libxcb-xkb1 libegl1 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 \
             libxkbfile1 libasound2
 
+      # The bundled Ubuntu libraries must be exactly the admitted versions, whose verified
+      # source the archive offers; the runner image and the live archive move on. Install them
+      # from the admitted snapshot (the gate still checks every bundled file's version).
+      - name: Install the admitted Ubuntu package versions (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 bridge/dev-build/os_packages.py apt-source --records bridge/dev-build/notices/source-archives.json \
+            | sudo tee /etc/apt/sources.list.d/silentsuite-admitted-snapshot.list
+          mapfile -t pins < <(python3 bridge/dev-build/os_packages.py apt-pins \
+            --policy bridge/dev-build/notices/policy-linux-x86_64.json)
+          sudo apt-get update -qq
+          sudo apt-get install -y --allow-downgrades --no-install-recommends "${pins[@]}"
+          dpkg-query -W -f='${Package}:${Architecture}=${Version}\n' | sort > "$RUNNER_TEMP/installed.txt"
+          printf '%s\n' "${pins[@]}" | sort | comm -23 - "$RUNNER_TEMP/installed.txt" > "$RUNNER_TEMP/not-pinned.txt"
+          if [ -s "$RUNNER_TEMP/not-pinned.txt" ]; then
+            echo "not installed at the admitted version:"; cat "$RUNNER_TEMP/not-pinned.txt"; exit 1
+          fi
+
       - name: Install dependencies
         working-directory: bridge
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]" || pip install -e .
-          pip install pytest ninja==1.13.0
-          pip install -r tests/desktop_smoke/requirements.txt
-          pip install pyinstaller
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-build.txt
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-lock.txt
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r tests/desktop_smoke/requirements.txt
+          python -m pip install --disable-pip-version-check ninja==1.13.0
+          python -m pip check
 
       - name: Build bundler control and canonical desktop app
         id: build

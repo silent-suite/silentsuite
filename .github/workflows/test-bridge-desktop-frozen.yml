@@ -12,6 +12,10 @@ on:
   push:
     branches: [feat/bridge-gui-171]
     paths:
+      - 'bridge/requirements-lock.txt'
+      - 'bridge/requirements-build.txt'
+      - 'bridge/dev-build/os_packages.py'
+      - 'bridge/dev-build/notices/*.json'
       - 'bridge/entrypoint_desktop.py'
       - 'bridge/silentsuite-bridge-desktop.spec'
       - 'bridge/src/silentsuite_bridge/**'
@@ -49,17 +53,14 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-22.04
+            python: "3.12.16"
             label: linux-x86_64
-            rust: "1.63.0"
-            etebase_git: false
           - runner: macos-15
+            python: "3.12"
             label: macos-arm64
-            rust: "1.96.0"
-            etebase_git: true
           - runner: windows-latest
+            python: "3.12.10"
             label: windows-x86_64
-            rust: "1.63.0"
-            etebase_git: false
     env:
       # Same rendering flag as the other native jobs; the Chromium sandbox stays on.
       QTWEBENGINE_CHROMIUM_FLAGS: --disable-gpu
@@ -72,15 +73,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Python 3.10
+      - name: Set up Python for the desktop build
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.10"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
-        with:
-          toolchain: ${{ matrix.rust }}
+          python-version: ${{ matrix.python }}
 
       - name: Install Linux display and Qt runtime libraries (runner only)
         if: runner.os == 'Linux'
@@ -95,21 +91,36 @@ jobs:
             libxcb-xkb1 libegl1 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 \
             libxkbfile1 libasound2
 
+      # The bundled Ubuntu libraries must be exactly the admitted versions, whose verified
+      # source the archive offers; the runner image and the live archive move on. Install them
+      # from the admitted snapshot (the gate still checks every bundled file's version).
+      - name: Install the admitted Ubuntu package versions (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 bridge/dev-build/os_packages.py apt-source --records bridge/dev-build/notices/source-archives.json \
+            | sudo tee /etc/apt/sources.list.d/silentsuite-admitted-snapshot.list
+          mapfile -t pins < <(python3 bridge/dev-build/os_packages.py apt-pins \
+            --policy bridge/dev-build/notices/policy-linux-x86_64.json)
+          sudo apt-get update -qq
+          sudo apt-get install -y --allow-downgrades --no-install-recommends "${pins[@]}"
+          dpkg-query -W -f='${Package}:${Architecture}=${Version}\n' | sort > "$RUNNER_TEMP/installed.txt"
+          printf '%s\n' "${pins[@]}" | sort | comm -23 - "$RUNNER_TEMP/installed.txt" > "$RUNNER_TEMP/not-pinned.txt"
+          if [ -s "$RUNNER_TEMP/not-pinned.txt" ]; then
+            echo "not installed at the admitted version:"; cat "$RUNNER_TEMP/not-pinned.txt"; exit 1
+          fi
+
       - name: Install dependencies
         working-directory: bridge
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          if [ "${{ matrix.etebase_git }}" = "true" ]; then
-            pip install "git+https://github.com/etesync/etebase-py.git@c5afd1a546b8f030d1b97bcecfc5e8bf9799827b"
-          fi
-          pip install -e ".[dev]" || pip install -e .
-          pip install pytest
-          # PySide6 pin shared with T0 and the desktop extra.
-          pip install -r tests/desktop_smoke/requirements.txt
-          # Unpinned, as in build-bridge.yml and T0; the exact version is recorded.
-          pip install pyinstaller
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-build.txt
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-lock.txt
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r tests/desktop_smoke/requirements.txt
+          python -m pip check
 
       # A failure here is a missing prerequisite, not a behavioural RED.
       - name: Check prerequisites

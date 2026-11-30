@@ -10,7 +10,7 @@ Library use (tested in bridge/tests/test_desktop_dev_licence_gate.py):
 
 CLI (run by .github/workflows/test-bridge-desktop-dev.yml with the build
 interpreter, after the desktop spec built into --dist/--workpath):
-    python collect_bundle_facts.py --dist DIR --workpath DIR --out FILE
+    python collect_bundle_facts.py --dist DIR --workpath DIR --out FILE [--python-version PATCH]
 Exit 0 when the facts file was written, 2 for unreadable or invalid input,
 including module evidence that does not contain the app's own package.
 
@@ -55,9 +55,10 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import platform
 import posixpath
 import re
-import platform
+import ssl
 import subprocess
 import sys
 import sysconfig
@@ -646,13 +647,62 @@ def _tool_version(name: str):
         return None
 
 
+def _native_imports(bundle: Path, paths: list[str], platform_label: str) -> dict:
+    """Record the exact bundle's Etebase and CPython TLS imports for source review."""
+    selected = [
+        path for path in paths
+        if (
+            PurePosixPath(path).name.startswith(("_ssl.", "_hashlib.", "etebase_python."))
+            and PurePosixPath(path).suffix in {".pyd", ".so"}
+        )
+    ]
+    if not any(PurePosixPath(path).name.startswith("etebase_python.") for path in selected):
+        raise InputError("no bundled native Etebase extension to inspect")
+    if not any(PurePosixPath(path).name.startswith("_ssl.") for path in selected):
+        raise InputError("no bundled native CPython SSL extension to inspect")
+    imports = {}
+    if platform_label == "windows-x86_64":
+        import pefile
+
+        for relative in selected:
+            try:
+                with pefile.PE(str(bundle / relative)) as pe:
+                    imports[relative] = {
+                        "ordinary": sorted(
+                            entry.dll.decode("ascii") for entry in getattr(pe, "DIRECTORY_ENTRY_IMPORT", ())
+                        ),
+                        "delayed": sorted(
+                            entry.dll.decode("ascii") for entry in getattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT", ())
+                        ),
+                    }
+            except (pefile.PEFormatError, UnicodeDecodeError) as exc:
+                raise InputError(f"unreadable PE imports for {relative}") from exc
+    else:
+        for relative in selected:
+            result = _run_query(["readelf", "-dW", str(bundle / relative)])
+            if result is None or result.returncode != 0:
+                raise InputError(f"unreadable ELF imports for {relative}")
+            imports[relative] = sorted(re.findall(r"\(NEEDED\).*?\[(.*?)\]", result.stdout))
+    return imports
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Collect text facts about a built desktop bundle (no upload).")
     parser.add_argument("--dist", required=True, type=Path)
     parser.add_argument("--workpath", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--python-version", help="Require this exact CPython patch and collect native import facts.")
     args = parser.parse_args(argv)
+    observed_python = {
+        "version": sys.version.split()[0],
+        "implementation": sys.implementation.name,
+        "platform": sys.platform,
+    }
     try:
+        if args.python_version is not None and (
+            observed_python["implementation"] != "cpython" or observed_python["version"] != args.python_version
+        ):
+            raise InputError(f"expected CPython {args.python_version}, observed {observed_python}")
         bundle = _single_bundle(args.dist)
         modules, scripts, toc, sources, conflicts, links, module_entries = _analysis_evidence(args.workpath,
                                                                                              bundle.name)
@@ -661,6 +711,15 @@ def main(argv=None) -> int:
                  "module_entries": module_entries}
         facts = collect(bundle, modules, build=build)
         facts["platform"] = _platform_label()
+        native = {}
+        if args.python_version is not None:
+            native = {
+                "native_imports": _native_imports(bundle, [row["path"] for row in facts["bundle_files"]],
+                                                 facts["platform"]),
+                "openssl": ssl.OPENSSL_VERSION,
+                "runner_image": {"os": os.environ.get("ImageOS"), "version": os.environ.get("ImageVersion")},
+                "pyinstaller_hooks_contrib": _tool_version("pyinstaller-hooks-contrib"),
+            }
     except InputError as exc:
         print(f"collect_bundle_facts: invalid input: {exc}", file=sys.stderr)
         return 2
@@ -672,11 +731,11 @@ def main(argv=None) -> int:
         "analysis_toc": toc,
         "scripts": scripts,
         "toc_source_conflicts": conflicts,
-        "python": {"version": sys.version.split()[0], "implementation": sys.implementation.name,
-                   "platform": sys.platform},
+        "python": observed_python,
         "pyinstaller": _tool_version("pyinstaller"),
         "qt": _qt_observation(),
         "webengine": _webengine_observation(),
+        **native,
     }
     try:
         args.out.parent.mkdir(parents=True, exist_ok=True)
