@@ -257,6 +257,10 @@ jobs:
 
       # No -PsigningStoreLocation/-PsigningKeyAlias, so app/build.gradle leaves
       # the release build type unsigned and AGP emits app-release-unsigned.apk.
+      - name: Build the reproducible web bundle
+        working-directory: ${{ github.workspace }}
+        run: bash android/scripts/build-web-bundle.sh
+
       - name: Build the unsigned release APK and AAB
         run: |
           ./gradlew assembleRelease bundleRelease --no-daemon \
@@ -519,6 +523,19 @@ jobs:
         shell: bash
         run: scripts/build-conscrypt-android-r28.sh
 
+      - name: Build the reproducible web bundle
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_home="$(mktemp -d)"
+          trap 'rm -rf -- "$build_home"' EXIT
+          chown nobody:nogroup "$build_home"
+          install -d -o nobody -g nogroup apps/web/android-bundle/dist
+          runuser -u nobody -- env HOME="$build_home" \
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
+            bash android/scripts/build-web-bundle.sh
+
       - name: Build the unsigned release APK
         working-directory: android
         shell: bash
@@ -541,6 +558,7 @@ jobs:
             || { echo "expected exactly one rebuilt APK, found ${#rebuilt[@]}" >&2; exit 1; }
           mkdir -p build/fdroid-rebuild
           cp "${rebuilt[0]}" build/fdroid-rebuild/app-release-unsigned.apk
+          cp -a ../apps/web/android-bundle/dist/webapp build/fdroid-rebuild/
           sha256sum build/fdroid-rebuild/app-release-unsigned.apk
 
       - name: Publish the independent rebuild to the reproducibility gate
@@ -593,6 +611,8 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/verify-android-build-reproducibility.py" \
             --reference "$GITHUB_WORKSPACE/release-lane/app-release-unsigned.apk" \
             --candidate "$GITHUB_WORKSPACE/fdroid-rebuild/app-release-unsigned.apk" \
+            --aab "$GITHUB_WORKSPACE/release-lane/app-release.aab" \
+            --web-bundle "$GITHUB_WORKSPACE/fdroid-rebuild/webapp" \
             --report "$GITHUB_WORKSPACE/reproducibility/verdict.json"
 
       - name: Upload the reproducibility verdict

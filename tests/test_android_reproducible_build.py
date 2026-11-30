@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -738,6 +739,8 @@ def test_gate_compares_two_independent_builds_and_blocks_signing():
     # be signed must not be defined by the tree being released.
     assert '"$GITHUB_WORKSPACE/scripts/verify-android-build-reproducibility.py"' in comparison
     assert "--reference" in comparison and "--candidate" in comparison
+    assert '--aab "$GITHUB_WORKSPACE/release-lane/app-release.aab"' in comparison
+    assert '--web-bundle "$GITHUB_WORKSPACE/fdroid-rebuild/webapp"' in comparison
     assert (
         gate_steps["Check out the trusted controller revision"]["with"]["ref"] == "${{ github.sha }}"
     )
@@ -759,6 +762,59 @@ def test_release_and_ci_release_assemblies_use_the_pinned_compiler():
         == "scripts/reproducible-build-contract.sh provision-jdk"
     )
     assert "-PrequireReproducibleJdk=true" in ci_steps["Build debug APK and unsigned release APK/AAB"]["run"]
+
+
+def test_release_producers_build_web_assets_outside_signing():
+    jobs = workflow(RELEASE_WORKFLOW)["jobs"]
+    ubuntu = steps(jobs["build-unsigned-release"])["Build the reproducible web bundle"]
+    debian = steps(jobs[REBUILD_JOB])["Build the reproducible web bundle"]
+    ci = steps(workflow(CI_WORKFLOW)["jobs"]["build-pr"])
+    drill = workflow(DRILL_WORKFLOW)["jobs"]
+    assert ci["Build the reproducible web bundle"] == ubuntu
+    assert steps(drill["build-unsigned-ubuntu"])["Build the reproducible web bundle"] == ubuntu
+    assert steps(drill[REBUILD_JOB])["Build the reproducible web bundle"] == debian
+    assert ubuntu["run"] == "bash android/scripts/build-web-bundle.sh"
+    assert "runuser -u nobody" in debian["run"]
+    assert "build-web-bundle.sh" not in yaml.safe_dump(jobs["sign-release"])
+    assert "--check-web-assets" in ci["Verify the web bundle in the APKs and AAB"]["run"]
+
+
+def test_web_assets_comparator_requires_the_same_manifest_payload_and_notices(tmp_path):
+    bundle = tmp_path / "webapp"
+    (bundle / "files").mkdir(parents=True)
+    payload = b"fixture"
+    digest = hashlib.sha256(payload).hexdigest()
+    name = f"files/{digest}.txt"
+    manifest = {"files": {"/fixture.txt": {"asset": name, "sha256": digest}}}
+    entries = {"manifest.json": json.dumps(manifest).encode(), name: payload,
+               "LICENSE-AGPL-3.0.txt": b"AGPL", "OFL.txt": b"OFL", "THIRD-PARTY-NOTICES.txt": b"notices"}
+    for entry, content in entries.items():
+        (bundle / entry).write_bytes(content)
+    apk = tmp_path / "test.apk"
+    aab = tmp_path / "test.aab"
+
+    def archive(target, prefix, data):
+        with zipfile.ZipFile(target, "w") as output:
+            for entry, content in data.items():
+                output.writestr(f"{prefix}assets/webapp/{entry}", content)
+
+    cmd = [sys.executable, str(COMPARISON), "--reference", str(apk), "--candidate", str(apk),
+           "--aab", str(aab), "--web-bundle", str(bundle)]
+    archive(apk, "", entries)
+    archive(aab, "base/", entries)
+    result = subprocess.run(cmd, text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    for missing in entries:
+        archive(aab, "base/", {entry: data for entry, data in entries.items() if entry != missing})
+        result = subprocess.run(cmd, text=True, capture_output=True)
+        assert result.returncode == 1
+        assert f"base/assets/webapp/{missing}" in result.stdout
+
+    archive(aab, "base/", {**entries, name: b"changed"})
+    result = subprocess.run(cmd, text=True, capture_output=True)
+    assert result.returncode == 1
+    assert f"base/assets/webapp/{name}" in result.stdout
 
 
 # ── the gate cannot be softened without failing the policy check ─────────

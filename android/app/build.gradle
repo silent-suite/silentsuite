@@ -70,10 +70,11 @@ android {
         includeInBundle = false
     }
 
-    // Debug builds carry the bundled web app when it has been built
-    // (apps/web/android-bundle/build.mjs writes it there); release builds never do.
+    // Both variants use the same generated assets. Debug can build without
+    // them, while release checks the stamp before Android merges its assets.
     sourceSets {
         debug.assets.srcDirs += rootProject.file('../apps/web/android-bundle/dist')
+        release.assets.srcDirs += rootProject.file('../apps/web/android-bundle/dist')
     }
 
 
@@ -131,6 +132,31 @@ android {
         baseline file('lint-baseline.xml')
         disable 'GoogleAppIndexingWarning', 'GradleDependency', 'GradleDynamicVersion', 'IconColors', 'IconLauncherShape', 'IconMissingDensityFolder', 'ImpliedQuantity', 'MissingQuantity', 'MissingTranslation', 'ExtraTranslation', 'Recycle', 'RtlEnabled', 'RtlHardcoded', 'Typos', 'RestrictedApi'
     }
+}
+
+def webBundleRoot = rootProject.projectDir.parentFile
+def verifyReleaseWebBundle = tasks.register('verifyReleaseWebBundle') {
+    doLast {
+        def manifest = new File(webBundleRoot, 'apps/web/android-bundle/dist/webapp/manifest.json')
+        if (!manifest.isFile()) {
+            throw new GradleException('Build the release web bundle from the repository root with bash android/scripts/build-web-bundle.sh')
+        }
+        def stamp = providers.exec {
+            workingDir webBundleRoot
+            commandLine 'bash', 'android/scripts/web-bundle-inputs.sh'
+        }.standardOutput.asText.get().trim()
+        def metadata = new groovy.json.JsonSlurper().parse(manifest)
+        if (stamp != metadata.inputStamp) {
+            throw new GradleException('The release web bundle is stale. Run bash android/scripts/build-web-bundle.sh from the repository root.')
+        }
+        def assets = metadata.files?.values()*.asset
+        if (!assets || assets.any { !(it ==~ /files\/[0-9a-f]{64}\.[a-z0-9]+/) || !new File(manifest.parentFile, it).isFile() }) {
+            throw new GradleException('The release web bundle is incomplete. Run bash android/scripts/build-web-bundle.sh from the repository root.')
+        }
+    }
+}
+tasks.matching { it.name == 'mergeReleaseAssets' }.configureEach {
+    dependsOn verifyReleaseWebBundle
 }
 
 // Only the minified debug variant that is exercised by instrumentation tests may inherit
@@ -232,7 +258,7 @@ dependencies {
     androidTestImplementation "androidx.test.uiautomator:uiautomator:${androidX.uiAutomator}"
     androidTestImplementation "androidx.test.espresso:espresso-core:${androidX.espresso}"
     androidTestImplementation 'net.sf.kxml:kxml2:2.3.0'
-    // Debug builds only: separate web storage profiles for the bundled web app screen
+    // Separate WebView storage profiles for the bundled web app
     // (ui/webapp/WebAppActivity). Release builds do not carry this library.
     implementation 'androidx.webkit:webkit:1.11.0'
 

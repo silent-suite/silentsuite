@@ -5,6 +5,12 @@ import { createHash } from 'node:crypto'
 /** Pages the bundle carries. Everything else the web app has stays out. */
 export const ALLOWED_PAGE_PREFIXES = ['/login/', '/calendar/']
 
+export const BUNDLE_NOTICES = {
+  'LICENSE-AGPL-3.0.txt': '../../LICENSE',
+  'OFL.txt': 'app/fonts/inter/OFL.txt',
+}
+export const THIRD_PARTY_NOTICE = 'THIRD-PARTY-NOTICES.txt'
+
 const ALLOWED_ROUTE_SEGMENTS = new Set(['login', 'calendar', '_not-found'])
 
 export const CONTENT_TYPES = {

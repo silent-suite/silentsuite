@@ -62,14 +62,14 @@ class WebCalendarProfilesTest {
         val f = Fixture(row)
         assertTrue(f.profiles.enable(row) { true })
         val active = f.enabled(row)
-        f.profiles.reconcileAtStart(bundlePresent = false, profileNames = listOf(active.name)) { error("unconfirmed deletion") }
+        f.profiles.reconcileAtStart(bundlePresent = false, readProfileNames = { listOf(active.name) }) { error("unconfirmed deletion") }
         val kept = f.profiles.records().single()
         assertNull(f.consent(row))
         assertFalse(f.profiles.enable(row) { true })
-        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = listOf(active.name)) { error("unconfirmed deletion") }
+        f.profiles.reconcileAtStart(bundlePresent = true, readProfileNames = { listOf(active.name) }) { error("unconfirmed deletion") }
         assertTrue(f.profiles.recover(kept.offer(), row) { true })
         assertEquals(active.name, f.enabled(row).name)
-        f.profiles.reconcileAtStart(bundlePresent = false, profileNames = listOf(active.name)) { error("unconfirmed deletion") }
+        f.profiles.reconcileAtStart(bundlePresent = false, readProfileNames = { listOf(active.name) }) { error("unconfirmed deletion") }
         val keptAgain = f.profiles.records().single()
         assertEquals(kept.keptCount + 1, keptAgain.keptCount)
         assertFalse(f.profiles.deleteKept(kept.offer()))
@@ -77,19 +77,19 @@ class WebCalendarProfilesTest {
         assertTrue(f.profiles.enable(row) { true })
         assertNotEquals(active.name, f.enabled(row).name)
         val deleted = mutableListOf<String>()
-        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = listOf(active.name)) {
+        f.profiles.reconcileAtStart(bundlePresent = true, readProfileNames = { listOf(active.name) }) {
             deleted += it
         }
         assertEquals(listOf(active.name), deleted)
         assertEquals(WebCalendarProfileState.DELETE, f.profiles.records().first().state)
         // An unavailable catalog cannot prove that the previous startup finished the deletion.
-        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = null) { error("catalog unavailable") }
+        f.profiles.reconcileAtStart(bundlePresent = true, readProfileNames = { null }) { error("catalog unavailable") }
         assertEquals(WebCalendarProfileState.DELETE, f.profiles.records().first().state)
         // The provider may list it again if it had only acknowledged the first deletion in memory.
-        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = listOf(active.name)) { deleted += it }
+        f.profiles.reconcileAtStart(bundlePresent = true, readProfileNames = { listOf(active.name) }) { deleted += it }
         assertEquals(listOf(active.name, active.name), deleted)
         assertEquals(WebCalendarProfileState.DELETE, f.profiles.records().first().state)
-        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = emptyList()) { error("profile already absent") }
+        f.profiles.reconcileAtStart(bundlePresent = true, readProfileNames = { emptyList() }) { error("profile already absent") }
         assertEquals(f.enabled(row), f.profiles.records().single())
     }
 
@@ -105,12 +105,12 @@ class WebCalendarProfilesTest {
         ))
         f.profiles.reconcileRows()
         assertEquals(WebCalendarProfileState.ASKING_KEPT, f.profiles.records().last().state)
-        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = emptyList()) { error("unconfirmed deletion") }
+        f.profiles.reconcileAtStart(bundlePresent = true, readProfileNames = { emptyList() }) { error("unconfirmed deletion") }
         assertEquals(WebCalendarProfileState.ACTIVE, f.enabled(row).state)
         assertEquals(WebCalendarProfileState.KEPT, f.profiles.records().last().state)
         assertNull(f.consent(sibling))
         f.consent.remove(row.name) // Death after the record was promoted, before consent was written.
-        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = emptyList()) { error("unconfirmed deletion") }
+        f.profiles.reconcileAtStart(bundlePresent = true, readProfileNames = { emptyList() }) { error("unconfirmed deletion") }
         assertEquals(WebCalendarProfileState.KEPT, f.profiles.records().first().state)
     }
 
@@ -118,7 +118,7 @@ class WebCalendarProfilesTest {
         val f = Fixture(row)
         val owned = WebAppAccountBinding.profileName(row.type, row.name, row.creationId)!!
         val unowned = WebAppAccountBinding.profileName(sibling.type, sibling.name, sibling.creationId)!!
-        f.profiles.reconcileAtStart(bundlePresent = true, profileNames = listOf(owned, unowned, "Default")) {
+        f.profiles.reconcileAtStart(bundlePresent = true, readProfileNames = { listOf(owned, unowned, "Default") }) {
             error("unconfirmed deletion")
         }
         val records = f.profiles.records().associateBy { it.name }
@@ -129,6 +129,30 @@ class WebCalendarProfilesTest {
         assertNull(f.profiles.enabledProfile(row))
         assertTrue(f.profiles.recover(records.getValue(owned).offer(), row) { true })
         assertEquals(owned, f.enabled(row).name)
+    }
+
+    @Test fun startOnlyOpensTheProfileCatalogForAdoptionOrPendingDeletion() {
+        val f = Fixture(row)
+        f.profiles.reconcileAtStart(true, readProfileNames = { null }) { error("catalog unavailable") }
+        assertFalse(f.ledger.legacyProfilesAdopted)
+        f.profiles.reconcileAtStart(true, readProfileNames = { emptyList() }) { error("unexpected deletion") }
+        assertTrue(f.ledger.legacyProfilesAdopted)
+
+        assertTrue(f.profiles.enable(row) { true })
+        val active = f.enabled(row)
+        f.profiles.reconcileAtStart(true, readProfileNames = { error("normal start opened WebView") }) {
+            error("unexpected deletion")
+        }
+        val choice = checkNotNull(f.profiles.beginChoice(row))
+        f.profiles.settleChoice(choice, delete = true)
+        val deleted = mutableListOf<String>()
+        f.profiles.reconcileAtStart(true, readProfileNames = { listOf(active.name) }) { deleted += it }
+        assertEquals(listOf(active.name), deleted)
+        assertEquals(WebCalendarProfileState.DELETE, f.profiles.records().single().state)
+        f.profiles.reconcileAtStart(true, readProfileNames = { emptyList() }) { error("already deleted") }
+        f.profiles.reconcileAtStart(true, readProfileNames = { error("normal start opened WebView") }) {
+            error("unexpected deletion")
+        }
     }
 
     @Test fun aLiveChoiceSurvivesAnAccountChangeAndOnlyDeleteClosesTheView() {
@@ -161,7 +185,7 @@ class WebCalendarProfilesTest {
     @Test fun cancelingAKeptChoiceDoesNotActivateItOrRestoreConsent() {
         val f = Fixture(row)
         assertTrue(f.profiles.enable(row) { true })
-        f.profiles.reconcileAtStart(bundlePresent = false, profileNames = emptyList()) { error("unconfirmed deletion") }
+        f.profiles.reconcileAtStart(bundlePresent = false, readProfileNames = { emptyList() }) { error("unconfirmed deletion") }
         val kept = f.profiles.records().single()
         val choice = checkNotNull(f.profiles.beginChoice(row, kept.offer()))
         assertEquals(WebCalendarProfileState.ASKING_KEPT, f.profiles.records().single().state)

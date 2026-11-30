@@ -104,7 +104,7 @@ class AndroidTrackerScannerTest(unittest.TestCase):
         quiet = '{"scenario":"%s","uid":10123,"host":null,"requests":0}\n'
         scenarios = ["clean_launch", "idle_5m", "account_setup", "login", "foreground_sync", "background_sync",
                      "network_failure", "logout", "report_open", "report_toggle_diagnostics", "report_cancel",
-                     "report_background"]
+                     "report_background", "web_calendar_off"]
 
         def run(body, *extra):
             with tempfile.TemporaryDirectory() as tmp:
@@ -113,7 +113,10 @@ class AndroidTrackerScannerTest(unittest.TestCase):
                 return subprocess.run([sys.executable, str(checker), "--allowlist", str(allowlist),
                                        "--evidence", str(evidence), *extra], text=True, capture_output=True)
 
-        complete = "".join(quiet % name for name in scenarios)
+        complete = "".join(quiet % name for name in scenarios) + (
+            '{"scenario":"web_calendar_on","uid":10123,"host":"server.silentsuite.io","requests":2}\n'
+            '{"scenario":"web_calendar_on","uid":10123,"host":"api.silentsuite.io","requests":3}\n'
+        )
         result = run(complete + report % ("report_send", 1), "--require-complete")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for scenario in ("clean_launch", "login", "report_open", "report_toggle_diagnostics",
@@ -138,6 +141,41 @@ class AndroidTrackerScannerTest(unittest.TestCase):
         result = run(complete, "--require-complete")
         self.assertEqual(result.returncode, 2)
         self.assertIn("missing scenarios: report_send", result.stderr)
+
+    def test_web_calendar_scenarios_preserve_native_policy_and_require_both_calendar_hosts(self):
+        checker = ROOT / "android/scripts/check-network-evidence.py"
+        allowlist = ROOT / "android/security/android-network-endpoints.txt"
+
+        def row(scenario, host, requests=2):
+            return json.dumps({"scenario": scenario, "uid": 10123, "host": host, "requests": requests}) + "\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp) / "evidence.jsonl"
+
+            def run(body):
+                evidence.write_text(body, encoding="utf-8")
+                return subprocess.run([sys.executable, str(checker), "--allowlist", str(allowlist),
+                                       "--evidence", str(evidence)], text=True, capture_output=True)
+
+            sync = row("web_calendar_on", "server.silentsuite.io")
+            billing = row("web_calendar_on", "api.silentsuite.io")
+            native = row("web_calendar_off", "<user-selected-server>")
+            result = run(sync + sync + billing + native)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for allowed, missing in ((sync, "api.silentsuite.io"), (billing, "server.silentsuite.io")):
+                result = run(allowed)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"requires at least one request to {missing}", result.stderr)
+            for host in ("app.silentsuite.io", "silentsuite.io", "<user-selected-server>", "server.silentsuite.io.example"):
+                result = run(sync + billing + row("web_calendar_on", host))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"web_calendar_on forbids {host}", result.stderr)
+            result = run(native + row("web_calendar_off", "app.silentsuite.io"))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("web_calendar_off forbids app.silentsuite.io", result.stderr)
+            result = run(native + row("web_calendar_off", "silentsuite.io"))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("allowed only in report_send", result.stderr)
 
     def test_endpoint_policy_rejects_malformed_scoped_rules(self):
         checker = ROOT / "android/scripts/check-network-evidence.py"

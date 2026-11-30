@@ -78,7 +78,7 @@ const nextConfig = {
       },
     ]
   },
-  webpack: (config, { webpack }) => {
+  webpack: (config, { webpack, isServer }) => {
     config.resolve.extensionAlias = {
       '.js': ['.ts', '.tsx', '.js'],
     }
@@ -89,6 +89,7 @@ const nextConfig = {
     }
     // The Notes preview's worker has no `document`; see the file.
     config.plugins.push(plainDecodeEntityPlugin(webpack))
+    if (androidBundle && !isServer) config.plugins.push(require('./android-bundle/webpack-inventory.cjs'))
     return config
   },
 }

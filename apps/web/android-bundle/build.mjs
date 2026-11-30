@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Builds the static copy of the web app that Android debug builds carry.
+// Builds the static copy of the web app that Android carries.
 // See README.md in this folder for what the bundle is and what it leaves out.
 //
 //   node android-bundle/build.mjs            build, then package into dist/
@@ -11,12 +11,15 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ALLOWED_PAGE_PREFIXES,
+  BUNDLE_NOTICES,
   CONTENT_TYPES,
+  THIRD_PARTY_NOTICE,
   contentSecurityPolicy,
   inlineScriptHashes,
   isBundledPath,
   urlPathFor,
 } from './bundle-contract.mjs'
+import { thirdPartyNotices } from './third-party-notices.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const webRoot = path.dirname(here)
@@ -61,9 +64,11 @@ function packageBundle() {
   mkdirSync(path.join(distDir, 'files'), { recursive: true })
 
   const files = {}
+  const bundledPaths = new Set()
   let bytes = 0
   for (const relative of walk(exportDir)) {
     if (!isBundledPath(relative)) continue
+    bundledPaths.add(relative)
     const extension = path.extname(relative).toLowerCase()
     const contentType = CONTENT_TYPES[extension]
     if (!contentType) throw new Error(`no content type for bundled file ${relative}`)
@@ -92,6 +97,7 @@ function packageBundle() {
 
   const manifest = {
     schemaVersion: 1,
+    inputStamp: process.env.SILENTSUITE_WEB_BUNDLE_INPUT_STAMP,
     origin: 'https://app.silentsuite.io',
     startPath: '/login/',
     notFoundPath: '/404.html',
@@ -99,9 +105,11 @@ function packageBundle() {
     connectOrigins: [SYNC_SERVER, BILLING_API],
     files: Object.fromEntries(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
   }
+  for (const [name, source] of Object.entries(BUNDLE_NOTICES)) {
+    cpSync(path.join(webRoot, source), path.join(distDir, name))
+  }
+  writeFileSync(path.join(distDir, THIRD_PARTY_NOTICE), thirdPartyNotices(webRoot, bundledPaths))
   writeFileSync(path.join(distDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-  // Licence texts for the bundled web code (AGPL-3.0-only) travel with it.
-  cpSync(path.join(webRoot, '..', '..', 'LICENSE'), path.join(distDir, 'LICENSE-AGPL-3.0.txt'))
   console.log(`android bundle: ${Object.keys(files).length} files, ${(bytes / 1024 / 1024).toFixed(2)} MB in ${path.relative(webRoot, distDir)}`)
 }
 

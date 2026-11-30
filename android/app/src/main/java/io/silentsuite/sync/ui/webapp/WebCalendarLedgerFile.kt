@@ -55,7 +55,7 @@ internal class WebCalendarLedgerFile(base: File) {
         require(profiles.distinctBy { it.generation }.size == profiles.size)
         val liveOwners = profiles.filter { it.live }.mapNotNull { it.owner }
         require(liveOwners.distinct().size == liveOwners.size)
-        return WebCalendarLedger(last, profiles)
+        return WebCalendarLedger(last, profiles, legacyProfilesAdopted = root.optBoolean("legacyProfilesAdopted"))
     }
 
     fun save(ledger: WebCalendarLedger) {
@@ -73,6 +73,7 @@ internal class WebCalendarLedgerFile(base: File) {
             })
         }
         val bytes = JSONObject().put("version", 1).put("lastGeneration", ledger.lastGeneration)
+            .put("legacyProfilesAdopted", ledger.legacyProfilesAdopted)
             .put("profiles", entries).toString().toByteArray(Charsets.UTF_8)
         val stream = file.startWrite()
         try {
