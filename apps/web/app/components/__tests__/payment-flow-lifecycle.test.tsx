@@ -14,6 +14,7 @@ vi.hoisted(() => {
 })
 
 const stripeMocks = vi.hoisted(() => ({
+  paymentElementOptions: [] as unknown[],
   confirmPayment: vi.fn(async () => ({ paymentIntent: { status: 'succeeded' } })),
   confirmSetup: vi.fn(async () => ({ setupIntent: { status: 'succeeded' } })),
 }))
@@ -60,7 +61,8 @@ vi.mock('@stripe/stripe-js/pure', () => ({
 
 vi.mock('@stripe/react-stripe-js', () => ({
   Elements: ({ children }: { children: React.ReactNode }) => <div data-testid="stripe-elements">{children}</div>,
-  PaymentElement: ({ onReady }: { onReady: () => void }) => {
+  PaymentElement: ({ onReady, options }: { onReady: () => void; options?: unknown }) => {
+    stripeMocks.paymentElementOptions.push(options)
     React.useEffect(() => { onReady() }, [onReady])
     return <div data-testid="payment-element" />
   },
@@ -233,6 +235,15 @@ describe('StripePaymentForm SCA and redirect behaviour', () => {
     expect(call[0].redirect).toBe('if_required')
     expect(call[0].confirmParams.return_url).toBe(`${window.location.origin}/settings/subscription`)
     expect(stripeMocks.confirmSetup).not.toHaveBeenCalled()
+  })
+
+  it('renders the card form with every wallet off, Link included', async () => {
+    stripeMocks.paymentElementOptions.length = 0
+    render(<StripePaymentForm clientSecret="seti_secret_value" onSuccess={vi.fn()} mode="setup" />)
+    await screen.findByTestId('payment-element')
+    expect(stripeMocks.paymentElementOptions.at(-1)).toMatchObject({
+      wallets: { applePay: 'never', googlePay: 'never', link: 'never' },
+    })
   })
 
   it('registers no page-lifecycle listeners and cancels nothing when unmounted mid-confirmation', async () => {
