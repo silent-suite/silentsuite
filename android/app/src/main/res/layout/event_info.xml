@@ -30,6 +30,9 @@
             android:indeterminate="true"
             android:layout_centerInParent="true" />
         <TextView
+            android:id="@+id/journal_item_loading_text"
+            android:accessibilityLiveRegion="polite"
+            android:gravity="center"
             android:layout_below="@id/event_info_progress_bar"
             android:layout_centerHorizontal="true"
             android:layout_marginTop="16dip"

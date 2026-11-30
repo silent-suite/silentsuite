@@ -36,12 +36,15 @@ vi.mock('@silentsuite/core', async (importOriginal) => ({
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
 vi.mock('@/app/stores/use-label-suggestions-store', () => ({ useLabelSuggestionsStore: { getState: () => ({ recordUsage: vi.fn() }) } }))
 
-import { useEtebaseStore, withoutPendingDeletes } from '../use-etebase-store'
+import { useEtebaseStore } from '../use-etebase-store'
 import { useSyncStore } from '../use-sync-store'
+import { useCalendarStore } from '../use-calendar-store'
 import { useContactStore } from '../use-contact-store'
 import { useContactListStore } from '../use-contact-list-store'
 import { useTaskStore } from '../use-task-store'
 import { useAuthStore } from '../use-auth-store'
+import { useNoteStore } from '../use-note-store'
+import { useNotebookStore } from '../use-notebook-store'
 
 // These tests exercise real fake-IndexedDB transactions and remote-replay
 // reconciliation. Leave headroom for heavily loaded CI/review workers so a
@@ -161,12 +164,10 @@ describe('useEtebaseStore real guarded offline queue integration', () => {
   })
 
   it('persists and replays an offline favorite update from a cold cache without plaintext queue content', async () => {
-    // Production leaves the general local-cache feature disabled. This
-    // favorite-specific path must nevertheless create its encrypted envelope
-    // and fingerprint from an empty IndexedDB database before it queues.
+    // This favorite path must create its encrypted envelope and fingerprint
+    // from an empty IndexedDB database before it queues.
     await resetDataCache()
     _setEncryptedCacheAvailableForTests(true)
-    vi.stubEnv('NEXT_PUBLIC_LOCAL_CACHE_ENABLED', '')
     expect(await getMeta()).toBeNull()
     // A saved SDK item at its own revision; the conditional write goes through a clone (#744 §8).
     const savedItem: any = {
@@ -513,43 +514,38 @@ describe('useEtebaseStore real guarded offline queue integration', () => {
   })
 
   it('keeps the pending offline note edit when the collection is refreshed from the server', async () => {
-    vi.stubEnv('NEXT_PUBLIC_LOCAL_CACHE_ENABLED', 'true')
-    try {
-      const item = { ...cachedItem('note-1'), getMeta: vi.fn(() => ({ name: 'Server title', mtime: 1 })) }
-      const notesCollection = setNoteAccount([{ uid: 'note-1', collectionUid: 'notes-1', item }])
-      const serverItem = { ...remoteItem('note-1', 'SERVER BODY'), getMeta: vi.fn(() => ({ name: 'Server title', mtime: 1 })) }
-      useEtebaseStore.setState({
-        account: {
-          getCollectionManager: () => ({
-            fetch: async () => notesCollection,
-            getItemManager: () => ({ list: async () => ({ data: [serverItem], stoken: null, done: true }) }),
-          }),
-        } as any,
-      })
-      coreMock.updateItem.mockRejectedValueOnce(offlineError()).mockResolvedValueOnce(item)
-      await expect(useEtebaseStore.getState().updateItem(
-        'notes', 'note-1', 'OFFLINE BODY', { persistEncryptedOfflineContent: true, meta: { name: 'Offline title', mtime: 2 } },
-      )).resolves.toBe('queued')
+    const item = { ...cachedItem('note-1'), getMeta: vi.fn(() => ({ name: 'Server title', mtime: 1 })) }
+    const notesCollection = setNoteAccount([{ uid: 'note-1', collectionUid: 'notes-1', item }])
+    const serverItem = { ...remoteItem('note-1', 'SERVER BODY'), getMeta: vi.fn(() => ({ name: 'Server title', mtime: 1 })) }
+    useEtebaseStore.setState({
+      account: {
+        getCollectionManager: () => ({
+          fetch: async () => notesCollection,
+          getItemManager: () => ({ list: async () => ({ data: [serverItem], stoken: null, done: true }) }),
+        }),
+      } as any,
+    })
+    coreMock.updateItem.mockRejectedValueOnce(offlineError()).mockResolvedValueOnce(item)
+    await expect(useEtebaseStore.getState().updateItem(
+      'notes', 'note-1', 'OFFLINE BODY', { persistEncryptedOfflineContent: true, meta: { name: 'Offline title', mtime: 2 } },
+    )).resolves.toBe('queued')
 
-      await useEtebaseStore.getState().refreshCollection('notes')
+    await useEtebaseStore.getState().refreshCollection('notes')
 
-      // The cache replace must not overwrite the queued edit with the stale server copy.
-      expect(JSON.parse((await getItemsByType('notes')).find((record) => record.itemUid === 'note-1')!.content))
-        .toMatchObject({ title: 'Offline title', content: 'OFFLINE BODY' })
-      await replay(
-        (queued, checkpoint) => useEtebaseStore.getState().replayQueuedMutation(queued, queueGuard(), checkpoint),
-        queueGuard(),
-      )
-      expect(coreMock.updateItem).toHaveBeenLastCalledWith(
-        useEtebaseStore.getState().account,
-        expect.objectContaining({ uid: 'notes-1' }),
-        expect.objectContaining({ uid: 'note-1' }),
-        'OFFLINE BODY',
-        { name: 'Offline title', mtime: 2 },
-      )
-    } finally {
-      vi.unstubAllEnvs()
-    }
+    // The refresh must not overwrite the queued edit's payload with the stale server copy.
+    expect(JSON.parse((await getItemsByType('notes')).find((record) => record.itemUid === 'note-1')!.content))
+      .toMatchObject({ title: 'Offline title', content: 'OFFLINE BODY' })
+    await replay(
+      (queued, checkpoint) => useEtebaseStore.getState().replayQueuedMutation(queued, queueGuard(), checkpoint),
+      queueGuard(),
+    )
+    expect(coreMock.updateItem).toHaveBeenLastCalledWith(
+      useEtebaseStore.getState().account,
+      expect.objectContaining({ uid: 'notes-1' }),
+      expect.objectContaining({ uid: 'note-1' }),
+      'OFFLINE BODY',
+      { name: 'Offline title', mtime: 2 },
+    )
   })
 
   it('skips items with a non-empty type when refreshing a notebook', async () => {
@@ -577,6 +573,69 @@ describe('useEtebaseStore real guarded offline queue integration', () => {
     coreMock.createItem.mockRejectedValueOnce(offlineError())
     await expect(useEtebaseStore.getState().createItem('calendar', 'VEVENT', 'temp-1', 'col-1')).resolves.toBeNull()
     await expectOwned(['create'])
+  })
+
+  describe('a new note offline, through the real queue', () => {
+    const NOTEBOOK = { id: 'notes-1', name: 'Notes', color: '#fff', visible: true, accessLevel: 1 }
+
+    beforeEach(() => {
+      setNoteAccount()
+      useAuthStore.setState({ subscriptionStatus: 'active' })
+      useNotebookStore.setState({ lists: [NOTEBOOK], activeListId: 'all' })
+      useNoteStore.setState({ notes: [] })
+      coreMock.createItem.mockRejectedValue(offlineError())
+    })
+
+    it('reports a queued create through onQueued, not as a refusal, and shows no toast', async () => {
+      const onQueued = vi.fn()
+      const onRefused = vi.fn()
+
+      await expect(useEtebaseStore.getState().createItem('notes', '', undefined, 'notes-1', undefined, undefined, { suppressErrorToast: true, onQueued, onRefused })).resolves.toBeNull()
+
+      // Its own precondition: the queue really holds the create.
+      expect((await getAll(queueGuard())).map((entry) => [entry.type, entry.collectionType])).toEqual([['create', 'notes']])
+      expect(onQueued).toHaveBeenCalledTimes(1)
+      expect(onRefused).not.toHaveBeenCalled()
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+    })
+
+    it('reports the queue refusing the create (the real class) through onRefused, not onQueued', async () => {
+      _setEncryptedQueuePersistenceAvailableForTests(false)
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const onQueued = vi.fn()
+      const onRefused = vi.fn()
+      try {
+        await expect(useEtebaseStore.getState().createItem('notes', '', undefined, 'notes-1', undefined, undefined, { suppressErrorToast: true, onQueued, onRefused })).resolves.toBeNull()
+      } finally {
+        errorSpy.mockRestore()
+      }
+
+      expect(await getAll(queueGuard())).toEqual([])
+      expect(onRefused).toHaveBeenCalledWith('queue-refused')
+      expect(onQueued).not.toHaveBeenCalled()
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+    })
+
+    it('createNote rejects as queued when the queue holds the create, and adds no note to the list', async () => {
+      await expect(useNoteStore.getState().createNote({ notebookId: 'notes-1' })).rejects.toMatchObject({ name: 'NoteNotCreatedError', reason: 'queued' })
+
+      expect((await getAll(queueGuard())).map((entry) => entry.type)).toEqual(['create'])
+      expect(useNoteStore.getState().notes).toEqual([])
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+    })
+
+    it('createNote rejects as queue-refused when the queue will not hold it, with nothing queued and no toast', async () => {
+      _setEncryptedQueuePersistenceAvailableForTests(false)
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        await expect(useNoteStore.getState().createNote({ notebookId: 'notes-1' })).rejects.toMatchObject({ name: 'NoteNotCreatedError', reason: 'queue-refused' })
+      } finally {
+        errorSpy.mockRestore()
+      }
+
+      expect(await getAll(queueGuard())).toEqual([])
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+    })
   })
 
   it('real createItem fallback quietly cancels at the IndexedDB commit boundary', async () => {
@@ -1107,63 +1166,6 @@ describe('useEtebaseStore real guarded offline queue integration', () => {
     }
   })
 
-  it('hides cached notes only for a pending delete of this account and never on a failed or stale queue read', async () => {
-    const record = (itemUid: string) => ({ itemUid, collectionType: 'notes' as const, collectionUid: 'notes-1', content: `CACHED ${itemUid}`, lastModified: 1 })
-    const records = ['pending-delete', 'failed-delete', 'pending-update', 'other-account', 'untouched'].map(record)
-    const visible = async (fingerprint: string | null = TEST_FINGERPRINT) =>
-      (await withoutPendingDeletes('notes', records, getAccountEpoch(), fingerprint)).map((item) => item.itemUid)
-    setNoteAccount([])
-
-    // A delete that exhausted its retries is shown as failed and must not hide the note.
-    await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'notes-1', itemUid: 'failed-delete' }, queueGuard())
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await replay(async () => { throw new Error('rejected by server') }, queueGuard())
-    }
-    expect((await getAll(queueGuard()))[0]).toMatchObject({ itemUid: 'failed-delete', status: 'failed' })
-
-    await expect(useEtebaseStore.getState().deleteItem('notes', 'pending-delete', { collectionUid: 'notes-1' })).resolves.toBe('queued')
-    await enqueue({ type: 'update', collectionType: 'notes', collectionUid: 'notes-1', itemUid: 'pending-update' }, queueGuard())
-    await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'notes-1', tempId: 'untouched' }, queueGuard())
-    await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'notes-1', itemUid: 'other-account' }, queueGuard('other-account'))
-    await enqueue({ type: 'move', collectionType: 'notes', collectionUid: 'notes-1', targetCollectionUid: 'notes-2', itemUid: 'untouched' }, queueGuard())
-    const queuedBefore = await getAll()
-    expect(JSON.stringify(queuedBefore)).not.toContain('CACHED')
-
-    expect(await visible()).toEqual(['failed-delete', 'pending-update', 'other-account', 'untouched'])
-    expect(await visible('other-account')).toEqual(['pending-delete', 'failed-delete', 'pending-update', 'untouched'])
-    expect(await withoutPendingDeletes('notes', records, getAccountEpoch(), null)).toBe(records)
-    expect(await withoutPendingDeletes('notes', [], getAccountEpoch(), TEST_FINGERPRINT)).toEqual([])
-    expect((await withoutPendingDeletes('calendar', records, getAccountEpoch(), TEST_FINGERPRINT))).toBe(records)
-
-    // An ordinary queue read failure shows the cache as it is.
-    const readSpy = vi.spyOn(IDBObjectStore.prototype, 'getAll').mockImplementationOnce(() => { throw new Error('queue read failed') })
-    try {
-      expect(await withoutPendingDeletes('notes', records, getAccountEpoch(), TEST_FINGERPRINT)).toBe(records)
-    } finally {
-      readSpy.mockRestore()
-    }
-
-    // An account boundary during the queue read is never turned into a fallback list.
-    const originalGetAll = IDBObjectStore.prototype.getAll
-    const boundarySpy = vi.spyOn(IDBObjectStore.prototype, 'getAll').mockImplementationOnce(function (this: IDBObjectStore, ...args) {
-      bumpAccountEpoch()
-      return originalGetAll.apply(this, args)
-    })
-    const staleEpoch = getAccountEpoch()
-    try {
-      await expect(withoutPendingDeletes('notes', records, staleEpoch, TEST_FINGERPRINT)).rejects.toBeInstanceOf(AccountBoundaryChangedError)
-    } finally {
-      boundarySpy.mockRestore()
-    }
-    await expect(withoutPendingDeletes('notes', records, staleEpoch, TEST_FINGERPRINT)).rejects.toBeInstanceOf(AccountBoundaryChangedError)
-
-    // Reading for the projection never removes or rewrites queue entries.
-    expect(await getAll()).toEqual(queuedBefore)
-  })
-
-  // C3a-R14: the real bridge drives the pinned, patched Etebase SDK against the
-  // reference transport. A batch the server acknowledged must stay acknowledged
-  // when a later chunk of the same import fails offline.
   describe('C3a-R14 acknowledged-prefix settlement through the pinned SDK', () => {
     const originalRequest = EtebaseRequest.default
     const isItemBatch = (method: string, path: string) => method === 'post' && /(^|\/)item\/batch$/.test(path)
@@ -1412,4 +1414,149 @@ describe('useEtebaseStore real guarded offline queue integration', () => {
       }
     })
   })
+
+  describe('scoped calendar writes with an existing series', () => {
+    const originalRequest = EtebaseRequest.default
+    const slot = new Date('2026-06-03T09:00:00Z')
+    let server: ReferenceServer
+    let writes: { collection: string; route: string }[]
+    let loseResponse: 'source' | 'target' | null
+    let blockSourceRead = false
+    let online = true
+
+    async function setupSeries() {
+      const core = await vi.importActual<typeof import('@silentsuite/core')>('@silentsuite/core')
+      coreMock.createItem.mockImplementation(core.createItem)
+      const { account } = await makeSavedNote('Fixture account', '')
+      const collections = account.getCollectionManager()
+      const source = await collections.create('etebase.vevent', { name: 'Source' }, '')
+      const target = await collections.create('etebase.vevent', { name: 'Target' }, '')
+      const manager = collections.getItemManager(source)
+      const base = core.deserializeCalendarEvent([
+        'BEGIN:VEVENT', 'UID:series', 'SUMMARY:Weekly meeting', 'DTSTART:20260601T090000Z',
+        'DTEND:20260601T100000Z', 'RRULE:FREQ=DAILY;COUNT=7', 'END:VEVENT',
+      ].join('\r\n'))
+      const sourceItem = await manager.create({ name: 'series' }, core.serializeCalendarEvent(base))
+      sourceItem.encryptedItem.__markSaved()
+      server.seed(source, [sourceItem])
+      server.seed(target, [])
+      const opened = { ...base, id: sourceItem.uid, calendarId: source.uid, revision: sourceItem.etag }
+      useEtebaseStore.setState({
+        account, accountFingerprint: TEST_FINGERPRINT,
+        collections: { calendar: [await collections.fetch(source.uid), await collections.fetch(target.uid)], tasks: [], contacts: [], notes: [], preferences: [] },
+        itemCache: new Map([[sourceItem.uid, sourceItem]]), itemTypeMap: new Map([[sourceItem.uid, 'calendar']]),
+        itemCollectionMap: new Map([[sourceItem.uid, source.uid]]), domainLoadState: { calendar: 'loaded', tasks: 'loaded', contacts: 'loaded', notes: 'loaded', preferences: 'unknown' },
+      } as any)
+      useCalendarStore.setState({ events: [opened] })
+      const realMove = useEtebaseStore.getState().moveItem
+      const moveItem = vi.fn(async (...args: Parameters<typeof realMove>) => {
+        const copy = useEtebaseStore.getState().itemCache.get(args[1])
+        expect(copy).toBeDefined()
+        expect(useEtebaseStore.getState().itemTypeMap.get(args[1])).toBe('calendar')
+        expect(useEtebaseStore.getState().itemCollectionMap.get(args[1])).toBe(source.uid)
+        expect(args[6]).toMatchObject({ sourceRevision: core.savedRevisionOf(copy), offlineAllowed: false, suppressErrorToast: true })
+        expect(writes.map((write) => write.route)).toEqual(['transaction'])
+        return realMove(...args)
+      })
+      useEtebaseStore.setState({ moveItem })
+      EtebaseRequest.default = async (url: string, options: any = {}) => {
+        const parts = new URL(url).pathname.split('/').filter(Boolean)
+        const method = String(options.method ?? 'get').toLowerCase()
+        const collection = parts[3]!
+        const route = parts[5]!
+        if (blockSourceRead && method === 'get' && collection === source.uid && parts[4] === 'item') throw offlineError()
+        if (method !== 'post' || (route !== 'transaction' && route !== 'batch')) return server.handle(url, options)
+        writes.push({ collection, route })
+        const response = await server.handle(url, options)
+        if (loseResponse === 'source' && collection === source.uid && route === 'transaction') throw offlineError()
+        if (loseResponse === 'target' && collection === target.uid && route === 'batch') throw offlineError()
+        return response
+      }
+      const list = async (col: any) => (await collections.getItemManager(col).list()).data.filter((item: any) => !item.isDeleted)
+      return { core, opened, source, target, manager, sourceItem, moveItem, list }
+    }
+
+    beforeEach(() => {
+      server = new ReferenceServer()
+      writes = []
+      loseResponse = null
+      blockSourceRead = false
+      online = true
+      EtebaseRequest.default = (url: string, options: any) => server.handle(url, options)
+      Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => online })
+      _setEncryptedQueuePersistenceAvailableForTests(false)
+      useAuthStore.setState({ canWrite: () => true } as any)
+    })
+
+    afterEach(() => {
+      EtebaseRequest.default = originalRequest
+      Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => true })
+    })
+
+    it.each(['offline', 'queued-delete'] as const)('leaves both the series and the queue alone when %s', async (reason) => {
+      const { opened, source, list } = await setupSeries()
+      if (reason === 'offline') online = false
+      else await enqueue({ type: 'delete', collectionType: 'calendar', collectionUid: source.uid, itemUid: opened.id }, queueGuard())
+      const priorQueue = await getAll(queueGuard())
+
+      await expect(useCalendarStore.getState().updateRecurringEvent(opened.id, { title: 'Edited' }, 'this', slot, opened)).resolves.toBe('retry-online')
+      expect(writes).toEqual([])
+      expect(await getAll(queueGuard())).toEqual(priorQueue)
+      expect(useCalendarStore.getState().events).toEqual([opened])
+      expect((await list(source)).map((item: any) => item.etag)).toEqual([opened.revision])
+    })
+
+    it('refuses a draft opened at revision A when the cached source is already at B', async () => {
+      const { core, opened, source, manager, sourceItem, list } = await setupSeries()
+      const newer = sourceItem._clone()
+      await newer.setContent(core.serializeCalendarEvent({ ...opened, title: 'Newer server title' }))
+      await manager.batch([newer])
+      useEtebaseStore.setState({ itemCache: new Map([[opened.id, newer]]) })
+      writes.length = 0
+
+      await expect(useCalendarStore.getState().updateRecurringEvent(opened.id, { title: 'Edited' }, 'this_and_future', slot, opened)).resolves.toBe('failed')
+      expect(writes).toEqual([{ collection: source.uid, route: 'transaction' }])
+      expect((await list(source)).map((item: any) => item.etag)).toEqual([newer.etag])
+      expect(useCalendarStore.getState().events).toMatchObject([{ title: 'Newer server title', revision: newer.etag }])
+    })
+
+    it.each([false, true])('moves a source-committed occurrence after confirming the transaction (lost destination response %s)', async (loseTarget) => {
+      const { core, opened, source, target, moveItem, list } = await setupSeries()
+      if (loseTarget) loseResponse = 'target'
+      const run = () => useCalendarStore.getState().updateRecurringEvent(opened.id, {
+        title: 'Edited', calendarId: target.uid,
+      }, 'this_and_future', slot, opened)
+      await expect(run()).resolves.toBe(loseTarget ? 'move-unconfirmed' : 'saved')
+
+      const sourceItems = await list(source)
+      const [targetCopy] = await list(target)
+      expect(sourceItems).toHaveLength(loseTarget ? 2 : 1)
+      expect(moveItem).toHaveBeenCalledTimes(1)
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+      const edited = useCalendarStore.getState().events.find((event) => event.title === 'Edited')!
+      expect(edited.calendarId).toBe(loseTarget ? source.uid : target.uid)
+      const itemInStore = loseTarget ? sourceItems.find((item: any) => item.uid === edited.id) : targetCopy
+      expect(edited.id).toBe(itemInStore.uid)
+      expect(edited.revision).toBe(itemInStore.etag)
+      expect(edited.uid).toBe(core.deserializeCalendarEvent(new TextDecoder().decode(await targetCopy.getContent())).uid)
+      await run()
+      expect(writes.filter((write) => write.collection === source.uid && write.route === 'transaction')).toHaveLength(loseTarget ? 1 : 2)
+      expect(moveItem).toHaveBeenCalledTimes(1)
+    })
+
+    it('reconciles the exact source transaction on retry after losing its response and the first read', async () => {
+      const { opened, source, list } = await setupSeries()
+      const run = () => useCalendarStore.getState().updateRecurringEvent(opened.id, { title: 'Edited' }, 'this', slot, opened)
+      loseResponse = 'source'
+      blockSourceRead = true
+      await expect(run()).resolves.toBe('unconfirmed')
+      expect(useCalendarStore.getState().events).toEqual([opened])
+      blockSourceRead = false
+      await expect(run()).resolves.toBe('saved')
+      expect(writes).toEqual([{ collection: source.uid, route: 'transaction' }])
+      expect(await list(source)).toHaveLength(2)
+      expect(useCalendarStore.getState().events.map((event) => event.title)).toEqual(['Weekly meeting', 'Edited'])
+    })
+  })
+
 })

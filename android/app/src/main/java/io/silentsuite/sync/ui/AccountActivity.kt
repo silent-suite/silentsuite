@@ -53,10 +53,13 @@ import io.silentsuite.sync.Constants.ETEBASE_TYPE_TASKS
 import io.silentsuite.sync.Constants.ETEBASE_TYPE_NOTES
 import io.silentsuite.sync.Constants.KEY_ACCOUNT
 import io.silentsuite.sync.billing.BillingManager
+import io.silentsuite.sync.birthdays.BirthdayMaintenance
 import io.silentsuite.sync.dataexport.AndroidDataExporter
 import io.silentsuite.sync.dataexport.AndroidExportKind
 import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.model.CollectionInfo
+import io.silentsuite.sync.notes.NotesNetwork
+import io.silentsuite.sync.notes.NotesNetworkPolicy
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.notes.edit.UnsyncedNotes
@@ -104,6 +107,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     internal var listCardDAV: ListView? = null
     internal var listTaskDAV: ListView? = null
     internal var listNotes: ListView? = null
+
+    /** A Birthdays turn-on or turn-off of this Activity is running; both actions stay disabled until it ends. */
+    private var birthdaysBusy = false
 
     internal val openTasksPackage = "org.dmfs.tasks"
     internal val tasksOrgPackage = "org.tasks"
@@ -288,32 +294,33 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             }
         })
 
-        val icMenu = ContextCompat.getDrawable(this, R.drawable.ic_menu_light)
+        val icOverflow = ContextCompat.getDrawable(this, R.drawable.ic_more_vert_light)
 
         // CardDAV toolbar
         val tbCardDAV = findViewById<View>(R.id.carddav_menu) as Toolbar
-        tbCardDAV.overflowIcon = icMenu
+        tbCardDAV.overflowIcon = icOverflow
         tbCardDAV.inflateMenu(R.menu.carddav_actions)
         tbCardDAV.setOnMenuItemClickListener(this)
         tbCardDAV.setTitle(R.string.settings_carddav)
 
         // CalDAV toolbar
         val tbCalDAV = findViewById<View>(R.id.caldav_menu) as Toolbar
-        tbCalDAV.overflowIcon = icMenu
+        tbCalDAV.overflowIcon = icOverflow
         tbCalDAV.inflateMenu(R.menu.caldav_actions)
         tbCalDAV.setOnMenuItemClickListener(this)
         tbCalDAV.setTitle(R.string.settings_caldav)
+        renderBirthdaysActions()
 
         // TaskDAV toolbar
         val tbTaskDAV = findViewById<View>(R.id.taskdav_menu) as Toolbar
-        tbTaskDAV.overflowIcon = icMenu
+        tbTaskDAV.overflowIcon = icOverflow
         tbTaskDAV.inflateMenu(R.menu.taskdav_actions)
         tbTaskDAV.setOnMenuItemClickListener(this)
         tbTaskDAV.setTitle(R.string.settings_taskdav)
 
         // Notes toolbar (experimental; the card stays hidden until the account opts in)
         val tbNotes = findViewById<View>(R.id.notes_menu) as Toolbar
-        tbNotes.overflowIcon = icMenu
+        tbNotes.overflowIcon = icOverflow
         tbNotes.inflateMenu(R.menu.notes_actions)
         tbNotes.setOnMenuItemClickListener(this)
         tbNotes.setTitle(R.string.settings_notes)
@@ -492,6 +499,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         accountInfo?.let { info ->
             if (info.notesEnabled != AccountSettings.notesEnabled(AccountManager.get(this), account)) model.loadAccount()
         }
+        // The experimental Birthdays toggle lives there too; it decides whether the Calendars menu offers its actions.
+        renderBirthdaysActions()
     }
 
     override fun onPause() {
@@ -557,6 +566,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             R.id.create_calendar -> {
                 launchCollectionIntent(CollectionActivity.newCreateCollectionIntent(this@AccountActivity, account, accountCreationId, ETEBASE_TYPE_CALENDAR))
             }
+            R.id.birthdays_turn_on -> switchBirthdays(on = true)
+            R.id.birthdays_turn_off -> switchBirthdays(on = false)
             R.id.create_tasklist -> {
                 launchCollectionIntent(CollectionActivity.newCreateCollectionIntent(this@AccountActivity, account, accountCreationId, ETEBASE_TYPE_TASKS))
             }
@@ -584,7 +595,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         when (item.itemId) {
             R.id.nav_about -> startActivity(Intent(this, AboutActivity::class.java))
             R.id.nav_app_settings -> launchExactAccountRoute(
-                AppSettingsActivity.newIntent(this, account, accountCreationId))
+                AppSettingsActivity.newIntent(this, account, accountCreationId).fromDashboard())
             R.id.nav_invitations -> launchExactAccountRoute(
                 InvitationsActivity.newIntent(this, account, accountCreationId))
             R.id.nav_notes -> launchExactAccountRoute(
@@ -803,9 +814,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
      * Sync now from the count dialog. While this screen's generation still has its account and Notes
      * is on for it, a request is recorded under the exact generation and the Notes job is asked for
      * a run the user started, as turning the Notes switch on does. The dashboard's own Sync now is
-     * not used: it also asks for the calendar, contact and task syncs, asks for nothing while one of
-     * them runs, and needs the screen's account, which the retained sign-out screen never sets. With
-     * Notes off only a message is shown. When the generation no longer has its account, nothing is
+     * not used: it also asks for the calendar, contact and task syncs, asks only for Notes while one
+     * of them runs, and needs the screen's account, which the retained sign-out screen never sets.
+     * With Notes off only a message is shown. When the generation no longer has its account, nothing is
      * asked and no message is shown. The run is an attempt that can be skipped or fail, and neither
      * message says that anything was sent. However this ends, the dialog is reported as ended without
      * a sign-out.
@@ -968,6 +979,12 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             internal var status: SyncStatusStore.Status? = null
 
             internal var infos: List<CollectionListItemInfo>? = null
+
+            /**
+             * Notes only: what refuses an automatic Notes run on the network read at load, the same
+             * rule as the Notes screen's line. Empty when nothing does or the network could not be read.
+             */
+            internal var networkBlockers: Set<NotesNetworkPolicy.Blocker> = emptySet()
         }
     }
 
@@ -1010,7 +1027,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         if (info.taskdav != null) {
             val progress = findViewById<View>(R.id.taskdav_refreshing) as ProgressBar
             progress.visibility = if (info.taskdav!!.refreshing) View.VISIBLE else View.GONE
-            val hasTaskProvider = hasSupportedTaskProvider()
 
             listTaskDAV = findViewById<View>(R.id.tasklists) as ListView
             listTaskDAV!!.isEnabled = !info.taskdav!!.refreshing
@@ -1020,9 +1036,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             adapter.addAll(info.taskdav!!.infos!!)
             listTaskDAV!!.adapter = adapter
             listTaskDAV!!.onItemClickListener = onItemClickListener
-
-            val opentasksWarning = findViewById<View>(R.id.taskdav_opentasks_warning)
-            opentasksWarning.visibility = if (hasTaskProvider) View.GONE else View.VISIBLE
         }
         renderNotesSurfaces(info)
         renderDashboard(info)
@@ -1060,6 +1073,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         val destination: Int,
         val model: AccountDashboardModel,
         val status: SyncStatusStore.Status?,
+        val networkBlockers: Set<NotesNetworkPolicy.Blocker> = emptySet(),
     )
 
     private fun renderDashboard(info: AccountInfo) {
@@ -1110,7 +1124,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             info.notes?.let { notes ->
                 DashboardServiceUi(R.string.settings_notes, R.id.notes_status, R.id.notes_status_detail,
                     R.id.notes_status_icon, R.id.notes_status_row, R.id.notes, R.string.dashboard_notes_destination,
-                    reduce(notes, permission = true, collectionsAvailable = true), notes.status)
+                    reduce(notes, permission = true, collectionsAvailable = true), notes.status, notes.networkBlockers)
             },
         )
         services.forEach(::renderServiceStatus)
@@ -1125,8 +1139,12 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         else services
         val aggregate = aggregateAccountDashboard(headlineServices.map { it.model })
         val row = findViewById<View>(R.id.dashboard_status_row)
+        val reminderShown = taskReminder && !reminderHidden
         findViewById<View>(R.id.dashboard_task_reminder_dismiss).visibility =
-            if (taskReminder && !reminderHidden) View.VISIBLE else View.GONE
+            if (reminderShown) View.VISIBLE else View.GONE
+        // The headline carries the explanation while it shows the reminder, so the Tasks row keeps
+        // only its status instead of repeating the same sentence.
+        findViewById<View>(R.id.taskdav_status_detail).visibility = if (reminderShown) View.GONE else View.VISIBLE
         // An all-success headline would imply Tasks sync too, so the headline is omitted instead.
         if (headlineServices.size < services.size && aggregate.state == AccountDashboardState.SUCCESS) {
             row.visibility = View.GONE
@@ -1177,14 +1195,70 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     private fun renderServiceStatus(service: DashboardServiceUi) {
         val result = latestMeaningfulResult(listOf(service.status))
         val presentation = presentAccountDashboard(service.model, result?.timestamp)
-        val statusText = dashboardStatusText(presentation)
+        // Notes held back by a Wi-Fi rule say so instead of "Up to date" or "First sync pending", as
+        // the Notes screen does. Running, queued and failed states keep their own words.
+        val networkHeld = service.networkBlockers.isNotEmpty() &&
+            (presentation.label == AccountDashboardLabel.SYNCED || presentation.label == AccountDashboardLabel.NEVER_SYNCED)
+        val statusText = when {
+            !networkHeld -> dashboardStatusText(presentation)
+            NotesNetworkPolicy.Blocker.ACCOUNT_NETWORK_NAME in service.networkBlockers ->
+                getString(R.string.dashboard_status_notes_network_name)
+            else -> getString(R.string.dashboard_status_waiting_wifi)
+        }
         val detailText = dashboardDetailText(presentation, result, service.destination)
         val statusView = findViewById<TextView>(service.statusView)
         statusView.text = statusText
         findViewById<TextView>(service.detailView).text = detailText
         findViewById<View>(service.rowView).contentDescription =
             "${getString(service.title)}. $statusText. $detailText"
-        applyDashboardVisual(findViewById(service.iconView), statusView, presentation)
+        applyDashboardVisual(findViewById(service.iconView), statusView, if (!networkHeld) presentation
+            else presentation.copy(icon = AccountDashboardIcon.PAUSED, tone = AccountDashboardTone.NEUTRAL))
+
+        if (service.destination == R.string.dashboard_notes_destination) {
+            val button = findViewById<com.google.android.material.button.MaterialButton>(R.id.notes_open)
+            button.visibility = View.VISIBLE
+            button.setOnClickListener { launchExactAccountRoute(NotesActivity.newIntent(this, account, accountCreationId)) }
+        }
+        val openButtonId = when (service.destination) {
+            R.string.dashboard_calendar_destination -> R.id.caldav_open
+            R.string.dashboard_contacts_destination -> R.id.carddav_open
+            R.string.dashboard_tasks_destination -> R.id.taskdav_open
+            else -> null
+        }
+        openButtonId?.let { id ->
+            val button = findViewById<com.google.android.material.button.MaterialButton>(id)
+            val intent = dashboardOpenIntent(service.destination)
+            button.visibility = if (intent == null) View.GONE else View.VISIBLE
+            button.setOnClickListener { intent?.let(::launchDashboardExternalApp) }
+        }
+    }
+
+    private fun dashboardOpenIntent(destination: Int): Intent? = when (destination) {
+        R.string.dashboard_calendar_destination ->
+            Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALENDAR)
+        R.string.dashboard_contacts_destination ->
+            Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CONTACTS)
+        R.string.dashboard_tasks_destination -> {
+            val resolver = taskAppLaunchIntentOverride
+            if (resolver != null) resolver(this)
+            else TaskProviderHandling.getWantedTaskSyncProvider(this)?.let { provider ->
+                packageManager.getLaunchIntentForPackage(provider.packageName)
+            }
+        }
+        else -> null
+    }
+
+    private fun launchDashboardExternalApp(intent: Intent) {
+        if (!exactAccountStillCurrent()) return
+        try {
+            dashboardExternalAppLauncherOverride?.invoke(intent) ?: startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Snackbar.make(
+                findViewById(R.id.coordinator),
+                R.string.dashboard_open_app_unavailable,
+                Snackbar.LENGTH_LONG,
+            ).show()
+        }
     }
 
     private fun dashboardStatusText(presentation: AccountDashboardPresentation): String = when (presentation.label) {
@@ -1261,8 +1335,13 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         else -> R.string.dashboard_services_title
     })
 
-    private fun relativeTime(timestamp: Long): CharSequence = DateUtils.getRelativeTimeSpanString(
-        timestamp, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE)
+    // Under a minute, Android would print "0 min. ago"; say "just now" instead. A time in the future
+    // (the clock moved back) keeps Android's own text.
+    private fun relativeTime(timestamp: Long): CharSequence {
+        val now = System.currentTimeMillis()
+        if (now - timestamp in 0 until DateUtils.MINUTE_IN_MILLIS) return getString(R.string.dashboard_time_just_now)
+        return DateUtils.getRelativeTimeSpanString(timestamp, now, DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE)
+    }
 
     private fun applyDashboardVisual(icon: ImageView, text: TextView, presentation: AccountDashboardPresentation) {
         icon.setImageResource(when (presentation.icon) {
@@ -1286,8 +1365,14 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     }
 
     private fun renderDashboardAction(action: AccountDashboardAction, setupTarget: Int?) {
+        // The task-app link is advice, not a fix, so it gets the quiet text button instead of the
+        // full-width primary one.
+        val taskAppLink = findViewById<View>(R.id.dashboard_task_app_action)
+        taskAppLink.visibility = if (action == AccountDashboardAction.INSTALL_TASK_APP) View.VISIBLE else View.GONE
+        taskAppLink.setOnClickListener { WebViewActivity.openUrl(this, Constants.androidTaskAppDocsUri) }
         val button = findViewById<com.google.android.material.button.MaterialButton>(R.id.dashboard_context_action)
-        button.visibility = if (action == AccountDashboardAction.NONE) View.GONE else View.VISIBLE
+        button.visibility = if (action == AccountDashboardAction.NONE || action == AccountDashboardAction.INSTALL_TASK_APP)
+            View.GONE else View.VISIBLE
         button.setText(when (action) {
             AccountDashboardAction.NONE -> R.string.account_synchronize_now
             AccountDashboardAction.SYNC_NOW -> R.string.account_synchronize_now
@@ -1314,14 +1399,14 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                     val intent = Intent(this, PermissionsActivity::class.java)
                     permissionRemediationLauncherOverride?.invoke(intent) ?: startActivity(intent)
                 }
-                AccountDashboardAction.INSTALL_TASK_APP -> WebViewActivity.openUrl(this, Constants.androidAppsDocsUri)
+                AccountDashboardAction.INSTALL_TASK_APP -> Unit
                 AccountDashboardAction.REVIEW_SETUP -> setupTarget?.let { target ->
                     findViewById<ScrollView>(R.id.parent).smoothScrollTo(0, findViewById<View>(target).top)
                 }
                 AccountDashboardAction.OPEN_ACCOUNT_SETTINGS -> launchExactAccountRoute(
-                    AppSettingsActivity.newIntent(this, account, accountCreationId, SettingsCategory.ACCOUNT))
+                    AppSettingsActivity.newIntent(this, account, accountCreationId, SettingsCategory.ACCOUNT).fromDashboard())
                 AccountDashboardAction.OPEN_SYNC_SETTINGS -> launchExactAccountRoute(
-                    AppSettingsActivity.newIntent(this, account, accountCreationId, SettingsCategory.SYNC))
+                    AppSettingsActivity.newIntent(this, account, accountCreationId, SettingsCategory.SYNC).fromDashboard())
             }
         }
     }
@@ -1334,9 +1419,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         ContextCompat.checkSelfPermission(this, it) == android.content.pm.PackageManager.PERMISSION_GRANTED
     }
 
-    private fun hasSupportedTaskProvider() =
-            TaskProviderHandling.getWantedTaskSyncProvider(this) != null
-
 
     class AccountInfoViewModel : ViewModel(), AccountUpdateService.RefreshingStatusListener, ServiceConnection, SyncStatusObserver,
         NotesSyncCoordinator.Listener {
@@ -1347,6 +1429,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         private lateinit var statusIdentity: SyncStatusStore.MainIdentity
         private var davService: AccountUpdateService.InfoBinder? = null
         private var syncStatusListener: Any? = null
+        /** Whether a binding is registered, connected or not. Only [onCleared] unbinds it. */
         private var serviceBound = false
         private var initializedIdentity: ExactAccountIdentity? = null
         private val dashboardTransitionDeduper = MeaningfulDashboardTransitionDeduper()
@@ -1378,8 +1461,20 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             // The in-app Notes job has no ContentResolver footprint; observe it directly.
             NotesSyncCoordinator.addListener(this)
 
-            context.bindService(Intent(context, AccountUpdateService::class.java), this, Context.BIND_AUTO_CREATE)
+            // Bind through the application context, the owner unbindService uses in onCleared. The
+            // binding lives as long as this model, across recreation. Binding through the Activity
+            // would register it under that Activity, which AppCompat-wrapped activities never clean
+            // up, so the unbind failed and every Activity that bound stayed reachable.
+            val appContext = this.context
+            appContext.bindService(Intent(appContext, AccountUpdateService::class.java), this, Context.BIND_AUTO_CREATE)
+            // The registration exists even if the call returned false or the model is cleared before
+            // the connection arrives, so it is always released in onCleared.
+            serviceBound = true
         }
+
+        @VisibleForTesting
+        internal val serviceConnectedForTesting: Boolean
+            get() = davService != null
 
         @Synchronized
         fun loadAccount() {
@@ -1434,8 +1529,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 try {
                     context.unbindService(this)
                 } catch (e: IllegalArgumentException) {
-                    // The service connection can be reported as connected while Android
-                    // has already dropped the registration during fast activity teardown.
+                    // Defensive only: bind and unbind use the same application context.
                     Logger.log.fine("Account update service was already unbound")
                 } finally {
                     serviceBound = false
@@ -1450,7 +1544,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         }
 
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            serviceBound = true
             davService = service as AccountUpdateService.InfoBinder
             davService!!.addRefreshingStatusListener(this, false)
 
@@ -1458,8 +1551,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
+            // The binding stays registered and reconnects, so it still needs onCleared's unbind.
             davService = null
-            serviceBound = false
         }
 
         override fun onDavRefreshStatusChanged(id: Long, refreshing: Boolean) {
@@ -1510,6 +1603,17 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             ) != null
 
         private fun doLoad(): AccountActivity.AccountInfo? {
+            // The Etebase account built on this client lives only for one load, so the client
+            // (and the certificate service binding it holds) is closed when the load ends.
+            var httpClient: HttpClient? = null
+            try {
+                return loadWith { HttpClient.Builder(context).build().also { httpClient = it } }
+            } finally {
+                httpClient?.close()
+            }
+        }
+
+        private fun loadWith(newHttpClient: () -> HttpClient): AccountActivity.AccountInfo? {
             // Status maintenance must not depend on cache/session loading or its test seam.
             // A no-event deadline can therefore expire durable evidence after an unrelated load fails.
             maintainLifecycle()
@@ -1532,7 +1636,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 if (!exactGenerationStillCurrent()) return null
                 etebaseLocalCache = EtebaseLocalCache.getInstance(context, account.name)
                 if (!exactGenerationStillCurrent()) return null
-                val httpClient = HttpClient.Builder(context).build().okHttpClient
+                val httpClient = newHttpClient().okHttpClient
                 // Issue #119: getEtebase throws IllegalStateException when userData hasn't yet
                 // propagated (first-login race) or when the persisted session is genuinely
                 // missing. Previously this propagated to viewModelScope.launch and crashed the
@@ -1610,6 +1714,13 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                     info.notes!!.refreshing, info.notes!!.pending)
                 if (!exactGenerationStillCurrent()) return null
                 info.notes!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.NOTES)
+                // The same verdict an automatic Notes run gets now. A reading that fails says nothing.
+                info.notes!!.networkBlockers = try {
+                    NotesNetwork.verdict(context, accountManager, account, settings, explicit = false).blockers
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    emptySet()
+                }
             }
 
             // This runs on Dispatchers.IO immediately after the final private read and before
@@ -1620,8 +1731,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         /** Cold-load lifecycle maintenance is explicit, IO-bound, and never a rendering effect. */
         private fun lifecycleStatus(store: SyncStatusStore, service: SyncStatusStore.Service, active: Boolean, pending: Boolean): SyncStatusStore.Status {
             val now = lifecycleNow()
-            store.rebaseFutureLifecycle(statusIdentity, service, now)
-            store.expireStale(statusIdentity, service, now, active, pending, lifecycleWindows.interruptionAfterMillis)
+            store.rebaseFutureLifecycle(statusIdentity, service, ::lifecycleNow)
+            // Keep the observation's upper bound, but respect a rollback during rebase.
+            store.expireStale(statusIdentity, service, { minOf(now, lifecycleNow()) }, active, pending, lifecycleWindows.interruptionAfterMillis)
             return store.status(statusIdentity, service)
         }
 
@@ -1652,8 +1764,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             )
             val now = lifecycleNow()
             facts.forEach { (service, fact) ->
-                store.rebaseFutureLifecycle(statusIdentity, service, now)
-                store.expireStale(statusIdentity, service, now, fact.first, fact.second, lifecycleWindows.interruptionAfterMillis)
+                store.rebaseFutureLifecycle(statusIdentity, service, ::lifecycleNow)
+                store.expireStale(statusIdentity, service, { minOf(now, lifecycleNow()) }, fact.first, fact.second, lifecycleWindows.interruptionAfterMillis)
             }
         }
 
@@ -1798,10 +1910,58 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
     /* USER ACTIONS */
 
+    /**
+     * The Calendars menu's explicit Birthdays switch (plan3 §3). Each run qualifies everything fresh in
+     * [BirthdayMaintenance.turn]; offering both actions claims nothing about the current state. While one
+     * runs, both actions are disabled. After its IO work ended, and only while this exact generation is
+     * still current, the dashboard reloads; both actions are then enabled again. Both are offered only while
+     * the account has the experimental Birthdays calendar turned on ([renderBirthdaysActions]); the turn itself
+     * checks that again.
+     */
+    private fun switchBirthdays(on: Boolean) {
+        if (birthdaysBusy || !exactAccountStillCurrent()) return
+        birthdaysBusy = true
+        setBirthdaysActionsEnabled(false)
+        // Resolved before the IO work: the exact account and generation this Activity holds.
+        val exact = account
+        val creationId = accountCreationId
+        val appContext = applicationContext
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    BirthdayMaintenance.turn(appContext, exact, creationId, on, ::exactAccountStillCurrent)
+                }
+            } finally {
+                birthdaysBusy = false
+                if (!isDestroyed) {
+                    if (exactAccountStillCurrent()) model.loadAccount()
+                    setBirthdaysActionsEnabled(true)
+                }
+            }
+        }
+    }
+
+    /**
+     * The Calendars menu offers the Birthdays actions only while this account has the experimental Birthdays
+     * calendar turned on in Settings. Turning it off hides them and changes nothing on the server.
+     */
+    private fun renderBirthdaysActions() {
+        val visible = AccountSettings.birthdaysEnabled(AccountManager.get(this), account)
+        val menu = findViewById<Toolbar>(R.id.caldav_menu).menu
+        for (id in intArrayOf(R.id.birthdays_turn_on, R.id.birthdays_turn_off)) menu.findItem(id)?.isVisible = visible
+    }
+
+    private fun setBirthdaysActionsEnabled(enabled: Boolean) {
+        val menu = findViewById<Toolbar>(R.id.caldav_menu).menu
+        for (id in intArrayOf(R.id.birthdays_turn_on, R.id.birthdays_turn_off)) menu.findItem(id)?.isEnabled = enabled
+    }
+
     private fun launchCollectionIntent(intent: Intent) {
         if (!exactAccountStillCurrent()) return
         collectionIntentLauncherOverride?.invoke(intent) ?: startActivity(intent)
     }
+
+    private fun Intent.fromDashboard(): Intent = putExtra(AppSettingsActivity.EXTRA_FROM_DASHBOARD, true)
 
     private fun launchExactAccountRoute(intent: Intent) {
         if (!exactAccountStillCurrent()) return
@@ -1810,9 +1970,14 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
     private fun requestSync() {
         if (!exactAccountStillCurrent()) return
-        // Only adapter activity blocks a new request: the in-app Notes job coalesces a manual
-        // request into a follow-up run on its own, so it must not turn Sync now into a no-op.
-        if (isAdapterSyncActive()) return        // don't stack a duplicate concurrent sync
+        // Only adapter activity blocks a new adapter request: the in-app Notes job coalesces a manual
+        // request into a follow-up run on its own, so it must not turn Sync now into a no-op. Notes is
+        // still asked for while an adapter sync runs: the run after a sync nobody requested is automatic,
+        // and the automatic Notes setting can refuse it where Sync now for Notes may run.
+        if (isAdapterSyncActive()) {        // don't stack a duplicate concurrent sync
+            requestSync(applicationContext, account, notesOnly = true)
+            return
+        }
         syncRequestOverride?.invoke(applicationContext, account)
             ?: requestSync(applicationContext, account)
         model.loadAccount()
@@ -1917,9 +2082,10 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         }
         statusView.setTextColor(ContextCompat.getColor(this, R.color.semantic_warning))
         actionButton.visibility = View.VISIBLE
-        actionButton.setText(R.string.dashboard_open_account_settings)
+        // App settings has no billing controls; the web subscription page does, as in the expired notification.
+        actionButton.setText(R.string.subscription_manage)
         actionButton.setOnClickListener {
-            launchExactAccountRoute(AppSettingsActivity.newIntent(this, account, accountCreationId))
+            launchDashboardExternalApp(Intent(Intent.ACTION_VIEW, Uri.parse(BillingManager.BILLING_MANAGE_URL)))
         }
     }
 
@@ -1973,6 +2139,10 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         @JvmField internal var billingStatusOverride: ((Context, Account, String) -> BillingManager.SubscriptionStatus)? = null
         @VisibleForTesting
         @JvmField internal var accountRouteLauncherOverride: ((Intent) -> Unit)? = null
+        @VisibleForTesting
+        @JvmField internal var dashboardExternalAppLauncherOverride: ((Intent) -> Unit)? = null
+        @VisibleForTesting
+        @JvmField internal var taskAppLaunchIntentOverride: ((Context) -> Intent?)? = null
         @VisibleForTesting
         @JvmField internal var permissionRequestOverride: ((android.app.Activity) -> Unit)? = null
         @VisibleForTesting

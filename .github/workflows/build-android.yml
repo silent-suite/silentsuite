@@ -14,21 +14,37 @@ on:
     paths:
       - 'android/**'
       - 'tests/test_android_*.py'
+      # Debug builds package a static copy of the web app (apps/web/android-bundle),
+      # so the web app and everything its install reads are build inputs too.
+      - 'apps/web/**'
       - 'apps/web/app/globals.css'
+      - 'packages/**'
+      - 'patches/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.npmrc'
       - 'runbooks/android-release.md'
       - 'scripts/check-android-signing-boundary.py'
       - '.github/workflows/**'
-      - 'android/.github/workflows/**'
   pull_request:
     branches: [main]
     paths:
       - 'android/**'
       - 'tests/test_android_*.py'
+      # Debug builds package a static copy of the web app (apps/web/android-bundle),
+      # so the web app and everything its install reads are build inputs too.
+      - 'apps/web/**'
       - 'apps/web/app/globals.css'
+      - 'packages/**'
+      - 'patches/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.npmrc'
       - 'runbooks/android-release.md'
       - 'scripts/check-android-signing-boundary.py'
       - '.github/workflows/**'
-      - 'android/.github/workflows/**'
   workflow_dispatch:
 
 # A newer push to the same pull request cancels its superseded run. Every other
@@ -65,6 +81,23 @@ jobs:
       - name: Run Android static Python contracts
         run: python -m pytest ../tests/test_android_*.py -q
 
+  # Every committed gradle-wrapper.jar must match a published Gradle release.
+  gradle-wrapper-validation:
+    name: Validate Gradle wrapper
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate Gradle wrapper JARs
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
   signing-policy:
     name: Enforce Android signing boundary
     runs-on: ubuntu-latest
@@ -90,9 +123,72 @@ jobs:
       - name: Enforce Android signing boundary
         run: python "$GITHUB_WORKSPACE/scripts/check-android-signing-boundary.py"
 
+  # The trigger stays broad so the static contracts and the signing boundary see
+  # every workflow change. Everything that builds or runs the app waits for this
+  # job and runs only when the change touches what those jobs read: android/**,
+  # this workflow, and the web app with its install inputs (debug builds package
+  # a static copy of it, apps/web/android-bundle). Jobs that need conscrypt-r28 or etebase-16kb skip with
+  # them. Manual dispatches, and pushes whose base cannot be read, build
+  # everything.
+  #
+  # Emulator jobs do not run on pushes to main: main requires pull requests to
+  # be up to date before merging, so a main push carries a tree its pull request
+  # already ran them on, and nothing reads main's emulator results. build-pr
+  # still runs on main to refresh the Gradle cache that the emulator jobs
+  # restore.
+  changes:
+    name: Detect Android build inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      android: ${{ steps.detect.outputs.android }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: Detect changed Android build inputs
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          android=true
+          base=
+          if [ "$EVENT_NAME" = pull_request ]; then
+            # GitHub's test merge commit: its first parent is the base branch tip.
+            base=HEAD^1
+          elif [ "$EVENT_NAME" = push ] && [ -n "$BEFORE" ] && [ -n "${BEFORE//0/}" ] \
+            && git fetch --no-tags --depth=1 --filter=blob:none origin "$BEFORE"; then
+            base=$BEFORE
+          fi
+          if [ -n "$base" ]; then
+            git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD
+            # Git matches the pathspec itself, so no path text is parsed here and
+            # quoted names (non-ASCII, quotes, control characters) cannot slip
+            # through. Exit 1: an Android input changed; 0: none did; other: fail.
+            status=0
+            git diff --quiet --no-renames "$base" HEAD -- android .github/workflows/build-android.yml \
+              apps/web packages patches package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc || status=$?
+            case "$status" in
+              0) android=false ;;
+              1) ;;
+              *) exit "$status" ;;
+            esac
+          fi
+          echo "android=$android" | tee -a "$GITHUB_OUTPUT"
+
   conscrypt-r28:
     name: Build Conscrypt with Android NDK r28
-    needs: signing-policy
+    needs: [signing-policy, changes]
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -129,7 +225,7 @@ jobs:
           python3 scripts/verify-native-16kb.py \
             --require-lib libconscrypt_jni.so \
             --require-android-ndk-major libconscrypt_jni.so=28 \
-            build/conscrypt-m2/org/conscrypt/conscrypt-android/2.6.3-r28/conscrypt-android-2.6.3-r28.aar
+            build/conscrypt-m2/org/conscrypt/conscrypt-android/2.9.0-r28/conscrypt-android-2.9.0-r28.aar
 
       - name: Upload rebuilt Conscrypt AAR
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -145,7 +241,8 @@ jobs:
   # artifact; it is an availability setting, not a trust decision.
   etebase-16kb:
     name: Build Etebase 16 KB AAR once per run
-    needs: signing-policy
+    needs: [signing-policy, changes]
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -203,7 +300,7 @@ jobs:
   conscrypt-runtime:
     name: Conscrypt runtime (API ${{ matrix.api-level }}, ${{ matrix.arch }})
     needs: conscrypt-r28
-    if: github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'push' && (github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -231,6 +328,16 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Restore Gradle cache
+        # Restore only: build-pr saves this cache, these jobs only read it.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
 
       - name: Make gradlew executable
         run: chmod +x android/gradlew
@@ -266,6 +373,10 @@ jobs:
 
           expected = {
               "providerLoadsAndCreatesTlsContext",
+              "unacceptedCertificateIsRejectedByCustomTrust",
+              "acceptedCertificateConnectsDespiteHostnameMismatch",
+              "trustedChainWithMatchingHostnameConnects",
+              "trustedChainWithOtherHostnameIsRejectedWithoutAcceptance",
           }
           records = []
           for path in glob.glob(
@@ -304,12 +415,243 @@ jobs:
   # PR / main builds — unsigned, no signing secrets accessible.
   # Validates that the Android project compiles and assembles.
   # ─────────────────────────────────────────────────────────────────────
+  timezone-rules-jvm:
+    name: Time-zone rules (JVM)
+    needs: changes
+    if: needs.changes.outputs.android == 'true' && (github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The time-zone tests need IANA 2026b or later (British Columbia's
+      # permanent UTC-07) in the JDK and fail instead of skipping without it.
+      - name: Set up JDK 17 with 2026 tz data
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          java-version: '17.0.21'
+          distribution: 'temurin'
+
+      - name: Restore Gradle cache
+        # Restore only: build-pr saves this cache, these jobs only read it.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Make gradlew executable
+        run: chmod +x android/gradlew
+
+      - name: Run ical4android unit tests
+        working-directory: android
+        run: ./gradlew ical4android:testDebugUnitTest --no-daemon
+
+      - name: Assert time-zone patch tests executed
+        if: always()
+        run: |
+          python3 - <<'PY2'
+          import glob
+          import sys
+          import xml.etree.ElementTree as ET
+
+          expected = {
+              "io.silentsuite.ical4j.SystemZoneConversionTest": {
+                  "patchedClassesAreLoaded",
+                  "vancouverBeforeAndAfterThe2026Change",
+                  "systemRulesWinOverAnEmbeddedStaleDefinition",
+                  "customTzidKeepsItsDefinition",
+                  "gapsMoveForwardAndOverlapsTakeTheEarlierOffset",
+                  "utcAndFloatingValuesAreUnchanged",
+                  "parsingDoesNotDependOnTheDefaultZone",
+                  "everySystemZoneMatchesThePlatformRules",
+              },
+              "io.silentsuite.ical4j.SystemVTimeZonesTest": {
+                  "nonSystemIdsAreNotGenerated",
+                  "vancouverEndsOnPermanentMinusSeven",
+                  "ongoingRulesBecomeRrules",
+                  "onsetsInAGapOfTheDefaultZoneAreWrittenUnchanged",
+                  "generatedDefinitionsMatchThePlatformRules",
+              },
+          }
+          executed = {name: [] for name in expected}
+          problems = []
+          for path in glob.glob("android/ical4android/build/test-results/testDebugUnitTest/*.xml"):
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  cls = case.attrib.get("classname")
+                  if cls in executed:
+                      executed[cls].append(case.attrib.get("name", ""))
+                      if any(case.find(kind) is not None for kind in ("failure", "error", "skipped")):
+                          problems.append(f"{cls}.{case.attrib.get('name')}")
+          for cls, names in expected.items():
+              if sorted(executed[cls]) != sorted(names):
+                  problems.append(f"{cls}: executed {sorted(executed[cls])}")
+          if problems:
+              print("\n".join(problems), file=sys.stderr)
+              raise SystemExit(1)
+          print(f"verified {sum(len(n) for n in expected.values())} time-zone patch test methods")
+          PY2
+
+      # The Commons Text 1.3 parity cases for AndroidContact.capitalizeWords. They need
+      # no emulator, so they share this job. Only this class runs: two older ContactTest
+      # cases failed on their first CI run and are tracked in silentsuite-internal#1070.
+      - name: Run vcard4android label parity tests
+        if: always()
+        working-directory: android
+        run: ./gradlew vcard4android:testDebugUnitTest --tests at.bitfire.vcard4android.AndroidContactLabelTest --no-daemon
+
+      - name: Assert vcard4android label parity tests executed
+        if: always()
+        run: |
+          python3 - <<'PY2'
+          import glob
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cls = "at.bitfire.vcard4android.AndroidContactLabelTest"
+          expected = {"capitalizeWordsMatchesCommonsText13", "xNameToLabelStripsPrefixAndCapitalizesWords"}
+          names, problems = [], []
+          for path in glob.glob("android/vcard4android/build/test-results/testDebugUnitTest/*.xml"):
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  if case.attrib.get("classname") == cls:
+                      names.append(case.attrib.get("name", ""))
+                      if any(case.find(kind) is not None for kind in ("failure", "error", "skipped")):
+                          problems.append(case.attrib.get("name", ""))
+          if sorted(names) != sorted(expected) or problems:
+              print(f"executed={sorted(names)} failed_or_skipped={sorted(problems)}", file=sys.stderr)
+              raise SystemExit(1)
+          print(f"verified {len(names)} vcard4android label parity test methods")
+          PY2
+
+      - name: Upload ical4android unit test reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: timezone-rules-jvm-${{ github.sha }}
+          path: |
+            android/ical4android/build/test-results/testDebugUnitTest/
+            android/ical4android/build/reports/tests/testDebugUnitTest/
+            android/vcard4android/build/test-results/testDebugUnitTest/
+            android/vcard4android/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: error
+
+  timezone-rules-runtime:
+    name: Time-zone rules runtime (API ${{ matrix.api-level }}, ${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.android == 'true' && github.event_name != 'push' && (github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api-level: '29'
+            arch: x86
+          - api-level: '36'
+            arch: x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Restore Gradle cache
+        # Restore only: build-pr saves this cache, these jobs only read it.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Make gradlew executable
+        run: chmod +x android/gradlew
+
+      - name: Enable KVM for the emulator
+        run: |
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+          fi
+
+      - name: Run time-zone runtime tests
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: ${{ matrix.arch }}
+          target: google_apis
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -gpu swiftshader_indirect
+          disable-animations: true
+          script: >-
+            cd android &&
+            ./gradlew ical4android:connectedDebugAndroidTest --no-daemon
+            -Pandroid.testInstrumentationRunnerArguments.class=at.bitfire.ical4android.SystemTimeZoneRuntimeTest
+
+      - name: Assert time-zone runtime methods executed
+        if: always()
+        run: |
+          python3 - <<'PY2'
+          import glob
+          import sys
+          import xml.etree.ElementTree as ET
+
+          expected = {
+              "patchedIcal4jClassesAreLoaded",
+              "everySystemZoneMatchesTheDeviceRules",
+              "vancouverSeriesThroughCalendarProvider",
+              "writtenEventKeepsWallTimesAndAMatchingDefinition",
+              "pendingChangesIncludeExceptionRows",
+          }
+          records = []
+          for path in glob.glob(
+              "android/ical4android/build/outputs/androidTest-results/connected/**/*.xml",
+              recursive=True,
+          ):
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  if case.attrib.get("classname") == "at.bitfire.ical4android.SystemTimeZoneRuntimeTest":
+                      records.append(case)
+          names = [case.attrib.get("name", "") for case in records]
+          errors = [
+              name
+              for case, name in zip(records, names)
+              if any(case.find(kind) is not None for kind in ("failure", "error", "skipped"))
+          ]
+          if set(names) != expected or len(names) != len(expected) or errors:
+              print(f"expected={sorted(expected)}", file=sys.stderr)
+              print(f"executed={sorted(names)}", file=sys.stderr)
+              print(f"failed_or_skipped={sorted(errors)}", file=sys.stderr)
+              raise SystemExit(1)
+          print(f"verified {len(names)} time-zone runtime methods")
+          PY2
+
+      - name: Upload time-zone runtime reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: timezone-rules-runtime-${{ matrix.api-level }}-${{ matrix.arch }}-${{ github.sha }}
+          path: |
+            android/ical4android/build/outputs/androidTest-results/connected/
+            android/ical4android/build/reports/androidTests/connected/
+          if-no-files-found: error
+
   build-pr:
     name: Build (unsigned, PR/main)
-    needs: [static-contracts, conscrypt-r28, etebase-16kb]
+    needs: [static-contracts, conscrypt-r28, etebase-16kb, changes]
     # Runs unless the run is cancelled, so a failed or skipped dependency fails this
-    # job at its first step instead of leaving a skipped job behind.
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v')) }}
+    # job at its first step instead of leaving a skipped job behind. It does not run
+    # when the change touches no Android build input.
+    if: ${{ !cancelled() && needs.changes.outputs.android == 'true' && (github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -391,6 +733,27 @@ jobs:
       - name: Provision the pinned reproducible JDK
         run: scripts/reproducible-build-contract.sh provision-jdk
 
+      # Debug builds carry a static copy of the web app's login and calendar pages
+      # (apps/web/android-bundle/README.md). It is built here, before any debug
+      # packaging; release builds never read it. Its own checks, including the
+      # double build, run in android-web-bundle.yml.
+      - name: Setup pnpm for the web bundle
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+
+      - name: Setup Node.js for the web bundle
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22.23.5'
+          cache: 'pnpm'
+
+      - name: Build the web bundle for debug builds
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          node apps/web/android-bundle/build.mjs
+          test -s apps/web/android-bundle/dist/webapp/manifest.json
+
       - name: Run debug unit tests, lint, and assemble instrumentation APKs
         # Assemble each Android module's androidTest APK so AGP merges and
         # validates its instrumentation manifest. Runtime coverage stays
@@ -444,14 +807,15 @@ jobs:
             -PrequireReproducibleJdk=true
 
       # The merged release R8 configuration, seeds and usage reports, kept as
-      # privacy evidence; no merged source may switch optimisation off globally.
+      # privacy evidence. Optimisation must stay off: in 0.5.18 it removed
+      # constructors that ez-vcard creates by reflection and crashed contact sync.
       - name: Inspect effective release R8 configuration
         run: |
           set -euo pipefail
           out=app/build/outputs/mapping/release
           for f in configuration.txt seeds.txt usage.txt; do test -s "$out/$f"; done
-          if sed 's/#.*//' "$out/configuration.txt" | grep -nE '(^|[[:space:]])-dontoptimize([[:space:]]|$)'; then
-            echo "::error::merged release R8 configuration contains -dontoptimize" >&2
+          if ! sed 's/#.*//' "$out/configuration.txt" | grep -nE '(^|[[:space:]])-dontoptimize([[:space:]]|$)'; then
+            echo "::error::merged release R8 configuration does not contain -dontoptimize" >&2
             exit 1
           fi
           mkdir -p build/privacy-evidence/r8-release
@@ -480,6 +844,34 @@ jobs:
               exit 1
             }
           done
+
+      - name: Verify the web bundle is in the debug APK only
+        run: |
+          set -euo pipefail
+          # Each listing is written out in full first: a grep that stops early
+          # would otherwise end unzip with a broken pipe and hide its own result.
+          debug_apk=(app/build/outputs/apk/debug/*.apk)
+          unzip -Z1 "${debug_apk[0]}" > "$RUNNER_TEMP/debug-apk-listing.txt"
+          grep -Fxq 'assets/webapp/manifest.json' "$RUNNER_TEMP/debug-apk-listing.txt"
+          bundled=$(grep -c '^assets/webapp/files/' "$RUNNER_TEMP/debug-apk-listing.txt")
+          manifest=$(find "$GITHUB_WORKSPACE/apps/web/android-bundle/dist/webapp/files" -type f | wc -l)
+          [[ "$bundled" -eq "$manifest" ]] || { echo "debug APK carries $bundled bundle files, expected $manifest" >&2; exit 1; }
+          for artifact in app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab; do
+            unzip -Z1 "$artifact" > "$RUNNER_TEMP/release-listing.txt"
+            test -s "$RUNNER_TEMP/release-listing.txt"
+            # APK entries start with assets/; AAB entries with <module>/assets/.
+            if grep -Eq '(^|/)assets/webapp/' "$RUNNER_TEMP/release-listing.txt"; then
+              echo "::error::$artifact carries the web bundle; only debug builds may" >&2
+              exit 1
+            fi
+          done
+          test -s build/privacy-evidence/dependencies/release-runtime.txt
+          if grep -q 'androidx.webkit' build/privacy-evidence/dependencies/release-runtime.txt; then
+            echo "::error::the release classpath carries androidx.webkit; it is a debug-only dependency" >&2
+            exit 1
+          fi
+          ls -l "${debug_apk[0]}" app/build/outputs/apk/release/*.apk
+          du -sh "$GITHUB_WORKSPACE/apps/web/android-bundle/dist/webapp"
 
       - name: Generate universal split set from unsigned AAB
         env:
@@ -588,7 +980,7 @@ jobs:
   account-recreation-runtime:
     name: Account recreation (API ${{ matrix.api-level }}, ${{ matrix.arch }}, ${{ matrix.shard }})
     needs: [conscrypt-r28, etebase-16kb]
-    if: github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'push' && (github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -603,6 +995,9 @@ jobs:
           - api-level: 29
             arch: x86
             shard: account-dashboard
+            # Without a profile this lane ran on a generic 320x640, 160 dpi AVD and the app hit a
+            # 16 MiB heap growth limit. This lane runs on the named pixel profile instead.
+            avd-profile: pixel
           - api-level: 29
             arch: x86
             shard: first-run-setup
@@ -646,6 +1041,16 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Restore Gradle cache
+        # Restore only: build-pr saves this cache, these jobs only read it.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
 
       - name: Install Android NDK r28
         run: |
@@ -694,6 +1099,7 @@ jobs:
           api-level: ${{ matrix.api-level }}
           arch: ${{ matrix.arch }}
           target: google_apis
+          profile: ${{ matrix.avd-profile }}
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -gpu swiftshader_indirect
           disable-animations: true
           script: bash android/scripts/run-focused-runtime-with-navigation.sh "${{ matrix.api-level }}" "${{ matrix.shard }}" "${{ matrix.navigation-mode }}"
@@ -793,8 +1199,10 @@ jobs:
             expected={pair for pair in canonical if pair[0] in owners}
           else:
             raise SystemExit(f'unsupported API/shard {key}')
-          expected_sizes={'29:mixed':1,'29:account-dashboard':39,'29:first-run-setup':19,'29:status-routes':72,'29:sibling-routes':48,'35:all':179,'36:account-dashboard':33,'36:first-run-setup':19,'36:launcher-recovery':7,'36:sibling-routes':48,'36:status-routes':72}
-          if len(canonical) != 179 or len(expected) != expected_sizes[key]:
+          expected_sizes={'29:mixed':1,'29:account-dashboard':39,'29:first-run-setup':20,'29:status-routes':134,'29:sibling-routes':48,'35:all':242,'36:account-dashboard':33,'36:first-run-setup':20,'36:launcher-recovery':7,'36:sibling-routes':48,'36:status-routes':134}
+          # Floors, not exact sizes: new runtime tests can land in the same PR as their ledger entries,
+          # while a shrinking ledger still fails here. The runner script checks exact counts.
+          if len(canonical) < 242 or len(expected) < expected_sizes[key]:
             raise SystemExit(f'bad expected ledger size for {key}: canonical={len(canonical)} expected={len(expected)}')
           seen=[]
           for path in glob.glob('app/build/outputs/androidTest-results/connected/**/*.xml', recursive=True):
@@ -881,7 +1289,7 @@ jobs:
   color-parity-evidence:
     name: Android color parity evidence (API 36)
     needs: [conscrypt-r28, etebase-16kb]
-    if: github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'push' && (github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -898,6 +1306,16 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Restore Gradle cache
+        # Restore only: build-pr saves this cache, these jobs only read it.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
 
       - name: Install Android NDK r28
         run: |
@@ -961,7 +1379,7 @@ jobs:
   registry-process-boundary:
     name: Registry process boundary (API ${{ matrix.api-level }}, ${{ matrix.arch }})
     needs: [conscrypt-r28, etebase-16kb]
-    if: github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'push' && (github.event_name == 'pull_request' || !startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1033,6 +1451,16 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Restore Gradle cache
+        # Restore only: build-pr saves this cache, these jobs only read it.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
 
       - name: Install Android NDK r28
         if: steps.image.outputs.available == 'true'

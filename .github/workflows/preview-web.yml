@@ -41,6 +41,13 @@ on:
         required: true
         type: string
 
+# A newer push to the same pull request cancels its superseded run. Every other
+# event gets a group of its own run, so main pushes and manual dispatches are
+# never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-preview:
     name: Build Preview (no deploy)
@@ -49,7 +56,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      pull-requests: write
 
     steps:
       - name: Checkout
@@ -83,57 +89,22 @@ jobs:
           push: false
           tags: |
             silentsuite-web:pr-${{ github.sha }}
-          # NEXT_PUBLIC_LOCAL_CACHE_ENABLED is preview-only and owner-approved.
-          # Production build workflows omit it so Dockerfile.web's default-off
-          # value applies there.
           build-args: |
             NEXT_PUBLIC_ETEBASE_SERVER_URL=https://server.silentsuite.io
             NEXT_PUBLIC_BILLING_API_URL=https://api.silentsuite.io
             NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=
             NEXT_PUBLIC_BTCPAY_CHECKOUT_ENABLED=true
             NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED=false
-            NEXT_PUBLIC_LOCAL_CACHE_ENABLED=true
           cache-from: type=gha
 
-      - name: Comment on PR
+      # The result goes to the job summary, not a PR comment: each new bot
+      # comment emails the PR's participants on every routine success.
+      - name: Record preview build summary
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            // Fork pull_request runs get a read-only GITHUB_TOKEN regardless of
-            // the job's declared permissions, so the comment write would 403.
-            const headRepo = context.payload.pull_request.head.repo;
-            if (!headRepo || headRepo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
-              core.notice('This PR is from a fork, so the GITHUB_TOKEN is read-only; skipped the preview build comment.');
-              return;
-            }
-
             const body = `**Preview build completed**\n\nThe shared preview updates from protected \`main\` only. This PR built the web image locally but did not publish the shared preview tag or SSH deploy. A manually dispatched exact-head preview is a separate, identified operation.\n\nBranch: \`${context.payload.pull_request.head.ref}\``;
-
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number
-            });
-
-            const existing = comments.find(c =>
-              c.user.type === 'Bot' && c.body.includes('Preview build completed')
-            );
-
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing.id,
-                body
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body
-              });
-            }
+            await core.summary.addRaw(body).write();
 
   resolve-trusted-target:
     name: Resolve trusted preview target
@@ -223,16 +194,12 @@ jobs:
           push: false
           tags: silentsuite-web:preview-${{ needs.resolve-trusted-target.outputs.target_sha }}
           outputs: type=docker,dest=${{ runner.temp }}/preview-image.tar
-          # NEXT_PUBLIC_LOCAL_CACHE_ENABLED is preview-only and owner-approved.
-          # Production build workflows omit it so Dockerfile.web's default-off
-          # value applies there.
           build-args: |
             NEXT_PUBLIC_ETEBASE_SERVER_URL=https://server.silentsuite.io
             NEXT_PUBLIC_BILLING_API_URL=https://api.silentsuite.io
             NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=${{ secrets.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
             NEXT_PUBLIC_BTCPAY_CHECKOUT_ENABLED=true
             NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED=false
-            NEXT_PUBLIC_LOCAL_CACHE_ENABLED=true
           cache-from: type=gha,scope=preview-${{ needs.resolve-trusted-target.outputs.cache_scope }}
           cache-to: type=gha,mode=max,scope=preview-${{ needs.resolve-trusted-target.outputs.cache_scope }}
 
@@ -251,6 +218,10 @@ jobs:
     if: needs.build-shared-preview-image.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Preview SSH credentials live only in the web-preview environment (main-only
+    # branch policy). They belong to a separate preview user whose key runs one
+    # fixed server-side redeploy command, never the production deploy key.
+    environment: web-preview
     concurrency:
       group: preview-web-shared-main
       cancel-in-progress: false
@@ -311,14 +282,19 @@ jobs:
           docker push "$exact_image"
           docker push "$shared_image"
 
+      # The server pins this key to a forced command that pulls the shared
+      # :preview tag and recreates web-preview; the script text below is only
+      # the name of that command, and the server ignores anything else sent.
       - name: Deploy preview to VPS
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
         with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            docker pull ghcr.io/silent-suite/silentsuite-web:preview
-            cd ~/etebase
-            docker compose -f docker-compose.preview.yml up -d --force-recreate web-preview
-            echo "Preview deployed: https://previewapp.silentsuite.io (SHA: ${{ needs.resolve-trusted-target.outputs.target_sha }})"
+          host: ${{ secrets.PREVIEW_VPS_HOST }}
+          username: ${{ secrets.PREVIEW_VPS_USER }}
+          key: ${{ secrets.PREVIEW_VPS_SSH_KEY }}
+          script: silentsuite-web-preview-deploy
+
+      - name: Record preview deployment
+        env:
+          TARGET_SHA: ${{ needs.resolve-trusted-target.outputs.target_sha }}
+        run: |
+          echo "Preview deployed: https://previewapp.silentsuite.io (SHA: $TARGET_SHA)"

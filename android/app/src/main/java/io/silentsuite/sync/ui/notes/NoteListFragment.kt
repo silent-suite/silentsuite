@@ -21,10 +21,11 @@ import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.ui.ExactAccountIdentity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Notes of one notebook, newest edit first. Read-only in this version. */
+/** Notes of one notebook, newest edit first, with New note where a note can be made ([NoteEditing.offersNewNote]). */
 class NoteListFragment : Fragment(), NotesSyncCoordinator.Listener {
     private lateinit var account: Account
     private lateinit var creationId: String
@@ -37,11 +38,20 @@ class NoteListFragment : Fragment(), NotesSyncCoordinator.Listener {
     private var listState: Parcelable? = null
     private var loaded = false
     private var everSynced = false
+    private var unreadable = 0
+    private var loadJob: Job? = null
 
     internal var renderedNotes: List<NoteRow> = emptyList()
         private set
 
-    /** What the empty list currently says, or null while rows show; observation point for runtime tests. */
+    /** Whether New note shows, for runtime tests. */
+    internal var offersNewNote = false
+        private set
+
+    /**
+     * What the empty list currently says, or null when it says nothing: while rows show, or after a
+     * sync when the only items here could not be read; observation point for runtime tests.
+     */
     internal var renderedEmptyState: NotesEmptyState? = null
         private set
 
@@ -83,6 +93,15 @@ class NoteListFragment : Fragment(), NotesSyncCoordinator.Listener {
             // The direct child is a FrameLayout holding the list and the empty text, so ask the
             // list itself whether it can still scroll up.
             setOnChildScrollUpCallback { _, _ -> list?.canScrollVertically(-1) == true }
+        }
+        view.findViewById<View>(R.id.notes_new_note).setOnClickListener {
+            val host = host() ?: return@setOnClickListener
+            if (!host.exactAccountStillCurrent()) { host.finish(); return@setOnClickListener }
+            if (parentFragmentManager.isStateSaved) return@setOnClickListener
+            parentFragmentManager.commit {
+                replace(R.id.fragment_container, NoteViewFragment.newInstance(account, creationId, notebookUid, null))
+                addToBackStack(NoteViewFragment::class.java.name)
+            }
         }
     }
 
@@ -136,7 +155,9 @@ class NoteListFragment : Fragment(), NotesSyncCoordinator.Listener {
     private fun reload() {
         val host = host() ?: return
         val appContext = host.applicationContext
-        viewLifecycleOwner.lifecycleScope.launch {
+        // A newer load replaces an older one, so an older result can never render last.
+        loadJob?.cancel()
+        loadJob = viewLifecycleOwner.lifecycleScope.launch {
             val (result, synced) = withContext(Dispatchers.IO) {
                 NotesLoader.notebook(appContext, account, creationId, notebookUid) to NotesLoader.everSynced(appContext, account, creationId)
             }
@@ -157,12 +178,16 @@ class NoteListFragment : Fragment(), NotesSyncCoordinator.Listener {
 
     private fun render(view: View, contents: NotebookContents) {
         renderedNotes = contents.notes
+        unreadable = contents.unreadable
         loaded = true
         host()?.title = contents.notebook.name.ifBlank { getString(R.string.notes_untitled) }
+        val noEditing = noEditingText(requireContext(), NoteEditing.noEditing(contents.writable, contents.discardUnfinished))
         view.findViewById<TextView>(R.id.note_list_read_only).apply {
-            text = getString(R.string.notes_read_only_hint)
-            visibility = View.VISIBLE
+            text = noEditing
+            visibility = if (noEditing == null) View.GONE else View.VISIBLE
         }
+        offersNewNote = NoteEditing.offersNewNote(NewNoteOffer(contents.writable, contents.discardUnfinished, contents.pending))
+        view.findViewById<View>(R.id.notes_new_note).visibility = if (offersNewNote) View.VISIBLE else View.GONE
         noteAdapter?.apply {
             setNotifyOnChange(false)
             clear()
@@ -173,6 +198,15 @@ class NoteListFragment : Fragment(), NotesSyncCoordinator.Listener {
             list?.onRestoreInstanceState(state)
             listState = null
         }
+        view.findViewById<TextView>(R.id.notes_pending).apply {
+            val notice = pendingNotice(context, contents.pending)
+            text = notice
+            visibility = if (notice == null) View.GONE else View.VISIBLE
+        }
+        view.findViewById<TextView>(R.id.notes_unreadable).apply {
+            text = resources.getQuantityString(R.plurals.notes_items_unreadable, contents.unreadable, contents.unreadable)
+            visibility = if (contents.unreadable > 0) View.VISIBLE else View.GONE
+        }
         renderEmptyState()
     }
 
@@ -180,14 +214,10 @@ class NoteListFragment : Fragment(), NotesSyncCoordinator.Listener {
         val view = view ?: return
         val identity = host()?.identity() ?: return
         val empty = loaded && renderedNotes.isEmpty()
-        view.findViewById<View>(R.id.notes_empty).visibility = if (empty) View.VISIBLE else View.GONE
-        if (!empty) {
-            renderedEmptyState = null
-            return
-        }
-        // A failed load leaves this screen, so only the sync states apply here.
-        val state = NotesEmptyState.of(syncing(identity), loadFailed = false, everSynced)
+        val state = if (empty) NotesEmptyState.ofNoteList(syncing(identity), everSynced, unreadable) else null
         renderedEmptyState = state
+        view.findViewById<View>(R.id.notes_empty).visibility = if (state == null) View.GONE else View.VISIBLE
+        if (state == null) return
         view.findViewById<TextView>(R.id.notes_empty).setText(when (state) {
             NotesEmptyState.SYNCING -> R.string.notes_syncing_notes
             NotesEmptyState.NOT_SYNCED -> R.string.notes_not_synced
@@ -213,11 +243,37 @@ class NoteListFragment : Fragment(), NotesSyncCoordinator.Listener {
                 edited.text = context.getString(R.string.notes_edited, DateUtils.getRelativeTimeSpanString(
                     editedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE))
             }
+            val sync = view.findViewById<TextView>(R.id.note_sync)
+            val syncText = syncLabel(context, note.sync)
+            sync.text = syncText
+            sync.visibility = if (syncText == null) View.GONE else View.VISIBLE
             return view
         }
     }
 
     companion object {
+        /** Why a screen shows the cached notes without the local changes, or null when it does not. */
+        internal fun pendingNotice(context: Context, pending: PendingUnavailable?): String? = when (pending) {
+            null -> null
+            PendingUnavailable.UNREADABLE -> context.getString(R.string.notes_pending_unreadable)
+            PendingUnavailable.DISCARD_STOPPED -> context.getString(R.string.notes_pending_discard_stopped)
+        }
+
+        /** Why a notebook offers no editing, for the banner of the note list and the viewer, or null when it does. */
+        internal fun noEditingText(context: Context, why: NoteEditing.NoEditing?): String? = when (why) {
+            null -> null
+            NoteEditing.NoEditing.READ_ONLY -> context.getString(R.string.notes_read_only_banner)
+            NoteEditing.NoEditing.DISCARD_UNFINISHED -> context.getString(R.string.notes_discard_unfinished_editing)
+        }
+
+        /** The marker for a note with a local change, or null when it has none. */
+        internal fun syncLabel(context: Context, sync: NoteSync): String? = when (sync) {
+            NoteSync.SYNCED -> null
+            NoteSync.WAITING -> context.getString(R.string.notes_not_synced_yet)
+            NoteSync.LOCAL_UNREADABLE -> context.getString(R.string.notes_local_change_unreadable)
+            NoteSync.HELD -> context.getString(R.string.notes_local_text_held)
+        }
+
         private const val ARG_ACCOUNT = "notes.account"
         private const val ARG_CREATION_ID = "notes.creationId"
         private const val ARG_NOTEBOOK_UID = "notes.notebookUid"

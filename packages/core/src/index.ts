@@ -2,15 +2,17 @@
 
 // Etebase client
 export {
-  initializeEtebase,
   signUp,
   logIn,
   restoreSession,
   saveSession,
   getAccountFingerprint,
   changePassword,
+  signLoginEmailChange,
+  encodeLoginEmailChangeRequest,
   logout,
 } from './etebase/client.js';
+export type { LoginEmailChangeSignature } from './etebase/client.js';
 
 // Etebase constants
 export {
@@ -44,14 +46,16 @@ export {
   listItems,
   updateItem,
   deleteItem,
-  batchUpload,
   savedRevisionOf,
   fetchItemFresh,
   updateItemIfUnchanged,
+  prepareScopedCalendarItems,
+  commitScopedCalendarItems,
+  reconcileScopedCalendarItems,
   deleteItemIfUnchanged,
   deleteCollectionIfUnchanged,
 } from './etebase/collections.js';
-export type { CollectionMeta, CollectionMetaUpdate, ConditionalDeleteResult, ConditionalUpdateResult, ItemListResponse } from './etebase/collections.js';
+export type { CollectionMeta, CollectionMetaUpdate, ConditionalDeleteResult, ConditionalUpdateResult, ItemListResponse, ScopedCalendarItems } from './etebase/collections.js';
 
 // Sharing / invitations
 export {
@@ -64,8 +68,6 @@ export {
   inviteToCollection,
   getPublicKeyFingerprint,
   snapshotInvitation,
-  InvalidSharingKeyError,
-  InvalidSharingInvitationError,
   listCollectionMembers,
   removeCollectionMember,
   leaveCollection,
@@ -84,20 +86,20 @@ export type { StokenAdvanceEvent } from './etebase/sync.js';
 
 // Calendar event model
 export {
-  toVEvent,
   fromVEvent,
   serializeCalendarEvent,
   deserializeCalendarEvent,
   buildAlarmTrigger,
   parseAlarmTriggerMinutes,
   parseICalDateValue,
+  splitRetainedRecurrenceDates,
+  occurrenceEnd,
 } from './models/calendar-event.js';
 export type { CalendarEvent } from './models/calendar-event.js';
 
 // Task model
 export {
   toVTodo,
-  fromVTodo,
   serializeTask,
   deserializeTask,
   taskICalDateFromProperty,
@@ -107,10 +109,8 @@ export type { Task, TaskStatus, TaskICalDate, TaskICalDateKind } from './models/
 // Contact model
 export {
   toVCard,
-  fromVCard,
   serializeContact,
   deserializeContact,
-  getContactInitials,
 } from './models/contact.js';
 export type { Contact } from './models/contact.js';
 
@@ -129,10 +129,8 @@ export type { DateRange, Priority, SortOrder } from './models/types.js';
 
 // Synced preferences model
 export {
-  SYNCED_PREFERENCE_KEYS,
   DEFAULT_SYNCED_PREFERENCES,
   createSyncedPreferences,
-  normalizeSyncedPreferences,
   getSyncedPreferenceValues,
   getSyncedPreferenceTimestamps,
   mergeSyncedPreferences,
@@ -155,8 +153,6 @@ export type {
 // Synced label index model
 export {
   createEmptyLabelIndex,
-  normalizeLabelKey,
-  normalizeLabelIndex,
   recordLabelsUsed,
   mergeLabelIndexes,
   serializeLabelIndex,
@@ -171,24 +167,73 @@ export type {
 
 // iCal parser
 export {
-  parseVEvent,
-  generateVEvent,
   parseVCalendar,
   generateVCalendar,
   parseVTodo,
-  generateVTodo,
 } from './utils/ical-parser.js';
 export type { VEvent, VAlarm, VTodo } from './utils/ical-parser.js';
 
 // vCard parser
 export {
   parseVCard,
-  generateVCard,
 } from './utils/vcard-parser.js';
 export type { VCard, VCardName, VCardPhone, VCardEmail, VCardAddress } from './utils/vcard-parser.js';
 
 // Todoist CSV parser
-export { parseTodoistCsv } from './utils/csv-parser.js';
+export { parseTodoistCsv, parseTodoistDate } from './utils/csv-parser.js';
+export { isKnownTimeZone, resolveTimeZone, decodeTimeZone } from './utils/zoned-time.js';
+export { parseICalDurationSeconds } from './utils/ical-duration.js';
 
 // Recurrence expansion
-export { expandRecurrence } from './utils/recurrence.js';
+export { untilDateBefore, untilTimeBefore, occurrenceWallClock } from './utils/recurrence.js';
+export type { RecurrenceOptions } from './utils/recurrence.js';
+export {
+  isFloatingICalDateTime,
+  recurrenceTimeZone,
+  expandEventRecurrence,
+  gapWallClock,
+  validStartWallClock,
+  eventOccurrenceWallClock,
+  recurrenceRuleFrom,
+  shiftRecurrenceExclusions,
+  overridesWithout,
+  overridesBefore,
+  overridesInForm,
+} from './models/calendar-event.js';
+export type { StartForm } from './models/calendar-event.js';
+
+// Generated Birthdays calendar (pure contract helpers; contracts/birthday-calendar)
+export {
+  BIRTHDAY_MARKER_TYPE,
+  BIRTHDAY_EVENT_UID_PREFIX,
+  BIRTHDAY_MAX_RERUNS,
+  parseBirthdayMarker,
+  birthdayMarkerContent,
+  normalizeBirthday,
+  birthdayFromVCard,
+  birthdayEventUid,
+  isGeneratedBirthdayUid,
+  birthdayEventFields,
+  birthdayEventContent,
+  parseBirthdayEventFields,
+  isCurrentBirthdayEvent,
+  birthdayEventsFromSource,
+  planBirthdayCalendar,
+  decideAfterBirthdayRun,
+} from './birthdays/birthday-calendar.js';
+export type {
+  BirthdayMarkerState,
+  MonthDay,
+  ContactBirthday,
+  BirthdayEvent,
+  BirthdayEventFields,
+  BirthdaySnapshotItem,
+  BirthdaySourceSnapshot,
+  BirthdaySourceResult,
+  BirthdayCalendarSnapshot,
+  BirthdayCalendarPlan,
+  BirthdayPlanResult,
+  BirthdayPostCheck,
+} from './birthdays/birthday-calendar.js';
+
+export { WINDOWS_TO_IANA } from './utils/windows-zones.js';

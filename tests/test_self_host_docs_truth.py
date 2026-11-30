@@ -21,7 +21,7 @@ COMPOSE = ROOT / "self-host" / "docker-compose.yml"
 SELF_HOSTING = ROOT / "self-host" / "SELF-HOSTING.md"
 INSTALLER = ROOT / "self-host" / "install.sh"
 
-TREES = ("docs", "apps/docs")
+TREES = ("apps/docs",)
 
 
 def page(tree: str, name: str) -> Path:
@@ -142,7 +142,65 @@ def test_the_reference_page_states_the_pi_caveat_rather_than_a_claim():
 
 @pytest.mark.parametrize("tree", TREES)
 def test_the_self_hosting_index_does_not_promise_a_cross_version_update(tree: str):
-    index = "README.md" if tree == "docs" else "index.md"
-    text = read(tree, index)
+    text = read(tree, "index.md")
     assert "How to update to new versions" not in text
     assert "cross-version updates are not supported yet" in text
+
+
+# ── Who is the server administrator ───────────────────────────────────
+
+ENV_EXAMPLE = ROOT / "self-host" / ".env.example"
+
+
+@pytest.mark.parametrize("path", (INSTALLER, ENV_EXAMPLE, COMPOSE), ids=lambda p: p.name)
+def test_setup_files_do_not_promote_the_first_app_signup_to_admin(path: Path):
+    """Signup grants no admin role; only the SUPER_USER Django login administers the server."""
+
+    text = path.read_text(encoding="utf-8").lower()
+    for overclaim in (
+        "becomes the server admin",
+        "you'll be the admin",
+        "first-admin",
+        "admin account is registered",
+        "after your admin account exists",
+    ):
+        assert overclaim not in text, f"{path.name} still says: {overclaim}"
+
+
+def test_installer_names_the_real_server_admin():
+    text = INSTALLER.read_text(encoding="utf-8")
+    assert "The first app signup is an ordinary account, not a server admin." in text
+    assert "(SUPER_USER and SUPER_PASS in .env), which is off by default." in text
+
+
+# ── Trusted proxy addresses ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "path", [*published_pages(), SELF_HOSTING], ids=lambda p: str(p.relative_to(ROOT))
+)
+def test_no_page_claims_trusted_proxy_subnets_are_unsupported(path: Path):
+    """The entrypoint hands TRUSTED_PROXY_IPS to Uvicorn, which accepts CIDR subnets."""
+
+    text = path.read_text(encoding="utf-8")
+    assert "CIDR ranges are not supported" not in text, path.name
+    assert "matches exact IPs here" not in text, path.name
+
+
+# ── README self-host entry point ──────────────────────────────────────
+
+
+def readme_self_host_section() -> str:
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    match = re.search(r"^### Self-host\n(.*?)(?=^## )", text, re.MULTILINE | re.DOTALL)
+    assert match, "README.md must keep a '### Self-host' section"
+    return match.group(1)
+
+
+def test_readme_self_host_uses_the_installer_not_a_bare_compose_up():
+    """A fresh clone has no server image digest and no etebase-server.ini; only the installer writes them."""
+
+    section = readme_self_host_section()
+    assert "self-host/install.sh | bash" in section
+    assert "cp .env.example" not in section
+    assert "docker compose up" not in section.split("```")[1]

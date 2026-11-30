@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createItem, listCollections, updateCollectionMeta, updateItem } from './collections.js';
+import { createItem, deleteCollection, listCollections, updateCollectionMeta, updateItem, updateItemIfUnchanged } from './collections.js';
 
 describe('listCollections', () => {
   it('filters deleted collection tombstones', async () => {
@@ -205,6 +205,33 @@ describe('updateCollectionMeta', () => {
   });
 });
 
+describe('deleteCollection', () => {
+  function fakeCollection(uid: string) {
+    return { uid, isDeleted: false, delete() { this.isDeleted = true; } };
+  }
+
+  it('uploads a deleted copy and leaves the caller\'s collection untouched when the upload is refused', async () => {
+    const original = fakeCollection('cal-shared');
+    const uploaded: Array<{ uid: string; isDeleted: boolean }> = [];
+    const collectionManager = {
+      cacheSave: vi.fn(() => new Uint8Array([1])),
+      cacheLoad: vi.fn(() => fakeCollection('cal-shared')),
+      upload: vi.fn(async (collection: { uid: string; isDeleted: boolean }) => {
+        uploaded.push({ uid: collection.uid, isDeleted: collection.isDeleted });
+        throw new Error('admin_access_required');
+      }),
+    };
+    const account = { getCollectionManager: () => collectionManager };
+
+    await expect(deleteCollection(account as any, original as any)).rejects.toThrow('admin_access_required');
+
+    expect(uploaded).toEqual([{ uid: 'cal-shared', isDeleted: true }]);
+    expect(collectionManager.upload.mock.calls[0][0]).not.toBe(original);
+    // A later rename or color change must not carry the refused delete.
+    expect(original.isDeleted).toBe(false);
+  });
+});
+
 describe('createItem', () => {
   it('passes name and numeric mtime through to the item manager', async () => {
     const created = {
@@ -260,5 +287,133 @@ describe('updateItem', () => {
     expect(item.setMeta).toHaveBeenCalledWith({ name: 'New title', mtime: 2 });
     expect(item.setContent).toHaveBeenCalledWith('new body');
     expect(itemManager.batch).toHaveBeenCalledWith([item]);
+  });
+});
+
+describe('saving over metadata that is not a map', () => {
+  // Metadata another client stored as text, a list, or an object that is not a plain map.
+  const notAMap: Array<[string, unknown]> = [
+    ['text', 'metadata written as text'],
+    ['a list', ['first', 'second']],
+    ['an object with a foreign prototype', Object.create({ inherited: true })],
+  ];
+
+  function itemWithMeta(current: unknown) {
+    const item = {
+      uid: 'item-1',
+      getMeta: vi.fn().mockReturnValue(current),
+      setMeta: vi.fn().mockResolvedValue(undefined),
+      setContent: vi.fn().mockResolvedValue(undefined),
+      encryptedItem: { lastEtag: 'etag-1' },
+      _clone: () => item,
+    };
+    const itemManager = {
+      batch: vi.fn().mockResolvedValue(undefined),
+      transaction: vi.fn().mockResolvedValue(undefined),
+    };
+    const account = {
+      getCollectionManager: vi.fn().mockReturnValue({
+        getItemManager: vi.fn().mockReturnValue(itemManager),
+      }),
+    };
+    return { item, itemManager, account };
+  }
+
+  it.each(notAMap)('updateItem refuses the save when the metadata is %s', async (_label, current) => {
+    const { item, itemManager, account } = itemWithMeta(current);
+
+    await expect(updateItem(account as any, { uid: 'col-1' } as any, item as any, 'new body', { name: 'New title', mtime: 2 }))
+      .rejects.toMatchObject({ name: 'ItemMetaNotAMapError' });
+
+    expect(item.setMeta).not.toHaveBeenCalled();
+    expect(item.setContent).not.toHaveBeenCalled();
+    expect(itemManager.batch).not.toHaveBeenCalled();
+  });
+
+  it.each(notAMap)('updateItemIfUnchanged refuses the save when the metadata is %s', async (_label, current) => {
+    const { item, itemManager, account } = itemWithMeta(current);
+
+    await expect(updateItemIfUnchanged(account as any, { uid: 'col-1' } as any, item as any, 'new body', { name: 'New title', mtime: 2 }))
+      .rejects.toMatchObject({ name: 'ItemMetaNotAMapError' });
+
+    expect(item.setMeta).not.toHaveBeenCalled();
+    expect(itemManager.transaction).not.toHaveBeenCalled();
+  });
+
+  it('still saves over missing metadata, and over a map with a null prototype', async () => {
+    const missing = itemWithMeta(undefined);
+    await updateItem(missing.account as any, { uid: 'col-1' } as any, missing.item as any, 'body', { name: 'Title', mtime: 2 });
+    expect(missing.item.setMeta).toHaveBeenCalledWith({ name: 'Title', mtime: 2 });
+
+    const bare = Object.assign(Object.create(null), { name: 'Old', peer: 'kept' });
+    const nullProto = itemWithMeta(bare);
+    await updateItemIfUnchanged(nullProto.account as any, { uid: 'col-1' } as any, nullProto.item as any, 'body', { name: 'Title', mtime: 2 });
+    expect(nullProto.item.setMeta).toHaveBeenCalledWith({ name: 'Title', peer: 'kept', mtime: 2 });
+    expect(nullProto.itemManager.transaction).toHaveBeenCalled();
+  });
+
+  it('does not save a metadata change when updateItem is given none', async () => {
+    const { item, itemManager, account } = itemWithMeta('metadata written as text');
+    await updateItem(account as any, { uid: 'col-1' } as any, item as any, 'new body');
+    expect(item.setMeta).not.toHaveBeenCalled();
+    expect(itemManager.batch).toHaveBeenCalledWith([item]);
+  });
+});
+
+describe('scoped calendar item transaction', () => {
+  const fixture = (outcome?: Error) => {
+    const item = (uid: string, etag: string, lastEtag: string | null) => ({
+      uid, etag, encryptedItem: { lastEtag }, isDeleted: false,
+      getMeta: () => ({}), setMeta: vi.fn(), setContent: vi.fn(),
+    });
+    const changed = item('master', 'written-master', 'newer-cached');
+    const master = { ...item('master', 'newer-cached', 'newer-cached'), _clone: () => changed };
+    const copy = item('copy', 'written-copy', null);
+    const transaction = vi.fn(async () => {
+      if (outcome) throw outcome;
+      changed.encryptedItem.lastEtag = changed.etag;
+      copy.encryptedItem.lastEtag = copy.etag;
+    });
+    const fresh = { master: item('master', changed.etag, changed.etag), copy: item('copy', copy.etag, copy.etag) };
+    const fetch = vi.fn(async (uid: 'master' | 'copy') => fresh[uid]);
+    const manager = { create: vi.fn(async () => copy), transaction, fetch };
+    const account = { getCollectionManager: () => ({ getItemManager: () => manager }) };
+    return { account: account as any, collection: { uid: 'source' } as any, master, changed, copy, manager, fresh };
+  };
+
+  it('submits the master and copy together at the opened revision', async () => {
+    const { prepareScopedCalendarItems, commitScopedCalendarItems } = await import('./collections.js');
+    const { account, collection, master, changed, copy, manager } = fixture();
+    const attempt = await prepareScopedCalendarItems(account, collection, master as any, 'opened', 'shortened', 'edited copy');
+    const result = await commitScopedCalendarItems(account, collection, attempt);
+    expect(manager.transaction).toHaveBeenCalledExactlyOnceWith([changed, copy]);
+    expect(copy.setMeta).toHaveBeenCalledWith({ name: 'copy' });
+    expect(changed.setContent).toHaveBeenCalledWith('shortened');
+    expect(manager.create.mock.calls[0]?.[1]).toBe('edited copy');
+    expect(result).toMatchObject({ kind: 'saved', master: changed, copy });
+    expect(master.encryptedItem.lastEtag).toBe('newer-cached');
+  });
+
+  it('preserves the original on conflict and applies the captured revision to the clone', async () => {
+    const { prepareScopedCalendarItems, commitScopedCalendarItems } = await import('./collections.js');
+    const { account, collection, master, changed, manager } = fixture(Object.assign(new Error('conflict'), { name: 'ConflictError' }));
+    const attempt = await prepareScopedCalendarItems(account, collection, master as any, 'opened', 'shortened', 'edited copy');
+    expect(changed.encryptedItem.lastEtag).toBe('opened');
+    await expect(commitScopedCalendarItems(account, collection, attempt)).resolves.toEqual({ kind: 'conflict' });
+    expect(manager.transaction).toHaveBeenCalledTimes(1);
+    expect(master.encryptedItem.lastEtag).toBe('newer-cached');
+    expect(master.setContent).not.toHaveBeenCalled();
+  });
+
+  it('confirms a lost response by reading the two prepared revisions without creating another copy', async () => {
+    const { prepareScopedCalendarItems, commitScopedCalendarItems, reconcileScopedCalendarItems } = await import('./collections.js');
+    const { account, collection, master, manager, fresh } = fixture(new Error('connection lost'));
+    const attempt = await prepareScopedCalendarItems(account, collection, master as any, 'opened', 'shortened', 'edited copy');
+    await expect(commitScopedCalendarItems(account, collection, attempt)).resolves.toEqual({ kind: 'unconfirmed' });
+    const recovered = await reconcileScopedCalendarItems(account, collection, attempt);
+    expect(recovered).toEqual({ kind: 'saved', ...fresh });
+    expect(manager.fetch.mock.calls).toEqual([['master'], ['copy']]);
+    expect(manager.transaction).toHaveBeenCalledTimes(1);
+    expect(manager.create).toHaveBeenCalledTimes(1);
   });
 });

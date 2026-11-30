@@ -9,8 +9,11 @@ Usage:
 """
 
 import contextlib
+import errno
+import ipaddress
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,6 +37,43 @@ _ACCOUNT_ACTION_FLAGS = (
     "--remove-account",
 )
 _RADICALE_SERVER_APPLICATION_LOCK = threading.Lock()
+
+# Every option main() reads. Keep in step with the handlers below and --help.
+_FLAG_OPTIONS = frozenset({
+    "--help", "-h", "--version", "--check-update", "--self-update",
+    "--login", "--manual-login", "--list-accounts", "--install-autostart",
+    "--remove-autostart", "--no-tray", "--background",
+    "--background-child",  # internal: the windowless copy --background starts
+    "--setup-macos-apple-accounts", "--replace-existing",
+})
+_VALUE_OPTIONS = frozenset({
+    "--server", "--logout", "--remove-account", "--dns-san", "--ip-san",
+})
+
+
+def _unknown_option(args):
+    """Return the first argument main() does not understand, or None.
+
+    Without this check a typo such as ``--lgout`` would fall through to a
+    full bridge start. Missing values are left to each option's own handler.
+    Arguments the OS or a frozen runtime adds are tolerated: macOS Launch
+    Services may pass ``-psn_<id>``, and Python's multiprocessing re-runs a
+    frozen Windows binary with ``--multiprocessing-fork`` and key=value
+    arguments.
+    """
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--multiprocessing-fork":
+            return None
+        if arg.startswith("-psn_") or arg in _FLAG_OPTIONS:
+            index += 1
+        elif arg in _VALUE_OPTIONS:
+            has_value = index + 1 < len(args) and not args[index + 1].startswith("--")
+            index += 2 if has_value else 1
+        else:
+            return arg.split("=", 1)[0] if arg.startswith("--") else arg
+    return None
 
 
 DESKTOP_LOG_FILENAME = "silentsuite-bridge.log"
@@ -400,11 +440,14 @@ def start_tray():
         from .tray import TRAY_AVAILABLE, BridgeTray
 
         if not TRAY_AVAILABLE:
-            logger.info("System tray not available (pystray/Pillow not installed)")
+            logger.info("No tray icon in this build; use the bridge dashboard in your browser")
             return None
 
         tray = BridgeTray(bridge_state="starting")
         tray.run_detached()
+        from .web.report import mark_tray_active
+
+        mark_tray_active()
         return tray
     except Exception as e:
         logger.warning("Failed to start system tray (%s)", bounded_exception_class(e))
@@ -551,14 +594,75 @@ IP.1 = 127.0.0.1
 """
 
 _CERT_VALIDITY_DAYS = 398
+_DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
-def _generate_localhost_certificate(cert_path: str, key_path: str) -> None:
-    """Generate a self-signed localhost certificate + key via system openssl.
+def _normalize_certificate_sans(dns_names=(), ip_addresses=()):
+    """Validate and normalize explicitly requested DNS and IP certificate SANs."""
+    normalized_dns = []
+    seen_dns = {"localhost"}
+    for raw in dns_names:
+        if not isinstance(raw, str):
+            raise ValueError("DNS SAN values must be strings.")
+        value = raw.strip()
+        if value.endswith("."):
+            value = value[:-1]
+        value = value.lower()
+        if (
+            not value
+            or len(value) > 253
+            or any(ord(char) < 33 or ord(char) > 126 for char in value)
+            or any(char in value for char in "/\\:@?#[]*%")
+            or any(not _DNS_LABEL_RE.fullmatch(label) for label in value.split("."))
+        ):
+            raise ValueError(f"Invalid DNS SAN value: {raw!r}. Supply a hostname only, without a URL, port, wildcard, or path.")
+        if value not in seen_dns:
+            seen_dns.add(value)
+            normalized_dns.append(value)
 
-    Raises RuntimeError with actionable text on failure. Does not print
-    command output that could include secrets.
-    """
+    normalized_ips = []
+    seen_ips = {"127.0.0.1", "::1"}
+    for raw in ip_addresses:
+        if not isinstance(raw, str):
+            raise ValueError("IP SAN values must be strings.")
+        value = raw.strip()
+        # IPv6 zone identifiers are not valid certificate IP SANs. Reject the
+        # percent delimiter before ipaddress parsing so scope text can never
+        # reach the OpenSSL configuration (including newline payloads).
+        if "%" in value:
+            raise ValueError(
+                f"Invalid IP SAN value: {raw!r}. IPv6 scope IDs are not supported."
+            )
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError as exc:
+            raise ValueError(f"Invalid IP SAN value: {raw!r}. Supply an IPv4 or IPv6 address only.") from exc
+        canonical = str(address)
+        if canonical not in seen_ips:
+            seen_ips.add(canonical)
+            normalized_ips.append(canonical)
+
+    return normalized_dns, normalized_ips
+
+
+def _certificate_openssl_config(dns_names=(), ip_addresses=(), include_loopback_ipv6=True):
+    """Build a deterministic OpenSSL config while retaining the loopback SANs."""
+    dns_entries = ["DNS.1 = localhost"]
+    dns_entries.extend(f"DNS.{index} = {name}" for index, name in enumerate(dns_names, 2))
+    ip_entries = ["IP.1 = 127.0.0.1"]
+    next_ip = 2
+    if include_loopback_ipv6:
+        ip_entries.append(f"IP.{next_ip} = ::1")
+        next_ip += 1
+    ip_entries.extend(f"IP.{index} = {address}" for index, address in enumerate(ip_addresses, next_ip))
+    template = _OPENSSL_CONFIG_TEMPLATE if include_loopback_ipv6 else _OPENSSL_CONFIG_TEMPLATE_NO_IPV6
+    start = template.index("[alt_names]")
+    return template[:start] + "[alt_names]\n" + "\n".join(dns_entries + ip_entries) + "\n"
+
+
+def _generate_localhost_certificate(cert_path: str, key_path: str, dns_names=(), ip_addresses=()) -> None:
+    """Generate a self-signed localhost certificate plus explicitly requested SANs."""
+    dns_names, ip_addresses = _normalize_certificate_sans(dns_names, ip_addresses)
     parent = os.path.dirname(cert_path)
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -566,32 +670,19 @@ def _generate_localhost_certificate(cert_path: str, key_path: str) -> None:
     if key_parent:
         os.makedirs(key_parent, exist_ok=True)
 
-    # Try IPv6 SAN first; fall back to DNS+IPv4 if the OpenSSL build rejects ::1.
-    for template in (_OPENSSL_CONFIG_TEMPLATE, _OPENSSL_CONFIG_TEMPLATE_NO_IPV6):
+    # Keep the optional loopback ::1 fallback, without dropping requested SANs.
+    for include_ipv6 in (True, False):
+        template = _certificate_openssl_config(dns_names, ip_addresses, include_ipv6)
         with tempfile.NamedTemporaryFile("w", suffix=".cnf", delete=False) as cfg:
             cfg.write(template)
             cfg_path = cfg.name
         try:
             result = subprocess.run(
-                [
-                    "openssl",
-                    "req",
-                    "-x509",
-                    "-newkey",
-                    "rsa:2048",
-                    "-nodes",
-                    "-days",
-                    str(_CERT_VALIDITY_DAYS),
-                    "-keyout",
-                    key_path,
-                    "-out",
-                    cert_path,
-                    "-config",
-                    cfg_path,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+                ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                 "-days", str(_CERT_VALIDITY_DAYS), "-keyout", key_path,
+                 "-out", cert_path, "-config", cfg_path],
+                capture_output=True, text=True, check=False,
+                env=_host_tool_env(),
             )
         finally:
             try:
@@ -599,11 +690,8 @@ def _generate_localhost_certificate(cert_path: str, key_path: str) -> None:
             except OSError:
                 pass
         if result.returncode == 0:
-            if template is _OPENSSL_CONFIG_TEMPLATE_NO_IPV6:
-                logger.info(
-                    "Generated localhost certificate with DNS+IPv4 SANs only; "
-                    "use 'localhost' or '127.0.0.1' for Apple Internet Accounts."
-                )
+            if not include_ipv6:
+                logger.info("Generated certificate without the optional IPv6 loopback SAN.")
             _harden_key_permissions(key_path)
             return
 
@@ -612,6 +700,44 @@ def _generate_localhost_certificate(cert_path: str, key_path: str) -> None:
         "Ensure the 'openssl' command is available and the bridge data directory "
         "is writable. See `silentsuite-bridge --setup-macos-apple-accounts` docs."
     )
+
+
+def _host_tool_env() -> dict:
+    """Environment for running a host tool such as ``openssl``.
+
+    A frozen Linux build points LD_LIBRARY_PATH at its bundled libraries,
+    so a host binary would load the bundled libcrypto instead of its own and
+    can fail on a symbol version mismatch. PyInstaller keeps the caller's
+    value in LD_LIBRARY_PATH_ORIG; restore it, or drop the variable.
+    """
+    env = dict(os.environ)
+    if getattr(sys, "frozen", False):
+        original = env.get("LD_LIBRARY_PATH_ORIG")
+        if original is None:
+            env.pop("LD_LIBRARY_PATH", None)
+        else:
+            env["LD_LIBRARY_PATH"] = original
+    return env
+
+
+def _restore_host_library_path() -> None:
+    """Let every host program the frozen Linux build starts load its own libraries.
+
+    The PyInstaller bootloader points LD_LIBRARY_PATH at the bundled
+    libraries, and child processes inherit it. Host shell scripts such as
+    xdg-open and xdg-settings (started to open the dashboard) then load the
+    bundled readline into /bin/sh and fail with a symbol lookup error. The
+    dynamic loader reads LD_LIBRARY_PATH once at process start, so this
+    process keeps using its bundled libraries; only children see the
+    restored value.
+    """
+    if not (getattr(sys, "frozen", False) and sys.platform.startswith("linux")):
+        return
+    original = os.environ.get("LD_LIBRARY_PATH_ORIG")
+    if original is None:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+    else:
+        os.environ["LD_LIBRARY_PATH"] = original
 
 
 def _harden_key_permissions(key_path: str) -> None:
@@ -647,12 +773,14 @@ def _cert_and_key_match(cert_path: str, key_path: str) -> bool:
             capture_output=True,
             text=True,
             check=False,
+            env=_host_tool_env(),
         )
         key = subprocess.run(
             ["openssl", "pkey", "-in", key_path, "-pubout"],
             capture_output=True,
             text=True,
             check=False,
+            env=_host_tool_env(),
         )
     except FileNotFoundError:
         return True
@@ -705,7 +833,7 @@ def _persist_ssl_settings(cert_path: str, key_path: str) -> None:
     config.SSL_KEY_FILE = settings["sslKeyFile"]
 
 
-def setup_macos_apple_accounts() -> int:
+def setup_macos_apple_accounts(dns_names=(), ip_addresses=(), replace_existing=False) -> int:
     """Generate/reuse a localhost cert and print Apple Internet Accounts setup steps.
 
     On macOS: persists sslEnabled=true and opens the cert for Keychain trust.
@@ -718,10 +846,39 @@ def setup_macos_apple_accounts() -> int:
     config.ensure_data_dir()
 
     try:
-        status = _ensure_macos_localhost_certificate(cert_path, key_path)
-    except RuntimeError as exc:
+        dns_names, ip_addresses = _normalize_certificate_sans(dns_names, ip_addresses)
+    except ValueError as exc:
         print(f"Error: {exc}")
         return 1
+
+    custom_sans_requested = bool(dns_names or ip_addresses)
+    if custom_sans_requested:
+        print("Requested certificate SANs:")
+        for name in dns_names:
+            print(f"  DNS: {name}")
+        for address in ip_addresses:
+            print(f"  IP:  {address}")
+        existing_material = os.path.exists(cert_path) or os.path.exists(key_path)
+        if existing_material and not replace_existing:
+            print(
+                "Error: certificate material already exists. Replacing it invalidates trust "
+                "in DAV clients. Re-run with --replace-existing to confirm replacement."
+            )
+            return 1
+        if existing_material:
+            print("WARNING: replacing existing certificate material. DAV clients must trust the new certificate again.")
+        try:
+            _generate_localhost_certificate(cert_path, key_path, dns_names, ip_addresses)
+            status = "generated"
+        except RuntimeError as exc:
+            print(f"Error: {exc}")
+            return 1
+    else:
+        try:
+            status = _ensure_macos_localhost_certificate(cert_path, key_path)
+        except RuntimeError as exc:
+            print(f"Error: {exc}")
+            return 1
 
     if sys.platform == "darwin":
         try:
@@ -785,6 +942,56 @@ def setup_macos_apple_accounts() -> int:
     return 0
 
 
+# errno values for a port that is taken or not allowed; 10048 and 10013 are
+# the Windows socket codes (WSAEADDRINUSE, WSAEACCES).
+_PORT_IN_USE_ERRNOS = frozenset({errno.EADDRINUSE, 10048})
+_PORT_DENIED_ERRNOS = frozenset({errno.EACCES, errno.EPERM, 10013})
+
+
+def _explain_bind_failure(registry) -> str | None:
+    """Print plain guidance when no listener could open its port.
+
+    Returns a short log reason, or None when the failure was not a port
+    that was taken or not allowed (the caller then logs it as a crash).
+    The port number is shown only where listener addresses may be printed.
+    """
+    if registry.bound_listeners():
+        return None
+    failures = registry.failed_binds()
+    in_use = [port for code, port in failures if code in _PORT_IN_USE_ERRNOS]
+    denied = [port for code, port in failures if code in _PORT_DENIED_ERRNOS]
+    if not in_use and not denied:
+        return None
+
+    port = (in_use or denied)[0]
+    port_text = f"port {port}" if address_detail_enabled() else "its port"
+    example = (
+        config.DEFAULT_LISTEN_PORT + 1
+        if port == config.DEFAULT_LISTEN_PORT
+        else config.DEFAULT_LISTEN_PORT
+    )
+    if config.SERVER_HOSTS != config.DEFAULT_SERVER_HOSTS:
+        hint = "To use another port, change it in SILENTSUITE_SERVER_HOSTS."
+    else:
+        hint = (
+            "To use another port, set SILENTSUITE_LISTEN_PORT, "
+            f"for example SILENTSUITE_LISTEN_PORT={example}."
+        )
+
+    print()
+    if in_use:
+        print(f"The bridge could not start: {port_text} is already in use.")
+        print("Another bridge may already be running. On Linux, check with:")
+        print("  systemctl --user status silentsuite-bridge")
+        reason = "listening port already in use"
+    else:
+        print(f"The bridge could not start: it is not allowed to use {port_text}.")
+        print("Ports below 1024 need extra permission, and some ports are reserved by the system.")
+        reason = "not allowed to use the listening port"
+    print(hint)
+    return reason
+
+
 def run_server():
     """Start the Radicale server with SilentSuite backends."""
     configuration = build_radicale_configuration()
@@ -834,9 +1041,17 @@ def run_server():
     except KeyboardInterrupt:
         logger.info("Bridge stopped by user")
     except Exception as exc:
-        log_bounded_failure(logger, logging.ERROR, "Bridge crashed", exc)
-        if tray:
-            tray.update_state("error", "Bridge crashed")
+        from .radicale.server import get_registry
+
+        reason = _explain_bind_failure(get_registry())
+        if reason:
+            logger.error("Bridge could not start: %s", reason)
+            if tray:
+                tray.update_state("error", "Bridge could not start")
+        else:
+            log_bounded_failure(logger, logging.ERROR, "Bridge crashed", exc)
+            if tray:
+                tray.update_state("error", "Bridge crashed")
         sys.exit(1)
 
 
@@ -1020,6 +1235,8 @@ def _print_check_result(result) -> None:
         print("No compatible release asset found.")
     elif result.status == UpdateStatus.FAILURE:
         print("Update check failed.")
+        if result.error_message:
+            print(result.error_message)
 
 
 def _check_result_exit_code(result) -> int:
@@ -1053,12 +1270,14 @@ def main(flavor="cli"):
     """
     if flavor not in _FLAVORS:
         raise ValueError(f"unknown bridge flavor: {flavor!r}")
-
+    _restore_host_library_path()
     # --help/-h before anything else (including update flags)
     if "--help" in sys.argv or "-h" in sys.argv:
         print(f"SilentSuite Bridge v{__version__}")
         print("E2EE CalDAV/CardDAV sync daemon\n")
         print("Usage: silentsuite-bridge [OPTIONS]\n")
+        print("While the bridge runs, its dashboard (default http://localhost:37358/) shows")
+        print("the status and DAV URLs and has Report a problem.\n")
         print("Options:")
         print("  --help, -h            Show this help message and exit")
         print("  --version             Show version and exit")
@@ -1077,10 +1296,16 @@ def main(flavor="cli"):
         print("                        settings.json so the clean-environment restart keeps them")
         print("  --remove-autostart    Remove auto-start for current platform (keeps settings;")
         print("                        on Windows a running bridge is not stopped)")
-        print("  --no-tray             Start without system tray icon")
+        print("  --no-tray             Start without the tray icon (source installs; the")
+        print("                        release binaries have no tray)")
+        print("  --background          Windows: start the bridge without a window, so closing")
+        print("                        the terminal does not stop it")
         print("  --setup-macos-apple-accounts")
         print("                        Generate/reuse a localhost HTTPS certificate")
         print("                        and print Apple Internet Accounts setup steps")
+        print("  --dns-san HOST        Add a DNS name to the certificate (repeatable)")
+        print("  --ip-san ADDRESS      Add an IP address to the certificate (repeatable)")
+        print("  --replace-existing    Confirm replacing an existing certificate")
         print()
         print("Environment variables:")
         print("  SILENTSUITE_SERVER_URL       Etebase server URL")
@@ -1100,6 +1325,11 @@ def main(flavor="cli"):
         print("  SILENTSUITE_BRIDGE_SSL_CERT  Path to the SSL certificate file")
         print("  SILENTSUITE_BRIDGE_SSL_KEY   Path to the SSL private key file")
         sys.exit(0)
+
+    unknown = _unknown_option(sys.argv[1:])
+    if unknown is not None:
+        print(f"Unknown option {unknown}. Run silentsuite-bridge --help.", file=sys.stderr)
+        sys.exit(2)
 
     # Handle --version before any side effects
     if "--version" in sys.argv:
@@ -1184,7 +1414,30 @@ def main(flavor="cli"):
     # Handle --setup-macos-apple-accounts before validating existing SSL files:
     # this command is how users create the missing cert/key in the first place.
     if "--setup-macos-apple-accounts" in sys.argv:
-        sys.exit(setup_macos_apple_accounts())
+        dns_names = []
+        ip_addresses = []
+        replace_existing = "--replace-existing" in sys.argv
+        value_flags = {"--dns-san": dns_names, "--ip-san": ip_addresses}
+        allowed = {"--setup-macos-apple-accounts", "--replace-existing", *value_flags}
+        args = sys.argv[1:]
+        index = 0
+        while index < len(args):
+            flag = args[index]
+            if flag in value_flags:
+                if index + 1 >= len(args) or args[index + 1].startswith("--"):
+                    print(f"Error: {flag} requires a value")
+                    sys.exit(1)
+                value_flags[flag].append(args[index + 1])
+                index += 2
+                continue
+            if flag not in allowed:
+                print(f"Error: unsupported option with --setup-macos-apple-accounts: {flag}")
+                sys.exit(1)
+            index += 1
+        if replace_existing and not (dns_names or ip_addresses):
+            print("Error: --replace-existing requires at least one --dns-san or --ip-san value")
+            sys.exit(1)
+        sys.exit(setup_macos_apple_accounts(dns_names, ip_addresses, replace_existing))
 
     # Handle --remove-autostart before network/SSL validation: removal starts
     # no listener and writes no settings, and an operator with a corrupt
@@ -1220,7 +1473,7 @@ def main(flavor="cli"):
 
     # Handle --list-accounts before any bridge startup side effects.
     if "--list-accounts" in sys.argv:
-        from .accounts import list_accounts
+        from .accounts import list_accounts, list_signed_out_accounts
         from .radicale.creds import Credentials
 
         creds = Credentials()
@@ -1231,6 +1484,18 @@ def main(flavor="cli"):
             print("Configured accounts:")
             for user in users:
                 print(f"- {user} ({creds.get_server_url(user)})")
+        try:
+            signed_out = list_signed_out_accounts(credentials=creds)
+        except Exception:  # noqa: BLE001 - configured accounts are already listed
+            print(
+                "Warning: could not read the local cache, so signed-out accounts are not listed.",
+                file=sys.stderr,
+            )
+            signed_out = []
+        if signed_out:
+            print("Signed out, local copy kept:")
+            for user in signed_out:
+                print(f"- {user} (remove with: silentsuite-bridge --remove-account {user})")
         sys.exit(0)
 
     if "--logout" in sys.argv:
@@ -1296,6 +1561,24 @@ def main(flavor="cli"):
 
         sys.exit(install_autostart())
 
+    # Handle --background (Windows): start a windowless copy and return, so the
+    # bridge keeps running after this terminal window is closed. The copy
+    # carries CHILD_FLAG and takes ownership when it starts the server below.
+    from .windows_background import BACKGROUND_FLAG, CHILD_FLAG
+
+    if flavor == "cli" and BACKGROUND_FLAG in sys.argv and CHILD_FLAG not in sys.argv:
+        if config.get_platform() != "windows":
+            print(
+                "Error: --background is only available on Windows. On Linux and macOS, "
+                "--install-autostart runs the bridge as a background service.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        from .autostart import _get_binary_path
+        from .windows_background import start_background
+
+        sys.exit(start_background(_get_binary_path()))
+
     # Only a server start owns the data directory. Ownership is taken before any
     # readiness work (cleanup, credential check, dashboard opener, workers,
     # listeners) and held until the server stops, including early exits.
@@ -1350,9 +1633,8 @@ def main(flavor="cli"):
                 start_workers=_start_sync_threads,
                 serve=_serve_radicale_with_bridge_application,
                 ipc=ipc,
-                # Desktop only (its start-at-login entry): serve without showing
-                # the window. The command-line bridge ignores this flag as before.
-                background="--background" in sys.argv,
+                # The desktop start-at-login entry serves without showing the window.
+                background=BACKGROUND_FLAG in sys.argv,
             )
             if code:
                 sys.exit(code)

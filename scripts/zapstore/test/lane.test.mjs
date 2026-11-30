@@ -22,7 +22,7 @@ import { generateConfig, loadTemplate, parseZapstoreYaml, resolveChangelog, stag
 import * as nostr from '../lib/nostr.mjs'
 import { eventId, InvalidRelayEvent, loadSchnorr, queryRelay, RelayIncomplete, tagValues, verifyEvent } from '../lib/nostr.mjs'
 import { collectFailures, recordResult } from '../lib/results.mjs'
-import { assessRelayState, canonicalTags, compareApk, compareApp, compareRelease, expectedSet, legacyChannelAccepted, publicationAction, requireReadbackComplete } from '../lib/reconcile.mjs'
+import { assessRelayState, canonicalTags, compareApk, compareApp, compareRelease, expectedSet, legacyChannelAccepted, publicationAction, readbackMaySettle, requireReadbackComplete, settleReadback } from '../lib/reconcile.mjs'
 import { apkFactsFromEvent, parseEventsJsonl, requireApkIdentity, zspArgs, zspEnv, ZSP } from '../lib/zsp.mjs'
 import { materializeClientKey } from '../lib/bunker-key.mjs'
 import { redact } from '../lib/redact.mjs'
@@ -60,6 +60,50 @@ test('eligibility: stable and -beta (either GitHub prerelease flag) pass; drafts
   assert.equal(classifyRelease(release({ tag_name: 'v1.2.3', prerelease: true })).eligible, false)
   for (const tag of ['v1.2.3-rc1', 'v1.2.3-alpha', 'nightly-2026', 'v1.2', '1.2.3', 'v1.2.3-beta.1']) assert.equal(classifyRelease(release({ tag_name: tag })).eligible, false, tag)
   assert.equal(classifyRelease(release({ published_at: null })).eligible, false)
+})
+
+test('eligibility: follow-up betas vX.Y.Z-beta.N (N >= 2, no leading zeros) pass; every other suffix stays refused', () => {
+  for (const tag of ['v0.5.18-beta.2', 'v0.5.18-beta.9', 'v0.5.18-beta.10', 'v1.2.3-beta.123', 'v0.5.18-beta.999']) {
+    const verdict = classifyRelease(release({ tag_name: tag, prerelease: true }))
+    assert.equal(verdict.eligible, true, tag)
+    assert.equal(verdict.kind, 'beta', tag)
+    assert.equal(verdict.version, tag.slice(1), tag)
+    assert.equal(verdict.channel, 'main', tag)
+  }
+  assert.equal(classifyRelease(release({ tag_name: 'v0.5.18-beta.2', prerelease: false })).eligible, true, 'the GitHub prerelease flag does not matter for a beta')
+  for (const tag of [
+    'v0.5.18-beta.1', 'v0.5.18-beta.0', 'v0.5.18-beta.02', 'v0.5.18-beta.', 'v0.5.18-beta.2.1', 'v0.5.18-beta2', 'v0.5.18-beta-2',
+    'v0.5.18-beta.x', 'v0.5.18-beta.-2', 'v0.5.18-Beta.2', 'v0.5.18-rc.2', 'v0.5.18-rc1', 'v0.5.18-alpha.2', 'v0.5.18-alpha',
+    'v0.5.18-beta.2-hotfix', 'v0.5.18-beta.2+build', 'v0.5.18-preview', 'v0.5.18-beta.2 ', 'v0.5.18-beta.2\n',
+    'v0.5.18-beta.1000', 'v0.5.18-beta.9007199254740992', 'v0.5.18-beta.9007199254740993', `v0.5.18-beta.1${'0'.repeat(308)}`,
+  ]) {
+    const verdict = classifyRelease(release({ tag_name: tag, prerelease: true }))
+    assert.equal(verdict.eligible, false, JSON.stringify(tag))
+    assert.match(verdict.reason, /outside the vX\.Y\.Z \/ vX\.Y\.Z-beta \/ vX\.Y\.Z-beta\.N grammar/, JSON.stringify(tag))
+  }
+})
+
+test('tag order is numeric: -beta < -beta.2 < -beta.10 < stable < next patch, and the newest beta.N is the publishable one', () => {
+  const ordered = ['v0.5.17', 'v0.5.18-beta', 'v0.5.18-beta.2', 'v0.5.18-beta.3', 'v0.5.18-beta.10', 'v0.5.18-beta.998', 'v0.5.18-beta.999', 'v0.5.18', 'v0.5.19-beta', 'v0.5.19']
+  for (let i = 0; i < ordered.length; i += 1) {
+    assert.equal(compareTags(ordered[i], ordered[i]), 0, ordered[i])
+    for (let j = i + 1; j < ordered.length; j += 1) {
+      assert.equal(Math.sign(compareTags(ordered[i], ordered[j])), -1, `${ordered[i]} < ${ordered[j]}`)
+      assert.equal(Math.sign(compareTags(ordered[j], ordered[i])), 1, `${ordered[j]} > ${ordered[i]}`)
+    }
+  }
+  assert.throws(() => compareTags('v0.5.18-beta.1', 'v0.5.18-beta'), /outside the release grammar/)
+  assert.throws(() => compareTags('v0.5.18-rc.2', 'v0.5.18'), /outside the release grammar/)
+  assert.throws(() => compareTags('v0.5.18-beta.9007199254740992', 'v0.5.18-beta.9007199254740993'), /outside the release grammar/)
+  const now = Date.parse('2026-11-12T00:00:00Z')
+  const { candidates } = selectScheduleCandidates([
+    release({ id: 10, tag_name: 'v0.5.18-beta', published_at: '2026-11-10T00:00:00Z' }),
+    release({ id: 11, tag_name: 'v0.5.18-beta.2', published_at: '2026-11-11T00:00:00Z' }),
+    release({ id: 12, tag_name: 'v0.5.18-rc.3', published_at: '2026-11-11T12:00:00Z' }),
+  ], { now })
+  assert.deepEqual(candidates.map((c) => [c.releaseId, c.tag, c.publishable]), [[10, 'v0.5.18-beta', false], [11, 'v0.5.18-beta.2', true]])
+  assert.throws(() => markPublishable([{ releaseId: 1, tag: 'v0.5.18-beta.2' }, { releaseId: 2, tag: 'v0.5.18-beta.2' }]), /share tag/)
+  assert.deepEqual(markPublishable([{ releaseId: 1, tag: 'v0.5.18-beta.10' }, { releaseId: 2, tag: 'v0.5.18-beta.9' }]).map((c) => c.publishable), [true, false])
 })
 
 test('schedule candidates are bounded to the window, every omission carries a reason, and exactly the newest tag is publishable', () => {
@@ -398,7 +442,10 @@ test('zsp invocation is exact: pinned binary facts, flags, unsigned vs live, bun
   const npub = 'npub1zuusadlzq6vehhaqhqpup0mhnx70q9cnf9hs48t79g6qn4wpg2eqsy8m35'
   assert.equal(zspEnv({ mode: 'unsigned', npub, xdgConfigHome: '/w/xdg' }).SIGN_WITH, npub)
   assert.throws(() => zspEnv({ mode: 'live', signWith: undefined, xdgConfigHome: '/w/xdg' }), /missing; refusing/)
-  assert.throws(() => zspEnv({ mode: 'live', signWith: 'nsec1' + 'q'.repeat(58), xdgConfigHome: '/w/xdg' }), /must be a bunker:\/\/ URL/)
+  assert.equal(zspEnv({ mode: 'live', signWith: ` nsec1${'q'.repeat(58)}\n`, xdgConfigHome: '/w/xdg' }).SIGN_WITH, 'nsec1' + 'q'.repeat(58))
+  assert.throws(() => zspEnv({ mode: 'live', signWith: 'nsec1' + 'q'.repeat(10), xdgConfigHome: '/w/xdg' }), /bunker:\/\/ URL or the publisher nsec1 key/)
+  assert.throws(() => zspEnv({ mode: 'live', signWith: 'a'.repeat(64), xdgConfigHome: '/w/xdg' }), /bunker:\/\/ URL or the publisher nsec1 key/)
+  assert.throws(() => zspEnv({ mode: 'signed-offline', signWith: 'nsec1' + 'q'.repeat(58), xdgConfigHome: '/w/xdg' }), /signing rehearsal/)
   assert.equal(zspEnv({ mode: 'live', signWith: 'bunker://' + 'a'.repeat(64) + '?relay=wss://r&secret=s', xdgConfigHome: '/w/xdg' }).SIGN_WITH.startsWith('bunker://'), true)
   assert.throws(() => zspEnv({ mode: 'live', signWith: 'bunker://x', xdgConfigHome: '' }), /XDG_CONFIG_HOME/)
 })
@@ -920,7 +967,7 @@ test('pre-lane beta-channel releases are legacy-complete against the lane main-c
   const rel53 = observed.find((e) => e.id.startsWith('cf7cf99a650e'))
   assert.ok(compareRelease(laneExpected('0.5.3-beta').release, rel53, 'e569ce28e3f8647fa98e665185a96b267cf933370dc3481f4d40b2f5c9fb01db').some((d) => d.includes('"c"')), 'lane-path exact comparison still rejects a channel difference')
   assert.equal(legacyChannelAccepted('main', 'beta', '0.5.3-beta'), true)
-  for (const [e, o, v] of [['main', 'beta', '0.5.3'], ['main', 'beta', '0.5.3-beta.1'], ['main', 'nightly', '0.5.3-beta'], ['beta', 'main', '0.5.3-beta'], ['main', 'Beta', '0.5.3-beta'], ['main', undefined, '0.5.3-beta']]) {
+  for (const [e, o, v] of [['main', 'beta', '0.5.3'], ['main', 'beta', '0.5.3-beta.1'], ['main', 'beta', '0.5.18-beta.2'], ['main', 'nightly', '0.5.3-beta'], ['beta', 'main', '0.5.3-beta'], ['main', 'Beta', '0.5.3-beta'], ['main', undefined, '0.5.3-beta']]) {
     assert.equal(legacyChannelAccepted(e, o, v), false, `${e}/${o}/${v}`)
   }
 })
@@ -1004,6 +1051,9 @@ test('failure issue is structured, quotes untrusted text safely, names the re-ru
   assert.match(hostile.body, /\[tag failed validation\]/)
   assert.match(hostile.body, /\[run url failed validation\]/)
   assert.doesNotMatch(hostile.body, /<script>/)
+  const betaN = buildIssue({ releaseId: '400000000', tag: 'v0.5.18-beta.2', sourceSha: SHA, runUrl: 'https://github.com/silent-suite/silentsuite/actions/runs/1/attempts/1', phase: 'sign', outcome: 'failure', detail: '' })
+  assert.match(betaN.title, /v0\.5\.18-beta\.2/)
+  assert.doesNotMatch(betaN.body, /\[tag failed validation\]/)
   const stored = {}
   const fetchImpl = async (url, init) => {
     if (!init?.method || init.method === 'GET') {
@@ -1119,4 +1169,49 @@ test('cli publish refuses without signer credentials before touching any key mat
   assert.notEqual(noCreds.status, 0)
   const unknown = spawnSync(process.execPath, [join(here, '..', 'cli.mjs'), 'nope'], { env: { PATH: process.env.PATH }, encoding: 'utf8' })
   assert.equal(unknown.status, 2)
+})
+
+test('read-back re-reads only while the relay may still be indexing, bounded, and never past a final outcome', async () => {
+  const sequence = (outcomes) => {
+    const calls = { reads: 0, sleeps: [] }
+    const read = async () => ({ outcome: outcomes[Math.min(calls.reads++, outcomes.length - 1)], detail: 'test' })
+    const sleep = async (ms) => { calls.sleeps.push(ms) }
+    return { read, sleep, calls }
+  }
+  // Indexed after two re-reads: complete-match, three reads, two waits.
+  let s = sequence(['absent', 'partial', 'complete-match'])
+  let result = await settleReadback(s.read, { sleep: s.sleep })
+  assert.equal(result.assessment.outcome, 'complete-match')
+  assert.equal(result.reads, 3)
+  assert.deepEqual(s.calls.sleeps, [10000, 10000])
+  assert.ok(requireReadbackComplete(result.assessment))
+  // Never indexed: stops at the bound and still fails closed.
+  s = sequence(['absent'])
+  result = await settleReadback(s.read, { sleep: s.sleep })
+  assert.equal(result.reads, 6)
+  assert.equal(s.calls.sleeps.length, 5)
+  assert.throws(() => requireReadbackComplete(result.assessment), /read-back after publication is absent/)
+  // Final outcomes are not re-read.
+  for (const outcome of ['complete-match', 'conflict', 'incomplete', 'app-drift', 'superseded', 'legacy-complete']) {
+    s = sequence([outcome, 'complete-match'])
+    result = await settleReadback(s.read, { sleep: s.sleep })
+    assert.equal(result.reads, 1, outcome)
+    assert.equal(result.assessment.outcome, outcome)
+    assert.equal(readbackMaySettle({ outcome }), false, outcome)
+  }
+})
+
+test('nsec preflight: derives the account locally, binds only the approved publisher and never echoes the key', async () => {
+  const { decodeNsec, requireNsecAccount } = await import('../lib/nsec.mjs')
+  const schnorr = await loadSchnorr()
+  // NIP-19 test vector.
+  const vector = 'nsec180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsgyumg0'
+  assert.equal(Buffer.from(decodeNsec(vector)).toString('hex'), '3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d')
+  const expected = Buffer.from(schnorr.getPublicKey(decodeNsec(vector))).toString('hex')
+  assert.deepEqual(await requireNsecAccount({ nsec: vector, expectedPubkeyHex: expected, schnorr }), { accountPubkey: expected, remoteSigner: 'local nsec' })
+  await assert.rejects(requireNsecAccount({ nsec: vector, expectedPubkeyHex: 'b'.repeat(64), schnorr }), (error) => /not the approved publisher/.test(error.message) && !error.message.includes(vector))
+  const flipped = vector.slice(0, -1) + (vector.endsWith('0') ? '2' : '0')
+  assert.throws(() => decodeNsec(flipped), (error) => /checksum/.test(error.message) && !error.message.includes(flipped))
+  assert.throws(() => decodeNsec('npub1' + vector.slice(5)), /well-formed nsec1/)
+  assert.throws(() => decodeNsec('nsec1' + 'q'.repeat(10)), /well-formed nsec1/)
 })

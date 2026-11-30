@@ -290,6 +290,16 @@ describe('serializeContact / deserializeContact', () => {
 
 // ── getContactInitials ──
 
+describe('photo value type', () => {
+  it('keeps a declared URI photo that looks like base64 across fromVCard/toVCard', () => {
+    const contact = fromVCard('BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Ada\r\nPHOTO;VALUE=URI:icons/me\r\nEND:VCARD');
+    expect(contact.photoUrl).toBe('icons/me');
+    const written = toVCard(contact);
+    expect(written).toContain('PHOTO;VALUE=URI:icons/me');
+    expect(fromVCard(written).photoUrl).toBe('icons/me');
+  });
+});
+
 describe('getContactInitials', () => {
   it('returns two initials from given and family name', () => {
     const contact = makeFullContact();
@@ -417,4 +427,18 @@ describe('unsupported property preservation (#865)', () => {
     expect(reloaded.favorite).toBe(true);
     expect(customLinesOf(serializeContact(reloaded))).toEqual(customLines);
   });
+});
+
+it('keeps an oversized PHOTO on the card after a contact rename', () => {
+  const photo = 'item1.PHOTO;ENCODING=b;TYPE=PNG:' + 'AAAA'.repeat(250_001);
+  const raw = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:large', 'FN:Ada', photo, 'END:VCARD'].join('\r\n');
+  const contact = deserializeContact(raw);
+  expect(contact.photoUrl).toBeNull();
+  const serialized = serializeContact({ ...contact, displayName: 'Ada Lovelace' });
+  const unfolded = serialized.replace(/\r\n[ \t]/g, '');
+  expect(unfolded.includes(photo)).toBe(true);
+  const reread = deserializeContact(serialized);
+  expect(reread.displayName).toBe('Ada Lovelace');
+  expect(reread.photoUrl).toBeNull();
+  expect(reread.photoSourceLine === photo).toBe(true);
 });

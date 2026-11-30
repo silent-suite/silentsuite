@@ -17,7 +17,6 @@ import androidx.fragment.app.viewModels
 import androidx.lifecycle.ViewModel
 import androidx.viewpager.widget.ViewPager
 import at.bitfire.ical4android.Event
-import at.bitfire.ical4android.InvalidCalendarException
 import at.bitfire.ical4android.Task
 import at.bitfire.ical4android.TaskProvider
 import at.bitfire.vcard4android.Contact
@@ -33,14 +32,44 @@ import com.etebase.client.CollectionAccessLevel
 import com.google.android.material.tabs.TabLayout
 import ezvcard.util.PartialDate
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
 import java.io.StringReader
 import java.text.SimpleDateFormat
 import java.util.*
+
+internal object CollectionItemParsing {
+    fun event(content: String): Event? = first(content) { Event.eventsFromReader(it) }
+    fun task(content: String): Task? = first(content) { Task.tasksFromReader(it) }
+    fun contact(content: String): Contact? = first(content) { Contact.fromReader(it, null) }
+
+    private fun <T> first(content: String, parse: (StringReader) -> List<T>): T? =
+        try {
+            StringReader(content).use { parse(it).firstOrNull() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+}
+
+internal enum class JournalRestoreResult { RESTORED, UNREADABLE, UNAVAILABLE }
+
+/** Validate the parsed identity before giving the entry to the provider path. */
+internal fun <T> restoreParsedEntry(
+    parsed: T?,
+    effectiveUid: (T) -> String?,
+    restore: (T, String) -> JournalRestoreResult,
+): JournalRestoreResult {
+    val entry = parsed ?: return JournalRestoreResult.UNREADABLE
+    val uid = effectiveUid(entry)?.takeIf { it.isNotBlank() } ?: return JournalRestoreResult.UNREADABLE
+    return restore(entry, uid)
+}
 
 /** Holds the opened entry across configuration changes, in process memory only. */
 class CollectionItemContentViewModel : ViewModel() {
@@ -162,22 +191,21 @@ class CollectionItemFragment : Fragment() {
         val account = accountHolder.account
         val cachedCol = collectionModel.value!!
         if (!::cachedItem.isInitialized) return
-        val restored = when (cachedCol.collectionType) {
+        val result = when (cachedCol.collectionType) {
             Constants.ETEBASE_TYPE_CALENDAR -> {
                 val provider = context.contentResolver.acquireContentProviderClient(CalendarContract.CONTENT_URI)
                         ?: return
                 try {
                     val localCalendar = LocalCalendar.findByName(account, provider, LocalCalendar.Factory, cachedCol.col.uid)
                             ?: return
-                    val event = Event.eventsFromReader(StringReader(cachedItem.content))[0]
-                    var localEvent = localCalendar.findByUid(event.uid!!)
-                    if (localEvent != null) {
-                        localEvent.updateAsDirty(event)
-                    } else {
-                        localEvent = LocalEvent(localCalendar, event, event.uid, null)
-                        localEvent.addAsDirty()
+                    restoreParsedEntry(CollectionItemParsing.event(cachedItem.content), Event::uid) { event, uid ->
+                        val localEvent = localCalendar.findByUid(uid)
+                        if (localEvent != null)
+                            localEvent.updateAsDirty(event)
+                        else
+                            LocalEvent(localCalendar, event, uid, null).addAsDirty()
+                        JournalRestoreResult.RESTORED
                     }
-                    true
                 } finally {
                     provider.release()
                 }
@@ -189,19 +217,18 @@ class CollectionItemFragment : Fragment() {
                     try {
                         val localTaskList = LocalTaskList.findByName(account, provider, LocalTaskList.Factory, cachedCol.col.uid)
                                 ?: return
-                        val task = Task.tasksFromReader(StringReader(cachedItem.content))[0]
-                        var localTask = localTaskList.findByUid(task.uid!!)
-                        if (localTask != null) {
-                            localTask.updateAsDirty(task)
-                        } else {
-                            localTask = LocalTask(localTaskList, task, task.uid, null)
-                            localTask.addAsDirty()
+                        restoreParsedEntry(CollectionItemParsing.task(cachedItem.content), Task::uid) { task, uid ->
+                            val localTask = localTaskList.findByUid(uid)
+                            if (localTask != null)
+                                localTask.updateAsDirty(task)
+                            else
+                                LocalTask(localTaskList, task, uid, null).addAsDirty()
+                            JournalRestoreResult.RESTORED
                         }
-                        true
                     } finally {
                         provider.close()
                     }
-                } ?: false
+                } ?: JournalRestoreResult.UNAVAILABLE
             }
             Constants.ETEBASE_TYPE_ADDRESS_BOOK -> {
                 val identity = CollectionLifecycleIdentity.from(arguments)
@@ -215,12 +242,22 @@ class CollectionItemFragment : Fragment() {
                     return
                 }
                 if (identity?.account != account) return
-                restoreContact(context, identity, cachedCol, cachedItem.content)
+                restoreContactResult(context, identity, cachedCol, cachedItem.content)
             }
-            else -> false
+            else -> JournalRestoreResult.UNAVAILABLE
         }
-        // Report success only for a restore that happened; the menu hides Restore for other types.
-        if (!restored) return
+        when (result) {
+            JournalRestoreResult.UNAVAILABLE -> return
+            JournalRestoreResult.UNREADABLE -> {
+                MaterialAlertDialogBuilder(context)
+                    .setTitle(R.string.journal_item_restore_action)
+                    .setMessage(R.string.journal_item_restore_unreadable)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show()
+                return
+            }
+            JournalRestoreResult.RESTORED -> Unit
+        }
 
         val dialog = MaterialAlertDialogBuilder(context)
                 .setTitle(R.string.journal_item_restore_action)
@@ -261,13 +298,20 @@ class CollectionItemFragment : Fragment() {
             identity: CollectionLifecycleIdentity?,
             cachedCollection: CachedCollection,
             vcard: String
-        ): Boolean {
+        ): Boolean = restoreContactResult(context, identity, cachedCollection, vcard) == JournalRestoreResult.RESTORED
+
+        private fun restoreContactResult(
+            context: Context,
+            identity: CollectionLifecycleIdentity?,
+            cachedCollection: CachedCollection,
+            vcard: String,
+        ): JournalRestoreResult {
             val addressBookUid = cachedCollection.col.uid
             if (identity == null || cachedCollection.collectionType != Constants.ETEBASE_TYPE_ADDRESS_BOOK ||
                 identity.collectionType != Constants.ETEBASE_TYPE_ADDRESS_BOOK || identity.collectionUid != addressBookUid ||
-                cachedCollection.col.accessLevel == CollectionAccessLevel.ReadOnly || !identity.validate(context)) return false
+                cachedCollection.col.accessLevel == CollectionAccessLevel.ReadOnly || !identity.validate(context)) return JournalRestoreResult.UNAVAILABLE
             val provider = context.contentResolver.acquireContentProviderClient(ContactsContract.RawContacts.CONTENT_URI)
-                    ?: return false
+                    ?: return JournalRestoreResult.UNAVAILABLE
             try {
                 val manager = android.accounts.AccountManager.get(context)
                 val owner = io.silentsuite.sync.syncadapter.SyncStatusStore(context)
@@ -278,20 +322,19 @@ class CollectionItemFragment : Fragment() {
                 }.getOrDefault(false)
                 val localAddressBook = manager.getAccountsByType(io.silentsuite.sync.App.addressBookAccountType)
                     .map { LocalAddressBook(context, it, provider) }
-                    .singleOrNull { exactChild(it) } ?: return false
-                if (localAddressBook.readOnly) return false
-                val contact = Contact.fromReader(StringReader(vcard), null).firstOrNull() ?: return false
-                // FIXME: restoring a contact group is not currently supported
-                if (contact.group) return false
-                if (!identity.validate(context) || !exactChild(localAddressBook) || localAddressBook.readOnly) return false
-                var localContact = localAddressBook.findByUid(contact.uid!!) as LocalContact?
-                if (localContact != null) {
-                    localContact.updateAsDirty(contact)
-                } else {
-                    localContact = LocalContact(localAddressBook, contact, contact.uid, null)
-                    localContact.createAsDirty()
+                    .singleOrNull { exactChild(it) } ?: return JournalRestoreResult.UNAVAILABLE
+                if (localAddressBook.readOnly) return JournalRestoreResult.UNAVAILABLE
+                val contact = CollectionItemParsing.contact(vcard)
+                if (contact?.group == true || !identity.validate(context) || !exactChild(localAddressBook) || localAddressBook.readOnly)
+                    return JournalRestoreResult.UNAVAILABLE
+                return restoreParsedEntry(contact, Contact::uid) { parsed, uid ->
+                    val localContact = localAddressBook.findByUid(uid) as LocalContact?
+                    if (localContact != null)
+                        localContact.updateAsDirty(parsed)
+                    else
+                        LocalContact(localAddressBook, parsed, uid, null).createAsDirty()
+                    JournalRestoreResult.RESTORED
                 }
-                return true
             } finally {
                 provider.release()
             }
@@ -394,119 +437,101 @@ class PrettyFragment : Fragment() {
 
     private fun loadEventTask(view: View): Job {
         return lifecycleScope.launch {
-            val event = withContext(Dispatchers.IO) {
-                var result: Event? = null
-                val inputReader = StringReader(content)
-
-                try {
-                    result = Event.eventsFromReader(inputReader, null)[0]
-                } catch (e: InvalidCalendarException) {
-                    e.printStackTrace()
-                } catch (e: IOException) {
-                    e.printStackTrace()
-                }
-                result
+            val event = withContext(Dispatchers.IO) { CollectionItemParsing.event(content) }
+            if (event == null) {
+                (parentFragment as? CollectionItemFragment)?.allowSendEmail(null, "")
+                showUnreadable(view, R.id.event_info_progress_bar)
+                return@launch
             }
 
-            if (event != null) {
-                    val loader = view.findViewById<View>(R.id.event_info_loading_msg)
-                    loader.visibility = View.GONE
-                    val contentContainer = view.findViewById<View>(R.id.event_info_scroll_view)
-                    contentContainer.visibility = View.VISIBLE
+            val loader = view.findViewById<View>(R.id.event_info_loading_msg)
+            loader.visibility = View.GONE
+            val contentContainer = view.findViewById<View>(R.id.event_info_scroll_view)
+            contentContainer.visibility = View.VISIBLE
 
-                    setTextViewText(view, R.id.title, event.summary)
+            setTextViewText(view, R.id.title, event.summary)
 
-                    val dtStart = event.dtStart?.date?.time
-                    val dtEnd = event.dtEnd?.date?.time
-                    if ((dtStart == null) || (dtEnd == null)) {
-                        setTextViewText(view, R.id.when_datetime, getString(R.string.loading_error_title))
-                    } else {
-                        setTextViewText(view, R.id.when_datetime, getDisplayedDatetime(dtStart, dtEnd, event.isAllDay(), context))
-                    }
+            val dtStart = event.dtStart?.date?.time
+            // DTEND is optional: without it, the end follows from DURATION or DTSTART (RFC 5545 3.6.1)
+            val dtEnd = event.getEndDate(true)?.date?.time
+            if ((dtStart == null) || (dtEnd == null)) {
+                setTextViewText(view, R.id.when_datetime, getString(R.string.loading_error_title))
+            } else {
+                setTextViewText(view, R.id.when_datetime, getDisplayedDatetime(dtStart, dtEnd, event.isAllDay(), context))
+            }
 
-                    setTextViewText(view, R.id.where, event.location)
+            setTextViewText(view, R.id.where, event.location)
 
-                    val organizer = event.organizer
-                    if (organizer != null) {
-                        val tv = view.findViewById<View>(R.id.organizer) as TextView
-                        tv.text = organizer.calAddress.toString().replaceFirst("mailto:".toRegex(), "")
-                    } else {
-                        val organizerView = view.findViewById<View>(R.id.organizer_container)
-                        organizerView.visibility = View.GONE
-                    }
+            val organizer = event.organizer
+            if (organizer != null) {
+                val tv = view.findViewById<View>(R.id.organizer) as TextView
+                tv.text = organizer.calAddress.toString().replaceFirst("mailto:".toRegex(), "")
+            } else {
+                val organizerView = view.findViewById<View>(R.id.organizer_container)
+                organizerView.visibility = View.GONE
+            }
 
-                    setTextViewText(view, R.id.description, event.description)
+            setTextViewText(view, R.id.description, event.description)
 
-                    var first = true
-                    var sb = StringBuilder()
-                    for (attendee in event.attendees) {
-                        if (first) {
-                            first = false
-                            sb.append(getString(R.string.journal_item_attendees)).append(": ")
-                        } else {
-                            sb.append(", ")
-                        }
-                        sb.append(attendee.calAddress.toString().replaceFirst("mailto:".toRegex(), ""))
-                    }
-                    setTextViewText(view, R.id.attendees, sb.toString())
+            var first = true
+            var sb = StringBuilder()
+            for (attendee in event.attendees) {
+                if (first) {
+                    first = false
+                    sb.append(getString(R.string.journal_item_attendees)).append(": ")
+                } else {
+                    sb.append(", ")
+                }
+                sb.append(attendee.calAddress.toString().replaceFirst("mailto:".toRegex(), ""))
+            }
+            setTextViewText(view, R.id.attendees, sb.toString())
 
-                    first = true
-                    sb = StringBuilder()
-                    for (alarm in event.alarms) {
-                        if (first) {
-                            first = false
-                            sb.append(getString(R.string.journal_item_reminders)).append(": ")
-                        } else {
-                            sb.append(", ")
-                        }
-                        sb.append(alarm.trigger.value)
-                    }
-                    setTextViewText(view, R.id.reminders, sb.toString())
+            first = true
+            sb = StringBuilder()
+            for (alarm in event.alarms) {
+                if (first) {
+                    first = false
+                    sb.append(getString(R.string.journal_item_reminders)).append(": ")
+                } else {
+                    sb.append(", ")
+                }
+                sb.append(alarm.trigger.value)
+            }
+            setTextViewText(view, R.id.reminders, sb.toString())
 
-                    if (event.attendees.isNotEmpty()) {
-                        (parentFragment as? CollectionItemFragment)?.allowSendEmail(event, content)
-                    }
+            if (event.attendees.isNotEmpty()) {
+                (parentFragment as? CollectionItemFragment)?.allowSendEmail(event, content)
             }
         }
     }
 
     private fun loadTaskTask(view: View): Job {
         return lifecycleScope.launch {
-            val task = withContext(Dispatchers.IO) {
-                var result: Task? = null
-                val inputReader = StringReader(content)
-
-                try {
-                    result = Task.tasksFromReader(inputReader)[0]
-                } catch (e: InvalidCalendarException) {
-                    e.printStackTrace()
-                } catch (e: IOException) {
-                    e.printStackTrace()
-                }
-                result
+            val task = withContext(Dispatchers.IO) { CollectionItemParsing.task(content) }
+            if (task == null) {
+                showUnreadable(view, R.id.task_info_progress_bar)
+                return@launch
             }
 
-            if (task != null) {
-                    val loader = view.findViewById<View>(R.id.task_info_loading_msg)
-                    loader.visibility = View.GONE
-                    val contentContainer = view.findViewById<View>(R.id.task_info_scroll_view)
-                    contentContainer.visibility = View.VISIBLE
+            val loader = view.findViewById<View>(R.id.task_info_loading_msg)
+            loader.visibility = View.GONE
+            val contentContainer = view.findViewById<View>(R.id.task_info_scroll_view)
+            contentContainer.visibility = View.VISIBLE
 
-                    setTextViewText(view, R.id.title, task.summary)
+            setTextViewText(view, R.id.title, task.summary)
 
-                    setTextViewText(view, R.id.where, task.location)
+            setTextViewText(view, R.id.where, task.location)
 
-                    val organizer = task.organizer
-                    if (organizer != null) {
-                        val tv = view.findViewById<View>(R.id.organizer) as TextView
-                        tv.text = organizer.calAddress.toString().replaceFirst("mailto:".toRegex(), "")
-                    } else {
-                        val organizerView = view.findViewById<View>(R.id.organizer_container)
-                        organizerView.visibility = View.GONE
-                    }
-
-                    setTextViewText(view, R.id.description, task.description)
+            val organizer = task.organizer
+            if (organizer != null) {
+                val tv = view.findViewById<View>(R.id.organizer) as TextView
+                tv.text = organizer.calAddress.toString().replaceFirst("mailto:".toRegex(), "")
+            } else {
+                val organizerView = view.findViewById<View>(R.id.organizer_container)
+                organizerView.visibility = View.GONE
             }
+
+            setTextViewText(view, R.id.description, task.description)
         }
     }
 
@@ -516,36 +541,33 @@ class PrettyFragment : Fragment() {
      */
     private fun loadContactTask(view: View): Job {
         return viewLifecycleOwner.lifecycleScope.launch {
-            val contact = withContext(Dispatchers.IO) {
-                var result: Contact? = null
-                val reader = StringReader(content)
-
-                try {
-                    result = Contact.fromReader(reader, null)[0]
-                } catch (e: IOException) {
-                    e.printStackTrace()
-                }
-                result
+            val contact = withContext(Dispatchers.IO) { CollectionItemParsing.contact(content) }
+            if (contact == null) {
+                showUnreadable(view, R.id.event_info_progress_bar)
+                return@launch
             }
 
-            if (contact != null) {
-                    val loader = view.findViewById<View>(R.id.loading_msg)
-                    loader.visibility = View.GONE
-                    val contentContainer = view.findViewById<View>(R.id.content_container)
-                    contentContainer.visibility = View.VISIBLE
+            val loader = view.findViewById<View>(R.id.loading_msg)
+            loader.visibility = View.GONE
+            val contentContainer = view.findViewById<View>(R.id.content_container)
+            contentContainer.visibility = View.VISIBLE
 
-                    val tv = view.findViewById<View>(R.id.display_name) as TextView
-                    tv.text = contact.displayName
+            val tv = view.findViewById<View>(R.id.display_name) as TextView
+            tv.text = contact.displayName
 
-                    if (contact.group) {
-                        showGroup(view, contact)
-                    } else {
-                        showContact(view, contact)
-                    }
+            if (contact.group) {
+                showGroup(view, contact)
+            } else {
+                showContact(view, contact)
             }
         }
     }
 
+
+    private fun showUnreadable(view: View, spinnerId: Int) {
+        view.findViewById<View>(spinnerId).visibility = View.GONE
+        view.findViewById<TextView>(R.id.journal_item_loading_text).setText(R.string.journal_item_unreadable)
+    }
 
     private fun showGroup(view: View, contact: Contact) {
         val mainCard = view.findViewById<View>(R.id.main_card) as ViewGroup

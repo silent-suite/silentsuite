@@ -6,8 +6,8 @@ Get a local SilentSuite development environment running. You should be able to g
 
 | Tool | Version | Install |
 |---|---|---|
-| **Node.js** | 22.12+ | [nodejs.org](https://nodejs.org/) |
-| **pnpm** | 10.6+ | `corepack enable && corepack prepare pnpm@latest --activate` |
+| **Node.js** | 22.13+ or 24+ (not 23) | [nodejs.org](https://nodejs.org/) |
+| **pnpm** | 10.34.9 | `corepack enable && corepack prepare pnpm@10.34.9 --activate` |
 | **Docker** | 24+ | [docs.docker.com](https://docs.docker.com/engine/install/) (for running services locally) |
 
 ## 1. Clone the Repository
@@ -45,6 +45,7 @@ silentsuite/
   android/           # Kotlin Android sync adapter
   bridge/            # CalDAV/CardDAV bridge daemon
   packages/          # Shared packages
+  server/            # Etebase sync server
   self-host/         # Self-hosting configuration (Docker Compose)
   deploy/            # Deployment scripts and configuration
 ```
@@ -63,7 +64,7 @@ silentsuite/
 
 ### `pnpm install` fails
 
-Make sure you're using the correct pnpm version (10.6+). Run `corepack enable` first.
+Use the pnpm version declared in the root `package.json` `packageManager` field (currently `pnpm@10.34.9`). Run `corepack enable` first.
 
 ### Port conflicts
 

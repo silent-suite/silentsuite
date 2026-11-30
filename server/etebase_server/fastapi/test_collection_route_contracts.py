@@ -370,6 +370,47 @@ class CollectionRouteContractTests(TransactionTestCase):
         )
         assert response.status_code == 404, response.content
 
+    def test_item_get_missing_uid_is_404(self):
+        response = self._get(
+            f"{COLLECTION_PREFIX}/{self.col_a.uid}/item/{_uid('item-missing')}/",
+            self.alice_token,
+        )
+        assert response.status_code == 404, response.content
+        assert msgpack_decode(response.content)["code"] == "does_not_exist"
+
+    def test_item_get_uid_in_another_collection_is_404(self):
+        item = _add_item(self.col_a, _uid("item-only-a"), _uid("rev-only-a"))
+        response = self._get(
+            f"{COLLECTION_PREFIX}/{self.col_b.uid}/item/{item.uid}/", self.alice_token
+        )
+        assert response.status_code == 404, response.content
+        assert msgpack_decode(response.content)["code"] == "does_not_exist"
+
+    def test_fetch_updates_empty_json_list_succeeds_and_preserves_stoken(self):
+        # JSON keeps raw b"[]" truthy until FastAPI decodes it, so the empty
+        # list reaches fetch_updates through the route's accepted JSON path.
+        headers = {**self._headers(self.alice_token), "Content-Type": "application/json"}
+        for stoken in (None, self.col_a.stoken):
+            url = f"{COLLECTION_PREFIX}/{self.col_a.uid}/item/fetch_updates/"
+            if stoken is not None:
+                url += f"?stoken={stoken}"
+            response = self.client.post(url, json=[], headers=headers)
+            assert response.status_code == 200, response.content
+            assert msgpack_decode(response.content) == {"data": [], "stoken": stoken, "done": True}
+
+    def test_fetch_updates_empty_msgpack_list_is_a_missing_body(self):
+        # MsgpackRequest.body() returns the decoded [], which the pinned
+        # FastAPI handler treats as absent before endpoint validation.
+        for stoken in (None, self.col_a.stoken):
+            url = f"{COLLECTION_PREFIX}/{self.col_a.uid}/item/fetch_updates/"
+            if stoken is not None:
+                url += f"?stoken={stoken}"
+            response = self._post(url, self.alice_token, [])
+            assert response.status_code == 422, response.content
+            assert msgpack_decode(response.content) == {
+                "detail": [{"type": "missing", "loc": ["body"], "msg": "Field required", "input": None}],
+            }
+
     def test_fetch_updates_is_scoped_to_the_prefix_collection(self):
         expected = {self.col_a.uid: self.rev_a, self.col_b.uid: self.rev_b}
         for col_uid, revision_uid in expected.items():
@@ -395,6 +436,36 @@ class CollectionRouteContractTests(TransactionTestCase):
 
     def _batch_body(self, item_uid: str, revision_uid: str, chunks=()) -> dict:
         return {"items": [self._item_body(item_uid, revision_uid, chunks)], "deps": None}
+
+    def test_collection_create_duplicate_revision_returns_field_error_and_rolls_back(self):
+        new_uid = _uid("col-duplicate-rev")
+        tracked_models = (
+            models.Collection, models.CollectionItem, models.CollectionItemRevision,
+            models.CollectionMember, models.CollectionType, models.Stoken,
+            models.CollectionItemChunk, models.RevisionChunkRelation,
+        )
+        before = {model: set(model.objects.values_list("pk", flat=True)) for model in tracked_models}
+        response = self._post(
+            f"{COLLECTION_PREFIX}/",
+            self.alice_token,
+            {
+                "item": self._item_body(new_uid, self.rev_a),
+                "collectionKey": b"\x01" * 32,
+                "collectionType": b"duplicate-revision-type",
+            },
+        )
+        assert response.status_code == 400, response.content
+        error = msgpack_decode(response.content)
+        assert error["code"] == "field_errors"
+        assert error["detail"] == "Field validations failed."
+        assert len(error["errors"]) == 1
+        assert error["errors"][0]["field"] == "content.uid"
+        assert error["errors"][0]["code"] == "unique"
+        assert error["errors"][0]["detail"]
+        for model in tracked_models:
+            assert set(model.objects.values_list("pk", flat=True)) == before[model]
+        assert not models.Collection.objects.filter(uid=new_uid).exists()
+        assert not models.CollectionItem.objects.filter(uid=new_uid).exists()
 
     def test_item_batch_writes_into_the_prefix_collection(self):
         new_uid = _uid("item-batch-new")
@@ -630,6 +701,101 @@ class CollectionRouteContractTests(TransactionTestCase):
         assert not models.Collection.objects.filter(uid=new_col_uid).exists()
         assert not models.CollectionItemRevision.objects.filter(uid=new_revision_uid).exists()
         self._assert_no_cross_collection_chunk_relations()
+
+    # --- the collection's root item as a same-collection write fence ---------
+    #
+    # Clients update a collection by sending its root item (uid == collection uid)
+    # through item/transaction/ (etebase-js CollectionManager.transaction). Generated
+    # birthday writes name that root item in `deps`, so a writer that read the
+    # collection before it was updated (e.g. retired) is rejected as a whole.
+
+    def _current_revision_uid(self, item: models.CollectionItem) -> str:
+        return models.CollectionItemRevision.objects.get(item=item, current=True).uid
+
+    def _revision_body(self, item_uid: str, revision_uid: str, etag, deleted: bool = False) -> dict:
+        body = self._item_body(item_uid, revision_uid)
+        body["etag"] = etag
+        body["content"]["deleted"] = deleted
+        return body
+
+    def _transaction(self, col: models.Collection, items: list, deps):
+        return self._post(
+            f"{COLLECTION_PREFIX}/{col.uid}/item/transaction/",
+            self.alice_token,
+            {"items": items, "deps": deps},
+        )
+
+    def _root_dep(self, col: models.Collection, etag: str) -> dict:
+        return {"uid": col.uid, "etag": etag}
+
+    def test_collection_root_item_belongs_to_the_collection_but_is_not_listed(self):
+        assert self.col_a.items.filter(uid=self.col_a.uid).exists()
+
+        response = self._get(f"{COLLECTION_PREFIX}/{self.col_a.uid}/item/", self.alice_token)
+        assert response.status_code == 200, response.content
+        listed = {item["uid"] for item in msgpack_decode(response.content)["data"]}
+        assert self.shared_item_uid in listed
+        assert self.col_a.uid not in listed
+
+    def test_transaction_depending_on_the_current_root_is_accepted(self):
+        root_etag = self._current_revision_uid(self.col_a.main_item)
+        new_uid = _uid("item-fenced-new")
+
+        response = self._transaction(
+            self.col_a,
+            [self._revision_body(new_uid, _uid("rev-fenced-new"), None)],
+            [self._root_dep(self.col_a, root_etag)],
+        )
+        assert response.status_code == 200, response.content
+        assert self.col_a.items.filter(uid=new_uid).exists()
+        assert self._current_revision_uid(self.col_a.main_item) == root_etag
+
+    def test_transaction_depending_on_an_updated_root_is_rejected_as_a_whole(self):
+        generated = _add_item(self.col_a, _uid("item-gen-aaaa"), _uid("rev-gen-aaaa"))
+        ordinary_revision = self._current_revision_uid(models.CollectionItem.objects.get(
+            collection=self.col_a, uid=self.shared_item_uid))
+        stale_root = self._current_revision_uid(self.col_a.main_item)
+
+        # Another client updates the collection itself (e.g. retires it).
+        retired_root = _uid("rev-main-retired")
+        response = self._transaction(
+            self.col_a, [self._revision_body(self.col_a.uid, retired_root, stale_root)], None)
+        assert response.status_code == 200, response.content
+        assert self._current_revision_uid(self.col_a.main_item) == retired_root
+
+        # A writer that read the collection before that update.
+        late_uid = _uid("item-late-new")
+        response = self._transaction(
+            self.col_a,
+            [
+                self._revision_body(late_uid, _uid("rev-late-new"), None),
+                self._revision_body(generated.uid, _uid("rev-gen-late"), _uid("rev-gen-aaaa")),
+            ],
+            [self._root_dep(self.col_a, stale_root)],
+        )
+        assert response.status_code == 409, response.content
+        assert msgpack_decode(response.content)["code"] == "dep_failed"
+        assert not self.col_a.items.filter(uid=late_uid).exists()
+        assert self._current_revision_uid(generated) == _uid("rev-gen-aaaa")
+        assert self._current_revision_uid(models.CollectionItem.objects.get(
+            collection=self.col_a, uid=self.shared_item_uid)) == ordinary_revision
+
+    def test_fenced_delete_of_a_generated_item_leaves_ordinary_items_unchanged(self):
+        generated = _add_item(self.col_a, _uid("item-gen-del"), _uid("rev-gen-del"))
+        ordinary = models.CollectionItem.objects.get(collection=self.col_a, uid=self.shared_item_uid)
+        root_etag = self._current_revision_uid(self.col_a.main_item)
+
+        response = self._transaction(
+            self.col_a,
+            [self._revision_body(generated.uid, _uid("rev-gen-del-tomb"), _uid("rev-gen-del"), deleted=True)],
+            [self._root_dep(self.col_a, root_etag)],
+        )
+        assert response.status_code == 200, response.content
+        tombstone = models.CollectionItemRevision.objects.get(item=generated, current=True)
+        assert tombstone.uid == _uid("rev-gen-del-tomb")
+        assert tombstone.deleted
+        assert self._current_revision_uid(ordinary) == self.rev_a
+        assert self._current_revision_uid(self.col_a.main_item) == root_etag
 
     # --- member_router: dependencies mounted under the same prefix ----------
 

@@ -12,6 +12,7 @@ import { useTaskStore } from '@/app/stores/use-task-store'
 import { useContactListStore } from '@/app/stores/use-contact-list-store'
 import { useContactStore } from '@/app/stores/use-contact-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { canDeleteCollection } from '@/app/lib/collection-access'
 
 interface Toast {
   id: number
@@ -25,6 +26,7 @@ interface DataCollectionRow {
   name: string
   color: string
   count: number
+  accessLevel?: number
 }
 
 function pluralize(count: number, singular: string, plural = `${singular}s`): string {
@@ -45,18 +47,21 @@ function ManageImportedDataSection({ showToast }: { showToast: (message: string)
     id: calendar.id,
     name: calendar.name,
     color: calendar.color,
+    accessLevel: calendar.accessLevel,
     count: events.filter((event) => (event.calendarId ?? 'default') === calendar.id).length,
   }))
   const taskRows: DataCollectionRow[] = taskLists.map((list) => ({
     id: list.id,
     name: list.name,
     color: list.color,
+    accessLevel: list.accessLevel,
     count: tasks.filter((task) => (task.listId ?? 'default') === list.id).length,
   }))
   const contactRows: DataCollectionRow[] = contactLists.map((list) => ({
     id: list.id,
     name: list.name,
     color: list.color,
+    accessLevel: list.accessLevel,
     count: contacts.filter((contact) => (contact.listId ?? 'default') === list.id).length,
   }))
 
@@ -135,7 +140,7 @@ function ManageImportedDataSection({ showToast }: { showToast: (message: string)
             <div className="space-y-1">
               {section.rows.map((row) => {
                 const itemLabel = pluralize(row.count, section.itemSingular, section.itemPlural)
-                const canDeleteCollection = section.rows.length > 1
+                const canDelete = section.rows.length > 1 && canDeleteCollection(row)
                 return (
                   <div key={row.id} className="flex flex-col gap-2 rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
@@ -152,15 +157,15 @@ function ManageImportedDataSection({ showToast }: { showToast: (message: string)
                         type="button"
                         onClick={() => handleClear(section.type, row, section.itemSingular, section.itemPlural)}
                         disabled={row.count === 0}
-                        className="rounded-md border border-[rgb(var(--border))] px-3 py-1.5 text-xs font-medium text-[rgb(var(--foreground))] transition-colors hover:bg-[rgb(var(--surface))] disabled:cursor-not-allowed disabled:opacity-50"
+                        className="max-md:min-h-[44px] rounded-md border border-[rgb(var(--border))] px-3 py-1.5 text-xs font-medium text-[rgb(var(--foreground))] transition-colors hover:bg-[rgb(var(--surface))] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         Clear {section.itemPlural}
                       </button>
-                      {canDeleteCollection && (
+                      {canDelete && (
                         <button
                           type="button"
                           onClick={() => handleDelete(section.type, row, section.collectionLabel, section.itemSingular, section.itemPlural)}
-                          className="inline-flex items-center gap-1 rounded-md border border-red-500/40 px-3 py-1.5 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/10"
+                          className="max-md:min-h-[44px] inline-flex items-center gap-1 rounded-md border border-red-500/40 px-3 py-1.5 text-xs font-medium text-red-400 transition-colors hover:bg-red-500/10"
                         >
                           <Trash2 className="h-3 w-3" />
                           Delete {section.collectionLabel}
@@ -243,7 +248,7 @@ export default function ImportPage() {
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className="animate-in slide-in-from-bottom-2 rounded-lg bg-emerald-600 px-4 py-3 text-sm font-medium text-white shadow-lg"
+            className="animate-in slide-in-from-bottom-2 rounded-lg bg-emerald-700 px-4 py-3 text-sm font-medium text-white shadow-lg"
           >
             {toast.message}
           </div>

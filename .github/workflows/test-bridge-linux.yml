@@ -2,15 +2,6 @@ name: Test Bridge (Linux x86_64)
 
 on:
   workflow_dispatch:
-    inputs:
-      baseline_red_sha:
-        description: >-
-          Optional full commit SHA of pre-fix base source. When set, the
-          candidate's tests/test_autostart_clean_shell_cli.py is run against
-          that base's bridge/src (git archive into a temp dir) and must FAIL
-          with an assertion mismatch, proving behavioural RED for #658.
-        required: false
-        default: ""
   push:
     branches: [main]
     paths:
@@ -28,6 +19,13 @@ on:
         required: false
         default: false
 
+# A newer push to the same pull request cancels its superseded run. Every other
+# event gets a group of its own run, so main pushes and manual dispatches are
+# never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     name: Bridge Tests
@@ -38,15 +36,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python 3.10
+      - name: Set up Python 3.12
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.10"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
-        with:
-          toolchain: "1.63.0"
+          python-version: "3.12"
 
       - name: Install dependencies
         working-directory: bridge
@@ -59,35 +52,6 @@ jobs:
         working-directory: bridge
         run: python -m pytest tests/ -v --tb=short
 
-      - name: Baseline RED proof for #658 (dispatch-only)
-        if: github.event_name == 'workflow_dispatch' && inputs.baseline_red_sha != ''
-        env:
-          BASE_SHA: ${{ inputs.baseline_red_sha }}
-        run: |
-          set -euo pipefail
-          git fetch --depth=1 origin "$BASE_SHA"
-          base="$(mktemp -d)"
-          git archive "$BASE_SHA" bridge/src | tar -x -C "$base"
-          mkdir -p "$base/bridge/tests"
-          cp bridge/tests/test_autostart_clean_shell_cli.py "$base/bridge/tests/"
-          cd "$base/bridge"
-          set +e
-          PYTHONPATH="$base/bridge/src" python -m pytest tests/test_autostart_clean_shell_cli.py \
-            -k remote-with-persisted-permission -p no:cacheprovider -v --tb=long 2>&1 | tee red.log
-          status=${PIPESTATUS[0]}
-          set -e
-          if [ "$status" -eq 0 ]; then
-            echo "::error::base $BASE_SHA passed the remote persistence test; RED proof failed"; exit 1
-          fi
-          grep -q "1 failed" red.log || { echo "::error::expected exactly one behavioural failure, not a collection/import error"; exit 1; }
-          # RED must be the clean-shell listener comparison itself (observed loopback
-          # default vs the installed remote bind), not an earlier assertion such as
-          # a failed installation exit code.
-          grep -Fq 'assert observed["address"] == expected["address"]' red.log || { echo "::error::failure was not at the clean-shell listener comparison"; exit 1; }
-          grep -Fq "assert '127.0.0.1' == '0.0.0.0'" red.log || { echo "::error::failure was not the observed loopback vs expected remote listener mismatch"; exit 1; }
-          grep -Eq "ImportError|ModuleNotFoundError|ERROR collecting" red.log && { echo "::error::collection/import failure, not behavioural RED"; exit 1; }
-          echo "Behavioural RED confirmed on base $BASE_SHA"
-
   build:
     name: Build linux-x86_64
     runs-on: ubuntu-22.04
@@ -97,23 +61,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # etebase-py 0.31.5 uses cpython 0.7.x which doesn't support Python 3.12+
-      - name: Set up Python 3.10
+      - name: Set up Python 3.12
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.10"
+          python-version: "3.12"
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
-        with:
-          toolchain: "1.63.0"
-
+      # Same hash-locked install as the release build, so a pull request that
+      # changes the lock also proves it installs.
       - name: Install dependencies
         working-directory: bridge
         run: |
-          python -m pip install --upgrade pip
-          pip install pyinstaller
-          pip install -e ".[dev,tray]" || pip install -e ".[tray]" || pip install -e .
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-build.txt
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-lock.txt
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
+          python -m pip check
 
       - name: Build binary
         working-directory: bridge
@@ -127,6 +88,8 @@ jobs:
         run: |
           dist/silentsuite-bridge --version
           dist/silentsuite-bridge --help
+          SILENTSUITE_DATA_DIR="$(mktemp -d)" dist/silentsuite-bridge --list-accounts | grep -F "No accounts configured."
+          python scripts/check_frozen_etebase.py dist/silentsuite-bridge
 
       # No CLI binary upload for the #171 feature branch or its dev caller; standalone
       # main/other-branch runs are unchanged (s2-delivery-plan-v9 §1).

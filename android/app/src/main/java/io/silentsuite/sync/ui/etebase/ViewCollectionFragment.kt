@@ -12,15 +12,21 @@ import androidx.fragment.app.activityViewModels
 import androidx.fragment.app.commit
 import androidx.lifecycle.lifecycleScope
 import com.etebase.client.CollectionAccessLevel
+import com.etebase.client.exceptions.EtebaseException
 import io.silentsuite.sync.CachedCollection
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.R
+import io.silentsuite.sync.birthdays.BirthdayCalendar
 import io.silentsuite.sync.dataexport.AndroidDataExporter
 import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.ui.BaseActivity
+import io.silentsuite.sync.model.CollectionInfo
+import io.silentsuite.sync.ui.importlocal.ImportActivity
 import io.silentsuite.sync.ui.importlocal.ImportFragment
 import io.silentsuite.sync.utils.TaskProviderHandling
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.logging.Level
@@ -52,6 +58,8 @@ class ViewCollectionFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        hideNameInHeader(view)
+        hideItemsForNotebook(view, requireIdentity().collectionType)
         runtimeFixture(requireContext(), requireIdentity())?.let { fixture ->
             initFixtureUi(view, fixture)
             return
@@ -65,16 +73,42 @@ class ViewCollectionFragment : Fragment() {
             }
             (activity as? BaseActivity?)?.supportActionBar?.title = it.meta.name
             initUi(view, it)
+            // The menu hides two controls for a calendar until its model is known; prepare it again now.
+            requireActivity().invalidateOptionsMenu()
         }
         itemsModel.observe(viewLifecycleOwner) {
             val stats = view.findViewById<TextView>(R.id.stats)
             view.findViewById<View>(R.id.progressBar).visibility = View.GONE
-            val status = if (it.isEmpty()) {
-                getString(R.string.collection_recent_activity_none)
-            } else {
-                resources.getQuantityString(R.plurals.collection_recent_activity_items, it.size, it.size)
+            showCountRow(view, it.size)
+            if (it.isNotEmpty()) {
+                val status = resources.getQuantityString(R.plurals.collection_recent_activity_items, it.size, it.size)
+                if (stats.text != status) stats.text = status
             }
-            if (stats.text != status) stats.text = status
+            hideItemsForNotebook(view, requireIdentity().collectionType)
+        }
+    }
+
+    /** The toolbar already shows the name; the header keeps the colour, description and owner. */
+    private fun hideNameInHeader(container: View) {
+        container.findViewById<View>(R.id.display_name).visibility = View.GONE
+        (container.findViewById<View>(R.id.color).layoutParams as? ViewGroup.MarginLayoutParams)?.marginStart = 0
+    }
+
+    /** With no activity the list below shows the one empty message, so the count row hides. */
+    private fun showCountRow(container: View, count: Int) {
+        container.findViewById<View>(R.id.stats_row).visibility = if (count == 0) View.GONE else View.VISIBLE
+    }
+
+    /**
+     * A notebook shows no heading, count or item list here: they read the cache without the Notes overlay
+     * (design 3.5), so they would show the server's text, and deleted notes, where the notebook list shows a
+     * change waiting on this device. Notes are read in the Notes screens. The type comes from the identity, as
+     * for the menu, so this holds before the collection loads.
+     */
+    private fun hideItemsForNotebook(container: View, type: String?) {
+        if (type != Constants.ETEBASE_TYPE_NOTES) return
+        for (id in listOf(R.id.recent_activity_title, R.id.stats_row, R.id.stats, R.id.progressBar, R.id.list_entries_container)) {
+            container.findViewById<View>(id)?.visibility = View.GONE
         }
     }
 
@@ -88,10 +122,12 @@ class ViewCollectionFragment : Fragment() {
         }
         container.findViewById<TextView>(R.id.owner).visibility =
             if (fixture.accessLevel == CollectionAccessLevel.Admin) View.GONE else View.VISIBLE
-        val stats = container.findViewById<TextView>(R.id.stats)
-        stats.text = if (fixture.itemContents.isEmpty()) getString(R.string.collection_recent_activity_none)
-        else resources.getQuantityString(R.plurals.collection_recent_activity_items, fixture.itemContents.size, fixture.itemContents.size)
+        val count = fixture.itemContents.size
+        showCountRow(container, count)
+        if (count > 0) container.findViewById<TextView>(R.id.stats).text =
+            resources.getQuantityString(R.plurals.collection_recent_activity_items, count, count)
         container.findViewById<View>(R.id.progressBar).visibility = View.GONE
+        hideItemsForNotebook(container, fixture.type)
     }
 
     private fun initUi(container: View, cachedCollection: CachedCollection) {
@@ -136,7 +172,7 @@ class ViewCollectionFragment : Fragment() {
             owner.visibility = View.VISIBLE
             owner.text = getString(R.string.collection_shared_with_us)
         }
-
+        hideItemsForNotebook(container, requireIdentity().collectionType)
     }
 
     override fun onCreateOptionsMenu(menu: Menu, inflater: MenuInflater) {
@@ -150,10 +186,30 @@ class ViewCollectionFragment : Fragment() {
         // note titles and the notebook structure, so the actions stay hidden rather than misleading.
         // The identity carries the type from the start; the loaded collection can still be null
         // here, for example right after the activity is restored.
-        val type = runtimeFixture(requireContext(), requireIdentity())?.type ?: requireIdentity().collectionType
+        val fixture = runtimeFixture(requireContext(), requireIdentity())
+        val type = fixture?.type ?: requireIdentity().collectionType
         val notebook = type == Constants.ETEBASE_TYPE_NOTES
-        menu.findItem(R.id.on_import)?.isVisible = !notebook
+        // An active Birthdays calendar offers neither import nor member management (plan2 §4, plan3 §1).
+        val activeBirthdays = fixture == null && type == Constants.ETEBASE_TYPE_CALENDAR && !loadedCalendarIsOrdinary()
+        menu.findItem(R.id.on_import)?.isVisible = !notebook && !activeBirthdays
         menu.findItem(R.id.on_export)?.isVisible = !notebook
+        menu.findItem(R.id.on_manage_members)?.isVisible = !activeBirthdays
+    }
+
+    /**
+     * Whether the loaded calendar is known not to be an active Birthdays calendar: its content can be read and is
+     * not the active marker, as for an ordinary or a retired calendar. Before the model is loaded, or when its
+     * content cannot be read, this is false, so the two controls stay hidden until the menu is prepared again
+     * with a readable model.
+     */
+    private fun loadedCalendarIsOrdinary(): Boolean {
+        val loaded = collectionModel.value ?: return false
+        val content = try {
+            loaded.col.content
+        } catch (e: EtebaseException) {
+            return false
+        }
+        return BirthdayCalendar.markerState(content) != BirthdayCalendar.MarkerState.ACTIVE
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -246,8 +302,23 @@ class ViewCollectionFragment : Fragment() {
             return
         }
 
+        val identity = requireIdentity()
+        val deviceImportType = when (identity.collectionType) {
+            Constants.ETEBASE_TYPE_CALENDAR -> CollectionInfo.Type.CALENDAR
+            Constants.ETEBASE_TYPE_ADDRESS_BOOK -> CollectionInfo.Type.ADDRESS_BOOK
+            else -> null
+        }
+        if (deviceImportType != null) {
+            // Calendars and address books offer a choice: a file, or an account on this phone (#48).
+            val info = CollectionInfo().apply {
+                uid = identity.collectionUid
+                enumType = deviceImportType
+            }
+            startActivity(ImportActivity.newIntent(requireContext(), identity.account, identity.creationId, info))
+            return
+        }
         parentFragmentManager.commit {
-            add(ImportFragment.newInstance(requireIdentity()), null)
+            add(ImportFragment.newInstance(identity), null)
         }
     }
 
@@ -278,30 +349,34 @@ class ViewCollectionFragment : Fragment() {
             return
         }
 
-        val fixture = runtimeFixture(requireContext(), identity)
-        val cachedCollection = collectionModel.value
-        if (fixture == null && cachedCollection == null) {
-            Toast.makeText(context, R.string.loading_error_title, Toast.LENGTH_LONG).show()
-            return
-        }
-        val itemContents = fixture?.itemContents ?: itemsModel.value
-            ?.filter { !it.item.isDeleted }
-            ?.map { it.content }
-            ?: emptyList()
-        val collectionType = fixture?.type ?: requireNotNull(cachedCollection).collectionType
+        val accountHolder = accountModel.value
 
         val applicationContext = requireContext().applicationContext
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val exported = withContext(Dispatchers.IO) {
                     if (!identity.validate(applicationContext)) return@withContext false
-                    val completed = collectionExportOverride?.invoke(applicationContext, identity, collectionType, itemContents, uri)
+                    val holder = requireNotNull(accountHolder)
+                    check(holder.account == identity.account)
+                    val uid = requireNotNull(identity.collectionUid)
+                    val cache = holder.etebaseLocalCache
+                    val itemContents = synchronized(cache) {
+                        if (!identity.validate(applicationContext)) return@withContext false
+                        val collection = cache.collectionGet(holder.colMgr, uid)
+                        check(collection.col.uid == uid && !collection.col.isDeleted &&
+                            collection.collectionType == identity.collectionType)
+                        val itemMgr = holder.colMgr.getItemManager(collection.col)
+                        cache.itemList(itemMgr, uid, withDeleted = false).map { it.content }
+                    }
+                    ensureActive()
+                    if (!identity.validate(applicationContext)) return@withContext false
+                    val completed = collectionExportOverride?.invoke(applicationContext, identity, identity.collectionType, itemContents, uri)
                         ?: run {
                             AndroidDataExporter.writeCollectionExport(
                                 applicationContext,
                                 identity.account,
                                 identity.creationId,
-                                collectionType,
+                                identity.collectionType,
                                 itemContents,
                                 uri,
                             )
@@ -323,9 +398,10 @@ class ViewCollectionFragment : Fragment() {
                 // remains the Toast above when no observer is installed.
                 collectionExportCompletionOverride?.invoke(identity)
             } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                io.silentsuite.sync.log.Logger.log.log(Level.SEVERE, "Collection data export failed", e)
+                if (e is CancellationException) throw e
+                io.silentsuite.sync.log.Logger.log.warning("Collection data export failed: ${e.javaClass.name}")
                 Toast.makeText(requireContext(), R.string.export_data_failed, Toast.LENGTH_LONG).show()
+                collectionExportFailureOverride?.invoke(identity)
             }
         }
     }
@@ -335,6 +411,7 @@ class ViewCollectionFragment : Fragment() {
         @Volatile internal var collectionExportDocumentLauncherOverride: ((ViewCollectionFragment, Intent, Int) -> Unit)? = null
         @Volatile internal var collectionExportOverride: ((android.content.Context, CollectionLifecycleIdentity, String, List<String>, android.net.Uri) -> Boolean)? = null
         @Volatile internal var collectionExportCompletionOverride: ((CollectionLifecycleIdentity) -> Unit)? = null
+        @Volatile internal var collectionExportFailureOverride: ((CollectionLifecycleIdentity) -> Unit)? = null
 
         fun newInstance(identity: CollectionLifecycleIdentity) = ViewCollectionFragment().apply {
             arguments = identity.toBundle()

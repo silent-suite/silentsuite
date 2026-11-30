@@ -1,12 +1,16 @@
 # Android release: Play Console upload checklist
 
-Pushing a `v*` tag runs the signed `build-release` job in
-`.github/workflows/build-android.yml`. It builds the signed AAB, manually
-packages `native-debug-symbols.zip` from the locally rebuilt Etebase AAR (AGP
-8.11.1 does not emit a standalone symbol ZIP for projects whose native
-libraries arrive exclusively through prebuilt AARs), verifies both against the
-expected native inventory, and attaches deterministic artifacts to the draft
-umbrella GitHub release.
+An Android release starts with a `silentsuite_release` `repository_dispatch`
+to `.github/workflows/release-controller.yml`, naming the release tag and its
+exact commit. After admitting the request, the controller calls
+`.github/workflows/release-android.yml` (`workflow_call`). Its
+`build-unsigned-release` job builds the AAB, manually packages
+`native-debug-symbols.zip` from the locally rebuilt Etebase AAR (AGP 8.11.1
+does not emit a standalone symbol ZIP for projects whose native libraries
+arrive exclusively through prebuilt AARs) and verifies both against the
+expected native inventory; `sign-release` signs the AAB, and
+`attach-release-assets` attaches deterministic artifacts to the draft umbrella
+GitHub release.
 
 Native inventory of the release AAB, for arm64-v8a, armeabi-v7a, x86, and
 x86_64:
@@ -14,7 +18,7 @@ x86_64:
 - `libetebase_android.so` — from the local Etebase 2.3.2 16 KB AAR built by
   `android/scripts/build-etebase-client-16kb.sh`. Only the locally rebuilt
   64-bit copies retain symbol tables; the upstream 32-bit copies are stripped.
-- `libconscrypt_jni.so` — from Conscrypt 2.6.3 and its recorded BoringSSL
+- `libconscrypt_jni.so` — from Conscrypt 2.9.0 and its recorded BoringSSL
   revision, rebuilt by `android/scripts/build-conscrypt-android-r28.sh` with
   NDK r28 and the explicit 16 KB max/common-page-size linker flags. All copies
   remain pre-stripped.
@@ -38,6 +42,9 @@ Do not expect or claim symbols for the stripped Conscrypt or upstream 32-bit
 Etebase payloads. The job fails closed if the ZIP is missing, malformed, or
 missing those required entries, or if any symbol-bearing entry's bytes do not
 match the byte-identical copy packaged in the AAB (SHA-256 comparison).
+
+When the Google Play publication lane is on (`runbooks/play-automation.md`),
+it performs steps 1 and 2 below; steps 3 and 4 remain manual checks.
 
 For every Play Console release, the operator must:
 

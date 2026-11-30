@@ -1,13 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, fireEvent, within } from '@testing-library/react'
+import { render, screen, fireEvent, within } from '@testing-library/react'
+import { NextIntlClientProvider } from 'next-intl'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import itMessages from '../../../messages/it.json'
+import { useToastStore } from '@/app/stores/use-toast-store'
 
 const updateCollectionMeta = vi.fn()
 
 const mockNotebookState = {
   lists: [
     { id: 'notes-1', name: 'Personal', color: '#f59e0b', visible: true, accessLevel: 1 },
-    { id: 'notes-2', name: 'Work', color: '#3b82f6', visible: false, accessLevel: 2 },
+    { id: 'notes-2', name: 'Work', color: '#3b82f6', visible: false, accessLevel: 1 },
+    { id: 'notes-3', name: 'Shared', color: '#10b981', visible: true, accessLevel: 2 },
   ],
   activeListId: 'notes-1',
   toggleVisibility: vi.fn(),
@@ -96,7 +100,7 @@ describe('NotebookListPanel', () => {
 
     const dialog = screen.getByRole('dialog', { name: 'Delete notebook?' })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete notebook' }))
-    await vi.waitFor(() => expect(mockEtebaseState.deleteCollection).toHaveBeenCalledWith('notes', 'notes-1'))
+    await vi.waitFor(() => expect(mockEtebaseState.deleteCollection).toHaveBeenCalledWith('notes', 'notes-1', expect.objectContaining({ onRefused: expect.any(Function) })))
     expect(screen.queryByText('Delete notebook?')).not.toBeInTheDocument()
   })
 
@@ -111,6 +115,58 @@ describe('NotebookListPanel', () => {
     expect(mockEtebaseState.deleteCollection).not.toHaveBeenCalled()
   })
 
+  it('says why a notebook delete was refused and that nothing was deleted (#1113 D1)', async () => {
+    useToastStore.setState({ toasts: [] })
+    mockEtebaseState.deleteCollection.mockImplementation(async (_type: string, _id: string, options?: { onRefused?: (reason: string) => void }) => {
+      options?.onRefused?.('unsaved')
+      return false
+    })
+    renderWithIntl(<NotebookListPanel />)
+    fireEvent.click(screen.getByLabelText('Open Personal actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete notebook' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete notebook?' })).getByRole('button', { name: 'Delete notebook' }))
+
+    await vi.waitFor(() => expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({
+      variant: 'error',
+      message: 'Notebook not deleted: a note in it has changes that are not on the server yet, such as a note marked Not saved. Nothing was deleted.',
+    })]))
+  })
+
+  it('says in Italian that a notebook this browser could not confirm was not deleted (#1113 D1)', async () => {
+    useToastStore.setState({ toasts: [] })
+    mockEtebaseState.deleteCollection.mockImplementation(async (_type: string, _id: string, options?: { onRefused?: (reason: string) => void }) => {
+      options?.onRefused?.('changed')
+      return false
+    })
+    render(
+      <NextIntlClientProvider locale="it" messages={itMessages}>
+        <NotebookListPanel />
+      </NextIntlClientProvider>,
+    )
+    fireEvent.click(screen.getByLabelText('Open Work actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Elimina blocco appunti' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Eliminare il blocco appunti?' })).getByRole('button', { name: 'Elimina blocco appunti' }))
+
+    await vi.waitFor(() => expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({
+      variant: 'error',
+      message: 'Blocco appunti non eliminato: questo browser non ha potuto confermare di mostrarne tutto il contenuto. Non è stato eliminato nulla.',
+    })]))
+  })
+
+  it('shows the translated Cancel button in the notebook deletion dialog', () => {
+    render(
+      <NextIntlClientProvider locale="it" messages={itMessages}>
+        <NotebookListPanel />
+      </NextIntlClientProvider>,
+    )
+    fireEvent.click(screen.getByLabelText('Open Work actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Elimina blocco appunti' }))
+
+    const dialog = screen.getByRole('dialog', { name: 'Eliminare il blocco appunti?' })
+    expect(within(dialog).getByRole('button', { name: 'Annulla' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
+  })
+
   it('creates a new encrypted notebook collection', async () => {
     mockEtebaseState.createCollection.mockResolvedValue('notes-3')
     renderWithIntl(<NotebookListPanel />)
@@ -122,5 +178,26 @@ describe('NotebookListPanel', () => {
 
     expect(mockEtebaseState.createCollection).toHaveBeenCalledWith('notes', 'Recipes', '#10b981')
     await vi.waitFor(() => expect(screen.queryByLabelText('Notebook name')).not.toBeInTheDocument())
+  })
+
+  it('gives the add button a mobile-only 44px hit area', () => {
+    renderWithIntl(<NotebookListPanel />)
+    const add = screen.getByRole('button', { name: 'Add notebook' })
+    expect(add.className).toContain('max-md:min-h-[44px]')
+    expect(add.className).toContain('max-md:min-w-[44px]')
+    expect(add.className).not.toMatch(/(^|\s)min-h-\[44px\](\s|$)/)
+  })
+
+  it('offers Delete only on a notebook this user administers', () => {
+
+    renderWithIntl(<NotebookListPanel />)
+
+    fireEvent.click(screen.getByLabelText('Open Personal actions'))
+    expect(screen.getByRole('menuitem', { name: 'Delete notebook' })).toBeEnabled()
+    fireEvent.click(screen.getByLabelText('Open Personal actions'))
+
+    fireEvent.click(screen.getByLabelText('Open Shared actions'))
+    expect(screen.getByRole('menuitem', { name: 'Delete notebook' })).toBeDisabled()
+    expect(screen.getByText('Only an admin of this shared notebook can delete it.')).toBeInTheDocument()
   })
 })

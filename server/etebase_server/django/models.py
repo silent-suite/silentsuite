@@ -14,11 +14,13 @@
 
 import hashlib
 import typing as t
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from django.conf import settings
 from django.core.validators import RegexValidator
-from django.db import models, transaction
+from django.db import connection, models, transaction
 from django.db.models import Max, Value as Val
 from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
@@ -152,6 +154,23 @@ class Stoken(models.Model):
     objects: models.manager.BaseManager["Stoken"]
 
 
+@contextmanager
+def stoken_write_transaction():
+    """Serialize Stoken allocation through commit so sync cursors can advance safely."""
+    postgres = connection.vendor == "postgresql"
+    if postgres and (connection.in_atomic_block or not connection.get_autocommit()):
+        raise RuntimeError("Stoken writes require an outermost transaction on PostgreSQL")
+
+    with transaction.atomic():
+        if postgres:
+            with connection.cursor() as cursor:
+                # Acquire this before any write or row lock. The two-int key
+                # (ETEB, SYNC) is in a separate key space from login-name locks.
+                # IDs must come from the sequence in order (CACHE 1).
+                cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [0x45544542, 0x53594E43])
+        yield
+
+
 class BillingLinkProof(models.Model):
     """One-time, opaque link from an authenticated Etebase account to Billing.
 
@@ -171,6 +190,23 @@ class BillingLinkProof(models.Model):
 
     def is_usable(self) -> bool:
         return self.audience == "billing" and self.consumed_at is None and self.expires_at > timezone.now()
+
+
+class SignupPass(models.Model):
+    """One-time permission to create the hosted account for one login email address.
+
+    Billing asks for it (machine key) once the address's owner has proven they control it. The
+    bearer value is never stored, only its SHA-256 digest. Several live passes may exist for one
+    address; the signup name lock and collision check still allow only one account.
+    """
+
+    pass_hash = models.CharField(max_length=64, unique=True)
+    email = models.CharField(max_length=150)
+    created_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField(db_index=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+
+    objects: models.manager.BaseManager["SignupPass"]
 
 
 class CollectionItemRevision(models.Model):
@@ -213,7 +249,10 @@ class CollectionMember(models.Model):
     collection = models.ForeignKey(Collection, related_name="members", on_delete=models.CASCADE)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     encryptionKey = models.BinaryField(editable=True, blank=False, null=False)
-    collectionType = models.ForeignKey(CollectionType, on_delete=models.PROTECT, null=True)
+    # RESTRICT, not PROTECT: deleting a user cascades to their own collection
+    # types and to the memberships that point at them, so the cascade may
+    # remove both. Deleting a type that another member still uses stays blocked.
+    collectionType = models.ForeignKey(CollectionType, on_delete=models.RESTRICT, null=True)
     accessLevel = models.IntegerField(
         choices=AccessLevels.choices,
         default=AccessLevels.READ_ONLY,
@@ -230,7 +269,9 @@ class CollectionMember(models.Model):
         return "{} {}".format(self.collection.uid, self.user)
 
     def revoke(self):
-        with transaction.atomic():
+        with stoken_write_transaction():
+            Collection.objects.select_for_update().get(pk=self.collection_id)
+            CollectionInvitation.objects.filter(user=self.user, fromMember__collection_id=self.collection_id).delete()
             CollectionMemberRemoved.objects.update_or_create(
                 collection=self.collection,
                 user=self.user,
@@ -260,7 +301,6 @@ class CollectionInvitation(models.Model):
     uid = models.CharField(db_index=True, blank=False, null=False, max_length=43, validators=[UidValidator])
     version = models.PositiveSmallIntegerField(default=1)
     fromMember = models.ForeignKey(CollectionMember, on_delete=models.CASCADE)
-    # FIXME: make sure to delete all invitations for the same collection once one is accepted
     # Make sure to not allow invitations if already a member
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, related_name="incoming_invitations", on_delete=models.CASCADE)
@@ -290,8 +330,72 @@ class UserInfo(models.Model):
     pubkey = models.BinaryField(editable=True, blank=False, null=False)
     encryptedContent = models.BinaryField(editable=True, blank=False, null=False)
     salt = models.BinaryField(editable=True, blank=False, null=False)
+    # Bumped by every committed login rename, in the same transaction as the username, so an
+    # identity snapshot (username, login_version) read in one query is never mixed.
+    login_version = models.PositiveIntegerField(default=0)
 
     objects: models.manager.BaseManager["UserInfo"]
 
     def __str__(self):
         return "UserInfo<{}>".format(self.owner)
+
+
+def sha256_hex(value: t.Union[str, bytes]) -> str:
+    if isinstance(value, str):
+        value = value.encode("utf-8")
+    return hashlib.sha256(value).hexdigest()
+
+
+class LoginEmailChange(models.Model):
+    """One hosted request to rename an account's login (username and email) to a new address.
+
+    Bearer values (challenge, handoff, grant) are stored only as SHA-256 digests.
+    pending -> accepted -> committed, or an end state: superseded, expired, cancelled, refused.
+    """
+
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    COMMITTED = "committed"
+    SUPERSEDED = "superseded"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+    REFUSED = "refused"
+    OPEN_STATUSES = (PENDING, ACCEPTED)
+    STATUS_CHOICES = [
+        (x, x) for x in (PENDING, ACCEPTED, COMMITTED, SUPERSEDED, EXPIRED, CANCELLED, REFUSED)
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    old_username = models.CharField(max_length=150)
+    new_username = models.CharField(max_length=150)
+    from_version = models.PositiveIntegerField()
+    login_pubkey_hash = models.CharField(max_length=64)
+    challenge_hash = models.CharField(max_length=64, unique=True)
+    handoff_hash = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    grant_hash = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=PENDING, db_index=True)
+    refusal = models.CharField(max_length=32, blank=True, default="")
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    expires_at = models.DateTimeField(db_index=True)
+    ended_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    committed_version = models.PositiveIntegerField(null=True, blank=True)
+    committed_at = models.DateTimeField(null=True, blank=True)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+
+    objects: models.manager.BaseManager["LoginEmailChange"]
+
+
+class HeldUsername(models.Model):
+    """A login name a user renamed away from, reserved for good.
+
+    Nobody else can sign up with, rename to or be found by a held name. Renaming back to your own
+    held name ends the hold; a later departure from the same name reuses (upserts) the one row.
+    Deleting the user keeps the hold with user null: then the name is held for everyone. Only an
+    operator can release a hold (`manage.py release_held_username`).
+    """
+
+    name = models.CharField(max_length=150, unique=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+
+    objects: models.manager.BaseManager["HeldUsername"]

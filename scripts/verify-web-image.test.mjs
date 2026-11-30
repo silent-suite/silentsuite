@@ -155,11 +155,12 @@ test('characterization: actual hosted build arguments validate in memory and rep
   const { effectiveBuildArgs, verifyStandaloneBuildArgs, serializeImageReport } = await import('./verify-web-image.mjs')
   const dockerfile = readFileSync(new URL('../Dockerfile.web', import.meta.url), 'utf8')
   const sha = 'a'.repeat(40), canary = 'pk_live_SYNTHETIC_PROTECTED_BUILD_KEY_CANARY'
+  const dsn = 'https://SYNTHETICDSNCANARY0001@errors.silentsuite.io/1'
   const actual = {
     NEXT_PUBLIC_BILLING_API_URL: 'https://api.silentsuite.io',
     NEXT_PUBLIC_ETEBASE_SERVER_URL: 'https://server.silentsuite.io',
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: canary, NEXT_PUBLIC_BTCPAY_CHECKOUT_ENABLED: 'true',
-    NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED: 'true', NEXT_PUBLIC_LOCAL_CACHE_ENABLED: 'false',
+    NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED: 'true', NEXT_PUBLIC_SENTRY_DSN: dsn, NEXT_PUBLIC_WEB_VITALS_ENABLED: 'true',
     NEXT_PUBLIC_SELF_HOSTED: 'false', NEXT_PUBLIC_OWNER_REGISTRATION: 'false', VCS_REF: sha,
   }
   const overrides = Object.entries(actual).map(([name, value]) => `${name}=${value}`).join('\n')
@@ -169,6 +170,7 @@ test('characterization: actual hosted build arguments validate in memory and rep
     runnerImageEnv: [`PROTECTED=${canary}`], unreviewedMetadata: canary }
   const serialized = serializeImageReport(report, { standalone: true })
   assert.ok(!serialized.includes(canary))
+  assert.ok(!serialized.includes(dsn))
   assert.ok(!serialized.includes(overrides))
   const safe = JSON.parse(serialized)
   assert.equal(safe.verification, 'passed')
@@ -179,7 +181,13 @@ test('characterization: actual hosted build arguments validate in memory and rep
   assert.equal(safe.unreviewedMetadata, undefined)
   assert.deepEqual(safe.buildArgs.find(arg => arg.name === 'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY'),
     { stage: 'builder', name: 'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', binding: 'value omitted' })
-  for (const name of ['NEXT_PUBLIC_LOCAL_CACHE_ENABLED', 'NEXT_PUBLIC_SELF_HOSTED', 'NEXT_PUBLIC_OWNER_REGISTRATION']) {
+  assert.deepEqual(safe.buildArgs.find(arg => arg.name === 'NEXT_PUBLIC_SENTRY_DSN'),
+    { stage: 'builder', name: 'NEXT_PUBLIC_SENTRY_DSN', binding: 'value omitted' })
+  // Without the switch the Dockerfile default is empty, so other builds carry no error reporter.
+  assert.equal(effectiveBuildArgs(dockerfile, '').find(arg => arg.name === 'NEXT_PUBLIC_SENTRY_DSN').value, '')
+  assert.equal(effectiveBuildArgs(dockerfile, '').find(arg => arg.name === 'NEXT_PUBLIC_WEB_VITALS_ENABLED').value, 'false')
+  assert.equal(safe.buildArgs.find(arg => arg.name === 'NEXT_PUBLIC_WEB_VITALS_ENABLED').value, 'true')
+  for (const name of ['NEXT_PUBLIC_SELF_HOSTED', 'NEXT_PUBLIC_OWNER_REGISTRATION']) {
     assert.equal(safe.buildArgs.find(arg => arg.name === name).value, 'false')
   }
   // The existing CI report also omits the key argument, including a Dockerfile default.
@@ -193,11 +201,12 @@ test('characterization: mismatched production argument vectors and key types fai
   const { verifyStandaloneBuildArgs } = await import('./verify-web-image.mjs')
   const dockerfile = readFileSync(new URL('../Dockerfile.web', import.meta.url), 'utf8')
   const sha = 'a'.repeat(40), canary = 'pk_live_SYNTHETIC_PROTECTED_BUILD_KEY_CANARY', otherKey = 'pk_live_OTHER_PROTECTED_CANARY'
+  const dsn = 'https://SYNTHETICDSNCANARY0001@errors.silentsuite.io/1'
   const actual = {
     NEXT_PUBLIC_BILLING_API_URL: 'https://api.silentsuite.io',
     NEXT_PUBLIC_ETEBASE_SERVER_URL: 'https://server.silentsuite.io',
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: canary, NEXT_PUBLIC_BTCPAY_CHECKOUT_ENABLED: 'true',
-    NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED: 'true', NEXT_PUBLIC_LOCAL_CACHE_ENABLED: 'false',
+    NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED: 'true', NEXT_PUBLIC_SENTRY_DSN: dsn, NEXT_PUBLIC_WEB_VITALS_ENABLED: 'true',
     NEXT_PUBLIC_SELF_HOSTED: 'false', NEXT_PUBLIC_OWNER_REGISTRATION: 'false', VCS_REF: sha,
   }
   const encode = values => Object.entries(values).map(([name, value]) => `${name}=${value}`).join('\n')
@@ -211,11 +220,16 @@ test('characterization: mismatched production argument vectors and key types fai
   for (const publishableKey of [undefined, null, 42, '', new String(canary), canary + '\n', otherKey]) {
     cases.push([dockerfile, overrides, { ...proof, publishableKey }])
   }
-  for (const name of ['NEXT_PUBLIC_LOCAL_CACHE_ENABLED', 'NEXT_PUBLIC_SELF_HOSTED', 'NEXT_PUBLIC_OWNER_REGISTRATION']) {
+  for (const name of ['NEXT_PUBLIC_SELF_HOSTED', 'NEXT_PUBLIC_OWNER_REGISTRATION', 'NEXT_PUBLIC_WEB_VITALS_ENABLED']) {
     cases.push([dockerfile.replace(`ARG ${name}=false`, `ARG ${name}=true`), overrides, proof])
   }
   cases.push([dockerfile, overrides + '\nNEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=' + otherKey, proof])
   cases.push([dockerfile, overrides + '\nUNDECLARED=' + canary, proof])
+  for (const otherDsn of ['', 'https://SYNTHETICDSNCANARY0001@errors.example.com/1', 'http://SYNTHETICDSNCANARY0001@errors.silentsuite.io/1',
+    'https://SYNTHETICDSNCANARY0001:secret@errors.silentsuite.io/1', 'https://SYNTHETICDSNCANARY0001@errors.silentsuite.io/1?x=1', 'https://short@errors.silentsuite.io/1']) {
+    cases.push([dockerfile, encode({ ...actual, NEXT_PUBLIC_SENTRY_DSN: otherDsn }), proof])
+  }
+  cases.push([dockerfile.replace('ARG NEXT_PUBLIC_SENTRY_DSN=\n', `ARG NEXT_PUBLIC_SENTRY_DSN=${dsn}\n`), overrides, proof])
   cases.push([dockerfile, overrides + '\n' + canary, proof])
   cases.push([dockerfile, overrides, { ...proof, testedSha: sha + '\n' }])
   cases.push([dockerfile, null, proof])
@@ -226,6 +240,7 @@ test('characterization: mismatched production argument vectors and key types fai
       for (const rendered of [String(error), error.stack, JSON.stringify(error)]) {
         assert.ok(!rendered.includes(canary))
         assert.ok(!rendered.includes(otherKey))
+        assert.ok(!rendered.includes(dsn))
         assert.ok(!rendered.includes(overrides))
       }
       return true
@@ -239,7 +254,7 @@ test('native proof admits only the authenticated musl mappings and an executed S
   const sharp = '/app/node_modules/.pnpm/@img+sharp-linuxmusl-x64@0.35.5/node_modules/@img/sharp-linuxmusl-x64/lib/sharp-linuxmusl-x64-0.35.5.node'
   const vips = '/app/node_modules/.pnpm/@img+sharp-libvips-linuxmusl-x64@1.3.4/node_modules/@img/sharp-libvips-linuxmusl-x64/lib/libvips-cpp.so.8.18.7'
   assert.deepEqual(parseNativeMappings(`1-2 r-xp 0 0 1 ${sharp}\n2-3 r--p 0 0 1 ${vips}\n3-4 r--p 0 0 1 ${sharp}`), [sharp, vips])
-  const probe = { versions: { next: '15.5.28', react: '19.2.4', 'react-dom': '19.2.4' },
+  const probe = { versions: { next: '15.5.29', react: '19.2.4', 'react-dom': '19.2.4' },
     sentry: { declared: '10.75.2', runtimeVersion: null },
     sharpVersion: '0.35.5', vipsVersion: '8.18.7', rsvg: '2.63.2', svgPixel: [12, 34, 56, 255],
     png: { width: 4, height: 4, format: 'png' },
@@ -361,7 +376,7 @@ test('CI loads its one built image and passes provenance through env without gra
   assert.doesNotMatch(build, /permissions:|secrets:|push: true|workflow_dispatch:/)
   const dockerfile = readFileSync(new URL('../Dockerfile.web', import.meta.url), 'utf8')
   assert.ok(dockerfile.includes('VERIFIED_WEB_BUILD_SENTRY_VERSION='), 'SDK version must be asserted in its real builder resolution context')
-  const omitted = dockerfile.slice(dockerfile.indexOf('RUN rm ./apps/web/public/sw.js.map'), dockerfile.indexOf('# ---- Production stage ----'))
+  const omitted = dockerfile.slice(dockerfile.indexOf('RUN rm -f ./apps/web/public/sw.js.map'), dockerfile.indexOf('# ---- Production stage ----'))
   for (const name of ['sw.js.map', 'workbox-5194662c.js.map', 'fallback-ce627215c0e4a9af.js.map']) {
     assert.ok(omitted.includes(`./apps/web/public/${name}`), 'PWA debug maps must be omitted before copying any runtime-image layer')
   }

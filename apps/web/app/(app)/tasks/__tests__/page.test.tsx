@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import TasksPage from '../page'
@@ -7,6 +7,7 @@ import messages from '@/messages/en.json'
 import type { Task } from '@silentsuite/core'
 import type { TaskList } from '@/app/stores/use-task-list-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { formatDate } from '@/app/lib/date'
 
 // Mobile reachability smoke test for the Tasks page (epic #295). jsdom does not
 // evaluate CSS media queries, so these assert that the primary create action and
@@ -61,10 +62,17 @@ vi.mock('@/app/components/MobileCollectionSheet', () => ({
   MobileCollectionSheet: ({ open }: { open: boolean }) => (open ? <div data-testid="collection-sheet" /> : null),
 }))
 
+// A new task needs a list the account may write to; a missing access level means read-only.
+function writableList() {
+  storeMock.taskListState.lists = [{ id: 'work', name: 'Work', color: '#3b82f6', visible: true, accessLevel: 2 }]
+  storeMock.taskListState.activeListId = 'all'
+}
+
 describe('TasksPage mobile reachability', () => {
   beforeEach(() => {
     useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
     storeMock.taskState.tasks = []
+    writableList()
     storeMock.authState.canWrite.mockReturnValue(true)
   })
 
@@ -83,6 +91,42 @@ describe('TasksPage mobile reachability', () => {
     expect(hasSkeleton()).toBe(false)
   })
 
+  // WEB-01: zero tasks after a failed or unfinished load is not the first-run empty state.
+  it('shows a load-failed state, not "No tasks yet", when the tasks domain did not load', () => {
+    act(() => useEtebaseStore.setState((state) => ({ isInitialized: true, domainLoadState: { ...state.domainLoadState, tasks: 'failed' } })))
+    const view = renderWithIntl(<TasksPage />)
+    expect(screen.getByText(messages.Collections.tasksLoadFailedTitle)).toBeInTheDocument()
+    expect(screen.getByText(messages.Collections.tasksLoadFailedDescription)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: messages.Collections.tasksLoadFailedRetry })).toBeInTheDocument()
+    expect(screen.queryByText('No tasks yet')).not.toBeInTheDocument()
+
+    // Offline: say why, and offer no retry that cannot work.
+    storeMock.syncState.isOnline = false
+    onTestFinished(() => { storeMock.syncState.isOnline = true })
+    view.rerender(<TasksPage />)
+    expect(screen.getByText(messages.Collections.tasksLoadFailedOffline)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: messages.Collections.tasksLoadFailedRetry })).not.toBeInTheDocument()
+    expect(screen.queryByText('No tasks yet')).not.toBeInTheDocument()
+
+    // A failed init that left the domain unknown is not "loaded" either.
+    act(() => useEtebaseStore.setState((state) => ({ domainLoadState: { ...state.domainLoadState, tasks: 'unknown' } })))
+    view.rerender(<TasksPage />)
+    expect(screen.getByText(messages.Collections.tasksLoadFailedTitle)).toBeInTheDocument()
+
+    // Cached tasks still show even when the load failed.
+    storeMock.taskState.tasks = [{ id: 'cached', uid: 'cached', title: 'Cached task', listId: 'work' } as Task]
+    view.rerender(<TasksPage />)
+    expect(screen.getByText('Cached task')).toBeInTheDocument()
+    expect(screen.queryByText(messages.Collections.tasksLoadFailedTitle)).not.toBeInTheDocument()
+  })
+
+  it('keeps "No tasks yet" for a loaded, truly empty tasks domain', () => {
+    act(() => useEtebaseStore.setState((state) => ({ isInitialized: true, domainLoadState: { ...state.domainLoadState, tasks: 'loaded' } })))
+    renderWithIntl(<TasksPage />)
+    expect(screen.getByText('No tasks yet')).toBeInTheDocument()
+    expect(screen.queryByText(messages.Collections.tasksLoadFailedTitle)).not.toBeInTheDocument()
+  })
+
   it('exposes the primary create action on all widths', () => {
     renderWithIntl(<TasksPage />)
     const createButton = screen.getByRole('button', { name: 'New task' })
@@ -95,6 +139,38 @@ describe('TasksPage mobile reachability', () => {
   it('exposes an inline quick-add on mobile', () => {
     renderWithIntl(<TasksPage />)
     expect(screen.getByPlaceholderText('Add a task...')).toBeInTheDocument()
+  })
+
+  // WEB-14: on reload only the local "My Tasks" placeholder (no access level) is known, which
+  // fails closed. Until the real lists load the quick add says "Loading…", not "Read-only mode".
+  it('shows a neutral loading placeholder, not "Read-only mode", until the task lists load', () => {
+    storeMock.taskListState.lists = [{ id: 'default', name: 'My Tasks', color: '#3b82f6', visible: true }]
+    const view = renderWithIntl(<TasksPage />)
+    const input = screen.getByRole('textbox', { name: 'Add a task' })
+    expect(input).toHaveAttribute('placeholder', 'Loading…')
+    expect(input).toBeDisabled()
+    expect(input).not.toHaveAttribute('title')
+    expect(screen.getByRole('button', { name: 'New task' })).not.toHaveAttribute('title')
+    expect(screen.queryByPlaceholderText('Read-only mode')).not.toBeInTheDocument()
+
+    // Real writable lists arrive: normal quick add.
+    writableList()
+    view.rerender(<TasksPage />)
+    expect(input).toHaveAttribute('placeholder', 'Add a task...')
+    expect(input).toBeEnabled()
+
+    // A real read-only list still says so.
+    storeMock.taskListState.lists = [{ id: 'shared', name: 'Shared', color: '#3b82f6', visible: true, accessLevel: 0 }]
+    view.rerender(<TasksPage />)
+    expect(input).toHaveAttribute('placeholder', 'Read-only mode')
+    expect(input).toHaveAttribute('title', 'This task list is read-only')
+
+    // Initialization ended without real lists: the placeholder still fails closed as read-only.
+    storeMock.taskListState.lists = [{ id: 'default', name: 'My Tasks', color: '#3b82f6', visible: true }]
+    act(() => useEtebaseStore.setState({ isInitialized: true }))
+    view.rerender(<TasksPage />)
+    expect(input).toHaveAttribute('placeholder', 'Read-only mode')
+    expect(input).toBeDisabled()
   })
 
   it('exposes a mobile collection switcher with a 44px touch target', () => {
@@ -122,6 +198,7 @@ describe('C3b task drafts survive an unsaved or unconfirmed create', () => {
   beforeEach(() => {
     useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
     storeMock.taskState.tasks = []
+    writableList()
     storeMock.authState.canWrite.mockReturnValue(true)
     storeMock.taskState.createTask.mockReset()
   })
@@ -352,5 +429,626 @@ describe('C3b task drafts survive an unsaved or unconfirmed create', () => {
     await waitFor(() => expect(input).toHaveValue(''))
     expect(screen.queryByText(unconfirmedMessage)).toBeNull()
     expect(screen.queryByText(definiteMessage)).toBeNull()
+  })
+})
+
+// Class checks record the intended mobile hit area. Measured geometry is the later browser fixture.
+
+function taskFixture(overrides: Partial<Task> & { id: string; title: string }): Task {
+  return {
+    uid: overrides.id,
+    description: '',
+    start_date: null,
+    due_date: null,
+    priority: 'medium',
+    completed: false,
+    status: 'needs-action',
+    percent_complete: 0,
+    location: '',
+    url: '',
+    categories: [],
+    listId: 'work',
+    created_at: new Date(2026, 5, 1),
+    updated_at: new Date(2026, 5, 1),
+    ...overrides,
+  } as Task
+}
+
+function visibleLists() {
+  storeMock.taskListState.lists = [
+    { id: 'work', name: 'Work', color: '#3b82f6', visible: true, accessLevel: 2 },
+    { id: 'secret', name: 'Secret', color: '#ef4444', visible: false, accessLevel: 2 },
+  ]
+  storeMock.taskListState.activeListId = 'work'
+}
+
+function expectMobileHeight(element: HTMLElement) {
+  expect(element.className).toContain('max-md:min-h-[44px]')
+  expect(element.className).not.toMatch(/(^|\s)min-h-\[44px\](\s|$)/)
+}
+
+function expectMobileSquare(element: HTMLElement) {
+  expectMobileHeight(element)
+  expect(element.className).toContain('max-md:min-w-[44px]')
+}
+
+describe('TasksPage search and mobile editor', () => {
+  beforeEach(() => {
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    storeMock.taskState.tasks = []
+    storeMock.taskListState.lists = []
+    storeMock.taskListState.activeListId = null
+    storeMock.authState.canWrite.mockReturnValue(true)
+    storeMock.taskState.createTask.mockReset()
+    storeMock.taskState.updateTask.mockReset()
+    storeMock.taskState.toggleComplete.mockReset()
+  })
+
+  it('searches visible tasks by title, description, location, and label, and hides a non-match', () => {
+    visibleLists()
+    storeMock.taskState.tasks = [
+      taskFixture({ id: 'title', title: 'Alpha task' }),
+      taskFixture({ id: 'notes', title: 'Bring paper', description: 'meeting notes' }),
+      taskFixture({ id: 'place', title: 'Errand', location: 'Office lobby' }),
+      taskFixture({ id: 'label', title: 'Review', categories: ['Standup'] }),
+      taskFixture({ id: 'hidden', title: 'Secret standup', listId: 'secret' }),
+    ]
+    renderWithIntl(<TasksPage />)
+
+    const search = screen.getByLabelText('Search tasks')
+    expect(search.className).not.toMatch(/(^|\s)hidden(\s|$)/)
+    expect(search.className).not.toContain('md:hidden')
+    expect(screen.getByLabelText('Add a task').compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.change(search, { target: { value: 'ALPHA' } })
+    expect(screen.getByText('Alpha task')).toBeInTheDocument()
+    expect(screen.queryByText('Bring paper')).not.toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: 'notes' } })
+    expect(screen.getByText('Bring paper')).toBeInTheDocument()
+    expect(screen.queryByText('Alpha task')).not.toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: 'office' } })
+    expect(screen.getByText('Errand')).toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: 'standup' } })
+    expect(screen.getByText('Review')).toBeInTheDocument()
+    expect(screen.queryByText('Secret standup')).not.toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: 'zzzz' } })
+    expect(screen.getByText('No tasks match your search')).toBeInTheDocument()
+    expect(screen.queryByText('Review')).not.toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: '' } })
+    expect(screen.queryByText('No tasks match your search')).not.toBeInTheDocument()
+    expect(screen.getByText('Alpha task')).toBeInTheDocument()
+    expect(screen.queryByText('Secret standup')).not.toBeInTheDocument()
+  })
+
+  it('hides search while tasks are loading or the store is empty', () => {
+    renderWithIntl(<TasksPage />)
+    expect(screen.queryByLabelText('Search tasks')).not.toBeInTheDocument()
+
+    act(() => useEtebaseStore.setState((state) => ({ domainLoadState: { ...state.domainLoadState, tasks: 'loaded' } })))
+    expect(screen.queryByLabelText('Search tasks')).not.toBeInTheDocument()
+  })
+
+  it('keeps search available when writing is disabled, and does not offer the mobile editor', () => {
+    visibleLists()
+    storeMock.authState.canWrite.mockReturnValue(false)
+    storeMock.taskState.tasks = [taskFixture({ id: 'alpha', title: 'Alpha task', description: 'Visible note' })]
+    renderWithIntl(<TasksPage />)
+
+    fireEvent.change(screen.getByLabelText('Search tasks'), { target: { value: 'alpha' } })
+    expect(screen.getByText('Alpha task')).toBeInTheDocument()
+    const mobileEdit = screen.queryAllByRole('button', { name: 'Edit task' }).find((button) => button.className.includes('md:hidden'))
+    expect(mobileEdit).toBeUndefined()
+
+    fireEvent.click(screen.getByText('Alpha task'))
+    expect(screen.getByPlaceholderText('Add a description...')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Edit Task' })).not.toBeInTheDocument()
+  })
+
+  it('opens the full editor from the Edit task button without a list selector or listId', () => {
+    visibleLists()
+    storeMock.taskState.tasks = [taskFixture({
+      id: 'alpha',
+      title: 'Alpha task',
+      description: 'Visible note',
+      start_date: new Date(2026, 5, 2),
+      due_date: new Date(2026, 5, 3),
+      status: 'needs-action',
+      location: 'Office',
+      url: 'https://example.invalid/task',
+    })]
+    renderWithIntl(<TasksPage />)
+
+    // One Edit task button, shown at every width.
+    const edit = screen.getByRole('button', { name: 'Edit task' })
+    expect(edit.className.split(/\s+/)).not.toContain('hidden')
+    expect(edit.className).not.toContain('md:hidden')
+
+    fireEvent.click(edit)
+    const dialog = screen.getByRole('dialog', { name: 'Edit Task' })
+    expect(within(dialog).getByPlaceholderText('Task title')).toHaveValue('Alpha task')
+    expect(within(dialog).getByLabelText('Start date')).toHaveValue('2026-06-02')
+    expect(within(dialog).getByLabelText('Due date')).toHaveValue('2026-06-03')
+    expect(within(dialog).getByLabelText('Task status')).toHaveValue('needs-action')
+    expect(within(dialog).getByLabelText('Location')).toHaveValue('Office')
+    expect(within(dialog).getByLabelText('URL')).toHaveValue('https://example.invalid/task')
+    expect(within(dialog).queryByRole('button', { name: 'Work' })).not.toBeInTheDocument()
+
+    fireEvent.change(within(dialog).getByPlaceholderText('Task title'), { target: { value: 'Alpha revised' } })
+    fireEvent.change(within(dialog).getByLabelText('Task status'), { target: { value: 'in-process' } })
+    fireEvent.change(within(dialog).getByLabelText('Location'), { target: { value: 'Home' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    expect(storeMock.taskState.updateTask).toHaveBeenCalledTimes(1)
+    const patch = storeMock.taskState.updateTask.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(patch).not.toHaveProperty('listId')
+    expect(patch).toEqual(expect.objectContaining({ title: 'Alpha revised', status: 'in-process', location: 'Home' }))
+  })
+
+  it('still sends listId from the create dialog', async () => {
+    visibleLists()
+    storeMock.taskState.createTask.mockResolvedValue({ id: 'created', title: 'Created' } as Task)
+    renderWithIntl(<TasksPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+    const dialog = screen.getByRole('dialog', { name: 'New Task' })
+    expect(within(dialog).getByRole('button', { name: 'Work' })).toBeInTheDocument()
+    fireEvent.change(within(dialog).getByPlaceholderText('Task title'), { target: { value: 'Created' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+    await waitFor(() => expect(storeMock.taskState.createTask).toHaveBeenCalledTimes(1))
+    expect(storeMock.taskState.createTask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Created', listId: 'work' }))
+  })
+
+  it('opens the full editor from Edit task on desktop too, with the title reachable from the keyboard, and a row click still expands inline', () => {
+    visibleLists()
+    storeMock.taskState.tasks = [taskFixture({ id: 'alpha', title: 'Alpha task' })]
+    renderWithIntl(<TasksPage />)
+
+    // A row click keeps the inline panel.
+    fireEvent.click(screen.getByText('Alpha task'))
+    expect(screen.getByPlaceholderText('Add a description...')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Edit Task' })).not.toBeInTheDocument()
+
+    const edits = screen.getAllByRole('button', { name: 'Edit task' })
+    expect(edits).toHaveLength(1)
+    // Revealed on keyboard focus, not only on hover.
+    expect(edits[0]!.className).toContain('focus:opacity-100')
+    fireEvent.click(edits[0]!)
+    const dialog = screen.getByRole('dialog', { name: 'Edit Task' })
+    fireEvent.change(within(dialog).getByPlaceholderText('Task title'), { target: { value: 'Alpha renamed' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(storeMock.taskState.updateTask).toHaveBeenCalledWith('alpha', expect.objectContaining({ title: 'Alpha renamed' }))
+  })
+
+  it('uses mobile-only 44px classes on the complete toggle and primary task actions', () => {
+    visibleLists()
+    storeMock.taskState.tasks = [taskFixture({ id: 'alpha', title: 'Alpha task' })]
+    renderWithIntl(<TasksPage />)
+
+    const toggle = screen.getByRole('button', { name: 'Mark complete' })
+    expectMobileSquare(toggle)
+    fireEvent.click(toggle)
+    expect(storeMock.taskState.toggleComplete).toHaveBeenCalledTimes(1)
+    expect(storeMock.taskState.toggleComplete).toHaveBeenCalledWith('alpha')
+
+    expectMobileHeight(screen.getByRole('button', { name: 'New task' }))
+    expectMobileHeight(screen.getByRole('button', { name: 'Add' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+    const dialog = screen.getByRole('dialog', { name: 'New Task' })
+    expectMobileHeight(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expectMobileHeight(within(dialog).getByRole('button', { name: 'Create' }))
+  })
+})
+
+// #295: the mobile bottom nav sits outside `main`, which is its own stacking context, so a dialog
+// rendered inside the page paints under the nav and the nav stays tappable while it is open.
+// These check where each overlay is mounted; they do not measure painted geometry.
+
+/** The outermost `fixed` element between the role=dialog card and <body>: the overlay's own wrapper. */
+function outerOverlay(dialog: HTMLElement): HTMLElement | null {
+  let outer: HTMLElement | null = null
+  for (let node: HTMLElement | null = dialog; node && node !== document.body; node = node.parentElement) {
+    if (node.classList.contains('fixed')) outer = node
+  }
+  return outer
+}
+
+function expectPortaledOverlay(dialog: HTMLElement, pageContainer: HTMLElement) {
+  expect(pageContainer.contains(dialog), 'dialog is rendered inside the page container').toBe(false)
+  const outer = outerOverlay(dialog)
+  expect(outer, 'fixed overlay wrapper').not.toBeNull()
+  expect(outer!.parentElement, 'overlay wrapper is a direct child of <body>').toBe(document.body)
+}
+
+describe('TasksPage overlays mount above the bottom nav', () => {
+  beforeEach(() => {
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    storeMock.taskState.tasks = []
+    storeMock.taskListState.lists = []
+    storeMock.taskListState.activeListId = null
+    storeMock.authState.canWrite.mockReturnValue(true)
+    storeMock.taskState.deleteTask.mockReset()
+    storeMock.taskState.updateTask.mockReset()
+  })
+
+  it('portals the New Task dialog and its backdrop to <body>', () => {
+    visibleLists()
+    const { container } = renderWithIntl(<TasksPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+    const dialog = screen.getByRole('dialog', { name: 'New Task' })
+    expect(within(dialog).getByPlaceholderText('Task title')).toBeInTheDocument()
+
+    expectPortaledOverlay(dialog, container)
+    const backdrop = document.querySelector<HTMLElement>('div[aria-hidden="true"][class*="bg-black/40"]')
+    expect(backdrop, 'TaskDialog backdrop').not.toBeNull()
+    expect(backdrop!.parentElement, 'backdrop is a direct child of <body>').toBe(document.body)
+  })
+
+  it('portals the full editor opened from the Edit task button', () => {
+    visibleLists()
+    storeMock.taskState.tasks = [taskFixture({ id: 'alpha', title: 'Alpha task' })]
+    const { container } = renderWithIntl(<TasksPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit task' }))
+    const dialog = screen.getByRole('dialog', { name: 'Edit Task' })
+    expect(within(dialog).getByPlaceholderText('Task title')).toHaveValue('Alpha task')
+
+    expectPortaledOverlay(dialog, container)
+  })
+
+  it('portals the task delete confirmation at its call site; cancel keeps the task and confirm still deletes', () => {
+    visibleLists()
+    storeMock.taskState.tasks = [taskFixture({ id: 'alpha', title: 'Alpha task' })]
+    const { container } = renderWithIntl(<TasksPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete task' }))
+    const confirm = screen.getByRole('dialog', { name: 'Delete task?' })
+    expectPortaledOverlay(confirm, container)
+
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog', { name: 'Delete task?' })).not.toBeInTheDocument()
+    expect(storeMock.taskState.deleteTask).not.toHaveBeenCalled()
+    expect(screen.getByText('Alpha task')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete task' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete task?' })).getByRole('button', { name: 'Delete task' }))
+    expect(storeMock.taskState.deleteTask).toHaveBeenCalledTimes(1)
+    expect(storeMock.taskState.deleteTask).toHaveBeenCalledWith('alpha')
+    expect(screen.queryByRole('dialog', { name: 'Delete task?' })).not.toBeInTheDocument()
+  })
+
+  it('leaves the shared ConfirmDialog itself unportaled (only call sites move)', async () => {
+    const { ConfirmDialog } = await import('@/app/components/confirm-dialog')
+    const { container } = renderWithIntl(
+      <ConfirmDialog title="Shared confirm" message="Stays where it is rendered." onConfirm={() => {}} onCancel={() => {}} />,
+    )
+    expect(container.contains(screen.getByRole('dialog', { name: 'Shared confirm' }))).toBe(true)
+  })
+})
+
+// #295: on narrow phones the quick-add input kept its intrinsic minimum width and pushed Add past the
+// page edge, and the 44px row actions left too little room for the task row.
+
+describe('TasksPage mobile row and quick-add containment', () => {
+  beforeEach(() => {
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    storeMock.taskState.tasks = []
+    storeMock.authState.canWrite.mockReturnValue(true)
+  })
+
+  it('lets the quick-add input shrink below md without changing desktop', () => {
+    renderWithIntl(<TasksPage />)
+    const input = screen.getByLabelText('Add a task')
+    expect(input.className).toContain('flex-1')
+    expect(input.className).toContain('max-md:min-w-0')
+    expect(input.className).not.toMatch(/(^|\s)min-w-0(\s|$)/)
+  })
+
+  it('tightens the task row and badge group below md and keeps the desktop spacing', () => {
+    visibleLists()
+    storeMock.taskState.tasks = [taskFixture({ id: 'alpha', title: 'Alpha task', due_date: new Date(2026, 5, 3), priority: 'urgent' })]
+    renderWithIntl(<TasksPage />)
+
+    const row = screen.getByRole('button', { name: 'Mark complete' }).parentElement!
+    expect(row.className).toContain('gap-3')
+    expect(row.className).toContain('max-md:gap-1.5')
+
+    const badgeGroup = screen.getByRole('button', { name: 'Delete task' }).parentElement!
+    expect(within(badgeGroup).getByText('Urgent')).toBeInTheDocument()
+    expect(badgeGroup.className).toContain('gap-2')
+    expect(badgeGroup.className).toContain('shrink-0')
+    expect(badgeGroup.className).toContain('max-md:gap-1.5')
+    expect(badgeGroup.className).toContain('max-md:min-w-0')
+  })
+})
+
+// WEB-08: a completed task with a past due date showed a red "26d overdue". A completed task is never
+// overdue, so its due date shows as a plain date in neutral text; an open task keeps the warning.
+
+describe('TasksPage due date on completed tasks', () => {
+  beforeEach(() => {
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    storeMock.taskState.tasks = []
+    storeMock.authState.canWrite.mockReturnValue(true)
+  })
+
+  function daysAgo(days: number): Date {
+    const now = new Date()
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - days)
+  }
+
+  function dueBadges(title: string): HTMLElement[] {
+    const titleColumn = screen.getByText(title).parentElement!
+    const row = titleColumn.parentElement!
+    const mobile = titleColumn.querySelector<HTMLElement>('.md\\:hidden > span')!
+    const desktop = within(row).getByRole('button', { name: 'Delete task' }).parentElement!.querySelector<HTMLElement>(':scope > span')!
+    return [mobile, desktop]
+  }
+
+  it('shows a completed task\'s past due date as a neutral date, not overdue, on mobile and desktop', () => {
+    visibleLists()
+    const due = daysAgo(26)
+    storeMock.taskState.tasks = [
+      taskFixture({ id: 'done', title: 'Done task', due_date: due, completed: true, status: 'completed', percent_complete: 100 }),
+      taskFixture({ id: 'open', title: 'Open task', due_date: due }),
+    ]
+    renderWithIntl(<TasksPage />)
+
+    const doneBadges = dueBadges('Done task')
+    expect(doneBadges).toHaveLength(2)
+    for (const badge of doneBadges) {
+      expect(badge).toHaveTextContent(formatDate(due, 'system', { month: 'short', day: 'numeric' }))
+      expect(badge.textContent).not.toMatch(/overdue/)
+      expect(badge.className).toContain('text-[rgb(var(--muted))]')
+      expect(badge.className).not.toContain('text-red-400')
+    }
+
+    const openBadges = dueBadges('Open task')
+    expect(openBadges).toHaveLength(2)
+    for (const badge of openBadges) {
+      expect(badge).toHaveTextContent('26d overdue')
+      expect(badge.className).toContain('text-red-400')
+    }
+  })
+})
+
+// #295: on narrow phones a long task title still had no room beside the due date, priority and row
+// actions, so those move to a line under the title below md. In the task dialog, a scrolling <fieldset>
+// did not bring its lower fields into view, and a long list name widened the dialog past the screen.
+
+describe('TasksPage mobile metadata line and dialog reachability', () => {
+  const longListName = 'A'.repeat(40)
+
+  beforeEach(() => {
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    storeMock.taskState.tasks = []
+    storeMock.taskListState.lists = []
+    storeMock.taskListState.activeListId = null
+    storeMock.authState.canWrite.mockReturnValue(true)
+    storeMock.taskState.createTask.mockReset()
+  })
+
+  it('shows due date and priority on a mobile-only line under the title and keeps the desktop badges desktop-only', () => {
+    visibleLists()
+    storeMock.taskState.tasks = [taskFixture({ id: 'alpha', title: 'Alpha task', due_date: new Date(2026, 5, 3), priority: 'urgent' })]
+    renderWithIntl(<TasksPage />)
+
+    // Desktop badges: still the two spans in the action group, now hidden below md.
+    const badgeGroup = screen.getByRole('button', { name: 'Delete task' }).parentElement!
+    const desktopBadges = Array.from(badgeGroup.querySelectorAll<HTMLElement>(':scope > span'))
+    expect(desktopBadges).toHaveLength(2)
+    const [desktopDue, desktopPriority] = desktopBadges as [HTMLElement, HTMLElement]
+    expect(desktopPriority).toHaveTextContent('Urgent')
+    for (const badge of desktopBadges) expect(badge.className, badge.textContent ?? '').toContain('max-md:hidden')
+
+    // Mobile line: inside the title column, after the title, md:hidden, with the same due text and priority.
+    const title = screen.getByText('Alpha task')
+    const titleColumn = title.parentElement!
+    const mobilePriority = within(titleColumn).getByText('Urgent')
+    const mobileLine = mobilePriority.closest<HTMLElement>('.md\\:hidden')
+    expect(mobileLine, 'mobile metadata line').not.toBeNull()
+    expect(titleColumn.contains(mobileLine)).toBe(true)
+    expect(title.compareDocumentPosition(mobileLine!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(mobileLine!).getByText(desktopDue.textContent!)).toBeInTheDocument()
+
+    // Every row action keeps its label and 44px mobile target.
+    expectMobileSquare(screen.getByRole('button', { name: 'Mark complete' }))
+    expectMobileSquare(screen.getByRole('button', { name: 'Edit task' }))
+    expect(screen.getByRole('button', { name: 'Delete task' }).className).toContain('min-h-[44px]')
+    expect(screen.getByRole('button', { name: 'Delete task' }).className).toContain('min-w-[44px]')
+
+    // Expanding the row hides the collapsed metadata on both widths, as the desktop badges already do.
+    fireEvent.click(title)
+    expect(screen.getByPlaceholderText('Add a description...')).toBeInTheDocument()
+    expect(within(titleColumn).queryByText('Urgent')).not.toBeInTheDocument()
+  })
+
+  it('scrolls the TaskDialog body with an ordinary constrained div around the pending-safe fieldset', () => {
+    visibleLists()
+    storeMock.taskState.tasks = [taskFixture({ id: 'alpha', title: 'Alpha task' })]
+    renderWithIntl(<TasksPage />)
+
+    const assertScrollOwner = (dialog: HTMLElement) => {
+      const fieldset = dialog.querySelector('fieldset')
+      expect(fieldset, 'draft fieldset').not.toBeNull()
+      const scroller = fieldset!.parentElement!
+      expect(scroller.tagName).toBe('DIV')
+      expect(dialog.contains(scroller) && scroller !== dialog, 'scroller sits inside the dialog card').toBe(true)
+      for (const name of ['min-h-0', 'flex-1', 'overflow-y-auto']) expect(scroller.className, name).toContain(name)
+      // One scroll owner: the fieldset keeps its disabled-while-pending role but no longer scrolls.
+      expect(fieldset!.className).not.toContain('overflow-y-auto')
+      expect(within(fieldset!).getByPlaceholderText('Task title')).toBeInTheDocument()
+      expect(within(fieldset!).getByPlaceholderText('Add notes...')).toBeInTheDocument()
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+    assertScrollOwner(screen.getByRole('dialog', { name: 'New Task' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'New Task' })).getByRole('button', { name: 'Cancel' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit task' }))
+    assertScrollOwner(screen.getByRole('dialog', { name: 'Edit Task' }))
+  })
+
+  it('keeps a long list pill inside the create dialog below md, with its full name and selection intact', async () => {
+    storeMock.taskListState.lists = [
+      { id: 'work', name: 'Work', color: '#3b82f6', visible: true, accessLevel: 2 },
+      { id: 'long', name: longListName, color: '#2bb673', visible: true, accessLevel: 2 },
+    ]
+    storeMock.taskListState.activeListId = 'work'
+    storeMock.taskState.createTask.mockResolvedValue({ id: 'created', title: 'Created' } as Task)
+    renderWithIntl(<TasksPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+    const dialog = screen.getByRole('dialog', { name: 'New Task' })
+    const pill = within(dialog).getByRole('button', { name: longListName })
+    expect(pill.className).toContain('max-md:max-w-full')
+    expect(pill.parentElement!.className).toContain('max-md:min-w-0')
+    const label = within(pill).getByText(longListName)
+    expect(label).not.toBe(pill)
+    expect(label.className).toContain('max-md:truncate')
+
+    fireEvent.click(pill)
+    fireEvent.change(within(dialog).getByPlaceholderText('Task title'), { target: { value: 'Created' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(storeMock.taskState.createTask).toHaveBeenCalledTimes(1))
+    expect(storeMock.taskState.createTask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Created', listId: 'long' }))
+  })
+})
+
+describe('TasksPage tasks in a list shared read-only', () => {
+  beforeEach(() => {
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    storeMock.taskListState.lists = [
+      { id: 'work', name: 'Work', color: '#3b82f6', visible: true, accessLevel: 2 },
+      { id: 'shared', name: 'Shared', color: '#ef4444', visible: true, accessLevel: 0 },
+    ]
+    storeMock.taskListState.activeListId = 'all'
+    storeMock.authState.canWrite.mockReturnValue(true)
+    storeMock.taskState.toggleComplete.mockReset()
+    storeMock.taskState.updateTask.mockReset()
+    storeMock.taskState.deleteTask.mockReset()
+  })
+
+  it('blocks toggling, editing and deleting a task in the read-only list', () => {
+    storeMock.taskState.tasks = [taskFixture({ id: 'ro', title: 'Shared task', description: 'Shared note', listId: 'shared' })]
+    renderWithIntl(<TasksPage />)
+
+    const toggle = screen.getByRole('button', { name: 'Mark complete' })
+    expect(toggle).toBeDisabled()
+    expect(toggle).toHaveAttribute('title', 'This task list is read-only')
+    fireEvent.click(toggle)
+    expect(storeMock.taskState.toggleComplete).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Delete task' })).toBeNull()
+    expect(screen.queryAllByRole('button', { name: 'Edit task' }).find((button) => button.className.includes('md:hidden'))).toBeUndefined()
+
+    fireEvent.doubleClick(screen.getByText('Shared task'))
+    expect(screen.queryByDisplayValue('Shared task')).toBeNull()
+
+    fireEvent.click(screen.getByText('Shared task'))
+    expect(screen.getByPlaceholderText('Add a description...')).toHaveAttribute('readonly')
+    expect(screen.getByLabelText('Task due date')).toHaveAttribute('readonly')
+    expect(storeMock.taskState.updateTask).not.toHaveBeenCalled()
+  })
+
+  it('keeps a task in a writable list editable', () => {
+    storeMock.taskState.tasks = [taskFixture({ id: 'rw', title: 'Own task', listId: 'work' })]
+    renderWithIntl(<TasksPage />)
+
+    const toggle = screen.getByRole('button', { name: 'Mark complete' })
+    expect(toggle).toBeEnabled()
+    fireEvent.click(toggle)
+    expect(storeMock.taskState.toggleComplete).toHaveBeenCalledWith('rw')
+    expect(screen.getByRole('button', { name: 'Delete task' })).toBeInTheDocument()
+  })
+
+  it('creates new tasks only in a writable list, even when the default list is read-only', async () => {
+    storeMock.taskListState.lists = [
+      { id: 'shared', name: 'Shared', color: '#ef4444', visible: true, accessLevel: 0 },
+      { id: 'work', name: 'Work', color: '#3b82f6', visible: true, accessLevel: 2 },
+    ]
+    storeMock.taskListState.activeListId = 'shared'
+    storeMock.taskState.tasks = []
+    storeMock.taskState.createTask.mockReset()
+    storeMock.taskState.createTask.mockResolvedValue({ id: 'created', title: 'Created' } as Task)
+    renderWithIntl(<TasksPage />)
+
+    fireEvent.change(screen.getByPlaceholderText('Add a task...'), { target: { value: 'Quick' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(storeMock.taskState.createTask).toHaveBeenCalledWith({ title: 'Quick', listId: 'work' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+    const dialog = screen.getByRole('dialog', { name: 'New Task' })
+    expect(within(dialog).queryByRole('button', { name: 'Shared' })).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Work' })).toBeInTheDocument()
+    fireEvent.change(within(dialog).getByPlaceholderText('Task title'), { target: { value: 'Full' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(storeMock.taskState.createTask).toHaveBeenCalledTimes(2))
+    expect(storeMock.taskState.createTask).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Full', listId: 'work' }))
+  })
+
+  it('disables quick add and New task when every list is read-only', () => {
+    storeMock.taskListState.lists = [{ id: 'shared', name: 'Shared', color: '#ef4444', visible: true, accessLevel: 0 }]
+    storeMock.taskState.tasks = []
+    storeMock.taskState.createTask.mockReset()
+    renderWithIntl(<TasksPage />)
+
+    const input = screen.getByRole('textbox', { name: 'Add a task' })
+    expect(input).toBeDisabled()
+    expect(input).toHaveAttribute('title', 'This task list is read-only')
+    const add = screen.getByRole('button', { name: 'Add' })
+    expect(add).toBeDisabled()
+    expect(add).toHaveAttribute('title', 'This task list is read-only')
+    const create = screen.getByRole('button', { name: 'New task' })
+    expect(create).toBeDisabled()
+    expect(create).toHaveAttribute('title', 'This task list is read-only')
+    fireEvent.submit(input.closest('form')!)
+    expect(storeMock.taskState.createTask).not.toHaveBeenCalled()
+  })
+
+  it('saves nothing from an editor left open once its list turns read-only', () => {
+    storeMock.taskState.tasks = [taskFixture({ id: 'rw', title: 'Own task', description: 'Own note', listId: 'work' })]
+    const view = renderWithIntl(<TasksPage />)
+    const downgrade = () => {
+      storeMock.taskListState.lists = storeMock.taskListState.lists.map((list) => (list.id === 'work' ? { ...list, accessLevel: 0 } : list))
+      view.rerender(<TasksPage />)
+    }
+
+    // Inline title, description and delete confirmation opened while writable.
+    fireEvent.click(screen.getByText('Own task'))
+    const description = screen.getByPlaceholderText('Add a description...')
+    fireEvent.change(description, { target: { value: 'Changed note' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete task' }))
+    fireEvent.doubleClick(screen.getByText('Own task'))
+    fireEvent.change(screen.getByDisplayValue('Own task'), { target: { value: 'Renamed' } })
+    downgrade()
+    fireEvent.blur(screen.getByDisplayValue('Renamed'))
+    fireEvent.blur(description)
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete task?' })).getByRole('button', { name: 'Delete task' }))
+    expect(storeMock.taskState.updateTask).not.toHaveBeenCalled()
+    expect(storeMock.taskState.deleteTask).not.toHaveBeenCalled()
+  })
+
+  it('disables Save in the full editor once its list turns read-only', () => {
+    storeMock.taskState.tasks = [taskFixture({ id: 'rw', title: 'Own task', listId: 'work' })]
+    const view = renderWithIntl(<TasksPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit task' }))
+    const dialog = screen.getByRole('dialog', { name: 'Edit Task' })
+    fireEvent.change(within(dialog).getByPlaceholderText('Task title'), { target: { value: 'Renamed' } })
+
+    storeMock.taskListState.lists = storeMock.taskListState.lists.map((list) => (list.id === 'work' ? { ...list, accessLevel: 0 } : list))
+    view.rerender(<TasksPage />)
+
+    const save = within(screen.getByRole('dialog', { name: 'Edit Task' })).getByRole('button', { name: 'Save' })
+    expect(save).toBeDisabled()
+    expect(save).toHaveAttribute('title', 'This task list is read-only')
+    fireEvent.keyDown(within(screen.getByRole('dialog', { name: 'Edit Task' })).getByPlaceholderText('Task title'), { key: 'Enter' })
+    expect(storeMock.taskState.updateTask).not.toHaveBeenCalled()
   })
 })

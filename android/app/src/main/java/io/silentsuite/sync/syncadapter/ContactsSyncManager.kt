@@ -28,17 +28,28 @@ import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.R
 import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.model.CollectionInfo
+import io.silentsuite.sync.resource.isPendingUpload
 import io.silentsuite.sync.resource.LocalAddress
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.resource.LocalContact
 import io.silentsuite.sync.resource.LocalGroup
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.apache.commons.collections4.SetUtils
+import okio.Buffer
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.StringReader
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.UnknownHostException
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.logging.Level
 
 /**
@@ -141,13 +152,53 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
             }
             LocalGroup.applyPendingMemberships(localAddressBook(), keepLocalChanges = true)
         }
+        propagateLabelGroupEdits()
+        // Membership-only edits queue their groups for this batch, before findDirty takes its snapshot.
+        if (!discardsLocalChanges())
+            markGroupsWithChangedMembers()
         super.prepareLocal()
+    }
+
+    /**
+     * A label group renamed or deleted in a contacts app reaches the server only through its contacts'
+     * CATEGORIES: their uploads are queued here, before this run collects its uploads, by comparing their
+     * labels with their cached server copies.
+     */
+    private fun propagateLabelGroupEdits() {
+        val marked = localAddressBook().propagateLabelGroupEdits(
+                markContacts = cachedCollection.col.accessLevel != CollectionAccessLevel.ReadOnly) serverLabels@{ contact ->
+            val fileName = contact.fileName ?: return@serverLabels null
+            val cached = synchronized(etebaseLocalCache) {
+                etebaseLocalCache.itemGet(itemMgr, cachedCollection.col.uid, fileName)
+            }
+            cached?.takeIf { !it.item.isDeleted }
+                    ?.let { Contact.fromReader(StringReader(it.content), null).firstOrNull()?.categories }
+        }
+        if (marked > 0)
+            Logger.log.info("Queued $marked contact(s) for upload after a label group was renamed or deleted")
     }
 
     @Throws(CalendarStorageException::class, ContactsStorageException::class)
     override fun prepareDirty() {
         super.prepareDirty()
 
+        if (discardsLocalChanges())
+            markGroupsWithChangedMembers()
+
+        // A replay withholds groups the server may already know until their server members are merged,
+        // so an incomplete local member list is never uploaded; groups without a filename upload as usual.
+        // A filename, not an eTag, marks them: an upload whose dirty flag could not be cleared afterwards
+        // leaves the filename without an eTag. A filename assigned before a failed upload only defers
+        // that group's creation to the next ordinary run.
+        if (keepsLocalEditsOfThisRun)
+            localDirty = localDirty.filterNot { it is LocalGroup && it.fileName != null }
+
+        // A held edit keeps its dirty flag but is not uploaded until its labels have a safe basis.
+        if (heldIds.isNotEmpty())
+            localDirty = localDirty.filterNot { it is LocalContact && it.id?.let { id -> id in heldIds } == true }
+    }
+
+    private fun markGroupsWithChangedMembers() {
         val addressBook = localAddressBook()
 
         /* groups as separate VCards: there are group contacts and individual contacts */
@@ -159,8 +210,9 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
                 Logger.log.fine("Looking for changed group memberships of contact resource")
                 val cachedGroups = contact.getCachedGroupMemberships()
                 val currentGroups = contact.getGroupMemberships()
-                for (groupID in SetUtils.disjunction(cachedGroups, currentGroups)) {
-                    Logger.log.fine("Marking group as dirty: " + groupID!!)
+                // Groups the contact joined or left: the symmetric difference of both sets.
+                for (groupID in (cachedGroups - currentGroups) + (currentGroups - cachedGroups)) {
+                    Logger.log.fine("Marking group as dirty: $groupID")
                     batch.enqueue(BatchOperation.CpoBuilder.newUpdate(addressBook.syncAdapterURI(ContentUris.withAppendedId(ContactsContract.Groups.CONTENT_URI, groupID)))
                                     .withValue(ContactsContract.Groups.DIRTY, 1)
                     )
@@ -170,14 +222,6 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
 
         }
         batch.commit()
-
-        // A replay withholds groups the server may already know until their server members are merged,
-        // so an incomplete local member list is never uploaded; groups without a filename upload as usual.
-        // A filename, not an eTag, marks them: an upload whose dirty flag could not be cleared afterwards
-        // leaves the filename without an eTag. A filename assigned before a failed upload only defers
-        // that group's creation to the next ordinary run.
-        if (keepsLocalEditsOfThisRun)
-            localDirty = localDirty.filterNot { it is LocalGroup && it.fileName != null }
     }
 
     /**
@@ -226,7 +270,105 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
             Logger.log.info("Assigning memberships of downloaded contact groups")
             LocalGroup.applyPendingMemberships(localAddressBook())
         }
+        val removed = localAddressBook().removeEmptyCategoryGroups()
+        if (removed > 0)
+            Logger.log.info("Removed $removed unused label group(s)")
     }
+
+    /**
+     * Raw IDs of dirty, server-backed contacts whose labels have no safe basis yet. They are not uploaded
+     * this run, which lists the address book from the start to obtain one.
+     */
+    private val heldIds = HashSet<Long>()
+
+    /**
+     * Before any upload, restores the label memberships of rows not (or not completely) projected, from the
+     * cached server item of exactly the revision the row records, parsed without downloading anything.
+     * Rows never confirmed by the server and rows whose cached item is deleted are left as they are; dirty rows
+     * without a matching cached item are held, clean ones wait for the server to deliver them again.
+     */
+    private fun reconcileCategoryProjection() {
+        heldIds.clear()
+        listedUnusableIds.clear()
+        if (cachedCollection.col.accessLevel == CollectionAccessLevel.ReadOnly)
+            return
+        val addressBook = localAddressBook()
+
+        class Candidate(val id: Long, val fileName: String?, val eTag: String?, val dirty: Boolean, val released: Boolean)
+        val candidates = ArrayList<Candidate>()
+        // Unknown is not none: without this list, rows needing recovery could be uploaded unprojected.
+        val cursor = addressBook.provider!!.query(addressBook.syncAdapterURI(ContactsContract.RawContacts.CONTENT_URI),
+                arrayOf(ContactsContract.RawContacts._ID, at.bitfire.vcard4android.AndroidContact.COLUMN_FILENAME,
+                        at.bitfire.vcard4android.AndroidContact.COLUMN_ETAG, ContactsContract.RawContacts.DIRTY,
+                        LocalContact.COLUMN_CATEGORIES, LocalContact.COLUMN_UPLOAD),
+                "${ContactsContract.RawContacts.DELETED}=0 AND " +
+                        "(${LocalContact.COLUMN_CATEGORIES} IS NULL OR ${LocalContact.COLUMN_CATEGORIES}=?)",
+                arrayOf(LocalContact.CATEGORIES_RELEASED), null)
+                ?: throw ContactsStorageException("Couldn't read contacts awaiting label projection")
+        cursor.use {
+            while (it.moveToNext())
+                candidates += Candidate(it.getLong(0), it.getString(1), it.getString(2),
+                        isPendingUpload(it.getInt(3) != 0, it.getString(5)), it.getString(4) == LocalContact.CATEGORIES_RELEASED)
+        }
+
+        var recovered = 0
+        var waiting = 0
+        for (candidate in candidates) {
+            val fileName = candidate.fileName
+            // Never confirmed by the server: its own memberships are what its upload certifies.
+            if (candidate.eTag == null || fileName == null)
+                continue
+            val cached = synchronized(etebaseLocalCache) {
+                etebaseLocalCache.itemGet(itemMgr, cachedCollection.col.uid, fileName)
+            }
+            // Deleted on the server: there are no server labels to protect.
+            if (cached != null && cached.item.isDeleted)
+                continue
+            val basis = cached?.takeIf { it.item.etag == candidate.eTag }
+                    ?.let { Contact.fromReader(StringReader(it.content), null).firstOrNull() }
+            if (basis != null && !basis.group) {
+                addressBook.findContactByID(candidate.id).replaceCategoryProjection(basis.categories)
+                recovered++
+            } else if (candidate.dirty && !candidate.released)
+                heldIds += candidate.id
+            else
+                waiting++
+        }
+        if (recovered > 0 || heldIds.isNotEmpty() || waiting > 0)
+            Logger.log.info("Label projection: $recovered recovered from the cache, ${heldIds.size} held, $waiting awaiting delivery")
+    }
+
+    /**
+     * After a completed listing, a held edit whose live item never arrived is released to the ordinary upload
+     * path. Without an exactly current destination the edits stay held and the run fails rather than succeeds.
+     */
+    private fun releaseHeldRows() {
+        if (heldIds.isEmpty())
+            return
+        // Only a destination this run actually captured, and that is still exactly current, authorizes a release;
+        // the inherited fallback for an uncaptured destination is not that proof.
+        val captured = destination
+        if (captured == null || !destinationStillCurrent(captured))
+            throw ContactsStorageException("${heldIds.size} contact edit(s) held for label recovery")
+        // A row whose live item was listed is not absent, even if that item could not supply its labels.
+        val absent = heldIds - listedUnusableIds
+        val addressBook = localAddressBook()
+        val values = ContentValues(1)
+        values.put(LocalContact.COLUMN_CATEGORIES, LocalContact.CATEGORIES_RELEASED)
+        for (id in absent)
+            addressBook.provider!!.update(
+                    addressBook.syncAdapterURI(ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, id)),
+                    values, "${LocalContact.COLUMN_CATEGORIES} IS NULL", null)
+        if (absent.isNotEmpty())
+            Logger.log.info("Released ${absent.size} held contact edit(s) that a complete listing did not return")
+        val unresolved = heldIds.size - absent.size
+        heldIds.clear()
+        if (unresolved > 0)
+            throw ContactsStorageException("$unresolved held contact edit(s) whose listed item could not supply labels")
+    }
+
+    /** Held rows whose live item this run's listing returned without a usable individual-contact basis. */
+    private val listedUnusableIds = HashSet<Long>()
 
     /**
      * A replay lists every entry, so a local change made while it runs would otherwise be written
@@ -255,15 +397,13 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
     }
 
     private fun isDirty(local: LocalAddress): Boolean {
+        if (local is LocalContact)
+            return local.hasPendingUpload()
+        if (local !is LocalGroup)
+            return false
         val addressBook = localAddressBook()
-        val (uri, column) = when (local) {
-            is LocalContact -> ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, local.id ?: return false) to
-                ContactsContract.RawContacts.DIRTY
-            is LocalGroup -> ContentUris.withAppendedId(ContactsContract.Groups.CONTENT_URI, local.id ?: return false) to
-                ContactsContract.Groups.DIRTY
-            else -> return false
-        }
-        return addressBook.provider!!.query(addressBook.syncAdapterURI(uri), arrayOf(column), null, null, null)?.use { cursor ->
+        val uri = ContentUris.withAppendedId(ContactsContract.Groups.CONTENT_URI, local.id ?: return false)
+        return addressBook.provider!!.query(addressBook.syncAdapterURI(uri), arrayOf(ContactsContract.Groups.DIRTY), null, null, null)?.use { cursor ->
             cursor.moveToNext() && cursor.getInt(0) != 0
         } ?: false
     }
@@ -274,7 +414,12 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
             syncStateFaultFor(false)?.let { throw it }
             localAddressBook().syncState
         }
+        reconcileCategoryProjection()
         val exact = destination ?: return true
+        if (heldIds.isNotEmpty()) {
+            Logger.log.info("Listing this address book from the start for ${heldIds.size} contact edit(s) held for label recovery")
+            return true
+        }
         if (stored != null && stored.contentEquals(marker(exact)))
             return false
         Logger.log.info("Listing this address book from the start, as it isn't marked complete")
@@ -283,6 +428,7 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
 
     @Throws(ContactsStorageException::class)
     override fun onReplayCompleted() {
+        releaseHeldRows()
         val exact = destination ?: return
         if (!destinationStillCurrent(exact)) {
             Logger.log.info("Not marking an address book whose generation changed during this run")
@@ -331,7 +477,24 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
     override fun processItem(item: Item) {
         val local = localCollection!!.findByFilename(item.uid)
 
-        if (local != null && !item.isDeleted && keepsLocalEditsOfThisRun && isDirty(local)) {
+        // A held edit takes the listed item's labels as its basis; the rules below then keep the edit itself.
+        if (local is LocalContact && !item.isDeleted && local.id?.let { it in heldIds } == true) {
+            val listed = Contact.fromReader(StringReader(String(item.content)), null).firstOrNull()
+            if (listed != null && !listed.group) {
+                local.replaceCategoryProjection(listed.categories)
+                heldIds -= local.id!!
+                listedUnusableIds -= local.id!!
+            } else
+                // Observed live but unusable (a group vCard, or no contact parsed): never released as absent.
+                listedUnusableIds += local.id!!
+        }
+
+        // An upload that skipped listing can echo on a later run. Reapplying that contact
+        // revision would clear the DIRTY flag that also queues its group membership changes.
+        if (local != null && !item.isDeleted &&
+                (keepsLocalEditsOfThisRun ||
+                        local is LocalContact && !discardsLocalChanges() && local.eTag == item.etag) &&
+                isDirty(local)) {
             Logger.log.info("Keeping a local change made during this listing for the next upload")
             // A locally edited group still takes the server's member list as its merge baseline.
             if (local is LocalGroup)
@@ -425,34 +588,149 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         override fun download(url: String, accepts: String): ByteArray? {
             val httpUrl = url.toHttpUrlOrNull()
 
+            // The URL comes from the contact, so it is never logged.
             if (httpUrl == null) {
-                Logger.log.log(Level.SEVERE, "Invalid external resource URL", url)
+                Logger.log.warning("Invalid external resource URL")
                 return null
             }
 
-            val host = httpUrl.host
-            if (host == null) {
-                Logger.log.log(Level.SEVERE, "External resource URL doesn't specify a host name", url)
-                return null
+            // Non-interactive: an unknown certificate fails at once rather than holding the sync for
+            // a user decision the call deadline cannot interrupt. No network logging: in debug
+            // builds it would buffer the whole body before the size check.
+            return HttpClient.Builder(context, interactiveCertificates = false, networkLogging = false)
+                    .setForeground(false).build().use { client ->
+                fetchBounded(client.okHttpClient, httpUrl)
             }
+        }
 
-            val resourceClient = HttpClient.Builder(context).setForeground(false).build().okHttpClient
+        companion object {
+            /** Largest external resource (contact photo) accepted; bigger bodies are dropped unread. */
+            const val MAX_RESOURCE_BYTES: Long = 5L * 1024 * 1024
 
-            try {
-                val response = resourceClient.newCall(Request.Builder()
-                        .get()
-                        .url(httpUrl)
-                        .build()).execute()
+            /** Deadline for the whole fetch, including any host check, connecting and reading the body. */
+            const val CALL_TIMEOUT_SECONDS: Long = 30
 
-                val body = response.body
-                if (body != null) {
-                    return body.bytes()
+            private const val READ_CHUNK_BYTES: Long = 8 * 1024
+
+            /**
+             * Fetches [url] with [client] and returns the body only for a 2xx response no larger than
+             * [maxBytes], fetched (host check included) within [callTimeoutMillis]. Anything else yields null.
+             *
+             * Unless [publicAddressesOnly] is false (tests against a local server only), the host must
+             * be public: see [PublicAddressDns]. Redirects are not followed, so no other host is reached.
+             */
+            @VisibleForTesting
+            internal fun fetchBounded(
+                    client: OkHttpClient,
+                    url: HttpUrl,
+                    maxBytes: Long = MAX_RESOURCE_BYTES,
+                    callTimeoutMillis: Long = TimeUnit.SECONDS.toMillis(CALL_TIMEOUT_SECONDS),
+                    publicAddressesOnly: Boolean = true
+            ): ByteArray? {
+                val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(callTimeoutMillis)
+                // A literal address is checked here too, because through a proxy no lookup happens.
+                if (publicAddressesOnly && isLocalLiteral(url.host)) {
+                    Logger.log.warning("External resource host is a local address, ignoring")
+                    return null
                 }
-            } catch (e: IOException) {
-                Logger.log.log(Level.SEVERE, "Couldn't download external resource", e)
+                // Through a proxy, OkHttp looks up only the proxy's name and the proxy resolves this
+                // host itself. Best effort: resolve it here first and refuse it unless every address
+                // is public. The proxy can still resolve it differently (split DNS, rebinding).
+                if (publicAddressesOnly && goesThroughProxy(client, url) &&
+                        !resolvesToPublicOnly(client.dns, url.host, callTimeoutMillis)) {
+                    Logger.log.warning("External resource host is local or could not be resolved in time, ignoring")
+                    return null
+                }
+                // The call gets only what is left of the budget.
+                val remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+                if (remainingMillis <= 0) {
+                    Logger.log.warning("External resource fetch ran out of time, ignoring")
+                    return null
+                }
+                val boundedClient = client.newBuilder()
+                        .callTimeout(remainingMillis, TimeUnit.MILLISECONDS)
+                        .followRedirects(false)
+                        .followSslRedirects(false)
+                        .apply { if (publicAddressesOnly) dns(PublicAddressDns(url.host, client.dns)) }
+                        .build()
+                try {
+                    boundedClient.newCall(Request.Builder()
+                            .get()
+                            .url(url)
+                            .build()).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            Logger.log.warning("External resource request failed with HTTP ${response.code}")
+                            return null
+                        }
+                        val body = response.body ?: return null
+                        if (body.contentLength() > maxBytes) {
+                            Logger.log.warning("External resource is too large (declared ${body.contentLength()} bytes), ignoring")
+                            return null
+                        }
+                        val source = body.source()
+                        val buffer = Buffer()
+                        while (buffer.size <= maxBytes) {
+                            if (source.read(buffer, READ_CHUNK_BYTES) == -1L)
+                                return buffer.readByteArray()
+                        }
+                        Logger.log.warning("External resource is larger than $maxBytes bytes, ignoring")
+                        return null
+                    }
+                } catch (e: IOException) {
+                    Logger.log.log(Level.SEVERE, "Couldn't download external resource", e)
+                }
+                return null
             }
 
-            return null
+            /**
+             * True when [host] resolves through [dns], within [timeoutMillis], to public addresses
+             * only. A lookup that is still running then is left to finish on its own thread.
+             */
+            private fun resolvesToPublicOnly(dns: Dns, host: String, timeoutMillis: Long): Boolean {
+                val lookup = FutureTask(Callable { PublicAddressDns(host, dns).lookup(host) })
+                Thread(lookup, "external-resource-lookup").apply { isDaemon = true }.start()
+                return try {
+                    lookup.get(timeoutMillis, TimeUnit.MILLISECONDS)
+                    true
+                } catch (e: TimeoutException) {
+                    lookup.cancel(true)
+                    false
+                } catch (e: ExecutionException) {   // not public, or not resolvable
+                    false
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    false
+                }
+            }
+
+            /** True unless [client] connects to [url] directly. */
+            private fun goesThroughProxy(client: OkHttpClient, url: HttpUrl): Boolean {
+                val proxies = client.proxy?.let { listOf(it) }
+                        ?: try { client.proxySelector.select(url.toUri()) } catch (e: Exception) { null }
+                        ?: return true
+                return proxies.any { it.type() != Proxy.Type.DIRECT }
+            }
+
+            private val IPV4_LITERAL = Regex("""\d{1,3}(\.\d{1,3}){3}""")
+
+            /**
+             * True when [host] is a literal IP address (as [HttpUrl] gives it) that is not public.
+             * Parsed without a lookup; other forms are left to [PublicAddressDns].
+             */
+            internal fun isLocalLiteral(host: String): Boolean {
+                val address = when {
+                    host.contains(':') ->   // HttpUrl only accepts valid IPv6 literals
+                        try { InetAddress.getByName(host) } catch (e: UnknownHostException) { return true }
+                    IPV4_LITERAL.matches(host) -> {
+                        val parts = host.split('.').map { it.toInt() }
+                        if (parts.any { it > 255 })
+                            return false
+                        InetAddress.getByAddress(ByteArray(4) { parts[it].toByte() })
+                    }
+                    else -> return false
+                }
+                return !PublicAddressDns.isPublic(address)
+            }
         }
     }
 

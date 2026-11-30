@@ -1,17 +1,17 @@
 # How Encryption Works
 
-SilentSuite uses end-to-end encryption (E2EE) so that your data is never readable by anyone except you -- not even the SilentSuite server.
+SilentSuite uses end-to-end encryption (E2EE) so that the content of your calendars, contacts, tasks and notes is never readable by anyone except you -- not even the SilentSuite server.
 
 ## The Basics
 
 - All encryption and decryption happens **on your device**.
 - Your password is used to derive encryption keys using **Argon2** (a memory-hard key derivation function designed to resist brute-force attacks).
 - Data is encrypted using **XChaCha20-Poly1305**, a modern authenticated encryption algorithm.
-- The server only ever stores and transmits **encrypted blobs**. It cannot decrypt them.
+- Your calendar, contact, task and note content reaches the server only as **encrypted blobs**. It cannot decrypt them.
 
 ## What's Encrypted
 
-Everything.
+All of your content:
 
 - Calendar event titles, dates, locations, descriptions, and reminders
 - Contact names, emails, phone numbers, addresses, and notes
@@ -26,13 +26,15 @@ The server knows:
 
 - That you have an account
 - How much encrypted data is stored
+- How many items each collection holds, and how often each one changes
 - When data was last synced
 
 The server **cannot** see:
 
 - The contents of any event, contact, task, or note
-- How many events, contacts, tasks, or notes you have (data is stored in encrypted collections, not individually)
-- Any plaintext whatsoever
+- The names of your calendars, address books, task lists, or notebooks
+
+Some account and sharing data is not encrypted: your username and email address, public keys, sign-up and last sign-in times, and who you share with. [What the server sees in Notes](./notes-server-sees.md) lists it in detail.
 
 ## What Happens If You Forget Your Password
 
@@ -42,6 +44,21 @@ We strongly recommend:
 
 - Using a password manager to store your account password
 - Writing down your password and storing it in a secure physical location
+
+## What a Signed-In Browser Keeps
+
+To decrypt your data, the web app needs your account's encryption key, so a signed-in browser holds that key and a sync token. The browser stores them without a password of their own. Anyone who copies them can open your account without knowing your password: for example, malware on your computer, someone who reads your browser profile or a backup of it, or a script running inside the app.
+
+Where the key is kept depends on how you signed in:
+
+- **"Keep me signed in on this device" off** (the default): the key stays in that browser tab only. Closing the tab removes it, although a browser's "restore tabs" feature can keep it for longer. A fresh tab asks for your password again; a duplicated tab, or one the app opens, may carry the sign-in over.
+- **"Keep me signed in on this device" on**, or a **self-hosted server**: the key stays in the browser's storage until you log out.
+
+Some things to know:
+
+- **Logging out** removes the key and your calendar, address book, task list and notebook names from this browser. It can't make a copy that someone took earlier useless.
+- **Changing your password** is meant to sign out your other sessions. If the app shows a warning afterwards, they may still be signed in. Your account's encryption key doesn't change, so data someone already copied stays readable to them.
+- On a shared or untrusted computer, leave "Keep me signed in" off and log out when you're done.
 
 ## The Etebase Protocol
 

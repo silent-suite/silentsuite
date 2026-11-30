@@ -1,5 +1,6 @@
 // @vitest-environment node
 import 'fake-indexeddb/auto'
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { _resetForTests as resetOfflineQueue, insertIfNoOutstanding, replay } from '@/app/lib/offline-queue'
 import { _resetForTests as resetDataCache } from '@/app/lib/data-cache'
@@ -83,9 +84,8 @@ describe('#744 the contact store saves through the captured record base', () => 
     useContactStore.setState({ contacts: [] } as any)
   })
 
-  async function shownSavedContact() {
+  async function shownSavedContact(vcard = contactVcard('vcard-uid-744', BASE_GIVEN)) {
     const probe = await makeSavedContact('')
-    const vcard = contactVcard('vcard-uid-744', BASE_GIVEN)
     const item = await probe.account.getCollectionManager().getItemManager(probe.collection).create({ mtime: 1 }, vcard)
     item.encryptedItem.__markSaved()
     const { account, collection } = probe
@@ -111,6 +111,23 @@ describe('#744 the contact store saves through the captured record base', () => 
 
   const isItemWrite = (method: string, path: string) => method === 'post' && /item\/(batch|transaction)$/.test(path)
   const isItemGet = (uid: string) => (method: string, path: string) => method === 'get' && path.endsWith(`item/${uid}`)
+
+  it('saves and favorites a known-revision contact with incomplete trailing-backslash components', async () => {
+    const slash = String.fromCharCode(92)
+    const source = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:incomplete-components', 'FN:John Public',
+      `N:Public;John;Q${slash}`, `ADR;TYPE=home:Box;Apt${slash}`, 'END:VCARD'].join('\r\n')
+    const { account, collection, item } = await shownSavedContact()
+    await item.setContent(source)
+    await account.getCollectionManager().getItemManager(collection).transaction([item])
+    useContactStore.getState().syncFromRemote([{ ...deserializeContact(source), id: item.uid, listId: collection.uid, revision: item.etag }])
+    await useContactStore.getState().updateContact(item.uid, { organization: 'Edited organization' })
+    await useContactStore.getState().setContactFavorite(item.uid, true)
+    const saved = (await serverText(account, collection, item.uid))!
+    expect(saved).toContain('ORG:Edited organization')
+    expect(saved).toContain('X-SILENTSUITE-FAVORITE:1')
+    expect(saved).toContain(`N:Public;John;Q${slash}${slash};;`)
+    expect(saved).toContain(`ADR;TYPE=home:Box;Apt${slash}${slash};;;;;`)
+  })
 
   it('#744 refuses an edit captured on R0 after this context cached acknowledged A, and A stays', async () => {
     const { account, collection, item } = await shownSavedContact()
@@ -158,6 +175,34 @@ describe('#744 the contact store saves through the captured record base', () => 
     expect(second.map((record) => [record.type, record.rev])).toEqual([['sealed-update', 2]])
     expect(stored(item.uid).favorite).toBe(false)
     expect(JSON.stringify(second)).not.toContain(BASE_GIVEN)
+  })
+
+  it.each([false, true])('handles old emoji wire with a changed revision: %s', async (changedRevision) => {
+    const golden = JSON.parse(readFileSync(new URL('../../../../../packages/core/fixtures/contact-preservation-old-emoji.json', import.meta.url), 'utf8'))
+    const vcard = Buffer.from(golden.utf8_wire_base64, 'base64').toString('utf8')
+    const { account, collection, item } = await shownSavedContact(vcard)
+    if (changedRevision) {
+      const peer = item._clone()
+      await peer.setContent(vcard)
+      await account.getCollectionManager().getItemManager(collection).transaction([peer])
+      useEtebaseStore.setState({ itemCache: new Map([[item.uid, peer]]) })
+    }
+    const before = server.transactions.length
+    const displayName = 'a'.repeat(70) + '🙂'
+    await useContactStore.getState().updateContact(item.uid, { organization: 'New organization', displayName })
+    const saved = (await serverText(account, collection, item.uid))!
+    if (changedRevision) {
+      expect(saved).toBe(vcard)
+      // The first conditional attempt is rejected; the unequal witness prevents a retry.
+      expect(server.transactions.length).toBe(before + 1)
+      expect(useContactStore.getState().contactSaveStates[item.uid]).toBe('refused')
+    } else {
+      expect(deserializeContact(saved).organization).toBe('New organization')
+      expect(deserializeContact(saved).displayName).toBe(displayName)
+      // Previously corrupted characters cannot be recovered, but are not discarded either.
+      expect(deserializeContact(saved).notes).toBe(deserializeContact(vcard).notes)
+      expect(stored(item.uid).revision).toBe((await account.getCollectionManager().getItemManager(collection).fetch(item.uid)).etag)
+    }
   })
 
   it('#744 saves consecutive own edits and favorites and pairs the saved revision', async () => {
@@ -230,6 +275,73 @@ describe('#744 the contact store saves through the captured record base', () => 
       .toEqual(['Newer org 744', null, 'refused'])
 
     expect(deserializeContact((await serverText(account, collection, item.uid))!).name.given).toBe(PEER_GIVEN)
+  })
+
+  const saveStateOf = (id: string) => useContactStore.getState().contactSaveStates[id]
+
+  it('saves a later edit at the last server record after an offline save was refused', async () => {
+    const { account, collection, item } = await shownSavedContact()
+    server.offline = true
+    await useContactStore.getState().updateContact(item.uid, { organization: 'Offline org 744' })
+    expect(saveStateOf(item.uid)).toBe('refused')
+    server.offline = false
+
+    await useContactStore.getState().updateContact(item.uid, { notes: 'Later note 744' })
+
+    const onServer = deserializeContact((await serverText(account, collection, item.uid))!)
+    expect([onServer.organization, onServer.notes, onServer.name.given]).toEqual(['Offline org 744', 'Later note 744', BASE_GIVEN])
+    const serverItem = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    expect([stored(item.uid).revision, saveStateOf(item.uid)]).toEqual([serverItem.etag, undefined])
+  })
+
+  it('chains two saves begun after a refusal so both reach the server', async () => {
+    const { account, collection, item } = await shownSavedContact()
+    server.offline = true
+    await useContactStore.getState().updateContact(item.uid, { organization: 'Offline org 744' })
+    server.offline = false
+    const firstWrite = server.holdNext(isItemWrite)
+
+    const first = useContactStore.getState().updateContact(item.uid, { notes: 'First note 744' })
+    await firstWrite.arrived
+    const second = useContactStore.getState().updateContact(item.uid, { title: 'Second title 744' })
+    firstWrite.release(false)
+    expect(await Promise.all([first, second])).toEqual([true, true])
+
+    const onServer = deserializeContact((await serverText(account, collection, item.uid))!)
+    expect([onServer.organization, onServer.notes, onServer.title]).toEqual(['Offline org 744', 'First note 744', 'Second title 744'])
+    expect(saveStateOf(item.uid)).toBeUndefined()
+  })
+
+  it('deletes a contact at the last server record after an offline save was refused', async () => {
+    const { account, collection, item } = await shownSavedContact()
+    server.offline = true
+    await useContactStore.getState().updateContact(item.uid, { organization: 'Offline org 744' })
+    expect(saveStateOf(item.uid)).toBe('refused')
+    server.offline = false
+
+    expect(await useContactStore.getState().deleteContact(item.uid)).toBe(true)
+
+    const serverItem = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    expect(serverItem.isDeleted).toBe(true)
+    expect([stored(item.uid), saveStateOf(item.uid)]).toEqual([undefined, undefined])
+  })
+
+  it('still refuses a later save and delete after a refusal when another device changed the contact', async () => {
+    const { account, collection, item } = await shownSavedContact()
+    server.offline = true
+    await useContactStore.getState().updateContact(item.uid, { organization: 'Offline org 744' })
+    server.offline = false
+    await peerWrites(account, collection, item, PEER_GIVEN)
+    const peerText = await serverText(account, collection, item.uid)
+
+    await useContactStore.getState().updateContact(item.uid, { notes: 'Later note 744' })
+    expect(saveStateOf(item.uid)).toBe('refused')
+    expect(await useContactStore.getState().deleteContact(item.uid)).toBe(false)
+
+    // The newer remote record is neither overwritten nor deleted.
+    expect(await serverText(account, collection, item.uid)).toBe(peerText)
+    expect(deserializeContact(peerText!).name.given).toBe(PEER_GIVEN)
+    expect([stored(item.uid).organization, stored(item.uid).notes]).toEqual(['Offline org 744', 'Later note 744'])
   })
 
   it('#744 never mutates or dispatches a contact save without an account fingerprint', async () => {
@@ -355,6 +467,42 @@ describe('#744 the contact store saves through the captured record base', () => 
     expect(await readAllRecords('silentsuite-offline-queue', 'mutations')).toEqual([])
     // The write carried the collection's main item as a dependency.
     expect(server.transactions.slice(sent).map((write) => write.deps?.map((dep: any) => dep.uid))).toEqual([[collection.uid]])
+  })
+
+  async function replayedFavoriteAfterRefusedEdit() {
+    const shown = await shownSavedContact()
+    server.offline = true
+    await useContactStore.getState().setContactFavorite(shown.item.uid, true)
+    await useContactStore.getState().updateContact(shown.item.uid, { organization: 'Offline org 744' })
+    expect(saveStateOf(shown.item.uid)).toBe('refused')
+    server.offline = false
+    await replayQueue()
+    expect(await serverFavorite(shown.account, shown.collection, shown.item.uid)).toBe(true)
+    expect(await readAllRecords('silentsuite-offline-queue', 'mutations')).toEqual([])
+    // The refused draft stays shown and refused until a later save carries it.
+    expect([stored(shown.item.uid).organization, stored(shown.item.uid).favorite, saveStateOf(shown.item.uid)]).toEqual(['Offline org 744', true, 'refused'])
+    return shown
+  }
+
+  it('saves a later edit after a queued favorite replayed over a refused edit', async () => {
+    const { account, collection, item } = await replayedFavoriteAfterRefusedEdit()
+
+    expect(await useContactStore.getState().updateContact(item.uid, { notes: 'Later note 744' })).toBe(true)
+
+    const onServer = deserializeContact((await serverText(account, collection, item.uid))!)
+    expect([onServer.favorite, onServer.organization, onServer.notes]).toEqual([true, 'Offline org 744', 'Later note 744'])
+    const serverItem = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    expect([stored(item.uid).revision, saveStateOf(item.uid)]).toEqual([serverItem.etag, undefined])
+  })
+
+  it('deletes a contact after a queued favorite replayed over a refused edit', async () => {
+    const { account, collection, item } = await replayedFavoriteAfterRefusedEdit()
+
+    expect(await useContactStore.getState().deleteContact(item.uid)).toBe(true)
+
+    const serverItem = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    expect(serverItem.isDeleted).toBe(true)
+    expect([stored(item.uid), saveStateOf(item.uid)]).toEqual([undefined, undefined])
   })
 
   it('#744 holds an offline favorite as base-changed and sends nothing when an unseen peer replaced its base', async () => {

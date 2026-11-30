@@ -2,13 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CheckCircle2, ChevronDown, ExternalLink, Loader2 } from 'lucide-react'
-import { parseVCalendar, parseICalDateValue } from '@silentsuite/core'
+import { resolveTimeZone, parseVCalendar, parseICalDateValue } from '@silentsuite/core'
 import type { VEvent } from '@silentsuite/core/utils/ical-parser'
 import FileDropZone from './FileDropZone'
 import ImportListSelector from './ImportListSelector'
-import { vEventToImportEvent } from './import-mappers'
+import GoogleImportButton from './GoogleImportButton'
+import MicrosoftImportButton from './MicrosoftImportButton'
+import { isProviderImportVEvent, vEventToImportEvent } from './import-mappers'
+import { importSourceKeys } from '@/app/lib/google-import/source-key'
+import { RECONCILE_FAILED_MESSAGE, serverImportSourceKeys } from '@/app/lib/google-import/reconcile'
+import type { GoogleCalendarImport } from '@/app/lib/google-import/importer'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { DEFAULT_CALENDAR_COLORS, useCalendarListStore } from '@/app/stores/use-calendar-list-store'
+import { useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import type { ImportIncompleteError } from '@/app/lib/import-outcome'
 
@@ -49,6 +55,34 @@ interface CalendarImportGroup {
   events: VEvent[]
   /** The calendar already created for this file, reused by a retry instead of creating another. */
   calendarId?: string
+  /** The provider this calendar was read from, rather than a file. */
+  provider?: ImportProviderLabel
+}
+
+type ImportProviderLabel = 'Google' | 'Microsoft'
+
+/** What the preview calls a calendar read from each provider. */
+const PROVIDER_CALENDAR: Record<ImportProviderLabel, string> = { Google: 'Google calendar', Microsoft: 'Outlook calendar' }
+
+function hasProviderUnits(groups: CalendarImportGroup[]): boolean {
+  return groups.some((group) => group.events.some(isProviderImportVEvent))
+}
+
+/**
+ * Provider units whose source is in `existing` are left out, so a re-import never writes one
+ * twice. File events pass through unchanged.
+ */
+function withoutImported(groups: CalendarImportGroup[], existing: ReadonlySet<string>): { groups: CalendarImportGroup[]; skipped: number } {
+  if (!hasProviderUnits(groups)) return { groups, skipped: 0 }
+  let skipped = 0
+  const kept = groups
+    .map((group) => {
+      const events = group.events.filter((event) => !(isProviderImportVEvent(event) && existing.has(event.sourceKey)))
+      skipped += group.events.length - events.length
+      return events.length === group.events.length ? group : { ...group, events }
+    })
+    .filter((group) => group.events.length > 0)
+  return { groups: kept, skipped }
 }
 
 type ImportMode = 'single' | 'separate'
@@ -88,13 +122,15 @@ function formatEventPreviewDate(dtstart: string, tzid?: string): string {
   // Timed: convert via parseICalDateValue so TZID is honoured
   try {
     const { date } = parseICalDateValue(dtstart, tzid)
+    const zone = tzid ? resolveTimeZone(tzid) : undefined
     return date.toLocaleString(undefined, {
+      ...(tzid && !zone ? { timeZone: 'UTC' } : {}),
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
-    })
+    }) + (tzid && !zone ? ' (time zone not recognised; UTC approximation)' : '')
   } catch {
     return dtstart
   }
@@ -125,11 +161,18 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
   const [importMode, setImportMode] = useState<ImportMode>('single')
   const [error, setError] = useState<string | null>(null)
   const [todoWarning, setTodoWarning] = useState<string | null>(null)
+  const [providerNotice, setProviderNotice] = useState<string | null>(null)
   const [isImporting, setIsImporting] = useState(false)
   const [importedCount, setImportedCount] = useState<number | null>(null)
   const [openAccordion, setOpenAccordion] = useState<string | null>(null)
   const importEvents = useCalendarStore((s) => s.importEvents)
-  const calendars = useCalendarListStore((s) => s.calendars)
+  const listedCalendars = useCalendarListStore((s) => s.calendars)
+  const managedCalendarIds = useManagedBirthdayCalendarIds()
+  // A managed Birthdays calendar is generated from contacts and is never an import target.
+  const calendars = useMemo(
+    () => listedCalendars.filter((calendar) => !managedCalendarIds.includes(calendar.id)),
+    [listedCalendars, managedCalendarIds],
+  )
   const defaultCalendarId = useCalendarListStore((s) => s.defaultCalendarId)
   const [selectedCalendarId, setSelectedCalendarId] = useState(defaultCalendarId)
   const createCollection = useEtebaseStore((s) => s.createCollection)
@@ -144,7 +187,11 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
   )
 
   useEffect(() => {
-    if (calendars.length === 0) return
+    if (calendars.length === 0) {
+      // No eligible calendar: never keep a managed (or vanished) default selected.
+      if (selectedCalendarId !== '') setSelectedCalendarId('')
+      return
+    }
     const fallbackId = calendars.some((cal) => cal.id === defaultCalendarId)
       ? defaultCalendarId
       : calendars[0]!.id
@@ -158,6 +205,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
     setGroups([])
     setImportedCount(null)
     setTodoWarning(null)
+    setProviderNotice(null)
 
     try {
       const parsedGroups: CalendarImportGroup[] = []
@@ -205,6 +253,30 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
     }
   }, [calendars])
 
+  const handleProviderLoaded = useCallback((provider: ImportProviderLabel, result: GoogleCalendarImport) => {
+    setError(null)
+    setImportedCount(null)
+    setTodoWarning(null)
+    const usedColors = new Set(calendars.map((calendar) => calendar.color))
+    const loaded: CalendarImportGroup[] = result.calendars.map((source, index) => {
+      const color = source.color
+        ?? DEFAULT_CALENDAR_COLORS.find((candidate) => !usedColors.has(candidate))
+        ?? DEFAULT_CALENDAR_COLORS[(calendars.length + index) % DEFAULT_CALENDAR_COLORS.length]
+        ?? '#10b981'
+      usedColors.add(color)
+      return { id: `${provider.toLowerCase()}-${index}`, fileName: `${provider} Calendar`, name: source.name, color, events: source.units, provider }
+    })
+    // A first look against what this device shows; the write re-checks against the server.
+    const { groups: pending, skipped } = withoutImported(loaded, importSourceKeys(useCalendarStore.getState().events))
+    const notes: string[] = []
+    if (skipped > 0) notes.push(`${skipped} already imported ${skipped === 1 ? 'entry was' : 'entries were'} skipped.`)
+    if (result.unreadable > 0) notes.push(`${result.unreadable} ${result.unreadable === 1 ? 'entry' : 'entries'} could not be read and ${result.unreadable === 1 ? 'was' : 'were'} not imported; importing from ${provider} again will retry ${result.unreadable === 1 ? 'it' : 'them'}.`)
+    if (pending.length === 0) notes.unshift(`Nothing new to import from ${provider}.`)
+    setProviderNotice(notes.length > 0 ? notes.join(' ') : null)
+    setImportMode(pending.length > 1 ? 'separate' : 'single')
+    setGroups(pending)
+  }, [calendars])
+
   const updateGroup = useCallback((id: string, updates: Partial<Pick<CalendarImportGroup, 'name' | 'color'>>) => {
     setGroups((current) => current.map((group) => group.id === id ? { ...group, ...updates } : group))
   }, [])
@@ -213,19 +285,37 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
     if (totalEvents === 0) return
     setIsImporting(true)
     setError(null)
+    let importGroups = groups
+    if (hasProviderUnits(groups)) {
+      // Read the server first: a save whose acknowledgement was lost is there, though not shown here.
+      const onServer = await serverImportSourceKeys('calendar')
+      if (!onServer) {
+        setError(RECONCILE_FAILED_MESSAGE)
+        setIsImporting(false)
+        return
+      }
+      const known = new Set([...importSourceKeys(useCalendarStore.getState().events), ...onServer])
+      importGroups = withoutImported(groups, known).groups
+    }
+    if (importGroups.length === 0) {
+      setGroups([])
+      setProviderNotice('Everything listed was already imported.')
+      setIsImporting(false)
+      return
+    }
     try {
       if (importMode === 'separate') {
         // One calendar per file, even when a retry leaves a single file. Files are imported in
-        // order; the first that is not fully acknowledged stops the run, and it and every later
-        // file stay listed with any calendar already created for them.
+        // order; an uncertain save stops later files. Definite per-event rejections stay
+        // listed for retry while the other files continue with their assigned calendars.
         let saved = 0
         let unsaved = 0
         let uncertain = false
         let unconfirmedCalendar: string | null = null
         let genericFailure = false
         const remaining: CalendarImportGroup[] = []
-        for (const group of groups) {
-          if (remaining.length > 0) {
+        for (const group of importGroups) {
+          if (unconfirmedCalendar || uncertain || genericFailure) {
             remaining.push(group)
             unsaved += group.events.length
             continue
@@ -267,8 +357,12 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
         return
       }
 
-      const allEvents = groups.flatMap((group) => group.events)
+      const allEvents = importGroups.flatMap((group) => group.events)
       try {
+        if (!selectedCalendarId) {
+          setError('Choose or create a calendar to import into.')
+          return
+        }
         const count = await importEvents(allEvents.map((event) => vEventToImportEvent(event, selectedCalendarId)))
         setImportedCount(count)
         onImportComplete(count)
@@ -277,7 +371,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
         // Keep only the original events that were not acknowledged, in their own files.
         const unsavedPositions = new Set(err.unsaved)
         let position = 0
-        const remaining = groups
+        const remaining = importGroups
           .map((group) => ({ ...group, events: group.events.filter(() => unsavedPositions.has(position++)) }))
           .filter((group) => group.events.length > 0)
         setGroups(remaining)
@@ -299,6 +393,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
     setGroups([])
     setError(null)
     setImportedCount(null)
+    setProviderNotice(null)
   }, [])
 
   return (
@@ -359,6 +454,14 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
 
       <FileDropZone accept=".ics" onFiles={handleFiles} disabled={isImporting} />
 
+      <GoogleImportButton kind="calendar" disabled={isImporting} onLoaded={(result) => handleProviderLoaded('Google', result)} onError={setError} />
+
+      <MicrosoftImportButton kind="calendar" disabled={isImporting} onLoaded={(result) => handleProviderLoaded('Microsoft', result)} onError={setError} />
+
+      {providerNotice && (
+        <p className="rounded-md bg-[rgb(var(--surface))] px-3 py-2 text-sm text-[rgb(var(--muted))]">{providerNotice}</p>
+      )}
+
       {error && (
         <p className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{error}</p>
       )}
@@ -369,8 +472,8 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
 
       {importedCount !== null && (
         <div className="flex flex-col items-center gap-3 rounded-lg bg-[rgb(var(--primary))]/10 p-6">
-          <CheckCircle2 className="h-10 w-10 text-[rgb(var(--primary))]" />
-          <p className="text-sm font-medium text-[rgb(var(--primary))]">
+          <CheckCircle2 className="h-10 w-10 text-[rgb(var(--primary-text))]" />
+          <p className="text-sm font-medium text-[rgb(var(--primary-text))]">
             {importedCount} events imported
           </p>
         </div>
@@ -381,7 +484,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
           <div className="space-y-3 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))]/50 p-3">
             <div>
               <p className="text-sm font-medium text-[rgb(var(--foreground))]">
-                {totalEvents} events found in {groups.length} file{groups.length !== 1 ? 's' : ''}
+                {totalEvents} events found in {groups.length} {groups[0]?.provider && groups.every((group) => group.provider === groups[0]!.provider) ? PROVIDER_CALENDAR[groups[0].provider] : 'file'}{groups.length !== 1 ? 's' : ''}
               </p>
               <p className="mt-1 text-xs text-[rgb(var(--muted))]">
                 Review the destination before importing. You can delete or clear calendars later from this page.
@@ -450,6 +553,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
                 {previewEvents.slice(0, 10).map(({ event, group }, i) => (
                   <div key={`${group.id}-${i}`} className="rounded-md px-3 py-2 text-sm hover:bg-[rgb(var(--surface))]">
                     <p className="text-[rgb(var(--foreground))]">{event.summary || 'Untitled Event'}</p>
+                    {event.importError && <p className="text-sm text-red-600 dark:text-red-400">{event.importError}</p>}
                     <p className="text-xs text-[rgb(var(--muted))]">
                       {formatEventPreviewDate(event.dtstart, event.dtstartParams?.['TZID'])}
                       {groups.length > 1 ? ` - ${group.fileName}` : ''}
@@ -470,7 +574,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
               type="button"
               onClick={handleImport}
               disabled={isImporting}
-              className="inline-flex items-center gap-2 rounded-lg bg-[rgb(var(--primary))] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[rgb(var(--primary-hover))] disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-lg bg-[rgb(var(--primary-strong))] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[rgb(var(--primary-strong-hover))] disabled:opacity-50"
             >
               {isImporting && <Loader2 className="h-4 w-4 animate-spin" />}
               {isImporting

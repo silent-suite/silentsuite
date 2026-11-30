@@ -23,6 +23,28 @@ function toEtebaseItemMeta(meta: ItemMeta): ItemMeta {
   return next;
 }
 
+/** An item's stored metadata is not a map of fields, so a save cannot merge into it. */
+class ItemMetaNotAMapError extends Error {
+  constructor() {
+    super('Item metadata is not a map');
+    this.name = 'ItemMetaNotAMapError';
+  }
+}
+
+/**
+ * `meta` merged over the item's current metadata, so fields other clients
+ * wrote (e.g. EteSync Notes) survive. Metadata that is not a plain map (a
+ * string, a list, an object with a foreign prototype) refuses the save, the
+ * same way note moves refuse it, instead of spreading it into index keys.
+ * Metadata that decodes to null or undefined holds no fields.
+ */
+function mergedItemMeta(current: unknown, meta: ItemMeta): ItemMeta {
+  if (current == null) return toEtebaseItemMeta(meta);
+  const prototype = typeof current === 'object' ? Object.getPrototypeOf(current) : undefined;
+  if (prototype !== Object.prototype && prototype !== null) throw new ItemMetaNotAMapError();
+  return toEtebaseItemMeta({ ...(current as ItemMeta), ...meta });
+}
+
 export interface ItemListResponse {
   items: Etebase.Item[];
   stoken: string | null;
@@ -129,15 +151,18 @@ export async function updateCollectionMeta(
 }
 
 /**
- * Mark a collection deleted and upload the tombstone.
+ * Upload a tombstone for a collection. The delete is made on a copy, so a
+ * refused or failed upload leaves the caller's collection as it was and a
+ * later metadata edit can't carry the delete with it.
  */
 export async function deleteCollection(
   account: Etebase.Account,
   collection: Etebase.Collection,
 ): Promise<void> {
   const collectionManager = account.getCollectionManager();
-  (collection as any).delete();
-  await collectionManager.upload(collection);
+  const tombstone = collectionManager.cacheLoad(collectionManager.cacheSave(collection));
+  (tombstone as any).delete();
+  await collectionManager.upload(tombstone);
 }
 
 /**
@@ -151,14 +176,19 @@ export async function createItem(
 ): Promise<Etebase.Item> {
   const collectionManager = account.getCollectionManager();
   const itemManager = collectionManager.getItemManager(collection);
+  const item = await prepareItem(itemManager, content, meta);
+  await itemManager.batch([item]);
+  return item;
+}
+
+async function prepareItem(itemManager: Etebase.ItemManager, content: string, meta?: ItemMeta): Promise<Etebase.Item> {
   const item = await itemManager.create(toEtebaseItemMeta(meta ?? {}), content);
-  // Ensure meta.name is set for bridge/EteSync compatibility
+  // Ensure meta.name is set for bridge/EteSync compatibility.
   const itemMeta = item.getMeta();
   if (!itemMeta.name) {
     itemMeta.name = item.uid;
     item.setMeta(itemMeta);
   }
-  await itemManager.batch([item]);
   return item;
 }
 
@@ -196,8 +226,7 @@ export async function updateItem(
   const itemManager = collectionManager.getItemManager(collection);
   if (meta) {
     // Merge so metadata written by other clients (e.g. EteSync Notes) survives.
-    const currentMeta: ItemMeta = item.getMeta?.() ?? {};
-    await item.setMeta(toEtebaseItemMeta({ ...currentMeta, ...meta }));
+    await item.setMeta(mergedItemMeta(item.getMeta?.(), meta));
   }
   await item.setContent(content);
   await itemManager.batch([item]);
@@ -258,8 +287,7 @@ export async function updateItemIfUnchanged(
   const clone = (item as any)._clone() as Etebase.Item;
   (clone as any).encryptedItem.lastEtag = options.etagOverride ?? (item as any).encryptedItem.lastEtag;
   if (meta) {
-    const currentMeta: ItemMeta = clone.getMeta?.() ?? {};
-    await clone.setMeta(toEtebaseItemMeta({ ...currentMeta, ...meta }));
+    await clone.setMeta(mergedItemMeta(clone.getMeta?.(), meta));
   }
   await clone.setContent(content);
   options.beforeDispatch?.();
@@ -270,6 +298,68 @@ export async function updateItemIfUnchanged(
     throw err;
   }
   return { kind: 'saved', item: clone, etag: (clone as any).encryptedItem.lastEtag };
+}
+
+export interface ScopedCalendarItems {
+  master: Etebase.Item;
+  copy: Etebase.Item;
+  baseRevision: string;
+}
+
+type SavedScopedCalendarItems = { kind: 'saved'; master: Etebase.Item; copy: Etebase.Item };
+
+/** Prepare both items without mutating the cached master, using the revision shown to the editor. */
+export async function prepareScopedCalendarItems(
+  account: Etebase.Account,
+  collection: Etebase.Collection,
+  item: Etebase.Item,
+  baseRevision: string,
+  masterContent: string,
+  copyContent: string,
+): Promise<ScopedCalendarItems> {
+  const itemManager = account.getCollectionManager().getItemManager(collection);
+  const master = (item as any)._clone() as Etebase.Item;
+  (master as any).encryptedItem.lastEtag = baseRevision;
+  await master.setContent(masterContent);
+  const copy = await prepareItem(itemManager, copyContent);
+  return { master, copy, baseRevision };
+}
+
+/** Commit a series edit and its additional event together within the source calendar. */
+export async function commitScopedCalendarItems(
+  account: Etebase.Account,
+  collection: Etebase.Collection,
+  attempt: ScopedCalendarItems,
+): Promise<SavedScopedCalendarItems | { kind: 'conflict' | 'refused' | 'unconfirmed' }> {
+  const itemManager = account.getCollectionManager().getItemManager(collection);
+  const { master, copy } = attempt;
+  try {
+    await itemManager.transaction([master, copy]);
+    return { kind: 'saved', master, copy };
+  } catch (err) {
+    if (isConflictError(err)) return { kind: 'conflict' };
+    if (err instanceof Etebase.PermissionDeniedError || err instanceof Etebase.UnauthorizedError
+      || err instanceof Etebase.NotFoundError) return { kind: 'refused' };
+    return { kind: 'unconfirmed' };
+  }
+}
+
+/** An uncertain attempt can be retried with these same items only if its starting state still holds. */
+export async function reconcileScopedCalendarItems(
+  account: Etebase.Account,
+  collection: Etebase.Collection,
+  attempt: ScopedCalendarItems,
+): Promise<SavedScopedCalendarItems | { kind: 'retry' | 'unconfirmed' }> {
+  const [master, copy] = await Promise.all([
+    fetchItemFresh(account, collection, attempt.master.uid),
+    fetchItemFresh(account, collection, attempt.copy.uid),
+  ]);
+  if (master && !master.isDeleted && master.etag === attempt.master.etag
+    && copy && !copy.isDeleted && copy.etag === attempt.copy.etag) return { kind: 'saved', master, copy };
+  if (master && !master.isDeleted && savedRevisionOf(master) === attempt.baseRevision && copy === null) {
+    return { kind: 'retry' };
+  }
+  return { kind: 'unconfirmed' };
 }
 
 export type ConditionalDeleteResult = { kind: 'deleted' } | { kind: 'conflict' };
@@ -334,17 +424,4 @@ export async function deleteItem(
   const itemManager = collectionManager.getItemManager(collection);
   item.delete();
   await itemManager.batch([item]);
-}
-
-/**
- * Upload a batch of items at once.
- */
-export async function batchUpload(
-  account: Etebase.Account,
-  collection: Etebase.Collection,
-  items: Etebase.Item[],
-): Promise<void> {
-  const collectionManager = account.getCollectionManager();
-  const itemManager = collectionManager.getItemManager(collection);
-  await itemManager.batch(items);
 }

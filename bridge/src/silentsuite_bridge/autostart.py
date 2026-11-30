@@ -4,7 +4,7 @@ Installs/removes auto-start entries so the bridge starts
 when the system boots:
 - Linux: systemd user service
 - macOS: launchd agent
-- Windows: startup registry entry
+- Windows: startup registry entry (starts the bridge with --background)
 
 Auto-start entries execute the bridge with a clean environment, so the
 listener profile that was explicitly configured through
@@ -18,6 +18,7 @@ Usage:
     silentsuite-bridge --remove-autostart
 """
 
+import getpass
 import logging
 import os
 import plistlib
@@ -223,14 +224,14 @@ def install_autostart_linux() -> int:
 
     logger.info("Installed systemd service")
 
-    # Enable and start the service
+    # Restart also replaces an already-running executable after installation.
     ok = _run_reported(["systemctl", "--user", "daemon-reload"], "systemctl daemon-reload")
     ok = _run_reported(["systemctl", "--user", "enable", SYSTEMD_UNIT], "systemctl enable") and ok
-    ok = _run_reported(["systemctl", "--user", "start", SYSTEMD_UNIT], "systemctl start") and ok
+    ok = _run_reported(["systemctl", "--user", "restart", SYSTEMD_UNIT], "systemctl restart") and ok
 
     print(f"Auto-start installed: {service_path}")
     if ok:
-        print("systemd accepted the enable/start request.")
+        print("systemd accepted the enable/restart request.")
     else:
         print("The service file is installed, but systemd reported a failure; the bridge is not confirmed running.")
     print("Check status: systemctl --user status silentsuite-bridge")
@@ -244,24 +245,40 @@ def _enable_linger() -> None:
     # systemd user units don't survive reboot unless the user has lingering enabled.
     # Try it non-interactively with sudo -n; if that needs a password we just tell
     # the user how to run it themselves. This is best-effort — the service still
-    # works for the current session either way.
+    # works for the current session either way, so a missing loginctl or sudo
+    # (or an unknown user name) only changes the hint, never the result.
     user = os.environ.get("USER", "")
-    linger_check = subprocess.run(
-        ["loginctl", "show-user", user, "--property=Linger"],
-        check=False, capture_output=True,
-    )
-    if b"Linger=yes" in linger_check.stdout:
+    if not user:
+        try:
+            user = getpass.getuser()
+        except Exception:
+            user = ""
+    if not user:
+        _print_linger_hint("$USER")
         return
-    r = subprocess.run(
-        ["sudo", "-n", "loginctl", "enable-linger", user],
-        check=False, capture_output=True,
-    )
-    if r.returncode == 0:
+    try:
+        linger_check = subprocess.run(
+            ["loginctl", "show-user", user, "--property=Linger"],
+            check=False, capture_output=True,
+        )
+        if b"Linger=yes" in linger_check.stdout:
+            return
+        r = subprocess.run(
+            ["sudo", "-n", "loginctl", "enable-linger", user],
+            check=False, capture_output=True,
+        )
+    except OSError:
+        r = None
+    if r is not None and r.returncode == 0:
         print(f"Enabled linger for {user} so the bridge survives logout/reboot.")
     else:
-        print("")
-        print("Note: to keep the bridge running after logout/reboot, run:")
-        print(f"  sudo loginctl enable-linger {user}")
+        _print_linger_hint(user)
+
+
+def _print_linger_hint(user: str) -> None:
+    print("")
+    print("Note: to keep the bridge running after logout/reboot, run:")
+    print(f"  sudo loginctl enable-linger {user}")
 
 
 def remove_autostart_linux() -> int:
@@ -614,7 +631,11 @@ def install_autostart_windows() -> int:
         print("Error: winreg not available (not on Windows)", file=sys.stderr)
         return 1
 
-    binary_cmd = render_windows_command(_get_binary_path())
+    # --background makes the sign-in start windowless; without it the console
+    # window opened at sign-in stops the bridge when the user closes it.
+    from .windows_background import BACKGROUND_FLAG
+
+    binary_cmd = render_windows_command(_get_binary_path() + [BACKGROUND_FLAG])
 
     try:
         key = winreg.OpenKey(
@@ -633,7 +654,8 @@ def install_autostart_windows() -> int:
 
     logger.info("Installed Windows startup entry")
     print("Auto-start installed (Windows Registry).")
-    print("Bridge will start at your next sign-in.")
+    print("Bridge will start in the background at your next sign-in.")
+    print("To start it now without waiting for sign-in, run: silentsuite-bridge --background")
     return 0
 
 

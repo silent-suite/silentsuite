@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslations } from 'next-intl'
 import {
   Search, ArrowLeft, Phone, Mail, MapPin, Building2, Cake,
@@ -18,6 +19,7 @@ import {
 } from '@/app/stores/use-contact-store'
 import { useContactListStore } from '@/app/stores/use-contact-list-store'
 import { useDomainInitializing } from '@/app/hooks/use-domain-initializing'
+import { isSnapshotApplied, useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { ContactsEmptyState, SearchEmptyState, ContactDetailEmptyState } from '@/app/components/empty-state'
@@ -26,6 +28,7 @@ import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { useFocusTrap } from '@/app/lib/use-focus-trap'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { canWriteCollection, defaultWritableListId } from '@/app/lib/collection-access'
 import type { Contact } from '@silentsuite/core'
 
 // ── Helpers ──
@@ -53,10 +56,25 @@ function nameColor(name: string): string {
   return colors[Math.abs(hash) % colors.length]!
 }
 
+// Family name, then given name, then display name, so "Dr. Ada Lovelace" files under L.
+// A contact without a family name files under its given name, or else its display name.
 function sortContacts(contacts: Contact[]): Contact[] {
-  return [...contacts].sort((a, b) =>
-    a.displayName.localeCompare(b.displayName, undefined, { sensitivity: 'base' }),
-  )
+  const keys = (c: Contact) => {
+    const family = c.name.family.trim()
+    const given = c.name.given.trim()
+    const display = c.displayName.trim()
+    return [family || given || display, family ? given : '', display]
+  }
+  const compare = (x: string, y: string) => x.localeCompare(y, undefined, { sensitivity: 'base' })
+  return [...contacts].sort((a, b) => {
+    const ka = keys(a)
+    const kb = keys(b)
+    for (let i = 0; i < ka.length; i++) {
+      const order = compare(ka[i]!, kb[i]!)
+      if (order !== 0) return order
+    }
+    return 0
+  })
 }
 
 const INPUT_CLASS =
@@ -94,6 +112,10 @@ async function processContactPhoto(file: File): Promise<string> {
 
 // ── ContactAvatar ──
 
+function isEmbeddedPhoto(photoUrl: Contact['photoUrl']): photoUrl is string {
+  return !!photoUrl && /^(data:image\/|blob:)/i.test(photoUrl)
+}
+
 function ContactAvatar({
   contact,
   size = 'md',
@@ -109,11 +131,12 @@ function ContactAvatar({
     lg: 'h-20 w-20 text-2xl',
   }
 
-  if (contact.photoUrl) {
+  if (isEmbeddedPhoto(contact.photoUrl)) {
     return (
       <img
         src={contact.photoUrl}
         alt={contact.displayName}
+        referrerPolicy="no-referrer"
         className={`${sizeClasses[size]} shrink-0 rounded-full object-cover ${className}`}
       />
     )
@@ -205,7 +228,7 @@ function ContactListItem({
       <button type="button" onClick={onSelect} className="flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left">
         <ContactAvatar contact={contact} size="sm" />
         <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium text-[rgb(var(--foreground))]">
+        <div className="line-clamp-2 break-words text-sm font-medium text-[rgb(var(--foreground))]">
           {contact.displayName}
         </div>
         <div className="truncate text-xs text-[rgb(var(--muted))]">
@@ -262,6 +285,7 @@ function ContactForm({
   onSaved: (id: string) => void
 }) {
   const createContact = useContactStore((s) => s.createContact)
+  const canWriteAccount = useAuthStore((s) => s.canWrite())
   const contactLists = useContactListStore((s) => s.lists)
   const activeListId = useContactListStore((s) => s.activeListId)
   const photoInputRef = useRef<HTMLInputElement>(null)
@@ -281,13 +305,18 @@ function ContactForm({
     return () => document.removeEventListener('keydown', handler)
   }, [onClose])
 
-  const defaultListId = useMemo(() => {
-    if (activeListId !== 'all' && contactLists.some((list) => list.id === activeListId)) return activeListId
-    const visible = contactLists.filter(l => l.visible)
-    return visible.length === 1 ? visible[0]!.id : 'default'
-  }, [activeListId, contactLists])
+  // Only address books the account may write to are offered, and the default is one of them.
+  const writableLists = useMemo(() => contactLists.filter(canWriteCollection), [contactLists])
+  const defaultListId = useMemo(() => defaultWritableListId(contactLists, activeListId), [activeListId, contactLists])
 
   const [selectedListId, setSelectedListId] = useState(defaultListId)
+  const listWritable = writableLists.some((list) => list.id === selectedListId)
+  const canWrite = canWriteAccount && listWritable
+
+  useEffect(() => {
+    if (!defaultListId || writableLists.some((list) => list.id === selectedListId)) return
+    setSelectedListId(defaultListId)
+  }, [writableLists, defaultListId, selectedListId])
   const [given, setGiven] = useState('')
   const [family, setFamily] = useState('')
   const [prefix, setPrefix] = useState('')
@@ -322,6 +351,7 @@ function ContactForm({
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault()
+      if (!canWrite) return
       const displayName = [given, family].filter(Boolean).join(' ') || 'Unnamed Contact'
       let contact
       try {
@@ -346,7 +376,7 @@ function ContactForm({
       }
       onSaved(contact.id)
     },
-    [given, family, prefix, suffix, phones, emails, addresses, organization, title, birthday, notes, photoUrl, categories, selectedListId, createContact, onSaved],
+    [canWrite, given, family, prefix, suffix, phones, emails, addresses, organization, title, birthday, notes, photoUrl, categories, selectedListId, createContact, onSaved],
   )
 
   // Validate name on blur — show error if both given and family are empty
@@ -361,7 +391,11 @@ function ContactForm({
     if (given.trim() || family.trim()) setNameError(false)
   }, [given, family])
 
-  return (
+  if (typeof document === 'undefined') return null
+
+  // Rendered into the body: the page's `main` is its own stacking context, so
+  // inside it the form painted under the bottom nav and the nav stayed tappable.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-start md:p-4 md:pt-16">
       {/* Backdrop */}
       <div className="fixed inset-0" aria-hidden="true" onClick={onClose} />
@@ -370,7 +404,7 @@ function ContactForm({
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[rgb(var(--border))] md:hidden" />
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-lg font-semibold text-[rgb(var(--foreground))]">New Contact</h3>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors" aria-label="Close">
+          <button type="button" onClick={onClose} className="rounded-lg p-2 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors" aria-label="Close">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -382,7 +416,7 @@ function ContactForm({
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
-              className="group relative flex h-20 w-20 items-center justify-center rounded-full bg-emerald-600 text-2xl font-semibold text-white transition-opacity"
+              className="group relative flex h-20 w-20 items-center justify-center rounded-full bg-emerald-700 text-2xl font-semibold text-white transition-opacity"
               aria-label="Add photo"
             >
               {photoUrl ? (
@@ -431,11 +465,11 @@ function ContactForm({
                 aria-describedby={nameError ? 'name-error' : undefined}
                 className={INPUT_CLASS}
               />
-              {nameError && (
-                <p id="name-error" role="alert" className="mt-1 text-xs text-red-400">
-                  At least one name field is required.
-                </p>
-              )}
+              {/* The error line keeps its space while hidden. Showing it on blur used to push the
+                  form down mid-tap, so the first tap on "+ Add phone" could land beside the button. */}
+              <p id="name-error" role="alert" className="mt-1 min-h-4 text-xs text-red-400">
+                {nameError ? 'At least one name field is required.' : null}
+              </p>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <input value={prefix} onChange={(e) => setPrefix(e.target.value)} placeholder="Prefix (e.g. Dr.)" className={INPUT_CLASS} />
@@ -451,7 +485,7 @@ function ContactForm({
                 <TypeSelector value={p.type} options={PHONE_TYPES} onChange={(t) => { const next = [...phones]; next[i] = { ...p, type: t }; setPhones(next) }} />
                 <input value={p.value} onChange={(e) => { const next = [...phones]; next[i] = { ...p, value: e.target.value }; setPhones(next) }} placeholder="Phone number" className={INPUT_CLASS} />
                 {phones.length > 1 && (
-                  <button type="button" onClick={() => setPhones(phones.filter((_, j) => j !== i))} className="shrink-0 rounded p-1 text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove phone">
+                  <button type="button" onClick={() => setPhones(phones.filter((_, j) => j !== i))} className="shrink-0 rounded p-1 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove phone">
                     <X className="h-4 w-4" />
                   </button>
                 )}
@@ -470,7 +504,7 @@ function ContactForm({
                 <TypeSelector value={em.type} options={EMAIL_TYPES} onChange={(t) => { const next = [...emails]; next[i] = { ...em, type: t }; setEmails(next) }} />
                 <input value={em.value} onChange={(e) => { const next = [...emails]; next[i] = { ...em, value: e.target.value }; setEmails(next) }} placeholder="Email address" className={INPUT_CLASS} />
                 {emails.length > 1 && (
-                  <button type="button" onClick={() => setEmails(emails.filter((_, j) => j !== i))} className="shrink-0 rounded p-1 text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove email">
+                  <button type="button" onClick={() => setEmails(emails.filter((_, j) => j !== i))} className="shrink-0 rounded p-1 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove email">
                     <X className="h-4 w-4" />
                   </button>
                 )}
@@ -488,7 +522,7 @@ function ContactForm({
               <div key={i} className="space-y-1.5 rounded-md border border-[rgb(var(--border))] p-2">
                 <div className="flex items-center justify-between">
                   <TypeSelector value={a.type} options={ADDRESS_TYPES} onChange={(t) => { const next = [...addresses]; next[i] = { ...a, type: t }; setAddresses(next) }} />
-                  <button type="button" onClick={() => setAddresses(addresses.filter((_, j) => j !== i))} className="rounded p-1 text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove address">
+                  <button type="button" onClick={() => setAddresses(addresses.filter((_, j) => j !== i))} className="rounded p-1 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove address">
                     <X className="h-4 w-4" />
                   </button>
                 </div>
@@ -521,7 +555,7 @@ function ContactForm({
             <div className="flex items-center gap-3">
               <BookUser className="h-4 w-4 shrink-0 text-[rgb(var(--muted))]" />
               <div className="flex flex-wrap gap-1.5">
-                {contactLists.map((list) => (
+                {writableLists.map((list) => (
                   <button
                     key={list.id}
                     type="button"
@@ -547,7 +581,7 @@ function ContactForm({
           {/* Birthday & Notes */}
           <fieldset className="space-y-2">
             <legend className="text-xs font-medium uppercase tracking-wide text-[rgb(var(--muted))]">Personal</legend>
-            <input type="date" value={birthday} onChange={(e) => setBirthday(e.target.value)} aria-label="Birthday" className={INPUT_CLASS} />
+            <BirthdayInput value={birthday} onChange={setBirthday} onYearlessCleared={() => setBirthday('')} />
             <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes" aria-label="Notes" rows={3} className={`${INPUT_CLASS} resize-none`} />
           </fieldset>
 
@@ -569,15 +603,17 @@ function ContactForm({
             </button>
             <button
               type="submit"
-              disabled={!given.trim() && !family.trim()}
-              className="flex-1 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors md:flex-initial"
+              disabled={(!given.trim() && !family.trim()) || !canWrite}
+              className="flex-1 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors md:flex-initial"
+              title={!canWriteAccount ? 'Subscription required' : !listWritable ? 'This address book is read-only' : undefined}
             >
               Save Contact
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -684,7 +720,92 @@ function EditableField({
   )
 }
 
+const YEARLESS_BIRTHDAY = /^--(\d{2})-?(\d{2})$/
+// A leap year, so a yearless 29 February still shows in the date picker.
+const NO_YEAR_PICKER_YEAR = '2000'
+
+/**
+ * Birthday as the contact model holds it: `YYYY-MM-DD`, or `--MM-DD` when "No year"
+ * is ticked. The picker needs some year, so a yearless birthday shows in 2000; that
+ * year is never saved. Turning "No year" off clears the picker rather than keeping
+ * 2000, and any other stored value stays as it is until a date is picked.
+ */
+function BirthdayInput({ value, onChange, onDateBlur, onYearlessCleared }: {
+  value: string
+  onChange: (value: string, fromCheckbox: boolean) => void
+  onDateBlur?: () => void
+  /** "No year" was turned off on a yearless birthday, so the picker is now empty. */
+  onYearlessCleared?: () => void
+}) {
+  const yearless = YEARLESS_BIRTHDAY.exec(value)
+  const [noYear, setNoYear] = useState(!!yearless)
+  useEffect(() => {
+    if (value) setNoYear(YEARLESS_BIRTHDAY.test(value))
+  }, [value])
+  const dateValue = yearless ? (noYear ? `${NO_YEAR_PICKER_YEAR}-${yearless[1]}-${yearless[2]}` : '') : value
+  const toValue = (date: string, withoutYear: boolean) => (date && withoutYear ? `--${date.slice(5)}` : date)
+
+  return (
+    <div className="flex items-center gap-3">
+      <input
+        type="date"
+        value={dateValue}
+        onChange={(e) => onChange(toValue(e.target.value, noYear), false)}
+        onBlur={onDateBlur}
+        aria-label="Birthday"
+        className={INPUT_CLASS}
+      />
+      <label className="flex shrink-0 items-center gap-1.5 text-xs text-[rgb(var(--muted))]">
+        <input
+          type="checkbox"
+          checked={noYear}
+          onChange={(e) => {
+            const withoutYear = e.target.checked
+            setNoYear(withoutYear)
+            // A yearless birthday has no year to restore: the picker clears, a
+            // draft follows it (onYearlessCleared), the editor waits for a date.
+            if (yearless && !withoutYear) onYearlessCleared?.()
+            else if (!yearless && /^\d{4}-\d{2}-\d{2}$/.test(value)) onChange(toValue(value, withoutYear), true)
+          }}
+        />
+        No year
+      </label>
+    </div>
+  )
+}
+
+/** The detail editor's birthday: a picked date saves on blur, "No year" at once. */
+function EditableBirthday({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [localValue, setLocalValue] = useState(value)
+  useEffect(() => {
+    setLocalValue(value)
+  }, [value])
+
+  return (
+    <BirthdayInput
+      value={localValue}
+      onChange={(next, fromCheckbox) => {
+        setLocalValue(next)
+        if (fromCheckbox && next !== value) onChange(next)
+      }}
+      onDateBlur={() => {
+        if (localValue !== value) onChange(localValue)
+      }}
+    />
+  )
+}
+
 // ── ContactDetail (with edit + delete) ──
+
+/**
+ * Read from the stores when a save is dispatched, not from a render, so a save
+ * that completes after the address book turned read-only (a photo still being
+ * processed) is dropped.
+ */
+function canWriteContactBookNow(listId: string | undefined): boolean {
+  return useAuthStore.getState().canWrite()
+    && canWriteCollection(useContactListStore.getState().lists.find((list) => list.id === listId))
+}
 
 function ContactDetail({
   contact,
@@ -696,13 +817,21 @@ function ContactDetail({
   /** Called with the deleted contact's id, only once the server accepted the delete. */
   onDeleted: (id: string) => void
 }) {
-  const updateContact = useContactStore((s) => s.updateContact)
+  const saveContact = useContactStore((s) => s.updateContact)
   const deleteContact = useContactStore((s) => s.deleteContact)
   const setContactFavorite = useContactStore((s) => s.setContactFavorite)
   const canFavorite = useContactStore((s) => s.canWriteContact(contact))
   // A refused draft stays visible here, marked Not saved (#744 §10).
   const saveState = useContactStore((s) => s.contactSaveStates[contact.id])
-  const canWrite = useAuthStore((s) => s.canWrite())
+  const canWriteAccount = useAuthStore((s) => s.canWrite())
+  // A contact in an address book shared read-only is read-only, as when the subscription has ended.
+  const bookWritable = useContactListStore((s) => canWriteCollection(s.lists.find((list) => list.id === contact.listId)))
+  const canWrite = canWriteAccount && bookWritable
+  // Every edit below goes through here, so an editor left open when the share turns read-only saves nothing.
+  const updateContact = useCallback(
+    (id: string, patch: Partial<Contact>) => (canWriteContactBookNow(contact.listId) ? saveContact(id, patch) : Promise.resolve(false)),
+    [contact.listId, saveContact],
+  )
   const photoInputRef = useRef<HTMLInputElement>(null)
   const [editing, setEditing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -773,6 +902,7 @@ function ContactDetail({
   // Not optimistic: the detail stays until the server accepts the delete.
   const handleDeleteConfirmed = useCallback(async () => {
     setConfirmDelete(false)
+    if (!canWrite) return
     let deleted = false
     try {
       deleted = await deleteContact(contact.id)
@@ -782,7 +912,7 @@ function ContactDetail({
     // A draft begun while the delete was in flight keeps its contact, so this detail stays open on it (#744).
     const kept = useContactStore.getState().contacts.some((entry) => entry.id === contact.id)
     if (deleted && mountedRef.current && !kept) onDeleted(contact.id)
-  }, [contact.id, deleteContact, onDeleted])
+  }, [canWrite, contact.id, deleteContact, onDeleted])
 
   const saveNotice = saveState === 'refused'
     ? <span role="status" className="px-1 text-xs text-amber-500">Not saved</span>
@@ -850,18 +980,20 @@ function ContactDetail({
     [contact.id, contact.addresses, updateContact],
   )
 
-  const deleteConfirmDialog = confirmDelete ? (
+  // In the body so it paints above the bottom nav.
+  const deleteConfirmDialog = confirmDelete && typeof document !== 'undefined' ? createPortal(
     <ConfirmDialog
       title="Delete contact?"
       message={`"${contact.displayName}" will be permanently deleted along with all their information.`}
       confirmLabel="Delete contact"
       onConfirm={handleDeleteConfirmed}
       onCancel={() => setConfirmDelete(false)}
-    />
+    />,
+    document.body,
   ) : null
 
   // ── Read-only view ──
-  if (!editing) {
+  if (!editing || !canWrite) {
     return (
       <div className="flex h-full flex-col overflow-y-auto">
         <div className="flex items-center justify-between md:justify-end">
@@ -889,7 +1021,7 @@ function ContactDetail({
                 <button
                   type="button"
                   onClick={() => setEditing(true)}
-                  className="rounded p-1.5 text-[rgb(var(--muted))] hover:text-emerald-400 transition-colors"
+                  className="rounded p-1.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-emerald-400 transition-colors"
                   aria-label="Edit contact"
                 >
                   <Pencil className="h-4 w-4" />
@@ -897,7 +1029,7 @@ function ContactDetail({
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(true)}
-                  className="rounded p-1.5 text-[rgb(var(--muted))] hover:text-red-400 transition-colors"
+                  className="rounded p-1.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-red-400 transition-colors"
                   aria-label="Delete contact"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -1043,7 +1175,7 @@ function ContactDetail({
             <button
               type="button"
               onClick={() => setConfirmDelete(true)}
-              className="rounded p-1.5 text-[rgb(var(--muted))] hover:text-red-400 transition-colors"
+              className="rounded p-1.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-red-400 transition-colors"
               aria-label="Delete contact"
             >
               <Trash2 className="h-4 w-4" />
@@ -1087,7 +1219,7 @@ function ContactDetail({
               <TypeSelector value={p.type} options={PHONE_TYPES} onChange={(t) => handlePhoneUpdate(i, 'type', t)} />
               <EditableField value={p.value} onChange={(v) => handlePhoneUpdate(i, 'value', v)} placeholder="Phone number" />
               {canWrite && (
-                <button type="button" onClick={() => handleRemovePhone(i)} className="shrink-0 rounded p-1 text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove phone">
+                <button type="button" onClick={() => handleRemovePhone(i)} className="shrink-0 rounded p-1 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove phone">
                   <X className="h-4 w-4" />
                 </button>
               )}
@@ -1107,7 +1239,7 @@ function ContactDetail({
               <TypeSelector value={em.type} options={EMAIL_TYPES} onChange={(t) => handleEmailUpdate(i, 'type', t)} />
               <EditableField value={em.value} onChange={(v) => handleEmailUpdate(i, 'value', v)} placeholder="Email address" />
               {canWrite && (
-                <button type="button" onClick={() => handleRemoveEmail(i)} className="shrink-0 rounded p-1 text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove email">
+                <button type="button" onClick={() => handleRemoveEmail(i)} className="shrink-0 rounded p-1 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove email">
                   <X className="h-4 w-4" />
                 </button>
               )}
@@ -1127,7 +1259,7 @@ function ContactDetail({
               <div className="flex items-center justify-between">
                 <TypeSelector value={a.type} options={ADDRESS_TYPES} onChange={(t) => handleAddressUpdate(i, 'type', t)} />
                 {canWrite && (
-                  <button type="button" onClick={() => handleRemoveAddress(i)} className="rounded p-1 text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove address">
+                  <button type="button" onClick={() => handleRemoveAddress(i)} className="rounded p-1 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-red-400" aria-label="Remove address">
                     <X className="h-4 w-4" />
                   </button>
                 )}
@@ -1158,11 +1290,9 @@ function ContactDetail({
 
         {/* Personal */}
         <DetailSection icon={<Cake className="h-4 w-4" />} title="Personal">
-          <EditableField
+          <EditableBirthday
             value={contact.birthday ?? ''}
             onChange={(v) => handleFieldUpdate({ birthday: v || null })}
-            placeholder="Birthday"
-            type="date"
           />
           <EditableField
             value={contact.notes}
@@ -1209,9 +1339,15 @@ function ContactSkeleton() {
 
 export default function ContactsPage() {
   const t = useTranslations('Collections')
-  const canWrite = useAuthStore((s) => s.canWrite())
+  const canWriteAccount = useAuthStore((s) => s.canWrite())
+  // A new contact needs an address book the account may write to.
+  const hasWritableList = useContactListStore((s) => s.lists.some(canWriteCollection))
+  const canWrite = canWriteAccount && hasWritableList
   const contacts = useContactStore((s) => s.contacts)
   const isLoading = useDomainInitializing('contacts') && contacts.length === 0
+  // The total shows only once this account's loaded server contacts reached the store,
+  // never while loading or after a failed load.
+  const contactCountKnown = useDomainSnapshotStore((s) => isSnapshotApplied(s.appliedEpoch, 'contacts'))
   const searchQuery = useContactStore((s) => s.searchQuery)
   const isOnline = useSyncStore((s) => s.isOnline)
   const contactLists = useContactListStore((s) => s.lists)
@@ -1262,6 +1398,11 @@ export default function ContactsPage() {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           <h2 className="text-lg font-semibold text-[rgb(var(--foreground))]">Contacts</h2>
+          {contactCountKnown && (
+            <span className="text-sm tabular-nums text-[rgb(var(--muted))]" data-testid="contact-total">
+              {t('contactCount', { count: contacts.length })}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -1276,8 +1417,8 @@ export default function ContactsPage() {
             type="button"
             onClick={() => setShowNewForm(true)}
             disabled={!canWrite}
-            className={`flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white transition-colors ${!canWrite ? 'opacity-50 cursor-not-allowed' : 'hover:bg-emerald-500'}`}
-            title={!canWrite ? 'Subscription required' : undefined}
+            className={`flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 max-md:min-h-[44px] text-sm font-medium text-white transition-colors ${!canWrite ? 'opacity-50 cursor-not-allowed' : 'hover:bg-emerald-800'}`}
+            title={!canWriteAccount ? 'Subscription required' : !hasWritableList ? 'This address book is read-only' : undefined}
           >
             <Plus className="h-4 w-4" />
             New Contact
@@ -1295,7 +1436,7 @@ export default function ContactsPage() {
             type="button"
             aria-pressed={contactView === view}
             onClick={() => setContactView(view)}
-            className={`min-h-11 rounded-md px-3 text-sm ${contactView === view ? 'bg-emerald-600 text-white' : 'text-[rgb(var(--muted))]'}`}
+            className={`min-h-11 rounded-md px-3 text-sm ${contactView === view ? 'bg-emerald-700 text-white' : 'text-[rgb(var(--muted))]'}`}
           >
             {view === 'all' ? 'All' : 'Favorites'}
           </button>
@@ -1330,7 +1471,7 @@ export default function ContactsPage() {
         <div className="flex flex-1 gap-4 overflow-hidden">
           {/* Contact list */}
           <div
-            className={`flex-1 overflow-y-auto space-y-0.5 md:max-w-xs md:flex-none md:border-r md:border-[rgb(var(--border))] md:pr-4 ${
+            className={`flex-1 overflow-y-auto space-y-0.5 md:max-w-xs xl:max-w-sm md:flex-none md:border-r md:border-[rgb(var(--border))] md:pr-4 ${
               selectedContact ? 'hidden md:block' : ''
             }`}
           >

@@ -1,7 +1,7 @@
 # ---- Dependencies stage ----
-FROM node:22-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914 AS deps
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS deps
 
-RUN corepack enable && corepack prepare pnpm@10.6.5 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
 
 WORKDIR /app
 
@@ -14,14 +14,13 @@ COPY apps/web/package.json apps/web/
 COPY apps/docs/package.json apps/docs/
 COPY packages/core/package.json packages/core/
 COPY packages/ui/package.json packages/ui/
-COPY packages/config/package.json packages/config/
 
 RUN pnpm install --frozen-lockfile
 
 # ---- Build stage ----
-FROM node:22-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914 AS builder
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS builder
 
-RUN corepack enable && corepack prepare pnpm@10.6.5 --activate
+RUN corepack enable && corepack prepare pnpm@10.34.9 --activate
 
 WORKDIR /app
 
@@ -30,9 +29,13 @@ ARG NEXT_PUBLIC_ETEBASE_SERVER_URL=https://server.silentsuite.io
 ARG NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_51TAx8aPZr2w1sOdtvpdnjDy7I4P6zKxthjFpbdjwyxQA5HJaOCyIKA6Zg4nGG0ffjqnvtD9MdBut281pIqcyaBtt00WOqXFXWL
 ARG NEXT_PUBLIC_BTCPAY_CHECKOUT_ENABLED=false
 ARG NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED=false
-# Durable encrypted local caching. Default-off: every build that does not pass
-# this argument explicitly, production included, ships with the flag disabled.
-ARG NEXT_PUBLIC_LOCAL_CACHE_ENABLED=false
+# Browser error reports (hosted production only). Empty by default, so every build
+# that is not given it ships without the error reporter. Not set as a runtime ENV,
+# but Next inlines the value into the browser bundle and server.js; that is intended:
+# a DSN key is public, and the ingestion endpoint accepts only the web server.
+ARG NEXT_PUBLIC_SENTRY_DSN=
+# Page-speed ratings on public pages (hosted production only). Default off.
+ARG NEXT_PUBLIC_WEB_VITALS_ENABLED=false
 # Self-host build mode. With NEXT_PUBLIC_ETEBASE_SERVER_URL set empty, the web app
 # talks to the Etebase server on the browser's own origin.
 ARG NEXT_PUBLIC_SELF_HOSTED=false
@@ -45,7 +48,6 @@ ENV NEXT_PUBLIC_ETEBASE_SERVER_URL=$NEXT_PUBLIC_ETEBASE_SERVER_URL
 ENV NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=$NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
 ENV NEXT_PUBLIC_BTCPAY_CHECKOUT_ENABLED=$NEXT_PUBLIC_BTCPAY_CHECKOUT_ENABLED
 ENV NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED=$NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED
-ENV NEXT_PUBLIC_LOCAL_CACHE_ENABLED=$NEXT_PUBLIC_LOCAL_CACHE_ENABLED
 
 COPY --from=deps /app/ ./
 
@@ -54,18 +56,17 @@ COPY apps/web/ apps/web/
 
 # The SDK is consumed by the build plugin and need not survive standalone tracing.
 RUN node -e "const app = require('node:module').createRequire(process.cwd() + '/apps/web/package.json'); const version = app('@sentry/nextjs/package.json').version; require('node:assert/strict').equal(version, '10.75.2'); console.log('VERIFIED_WEB_BUILD_SENTRY_VERSION=' + version)" && \
-    pnpm --filter @silentsuite/core build && \
-    pnpm --filter @silentsuite/ui build && \
     pnpm --filter @silentsuite/web build
 
 # Omit debug maps before copying public assets into any runtime-image layer.
-# Their executable workers remain unchanged.
-RUN rm ./apps/web/public/sw.js.map \
+# Their executable workers remain unchanged. -f: a build without a GlitchTip
+# source map upload generates none of them.
+RUN rm -f ./apps/web/public/sw.js.map \
     ./apps/web/public/workbox-5194662c.js.map \
     ./apps/web/public/fallback-ce627215c0e4a9af.js.map
 
 # ---- Production stage ----
-FROM node:22-alpine@sha256:fe4f6d74e20370acb04ad889077d14d0f64a9c8ea6a42bc60cddf1e844699914 AS runner
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runner
 
 WORKDIR /app
 

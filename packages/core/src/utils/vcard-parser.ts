@@ -6,6 +6,8 @@
 export interface VCardName {
   family: string;
   given: string;
+  /** Opaque N component text, including its vCard escaping and comma separators. */
+  additional?: string;
   prefix?: string;
   suffix?: string;
 }
@@ -21,6 +23,9 @@ export interface VCardEmail {
 }
 
 export interface VCardAddress {
+  /** Opaque ADR component text, including its vCard escaping. */
+  poBox?: string;
+  extended?: string;
   type: string;
   street: string;
   city: string;
@@ -47,6 +52,11 @@ export interface VCard {
    *  `true` is meaningful; absence means a date. */
   bdayIsText?: boolean;
   photo?: string;
+  /** Unfolded PHOTO whose value exceeds the display limit. */
+  photoSourceLine?: string;
+  /** `photo` was declared `VALUE=URI`/`VALUE=URL`, so it is written back as a
+   *  link even when it looks like base64. Only `true` is meaningful. */
+  photoIsUri?: boolean;
   rev?: string;
   /** SilentSuite-owned favorite flag, wire form `X-SILENTSUITE-FAVORITE:1`.
    *  `true` means favorite; absence means not favorite. Only `true` is ever
@@ -68,8 +78,8 @@ const OWNED_PROPERTIES = new Set([
 ]);
 /** Properties whose grouped X-ABLabel the model consumes. */
 const LABELED_PROPERTIES = new Set(['TEL', 'EMAIL', 'ADR']);
-/** Same bound as PHOTO. */
 const MAX_RETAINED_LINE = 1_000_000;
+const MAX_DISPLAY_PHOTO = 1_000_000;
 
 // ── Escaping ──
 
@@ -107,56 +117,203 @@ function splitCommaValues(value: string): string[] {
 // ── Line folding ──
 
 function foldLine(line: string): string {
-  const MAX_OCTETS = 75;
-  if (Buffer.byteLength(line, 'utf8') <= MAX_OCTETS) {
-    return line;
-  }
   const parts: string[] = [];
-  let remaining = line;
-  let isFirst = true;
-  while (Buffer.byteLength(remaining, 'utf8') > MAX_OCTETS) {
-    const limit = isFirst ? MAX_OCTETS : MAX_OCTETS - 1;
-    let cutPoint = 0;
-    let byteCount = 0;
-    for (let i = 0; i < remaining.length; i++) {
-      const charBytes = Buffer.byteLength(remaining[i]!, 'utf8');
-      if (byteCount + charBytes > limit) break;
-      byteCount += charBytes;
-      cutPoint = i + 1;
+  let current = '';
+  let octets = 0;
+  for (const character of line) {
+    const size = Buffer.byteLength(character, 'utf8');
+    if (octets + size > 75) {
+      parts.push(current);
+      current = ' '; // The continuation marker counts towards the next line's limit.
+      octets = 1;
     }
-    if (cutPoint === 0) cutPoint = 1;
-    parts.push(remaining.slice(0, cutPoint));
-    remaining = remaining.slice(cutPoint);
-    isFirst = false;
+    current += character;
+    octets += size;
   }
-  if (remaining.length > 0) {
-    parts.push(remaining);
-  }
-  return parts.join('\r\n ');
+  parts.push(current);
+  return parts.join('\r\n');
 }
 
-function unfoldLines(text: string): string {
-  const lines: string[] = [];
+/**
+ * Whether a physical line is a card boundary: never an indented continuation,
+ * compared case-insensitively (Unicode upper-casing) after trailing whitespace.
+ * At the very start of a file one leftover U+FEFF is ignored. The importer's card
+ * splitter and the QP branch of unfoldLines share this one rule.
+ */
+export function isVCardBoundary(line: string, atFileStart = false): 'BEGIN' | 'END' | null {
+  const text = atFileStart && line.startsWith('\uFEFF') ? line.slice(1) : line;
+  if (/^[ \t]/.test(text)) return null;
+  const normalized = text.trimEnd().toUpperCase();
+  if (normalized === 'BEGIN:VCARD') return 'BEGIN';
+  if (normalized === 'END:VCARD') return 'END';
+  return null;
+}
+
+/**
+ * Split a multi-vCard file into complete cards. A BEGIN inside an open card, or
+ * the end of the file inside one, leaves that card incomplete; an END outside a
+ * card is ignored. Only cards with both boundaries are returned.
+ */
+export function splitVCardFile(text: string): { cards: string[]; incomplete: number } {
+  const cards: string[] = [];
+  let incomplete = 0;
+  let current: string[] | null = null;
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const line = i === 0 && raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+    const boundary = isVCardBoundary(line);
+    if (boundary === 'BEGIN') {
+      if (current) incomplete++;
+      current = [line];
+    } else if (boundary === 'END') {
+      if (!current) continue;
+      current.push(line);
+      cards.push(current.join('\r\n'));
+      current = null;
+    } else if (current) {
+      current.push(line);
+    }
+  }
+  if (current) incomplete++;
+  return { cards, incomplete };
+}
+
+/** Reads the ENCODING parameter of a property header one character at a time,
+ * with the same answer as parseProperty on the whole header. Buffers are capped
+ * just past the longest text that can still match, so each step is O(1). */
+class HeaderEncodingScanner {
+  private inParams = false;
+  private inQuotes = false;
+  /** ENCODING value from finished parameters, as parseProperty joins them. */
+  private encoding: string | undefined;
+  /** Current parameter: key until its first '=', then the value. */
+  private key: string | null = null;
+  private keyText = '';
+  private valueText = '';
+
+  feed(ch: string): void {
+    if (!this.inParams) {
+      if (ch === ';') this.inParams = true;
+      return;
+    }
+    if (ch === '"') this.inQuotes = !this.inQuotes;
+    else if (ch === ';' && !this.inQuotes) {
+      this.encoding = this.joined();
+      this.key = null;
+      this.keyText = '';
+      this.valueText = '';
+      return;
+    }
+    if (this.key !== null) this.valueText = (this.valueText + ch).slice(0, 19);
+    else if (ch === '=') this.key = this.keyText.toUpperCase();
+    else this.keyText = (this.keyText + ch).slice(0, 9);
+  }
+
+  /** ENCODING including the current parameter; longer than 17 means no match. */
+  private joined(): string | undefined {
+    if (this.key !== 'ENCODING') return this.encoding;
+    const value = this.valueText.replace(/^"(.*)"$/, '$1');
+    return (this.encoding ? `${this.encoding},${value}` : value).slice(0, 17);
+  }
+
+  isQuotedPrintable(): boolean {
+    return this.joined()?.toUpperCase() === 'QUOTED-PRINTABLE';
+  }
+
+  clone(): HeaderEncodingScanner {
+    return Object.assign(new HeaderEncodingScanner(), this);
+  }
+}
+
+/** One logical line under construction. Segments are joined once, and the
+ * header is scanned incrementally, so the work stays linear in the input
+ * however many folds a property or its header has. */
+class LogicalLine {
+  private readonly segments: string[] = [];
+  private readonly scanner = new HeaderEncodingScanner();
+  /** Last header character, held back so a QP soft-break '=' can be dropped. */
+  private pending: string | null = null;
+  private inQuotes = false;
+  private colonFound = false;
+
+  append(text: string): void {
+    if (text === '') return;
+    this.segments.push(text);
+    if (this.colonFound) return;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i]!;
+      if (ch === '"') {
+        this.inQuotes = !this.inQuotes;
+      } else if (ch === ':' && !this.inQuotes) {
+        if (this.pending !== null) this.scanner.feed(this.pending);
+        this.pending = null;
+        this.colonFound = true;
+        return;
+      }
+      if (this.pending !== null) this.scanner.feed(this.pending);
+      this.pending = ch;
+    }
+  }
+
+  get isEmpty(): boolean {
+    return this.segments.length === 0;
+  }
+
+  endsWith(ch: string): boolean {
+    const last = this.segments[this.segments.length - 1];
+    return last !== undefined && last.endsWith(ch);
+  }
+
+  /** Drop the final character (a QP soft-break '='). */
+  dropLast(): void {
+    const index = this.segments.length - 1;
+    const last = this.segments[index]!;
+    if (last.length === 1) this.segments.pop();
+    else this.segments[index] = last.slice(0, -1);
+    if (!this.colonFound) this.pending = null;
+  }
+
+  /** Same answer as parseProperty(joined line) for the ENCODING parameter. */
+  isQuotedPrintable(): boolean {
+    if (this.pending === null) return this.scanner.isQuotedPrintable();
+    const peek = this.scanner.clone();
+    peek.feed(this.pending);
+    return peek.isQuotedPrintable();
+  }
+
+  toString(): string {
+    return this.segments.join('');
+  }
+}
+
+/** Exported for tests. */
+export function unfoldLines(text: string): string {
+  const lines: LogicalLine[] = [];
   for (const physical of text.split(/\r?\n/)) {
     const previous = lines[lines.length - 1];
     const folded = /^[ \t]/.test(physical);
-    const next = folded ? physical.slice(1) : physical;
-    if (previous && previous.endsWith('=') && parseProperty(previous).params['ENCODING']?.toUpperCase() === 'QUOTED-PRINTABLE') {
+    if (previous && !previous.isEmpty && previous.endsWith('=') && previous.isQuotedPrintable()) {
       // QP continuation precedes vCard unfolding: whitespace and colons are
       // payload. Only file framing is reserved; leave a dangling '=' intact
       // for strict decoding to reject (or tolerant hydration to preserve).
-      if (/^(?:BEGIN|END):VCARD$/i.test(physical.trim())) {
-        lines.push(physical);
+      if (isVCardBoundary(physical)) {
+        const line = new LogicalLine();
+        line.append(physical);
+        lines.push(line);
       } else {
-        lines[lines.length - 1] = previous.slice(0, -1) + physical;
+        previous.dropLast();
+        previous.append(physical);
       }
-    } else if (folded && previous) {
-      lines[lines.length - 1] = previous + next;
+    } else if (folded && previous && !previous.isEmpty) {
+      previous.append(physical.slice(1));
     } else {
-      lines.push(physical);
+      const line = new LogicalLine();
+      line.append(physical);
+      lines.push(line);
     }
   }
-  return lines.join('\n');
+  return lines.map((line) => line.toString()).join('\n');
 }
 
 /** Decode only declared text encodings. Fail closed rather than replacing bytes
@@ -295,10 +452,14 @@ function normalizeTelephoneValue(value: string): string {
  *  could alter card framing, owned fields or folding on re-parse. */
 function isRetainable(line: string, prop: ParsedProperty, consumedLabelGroups: Set<string>): boolean {
   if (line.length > MAX_RETAINED_LINE) return false;
-  // TAB is the only control character allowed; a lone CR could split the line elsewhere.
-  if (/[\u0000-\u0008\u000a-\u001f\u007f]/.test(line)) return false;
   if (OWNED_PROPERTIES.has(prop.name)) return false;
   if (prop.name === 'X-ABLABEL' && prop.group && consumedLabelGroups.has(prop.group)) return false;
+  return isSafeLogicalLine(line, prop);
+}
+
+function isSafeLogicalLine(line: string, prop: ParsedProperty): boolean {
+  // TAB is the only control character allowed; a lone CR could split the line elsewhere.
+  if (/[\u0000-\u0008\u000a-\u001f\u007f]/.test(line)) return false;
   const colonIdx = findPropertyColon(line);
   if (colonIdx === line.length) return false;
   const left = line.slice(0, colonIdx);
@@ -315,7 +476,7 @@ function isRetainable(line: string, prop: ParsedProperty, consumedLabelGroups: S
   return true;
 }
 
-/** Fold a kept line at code-point boundaries. The legacy foldLine stays in use
+/** Fold a kept line at code-point boundaries. The ordinary foldLine stays in use
  *  for owned fields so their wire bytes are unchanged. QP lines, folds whose
  *  continuation a line-trimming importer would read as a card boundary, and
  *  lines that cannot be cut outside a run of '=', are emitted unfolded. */
@@ -347,8 +508,9 @@ function foldRetainedLine(line: string): string {
     start = end;
     limit = 74;
   }
-  // Same predicate as the Web importer's card splitter (trim + toUpperCase), so
-  // Unicode case mappings such as dotless ı → I are covered exactly.
+  // Stricter than isVCardBoundary (trim + toUpperCase), so even an importer that
+  // trims continuation lines never reads one as a card boundary, and Unicode
+  // case mappings such as dotless ı → I are covered exactly.
   if (parts.slice(1).some((part) => {
     const normalized = part.trim().toUpperCase();
     return normalized === 'BEGIN:VCARD' || normalized === 'END:VCARD';
@@ -376,6 +538,14 @@ function splitStructuredValue(value: string): string[] {
 
   parts.push(current);
   return parts;
+}
+
+/** Opaque components may not escape into an adjacent component or content line. */
+function retainedStructuredComponent(value = ''): string {
+  if (/[\r\n]/.test(value) || splitStructuredValue(value).length !== 1 || (value.match(/\\+$/)?.[0].length ?? 0) % 2 !== 0) {
+    throw new Error('Invalid retained vCard component');
+  }
+  return value;
 }
 
 // ── Birthdays ──
@@ -427,7 +597,7 @@ function birthdayLine(bday: string, isText: boolean): string {
 /**
  * Parse a vCard 3.0 string into a VCard object.
  */
-export function parseVCard(vcardStr: string, options: { strictTextEncoding?: boolean } = {}): VCard {
+export function parseVCard(vcardStr: string, options: { strictTextEncoding?: boolean; keepMissingUid?: boolean } = {}): VCard {
   const strict = options.strictTextEncoding === true;
   const unfolded = unfoldLines(vcardStr);
   const lines = unfolded.split(/\r?\n/).filter((l) => l.length > 0);
@@ -460,6 +630,15 @@ export function parseVCard(vcardStr: string, options: { strictTextEncoding?: boo
 
     const prop = parseProperty(line);
     const text = (value = prop.value) => propertyText(prop, value, strict);
+    // Hidden components retain their source spelling. Legacy transfer encoding must first
+    // become ordinary escaped TEXT; split lists before decoding encoded commas.
+    const component = (value: string) => {
+      const retained = prop.params['ENCODING']?.toUpperCase() === 'QUOTED-PRINTABLE'
+        ? splitCommaValues(value).map(part => escapeText(text(part))).join(',') : value;
+      // Incomplete legacy fields may end in a lone backslash. Keep it as literal text
+      // rather than letting it escape the next component separator on write.
+      return (retained.match(/\\+$/)?.[0].length ?? 0) % 2 !== 0 ? `${retained}\\` : retained;
+    };
     switch (prop.name) {
       // Labels are resolved before this pass so group ordering is irrelevant.
       case 'UID':
@@ -473,6 +652,7 @@ export function parseVCard(vcardStr: string, options: { strictTextEncoding?: boo
         vcard.n = {
           family: text(parts[0] ?? ''),
           given: text(parts[1] ?? ''),
+          ...(parts[2] ? { additional: component(parts[2]) } : {}),
           prefix: parts[3] ? text(parts[3]) : undefined,
           suffix: parts[4] ? text(parts[4]) : undefined,
         };
@@ -487,6 +667,8 @@ export function parseVCard(vcardStr: string, options: { strictTextEncoding?: boo
       case 'ADR': {
         const adrParts = splitStructuredValue(prop.value);
         adrs.push({
+          ...(adrParts[0] ? { poBox: component(adrParts[0]) } : {}),
+          ...(adrParts[1] ? { extended: component(adrParts[1]) } : {}),
           type: labels.get(prop.group) || getTypeParam(prop.params),
           street: text(adrParts[2] ?? ''),
           city: text(adrParts[3] ?? ''),
@@ -502,9 +684,22 @@ export function parseVCard(vcardStr: string, options: { strictTextEncoding?: boo
       case 'TITLE':
         vcard.title = text();
         break;
-      case 'CATEGORIES':
-        vcard.categories = splitCommaValues(prop.value).map((c) => text(c).trim()).filter((c) => c.length > 0);
+      case 'CATEGORIES': {
+        // CATEGORIES may repeat (RFC 6350 cardinality *): merge every property,
+        // de-duplicating case-insensitively and keeping first-seen order/casing
+        // (same policy as the web label editor).
+        const merged = vcard.categories ?? [];
+        const seen = new Set(merged.map((c) => c.toLowerCase()));
+        for (const raw of splitCommaValues(prop.value)) {
+          const label = text(raw).trim();
+          const key = label.toLowerCase();
+          if (!label || seen.has(key)) continue;
+          seen.add(key);
+          merged.push(label);
+        }
+        vcard.categories = merged;
         break;
+      }
       case 'NOTE':
         vcard.note = text();
         break;
@@ -519,12 +714,18 @@ export function parseVCard(vcardStr: string, options: { strictTextEncoding?: boo
         break;
       case 'PHOTO': {
         const val = prop.value;
-        // Skip oversized photos (base64 > 1MB ≈ 750KB image)
-        if (val.length > 1_000_000) {
+        delete vcard.photoIsUri;
+        delete vcard.photoSourceLine;
+        if (val.length > MAX_DISPLAY_PHOTO) {
           vcard.photo = undefined;
+          if (isSafeLogicalLine(line, prop)) vcard.photoSourceLine = line;
           break;
         }
-        if (val.startsWith('data:') || val.startsWith('http://') || val.startsWith('https://')) {
+        const valueType = (prop.params['VALUE'] ?? '').toUpperCase();
+        if (valueType === 'URI' || valueType === 'URL') {
+          vcard.photo = val;
+          vcard.photoIsUri = true;
+        } else if (val.startsWith('data:') || val.startsWith('http://') || val.startsWith('https://')) {
           vcard.photo = val;
         } else {
           const encoding = (prop.params['ENCODING'] ?? '').toUpperCase();
@@ -573,7 +774,8 @@ export function parseVCard(vcardStr: string, options: { strictTextEncoding?: boo
   if (adrs.length > 0) vcard.adr = adrs;
 
   // Input validation
-  if (!vcard.uid) {
+  // keepMissingUid leaves a missing or empty UID empty so the caller can tell.
+  if (!vcard.uid && options.keepMissingUid !== true) {
     vcard.uid = crypto.randomUUID();
   }
   if (!vcard.fn) {
@@ -619,7 +821,7 @@ export function generateVCard(vcard: VCard): string {
     const nParts = [
       escapeText(vcard.n.family),
       escapeText(vcard.n.given),
-      '', // additional names
+      retainedStructuredComponent(vcard.n.additional),
       vcard.n.prefix ? escapeText(vcard.n.prefix) : '',
       vcard.n.suffix ? escapeText(vcard.n.suffix) : '',
     ];
@@ -641,8 +843,8 @@ export function generateVCard(vcard: VCard): string {
   if (vcard.adr) {
     for (const adr of vcard.adr) {
       const adrParts = [
-        '', // PO box
-        '', // extended address
+        retainedStructuredComponent(adr.poBox),
+        retainedStructuredComponent(adr.extended),
         escapeText(adr.street),
         escapeText(adr.city),
         escapeText(adr.state),
@@ -671,10 +873,26 @@ export function generateVCard(vcard: VCard): string {
     lines.push(vcard.bdayIsText === true ? foldRetainedLine(bdayLine) : foldLine(bdayLine));
   }
   if (vcard.photo) {
-    if (vcard.photo.startsWith('data:') || vcard.photo.startsWith('http://') || vcard.photo.startsWith('https://')) {
+    // vCard 3.0 has no data: URIs, and Android reads PHOTO;VALUE=URI as a link to
+    // download (#1127), so embedded images are written inline. Only image types the
+    // parser maps back are inlined, so the round trip stays exact.
+    const inline = /^data:image\/(jpeg|jpg|png|gif|webp);base64,([A-Za-z0-9+/]+=*)$/i.exec(vcard.photo);
+    if (inline) {
+      const type = inline[1]!.toUpperCase() === 'JPG' ? 'JPEG' : inline[1]!.toUpperCase();
+      lines.push(foldLine(`PHOTO;ENCODING=b;TYPE=${type}:${inline[2]}`));
+    } else if (vcard.photo.startsWith('data:') || vcard.photo.startsWith('http://') || vcard.photo.startsWith('https://')) {
       lines.push(foldLine(`PHOTO;VALUE=URI:${vcard.photo}`));
-    } else {
+    } else if (vcard.photoIsUri !== true && /^[A-Za-z0-9+/]+={0,2}$/.test(vcard.photo) && vcard.photo.length % 4 === 0) {
       lines.push(foldLine(`PHOTO;ENCODING=b;TYPE=JPEG:${vcard.photo}`));
+    } else {
+      // Not base64 (file:, cid:, a relative path): claiming ENCODING=b would make the card unreadable.
+      lines.push(foldLine(`PHOTO;VALUE=URI:${vcard.photo}`));
+    }
+  } else if (vcard.photoSourceLine) {
+    const line = vcard.photoSourceLine;
+    const prop = parseProperty(line);
+    if (prop.name === 'PHOTO' && prop.value.length > MAX_DISPLAY_PHOTO && isSafeLogicalLine(line, prop)) {
+      lines.push(foldRetainedLine(line));
     }
   }
   if (vcard.rev) lines.push(foldLine(`REV:${vcard.rev}`));

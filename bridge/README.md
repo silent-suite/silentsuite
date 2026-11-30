@@ -26,6 +26,20 @@ The dashboard exposes the same account-management flow without terminal commands
 - **Log out** removes local bridge credentials/session material for one account and keeps that account's local cache.
 - **Remove account** removes local bridge credentials/session material and deletes that account's local cache rows.
 
+## Lock indicator in your apps
+
+By default, the Bridge adds `🔒 ` to event and task titles and contact display names
+in DAV apps to identify data synced with end-to-end encryption. Turn it off with
+**Show a lock (🔒) on events, tasks and contacts in your apps** on the dashboard,
+or set `"e2eeLockPrefix": false` in `settings.json` before starting the Bridge.
+Apps pick up the change when they next fetch an item, normally after an item
+changes or a manual re-sync. Changing the setting does not force a refresh.
+
+The display lock is removed on save; existing stored titles keep their own locks
+when the title is unchanged. If you create or change a title in a DAV app so that
+it starts with exactly `🔒 ` (lock plus space), the Bridge removes one such prefix
+before storing it, even with the setting off.
+
 ## macOS Apple Internet Accounts
 
 Apple Internet Accounts may require the local bridge to use HTTPS with a trusted localhost certificate. To generate or reuse a localhost certificate and print the Keychain setup steps, run this on the Mac that hosts the bridge:
@@ -33,6 +47,36 @@ Apple Internet Accounts may require the local bridge to use HTTPS with a trusted
 ```bash
 silentsuite-bridge --setup-macos-apple-accounts
 ```
+
+For an explicitly configured private Tailscale listener, add only the hostname or IP
+that clients will use in the DAV URL. Prefer the stable MagicDNS name when available:
+
+```bash
+silentsuite-bridge --setup-macos-apple-accounts \
+  --dns-san bridge-name.your-tailnet.ts.net \
+  --ip-san 100.64.0.10
+```
+
+The command normalizes and displays the requested SANs before certificate creation.
+DNS values are hostname-only (no scheme, port, path, wildcard, or URL); IP values
+must be valid IPv4 or IPv6 addresses. Values are deduplicated, and the built-in
+`localhost`, `127.0.0.1`, and optional `::1` SANs remain present. The Bridge does
+not enumerate interfaces or add other machine addresses automatically.
+
+If a certificate already exists, adding custom SANs requires an explicit
+`--replace-existing` confirmation:
+
+```bash
+silentsuite-bridge --setup-macos-apple-accounts \
+  --dns-san bridge-name.your-tailnet.ts.net \
+  --ip-san 100.64.0.10 \
+  --replace-existing
+```
+
+Replacing a certificate changes its identity. DAV clients must trust the new
+certificate again, and the hostname in each DAV client URL must exactly match
+one of its DNS/IP SANs. Keep the listener on a private network such as Tailscale;
+this certificate option does not make public Internet exposure safe.
 
 On macOS, this persists bridge SSL settings, opens the certificate for Keychain, and prints the Advanced account setup fields. Trust the certificate in Keychain with **Secure Sockets Layer (SSL)** set to **Always Trust**, restart the bridge, then use the dashboard's `https://localhost:37358/your@example.com/` DAV URL.
 

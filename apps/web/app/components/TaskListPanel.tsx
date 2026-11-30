@@ -5,6 +5,8 @@ import { Plus } from 'lucide-react'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { CollectionListItem } from '@/app/components/CollectionListItem'
+import { canDeleteCollection } from '@/app/lib/collection-access'
+import { useTaskListsLoading } from '@/app/hooks/use-domain-initializing'
 
 export function TaskListPanel() {
   const { lists, activeListId, toggleVisibility, setActiveList, getNextColor } = useTaskListStore()
@@ -14,6 +16,8 @@ export function TaskListPanel() {
   const [isAdding, setIsAdding] = useState(false)
   const [newName, setNewName] = useState('')
   const isCreatingRef = useRef(false)
+  // Show a skeleton, not the local "My Tasks" placeholder, until the real list names load.
+  const listsLoading = useTaskListsLoading(lists)
 
   const handleAdd = useCallback(async () => {
     if (isCreatingRef.current) return
@@ -56,7 +60,7 @@ export function TaskListPanel() {
         </span>
         <button
           onClick={() => setIsAdding(true)}
-          className="rounded p-0.5 text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors"
+          className="rounded p-0.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors"
           aria-label="Add task list"
         >
           <Plus className="h-3.5 w-3.5" />
@@ -64,7 +68,17 @@ export function TaskListPanel() {
       </div>
 
       <div className="space-y-0.5">
-        {lists.map((list) => (
+        {listsLoading && (
+          <div role="status" aria-label="Loading task lists" className="space-y-1.5 px-1 py-1">
+            {[1, 2].map((i) => (
+              <div key={i} className="flex items-center gap-2">
+                <div className="h-3 w-3 shrink-0 rounded-sm skeleton-shimmer" />
+                <div className="h-3 rounded skeleton-shimmer" style={{ width: `${50 + i * 15}%` }} />
+              </div>
+            ))}
+          </div>
+        )}
+        {!listsLoading && lists.map((list) => (
           <CollectionListItem
             key={list.id}
             name={list.name}
@@ -72,6 +86,7 @@ export function TaskListPanel() {
             visible={list.visible}
             isDefault={list.id === activeListId}
             canDelete={lists.length > 1}
+            isAdmin={canDeleteCollection(list)}
             itemLabel="task list"
             defaultLabel="Default task list"
             deleteLabel="Delete task list"

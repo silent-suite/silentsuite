@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import Link from 'next/link'
 import { MailPlus, RefreshCcw, ShieldCheck, Users } from 'lucide-react'
 import type { CollectionAccessLevel } from '@silentsuite/core'
+import { isManagedBirthdayCalendar, useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
 import {
   useEtebaseStore,
   type IncomingInvitationView,
@@ -22,6 +23,8 @@ type CollectionCard = {
 type Member = { username: string; accessLevel: number }
 type MembersByCollection = Record<string, Member[]>
 type AccessDrafts = Record<string, CollectionAccessLevel>
+
+const MANAGED_BIRTHDAYS_MESSAGE = 'This Birthdays calendar is generated from your contacts and can’t be shared.'
 
 type PendingInviteState = {
   pending: PendingCollectionInvite
@@ -156,7 +159,7 @@ function FingerprintConfirmDialog({
             type="button"
             onClick={onCancel}
             disabled={submitting}
-            className="rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] disabled:opacity-50"
+            className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] disabled:opacity-50"
           >
             Cancel
           </button>
@@ -164,7 +167,7 @@ function FingerprintConfirmDialog({
             type="button"
             onClick={onConfirm}
             disabled={submitting}
-            className="rounded-lg bg-[rgb(var(--primary))] px-3 py-2 text-xs font-medium text-white hover:bg-[rgb(var(--primary-hover))] disabled:opacity-50"
+            className="max-md:min-h-[44px] rounded-lg bg-[rgb(var(--primary-strong))] px-3 py-2 text-xs font-medium text-white hover:bg-[rgb(var(--primary-strong-hover))] disabled:opacity-50"
           >
             {confirmLabel}
           </button>
@@ -208,6 +211,9 @@ export default function SharingSettingsPage() {
   const prepareInFlight = useRef(false)
   const submitInFlight = useRef(false)
   const currentUsername = (account as any)?.user?.username ?? (account as any)?.username ?? null
+  const managedCalendarIds = useManagedBirthdayCalendarIds()
+  // Live identity at the moment of the action, so a stale card or open dialog cannot share it.
+  const isManagedCard = (card: CollectionCard) => card.type === 'calendar' && isManagedBirthdayCalendar(card.uid)
 
   const collectionCards = useMemo<CollectionCard[]>(() => {
     const cards: CollectionCard[] = []
@@ -321,6 +327,7 @@ export default function SharingSettingsPage() {
 
   async function handleInvite(card: CollectionCard) {
     if (prepareInFlight.current || pendingInviteRef.current) return
+    if (isManagedCard(card)) return
     const username = inviteUsernames[card.uid]?.trim()
     if (!username) {
       setMessage('Enter the account username or email to invite.')
@@ -334,7 +341,7 @@ export default function SharingSettingsPage() {
     try {
       const pending = await prepareCollectionInvite(card.type, card.uid, username, accessLevel)
       if (!pending) return
-      if (generation !== requestGeneration.current) {
+      if (generation !== requestGeneration.current || isManagedCard(card)) {
         discardCollectionInvite(pending)
         return
       }
@@ -349,6 +356,14 @@ export default function SharingSettingsPage() {
   async function handleConfirmInvite() {
     const current = pendingInviteRef.current
     if (!current || submitInFlight.current) return
+    // The calendar may have become a managed Birthdays calendar while the dialog was open.
+    if (isManagedCard(current.card)) {
+      discardCollectionInvite(current.pending)
+      pendingInviteRef.current = null
+      setPendingInvite(null)
+      setMessage(MANAGED_BIRTHDAYS_MESSAGE)
+      return
+    }
     submitInFlight.current = true
     setSubmitting(true)
     const generation = requestGeneration.current
@@ -448,7 +463,7 @@ export default function SharingSettingsPage() {
         <p className="text-xs text-[rgb(var(--muted))]">
           Before sending or accepting an invitation, compare security fingerprints with the other person over a separate
           channel. Your own fingerprint is under{' '}
-          <Link href="/settings/security" className="underline text-[rgb(var(--primary))]">Settings → Security</Link>.
+          <Link href="/settings/security" className="underline text-[rgb(var(--primary-text))]">Settings → Security</Link>.
         </p>
       </div>
 
@@ -461,7 +476,7 @@ export default function SharingSettingsPage() {
       <section className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4 space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <MailPlus className="h-5 w-5 text-[rgb(var(--primary))]" />
+            <MailPlus className="h-5 w-5 text-[rgb(var(--primary-text))]" />
             <div>
               <p className="text-sm font-medium text-[rgb(var(--foreground))]">Invitations</p>
               <p className="text-xs text-[rgb(var(--muted))]">
@@ -473,7 +488,7 @@ export default function SharingSettingsPage() {
             type="button"
             onClick={refreshInvitations}
             disabled={loadingInvites}
-            className="inline-flex items-center gap-2 rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))] disabled:opacity-50"
+            className="max-md:min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))] disabled:opacity-50"
           >
             <RefreshCcw className="h-3.5 w-3.5" />
             Refresh
@@ -497,14 +512,14 @@ export default function SharingSettingsPage() {
                   )}
                 </div>
                 <div className="flex gap-2">
-                  <button type="button" onClick={() => handleReject(invitation)} className="rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
+                  <button type="button" onClick={() => handleReject(invitation)} className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
                     Reject
                   </button>
                   <button
                     type="button"
                     onClick={() => handleAccept(invitation)}
                     disabled={!invitation.senderFingerprint}
-                    className="rounded-lg bg-[rgb(var(--primary))] px-3 py-2 text-xs font-medium text-white hover:bg-[rgb(var(--primary-hover))] disabled:opacity-50"
+                    className="max-md:min-h-[44px] rounded-lg bg-[rgb(var(--primary-strong))] px-3 py-2 text-xs font-medium text-white hover:bg-[rgb(var(--primary-strong-hover))] disabled:opacity-50"
                   >
                     Accept
                   </button>
@@ -523,7 +538,7 @@ export default function SharingSettingsPage() {
                   <p className="text-sm font-medium text-[rgb(var(--foreground))]">To {outgoingInvitationTitle(invitation)}</p>
                   <p className="text-xs text-[rgb(var(--muted))]">Access: {accessLevelLabel(invitation.accessLevel)}</p>
                 </div>
-                <button type="button" onClick={() => handleCancelOutgoing(invitation)} className="rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
+                <button type="button" onClick={() => handleCancelOutgoing(invitation)} className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
                   Cancel invitation
                 </button>
               </div>
@@ -534,7 +549,7 @@ export default function SharingSettingsPage() {
 
       <section className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4 space-y-4">
         <div className="flex items-start gap-3">
-          <Users className="h-5 w-5 text-[rgb(var(--primary))] mt-0.5" />
+          <Users className="h-5 w-5 text-[rgb(var(--primary-text))] mt-0.5" />
           <div>
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Collection members</p>
             <p className="text-xs text-[rgb(var(--muted))]">
@@ -555,45 +570,60 @@ export default function SharingSettingsPage() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {card.accessLevel === 1 && (
-                    <button type="button" onClick={() => handleLoadMembers(card)} className="rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
+                    <button type="button" onClick={() => handleLoadMembers(card)} className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
                       Load members
                     </button>
                   )}
                   {card.accessLevel !== 1 && (
-                    <button type="button" onClick={() => handleLeave(card)} className="rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
+                    <button type="button" onClick={() => handleLeave(card)} className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
                       Leave collection
                     </button>
                   )}
                 </div>
               </div>
 
-              {card.accessLevel === 1 ? (
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <input
-                    value={inviteUsernames[card.uid] ?? ''}
-                    onChange={(event) => {
-                      // Read the value now; the updater can run after React has restored the controlled DOM value.
-                      const value = event.target.value
-                      setInviteUsernames((current) => ({ ...current, [card.uid]: value }))
-                    }}
-                    placeholder="friend@example.com"
-                    className="min-w-0 flex-1 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))]"
-                  />
-                  <select
-                    value={inviteAccessLevels[card.uid] ?? 'readOnly'}
-                    onChange={(event) => {
-                      const value = event.target.value as CollectionAccessLevel
-                      setInviteAccessLevels((current) => ({ ...current, [card.uid]: value }))
-                    }}
-                    className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 text-sm text-[rgb(var(--foreground))]"
-                  >
-                    {Object.entries(ACCESS_LEVEL_LABELS).map(([value, label]) => (
-                      <option key={value} value={value}>{label}</option>
-                    ))}
-                  </select>
-                  <button type="button" onClick={() => handleInvite(card)} className="rounded-lg bg-[rgb(var(--primary))] px-3 py-2 text-xs font-medium text-white hover:bg-[rgb(var(--primary-hover))]">
-                    Invite
-                  </button>
+              {managedCalendarIds.includes(card.uid) && card.type === 'calendar' ? (
+                <p className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 text-xs text-[rgb(var(--muted))]">
+                  {MANAGED_BIRTHDAYS_MESSAGE}
+                </p>
+              ) : card.accessLevel === 1 ? (
+                <div className="space-y-1">
+                  <label htmlFor={`invite-recipient-${card.uid}`} className="block text-xs font-medium text-[rgb(var(--foreground))]">
+                    Invite by username or email
+                  </label>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      id={`invite-recipient-${card.uid}`}
+                      value={inviteUsernames[card.uid] ?? ''}
+                      onChange={(event) => {
+                        // Read the value now; the updater can run after React has restored the controlled DOM value.
+                        const value = event.target.value
+                        setInviteUsernames((current) => ({ ...current, [card.uid]: value }))
+                      }}
+                      placeholder="e.g. friend@example.com"
+                      className="max-md:min-h-[44px] min-w-0 flex-1 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))]"
+                    />
+                    <select
+                      value={inviteAccessLevels[card.uid] ?? 'readOnly'}
+                      onChange={(event) => {
+                        const value = event.target.value as CollectionAccessLevel
+                        setInviteAccessLevels((current) => ({ ...current, [card.uid]: value }))
+                      }}
+                      className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 text-sm text-[rgb(var(--foreground))]"
+                    >
+                      {Object.entries(ACCESS_LEVEL_LABELS).map(([value, label]) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleInvite(card)}
+                      disabled={!inviteUsernames[card.uid]?.trim()}
+                      className="max-md:min-h-[44px] rounded-lg bg-[rgb(var(--primary-strong))] px-3 py-2 text-xs font-medium text-white enabled:hover:bg-[rgb(var(--primary-strong-hover))] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Invite
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <p className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 text-xs text-[rgb(var(--muted))]">
@@ -623,16 +653,16 @@ export default function SharingSettingsPage() {
                                 const value = event.target.value as CollectionAccessLevel
                                 setMemberAccessDrafts((current) => ({ ...current, [draftKey]: value }))
                               }}
-                              className="rounded border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-2 py-1 text-xs text-[rgb(var(--foreground))]"
+                              className="max-md:min-h-[44px] rounded border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-2 py-1 text-xs text-[rgb(var(--foreground))]"
                             >
                               {Object.entries(ACCESS_LEVEL_LABELS).map(([value, label]) => (
                                 <option key={value} value={value}>{label}</option>
                               ))}
                             </select>
-                            <button type="button" onClick={() => handleChangeMemberAccess(card, member)} className="rounded border border-[rgb(var(--border))] px-2 py-1 text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
+                            <button type="button" onClick={() => handleChangeMemberAccess(card, member)} className="max-md:min-h-[44px] rounded border border-[rgb(var(--border))] px-2 py-1 text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
                               Save
                             </button>
-                            <button type="button" onClick={() => handleRemoveMember(card, member.username)} className="rounded border border-[rgb(var(--border))] px-2 py-1 text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
+                            <button type="button" onClick={() => handleRemoveMember(card, member.username)} className="max-md:min-h-[44px] rounded border border-[rgb(var(--border))] px-2 py-1 text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
                               Remove
                             </button>
                           </div>
@@ -649,7 +679,7 @@ export default function SharingSettingsPage() {
 
       <div className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4">
         <div className="flex items-start gap-3">
-          <ShieldCheck className="h-5 w-5 text-[rgb(var(--primary))] mt-0.5 flex-shrink-0" />
+          <ShieldCheck className="h-5 w-5 text-[rgb(var(--primary-text))] mt-0.5 flex-shrink-0" />
           <div className="space-y-1">
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">End-to-end encrypted sharing</p>
             <p className="text-xs text-[rgb(var(--muted))]">

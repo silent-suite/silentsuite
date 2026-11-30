@@ -1,12 +1,12 @@
 import { render, waitFor } from '@testing-library/react'
 import { StrictMode, type ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { deserializeNote } from '@silentsuite/core'
 import { SyncProvider } from '../sync-provider'
-import { bumpAccountEpoch } from '@/app/lib/account-epoch'
-import { getAll } from '@/app/lib/offline-queue'
-import { TEST_FINGERPRINT, queueGuard, resetRealOfflineQueue } from '@/app/stores/__tests__/offline-queue-store-test-utils'
+import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 
+const activityOutcome = vi.hoisted(() => vi.fn())
+vi.mock('@/app/lib/sync-activity', () => ({ recordSyncOutcome: activityOutcome, recordActivity: vi.fn() }))
 const order: string[] = []
 
 const syncStoreMock = vi.hoisted(() => ({
@@ -30,14 +30,13 @@ type OnDomainLoaded = (event: {
   pageCount: number
   collectionCount: number
 }) => void | Promise<void>
-type OnCacheHydrate = () => void | Promise<void>
 
 const etebaseMock = vi.hoisted(() => {
   let syncChangeHandler: ((event: { collectionType: string; collectionUid: string; itemUids: string[]; changeType: string }) => Promise<void>) | null = null
   let syncStatusHandler: ((status: string) => void) | null = null
   // Default initialize replays the real store contract: calendar → tasks →
   // contacts → notes, one terminal callback each, statuses driven by domainLoadState.
-  async function defaultInitialize(options?: { onCacheHydrate?: OnCacheHydrate; onDomainLoaded?: OnDomainLoaded }) {
+  async function defaultInitialize(options?: { onDomainLoaded?: OnDomainLoaded }) {
     order.push('etebaseInitialize')
     for (const type of ['calendar', 'tasks', 'contacts', 'notes'] as const) {
       const status = state.domainLoadState[type] === 'failed' ? 'failed' : 'loaded'
@@ -61,12 +60,14 @@ const etebaseMock = vi.hoisted(() => {
       return vi.fn()
     }),
     isInitialized: false,
+    syncEngine: null as { getStatus: () => 'error' | 'synced' } | null,
     accountFingerprint: null as string | null,
     refreshCollection: vi.fn(),
     domainLoadState: { tasks: 'loaded', contacts: 'loaded', calendar: 'loaded', notes: 'loaded', preferences: 'unknown' },
   }
   return {
     state,
+    subscribe: vi.fn((_handler: (state: typeof state) => void) => vi.fn()),
     defaultInitialize,
     getSyncChangeHandler: () => syncChangeHandler,
     getSyncStatusHandler: () => syncStatusHandler,
@@ -85,7 +86,11 @@ const calendarStoreMock = vi.hoisted(() => ({ syncFromRemote: vi.fn(() => order.
 // setState is observed only to prove the provider no longer toggles a notes
 // loading flag: list skeletons derive from domainLoadState (#747).
 const noteStoreMock = vi.hoisted(() => ({
-  syncFromRemote: vi.fn((_notes: unknown[] = []) => order.push('syncNotes')),
+  // Hands back the rows as the real store does when none was read before its own writes.
+  syncFromRemote: vi.fn((notes: unknown[] = []) => {
+    order.push('syncNotes')
+    return notes
+  }),
   setState: vi.fn(),
 }))
 const preferencesSyncMock = vi.hoisted(() => ({
@@ -95,20 +100,6 @@ const preferencesSyncMock = vi.hoisted(() => ({
   loadFromRemote: vi.fn(async () => {}),
   recordRemoteReadFailure: vi.fn(),
   destroy: vi.fn(),
-}))
-
-const cacheMock = vi.hoisted(() => ({
-  getItemsByType: vi.fn(async (type: string) => {
-    order.push(`cacheGet:${type}`)
-    return []
-  }),
-  replaceItemsForType: vi.fn(async (type: string) => order.push(`cacheReplace:${type}`)),
-  isCacheEnabled: vi.fn(() => false),
-  getCacheCapabilityStatus: vi.fn(() => ({
-    featureFlagEnabled: false,
-    encryptedEnvelopeAvailable: false,
-    enabled: false,
-  })),
 }))
 
 const timingMock = vi.hoisted(() => ({
@@ -136,7 +127,6 @@ vi.mock('@/app/lib/privacy-safe-errors', () => ({
   getSafeErrorDetails: vi.fn(() => ({ name: 'Error' })),
 }))
 
-vi.mock('@/app/lib/data-cache', () => cacheMock)
 vi.mock('@/app/lib/sync-timing', () => timingMock)
 
 vi.mock('@/app/stores/use-sync-store', () => ({
@@ -146,15 +136,13 @@ vi.mock('@/app/stores/use-sync-store', () => ({
   ),
 }))
 
-// The store hook and the cache-mirror helper are replaced; every other export
-// of the module is the real one, reading the real offline queue.
+// The store hook is replaced; every other export of the module is the real one.
 vi.mock('@/app/stores/use-etebase-store', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/app/stores/use-etebase-store')>(),
   useEtebaseStore: Object.assign(
     (selector: (state: typeof etebaseMock.state) => unknown) => selector(etebaseMock.state),
-    { getState: () => etebaseMock.state },
+    { getState: () => etebaseMock.state, subscribe: etebaseMock.subscribe },
   ),
-  keepPendingCacheRecords: vi.fn(async (_type: string, records: unknown[]) => records),
 }))
 
 vi.mock('@/app/stores/use-task-store', () => ({
@@ -215,6 +203,7 @@ describe('SyncProvider timing instrumentation', () => {
     syncStoreMock.simulateSyncCycle.mockClear()
     etebaseMock.state.domainLoadState = { tasks: 'loaded', contacts: 'loaded', calendar: 'loaded', notes: 'loaded', preferences: 'unknown' }
     etebaseMock.state.accountFingerprint = null
+    etebaseMock.state.syncEngine = null
     etebaseMock.state.initialize.mockImplementation(etebaseMock.defaultInitialize)
     etebaseMock.state.fetchAllItems.mockImplementation(async (type: DomainKey) => {
       order.push(`fetchAllItems:${type}`)
@@ -230,11 +219,6 @@ describe('SyncProvider timing instrumentation', () => {
       order.push('wireStatusHandler')
       etebaseMock.setSyncStatusHandler(handler ?? null)
       return vi.fn()
-    })
-    cacheMock.isCacheEnabled.mockReturnValue(false)
-    cacheMock.getItemsByType.mockImplementation(async (type: string) => {
-      order.push(`cacheGet:${type}`)
-      return []
     })
     timingMock.logSyncTiming.mockImplementation(() => {})
     timingMock.markSyncTimingStart.mockReturnValue(100)
@@ -289,8 +273,8 @@ describe('SyncProvider timing instrumentation', () => {
       'wireStatusHandler',
       'setSyncStatus:synced',
       'setLastSynced',
+      'setError:null',
     ])
-    expect(timingMock.logSyncTiming).toHaveBeenCalledWith('cache-capability', 100, expect.any(Object))
     expect(timingMock.logSyncTiming).toHaveBeenCalledWith('initial-sync-complete', 100, {})
   })
 
@@ -333,6 +317,45 @@ describe('SyncProvider timing instrumentation', () => {
     expect(calendarStoreMock.syncFromRemote).toHaveBeenCalledTimes(1)
   })
 
+  // WEB-07 review follow-up: 'loaded' is published before decrypted items reach
+  // the UI store, so a domain's snapshot is marked only after that store write.
+  it('marks a domain snapshot only after its items reach the UI store', async () => {
+    useDomainSnapshotStore.setState({ appliedEpoch: {} })
+    let releaseTasks: () => void = () => {}
+    const tasksGate = new Promise<void>((resolve) => {
+      releaseTasks = resolve
+    })
+    etebaseMock.state.fetchAllItems.mockImplementation(async (type: DomainKey) => {
+      order.push(`fetchAllItems:${type}`)
+      if (type === 'tasks') await tasksGate
+      return []
+    })
+
+    renderProvider()
+
+    await waitFor(() => expect(order).toContain('fetchAllItems:tasks'))
+    expect(useDomainSnapshotStore.getState().appliedEpoch.calendar).toBe(getAccountEpoch())
+    expect(useDomainSnapshotStore.getState().appliedEpoch.tasks).toBeUndefined()
+    expect(taskStoreMock.syncFromRemote).not.toHaveBeenCalled()
+
+    releaseTasks()
+
+    await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
+    const epoch = getAccountEpoch()
+    expect(useDomainSnapshotStore.getState().appliedEpoch).toEqual({ calendar: epoch, tasks: epoch, contacts: epoch })
+  })
+
+  it('does not mark a domain that failed to load', async () => {
+    useDomainSnapshotStore.setState({ appliedEpoch: {} })
+    etebaseMock.state.domainLoadState = { tasks: 'failed', contacts: 'loaded', calendar: 'loaded', notes: 'loaded', preferences: 'unknown' }
+
+    renderProvider()
+
+    await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
+    expect(useDomainSnapshotStore.getState().appliedEpoch.tasks).toBeUndefined()
+    expect(useDomainSnapshotStore.getState().appliedEpoch.contacts).toBe(getAccountEpoch())
+  })
+
   it('keeps calendar and flags partial load when tasks fail after calendar succeeds', async () => {
     etebaseMock.state.domainLoadState = { tasks: 'failed', contacts: 'loaded', calendar: 'loaded', notes: 'loaded', preferences: 'unknown' }
     etebaseMock.state.fetchAllItems.mockImplementation(async (type: DomainKey) => {
@@ -351,6 +374,47 @@ describe('SyncProvider timing instrumentation', () => {
     expect(order).not.toContain('syncTasks')
   })
 
+  it('loads the parseable events and tasks when one item does not parse', async () => {
+    const core = await import('@silentsuite/core')
+    const parseOrThrow = (title: string) => (content: string) => {
+      if (content === 'BROKEN') throw new Error('VEVENT missing required DTSTART property')
+      return { title }
+    }
+    vi.mocked(core.deserializeCalendarEvent).mockImplementation(parseOrThrow('event') as never)
+    vi.mocked(core.deserializeTask).mockImplementation(parseOrThrow('task') as never)
+    const items = (prefix: string, collectionUid: string) => [
+      { uid: `${prefix}-bad`, content: 'BROKEN', collectionUid },
+      { uid: `${prefix}-good`, content: 'OK', collectionUid },
+    ]
+    etebaseMock.state.fetchAllItems.mockImplementation(async (type: DomainKey) => {
+      order.push(`fetchAllItems:${type}`)
+      if (type === 'calendar') return items('evt', 'cal-1')
+      if (type === 'tasks') return items('task', 'list-1')
+      return []
+    })
+
+    try {
+      renderProvider()
+
+      await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
+      expect(calendarStoreMock.syncFromRemote).toHaveBeenCalledWith([{ title: 'event', id: 'evt-good', calendarId: 'cal-1' }])
+      expect(taskStoreMock.syncFromRemote).toHaveBeenCalledWith([{ title: 'task', id: 'task-good', listId: 'list-1' }])
+      expect(useDomainSnapshotStore.getState().appliedEpoch.calendar).toBe(getAccountEpoch())
+
+      // A change event for the same domains also keeps the parseable items.
+      calendarStoreMock.syncFromRemote.mockClear()
+      taskStoreMock.syncFromRemote.mockClear()
+      const handler = etebaseMock.getSyncChangeHandler()!
+      await handler({ collectionType: 'etebase.vevent', collectionUid: 'cal-1', itemUids: ['evt-bad'], changeType: 'change' })
+      await handler({ collectionType: 'etebase.vtodo', collectionUid: 'list-1', itemUids: ['task-bad'], changeType: 'change' })
+      expect(calendarStoreMock.syncFromRemote).toHaveBeenCalledWith([{ title: 'event', id: 'evt-good', calendarId: 'cal-1' }])
+      expect(taskStoreMock.syncFromRemote).toHaveBeenCalledWith([{ title: 'task', id: 'task-good', listId: 'list-1' }])
+    } finally {
+      vi.mocked(core.deserializeCalendarEvent).mockImplementation((() => ({ title: 'event' })) as never)
+      vi.mocked(core.deserializeTask).mockImplementation((() => ({ title: 'task' })) as never)
+    }
+  })
+
   it('replaces the calendar store only once during initial load', async () => {
     renderProvider()
 
@@ -360,217 +424,6 @@ describe('SyncProvider timing instrumentation', () => {
     expect(contactStoreMock.syncFromRemote).toHaveBeenCalledTimes(1)
     expect(noteStoreMock.syncFromRemote).toHaveBeenCalledTimes(1)
     expect(order.filter((entry) => entry === 'syncCalendar')).toHaveLength(1)
-  })
-
-  it('hydrates cache through the verified Etebase callback and still continues startup', async () => {
-    cacheMock.isCacheEnabled.mockReturnValue(true)
-    etebaseMock.state.initialize.mockImplementation(async (options?: { onCacheHydrate?: OnCacheHydrate; onDomainLoaded?: OnDomainLoaded }) => {
-      order.push('etebaseInitialize')
-      await options?.onCacheHydrate?.()
-      for (const type of ['calendar', 'tasks', 'contacts', 'notes'] as const) {
-        await options?.onDomainLoaded?.({ type, status: 'loaded', itemCount: 0, pageCount: 1, collectionCount: 1 })
-      }
-    })
-
-    renderProvider()
-
-    await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
-    expect(order.slice(0, 8)).toEqual([
-      'initializeSync',
-      'setSyncStatus:syncing',
-      'etebaseInitialize',
-      'cacheGet:tasks',
-      'cacheGet:contacts',
-      'cacheGet:calendar',
-      'cacheGet:notes',
-      'fetchAllItems:calendar',
-    ])
-    expect(cacheMock.replaceItemsForType).toHaveBeenCalledWith('calendar', [], expect.any(Number))
-    expect(cacheMock.replaceItemsForType).toHaveBeenCalledWith('tasks', [], expect.any(Number))
-    expect(cacheMock.replaceItemsForType).toHaveBeenCalledWith('contacts', [], expect.any(Number))
-    expect(cacheMock.replaceItemsForType).toHaveBeenCalledWith('notes', [], expect.any(Number))
-  })
-
-  it('lets cache hydrate first and then overwrites calendar with server truth', async () => {
-    cacheMock.isCacheEnabled.mockReturnValue(true)
-    cacheMock.getItemsByType.mockImplementation(async (type: string) => {
-      order.push(`cacheGet:${type}`)
-      if (type === 'calendar') return [{ itemUid: 'cached-event', collectionUid: 'cal-1', content: 'VCALENDAR:CACHED' }]
-      return []
-    })
-    etebaseMock.state.initialize.mockImplementation(async (options?: { onCacheHydrate?: OnCacheHydrate; onDomainLoaded?: OnDomainLoaded }) => {
-      order.push('etebaseInitialize')
-      await options?.onCacheHydrate?.()
-      await options?.onDomainLoaded?.({ type: 'calendar', status: 'loaded', itemCount: 1, pageCount: 1, collectionCount: 1 })
-      await options?.onDomainLoaded?.({ type: 'tasks', status: 'loaded', itemCount: 0, pageCount: 1, collectionCount: 1 })
-      await options?.onDomainLoaded?.({ type: 'contacts', status: 'loaded', itemCount: 0, pageCount: 1, collectionCount: 1 })
-      await options?.onDomainLoaded?.({ type: 'notes', status: 'loaded', itemCount: 0, pageCount: 1, collectionCount: 1 })
-    })
-    etebaseMock.state.fetchAllItems.mockImplementation(async (type: DomainKey) => {
-      order.push(`fetchAllItems:${type}`)
-      if (type === 'calendar') return [{ uid: 'server-event', content: 'VEVENT:SERVER', collectionUid: 'cal-1' }]
-      return []
-    })
-
-    renderProvider()
-
-    await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
-    expect(order.filter((entry) => entry === 'syncCalendar')).toHaveLength(2)
-    expect(order.indexOf('cacheGet:calendar')).toBeLessThan(order.indexOf('fetchAllItems:calendar'))
-  })
-
-  it.each([
-    ['every domain reaches a terminal callback', 'synced', etebaseMock.defaultInitialize],
-    // Offline shape: collection setup fails, the store swallows it, and
-    // initialize resolves without ever reaching a notes terminal callback.
-    ['initialize resolves without a notes domain callback', 'synced', async () => { order.push('etebaseInitialize') }],
-    ['initialize rejects', 'error', async () => { throw new Error('init failed') }],
-  ] as const)('never toggles a notes loading flag when %s', async (_label, finalStatus, initialize) => {
-    etebaseMock.state.initialize.mockImplementation(initialize)
-
-    renderProvider()
-
-    await waitFor(() => expect(syncStoreMock.setSyncStatus).toHaveBeenCalledWith(finalStatus))
-    expect(noteStoreMock.setState).not.toHaveBeenCalled()
-  })
-
-  it('keeps notes painted from cache when no remote domain callback follows', async () => {
-    cacheMock.isCacheEnabled.mockReturnValue(true)
-    cacheMock.getItemsByType.mockImplementation(async (type: string) => {
-      order.push(`cacheGet:${type}`)
-      if (type === 'notes') return [{ itemUid: 'cached-note', collectionUid: 'notebook-1', content: 'NOTE:CACHED' }]
-      return []
-    })
-    etebaseMock.state.initialize.mockImplementation(async (options?: { onCacheHydrate?: OnCacheHydrate }) => {
-      order.push('etebaseInitialize')
-      await options?.onCacheHydrate?.()
-    })
-
-    renderProvider()
-
-    await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
-    expect(noteStoreMock.syncFromRemote).toHaveBeenCalledTimes(1)
-    expect(noteStoreMock.syncFromRemote.mock.calls[0][0]).toHaveLength(1)
-  })
-
-  it('keeps a note with a pending offline delete out of the notes painted from cache', async () => {
-    // A previous page load deleted note-1 while offline: the real store queues
-    // the delete in the real offline queue and the cached copy stays behind.
-    const { useEtebaseStore: realEtebaseStore } = await vi.importActual<typeof import('@/app/stores/use-etebase-store')>('@/app/stores/use-etebase-store')
-    await resetRealOfflineQueue()
-    realEtebaseStore.setState({ account: {} as never, accountFingerprint: TEST_FINGERPRINT })
-    vi.mocked(deserializeNote).mockImplementation(((_raw: string, uid: string) => ({ id: uid, title: 'note' })) as never)
-    try {
-      await expect(realEtebaseStore.getState().deleteItem('notes', 'note-1', { collectionUid: 'notebook-1' })).resolves.toBe('queued')
-      expect(await getAll(queueGuard())).toEqual([
-        expect.objectContaining({ type: 'delete', collectionType: 'notes', itemUid: 'note-1', collectionUid: 'notebook-1', status: 'pending', accountFingerprint: TEST_FINGERPRINT }),
-      ])
-
-      // Reload while offline: the restored account paints from the cache and no remote domain callback follows.
-      etebaseMock.state.accountFingerprint = TEST_FINGERPRINT
-      cacheMock.isCacheEnabled.mockReturnValue(true)
-      cacheMock.getItemsByType.mockImplementation(async (type: string) => {
-        order.push(`cacheGet:${type}`)
-        if (type !== 'notes') return []
-        return [
-          { itemUid: 'note-1', collectionType: 'notes', collectionUid: 'notebook-1', content: 'NOTE:DELETED-OFFLINE', lastModified: 1 },
-          { itemUid: 'note-2', collectionType: 'notes', collectionUid: 'notebook-1', content: 'NOTE:KEPT', lastModified: 1 },
-        ]
-      })
-      etebaseMock.state.initialize.mockImplementation(async (options?: { onCacheHydrate?: OnCacheHydrate }) => {
-        order.push('etebaseInitialize')
-        await options?.onCacheHydrate?.()
-      })
-
-      renderProvider()
-
-      await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
-      expect(noteStoreMock.syncFromRemote).toHaveBeenCalledTimes(1)
-      expect((noteStoreMock.syncFromRemote.mock.calls[0][0] as { id: string }[]).map((note) => note.id)).toEqual(['note-2'])
-      // The delete itself is still queued for replay.
-      expect((await getAll(queueGuard())).map((entry) => entry.itemUid)).toEqual(['note-1'])
-    } finally {
-      vi.mocked(deserializeNote).mockImplementation((() => ({ title: 'note' })) as never)
-      realEtebaseStore.setState(realEtebaseStore.getInitialState(), true)
-      await resetRealOfflineQueue()
-    }
-  })
-
-  it.each([
-    ['completes', false],
-    ['fails with an ordinary error', true],
-  ] as const)('paints no cached notes and stays quiet when the account changes while the pending-delete queue read %s', async (_name, failRead) => {
-    const { useEtebaseStore: realEtebaseStore } = await vi.importActual<typeof import('@/app/stores/use-etebase-store')>('@/app/stores/use-etebase-store')
-    const { logger } = await import('@/app/lib/logger')
-    await resetRealOfflineQueue()
-    realEtebaseStore.setState({ account: {} as never, accountFingerprint: TEST_FINGERPRINT })
-    const originalGetAll = IDBObjectStore.prototype.getAll
-    let getAllSpy: { mockRestore: () => void } | null = null
-    try {
-      await expect(realEtebaseStore.getState().deleteItem('notes', 'note-1', { collectionUid: 'notebook-1' })).resolves.toBe('queued')
-      // Also lets the queue's own listener read finish before the spy is installed.
-      expect((await getAll(queueGuard())).map((entry) => entry.itemUid)).toEqual(['note-1'])
-      vi.mocked(logger.warn).mockClear()
-      vi.mocked(logger.error).mockClear()
-
-      etebaseMock.state.accountFingerprint = TEST_FINGERPRINT
-      cacheMock.isCacheEnabled.mockReturnValue(true)
-      cacheMock.getItemsByType.mockImplementation(async (type: string) => {
-        order.push(`cacheGet:${type}`)
-        if (type !== 'notes') return []
-        return [
-          { itemUid: 'note-1', collectionType: 'notes', collectionUid: 'notebook-1', content: 'NOTE:DELETED-OFFLINE', lastModified: 1 },
-          { itemUid: 'note-2', collectionType: 'notes', collectionUid: 'notebook-1', content: 'NOTE:KEPT', lastModified: 1 },
-        ]
-      })
-      let queueReads = 0
-      getAllSpy = vi.spyOn(IDBObjectStore.prototype, 'getAll').mockImplementation(function (this: IDBObjectStore, ...args) {
-        if (this.name !== 'mutations') return originalGetAll.apply(this, args)
-        queueReads += 1
-        if (queueReads === 1) {
-          // The account changes while the provider's queue read is in flight.
-          bumpAccountEpoch()
-          if (failRead) throw new Error('queue read failed')
-        }
-        return originalGetAll.apply(this, args)
-      })
-      let hydrateOutcome: 'resolved' | 'rejected' | null = null
-      let markHydrateSettled!: () => void
-      const hydrateSettled = new Promise<void>((resolve) => { markHydrateSettled = resolve })
-      etebaseMock.state.initialize.mockImplementation(async (options?: { onCacheHydrate?: OnCacheHydrate }) => {
-        order.push('etebaseInitialize')
-        try {
-          await options?.onCacheHydrate?.()
-          hydrateOutcome = 'resolved'
-        } catch (err) {
-          hydrateOutcome = 'rejected'
-          throw err
-        } finally {
-          markHydrateSettled()
-        }
-      })
-
-      renderProvider()
-      await hydrateSettled
-      // Let the provider's init catch run after the hydrate callback settled.
-      await Promise.resolve()
-      await Promise.resolve()
-
-      expect(queueReads).toBe(1)
-      expect(order).toContain('cacheGet:notes')
-      expect(hydrateOutcome).toBe('rejected')
-      expect(noteStoreMock.syncFromRemote).not.toHaveBeenCalled()
-      expect(syncStoreMock.setLastSynced).not.toHaveBeenCalled()
-      expect(syncStoreMock.setSyncStatus).not.toHaveBeenCalledWith('error')
-      expect(syncStoreMock.setError).not.toHaveBeenCalled()
-      expect(sentryMock.captureException).not.toHaveBeenCalled()
-      expect(logger.warn).not.toHaveBeenCalled()
-      expect(logger.error).not.toHaveBeenCalled()
-    } finally {
-      getAllSpy?.mockRestore()
-      realEtebaseStore.setState(realEtebaseStore.getInitialState(), true)
-      await resetRealOfflineQueue()
-    }
   })
 
   it('does not let timing helper failures change sync status flow', async () => {
@@ -599,32 +452,112 @@ describe('SyncProvider timing instrumentation', () => {
     expect(sentryMock.captureException).toHaveBeenCalled()
   })
 
-  it('does not full-replace a failed domain after a scoped change refresh succeeds', async () => {
+  it('keeps the previous success time when the startup engine poll fails', async () => {
+    etebaseMock.state.syncEngine = { getStatus: () => 'error' }
     renderProvider()
+    await waitFor(() => expect(syncStoreMock.setSyncStatus).toHaveBeenLastCalledWith('error'))
+    expect(syncStoreMock.setLastSynced).not.toHaveBeenCalled()
+    expect(syncStoreMock.setError).toHaveBeenCalledWith('Sync error occurred')
+    etebaseMock.getSyncStatusHandler()!('synced')
+    expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1)
+    expect(syncStoreMock.setError).toHaveBeenLastCalledWith(null)
+  })
 
+  it('publishes an existing error when Retry attaches a recovered engine', async () => {
+    etebaseMock.state.onStatusChange.mockReturnValueOnce(null as never)
+    renderProvider()
+    await waitFor(() => expect(etebaseMock.subscribe).toHaveBeenCalledTimes(1))
+    syncStoreMock.setLastSynced.mockClear()
+    etebaseMock.state.syncEngine = { getStatus: () => 'error' }
+    etebaseMock.subscribe.mock.calls[0]![0](etebaseMock.state)
+
+    expect(syncStoreMock.setSyncStatus).toHaveBeenLastCalledWith('error')
+    expect(syncStoreMock.setLastSynced).not.toHaveBeenCalled()
+    expect(syncStoreMock.setError).toHaveBeenLastCalledWith('Sync error occurred')
+  })
+
+  it('keeps an older refresh from advancing the last success time after a failed poll', async () => {
+    renderProvider()
     await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
-    vi.clearAllMocks()
-    order.length = 0
-    etebaseMock.state.domainLoadState = { tasks: 'loaded', contacts: 'loaded', calendar: 'failed', notes: 'loaded', preferences: 'unknown' }
-    etebaseMock.state.refreshCollection.mockImplementation(async () => {
-      order.push('refreshCalendarScoped')
+    let release!: (items: never[]) => void
+    etebaseMock.state.refreshCollection.mockImplementation(() => new Promise<never[]>((resolve) => { release = resolve }))
+    const change = etebaseMock.getSyncChangeHandler()!({
+      collectionType: 'etebase.vevent', collectionUid: 'calendar-one', itemUids: ['item'], changeType: 'change',
+    })
+    await waitFor(() => expect(release).toBeTypeOf('function'))
+    etebaseMock.getSyncStatusHandler()!('error')
+    release([])
+    await change
+
+    expect(syncStoreMock.setSyncStatus).toHaveBeenLastCalledWith('error')
+    expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovers both calendars only after a full read succeeds', async () => {
+    renderProvider()
+    await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
+    calendarStoreMock.syncFromRemote.mockClear()
+    etebaseMock.state.refreshCollection.mockImplementation(async (_type, collectionUid) => {
+      if (collectionUid === 'calendar-A') etebaseMock.state.domainLoadState.calendar = 'failed'
       return []
     })
-
-    const handler = etebaseMock.getSyncChangeHandler()
-    expect(handler).toBeTruthy()
-    await handler!({
-      collectionType: 'etebase.vevent',
-      collectionUid: 'calendar-one',
-      itemUids: ['redacted-item'],
-      changeType: 'change',
+    const change = etebaseMock.getSyncChangeHandler()!
+    const event = (collectionUid: string) => ({
+      collectionType: 'etebase.vevent', collectionUid, itemUids: ['item'], changeType: 'change',
     })
 
-    expect(etebaseMock.state.refreshCollection).toHaveBeenCalledWith('calendar', 'calendar-one')
+    await change(event('calendar-A'))
+    await change(event('calendar-B'))
+    expect(etebaseMock.state.refreshCollection.mock.calls).toEqual([['calendar', 'calendar-A'], ['calendar']])
     expect(calendarStoreMock.syncFromRemote).not.toHaveBeenCalled()
-    expect(syncStoreMock.setPartialLoad).toHaveBeenCalledWith(true, 1)
-    expect(order).toContain('refreshCalendarScoped')
-    expect(order).not.toContain('syncCalendar')
+    expect(syncStoreMock.setPartialLoad).toHaveBeenLastCalledWith(true, 1)
+
+    etebaseMock.state.refreshCollection.mockImplementation(async (_type, collectionUid) => {
+      if (collectionUid === undefined) etebaseMock.state.domainLoadState.calendar = 'loaded'
+      return []
+    })
+    etebaseMock.state.fetchAllItems.mockResolvedValue([
+      { uid: 'a', content: 'VEVENT:A', collectionUid: 'calendar-A' },
+      { uid: 'b', content: 'VEVENT:B', collectionUid: 'calendar-B' },
+    ])
+    await change(event('calendar-B'))
+    expect(calendarStoreMock.syncFromRemote).toHaveBeenCalledWith([
+      { title: 'event', id: 'a', calendarId: 'calendar-A' },
+      { title: 'event', id: 'b', calendarId: 'calendar-B' },
+    ])
+    expect(syncStoreMock.setPartialLoad).toHaveBeenLastCalledWith(false, 0)
+  })
+
+  it('applies an empty calendar snapshot after a failed initial read', async () => {
+    etebaseMock.state.domainLoadState.calendar = 'failed'
+    useDomainSnapshotStore.setState({ appliedEpoch: {} })
+    renderProvider()
+    await waitFor(() => expect(syncStoreMock.setLastSynced).toHaveBeenCalledTimes(1))
+    expect(calendarStoreMock.syncFromRemote).not.toHaveBeenCalled()
+
+    etebaseMock.state.refreshCollection.mockImplementation(async (_type, collectionUid) => {
+      if (collectionUid === undefined) etebaseMock.state.domainLoadState.calendar = 'loaded'
+      return []
+    })
+    await etebaseMock.getSyncChangeHandler()!({
+      collectionType: 'etebase.vevent', collectionUid: 'calendar', itemUids: ['deleted'], changeType: 'deleted',
+    })
+    expect(calendarStoreMock.syncFromRemote).toHaveBeenCalledWith([])
+    expect(useDomainSnapshotStore.getState().appliedEpoch.calendar).toBe(getAccountEpoch())
+  })
+
+  it('reports a failed preferences refresh even when it returns cached data', async () => {
+    renderProvider()
+    await waitFor(() => expect(etebaseMock.getSyncChangeHandler()).toBeTypeOf('function'))
+    etebaseMock.state.refreshCollection.mockImplementation(async () => {
+      etebaseMock.state.domainLoadState.preferences = 'failed'
+      return [{ uid: 'cached', content: 'cached' }]
+    })
+    await etebaseMock.getSyncChangeHandler()!({
+      collectionType: 'silentsuite.preferences', collectionUid: 'preferences', itemUids: [], changeType: 'update',
+    })
+    expect(preferencesSyncMock.recordRemoteReadFailure).toHaveBeenCalledWith(expect.any(Number), 7, 11)
+    expect(preferencesSyncMock.loadFromRemote).not.toHaveBeenCalled()
   })
 
   it('does not publish an in-flight old-account change after the account epoch changes', async () => {
@@ -665,6 +598,13 @@ describe('SyncProvider timing instrumentation', () => {
     expect(calendarStoreMock.syncFromRemote).not.toHaveBeenCalled()
     expect(syncStoreMock.setLastSynced).not.toHaveBeenCalled()
     expect(sentryMock.captureException).not.toHaveBeenCalled()
+  })
+
+  it('records a rejected startup attempt once', async () => {
+    etebaseMock.state.initialize.mockRejectedValueOnce(new Error('private details'))
+    renderProvider()
+    await waitFor(() => expect(activityOutcome).toHaveBeenCalledWith(getAccountEpoch(), 'sync_init_failed'))
+    expect(activityOutcome.mock.calls.filter(call => call[1] === 'sync_init_failed')).toHaveLength(1)
   })
 
   it('ignores status callbacks from an old account epoch', async () => {

@@ -14,6 +14,7 @@ vi.stubGlobal('fetch', vi.fn())
 const {
   dataCacheClearAll,
   offlineQueueClearAll,
+  offlineQueueClearOtherAccounts,
   calendarSetState,
   taskSetState,
   contactSetState,
@@ -31,6 +32,7 @@ const {
 } = vi.hoisted(() => ({
   dataCacheClearAll: vi.fn(async () => {}),
   offlineQueueClearAll: vi.fn(async () => {}),
+  offlineQueueClearOtherAccounts: vi.fn(async (_fingerprint: string) => {}),
   calendarSetState: vi.fn(),
   taskSetState: vi.fn(),
   contactSetState: vi.fn(),
@@ -51,22 +53,33 @@ vi.mock('@/app/lib/data-cache', () => ({
 }))
 vi.mock('@/app/lib/offline-queue', () => ({
   clearAll: offlineQueueClearAll,
+  clearOtherAccounts: offlineQueueClearOtherAccounts,
 }))
 
-// In-memory store for secure storage mock
+// In-memory store for secure storage mock: `secureStore` is what a tab may read;
+// `storedOnlyStore` stands in for IndexedDB copies addressed with `storedOnly`.
 let secureStore: Record<string, string> = {}
+let storedOnlyStore: Record<string, string> = {}
 
 // Mock secure storage (IndexedDB wrapper)
 vi.mock('@/app/lib/secure-storage', () => ({
-  secureGet: vi.fn(async (key: string) => secureStore[key] ?? null),
+  secureGet: vi.fn(async (key: string, options?: { storedOnly?: boolean }) => (options?.storedOnly ? storedOnlyStore : secureStore)[key] ?? null),
   secureSet: vi.fn(async (key: string, value: string) => { secureStore[key] = value }),
   secureRemove: vi.fn(async (key: string) => { delete secureStore[key] }),
   // In-memory stand-in for one IndexedDB transaction (see secure-storage.test.ts for the real one).
-  secureRemoveIfEqual: vi.fn(async (key: string, expected: string) => {
-    if (secureStore[key] === expected) delete secureStore[key]
+  secureRemoveIfEqual: vi.fn(async (key: string, expected: string, options?: { storedOnly?: boolean }) => {
+    const store = options?.storedOnly ? storedOnlyStore : secureStore
+    if (store[key] === expected) delete store[key]
   }),
-  secureClear: vi.fn(async () => { secureStore = {} }),
+  secureClear: vi.fn(async () => { secureStore = {}; storedOnlyStore = {} }),
   migrateFromLocalStorage: vi.fn(async () => {}),
+}))
+
+// Unlock's principal check and the background whoami sync (dynamically imported).
+const principalCheck = vi.hoisted(() => ({ verify: vi.fn() }))
+vi.mock('@/app/lib/login-email-change', () => ({
+  verifySessionPrincipal: principalCheck.verify,
+  syncLoginIdentity: vi.fn(async () => {}),
 }))
 
 // Mock etebase-auth (dynamically imported by login)
@@ -222,6 +235,7 @@ describe('useAuthStore', () => {
     vi.mocked(fetch).mockReset()
     dataCacheClearAll.mockClear()
     offlineQueueClearAll.mockClear()
+    offlineQueueClearOtherAccounts.mockClear()
     calendarSetState.mockClear()
     taskSetState.mockClear()
     contactSetState.mockClear()
@@ -235,9 +249,10 @@ describe('useAuthStore', () => {
     preferencesReset.mockClear()
     preferencesSyncDestroy.mockClear()
     vi.mocked(secureClear).mockClear()
-    vi.mocked(secureClear).mockImplementation(async () => { secureStore = {} })
+    vi.mocked(secureClear).mockImplementation(async () => { secureStore = {}; storedOnlyStore = {} })
     vi.stubGlobal('BroadcastChannel', undefined)
     secureStore = {}
+    storedOnlyStore = {}
     localStorage.clear()
     sessionStorage.clear()
   })
@@ -264,6 +279,47 @@ describe('useAuthStore', () => {
     })
     expect(init?.body).not.toContain('authToken')
     expect(init?.body).not.toContain('savedSession')
+  })
+
+  describe('login after a started signup in the same tab', () => {
+    const FLAG = 'silentsuite-signup-in-progress'
+
+    it('a successful hosted login clears the signup marker so a reload restores the session', async () => {
+      sessionStorage.setItem(FLAG, 'true')
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 'user-1', email: 'test@example.com', planId: 'pro', isAdmin: false }),
+      } as Response)
+
+      await useAuthStore.getState().login('test@example.com', 'password123')
+
+      expect(useAuthStore.getState().isAuthenticated).toBe(true)
+      expect(sessionStorage.getItem(FLAG)).toBeNull()
+    })
+
+    it('a successful self-hosted login clears the signup marker', async () => {
+      selfHostedMode.enabled = true
+      try {
+        sessionStorage.setItem(FLAG, 'true')
+        await useAuthStore.getState().login('test@example.com', 'password123', undefined)
+        expect(useAuthStore.getState().isAuthenticated).toBe(true)
+        expect(sessionStorage.getItem(FLAG)).toBeNull()
+      } finally {
+        selfHostedMode.enabled = false
+      }
+    })
+
+    it('a failed login leaves the signup marker in place', async () => {
+      const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+      vi.mocked(etebaseLogIn).mockRejectedValueOnce(new Error('unauthorized'))
+      sessionStorage.setItem(FLAG, 'true')
+
+      await useAuthStore.getState().login('test@example.com', 'wrong')
+
+      expect(useAuthStore.getState().isAuthenticated).toBe(false)
+      expect(sessionStorage.getItem(FLAG)).toBe('true')
+    })
   })
 
   it('unlockEtebaseSession restores only the local session for the signed-in account', async () => {
@@ -313,9 +369,21 @@ describe('useAuthStore', () => {
     expect(useAuthStore.getState().user).toBeNull()
   })
 
+  it('a hosted signup drops a stale custom server only once the account exists', async () => {
+    const { etebaseSignUp } = await import('@/app/lib/etebase-auth')
+    localStorage.setItem('silentsuite-server-url', 'https://dav.example.test')
+    vi.mocked(etebaseSignUp).mockRejectedValueOnce(new Error('network unavailable'))
+    useAuthStore.getState().prepareSignupDraft('hosted@example.test')
+    await expect(useAuthStore.getState().createEtebaseAccount('hosted@example.test', 'password123')).rejects.toThrow()
+    expect(localStorage.getItem('silentsuite-server-url')).toBe('https://dav.example.test')
+
+    await useAuthStore.getState().createEtebaseAccount('hosted@example.test', 'password123')
+    expect(localStorage.getItem('silentsuite-server-url')).toBeNull()
+  })
+
   it('reuses an Etebase account created by an ambiguous prior signup attempt', async () => {
     const { etebaseSignUp, etebaseLogIn } = await import('@/app/lib/etebase-auth')
-    vi.mocked(etebaseSignUp).mockRejectedValueOnce(new Error('409 conflict'))
+    vi.mocked(etebaseSignUp).mockRejectedValueOnce(Object.assign(new Error('User already exists'), { name: 'ConflictError' }))
 
     useAuthStore.getState().prepareSignupDraft('recover@example.com', true, true)
     await useAuthStore.getState().createEtebaseAccount('recover@example.com', 'password123')
@@ -1533,11 +1601,238 @@ describe('useAuthStore', () => {
     await useAuthStore.getState().login('test@example.com', 'password123')
 
     expect(offlineQueueClearAll).toHaveBeenCalledTimes(1)
-    expect(secureSet).toHaveBeenCalledWith('etebase_session', 'mock-saved-session')
+    // Not remembered: kept in this tab only.
+    expect(secureSet).toHaveBeenCalledWith('etebase_session', 'mock-saved-session', { persist: false })
     expect(offlineQueueClearAll.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(secureSet).mock.invocationCallOrder[0],
     )
     expect(secureStore.etebase_session).toBe('mock-saved-session')
+  })
+
+  it('login keeps the signing-in account\'s offline queue and drops other accounts\' work before storing the session', async () => {
+    const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+    const { secureSet } = await import('@/app/lib/secure-storage')
+    vi.mocked(secureSet).mockClear()
+    vi.mocked(etebaseLogIn).mockResolvedValueOnce({
+      authToken: 'mock-auth-token',
+      savedSession: 'mock-saved-session',
+      accountFingerprint: 'account-a-fingerprint',
+    })
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 'user-1', email: 'test@example.com', planId: 'pro', isAdmin: false }),
+    } as Response)
+
+    await useAuthStore.getState().login('test@example.com', 'password123')
+
+    expect(offlineQueueClearAll).not.toHaveBeenCalled()
+    expect(offlineQueueClearOtherAccounts).toHaveBeenCalledTimes(1)
+    expect(offlineQueueClearOtherAccounts).toHaveBeenCalledWith('account-a-fingerprint')
+    expect(offlineQueueClearOtherAccounts.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(secureSet).mock.invocationCallOrder[0],
+    )
+    expect(useAuthStore.getState().isAuthenticated).toBe(true)
+  })
+
+  describe('server selection is saved only after the credentials are verified', () => {
+    const KEY = 'silentsuite-server-url'
+    const customUrl = 'https://dav.example.test'
+    const signedIn = () => useAuthStore.setState({
+      user: { id: 'user-1', email: 'test@example.com', planId: 'pro', isAdmin: false, onboardedAt: null },
+      isAuthenticated: true,
+    })
+
+    it('a failed login leaves the saved server untouched', async () => {
+      const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+      vi.mocked(etebaseLogIn).mockRejectedValueOnce(new Error('unauthorized'))
+      localStorage.setItem(KEY, customUrl)
+
+      await useAuthStore.getState().login('test@example.com', 'wrong', undefined)
+
+      expect(localStorage.getItem(KEY)).toBe(customUrl)
+    })
+
+    it('a verified self-hosted login with a blank server field drops a stale custom server', async () => {
+      selfHostedMode.enabled = true
+      try {
+        localStorage.setItem(KEY, customUrl)
+        await useAuthStore.getState().login('test@example.com', 'password123', undefined)
+        expect(useAuthStore.getState().isAuthenticated).toBe(true)
+        expect(localStorage.getItem(KEY)).toBeNull()
+      } finally {
+        selfHostedMode.enabled = false
+      }
+    })
+
+    it('a verified unlock saves the server it was verified against (custom-server session)', async () => {
+      useAuthStore.setState({
+        user: { id: 'self-hosted', email: 'test@example.com', planId: 'self-hosted', isAdmin: true, onboardedAt: null },
+        isAuthenticated: true,
+      })
+      await useAuthStore.getState().unlockEtebaseSession('test@example.com', 'password123', customUrl)
+      expect(localStorage.getItem(KEY)).toBe(customUrl)
+    })
+
+    it('a verified unlock with a blank server field drops a stale custom server', async () => {
+      signedIn()
+      localStorage.setItem(KEY, customUrl)
+      await useAuthStore.getState().unlockEtebaseSession('test@example.com', 'password123', undefined)
+      expect(localStorage.getItem(KEY)).toBeNull()
+    })
+
+    it('a failed unlock leaves the saved server untouched', async () => {
+      const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+      vi.mocked(etebaseLogIn).mockRejectedValueOnce(new Error('unauthorized'))
+      signedIn()
+      localStorage.setItem(KEY, customUrl)
+
+      await useAuthStore.getState().unlockEtebaseSession('test@example.com', 'wrong', undefined)
+
+      expect(localStorage.getItem(KEY)).toBe(customUrl)
+    })
+  })
+
+  describe('unlock binds a hosted Billing owner to its server account', () => {
+    const KEY = 'silentsuite-server-url'
+    const customUrl = 'https://dav.example.test'
+    const identity = { id: 7, loginVersion: 2, username: 'new@example.com' }
+    const signedIn = (etebasePrincipal: string | null | 'malformed') => useAuthStore.setState({
+      user: { id: 'user-1', email: 'old@example.com', planId: 'pro', isAdmin: false, onboardedAt: null, etebasePrincipal },
+      isAuthenticated: true,
+    })
+
+    beforeEach(() => {
+      principalCheck.verify.mockReset()
+    })
+
+    it('accepts the current login name when whoami proves the recorded principal', async () => {
+      const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+      const { secureSet } = await import('@/app/lib/secure-storage')
+      vi.mocked(etebaseLogIn).mockClear()
+      principalCheck.verify.mockResolvedValueOnce({ ok: true, identity })
+      signedIn('7')
+      localStorage.setItem(KEY, customUrl)
+
+      await useAuthStore.getState().unlockEtebaseSession('new@example.com', 'password123')
+
+      expect(etebaseLogIn).toHaveBeenCalledWith('new@example.com', 'password123', undefined)
+      expect(principalCheck.verify).toHaveBeenCalledWith('mock-saved-session', '7')
+      expect(secureStore.etebase_session).toBe('mock-saved-session')
+      expect(vi.mocked(secureSet).mock.calls.at(-1)?.[2]).toMatchObject({ owner: 'user-1', identity })
+      expect(localStorage.getItem(KEY)).toBeNull()
+      expect(offlineQueueClearAll).not.toHaveBeenCalled()
+      expect(useAuthStore.getState().error).toBeNull()
+    })
+
+    it.each(['mismatch', 'unavailable'] as const)('stores nothing when the principal check reports %s', async (reason) => {
+      principalCheck.verify.mockResolvedValueOnce({ ok: false, reason })
+      signedIn('7')
+      localStorage.setItem(KEY, 'https://server.silentsuite.io')
+
+      await useAuthStore.getState().unlockEtebaseSession('someone@example.com', 'password123')
+
+      expect(secureStore.etebase_session).toBeUndefined()
+      expect(localStorage.getItem(KEY)).toBe('https://server.silentsuite.io')
+      expect(offlineQueueClearAll).not.toHaveBeenCalled()
+      expect(offlineQueueClearOtherAccounts).not.toHaveBeenCalled()
+      expect(useAuthStore.getState().error).toBeTruthy()
+    })
+
+    it.each(['7', null])('refuses a custom server for a hosted owner (principal %s), even one that would answer the same id', async (principal) => {
+      const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+      vi.mocked(etebaseLogIn).mockClear()
+      principalCheck.verify.mockResolvedValue({ ok: true, identity })
+      signedIn(principal)
+
+      await useAuthStore.getState().unlockEtebaseSession('old@example.com', 'password123', customUrl)
+
+      expect(etebaseLogIn).not.toHaveBeenCalled()
+      expect(principalCheck.verify).not.toHaveBeenCalled()
+      expect(secureStore.etebase_session).toBeUndefined()
+      expect(localStorage.getItem(KEY)).toBeNull()
+      expect(useAuthStore.getState().error).toMatch(/silentsuite\.io/)
+    })
+
+    it('without a principal keeps the legacy check: the typed email must match the signed-in account', async () => {
+      signedIn(null)
+      await useAuthStore.getState().unlockEtebaseSession('new@example.com', 'password123')
+      expect(secureStore.etebase_session).toBeUndefined()
+      expect(useAuthStore.getState().error).toMatch(/already signed in/i)
+
+      await useAuthStore.getState().unlockEtebaseSession('OLD@example.com', 'password123')
+      expect(secureStore.etebase_session).toBe('mock-saved-session')
+      expect(principalCheck.verify).not.toHaveBeenCalled()
+    })
+
+    it('fails closed for a malformed principal: no sign-in, nothing stored', async () => {
+      const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+      vi.mocked(etebaseLogIn).mockClear()
+      signedIn('malformed')
+      localStorage.setItem(KEY, 'https://server.silentsuite.io')
+
+      await useAuthStore.getState().unlockEtebaseSession('old@example.com', 'password123')
+
+      expect(etebaseLogIn).not.toHaveBeenCalled()
+      expect(principalCheck.verify).not.toHaveBeenCalled()
+      expect(secureStore.etebase_session).toBeUndefined()
+      expect(localStorage.getItem(KEY)).toBe('https://server.silentsuite.io')
+      expect(useAuthStore.getState().error).toBeTruthy()
+    })
+
+    it('refuses the outage-recovery profile (no contact email, no principal) before any sign-in', async () => {
+      const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+      vi.mocked(etebaseLogIn).mockClear()
+      // Same shape the degraded restore publishes while Billing is unreachable.
+      useAuthStore.setState({
+        user: { id: 'user-1', email: '', planId: 'unknown', isAdmin: false, rememberDevice: false, onboardedAt: new Date().toISOString() },
+        isAuthenticated: true,
+      })
+      localStorage.setItem(KEY, 'https://server.silentsuite.io')
+
+      await useAuthStore.getState().unlockEtebaseSession('someone@example.com', 'password123')
+
+      expect(etebaseLogIn).not.toHaveBeenCalled()
+      expect(principalCheck.verify).not.toHaveBeenCalled()
+      expect(secureStore.etebase_session).toBeUndefined()
+      expect(localStorage.getItem(KEY)).toBe('https://server.silentsuite.io')
+      expect(offlineQueueClearAll).not.toHaveBeenCalled()
+      expect(useAuthStore.getState().error).toMatch(/sign in again/i)
+    })
+
+    it('a string principal from Billing reaches the whoami binding end to end', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 'user-1', email: 'old@example.com', planId: 'pro', isAdmin: false, etebasePrincipal: '0042' }),
+      } as Response)
+      await useAuthStore.getState().login('old@example.com', 'password123')
+      expect(useAuthStore.getState().user?.etebasePrincipal).toBe('42')
+      delete secureStore.etebase_session
+      principalCheck.verify.mockResolvedValueOnce({ ok: true, identity: { id: 42, loginVersion: 1, username: 'new@example.com' } })
+
+      await useAuthStore.getState().unlockEtebaseSession('new@example.com', 'password123')
+
+      expect(principalCheck.verify).toHaveBeenCalledWith('mock-saved-session', '42')
+      expect(secureStore.etebase_session).toBe('mock-saved-session')
+      expect(useAuthStore.getState().error).toBeNull()
+    })
+
+    it('records etebasePrincipal from the token exchange: strings and integers kept, anything else malformed', async () => {
+      for (const [value, expected] of [
+        ['42', '42'], [42, '42'], ['007', '7'], [undefined, null], [null, null],
+        ['0', 'malformed'], [0, 'malformed'], ['-1', 'malformed'], ['4.2', 'malformed'], [' 42', 'malformed'], [true, 'malformed'], [{}, 'malformed'],
+      ] as const) {
+        resetStore()
+        vi.mocked(fetch).mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'user-1', email: 'test@example.com', planId: 'pro', isAdmin: false, etebasePrincipal: value }),
+        } as Response)
+        await useAuthStore.getState().login('test@example.com', 'password123')
+        expect(useAuthStore.getState().user?.etebasePrincipal).toBe(expected)
+      }
+    })
   })
 
   it('login records a redacted Etebase session persistence diagnostic after storing the session', async () => {
@@ -1581,6 +1876,32 @@ describe('useAuthStore', () => {
     expect(secureStore.etebase_session).toBeUndefined()
     expect(useAuthStore.getState().error).toBe('Invalid email or password. Please try again.')
   })
+
+  it.each([
+    ['a wrong password', 'Wrong password for user.'],
+    ['an unknown user', 'User not found'],
+  ])('login shows the same credentials message for %s (Etebase UnauthorizedError)', async (_case, message) => {
+    const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+    const err = new Error(message)
+    err.name = 'UnauthorizedError'
+    vi.mocked(etebaseLogIn).mockRejectedValueOnce(err)
+
+    await useAuthStore.getState().login('test@example.com', 'wrong-password')
+
+    expect(useAuthStore.getState().error).toBe('Invalid email or password. Please try again.')
+  })
+
+  it.each(['Wrong password for user.', 'User not found'])(
+    'login maps the Etebase credentials text %j even without the error class',
+    async (message) => {
+      const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+      vi.mocked(etebaseLogIn).mockRejectedValueOnce(new Error(message))
+
+      await useAuthStore.getState().login('test@example.com', 'wrong-password')
+
+      expect(useAuthStore.getState().error).toBe('Invalid email or password. Please try again.')
+    },
+  )
 
   it('login gives calm retry guidance when Etebase throttles sign-in', async () => {
     const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
@@ -1725,8 +2046,9 @@ describe('useAuthStore', () => {
       expect(secureStore['etebase_session']).toBeUndefined()
     })
 
-    it('restoreSession preserves local data in an offline new tab while another session tab is active', async () => {
-      secureStore['etebase_session'] = 'fake-session-data'
+    it('restoreSession signs an offline new tab out locally while another session tab is active (no shared session to borrow)', async () => {
+      // Older versions shared a non-remembered session through IndexedDB; this tab has none of its own.
+      storedOnlyStore['etebase_session'] = 'fake-session-data'
       sessionStorage.setItem('silentsuite-hosted-tab-id', 'tab-current')
       localStorage.setItem('silentsuite-hosted-validation-initialized', 'true')
       localStorage.setItem('silentsuite-hosted-validation-active-tabs', JSON.stringify({
@@ -1737,10 +2059,10 @@ describe('useAuthStore', () => {
       await useAuthStore.getState().restoreSession()
 
       const state = useAuthStore.getState()
-      expect(state.isAuthenticated).toBe(true)
-      expect(state.subscriptionStatus).toBe('billing_unavailable')
-      expect(state.user).toMatchObject({ id: 'u1', rememberDevice: false })
-      expect(secureStore['etebase_session']).toBe('fake-session-data')
+      expect(state.isAuthenticated).toBe(false)
+      expect(state.user).toBeNull()
+      // Offline there is no Billing confirmation: the durable copy is neither adopted nor deleted.
+      expect(storedOnlyStore['etebase_session']).toBe('fake-session-data')
     })
 
     it('restoreSession clears stale local auth after validation has initialized and no marker is present', async () => {

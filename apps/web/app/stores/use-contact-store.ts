@@ -5,15 +5,18 @@ import type { Contact, SyncStatus } from '@silentsuite/core'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { AccountBoundaryChangedError, getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
 import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard } from '@/app/lib/offline-queue-account'
 import { readOutstanding } from '@/app/lib/offline-queue'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
-import { ImportIncompleteError } from '@/app/lib/import-outcome'
+import { ImportIncompleteError, ImportReconcileFailedError, type ImportPositionOutcome } from '@/app/lib/import-outcome'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useContactListStore } from '@/app/stores/use-contact-list-store'
 import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-store'
 
 interface NewContact {
+  /** The vCard UID to keep (file imports); a fresh one is generated when absent. */
+  uid?: string
   displayName: string
   name?: Partial<Contact['name']>
   phones?: Contact['phones']
@@ -25,6 +28,7 @@ interface NewContact {
   birthday?: string | null
   birthdayIsText?: boolean
   photoUrl?: string | null
+  photoSourceLine?: string
   categories?: string[]
   favorite?: boolean
   unknownProperties?: string[]
@@ -46,6 +50,8 @@ interface ContactState {
   syncStatus: SyncStatus
   searchQuery: string
   contactSaveStates: Record<string, ContactSaveState>
+  /** The running file contact import's progress, so a remounted import page shows it; null when none runs. */
+  fileImport: { saved: number; total: number } | null
 }
 
 interface ContactActions {
@@ -62,7 +68,7 @@ interface ContactActions {
    * Resolves the requested count only when every contact was committed and published in the
    * origin account; otherwise rejects with ImportIncompleteError (or the account boundary error).
    */
-  importContacts: (newContacts: NewContact[]) => Promise<number>
+  importContacts: (newContacts: NewContact[], options?: { fileImport?: FileImportOptions }) => Promise<number>
   syncFromRemote: (contacts: StoredContact[]) => void
 }
 
@@ -75,11 +81,12 @@ function defaultContactListId(): string | undefined {
 function buildContact(input: NewContact, uid: string, now: Date): Contact {
   return {
     id: uid,
-    uid,
+    uid: input.uid ?? uid,
     displayName: input.displayName,
     name: {
       prefix: input.name?.prefix ?? '',
       given: input.name?.given ?? '',
+      ...(input.name?.additional ? { additional: input.name.additional } : {}),
       family: input.name?.family ?? '',
       suffix: input.name?.suffix ?? '',
     },
@@ -92,6 +99,7 @@ function buildContact(input: NewContact, uid: string, now: Date): Contact {
     birthday: input.birthday ?? null,
     ...(input.birthdayIsText === true && input.birthday ? { birthdayIsText: true } : {}),
     photoUrl: input.photoUrl ?? null,
+    ...(input.photoSourceLine ? { photoSourceLine: input.photoSourceLine } : {}),
     categories: input.categories ?? [],
     favorite: input.favorite ?? false,
     ...(input.unknownProperties?.length ? { unknownProperties: input.unknownProperties } : {}),
@@ -115,6 +123,12 @@ interface ContactLedger {
   draft: StoredContact
   refused: boolean
   queued: boolean
+  /**
+   * The last record this context saw on the server, with its revision: the
+   * record the ledger began on, or the latest accepted draft. A refused draft
+   * never reached the server, so a later save or delete is proved against this.
+   */
+  serverBase: StoredContact
 }
 
 const contactLedgers = new Map<string, ContactLedger>()
@@ -144,6 +158,52 @@ function saveStateOf(ledger: ContactLedger | undefined): ContactSaveState | unde
  * deletes of it are refused, and remote refreshes keep it until it resolves.
  */
 const pendingCreates = new Map<string, { accountEpoch: number; record: StoredContact }>()
+
+/** File contact import only: progress and the count of cards already on the server. */
+export interface FileImportOptions {
+  onProgress?: (saved: number, total: number) => void
+  onSkipped?: (count: number) => void
+}
+
+/**
+ * File-import uploads whose outcome is unknown (a write may still be in flight), by account
+ * epoch, concrete collection and vCard UID. A later import of that UID on this page replays the
+ * same SDK item, with its original ciphertext and revision, so the server's same-revision
+ * check keeps it to one item. Refused and never-sent uploads are never kept.
+ */
+const uncertainFileImports = new Map<string, { accountEpoch: number; item: unknown; payload: string }>()
+const uncertainKey = (accountEpoch: number, collectionUid: string, uid: string) => `${accountEpoch}|${collectionUid}|${uid}`
+
+/** Exported for tests. */
+export function _resetUncertainFileImportsForTests(): void {
+  uncertainFileImports.clear()
+}
+
+/** Account epoch and concrete collection of each running file import: one at a time per pair. */
+const runningFileImportTargets = new Set<string>()
+
+export class ImportAlreadyRunningError extends Error {
+  constructor() {
+    super('A contact import into this list is already running')
+    this.name = 'ImportAlreadyRunningError'
+  }
+}
+
+let runningFileImports = 0
+function warnBeforeLeaving(event: BeforeUnloadEvent): void {
+  event.preventDefault()
+  event.returnValue = ''
+}
+/** The prompt belongs to the running import, not to the page that started it. */
+function holdLeaveGuard(): () => void {
+  if (runningFileImports++ === 0 && typeof window !== 'undefined') window.addEventListener('beforeunload', warnBeforeLeaving)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    if (--runningFileImports === 0 && typeof window !== 'undefined') window.removeEventListener('beforeunload', warnBeforeLeaving)
+  }
+}
 
 /**
  * The mounted detail that owns a contact (#744 §11). A reopened detail
@@ -255,10 +315,169 @@ export function resetContactLifecycle(): void {
   contactChains.clear()
   pendingCreates.clear()
   contactOwners.clear()
+  // The account boundary retires retry payloads and SDK items held for an uncertain upload,
+  // and the previous account's import progress.
+  uncertainFileImports.clear()
+  useContactStore.setState({ fileImport: null })
 }
 
 export const useContactStore = create<ContactState & ContactActions>()(
     (set, get) => {
+      /**
+       * Imports contacts read from a file. Fixes the account and the concrete destination before
+       * reading what is already saved there, leaves out cards whose UID is on the server, and
+       * uploads the rest with bounded, retried requests. Outcomes keep original positions.
+       */
+      const importFileContacts = async (newContacts: NewContact[], options: FileImportOptions): Promise<number> => {
+        const accountEpoch = getAccountEpoch()
+        for (const [key, entry] of uncertainFileImports) if (entry.accountEpoch !== accountEpoch) uncertainFileImports.delete(key)
+        const etebase = useEtebaseStore.getState()
+        const outcomes: ImportPositionOutcome[] = newContacts.map(() => 'notSent')
+        // Concrete destinations are resolved before the first await, so the read and the write
+        // address the same collection even when the list is an alias such as 'default'.
+        const byList = new Map<string | undefined, number[]>()
+        newContacts.forEach((input, position) => {
+          const listId = input.listId ?? defaultContactListId()
+          byList.set(listId, [...(byList.get(listId) ?? []), position])
+        })
+        const targets = [...byList].map(([listId, positions]) => ({
+          listId,
+          positions,
+          collectionUid: etebase.account ? etebase.resolveCollectionUid('contacts', listId) : null,
+          onServer: new Set<string>(),
+        }))
+        const incomplete = (): never => {
+          const unsaved = outcomes.flatMap((outcome, position) => (outcome === 'notSent' || outcome === 'refused' || outcome === 'uncertain' ? [position] : []))
+          throw new ImportIncompleteError(
+            outcomes.filter((outcome) => outcome === 'saved').length,
+            unsaved,
+            outcomes.includes('uncertain'),
+            outcomes,
+          )
+        }
+        // Single flight per account and list: an overlapping import could read the same absent UIDs.
+        const running = targets.flatMap(({ collectionUid }) => (collectionUid ? [`${accountEpoch}|${collectionUid}`] : []))
+        if (running.some((key) => runningFileImportTargets.has(key))) throw new ImportAlreadyRunningError()
+        for (const key of running) runningFileImportTargets.add(key)
+        set({ fileImport: { saved: 0, total: newContacts.length } })
+        const release = holdLeaveGuard()
+        try {
+          if (!etebase.account) return incomplete()
+          const { serializeContact, deserializeContact, savedRevisionOf } = await import('@silentsuite/core')
+          if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+          for (const target of targets) {
+            if (!target.collectionUid) continue
+            const onServer = await useEtebaseStore.getState().readCollectionVCardUids('contacts', target.collectionUid)
+            if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+            if (!onServer) throw new ImportReconcileFailedError()
+            target.onServer = onServer
+          }
+          let skipped = 0
+          for (const target of targets) {
+            // A destination that vanished during the read has nothing to match; its cards stay not sent.
+            if (!target.collectionUid || useEtebaseStore.getState().resolveCollectionUid('contacts', target.collectionUid) !== target.collectionUid) continue
+            for (const position of target.positions) {
+              const uid = newContacts[position]!.uid
+              if (!uid || !target.onServer.has(uid)) continue
+              outcomes[position] = 'skipped'
+              skipped++
+              uncertainFileImports.delete(uncertainKey(accountEpoch, target.collectionUid, uid))
+            }
+          }
+          if (skipped > 0) options.onSkipped?.(skipped)
+          const total = outcomes.filter((outcome) => outcome !== 'skipped').length
+          // The count drops skipped cards now, not only once the first batch is encrypted.
+          if (skipped > 0) set({ fileImport: { saved: 0, total } })
+          let savedBefore = 0
+          const now = new Date()
+          for (const target of targets) {
+            const positions = target.positions.filter((position) => outcomes[position] !== 'skipped')
+            // A destination that vanished during the read gets nothing sent.
+            if (positions.length === 0 || !target.collectionUid) continue
+            if (useEtebaseStore.getState().resolveCollectionUid('contacts', target.collectionUid) !== target.collectionUid) continue
+            const collectionUid = target.collectionUid
+            const replay = new Map<number, unknown>()
+            const drafts = positions.map((position, index) => {
+              const input = newContacts[position]!
+              const tempId = crypto.randomUUID()
+              const built = buildContact(input, tempId, now)
+              const entry = uncertainFileImports.get(uncertainKey(accountEpoch, collectionUid, built.uid))
+              if (entry) replay.set(index, entry.item)
+              // A replay uploads its original payload, so the record shows that payload.
+              const contact: StoredContact = entry
+                ? { ...deserializeContact(entry.payload), id: tempId, listId: built.listId, revision: null }
+                : { ...built, revision: null }
+              return { position, tempId, contact, content: entry ? entry.payload : serializeContact(built) }
+            })
+            for (const { tempId, contact } of drafts) pendingCreates.set(tempId, { accountEpoch, record: contact })
+            set((state) => ({ contacts: [...state.contacts, ...drafts.map(({ contact }) => contact)] }))
+            const committed = new Map<string, string | null>()
+            let results: { outcome: 'saved' | 'notSent' | 'refused' | 'uncertain'; item: unknown }[] = []
+            try {
+              const uids = await useEtebaseStore.getState().createItemsBatch(
+                'contacts',
+                drafts.map(({ tempId, content }) => ({ content, tempId })),
+                collectionUid,
+                (tempId, item) => {
+                  if (isCurrentAccountEpoch(accountEpoch)) committed.set(tempId, savedRevisionOf(item))
+                },
+                {
+                  fileImport: {
+                    replay,
+                    onProgress: (saved) => {
+                      if (isCurrentAccountEpoch(accountEpoch)) set({ fileImport: { saved: savedBefore + saved, total } })
+                      options.onProgress?.(savedBefore + saved, total)
+                    },
+                    onSettled: (settled) => { results = settled },
+                  },
+                },
+              )
+              if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+              const committedRecords = new Map<StoredContact, StoredContact>()
+              drafts.forEach(({ position, tempId, contact, content }, index) => {
+                const outcome = results[index]?.outcome ?? 'notSent'
+                const key = uncertainKey(accountEpoch, collectionUid, contact.uid)
+                const itemUid = uids[index]
+                if (outcome === 'saved' && itemUid && committed.has(tempId)) {
+                  committedRecords.set(contact, { ...contact, id: itemUid, revision: committed.get(tempId) ?? null })
+                  outcomes[position] = 'saved'
+                  uncertainFileImports.delete(key)
+                } else if (outcome === 'uncertain' && results[index]?.item) {
+                  outcomes[position] = 'uncertain'
+                  uncertainFileImports.set(key, { accountEpoch, item: results[index]!.item, payload: content })
+                } else {
+                  outcomes[position] = outcome === 'saved' ? 'uncertain' : outcome
+                  if (outcome !== 'uncertain') uncertainFileImports.delete(key)
+                }
+              })
+              savedBefore += committedRecords.size
+              // Unacknowledged temp records of this import leave the list; acknowledged ones are replaced.
+              const temps = new Set(drafts.filter(({ position }) => outcomes[position] !== 'saved').map(({ contact }) => contact))
+              set((state) => ({
+                contacts: state.contacts
+                  .filter((record) => !temps.has(record))
+                  .map((record) => committedRecords.get(record) ?? record),
+              }))
+              if (committedRecords.size > 0) {
+                void useLabelSuggestionsStore.getState().recordUsage('contacts', [...committedRecords.values()].flatMap((contact) => contact.categories ?? []))
+              }
+            } finally {
+              for (const { tempId, contact } of drafts) if (pendingCreates.get(tempId)?.record === contact) pendingCreates.delete(tempId)
+            }
+            if (outcomes.some((outcome) => outcome === 'refused' || outcome === 'uncertain')) break
+          }
+          const saved = outcomes.filter((outcome) => outcome === 'saved').length
+          if (saved === total) return saved
+          return incomplete()
+        } finally {
+          for (const key of running) runningFileImportTargets.delete(key)
+          // Only this account's own imports keep its progress shown.
+          const ownRunning = [...runningFileImportTargets].some((key) => key.startsWith(`${accountEpoch}|`))
+          if (!ownRunning && isCurrentAccountEpoch(accountEpoch)) set({ fileImport: null })
+          release()
+        }
+      }
+
       const publishSaveState = (id: string) => {
         const next = saveStateOf(liveLedger(id))
         set((state) => {
@@ -270,10 +489,10 @@ export const useContactStore = create<ContactState & ContactActions>()(
         })
       }
 
-      const startGeneration = (id: string, draft: StoredContact): number => {
+      const startGeneration = (id: string, draft: StoredContact, base: StoredContact): number => {
         const generation = ++nextGeneration
         // A new draft carries an earlier refusal until it is itself accepted remotely.
-        const ledger = liveLedger(id) ?? { accountEpoch: getAccountEpoch(), unsettled: new Set<number>(), latest: 0, draft, refused: false, queued: false }
+        const ledger = liveLedger(id) ?? { accountEpoch: getAccountEpoch(), unsettled: new Set<number>(), latest: 0, draft, refused: false, queued: false, serverBase: base }
         ledger.unsettled.add(generation)
         ledger.latest = generation
         ledger.draft = draft
@@ -287,13 +506,15 @@ export const useContactStore = create<ContactState & ContactActions>()(
       const settleGeneration = (
         id: string,
         generation: number,
-        outcome: { kind: 'remote'; etag: string } | { kind: 'queued' } | { kind: 'refused' } | { kind: 'failed'; base: StoredContact },
+        outcome: { kind: 'remote'; etag: string; draft: StoredContact } | { kind: 'queued' } | { kind: 'refused' } | { kind: 'failed'; base: StoredContact },
         /** A favorite intent: its star value and the base it was toggled on. */
         star?: { value: boolean; base: StoredContact },
       ) => {
         const ledger = liveLedger(id)
         if (!ledger || !ledger.unsettled.delete(generation)) return
         if (outcome.kind === 'remote') {
+          // Saves dispatch in order, so this is now the newest record on the server.
+          ledger.serverBase = { ...outcome.draft, revision: outcome.etag }
           // An older acceptance leaves the newer draft, its state and revision alone.
           if (generation === ledger.latest) {
             const saved: StoredContact = { ...ledger.draft, revision: outcome.etag }
@@ -348,14 +569,28 @@ export const useContactStore = create<ContactState & ContactActions>()(
         if (!guard) return false
         const base = get().contacts.find((contact) => contact.id === id)
         if (!base) return false
+        // A settled refused draft never reached the server, so its text and null
+        // revision can never prove a later save: that save is proved against the
+        // last server record instead, and a newer remote record still refuses it.
+        // While an earlier save is unsettled, the shown draft stays the base so the
+        // saves chain. A favorite keeps the shown record, so custody never seals
+        // refused fields.
+        const refusedLedger = liveLedger(id)
+        const proof = sealIntent !== 'favorite' && refusedLedger?.refused && refusedLedger.unsettled.size === 0
+          ? refusedLedger.serverBase
+          : base
         const draft: StoredContact = { ...base, ...patch, updated_at: new Date(), revision: null }
+        if ('photoUrl' in patch) {
+          delete draft.photoSourceLine
+          delete draft.photoIsUri
+        }
         // A birthday set without its own type is a date: a text type read with
         // the previous value must not carry over to it.
         if ('birthday' in patch && !('birthdayIsText' in patch)) delete draft.birthdayIsText
         const star = sealIntent === 'favorite'
           ? { value: draft.favorite === true, base: { ...base, favorite: base.favorite === true } }
           : undefined
-        const generation = startGeneration(id, draft)
+        const generation = startGeneration(id, draft, base)
         const persist = async (): Promise<boolean> => {
           let savedEtag: string | null = null
           let refused = false
@@ -364,10 +599,10 @@ export const useContactStore = create<ContactState & ContactActions>()(
             const { serializeContact } = await import('@silentsuite/core')
             // The account that captured the draft must still be the one dispatching it.
             assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
-            const witness = serializeContact(base)
+            const witness = serializeContact(proof)
             const content = serializeContact(draft)
             outcome = await useEtebaseStore.getState().updateItem('contacts', id, content, {
-              contactBase: { revision: base.revision, witness },
+              contactBase: { revision: proof.revision, witness },
               sealIntent,
               collectionUid: base.listId,
               suppressErrorToast: true,
@@ -384,7 +619,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
             console.error('[contact-store] Failed to save contact', getSafeErrorDetails(err))
           }
           if (!isCurrentAccountEpoch(accountEpoch)) return false
-          if (outcome === 'remote' && savedEtag) settleGeneration(id, generation, { kind: 'remote', etag: savedEtag })
+          if (outcome === 'remote' && savedEtag) settleGeneration(id, generation, { kind: 'remote', etag: savedEtag, draft })
           else if (outcome === 'queued') settleGeneration(id, generation, { kind: 'queued' })
           else if (refused) settleGeneration(id, generation, { kind: 'refused' }, star)
           else settleGeneration(id, generation, { kind: 'failed', base }, star)
@@ -392,6 +627,8 @@ export const useContactStore = create<ContactState & ContactActions>()(
             showErrorToast(sealIntent === 'favorite' ? 'Failed to update favorite. Please try again.' : 'Failed to save contact. Please try again.')
             return false
           }
+          // Only a server-confirmed save; queued or failed saves are not remote confirmation.
+          if (outcome === 'remote') requestBirthdayReconcile(accountEpoch)
           void useLabelSuggestionsStore.getState().recordUsage('contacts', draft.categories ?? [])
           return true
         }
@@ -410,6 +647,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
       syncStatus: 'synced' as SyncStatus,
       searchQuery: '',
       contactSaveStates: {},
+      fileImport: null,
 
       createContact: async (newContact: NewContact) => {
         if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
@@ -445,6 +683,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
         const contact: StoredContact = { ...pending, id: itemUid, revision: committedRevision }
         set((state) => ({ contacts: state.contacts.map((record) => (record === pending ? contact : record)) }))
         void useLabelSuggestionsStore.getState().recordUsage('contacts', contact.categories ?? [])
+        requestBirthdayReconcile(accountEpoch)
         return contact
       },
 
@@ -476,12 +715,18 @@ export const useContactStore = create<ContactState & ContactActions>()(
         // An identity this context cannot prove on the server is refused, never queued (#744 C3).
         if (!etebase.itemCache.has(id)) return false
         // #744 §9 C1: a drafted contact or an unknown revision refuses; otherwise delete only at the revision shown.
-        if (liveLedger(id) || !contact.revision) return false
+        // A settled refused draft never reached the server: delete at the last server record it was drafted on.
+        const ledger = liveLedger(id)
+        const settledRefusal = ledger?.refused && ledger.unsettled.size === 0 && !ledger.queued ? ledger : undefined
+        if (ledger && !settledRefusal) return false
+        const target = settledRefusal ? settledRefusal.serverBase : contact
+        const latestAtDelete = settledRefusal?.latest
+        if (!target.revision) return false
         try {
           const outcome = await etebase.deleteItem('contacts', id, {
-            collectionUid: contact.listId,
+            collectionUid: target.listId,
             conditional: true,
-            expectedRevision: contact.revision,
+            expectedRevision: target.revision,
           })
           if (!isCurrentAccountEpoch(accountEpoch) || outcome === false) return false
         } catch (err) {
@@ -492,19 +737,22 @@ export const useContactStore = create<ContactState & ContactActions>()(
         }
         // A draft begun while the delete was in flight stays shown with its own save state, as
         // does unsaved typing still in an open field; the server copy is gone, so that draft is
-        // refused visibly, never dropped silently.
+        // refused visibly, never dropped silently. The refused draft this delete replaced retires.
+        if (settledRefusal && liveLedger(id) === settledRefusal && settledRefusal.latest === latestAtDelete) contactLedgers.delete(id)
         if (liveLedger(id) || hasContactFieldDraft(id)) return true
         // Not optimistic: the contact leaves the list only once the delete is accepted.
         set((state) => ({ contacts: state.contacts.filter((c) => c.id !== id) }))
+        requestBirthdayReconcile(accountEpoch)
         publishSaveState(id)
         return true
       },
 
       setSearchQuery: (query: string) => set({ searchQuery: query }),
 
-      importContacts: async (newContacts: NewContact[]) => {
+      importContacts: async (newContacts: NewContact[], options?: { fileImport?: FileImportOptions }) => {
         if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
         if (newContacts.length === 0) return 0
+        if (options?.fileImport) return importFileContacts(newContacts, options.fileImport)
         // The origin account is fixed before the first await.
         const accountEpoch = getAccountEpoch()
         const now = new Date()
@@ -614,12 +862,21 @@ export const useContactStore = create<ContactState & ContactActions>()(
 
 /**
  * #744: this account's sealed favorite was replayed and its exact record acknowledged.
- * A ledger kept only for that queued acceptance retires; a refusal, an unsettled
- * generation or a pending photo keeps it, and sealed custody is not touched here.
+ * A ledger kept only for that queued acceptance retires; an unsettled generation or a
+ * pending photo keeps it, and sealed custody is not touched here. A refused draft
+ * stays shown and refused, but the queue no longer holds work for it, and when the
+ * favorite was written over this context's last server record, a later save or
+ * delete is proved against the record the favorite wrote.
  */
-export function contactSealedFavoriteAcknowledged(id: string): void {
+export function contactSealedFavoriteAcknowledged(id: string, accepted?: { over: string; record: StoredContact }): void {
   const ledger = liveLedger(id)
-  if (!ledger || !ledger.queued || ledger.refused || ledger.unsettled.size > 0) return
+  if (!ledger || !ledger.queued || ledger.unsettled.size > 0) return
+  if (ledger.refused) {
+    if (accepted && ledger.serverBase.revision === accepted.over) ledger.serverBase = accepted.record
+    // The shown save state stays 'refused'.
+    ledger.queued = false
+    return
+  }
   const owner = contactOwners.get(id)
   if (owner && isCurrentAccountEpoch(owner.accountEpoch) && owner.pendingPhotos > 0) return
   contactLedgers.delete(id)

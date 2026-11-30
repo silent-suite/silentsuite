@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import { createJSONStorage, persist } from 'zustand/middleware'
+import { registerScopedStore, tabScopedStateStorage } from '@/app/lib/session-scope'
 import { useAuthStore } from './use-auth-store'
 
 export interface CalendarList {
@@ -7,6 +8,8 @@ export interface CalendarList {
   name: string
   color: string
   visible: boolean
+  /** Etebase access: 0 read-only, 1 admin, 2 read/write. Missing fails closed. */
+  accessLevel?: number
 }
 
 export const DEFAULT_CALENDAR_COLORS = [
@@ -109,6 +112,10 @@ export const useCalendarListStore = create<CalendarListState>()(
     }),
     {
       name: 'silentsuite-calendar-lists',
+      // Decrypted names stay in the tab when this device is not remembered.
+      storage: createJSONStorage(() => tabScopedStateStorage),
     },
   ),
 )
+
+registerScopedStore(() => useCalendarListStore.persist.rehydrate())

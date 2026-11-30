@@ -1,3 +1,4 @@
+import os
 import typing as t
 
 from asgiref.sync import sync_to_async
@@ -11,7 +12,7 @@ from etebase_server.django import models
 from etebase_server.myauth.models import UserType
 
 from ..db_hack import django_db_cleanup_decorator
-from ..dependencies import get_collection, get_collection_queryset, get_item_queryset
+from ..dependencies import AuthData, get_auth_data, get_collection, get_collection_queryset, get_item_queryset
 from ..exceptions import HttpError, PermissionDenied, ValidationError, transform_validation_error
 from ..msgpack import MsgpackRequest, MsgpackResponse, MsgpackRoute
 from ..redis import redisw
@@ -24,6 +25,7 @@ from ..utils import (
     Context,
     Prefetch,
     PrefetchQuery,
+    clamp_list_limit,
     get_object_or_404,
     is_collection_admin,
     msgpack_encode,
@@ -61,11 +63,33 @@ class CollectionItemRevisionInOut(BaseModel):
         chunks: t.List[ChunkType] = []
         for chunk_relation in obj.chunks_relation.all():
             chunk_obj = chunk_relation.chunk
+            content = None
             if context.prefetch == "auto":
-                with open(chunk_obj.chunkFile.path, "rb") as f:
-                    chunks.append((chunk_obj.uid, f.read()))
-            else:
-                chunks.append((chunk_obj.uid, None))
+                seen = context.prefetched_chunks.get(chunk_obj.pk)
+                # SDKs deduplicate data chunks, then append one mapping header.
+                # Allow its possible duplicate only in the first revision seen.
+                uncharged = seen is None or seen == (obj.pk, False)
+                if seen is None:
+                    context.prefetched_chunks[chunk_obj.pk] = (obj.pk, False)
+                elif uncharged:
+                    context.prefetched_chunks[chunk_obj.pk] = (obj.pk, True)
+
+                remaining = context.repeated_chunk_bytes_left
+                if uncharged or remaining > 0:
+                    with open(chunk_obj.chunkFile.path, "rb") as f:
+                        if uncharged:
+                            content = f.read()
+                        elif os.fstat(f.fileno()).st_size <= remaining:
+                            content = f.read(remaining + 1)
+                            if len(content) > remaining:
+                                content = None
+                if not uncharged:
+                    if content is None:
+                        context.repeated_chunk_bytes_left = 0
+                        context.chunk_budget_omitted = True
+                    else:
+                        context.repeated_chunk_bytes_left -= len(content)
+            chunks.append((chunk_obj.uid, content))
         return cls(uid=obj.uid, meta=bytes(obj.meta), deleted=obj.deleted, chunks=chunks)
 
 
@@ -179,6 +203,12 @@ class ItemDepIn(BaseModel):
             )
 
 
+# Most items or deps one batch or transaction request may carry. Every item is
+# written while the collection row is locked, so this bounds how long one
+# request holds that lock. Shipped clients send at most 50 per request.
+MAX_BULK_ITEMS = 200
+
+
 class ItemBatchIn(BaseModel):
     items: t.List[CollectionItemIn]
     deps: t.Optional[t.List[ItemDepIn]] = None
@@ -217,7 +247,10 @@ def collection_list_common(
     prefetch: Prefetch,
 ) -> CollectionListResponse:
     result, new_stoken_obj, done = filter_by_stoken_and_limit(
-        stoken, limit, queryset.filter(items__revisions__current=True), models.Collection.stoken_annotation
+        stoken,
+        clamp_list_limit(limit),
+        queryset.filter(items__revisions__current=True),
+        models.Collection.stoken_annotation,
     )
     new_stoken = new_stoken_obj and new_stoken_obj.uid
     context = Context(user, prefetch)
@@ -331,7 +364,7 @@ def process_revisions_for_item(item: models.CollectionItem, revision_data: Colle
 
 
 def _create(data: CollectionIn, user: UserType):
-    with transaction.atomic():
+    with models.stoken_write_transaction():
         if data.item.etag is not None:
             raise ValidationError("bad_etag", "etag is not null")
         instance = models.Collection(uid=data.item.uid, owner=user)
@@ -350,8 +383,10 @@ def _create(data: CollectionIn, user: UserType):
         instance.main_item = main_item
         instance.save()
 
-        # TODO
-        process_revisions_for_item(main_item, data.item.content)
+        try:
+            process_revisions_for_item(main_item, data.item.content)
+        except django_exceptions.ValidationError as e:
+            transform_validation_error("content", e)
 
         try:
             collection_type_obj, _ = models.CollectionType.objects.get_or_create(uid=data.collectionType, owner=user)
@@ -431,7 +466,7 @@ def item_get(
     user: UserType = Depends(get_authenticated_user),
     prefetch: Prefetch = PrefetchQuery,
 ):
-    obj = queryset.get(uid=item_uid)
+    obj = get_object_or_404(queryset, uid=item_uid)
     return MsgpackResponse(CollectionItemOut.from_orm_context(obj, Context(user, prefetch)))
 
 
@@ -443,7 +478,10 @@ def item_list_common(
     prefetch: Prefetch,
 ) -> CollectionItemListResponse:
     result, new_stoken_obj, done = filter_by_stoken_and_limit(
-        stoken, limit, queryset.filter(revisions__current=True), models.CollectionItem.stoken_annotation
+        stoken,
+        clamp_list_limit(limit),
+        queryset.filter(revisions__current=True),
+        models.CollectionItem.stoken_annotation,
     )
     new_stoken = new_stoken_obj and new_stoken_obj.uid
     context = Context(user, prefetch)
@@ -469,11 +507,16 @@ def item_list(
 
 @item_router.post("/item/subscription-ticket/", response_model=TicketOut, dependencies=PERMISSIONS_READ)
 async def item_list_subscription_ticket(
-    collection: models.Collection = Depends(get_collection),
-    user: UserType = Depends(get_authenticated_user),
+    collection_uid: str = Path(...),
+    auth_data: AuthData = Depends(get_auth_data),
 ):
     """Get an authentication ticket that can be used with the websocket endpoint"""
-    return MsgpackResponse(await get_ticket(TicketRequest(collection=collection.uid), user))
+    # Reuse the scoped lookup without a second authentication dependency (and
+    # token renewal). Keep all ORM work on the synchronous thread.
+    collection = await sync_to_async(
+        lambda: get_collection(collection_uid, get_collection_queryset(auth_data.user))
+    )()
+    return MsgpackResponse(await get_ticket(TicketRequest(collection=collection.uid), auth_data))
 
 
 def item_bulk_common(
@@ -484,12 +527,21 @@ def item_bulk_common(
     validate_etag: bool,
     background_tasks: BackgroundTasks,
 ):
+    if len(data.items) > MAX_BULK_ITEMS or len(data.deps or ()) > MAX_BULK_ITEMS:
+        raise HttpError("too_many_items", "Request has too many items.", status_code=status.HTTP_400_BAD_REQUEST)
+
     queryset = get_collection_queryset(user)
-    with transaction.atomic():  # We need this for locking the collection object
+    with models.stoken_write_transaction():
         collection_object = queryset.select_for_update().get(uid=uid)
 
         if stoken and stoken != collection_object.stoken:
             raise HttpError("stale_stoken", "Stoken is too old", status_code=status.HTTP_409_CONFLICT)
+
+        # A deleted revision of the main item deletes the whole collection for
+        # every member, so only an admin may send one.
+        deletes_collection = any(item.uid == collection_object.uid and item.content.deleted for item in data.items)
+        if deletes_collection and not is_collection_admin(collection_object, user):
+            raise PermissionDenied("admin_access_required", "Only collection admins can delete the collection.")
 
         data.validate_db(collection_object)
 
@@ -523,6 +575,7 @@ def item_revisions(
     items: CollectionItemQuerySet = Depends(get_item_queryset),
 ):
     item = get_object_or_404(items, uid=item_uid)
+    limit = clamp_list_limit(limit)
 
     queryset = item.revisions.order_by("-id")
 
@@ -538,8 +591,18 @@ def item_revisions(
         result = result[:-1]
 
     context = Context(user, prefetch)
-    ret_data = [CollectionItemRevisionInOut.from_orm_context(revision, context) for revision in result]
-    iterator = ret_data[-1].uid if len(result) > 0 else None
+    ret_data = []
+    for revision in result:
+        candidate = CollectionItemRevisionInOut.from_orm_context(revision, context)
+        if context.chunk_budget_omitted:
+            # Keep normal history bodies complete, retrying this candidate on
+            # the next page. One anomalous revision must still make progress.
+            if not ret_data:
+                ret_data.append(candidate)
+            done = done and len(ret_data) == len(result)
+            break
+        ret_data.append(candidate)
+    iterator = ret_data[-1].uid if ret_data else None
 
     return MsgpackResponse(
         CollectionItemRevisionListResponse(
@@ -565,6 +628,11 @@ def fetch_updates(
         raise HttpError("too_many_items", "Request has too many items.", status_code=status.HTTP_400_BAD_REQUEST)
 
     queryset, stoken_rev = filter_by_stoken(stoken, queryset, models.CollectionItem.stoken_annotation)
+
+    if not data:
+        return MsgpackResponse(
+            CollectionItemListResponse(data=[], stoken=stoken_rev and stoken_rev.uid, done=True)
+        )
 
     uids, etags = zip(*[(item.uid, item.etag) for item in data])
     revs = models.CollectionItemRevision.objects.filter(uid__in=etags, current=True)

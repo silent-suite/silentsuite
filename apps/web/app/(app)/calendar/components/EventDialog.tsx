@@ -1,28 +1,36 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Trash2, MapPin, Clock, AlignLeft, Repeat, Pencil, Bell, X, CalendarDays, Tag } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { LabelEditor } from '@/app/components/LabelEditor'
-import { useCalendarStore } from '@/app/stores/use-calendar-store'
+import { useCalendarStore, type CalendarSaveError, type StoredCalendarEvent } from '@/app/stores/use-calendar-store'
+import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
+import { useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
 import { RecurrencePicker } from './RecurrencePicker'
 import { RecurrenceScopeDialog, type RecurrenceScope } from './RecurrenceScopeDialog'
 import type { CalendarEvent, DateFormat, VAlarm } from '@silentsuite/core'
-import { buildAlarmTrigger, parseAlarmTriggerMinutes } from '@silentsuite/core'
+import { resolveTimeZone, buildAlarmTrigger, eventOccurrenceWallClock, gapWallClock, occurrenceEnd, parseAlarmTriggerMinutes, validStartWallClock } from '@silentsuite/core'
 import { useNotifications } from '@/app/providers/notification-provider'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { formatDate } from '@/app/lib/date'
+import { dateFormatExample, formatDate, formatEventDateInput, parseEventDateInput } from '@/app/lib/date'
+import { canWriteCollection, findItemCollection } from '@/app/lib/collection-access'
 import { Globe } from 'lucide-react'
 import {
   formatDateForInputInZone,
   formatTimeForInputInZone,
+  deviceTimezone,
   instantFromWallClock,
   resolveUserTimezone,
   shortTimezoneLabel,
+  timezoneOptions,
 } from '@/app/lib/tz'
 import { inclusiveAllDayEndDate } from '../lib/all-day'
+import { overriddenOccurrence } from '../lib/calendar-grid-events'
 
 // ---------------------------------------------------------------------------
 // Time formatting (respects user preference)
@@ -34,11 +42,12 @@ function makeFormatTime(hour12: boolean, tz: string) {
       hour: 'numeric',
       minute: '2-digit',
       hour12,
-      timeZone: tz,
+      timeZone: resolveTimeZone(tz) ?? 'UTC',
     })
   }
 }
 import { useFocusTrap } from '@/app/lib/use-focus-trap'
+import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 
 type EventTimeFormat = '12h' | '24h'
 
@@ -56,7 +65,7 @@ interface EventDialogProps {
   /** Pre-filled all-day flag */
   allDay?: boolean
   /** Existing event for edit mode */
-  event?: CalendarEvent
+  event?: StoredCalendarEvent
   /** Instance date for recurring event operations */
   instanceDate?: Date
   /** Close handler */
@@ -78,7 +87,7 @@ function formatTimeForInput(date: Date, tz: string | undefined): string {
     const m = String(date.getMinutes()).padStart(2, '0')
     return `${h}:${m}`
   }
-  return formatTimeForInputInZone(date, tz)
+  return formatTimeForInputInZone(date, resolveTimeZone(tz) ?? 'UTC')
 }
 
 function normalizeTimeFormat(timeFormat: string): EventTimeFormat {
@@ -132,75 +141,9 @@ export function parseEventTimeInput(input: string, timeFormat: string): string |
   return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
 }
 
-function effectiveDateFormat(dateFormat: DateFormat): Exclude<DateFormat, 'system'> {
-  return dateFormat === 'system' ? 'YYYY-MM-DD' : dateFormat
-}
+export { dateFormatExample, formatEventDateInput, parseEventDateInput }
 
-export function dateFormatExample(dateFormat: DateFormat): string {
-  return formatEventDateInput('2026-06-09', dateFormat)
-}
-
-export function formatEventDateInput(isoDate: string, dateFormat: DateFormat): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate)
-  if (!match) return isoDate
-  const [, y, m, d] = match
-
-  switch (effectiveDateFormat(dateFormat)) {
-    case 'DD/MM/YYYY':
-      return `${d}/${m}/${y}`
-    case 'MM/DD/YYYY':
-      return `${m}/${d}/${y}`
-    case 'DD.MM.YYYY':
-      return `${d}.${m}.${y}`
-    case 'YYYY/MM/DD':
-      return `${y}/${m}/${d}`
-    case 'YYYY-MM-DD':
-      return `${y}-${m}-${d}`
-  }
-}
-
-function isValidIsoDate(y: number, m: number, d: number): boolean {
-  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false
-  if (y < 1 || m < 1 || m > 12 || d < 1 || d > 31) return false
-  const date = new Date(y, m - 1, d)
-  return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d
-}
-
-export function parseEventDateInput(input: string, dateFormat: DateFormat): string | null {
-  const value = input.trim()
-  if (!value) return null
-
-  const format = effectiveDateFormat(dateFormat)
-  const separator = format.includes('.') ? '\\.' : format.includes('/') ? '/' : '-'
-  const match = new RegExp(`^(\\d{1,4})${separator}(\\d{1,2})${separator}(\\d{1,4})$`).exec(value)
-  if (!match) return null
-
-  const a = Number(match[1])
-  const b = Number(match[2])
-  const c = Number(match[3])
-  let y: number
-  let m: number
-  let d: number
-
-  switch (format) {
-    case 'DD/MM/YYYY':
-    case 'DD.MM.YYYY':
-      d = a; m = b; y = c
-      break
-    case 'MM/DD/YYYY':
-      m = a; d = b; y = c
-      break
-    case 'YYYY/MM/DD':
-    case 'YYYY-MM-DD':
-      y = a; m = b; d = c
-      break
-  }
-
-  if (y < 1000 || !isValidIsoDate(y, m, d)) return null
-  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
-}
-
-const PRESET_ALARM_MINUTES = ['5', '15', '30', '60', '1440'] as const
+const PRESET_ALARM_MINUTES = ['0', '5', '15', '30', '60', '1440'] as const
 
 function isPresetAlarm(value: string): boolean {
   return PRESET_ALARM_MINUTES.includes(value as typeof PRESET_ALARM_MINUTES[number])
@@ -208,11 +151,12 @@ function isPresetAlarm(value: string): boolean {
 
 function normalizeAlarmMinutes(value: string): string | null {
   const minutes = Number(value)
-  if (!Number.isInteger(minutes) || minutes <= 0 || minutes > 525600) return null
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 525600) return null
   return String(minutes)
 }
 
 function alarmLabel(value: string): string {
+  if (value === '0') return 'At start'
   if (value === '60') return '1 hour before'
   if (value === '1440') return '1 day before'
   return `${value} minutes before`
@@ -228,6 +172,26 @@ function alarmToVAlarm(minutes: string, title: string): VAlarm | null {
   }
 }
 
+interface AlarmRow {
+  value: string | null
+  initial: string | null
+  source?: VAlarm
+}
+
+function alarmRow(alarm: VAlarm): AlarmRow {
+  const param = (key: string) => alarm.triggerParams?.[key]?.replace(/^"(.*)"$/, '$1').toUpperCase()
+  const minutes = parseAlarmTriggerMinutes(alarm.trigger)
+  const value = alarm.action.toUpperCase() === 'DISPLAY' && (!param('RELATED') || param('RELATED') === 'START')
+    && (!param('VALUE') || param('VALUE') === 'DURATION') && minutes !== null && Number.isInteger(minutes)
+    && minutes >= 0 && minutes <= 525600 ? String(minutes) : null
+  return { value, initial: value, source: alarm }
+}
+
+function rowAlarm(row: AlarmRow, title: string): VAlarm | null {
+  if (row.source && row.value === row.initial) return row.source
+  return row.value === null ? null : alarmToVAlarm(row.value, title)
+}
+
 function formatDateForInput(date: Date, tz: string | undefined): string {
   if (!tz) {
     const y = date.getFullYear()
@@ -235,7 +199,7 @@ function formatDateForInput(date: Date, tz: string | undefined): string {
     const d = String(date.getDate()).padStart(2, '0')
     return `${y}-${m}-${d}`
   }
-  return formatDateForInputInZone(date, tz)
+  return formatDateForInputInZone(date, resolveTimeZone(tz) ?? 'UTC')
 }
 
 function formatDateForDisplay(date: Date, tz: string | undefined): string {
@@ -246,13 +210,84 @@ function formatDateForDisplay(date: Date, tz: string | undefined): string {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
-      ...(tz ? { timeZone: tz } : {}),
+      ...(tz ? { timeZone: resolveTimeZone(tz) ?? 'UTC' } : {}),
     })
   }
 
-  const weekday = date.toLocaleDateString(undefined, { weekday: 'short', ...(tz ? { timeZone: tz } : {}) })
+  const weekday = date.toLocaleDateString(undefined, { weekday: 'short', ...(tz ? { timeZone: resolveTimeZone(tz) ?? 'UTC' } : {}) })
   const datePart = formatDate(date, pref)
   return `${weekday} ${datePart}`
+}
+
+/** Date (YYYY-MM-DD) and time (HH:MM) inputs of the form's start and end. */
+interface WallInputs {
+  startDate: string
+  startTime: string
+  endDate: string
+  endTime: string
+}
+
+/** The inputs an existing event opens with, read in `tz` (all-day ends shown inclusive). */
+function editWallInputs(event: CalendarEvent, tz: string | undefined): WallInputs {
+  // A DST-gap start keeps its intended wall clock, which the instant alone would show shifted.
+  const wall = validStartWallClock(event)
+  const end = event.allDay ? inclusiveAllDayEndDate(event.endDate) : event.endDate
+  return {
+    startDate: wall ? `${wall.slice(0, 4)}-${wall.slice(4, 6)}-${wall.slice(6, 8)}` : formatDateForInput(event.startDate, tz),
+    startTime: wall ? `${wall.slice(9, 11)}:${wall.slice(11, 13)}` : formatTimeForInput(event.startDate, tz),
+    endDate: formatDateForInput(end, tz),
+    endTime: formatTimeForInput(end, tz),
+  }
+}
+
+/**
+ * The occurrence of `master` at `instance` as an event of its own: its start, its end and, for a
+ * start in a DST gap, the series' intended wall clock. The store seeds scoped copies the same way.
+ */
+function occurrenceOf(master: CalendarEvent, instance: Date): CalendarEvent {
+  const intended = eventOccurrenceWallClock(master, instance)
+  const wall = intended ? gapWallClock(master.timezone, intended) : undefined
+  const occurrence: CalendarEvent = { ...master, startDate: instance, endDate: occurrenceEnd(master, instance) }
+  if (wall) occurrence.startWallClock = wall
+  else delete occurrence.startWallClock
+  return occurrence
+}
+
+function civilOf(dateIso: string, time: string): number {
+  const [y, m, d] = dateIso.split('-').map(Number)
+  const [h, min] = time.split(':').map(Number)
+  return Date.UTC(y!, m! - 1, d!, h!, min!)
+}
+
+function civilInputs(civil: number): [string, string] {
+  const c = new Date(civil)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return [`${c.getUTCFullYear()}-${pad(c.getUTCMonth() + 1)}-${pad(c.getUTCDate())}`, `${pad(c.getUTCHours())}:${pad(c.getUTCMinutes())}`]
+}
+
+/**
+ * Apply the change made to an occurrence's inputs (`from` to `to`) to the series' own inputs, as
+ * wall-clock date and time arithmetic: moving one occurrence by an hour or a day moves the series
+ * start by the same hour or day.
+ */
+function shiftWallInputs(series: WallInputs, from: WallInputs, to: WallInputs): WallInputs {
+  const [startDate, startTime] = civilInputs(
+    civilOf(series.startDate, series.startTime) + civilOf(to.startDate, to.startTime) - civilOf(from.startDate, from.startTime),
+  )
+  const [endDate, endTime] = civilInputs(
+    civilOf(series.endDate, series.endTime) + civilOf(to.endDate, to.endTime) - civilOf(from.endDate, from.endTime),
+  )
+  return { startDate, startTime, endDate, endTime }
+}
+
+const UNCONFIRMED_SAVE = "Couldn't confirm this event was saved. If it appears in your calendar after the next sync, don't add it again."
+
+/** The message shown beside a kept draft. Only a create that was never sent is called unsaved. */
+function createFailureMessage(err: unknown): string | null {
+  if (!(err instanceof Error) || err.name !== 'CalendarSaveError') return null
+  return (err as CalendarSaveError).unconfirmed
+    ? UNCONFIRMED_SAVE
+    : 'Event not saved. Please try again.'
 }
 
 // ---------------------------------------------------------------------------
@@ -264,10 +299,15 @@ export function EventDialog({
   startDate: initialStartDate,
   endDate: initialEndDate,
   allDay: initialAllDay = false,
-  event,
+  event: openedEvent,
   instanceDate,
   onClose,
 }: EventDialogProps) {
+  // The event as the dialog opened it. A sync can replace the store's event while the dialog is
+  // open; the form and the changes it saves are read against what was opened, so a save sends only
+  // what was edited here and keeps another device's changes to the other fields.
+  const [event] = useState(openedEvent)
+  const [openedEpoch] = useState(getAccountEpoch)
   // Store actions
   const createEvent = useCalendarStore((s) => s.createEvent)
   const updateEvent = useCalendarStore((s) => s.updateEvent)
@@ -275,7 +315,10 @@ export function EventDialog({
   const updateRecurringEvent = useCalendarStore((s) => s.updateRecurringEvent)
   const deleteRecurringEvent = useCalendarStore((s) => s.deleteRecurringEvent)
 
-  const canWrite = useAuthStore((s) => s.canWrite())
+  const canWriteAccount = useAuthStore((s) => s.canWrite())
+  const managedCalendarIds = useManagedBirthdayCalendarIds()
+  // A generated birthday changes only through its contact, so its dialog is read-only.
+  const isManagedEvent = mode === 'edit' && Boolean(event?.calendarId && managedCalendarIds.includes(event.calendarId))
   const notifications = useNotifications()
   const t = useTranslations('Labels')
   const defaultReminder = usePreferencesStore((s) => s.defaultReminder)
@@ -290,38 +333,80 @@ export function EventDialog({
   // ---------------------------------------------------------------------------
 
   const isEdit = mode === 'edit' && !!event
+  // A floating event's times are its stored wall clock, which the app keeps in the device zone, so
+  // the form reads and writes them there: they match what the calendar shows in its display zone.
   const isRecurring = isEdit && !!event.recurrenceRule
-  const effectiveInstanceDate = instanceDate ?? event?.startDate ?? new Date()
+  // Delete and save go by whether the event is recurring now: another device may have made it
+  // recurring, or single, since the dialog opened.
+  const isRecurringNow = isEdit && !!openedEvent?.recurrenceRule
+  // Without a clicked occurrence (calendar search), "this" means the event's start as it is now.
+  const effectiveInstanceDate = instanceDate ?? openedEvent?.startDate ?? new Date()
 
-  const defaultStart = isEdit ? event.startDate : (initialStartDate ?? new Date())
-  // For all-day events, `event.endDate` follows iCal DTEND;VALUE=DATE convention
-  // (exclusive — the day *after* the last day of the event). The form picker shows
-  // the inclusive last day, so subtract one day before formatting.
-  const defaultEnd = isEdit
-    ? (event.allDay ? inclusiveAllDayEndDate(event.endDate) : event.endDate)
-    : (initialEndDate ?? new Date(defaultStart.getTime() + 30 * 60 * 1000))
+  // A later occurrence of a series opens at its own date and time, so the form shows what was
+  // clicked and "this" / "this and future" edits are made against that occurrence. A generated
+  // birthday is read-only, so it also shows the clicked occurrence rather than the series start
+  // (a fixed leap year that is neither the birth year nor this year).
+  // An occurrence another client moved or changed (a RECURRENCE-ID override) opens as it shows.
+  const overridden = useMemo(
+    () => (isRecurring && instanceDate ? overriddenOccurrence(event, instanceDate) : undefined),
+    [isRecurring, event, instanceDate],
+  )
+  const occurrence = useMemo(() => {
+    if (!isEdit || !instanceDate) return undefined
+    if (overridden) return overridden
+    if (instanceDate.getTime() === event.startDate.getTime()) return undefined
+    if (isRecurring) return occurrenceOf(event, instanceDate)
+    if (!isManagedEvent) return undefined
+    const shift = instanceDate.getTime() - event.startDate.getTime()
+    const shifted: CalendarEvent = {
+      ...event,
+      startDate: instanceDate,
+      endDate: new Date(event.endDate.getTime() + shift),
+    }
+    delete shifted.startWallClock
+    return shifted
+  }, [isEdit, isRecurring, isManagedEvent, event, instanceDate, overridden])
+  const formEvent = isEdit ? (occurrence ?? event) : undefined
+  // A moved occurrence keeps its own time form, which can differ from the series' (timed in an
+  // all-day series): the form opens, and compares its all-day flag and zone, in that form.
+  const floatingZone = formEvent?.floating && !formEvent.allDay ? deviceTimezone() : undefined
+  const ownForm = isEdit && (formEvent!.allDay !== event.allDay || formEvent!.timezone !== event.timezone
+    || !!formEvent!.floating !== !!event.floating)
 
   // Initial all-day flag — needed before form state so we can pick the right
   // TZ for formatting the initial date/time strings.
-  const initialIsAllDay = isEdit ? event.allDay : initialAllDay
+  const initialIsAllDay = formEvent ? formEvent.allDay : initialAllDay
   const initialFormTz: string | undefined = initialIsAllDay
     ? undefined
-    : isEdit
-      ? (event.timezone ?? userTz)
+    : formEvent
+      ? (formEvent.timezone ?? floatingZone ?? userTz)
       : userTz
 
   // ---------------------------------------------------------------------------
   // Form state
   // ---------------------------------------------------------------------------
 
-  const [title, setTitle] = useState(isEdit ? event.title : '')
-  const [location, setLocation] = useState(isEdit ? (event.location || '') : '')
-  const [description, setDescription] = useState(isEdit ? (event.description || '') : '')
+  const [title, setTitle] = useState(formEvent ? formEvent.title : '')
+  const [location, setLocation] = useState(formEvent ? (formEvent.location || '') : '')
+  const [description, setDescription] = useState(formEvent ? (formEvent.description || '') : '')
   const [allDay, setAllDay] = useState(initialIsAllDay)
-  const initialStartTime = formatTimeForInput(defaultStart, initialFormTz)
-  const initialEndTime = formatTimeForInput(defaultEnd, initialFormTz)
-  const initialStartDateIso = formatDateForInput(defaultStart, initialFormTz)
-  const initialEndDateIso = formatDateForInput(defaultEnd, initialFormTz)
+  // For all-day events, `endDate` follows iCal DTEND;VALUE=DATE convention (exclusive — the day
+  // *after* the last day of the event); the form shows the inclusive last day.
+  const initialInputs = useMemo((): WallInputs => {
+    if (formEvent) return editWallInputs(formEvent, initialFormTz)
+    const defaultStart = initialStartDate ?? new Date()
+    const defaultEnd = initialEndDate ?? new Date(defaultStart.getTime() + 30 * 60 * 1000)
+    return {
+      startDate: formatDateForInput(defaultStart, initialFormTz),
+      startTime: formatTimeForInput(defaultStart, initialFormTz),
+      endDate: formatDateForInput(defaultEnd, initialFormTz),
+      endTime: formatTimeForInput(defaultEnd, initialFormTz),
+    }
+  }, [formEvent, initialFormTz, initialStartDate, initialEndDate])
+  const initialStartTime = initialInputs.startTime
+  const initialEndTime = initialInputs.endTime
+  const initialStartDateIso = initialInputs.startDate
+  const initialEndDateIso = initialInputs.endDate
   const [startDate, setStartDate] = useState(initialStartDateIso)
   const [startDateInput, setStartDateInput] = useState(() => formatEventDateInput(initialStartDateIso, dateFormat))
   const [startDateError, setStartDateError] = useState<string | null>(null)
@@ -336,31 +421,24 @@ export function EventDialog({
     isEdit ? event.recurrenceRule : null,
   )
   const [categories, setCategories] = useState<string[]>(
-    isEdit ? (event.categories ?? []) : [],
+    formEvent ? (formEvent.categories ?? []) : [],
   )
-  const [alarms, setAlarms] = useState<string[]>(() => {
-    if (isEdit && event.alarms && event.alarms.length > 0) {
-      return event.alarms
-        .map((a) => {
-          const mins = parseAlarmTriggerMinutes(a.trigger)
-          return mins > 0 ? String(mins) : 'none'
-        })
-        .filter((v) => v !== 'none')
-    }
-    return defaultReminder !== 'none' ? [defaultReminder] : []
+  const [alarms, setAlarms] = useState<AlarmRow[]>(() => {
+    if (isEdit) return (event.alarms ?? []).map(alarmRow)
+    return defaultReminder !== 'none' ? [{ value: defaultReminder, initial: defaultReminder }] : []
   })
 
   // Timezone state — per-event override, defaults to user preference
   const [timezone, setTimezone] = useState(
-    isEdit ? (event.timezone ?? defaultTimezone) : defaultTimezone,
+    formEvent ? (formEvent.timezone ?? defaultTimezone) : defaultTimezone,
   )
   // Active TZ for form fields and subtitle: undefined for all-day (local-midnight)
   // semantics, otherwise the picker's value.
-  const formTz: string | undefined = allDay ? undefined : timezone
+  // A floating event keeps its wall clock until its zone is changed (which makes it zoned).
+  const inputZone = floatingZone && timezone === (formEvent?.timezone ?? defaultTimezone) ? floatingZone : timezone
+  const formTz: string | undefined = allDay ? undefined : inputZone
   const formatTime = makeFormatTime(timeFormat !== '24h', formTz ?? userTz)
-  const allTimezones = (() => {
-    try { return Intl.supportedValuesOf('timeZone') } catch { return ['UTC'] }
-  })()
+  const allTimezones = timezoneOptions(timezone)
 
   useEffect(() => {
     setStartTimeInput(formatEventTimeInput(startTime, timeFormat))
@@ -379,30 +457,60 @@ export function EventDialog({
   }, [dateFormat])
 
   // Calendar selection
-  const calendarLists = useCalendarListStore((s) => s.calendars)
+  const listedCalendars = useCalendarListStore((s) => s.calendars)
+  // Only ordinary calendars can be chosen (or defaulted to) for a user event.
+  const calendarLists = useMemo(
+    () => listedCalendars.filter((calendar) => !managedCalendarIds.includes(calendar.id)),
+    [listedCalendars, managedCalendarIds],
+  )
+  const managedCalendar = isManagedEvent
+    ? listedCalendars.find((calendar) => calendar.id === event?.calendarId)
+    : undefined
   const defaultCalendarId = useCalendarListStore((s) => s.defaultCalendarId)
   const [selectedCalendarId, setSelectedCalendarId] = useState(
     isEdit ? (event.calendarId ?? defaultCalendarId) : defaultCalendarId,
   )
 
+  // Only calendars the account may write to are offered as targets; an edited
+  // event's own calendar stays listed so it always shows.
+  const writableCalendars = useMemo(() => calendarLists.filter(canWriteCollection), [calendarLists])
+  const eventCalendar = isEdit ? findItemCollection(calendarLists, event.calendarId) : undefined
+  const pickerCalendars = eventCalendar && !writableCalendars.includes(eventCalendar)
+    ? [eventCalendar, ...writableCalendars]
+    : writableCalendars
+  // An event in a calendar shared read-only opens read-only, as when the subscription has ended.
+  const calendarWritable = canWriteCollection(isEdit ? eventCalendar : findItemCollection(calendarLists, selectedCalendarId))
+  const canWrite = canWriteAccount && calendarWritable && !isManagedEvent
+
   useEffect(() => {
-    if (isEdit || calendarLists.length === 0) return
-    if (calendarLists.some((calendar) => calendar.id === selectedCalendarId)) return
+    if (isEdit || writableCalendars.length === 0) return
+    if (writableCalendars.some((calendar) => calendar.id === selectedCalendarId)) return
     setSelectedCalendarId(
-      calendarLists.some((calendar) => calendar.id === defaultCalendarId)
+      writableCalendars.some((calendar) => calendar.id === defaultCalendarId)
         ? defaultCalendarId
-        : calendarLists[0]!.id,
+        : writableCalendars[0]!.id,
     )
-  }, [calendarLists, defaultCalendarId, isEdit, selectedCalendarId])
+  }, [writableCalendars, defaultCalendarId, isEdit, selectedCalendarId])
 
   // Saving state to prevent double-submission
   const [saving, setSaving] = useState(false)
+  const savingScope = useRef(false)
+  // Keep the dialog and its input when a save needs the user to retry.
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   // Scope dialog state (recurring edit/delete)
   const [scopeDialog, setScopeDialog] = useState<{
     mode: 'edit' | 'delete'
+    /** Changes to the occurrence shown, for "this" and "this and future". */
     pendingPatch?: Partial<CalendarEvent>
+    /** The same changes applied to the series itself, for "all events". */
+    seriesPatch?: Partial<CalendarEvent>
+    /** The same changes applied to the series' own slot of the occurrence, for "this and future". */
+    futurePatch?: Partial<CalendarEvent>
   } | null>(null)
+
+  useAndroidOverlayBack(true, onClose)
+  useAndroidOverlayBack(scopeDialog !== null, () => setScopeDialog(null))
 
   // Refs
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -412,15 +520,20 @@ export function EventDialog({
   useFocusTrap(dialogRef)
 
   // ---------------------------------------------------------------------------
-  // Auto-focus title input on mount
+  // Initial focus: the title for a new event; the dialog itself for an
+  // existing one, so a stray keystroke can't edit its title.
   // ---------------------------------------------------------------------------
 
   useEffect(() => {
-    // Short delay to ensure the dialog animation has started
+    // Short delay to ensure the dialog animation has started. It also runs
+    // after the focus trap's own first-input focus, so it decides the result.
     const timer = setTimeout(() => {
-      titleRef.current?.focus()
+      if (isEdit) dialogRef.current?.focus()
+      else titleRef.current?.focus()
     }, 50)
     return () => clearTimeout(timer)
+    // Initial focus only: mode does not change while the dialog is open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // ---------------------------------------------------------------------------
@@ -445,101 +558,185 @@ export function EventDialog({
   // Build date objects from form state
   // ---------------------------------------------------------------------------
 
-  const buildStartDate = useCallback((): Date => {
-    const [y, m, d] = startDate.split('-').map(Number)
+  const startFromInputs = useCallback((dateIso: string, time: string): Date => {
+    const [y, m, d] = dateIso.split('-').map(Number)
     if (allDay) {
       // All-day events stored as browser-local midnight; matches how the
       // import path and core ical parser handle DATE-only DTSTART.
       return new Date(y, m - 1, d, 0, 0, 0, 0)
     }
-    const [h, min] = startTime.split(':').map(Number)
-    return instantFromWallClock(y, m, d, h, min, timezone)
-  }, [startDate, startTime, allDay, timezone])
+    const [h, min] = time.split(':').map(Number)
+    return instantFromWallClock(y, m, d, h, min, resolveTimeZone(inputZone) ?? 'UTC')
+  }, [allDay, inputZone])
 
-  const buildEndDate = useCallback((): Date => {
-    const [y, m, d] = endDate.split('-').map(Number)
+  const endFromInputs = useCallback((dateIso: string, time: string): Date => {
+    const [y, m, d] = dateIso.split('-').map(Number)
     if (allDay) {
       // RFC 5545: VALUE=DATE DTEND is exclusive — i.e. the day after the last day
       // of the event. Stored as the next day's local-midnight to match how the
       // ical parser surfaces DTEND for events synced from upstream.
       return new Date(y, m - 1, d + 1, 0, 0, 0, 0)
     }
-    const [h, min] = endTime.split(':').map(Number)
-    return instantFromWallClock(y, m, d, h, min, timezone)
-  }, [endDate, endTime, allDay, timezone])
+    const [h, min] = time.split(':').map(Number)
+    return instantFromWallClock(y, m, d, h, min, resolveTimeZone(inputZone) ?? 'UTC')
+  }, [allDay, inputZone])
+
+  const buildStartDate = useCallback(
+    (): Date => startFromInputs(startDate, startTime),
+    [startFromInputs, startDate, startTime],
+  )
+
+  const buildEndDate = useCallback(
+    (): Date => endFromInputs(endDate, endTime),
+    [endFromInputs, endDate, endTime],
+  )
 
   // ---------------------------------------------------------------------------
   // Save handler
   // ---------------------------------------------------------------------------
 
   const handleSave = useCallback(async () => {
-    if (!title.trim() || saving) return
+    // A generated birthday is read-only; its shown dates are the clicked occurrence, not edits.
+    if (isManagedEvent) return
+    if (!canWrite || !title.trim() || saving) return
     if (startDateError || endDateError) return
 
-    const newStart = buildStartDate()
-    const newEnd = buildEndDate()
+    const kindAndZoneUnchanged = isEdit && allDay === formEvent!.allDay && timezone === (formEvent!.timezone ?? defaultTimezone)
+    const typed: WallInputs = { startDate, startTime, endDate, endTime }
 
-    // Ensure end is after start
-    const effectiveEnd = newEnd > newStart ? newEnd : new Date(newStart.getTime() + 30 * 60 * 1000)
+    /**
+     * Start and end from `inputs`. An untouched start or end keeps the exact stored instant of
+     * `base`: the form rebuilds minutes only, which would drop seconds, a zero length or a DST-gap
+     * wall clock, and would overwrite a time another device saved since.
+     */
+    const resolveTimes = (base: CalendarEvent | undefined, initial: WallInputs, inputs: WallInputs) => {
+      const gapStart = base ? validStartWallClock(base) : undefined
+      const keepExactStart = !!base && kindAndZoneUnchanged
+        && inputs.startDate === initial.startDate && inputs.startTime === initial.startTime
+      const keepExactEnd = !!base && kindAndZoneUnchanged
+        && inputs.endDate === initial.endDate && inputs.endTime === initial.endTime
+      const start = keepExactStart ? base!.startDate : startFromInputs(inputs.startDate, inputs.startTime)
+      const end = keepExactEnd ? base!.endDate : endFromInputs(inputs.endDate, inputs.endTime)
+      // Ensure an edited end is after start; an untouched one (a zero-length event) stays.
+      const effectiveEnd = end > start || (keepExactStart && keepExactEnd) ? end : new Date(start.getTime() + 30 * 60 * 1000)
+      return { start, effectiveEnd, gapStart, keepExactStart }
+    }
+
+    /** The start, end and DST-gap wall clock changes of `base` for `inputs`. */
+    const timePatch = (base: CalendarEvent, initial: WallInputs, inputs: WallInputs): Partial<CalendarEvent> => {
+      const { start, effectiveEnd, gapStart, keepExactStart } = resolveTimes(base, initial, inputs)
+      const patch: Partial<CalendarEvent> = {}
+      if (start.getTime() !== base.startDate.getTime()) patch.startDate = start
+      if (effectiveEnd.getTime() !== base.endDate.getTime()) patch.endDate = effectiveEnd
+      // An edited start, zone or kind replaces a DST-gap wall clock with the typed one (kept only if
+      // it is itself in a gap).
+      if (gapStart && !keepExactStart) {
+        patch.startWallClock = allDay
+          ? undefined
+          : gapWallClock(timezone, `${inputs.startDate.replace(/-/g, '')}T${inputs.startTime.replace(':', '')}00`)
+      }
+      return patch
+    }
 
     setSaving(true)
+    setSaveError(null)
 
     try {
       if (isEdit) {
         const patch: Partial<CalendarEvent> = {}
+        // Text fields are compared with what the form opened with: a moved occurrence's own
+        // title and the like are not changes.
+        // A field is sent only when its input was edited, so untouched spaces are not trimmed away.
+        const shown = formEvent!
+        const edited = (input: string, opened: string) => input !== opened && input.trim() !== opened
 
-        if (title.trim() !== event.title) patch.title = title.trim()
-        if ((description.trim() || '') !== (event.description || ''))
-          patch.description = description.trim()
-        if ((location.trim() || '') !== (event.location || '')) patch.location = location.trim()
-        if (allDay !== event.allDay) patch.allDay = allDay
-        if (newStart.getTime() !== event.startDate.getTime()) patch.startDate = newStart
-        if (effectiveEnd.getTime() !== event.endDate.getTime()) patch.endDate = effectiveEnd
+        if (edited(title, shown.title)) patch.title = title.trim()
+        if (edited(description, shown.description || '')) patch.description = description.trim()
+        if (edited(location, shown.location || '')) patch.location = location.trim()
         if (recurrenceRule !== event.recurrenceRule) patch.recurrenceRule = recurrenceRule
-        if (JSON.stringify(categories) !== JSON.stringify(event.categories ?? [])) patch.categories = categories
-        if (timezone !== (event.timezone ?? defaultTimezone)) patch.timezone = timezone
+        if (JSON.stringify(categories) !== JSON.stringify(shown.categories ?? [])) patch.categories = categories
         if (selectedCalendarId !== (event.calendarId ?? defaultCalendarId)) patch.calendarId = selectedCalendarId
+        if (allDay !== shown.allDay) patch.allDay = allDay
+        if (timezone !== (shown.timezone ?? defaultTimezone)) patch.timezone = timezone
+        // An all-day event without a zone that becomes timed is anchored in the dialog's zone,
+        // rather than being saved as a UTC instant.
+        if (shown.allDay && !allDay && !shown.timezone) patch.timezone = timezone
+        // An explicit zone change or an all-day switch replaces a floating start time.
+        if (shown.floating && (patch.timezone !== undefined || patch.allDay !== undefined)) patch.floating = undefined
 
         // Compare alarms
         const eventAlarms: VAlarm[] = alarms
-          .map((a) => alarmToVAlarm(a, title))
+          .map((row) => rowAlarm(row, title))
           .filter((a): a is VAlarm => a !== null)
-        const existingTriggers = (event.alarms ?? []).map((a) => a.trigger).sort().join(',')
-        const newTriggers = eventAlarms.map((a) => a.trigger).sort().join(',')
-        if (existingTriggers !== newTriggers) {
+        if (eventAlarms.length !== event.alarms.length || eventAlarms.some((alarm, i) => alarm !== event.alarms[i])) {
           patch.alarms = eventAlarms
         }
 
-        if (Object.keys(patch).length === 0) {
+        // Times are compared with what the form opened with: the clicked occurrence, or the event.
+        const formPatch = { ...patch, ...timePatch(formEvent!, initialInputs, typed) }
+
+        if (Object.keys(formPatch).length === 0) {
           // No changes — just close
           onClose()
           return
         }
 
-        if (isRecurring) {
-          // Show scope dialog for recurring events
-          setScopeDialog({ mode: 'edit', pendingPatch: patch })
+        if (isRecurringNow && ownForm) {
+          // A moved occurrence in another time form than its series: the series keeps its own form
+          // and times, so "all events" and "this and future" take only the other changes.
+          const fieldPatch = Object.fromEntries(Object.entries(patch)
+            .filter(([key]) => key !== 'allDay' && key !== 'timezone' && key !== 'floating')) as Partial<CalendarEvent>
+          setScopeDialog({ mode: 'edit', pendingPatch: formPatch, seriesPatch: fieldPatch, futurePatch: fieldPatch })
           setSaving(false)
           return
         }
 
-        await updateEvent(event.id, patch)
+        if (isRecurringNow) {
+          // "All events" applies the same change to the series start, by the same days and time.
+          const seriesInitial = occurrence ? editWallInputs(event, initialFormTz) : initialInputs
+          const seriesPatch = occurrence
+            ? { ...patch, ...timePatch(event, seriesInitial, shiftWallInputs(seriesInitial, initialInputs, typed)) }
+            : formPatch
+          // "This and future" starts the new series at the series' own slot of this occurrence, so a
+          // moved occurrence's time change is applied to that slot, by the same days and time.
+          let futurePatch = formPatch
+          if (overridden) {
+            const slot = occurrenceOf(event, instanceDate!)
+            const slotInitial = editWallInputs(slot, initialFormTz)
+            futurePatch = { ...patch, ...timePatch(slot, slotInitial, shiftWallInputs(slotInitial, initialInputs, typed)) }
+          }
+          // Show scope dialog for recurring events
+          setScopeDialog({ mode: 'edit', pendingPatch: formPatch, seriesPatch, futurePatch })
+          setSaving(false)
+          return
+        }
+
+        await updateEvent(event.id, formPatch)
       } else {
-        await createEvent({
-          title: title.trim(),
-          description: description.trim() || undefined,
-          location: location.trim() || undefined,
-          startDate: newStart,
-          endDate: effectiveEnd,
-          allDay,
-          recurrenceRule,
-          categories,
-          timezone,
-          calendarId: selectedCalendarId,
-          alarms: alarms
-            .map((a) => alarmToVAlarm(a, title))
-            .filter((a): a is VAlarm => a !== null),
-        })
+        const { start, effectiveEnd } = resolveTimes(undefined, initialInputs, typed)
+        try {
+          await createEvent({
+            title: title.trim(),
+            description: description.trim() || undefined,
+            location: location.trim() || undefined,
+            startDate: start,
+            endDate: effectiveEnd,
+            allDay,
+            recurrenceRule,
+            categories,
+            timezone,
+            calendarId: selectedCalendarId,
+            alarms: alarms
+              .map((row) => rowAlarm(row, title))
+              .filter((a): a is VAlarm => a !== null),
+          })
+        } catch (err) {
+          // A create that was not saved keeps the dialog and its input, with the outcome shown.
+          const message = createFailureMessage(err)
+          if (message === null) throw err
+          setSaveError(message)
+          return
+        }
       }
 
       onClose()
@@ -547,6 +744,7 @@ export function EventDialog({
       setSaving(false)
     }
   }, [
+    isManagedEvent,
     title,
     description,
     location,
@@ -557,14 +755,27 @@ export function EventDialog({
     selectedCalendarId,
     timezone,
     defaultTimezone,
+    defaultCalendarId,
     saving,
     startDateError,
     endDateError,
     isEdit,
-    isRecurring,
+    isRecurringNow,
     event,
-    buildStartDate,
-    buildEndDate,
+    occurrence,
+    overridden,
+    ownForm,
+    instanceDate,
+    formEvent,
+    initialInputs,
+    initialFormTz,
+    startFromInputs,
+    endFromInputs,
+    startDate,
+    startTime,
+    endDate,
+    endTime,
+    canWrite,
     createEvent,
     updateEvent,
     onClose,
@@ -575,43 +786,82 @@ export function EventDialog({
   // ---------------------------------------------------------------------------
 
   const handleDelete = useCallback(() => {
-    if (!isEdit) return
+    if (!isEdit || !canWrite) return
 
-    if (isRecurring) {
+    if (isRecurringNow) {
       setScopeDialog({ mode: 'delete' })
     } else {
       void deleteEvent(event.id)
       onClose()
     }
-  }, [isEdit, isRecurring, event, deleteEvent, onClose])
+  }, [isEdit, canWrite, isRecurringNow, event, deleteEvent, onClose])
 
   // ---------------------------------------------------------------------------
   // Scope dialog confirm / cancel
   // ---------------------------------------------------------------------------
 
   const handleScopeConfirm = useCallback(
-    (scope: RecurrenceScope) => {
-      if (!scopeDialog || !isEdit) return
+    async (scope: RecurrenceScope) => {
+      if (!scopeDialog || !isEdit || savingScope.current || !isCurrentAccountEpoch(openedEpoch)) return
+      // The calendar may have turned read-only while the scope choice was open.
+      if (!canWrite) {
+        setScopeDialog(null)
+        return
+      }
 
       if (scopeDialog.mode === 'delete') {
         void deleteRecurringEvent(event.id, scope, effectiveInstanceDate)
         setScopeDialog(null)
         onClose()
       } else if (scopeDialog.mode === 'edit' && scopeDialog.pendingPatch) {
-        void updateRecurringEvent(
-          event.id,
-          scopeDialog.pendingPatch,
-          scope,
-          effectiveInstanceDate,
-        )
+        const patch = scope === 'all'
+          ? (scopeDialog.seriesPatch ?? scopeDialog.pendingPatch)
+          : scope === 'this_and_future'
+            ? (scopeDialog.futurePatch ?? scopeDialog.pendingPatch)
+            : scopeDialog.pendingPatch
+        // Nothing for the series to take (a time edit of an occurrence in its own form): only this
+        // occurrence changes, rather than an empty series update or a split.
+        const seriesUntouched = scope !== 'this' && Object.keys(patch).length === 0
+        const chosenScope = seriesUntouched ? 'this' : scope
         setScopeDialog(null)
-        onClose()
+        if (chosenScope === 'all') {
+          void updateRecurringEvent(event.id, patch, chosenScope, effectiveInstanceDate)
+          onClose()
+          return
+        }
+
+        savingScope.current = true
+        setSaving(true)
+        setSaveError(null)
+        try {
+          const result = await updateRecurringEvent(
+            event.id, seriesUntouched ? scopeDialog.pendingPatch : patch, chosenScope, effectiveInstanceDate, event,
+          )
+          if (!isCurrentAccountEpoch(openedEpoch)) return
+          if (result === 'saved' || result === 'move-unconfirmed') {
+            if (result === 'move-unconfirmed') {
+              showErrorToast('The edit was saved in the original calendar. The move could not be confirmed.')
+            }
+            onClose()
+          } else if (result === 'retry-online') {
+            setSaveError('Connect and let your calendar sync before saving this change.')
+          } else {
+            setSaveError(result === 'unconfirmed' ? UNCONFIRMED_SAVE : 'Event not saved. Please try again.')
+          }
+        } catch {
+          if (isCurrentAccountEpoch(openedEpoch)) setSaveError('Event not saved. Please try again.')
+        } finally {
+          savingScope.current = false
+          setSaving(false)
+        }
       }
     },
     [
       scopeDialog,
       isEdit,
+      canWrite,
       event,
+      openedEpoch,
       effectiveInstanceDate,
       updateRecurringEvent,
       deleteRecurringEvent,
@@ -758,7 +1008,11 @@ export function EventDialog({
   const sectionTitleClass = 'text-[11px] font-semibold uppercase tracking-[0.16em] text-[rgb(var(--muted))]'
   const iconClass = 'h-4 w-4 shrink-0 text-emerald-500/80'
 
-  return (
+  if (typeof document === 'undefined') return null
+
+  // Rendered into the body: the calendar page's `main` is its own stacking context,
+  // so inside it the dialog painted under the bottom nav and the nav stayed tappable.
+  return createPortal(
     <>
       {/* Backdrop */}
       <div
@@ -772,9 +1026,10 @@ export function EventDialog({
         <div
           ref={dialogRef}
           role="dialog"
-          aria-label={isEdit ? 'Edit event' : 'New event'}
+          aria-label={isManagedEvent ? 'Birthday' : isEdit ? 'Edit event' : 'New event'}
           aria-modal="true"
-          className="flex h-full w-full flex-col overflow-hidden bg-[rgb(var(--background))] text-[rgb(var(--foreground))] shadow-2xl shadow-black/25 pb-[env(safe-area-inset-bottom)] sm:h-auto sm:max-h-[88vh] sm:w-full sm:max-w-2xl sm:rounded-3xl sm:border sm:border-[rgb(var(--border))] dark:shadow-black/60"
+          tabIndex={-1}
+          className="flex h-full w-full flex-col overflow-hidden focus:outline-none bg-[rgb(var(--background))] text-[rgb(var(--foreground))] shadow-2xl shadow-black/25 pb-[env(safe-area-inset-bottom)] sm:h-auto sm:max-h-[88vh] sm:w-full sm:max-w-2xl sm:rounded-3xl sm:border sm:border-[rgb(var(--border))] dark:shadow-black/60"
         >
           {/* Mobile drag handle / swipe indicator */}
           <div className="flex justify-center bg-[rgb(var(--background))] pt-2 sm:hidden" aria-hidden="true">
@@ -788,32 +1043,46 @@ export function EventDialog({
                 onClick={onClose}
                 className={`shrink-0 rounded-full border border-transparent px-3 py-2 text-sm font-medium text-[rgb(var(--muted))] transition-colors hover:border-[rgb(var(--border))] hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] ${focusRing}`}
               >
-                Cancel
+                {isManagedEvent ? 'Close' : 'Cancel'}
               </button>
 
               <div className="flex min-w-0 flex-1 flex-col items-center px-1 text-center">
                 <span className="text-base font-semibold tracking-tight text-[rgb(var(--foreground))]">
-                  {isEdit ? 'Edit event' : 'New event'}
+                  {isManagedEvent ? 'Birthday' : isEdit ? 'Edit event' : 'New event'}
                 </span>
                 <span className="mt-0.5 max-w-full truncate text-xs text-[rgb(var(--muted))] sm:text-sm">
                   {subtitle}
                 </span>
               </div>
 
+              {isManagedEvent ? (
+                <span className="w-[4.25rem] shrink-0" aria-hidden="true" />
+              ) : (
               <button
                 onClick={() => void handleSave()}
                 disabled={!canSave || saving || !canWrite}
-                className={`shrink-0 rounded-full bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm shadow-emerald-950/20 transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
-                title={!canWrite ? 'Subscription required' : undefined}
+                className={`shrink-0 rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm shadow-emerald-950/20 transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
+                title={!canWriteAccount ? 'Subscription required' : !calendarWritable ? 'This calendar is read-only' : undefined}
               >
                 {saving ? 'Saving…' : 'Done'}
               </button>
+              )}
             </div>
+            {saveError && (
+              <p className="mt-2 text-center text-xs text-red-500" role="alert">
+                {saveError}
+              </p>
+            )}
           </div>
 
           {/* Body — scrollable */}
           <div className="flex-1 overflow-y-auto overscroll-contain">
             <div className="flex flex-col gap-4 px-4 py-5 sm:px-6 sm:py-6">
+              {isManagedEvent && (
+                <p className="rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-2 text-sm text-[rgb(var(--muted))]">
+                  This birthday comes from your contacts. Edit the contact to change it.
+                </p>
+              )}
               {/* Details */}
               <section className={`${sectionClass} space-y-4`}>
                 <div className="flex items-center gap-2">
@@ -833,7 +1102,7 @@ export function EventDialog({
                   className={`w-full ${fieldClass} text-base font-medium ${disabledClass}`}
                 />
 
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
                   <div className="flex items-center gap-2 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-2.5">
                     <MapPin className={iconClass} />
                     <input
@@ -847,6 +1116,7 @@ export function EventDialog({
                     />
                   </div>
 
+                  {!(isManagedEvent && categories.length === 0) && (
                   <div className="flex items-start gap-2 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-2.5 sm:min-w-[14rem]">
                     <Tag className={`${iconClass} mt-1`} />
                     <div className="min-w-0 flex-1">
@@ -859,16 +1129,35 @@ export function EventDialog({
                       />
                     </div>
                   </div>
+                  )}
                 </div>
 
-                {calendarLists.length > 0 && (
+                {isManagedEvent && managedCalendar && (
                   <div className="flex flex-col gap-2 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-3">
                     <div className="flex items-center gap-2">
                       <CalendarDays className={iconClass} />
                       <span className="text-sm font-medium text-[rgb(var(--foreground))]">Calendar</span>
                     </div>
                     <div className="flex flex-wrap gap-2 pl-0 sm:pl-6">
-                      {calendarLists.map((cal) => (
+                      <span
+                        className="inline-flex min-h-9 items-center gap-2 rounded-full border border-transparent px-3 py-1.5 text-xs font-semibold text-white shadow-sm shadow-black/10"
+                        style={{ backgroundColor: managedCalendar.color }}
+                      >
+                        <span className="h-2.5 w-2.5 rounded-full ring-1 ring-white/40" style={{ backgroundColor: managedCalendar.color }} />
+                        {managedCalendar.name}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {!isManagedEvent && pickerCalendars.length > 0 && (
+                  <div className="flex flex-col gap-2 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-3">
+                    <div className="flex items-center gap-2">
+                      <CalendarDays className={iconClass} />
+                      <span className="text-sm font-medium text-[rgb(var(--foreground))]">Calendar</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pl-0 sm:pl-6">
+                      {pickerCalendars.map((cal) => (
                         <button
                           key={cal.id}
                           type="button"
@@ -918,7 +1207,7 @@ export function EventDialog({
                       <div>
                         <input
                           type="text"
-                          inputMode="numeric"
+                          inputMode="text"
                           placeholder={datePlaceholder}
                           value={startDateInput}
                           onChange={handleStartDateChange}
@@ -958,7 +1247,7 @@ export function EventDialog({
                       <div>
                         <input
                           type="text"
-                          inputMode="numeric"
+                          inputMode="text"
                           placeholder={datePlaceholder}
                           value={endDateInput}
                           onChange={handleEndDateChange}
@@ -996,7 +1285,17 @@ export function EventDialog({
                 <div className="flex items-start gap-3 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 p-3">
                   <Repeat className={`${iconClass} mt-2`} />
                   <div className="min-w-0 flex-1">
-                    <RecurrencePicker value={recurrenceRule} onChange={setRecurrenceRule} />
+                    <RecurrencePicker
+                      value={recurrenceRule}
+                      onChange={setRecurrenceRule}
+                      disabled={!canWrite}
+                      allDay={allDay}
+                      // The zone the saved series expands in: the event's own (a floating or UTC
+                      // anchor included) unless the zone is changed or an all-day event turns timed.
+                      timeZone={isEdit && !event.allDay && timezone === (event.timezone ?? defaultTimezone)
+                        ? (event.timezone ?? (event.floating ? undefined : 'UTC'))
+                        : timezone}
+                    />
                   </div>
                 </div>
 
@@ -1016,9 +1315,10 @@ export function EventDialog({
                         ))}
                       </select>
                     </div>
+                    {!resolveTimeZone(timezone) && <p className="text-xs text-[rgb(var(--muted))]">Time zone not recognised. Times are shown as a UTC approximation; the original zone is kept.</p>}
                     {timezone !== userTz && (
                       <span className="block pl-7 text-xs leading-relaxed text-[rgb(var(--muted))]">
-                        Event anchored in {shortTimezoneLabel(timezone, buildStartDate())}; your calendar shows {shortTimezoneLabel(userTz, buildStartDate())}.
+                        Event anchored in {shortTimezoneLabel(resolveTimeZone(timezone) ?? 'UTC', buildStartDate())}; your calendar shows {shortTimezoneLabel(userTz, buildStartDate())}.
                       </span>
                     )}
                   </div>
@@ -1035,7 +1335,7 @@ export function EventDialog({
                   {canWrite && (
                     <button
                       type="button"
-                      onClick={() => setAlarms((prev) => [...prev, '15'])}
+                      onClick={() => setAlarms((prev) => [...prev, { value: '15', initial: '15' }])}
                       className={`rounded-full border border-emerald-500/30 px-3 py-1.5 text-xs font-semibold text-emerald-600 transition-colors hover:bg-emerald-500/10 dark:text-emerald-400 ${focusRing}`}
                     >
                       + Add
@@ -1049,7 +1349,9 @@ export function EventDialog({
                   </div>
                 )}
 
-                {alarms.map((alarm, i) => {
+                {alarms.map((row, i) => {
+                  const alarm = row.value
+                  if (alarm === null) return <p key={i} className="text-sm text-[rgb(var(--muted))]">Imported reminder kept unchanged; edit it in its original calendar app.</p>
                   const isCustomAlarm = !isPresetAlarm(alarm)
                   return (
                   <div key={i} className="flex flex-col gap-2 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 p-2 sm:flex-row sm:items-start">
@@ -1057,13 +1359,14 @@ export function EventDialog({
                       value={isCustomAlarm ? 'custom' : alarm}
                       onChange={(e) => {
                         const next = [...alarms]
-                        next[i] = e.target.value === 'custom' ? '10' : e.target.value
+                        next[i] = { ...next[i]!, value: e.target.value === 'custom' ? '10' : e.target.value }
                         setAlarms(next)
                       }}
                       disabled={!canWrite}
                       aria-label={`Reminder ${i + 1}`}
                       className={`min-w-0 flex-1 ${compactFieldClass} ${disabledClass}`}
                     >
+                      <option value="0">At start</option>
                       <option value="5">5 minutes before</option>
                       <option value="15">15 minutes before</option>
                       <option value="30">30 minutes before</option>
@@ -1075,18 +1378,18 @@ export function EventDialog({
                       <label className="flex min-w-0 flex-1 items-center gap-2 text-sm text-[rgb(var(--muted))] sm:max-w-[14rem]">
                         <input
                           type="number"
-                          min="1"
+                          min="0"
                           max="525600"
                           step="1"
                           value={alarm}
                           onChange={(e) => {
                             const next = [...alarms]
-                            next[i] = e.target.value
+                            next[i] = { ...next[i]!, value: e.target.value }
                             setAlarms(next)
                           }}
                           onBlur={(e) => {
                             const next = [...alarms]
-                            next[i] = normalizeAlarmMinutes(e.target.value) ?? '15'
+                            next[i] = { ...next[i]!, value: normalizeAlarmMinutes(e.target.value) ?? '15' }
                             setAlarms(next)
                           }}
                           aria-label={`Custom reminder ${i + 1} minutes before`}
@@ -1175,6 +1478,7 @@ export function EventDialog({
           onCancel={handleScopeCancel}
         />
       )}
-    </>
+    </>,
+    document.body,
   )
 }

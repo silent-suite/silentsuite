@@ -2,12 +2,40 @@
 
 import logging
 import re
+import sqlite3
+
+import peewee as pw
 
 from radicale.app import Application as RadicaleApplication
+from radicale import httputils, pathutils
 
+from ..local_cache import resolve_dav_collection_uid
 from ..privacy_logging import bounded_exception_class, bounded_identifier
+from .etesync_cache import etesync_for_user
+from .storage import CollectionDeleteNotAllowed
 
 _MAX_DIAGNOSTIC_LENGTH = 320
+
+
+def _sqlite_busy(error):
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        code = getattr(error, "sqlite_errorcode", None)
+        if isinstance(code, int) and code & 255 in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def _busy_response(environ):
+    body = b"Local cache is busy; retry the request.\n"
+    return (
+        "503 Service Unavailable",
+        [("Content-Type", "text/plain; charset=utf-8"),
+         ("Content-Length", str(len(body))), ("Retry-After", "1")],
+        [] if environ.get("REQUEST_METHOD") == "HEAD" else [body],
+    )
 
 
 def _safe_exception_diagnostic(exc_info):
@@ -119,6 +147,17 @@ def _all_text(values):
     return all(type(value) is str for value in values)
 
 
+def _request_kind(method, unsafe_path):
+    """Name the bridge dashboard apart from DAV; the path itself is never kept."""
+    path = pathutils.sanitize_path(unsafe_path)
+    if path == "/.web" or path.startswith("/.web/"):
+        return "Dashboard"
+    # Radicale answers GET/HEAD on the root with a redirect to the dashboard.
+    if path == "/" and _method_category(method) in {"GET", "HEAD"}:
+        return "Dashboard"
+    return "DAV"
+
+
 def _request_diagnostic(record):
     """Return a fixed request/auth diagnostic, or None to keep it suppressed."""
     template = record.msg
@@ -129,7 +168,10 @@ def _request_diagnostic(record):
     count = len(args)
     if template == _REQUEST_ARRIVAL:
         if level == logging.INFO and count == 5 and _all_text(args[1:]):
-            return f"DAV request received (method={_method_category(args[0])})"
+            return (
+                f"{_request_kind(args[0], args[1])} request received "
+                f"(method={_method_category(args[0])})"
+            )
     elif template == _REQUEST_OUTCOME:
         if (
             level == logging.INFO
@@ -138,7 +180,7 @@ def _request_diagnostic(record):
             and type(args[3]) is float
         ):
             return (
-                "DAV request completed "
+                f"{_request_kind(args[0], args[1])} request completed "
                 f"(method={_method_category(args[0])} "
                 f"status={_status_category(args[4])})"
             )
@@ -149,7 +191,10 @@ def _request_diagnostic(record):
             and type(args[1]) is str
             and isinstance(args[2], BaseException)
         ):
-            return f"DAV request failed (method={_method_category(args[0])})"
+            return (
+                f"{_request_kind(args[0], args[1])} request failed "
+                f"(method={_method_category(args[0])})"
+            )
     elif template == _LOGIN_SUCCEEDED:
         if level == logging.INFO and count == 1 and _all_text(args):
             return "Local authentication succeeded"
@@ -164,6 +209,16 @@ def _request_diagnostic(record):
             return "Local authentication refused"
     return None
 
+
+# Placeholders for records whose content is withheld. They carry no detail, so
+# below WARNING they are shown only when the bridge runs at DEBUG level.
+_SUPPRESSED_PLACEHOLDERS = frozenset(
+    {
+        "Radicale diagnostic suppressed",
+        "Radicale item diagnostic suppressed",
+        "Radicale server diagnostic suppressed",
+    }
+)
 
 _expected_record_fields = [None, frozenset()]
 
@@ -195,6 +250,10 @@ class _DavDiagnosticRedactionFilter(logging.Filter):
         record.exc_text = None
         record.stack_info = None
         _drop_unexpected_record_fields(record)
+        if record.msg in _SUPPRESSED_PLACEHOLDERS and record.levelno < logging.WARNING:
+            record.levelno = logging.DEBUG
+            record.levelname = logging.getLevelName(logging.DEBUG)
+            return logging.getLogger(record.name).isEnabledFor(logging.DEBUG)
         return True
 
     def _redact(self, record):
@@ -296,8 +355,119 @@ def canonical_principal_alias_path(path: str, user: str) -> str:
     return path
 
 
+# Radicale answers 401 before reading the request body, and its server closes
+# the connection after every response. Closing a socket with unread body bytes
+# makes the OS send a TCP reset, which can make a client lose the 401 challenge
+# instead of retrying with credentials (Apple Contacts, issue #992). Reading a
+# small unread body first lets the connection close cleanly.
+_UNAUTHORIZED_BODY_DRAIN_LIMIT = 1024 * 1024
+_BODY_DRAIN_CHUNK = 64 * 1024
+
+
+class _TrackedRequestBody:
+    """WSGI input wrapper that counts the body bytes the application read."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self.consumed = 0
+
+    def read(self, *args):
+        data = self._stream.read(*args)
+        self.consumed += len(data)
+        return data
+
+    def readline(self, *args):
+        data = self._stream.readline(*args)
+        self.consumed += len(data)
+        return data
+
+    def readlines(self, *args):
+        lines = self._stream.readlines(*args)
+        self.consumed += sum(len(line) for line in lines)
+        return lines
+
+    def __iter__(self):
+        return iter(self.readline, b"")
+
+
+def _content_length(environ) -> int:
+    try:
+        return max(int(environ.get("CONTENT_LENGTH") or 0), 0)
+    except ValueError:
+        return 0
+
+
+def _drain_unread_body(environ, body: _TrackedRequestBody) -> None:
+    """Read the rest of a small request body; never past Content-Length."""
+    if "100-continue" in str(environ.get("HTTP_EXPECT", "")).lower():
+        # The client waits for "100 Continue" before sending the body.
+        return
+    remaining = _content_length(environ) - body.consumed
+    if remaining <= 0 or remaining > _UNAUTHORIZED_BODY_DRAIN_LIMIT:
+        return
+    try:
+        while remaining > 0:
+            chunk = body.read(min(remaining, _BODY_DRAIN_CHUNK))
+            if not chunk:
+                return
+            remaining -= len(chunk)
+    except (OSError, ValueError):
+        # A slow or vanished client only loses the clean close.
+        return
+
+
+def _collection_delete_denied(user, path):
+    """Whether a DELETE of path would delete a whole collection this account does not administer.
+
+    The sync server refuses such a delete, so it is answered with 403 before Radicale
+    enumerates the collection. A path that does not resolve is left to Radicale.
+    """
+    parts = pathutils.strip_path(path).split("/")
+    if not user or len(parts) != 2 or parts[0] != user or not parts[1]:
+        return False
+    try:
+        with etesync_for_user(user, exclusive=False) as (etesync, _):
+            return not etesync.get(resolve_dav_collection_uid(user, parts[1])).is_admin
+    except (pw.OperationalError, sqlite3.OperationalError):
+        raise
+    except Exception:
+        return False
+
+
 class Application(RadicaleApplication):
     """Radicale application with macOS's same-account principal alias support."""
+
+    def _handle_request(self, environ):
+        body = None
+        if environ.get("wsgi.input") is not None:
+            body = _TrackedRequestBody(environ["wsgi.input"])
+            environ["wsgi.input"] = body
+        try:
+            response = super()._handle_request(environ)
+        except (pw.OperationalError, sqlite3.OperationalError) as exc:
+            if not _sqlite_busy(exc):
+                raise
+            return _busy_response(environ)
+        if body is not None and response[0].startswith("401 "):
+            _drain_unread_body(environ, body)
+        return response
+
+    def do_PUT(self, environ, base_prefix, path, user):  # noqa: N802
+        with self._storage.write_scope("PUT", path):
+            return super().do_PUT(environ, base_prefix, path, user)
+
+    def do_DELETE(self, environ, base_prefix, path, user):  # noqa: N802
+        if _collection_delete_denied(user, path):
+            return httputils.NOT_ALLOWED
+        try:
+            with self._storage.write_scope("DELETE", path):
+                response = super().do_DELETE(environ, base_prefix, path, user)
+        except CollectionDeleteNotAllowed:
+            # The role changed to non-admin during this request's own sync.
+            return httputils.NOT_ALLOWED
+        if response[0] == 404 and "HTTP_IF_MATCH" in environ:
+            return httputils.PRECONDITION_FAILED
+        return response
 
     def do_PROPFIND(self, environ, base_prefix, path, user):  # noqa: N802
         return super().do_PROPFIND(

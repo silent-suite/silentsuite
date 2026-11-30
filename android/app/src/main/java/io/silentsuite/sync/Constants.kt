@@ -22,6 +22,7 @@ object Constants {
     const val NOTIFICATION_ACCOUNT_UPDATE = 13
     const val NOTIFICATION_NOTES_SYNC = 14
     const val NOTIFICATION_PERMISSIONS = 20
+    const val NOTIFICATION_NOTES_REMOVAL_REFUSED = 30
 
     val webUri: Uri = Uri.parse("https://silentsuite.io/")
     val webAppUri: Uri = Uri.parse("https://app.silentsuite.io/")
@@ -30,6 +31,10 @@ object Constants {
     val androidAppsDocsUri: Uri = docsUri.buildUpon()
             .appendEncodedPath("user-guide/apps/android")
             .build()
+    /** "Set Up" heading in apps/docs/user-guide/apps/android.md (VitePress slug). */
+    val androidSignInDocsUri: Uri = androidAppsDocsUri.buildUpon().fragment("set-up").build()
+    /** "Choosing a Task App" heading in apps/docs/user-guide/apps/android.md (VitePress slug). */
+    val androidTaskAppDocsUri: Uri = androidAppsDocsUri.buildUpon().fragment("choosing-a-task-app").build()
     val etebaseDashboardPrefix: Uri = Uri.parse("https://dashboard.silentsuite.io/user/partner/")
     val contactUri: Uri = webUri.buildUpon().appendEncodedPath("about/#contact").build()
     val registrationUrl: Uri = webUri.buildUpon().appendEncodedPath("accounts/signup/").build()

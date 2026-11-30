@@ -51,6 +51,17 @@ class LocalAddressBook(
         const val USER_DATA_CREATION_ID = "sync_status_child_creation_id"
         private val CHILD_ID_LOCK = Any()
 
+        /**
+         * Marks a group holding the contacts of one whole-contact label (vCard CATEGORIES). Such a group
+         * has no filename, is never uploaded as a group vCard and is never one.
+         */
+        const val CATEGORY_GROUP_COLUMN = Groups.SYNC4
+        const val CATEGORY_GROUP_MARKER = "silentsuite.category.v1"
+
+        /** Selects every group except label groups, for the group-vCard scans. */
+        private const val NOT_CATEGORY_GROUP =
+                "($CATEGORY_GROUP_COLUMN IS NULL OR $CATEGORY_GROUP_COLUMN<>'$CATEGORY_GROUP_MARKER')"
+
         fun create(context: Context, provider: ContentProviderClient, mainAccount: Account, cachedCollection: CachedCollection): LocalAddressBook {
             val col = cachedCollection.col
             val accountManager = AccountManager.get(context)
@@ -270,7 +281,7 @@ class LocalAddressBook(
                 findAllContacts()
 
     fun findAllContacts() = queryContacts("${RawContacts.DELETED}==0", null)
-    fun findAllGroups() = queryGroups("${Groups.DELETED}==0", null)
+    fun findAllGroups() = queryGroups("${Groups.DELETED}==0 AND $NOT_CATEGORY_GROUP", null)
 
     /**
      * Returns an array of local contacts/groups which have been deleted locally. (DELETED != 0).
@@ -283,7 +294,7 @@ class LocalAddressBook(
                 findDeletedContacts()
 
     fun findDeletedContacts() = queryContacts("${RawContacts.DELETED}!=0", null)
-    fun findDeletedGroups() = queryGroups("${Groups.DELETED}!=0", null)
+    fun findDeletedGroups() = queryGroups("${Groups.DELETED}!=0 AND $NOT_CATEGORY_GROUP", null)
 
     /**
      * Returns an array of local contacts/groups which have been changed locally (DIRTY != 0).
@@ -295,8 +306,8 @@ class LocalAddressBook(
             else
                 findDirtyContacts(limit)
 
-    fun findDirtyContacts(limit: Int? = null) = queryContacts("${RawContacts.DIRTY}!=0 AND ${RawContacts.DELETED}==0", null, if (limit != null) "${RawContacts._ID} ASC LIMIT $limit" else null)
-    fun findDirtyGroups(limit: Int? = null) = queryGroups("${Groups.DIRTY}!=0 AND ${Groups.DELETED}==0", null, if (limit != null) "${Groups._ID} ASC LIMIT $limit" else null)
+    fun findDirtyContacts(limit: Int? = null) = queryContacts("${pendingUpload(RawContacts.DIRTY, LocalContact.COLUMN_UPLOAD)} AND ${RawContacts.DELETED}=0", arrayOf(UPLOAD_MARKER_PATTERN), if (limit != null) "${RawContacts._ID} ASC LIMIT $limit" else null)
+    fun findDirtyGroups(limit: Int? = null) = queryGroups("${Groups.DIRTY}!=0 AND ${Groups.DELETED}==0 AND $NOT_CATEGORY_GROUP", null, if (limit != null) "${Groups._ID} ASC LIMIT $limit" else null)
 
     /**
      * Returns an array of local contacts which don't have a file name yet.
@@ -308,7 +319,7 @@ class LocalAddressBook(
                 findWithoutFileNameContacts()
 
     fun findWithoutFileNameContacts() = queryContacts("${AndroidContact.COLUMN_FILENAME} IS NULL", null)
-    fun findWithoutFileNameGroups() = queryGroups("${AndroidGroup.COLUMN_FILENAME} IS NULL", null)
+    fun findWithoutFileNameGroups() = queryGroups("${AndroidGroup.COLUMN_FILENAME} IS NULL AND $NOT_CATEGORY_GROUP", null)
 
 
     override fun findByUid(uid: String): LocalAddress? {
@@ -333,6 +344,37 @@ class LocalAddressBook(
     fun findGroupById(id: Long): LocalGroup =
             queryGroups("${Groups._ID}=?", arrayOf(id.toString())).firstOrNull()
                     ?: throw FileNotFoundException()
+
+    private val groupUploadCapability by lazy {
+        val authority = ContactsContract.AUTHORITY
+        val manager = context.packageManager
+        val providerPackage = manager.resolveContentProvider(authority, 0)?.packageName
+            ?: throw ContactsStorageException("The contacts provider is unavailable")
+        val build = listOf(android.os.Build.FINGERPRINT, context.packageName,
+            manager.getPackageInfo(context.packageName, 0).lastUpdateTime, providerPackage,
+            manager.getPackageInfo(providerPackage, 0).lastUpdateTime).joinToString("/")
+        val store = context.getSharedPreferences("upload-guard-capabilities", Context.MODE_PRIVATE)
+        val key = "$authority.group-version"
+        GroupUploadCapability(
+            held = { store.getString(key, null) == build },
+            saveHold = { held ->
+                val editor = store.edit()
+                if (held) editor.putString(key, build) else editor.remove(key)
+                if (!editor.commit()) throw ContactsStorageException("Couldn't save group upload capability state")
+            },
+        )
+    }
+
+    internal fun admitGroupUpload(guard: GroupUploadGuard): GroupUploadState? =
+        groupUploadCapability.admit(guard)
+
+    internal fun acknowledgeGroupUpload(guard: GroupUploadGuard, original: GroupUploadState, etag: String): Boolean =
+        groupUploadCapability.acknowledge(guard, original, etag)
+
+    internal fun isGroupDeleted(id: Long): Boolean =
+        requireProvider().query(groupsSyncUri(), arrayOf(Groups.DELETED), "${Groups._ID}=?",
+            arrayOf(id.toString()), null)?.use { it.moveToFirst() && it.getInt(0) != 0 }
+            ?: throw ContactsStorageException("Couldn't read a pending group deletion")
 
     override fun count(): Long {
         try {
@@ -397,6 +439,135 @@ class LocalAddressBook(
         return ContentUris.parseId(uri!!)
     }
 
+    /** This account's label groups (vCard CATEGORIES) by row ID, lowest ID first; never group vCards. */
+    fun categoryGroups(): Map<Long, String> {
+        val groups = LinkedHashMap<Long, String>()
+        // Unknown is not empty: without this list, label memberships would be read as ordinary ones.
+        val cursor = provider!!.query(syncAdapterURI(Groups.CONTENT_URI), arrayOf(Groups._ID, Groups.TITLE),
+                "${Groups.ACCOUNT_NAME}=? AND ${Groups.ACCOUNT_TYPE}=? AND $CATEGORY_GROUP_COLUMN=? AND ${Groups.DELETED}=0",
+                arrayOf(account.name, account.type, CATEGORY_GROUP_MARKER), "${Groups._ID} ASC")
+                ?: throw ContactsStorageException("Couldn't read label groups")
+        cursor.use {
+            while (it.moveToNext())
+                it.getString(1)?.let { title -> groups[it.getLong(0)] = title }
+        }
+        return groups
+    }
+
+    /**
+     * The label group with exactly [title] (case-sensitive) in this account, created when missing.
+     * Among duplicates, the lowest ID wins.
+     */
+    fun findOrCreateCategoryGroup(title: String): Long {
+        categoryGroups().entries.firstOrNull { it.value == title }?.let { return it.key }
+
+        val values = ContentValues(6)
+        values.put(Groups.ACCOUNT_NAME, account.name)
+        values.put(Groups.ACCOUNT_TYPE, account.type)
+        values.put(Groups.TITLE, title)
+        values.put(Groups.SHOULD_SYNC, 1)
+        // Visible on creation only, so labelled contacts stay as visible as they were when ungrouped;
+        // a visibility later chosen for an existing group is never reset.
+        values.put(Groups.GROUP_VISIBLE, 1)
+        values.put(CATEGORY_GROUP_COLUMN, CATEGORY_GROUP_MARKER)
+        val uri = provider!!.insert(syncAdapterURI(Groups.CONTENT_URI), values)
+                ?: throw ContactsStorageException("Couldn't create label group")
+        return ContentUris.parseId(uri)
+    }
+
+    /**
+     * Carries a label group that a contacts app renamed or deleted to its contacts. The server stores labels
+     * as each contact's CATEGORIES, and the provider changes only the group row: it marks neither the members
+     * of a renamed group nor the former members of a deleted one dirty, so the change would never upload.
+     *
+     * [serverLabels] gives the labels the server's copy of a contact lists, or null when unknown. A clean
+     * contact with a certified label projection whose labels here differ from its server copy is marked
+     * dirty, so it uploads its current labels: for a dirty live label group its members are checked (other
+     * edits of the group row, such as its visibility, change no labels and upload nothing), and for a deleted
+     * one, whose memberships are already gone, every such contact is. The groups are then marked clean and
+     * deleted rows removed. With [markContacts] false (a read-only address book) no contact is marked; the
+     * group rows are still settled. Each step can run again after an interruption.
+     *
+     * @return the number of contacts marked dirty
+     */
+    fun propagateLabelGroupEdits(markContacts: Boolean, serverLabels: (LocalContact) -> Collection<String>?): Int {
+        val provider = provider!!
+        val renamed = ArrayList<Long>()
+        val deleted = ArrayList<Long>()
+        // Unknown is not unchanged: without this list a rename or deletion would be dropped silently.
+        provider.query(syncAdapterURI(Groups.CONTENT_URI), arrayOf(Groups._ID, Groups.DELETED),
+                "${Groups.ACCOUNT_NAME}=? AND ${Groups.ACCOUNT_TYPE}=? AND $CATEGORY_GROUP_COLUMN=? AND " +
+                        "(${Groups.DELETED}!=0 OR ${Groups.DIRTY}!=0)",
+                arrayOf(account.name, account.type, CATEGORY_GROUP_MARKER), null)?.use {
+            while (it.moveToNext())
+                if (it.getInt(1) != 0) deleted += it.getLong(0) else renamed += it.getLong(0)
+        } ?: throw ContactsStorageException("Couldn't read changed label groups")
+        if (renamed.isEmpty() && deleted.isEmpty())
+            return 0
+
+        val marked = HashSet<Long>()
+        if (markContacts) {
+            // Clean rows whose label projection is certified: an uncertified one may be incomplete, and a dirty
+            // one uploads anyway.
+            val settled = HashSet<Long>()
+            provider.query(syncAdapterURI(RawContacts.CONTENT_URI), arrayOf(RawContacts._ID),
+                    "${RawContacts.DELETED}=0 AND ${cleanUpload(RawContacts.DIRTY, LocalContact.COLUMN_UPLOAD)} AND ${LocalContact.COLUMN_CATEGORIES}=?",
+                    arrayOf(UPLOAD_MARKER_PATTERN, LocalContact.CATEGORIES_CERTIFIED), null)?.use {
+                while (it.moveToNext())
+                    settled += it.getLong(0)
+            } ?: throw ContactsStorageException("Couldn't read contacts with certified labels")
+
+            val candidates = if (deleted.isNotEmpty()) settled else HashSet<Long>().also { members ->
+                provider.query(syncAdapterURI(ContactsContract.Data.CONTENT_URI), arrayOf(GroupMembership.RAW_CONTACT_ID),
+                        "${GroupMembership.MIMETYPE}=? AND ${GroupMembership.GROUP_ROW_ID} IN (${renamed.joinToString(",")})",
+                        arrayOf(GroupMembership.CONTENT_ITEM_TYPE), null)?.use {
+                    while (it.moveToNext())
+                        it.getLong(0).takeIf { id -> id in settled }?.let { id -> members += id }
+                } ?: throw ContactsStorageException("Couldn't read label group members")
+            }
+            for (id in candidates) {
+                val contact = findContactByID(id)
+                val server = serverLabels(contact) ?: continue
+                val current = contact.contact?.categories ?: continue
+                if (labelSet(server) != labelSet(current))
+                    marked += id
+            }
+        }
+
+        for (id in marked)
+            provider.update(syncAdapterURI(ContentUris.withAppendedId(RawContacts.CONTENT_URI, id)),
+                    ContentValues(1).apply { put(RawContacts.DIRTY, 1) }, null, null)
+        for (group in renamed)
+            provider.update(syncAdapterURI(ContentUris.withAppendedId(Groups.CONTENT_URI, group)),
+                    ContentValues(1).apply { put(Groups.DIRTY, 0) }, null, null)
+        for (group in deleted)
+            provider.delete(syncAdapterURI(ContentUris.withAppendedId(Groups.CONTENT_URI, group)), null, null)
+        return marked.size
+    }
+
+    private fun labelSet(labels: Collection<String>) = labels.filter { it.isNotBlank() }.toSet()
+
+    /** Deletes this account's label groups that no contact belongs to; ordinary groups are never touched. */
+    fun removeEmptyCategoryGroups(): Int {
+        val groups = categoryGroups().keys
+        if (groups.isEmpty())
+            return 0
+        val used = HashSet<Long>()
+        // Unknown is not unused: without this list no label group may be deleted.
+        val cursor = provider!!.query(syncAdapterURI(ContactsContract.Data.CONTENT_URI), arrayOf(GroupMembership.GROUP_ROW_ID),
+                "${GroupMembership.MIMETYPE}=? AND ${GroupMembership.GROUP_ROW_ID} IN (${groups.joinToString(",")})",
+                arrayOf(GroupMembership.CONTENT_ITEM_TYPE), null)
+                ?: throw ContactsStorageException("Couldn't read label group memberships")
+        cursor.use {
+            while (it.moveToNext())
+                used += it.getLong(0)
+        }
+        var removed = 0
+        for (id in groups - used)
+            removed += provider!!.delete(syncAdapterURI(ContentUris.withAppendedId(Groups.CONTENT_URI, id)), null, null)
+        return removed
+    }
+
     fun removeEmptyGroups() {
         // find groups without members
         /** should be done using {@link Groups.SUMMARY_COUNT}, but it's not implemented in Android yet */
@@ -411,13 +582,13 @@ class LocalAddressBook(
      * Currently set to all ones.  */
     fun fixEtags() {
         val newEtag = "1111111111111111111111111111111111111111111111111111111111111111"
-        val where = ContactsContract.RawContacts.DIRTY + "=0 AND " + AndroidContact.COLUMN_ETAG + " IS NULL"
+        val where = "${cleanUpload(RawContacts.DIRTY, LocalContact.COLUMN_UPLOAD)} AND ${AndroidContact.COLUMN_ETAG} IS NULL"
 
         val values = ContentValues(1)
         values.put(AndroidContact.COLUMN_ETAG, newEtag)
         try {
             val fixed = provider?.update(syncAdapterURI(RawContacts.CONTENT_URI),
-                    values, where, null)
+                    values, where, arrayOf(UPLOAD_MARKER_PATTERN))
             Logger.log.info("Fixed entries: " + fixed.toString())
         } catch (e: RemoteException) {
             throw ContactsStorageException("Couldn't query contacts", e)

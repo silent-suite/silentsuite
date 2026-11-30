@@ -1,5 +1,6 @@
-import { parseVTodo, generateVTodo } from '../utils/ical-parser.js';
+import { parseVTodo, generateVTodo, splitCalendarItem, generateRetainedComponent, generateRetainedTodoOverrides } from '../utils/ical-parser.js';
 import type { VTodo } from '../utils/ical-parser.js';
+import { resolveTimeZone, wallTimeToInstant } from '../utils/zoned-time.js';
 import type { Priority } from './types.js';
 
 export type TaskStatus = 'needs-action' | 'in-process' | 'completed' | 'cancelled';
@@ -43,6 +44,14 @@ export interface Task {
    *  Round-tripped via the ICS CATEGORIES property (comma-separated).
    *  Optional so existing callers keep compiling; deserialize paths default to []. */
   categories?: string[];
+  /** Unsupported VTODO property lines kept opaque across edits (WEBX-03).
+   *  Absent when the item has none, so older records are unchanged. */
+  unknownProperties?: string[];
+  /** Unsupported VTODO subcomponents such as VALARM, one array of logical
+   *  lines per block, kept opaque across edits (WEBX-03). Absent when none. */
+  unknownComponents?: string[][];
+  vtimezones?: string[][];
+  overrides?: string[][];
   listId?: string;
   created_at: Date;
   updated_at: Date;
@@ -138,38 +147,17 @@ function isDateOnly(value: string): boolean {
 
 const ICAL_DATE_VALUE = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/;
 
-/** Offset of `timeZone` from UTC at `utcMs`, in ms. Throws for zones Intl does not know. */
-function zoneOffsetMs(timeZone: string, utcMs: number): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-    hour12: false,
-  }).formatToParts(new Date(utcMs));
-  const p = (type: string) => parseInt(parts.find((x) => x.type === type)?.value ?? '0', 10);
-  const hour = p('hour') === 24 ? 0 : p('hour');
-  return Date.UTC(p('year'), p('month') - 1, p('day'), hour, p('minute'), p('second')) - utcMs;
-}
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /**
  * The instant of a wall-clock time in `timeZone`, or null when Intl does not
  * know the zone. Per RFC 5545 §3.3.5 a repeated local time means its first
  * occurrence and a skipped one uses the offset from before the gap.
+ * Windows labels and quoted parameters use the shared time zone resolver.
  */
 function zonedWallTimeToDate(tzid: string, wallAsUtcMs: number): Date | null {
-  const timeZone = tzid.replace(/^"(.*)"$/, '$1');
-  try {
-    const before = zoneOffsetMs(timeZone, wallAsUtcMs - DAY_MS);
-    const after = zoneOffsetMs(timeZone, wallAsUtcMs + DAY_MS);
-    const valid = [before, after]
-      .filter((offset) => zoneOffsetMs(timeZone, wallAsUtcMs - offset) === offset)
-      .map((offset) => wallAsUtcMs - offset);
-    return new Date(valid.length > 0 ? Math.min(...valid) : wallAsUtcMs - before);
-  } catch {
-    return null;
-  }
+  const timeZone = resolveTimeZone(tzid);
+  if (!timeZone) return null;
+  const instant = wallTimeToInstant(timeZone, wallAsUtcMs);
+  return instant === null ? null : new Date(instant);
 }
 
 /**
@@ -237,6 +225,13 @@ export function toVTodo(task: Task): string {
     categories: task.categories && task.categories.length > 0 ? task.categories : undefined,
     created: formatICalUtcDateTime(task.created_at),
     lastModified: formatICalUtcDateTime(task.updated_at),
+    // Copied so generation never shares arrays with the task.
+    ...(task.unknownProperties && task.unknownProperties.length > 0
+      ? { unknownProperties: [...task.unknownProperties] }
+      : {}),
+    ...(task.unknownComponents && task.unknownComponents.length > 0
+      ? { unknownComponents: task.unknownComponents.map((block) => [...block]) }
+      : {}),
   };
 
   if (task.start_date && task.start_ical) {
@@ -276,7 +271,8 @@ export function toVTodo(task: Task): string {
  * Parse an iCalendar VTODO string into a Task.
  */
 export function fromVTodo(vtodoStr: string): Task {
-  const vtodo = parseVTodo(vtodoStr);
+  const item = splitCalendarItem(vtodoStr, 'VTODO');
+  const vtodo = parseVTodo(item?.main ?? vtodoStr);
   const now = new Date();
 
   const start = vtodo.dtstart ? taskICalDateFromProperty(vtodo.dtstart, vtodo.dtstartParams) : null;
@@ -303,6 +299,14 @@ export function fromVTodo(vtodoStr: string): Task {
     url: vtodo.url ?? '',
     // Preserve CATEGORIES for round-trip; default to [] for legacy records
     categories: vtodo.categories ?? [],
+    ...(vtodo.unknownProperties && vtodo.unknownProperties.length > 0
+      ? { unknownProperties: [...vtodo.unknownProperties] }
+      : {}),
+    ...(vtodo.unknownComponents && vtodo.unknownComponents.length > 0
+      ? { unknownComponents: vtodo.unknownComponents.map((block) => [...block]) }
+      : {}),
+    ...(item?.vtimezones.length ? { vtimezones: item.vtimezones } : {}),
+    ...(item?.overrides.length ? { overrides: item.overrides } : {}),
     created_at: vtodo.created ? parseICalDateValue(vtodo.created) : now,
     updated_at: vtodo.lastModified ? parseICalDateValue(vtodo.lastModified) : now,
   };
@@ -318,7 +322,12 @@ export function serializeTask(task: Task): string {
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//SilentSuite//EN',
+    ...(task.vtimezones ?? []).flatMap((block) => {
+      const zone = generateRetainedComponent(block, 'VTIMEZONE');
+      return zone ? [zone] : [];
+    }),
     vtodo,
+    ...(task.overrides?.length ? generateRetainedTodoOverrides(vtodo, task.overrides) : []),
     'END:VCALENDAR',
   ].join('\r\n');
 }

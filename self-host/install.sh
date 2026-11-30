@@ -32,12 +32,11 @@ set -euo pipefail
 
 REPO="silent-suite/silentsuite"
 IMAGE_REPOSITORY="ghcr.io/silent-suite/silentsuite-server"
-# The database image is fixed source data, not release data: it ships inside the
-# checksummed bundle rather than in server-image.json, so it needs no per-release
-# manifest field. It is still an immutable digest — the container holds the
-# database password and every account row, so a republished upstream tag must
-# not be able to change what runs.
-POSTGRES_IMAGE="postgres@sha256:7c688148e5e156d0e86df7ba8ae5a05a2386aaec1e2ad8e6d11bdf10504b1fb7"
+# The checksummed bundle pins its database image. Accept only these reviewed
+# immutable indexes, so this installer also works with earlier release bundles.
+# Select the bundle's pin below and use it for every pull and identity check.
+POSTGRES_IMAGE_CURRENT="postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e" # 16.16-alpine
+POSTGRES_IMAGE_PREVIOUS="postgres@sha256:7c688148e5e156d0e86df7ba8ae5a05a2386aaec1e2ad8e6d11bdf10504b1fb7" # 16.9-alpine
 INSTALL_DIR="${SILENTSUITE_DIR:-silentsuite-server}"
 REQUESTED_VERSION=""
 STAGE_DIR=""
@@ -661,13 +660,25 @@ if ! grep -q 'SILENTSUITE_SERVER_IMAGE' "$BUNDLE_ROOT/docker-compose.yml"; then
   echo "ERROR: the bundled compose file does not use the managed server image." >&2
   exit 1
 fi
-if [ "$(grep -cF "image: $POSTGRES_IMAGE" "$BUNDLE_ROOT/docker-compose.yml" | tr -d ' ')" != "1" ]; then
-  echo "ERROR: the bundled compose file does not pin PostgreSQL to the expected" >&2
-  echo "       immutable digest ($POSTGRES_IMAGE)." >&2
+# Read the single image line from the bundle's PostgreSQL service. Keep the
+# shipped Compose layout strict; duplicate services or image keys are refused.
+POSTGRES_IMAGE_LINE="$(awk '
+  /^  postgres:$/ { services++; inside = 1; next }
+  /^[^ ]|^  [^ ]/ { inside = 0 }
+  inside && /^[[:space:]]*image:/ { images++; line = $0 }
+  END { if (services == 1 && images == 1) print line }
+' "$BUNDLE_ROOT/docker-compose.yml")"
+if [ "$POSTGRES_IMAGE_LINE" = "    image: $POSTGRES_IMAGE_CURRENT" ]; then
+  POSTGRES_IMAGE="$POSTGRES_IMAGE_CURRENT"
+elif [ "$POSTGRES_IMAGE_LINE" = "    image: $POSTGRES_IMAGE_PREVIOUS" ]; then
+  POSTGRES_IMAGE="$POSTGRES_IMAGE_PREVIOUS"
+else
+  echo "ERROR: the bundled compose file must pin PostgreSQL to exactly one reviewed immutable digest." >&2
   exit 1
 fi
-if grep -Eq '^[[:space:]]*image:[[:space:]]*postgres:' "$BUNDLE_ROOT/docker-compose.yml"; then
-  echo "ERROR: the bundled compose file starts PostgreSQL from a mutable tag." >&2
+# No second PostgreSQL image line elsewhere may disagree with that selection.
+if [ "$(grep -E '^[[:space:]]*image:[[:space:]]*postgres' "$BUNDLE_ROOT/docker-compose.yml" || true)" != "$POSTGRES_IMAGE_LINE" ]; then
+  echo "ERROR: the bundled compose file contains conflicting PostgreSQL image lines." >&2
   exit 1
 fi
 
@@ -828,25 +839,29 @@ SILENTSUITE_SERVER_IMAGE=$SERVER_IMAGE
 SERVER_PORT=3735
 
 # Comma-separated reverse proxy IPs allowed to set X-Forwarded-* headers.
-# Keep 127.0.0.1 for local host proxies. Use the exact Docker proxy container IP
-# when a proxy container reaches the server over a Docker network.
-TRUSTED_PROXY_IPS=127.0.0.1
+# "docker-gateway" is the address a proxy installed on this host connects from
+# through the published 127.0.0.1 port (Docker's network gateway, not
+# 127.0.0.1); the server looks it up each time it starts. Remove it if you
+# publish the port on any address other than 127.0.0.1. Add the exact Docker
+# proxy container IP when a proxy container reaches the server over a Docker
+# network.
+TRUSTED_PROXY_IPS=127.0.0.1,docker-gateway
 
 # PostgreSQL credentials (auto-generated)
 DATABASE_PASSWORD=$DATABASE_PASSWORD
 
 # Django admin panel credentials (advanced use only).
 # These are for the Etebase Django admin at https://$DOMAIN/admin/
-# Most users don't need this — the first user to sign up in the
-# SilentSuite app becomes the server admin automatically.
+# This login is the server administrator. The first account that signs up in
+# the SilentSuite app is an ordinary account with no server admin rights.
 SUPER_USER=admin
 SUPER_PASS=$SUPER_PASS
 
 # Open registration toggle. "false" allows new signups (default; needed for
-# the first admin to register). Flip to "true" once the admin is registered.
+# your first account to register). Flip to "true" once that account exists.
 ETEBASE_DISABLE_SIGNUP=false
 
-# One-time first-admin signup token. Use this only for the first signup by
+# One-time first-signup token. Use this only for the first signup by
 # entering https://$DOMAIN/?bootstrap_token=$BOOTSTRAP_ADMIN_TOKEN as the
 # server URL in the app. After the first account exists, the token is ignored.
 ETEBASE_BOOTSTRAP_ADMIN_TOKEN=$BOOTSTRAP_ADMIN_TOKEN
@@ -964,7 +979,9 @@ echo "============================================"
 echo ""
 echo "  Server image: $SERVER_IMAGE"
 echo ""
-echo "  The first user to sign up becomes the server admin."
+echo "  The first app signup is an ordinary account, not a server admin."
+echo "  Server administration uses the separate Django /admin/ login"
+echo "  (SUPER_USER and SUPER_PASS in .env), which is off by default."
 echo ""
 echo "  Next steps:"
 echo ""
@@ -996,9 +1013,9 @@ echo "     to this server's public IP."
 echo ""
 echo "  3. Open https://app.silentsuite.io in a browser"
 echo "  4. On the signup page, expand 'Advanced Settings'"
-echo "  5. Enter this one-time first-admin server URL:"
+echo "  5. Enter this one-time first-signup server URL:"
 echo "       https://$DOMAIN/?bootstrap_token=$BOOTSTRAP_ADMIN_TOKEN"
-echo "  6. Create your account — you'll be the admin!"
+echo "  6. Create your account."
 echo "  7. Immediately run ./close-signups.sh to block further registration."
 echo ""
 echo "  Configuration files:"
@@ -1040,7 +1057,7 @@ ${C_RED}┌───────────────────────
 
     ${C_YELLOW}https://$DOMAIN/?bootstrap_token=$BOOTSTRAP_ADMIN_TOKEN${C_RESET}
 
-  After your admin account exists, close general registration:
+  After your first account exists, close general registration:
 
     ${C_YELLOW}1. Sign up your own account now (step 6 above).${C_RESET}
     ${C_YELLOW}2. Run ${C_RESET}./close-signups.sh${C_YELLOW} from this directory.${C_RESET}

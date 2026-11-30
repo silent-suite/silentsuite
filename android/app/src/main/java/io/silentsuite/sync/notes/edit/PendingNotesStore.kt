@@ -13,19 +13,24 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.lang.ref.WeakReference
+import java.nio.file.DirectoryIteratorException
+import java.nio.file.DirectoryStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
+import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Unpushed Notes changes for one exact account identity, kept apart from the Etebase cache so a
  * fetch can never overwrite them. One self-describing file per note (`<uid>.note`), a landed record
- * per note after a successful push (`<uid>.landed`), an encrypted copy of each notebook that still
- * has entries (`<uid>.notebook`), so held text stays decryptable after the Etebase cache drops the
- * notebook, and a store-wide version counter (`sequence`).
+ * per note after a successful push (`<uid>.landed`), an encrypted copy of each notebook that has
+ * had entries (`<uid>.notebook`), so held text stays decryptable after the Etebase cache drops the
+ * notebook, and a store-wide version counter (`sequence`). A copy stays until the store is discarded
+ * or cleared: a listing can come back short and leave out a note that needs it.
  *
  * There is exactly one instance per directory in a process ([open]), so its lock is the one lock per
  * identity. Every operation runs under it. Callers must never hold the Etebase cache monitor or the
@@ -40,10 +45,10 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * A store folder that is a symbolic link is never followed: [open] keeps the link's own path and name, and lstat(2),
  * which does not follow it, tells a link apart ([followable]). Nothing is read, written or deleted through it. While
- * the folder is a link, or lstat cannot tell, it cannot be counted and is not listed ([unsynced], [removalCheck]),
- * every read and write of it fails at its start, also in an instance that recovered before the link came ([locked]),
- * and [clearAll] deletes nothing. Its only step is an acknowledgement ([discardStore]), bound to the link's own
- * identity under its own name, which deletes nothing. Removing the link itself is not offered.
+ * the folder is a link, or lstat cannot tell, it cannot be counted and is not listed ([unsynced], [removalCheck],
+ * [unsyncedInNotebook]), every read and write of it fails at its start, also in an instance that recovered before the
+ * link came ([locked]), and [clearAll] deletes nothing. Its only step is an acknowledgement ([discardStore]), bound to
+ * the link's own identity under its own name, which deletes nothing. Removing the link itself is not offered.
  *
  * A confirmed discard of the whole store ([discardStore]) runs under the same lock and, when the store holds
  * anything a removal would lose ([UnsyncedNotes.anything]), records a permit outside the store before any
@@ -113,6 +118,19 @@ internal class PendingNotesStore private constructor(
     private var dropped = false
 
     /**
+     * How many files [remove] has unlinked in this instance: [discardNotebook] tells by it whether a removal that
+     * failed had deleted a file already.
+     */
+    private var unlinks = 0L
+
+    /**
+     * Set once [remove] has unlinked a file and no sync of the store's directory by [remove] or [discardNotebook] has
+     * worked since, so that unlink can still come back after a power loss; [discardNotebook] syncs the directory
+     * before it says Done under a confirmation from a listed store that holds anything.
+     */
+    private var unlinkUnsynced = false
+
+    /**
      * New directory levels whose entry in their parent is not synced yet. A level stays here until that
      * sync succeeds, so a failed one is tried again by the next write.
      */
@@ -135,12 +153,30 @@ internal class PendingNotesStore private constructor(
      * from then on, closed handles included. It belongs to the editor, not to the uid, so an editor
      * opened on the original once that entry is gone is not moved. Kept in memory only, which is enough,
      * since no editor outlives its process.
+     *
+     * It also keeps the editor's base: the version of the entry the editor's text was built on, which a save
+     * into held text must match ([saveLocal]). It starts as the version of the entry the editor's load showed,
+     * or null for none, and moves to each version this handle writes. A run's rebase, a conflict copy and a
+     * release write the editor's own text under a new version, so they move it along for the handles whose
+     * base was the version they replaced. [unsure] is the version of this handle's last save that threw: its
+     * rename may have gone through before the directory sync failed, so that entry may be the editor's own.
      */
-    inner class EditorHandle internal constructor(noteUid: String) {
+    inner class EditorHandle internal constructor(noteUid: String, base: Long?) {
         /** Guarded by the store lock. */
         internal var target = noteUid
         internal var open = true
+        internal var base: Long? = base
+        internal var unsure: Long? = null
+
+        /**
+         * A move removed the entry of [target], a note that never reached the server ([moveNote]): its text is in the copy,
+         * and a save through this handle answers [SaveOutcome.MovedAway] instead of writing the note back. Under the store lock.
+         */
+        internal var movedAway = false
         internal val store get() = this@PendingNotesStore
+
+        /** Whether the entry at [version] holds this editor's own text. Under the store lock. */
+        internal fun owns(version: Long): Boolean = version == base || version == unsure
 
         /** The note this editor's text belongs to now. */
         val noteUid: String get() = synchronized(lock) { target }
@@ -156,8 +192,12 @@ internal class PendingNotesStore private constructor(
         object Missing : Read()
         data class Present(val entry: PendingEntry) : Read()
 
-        /** [notebookUid] is known when the entry's own header read fine and only the rest did not. */
-        data class Unreadable(val file: String, val reason: String, val notebookUid: String? = null) : Read()
+        /**
+         * [notebookUid] is known when the entry's own header read fine and only the rest did not. [damaged]: the file
+         * was read in full and its whole-file checksum fails, so no build wrote it as it is. A read that fails, a
+         * file of a layout this build does not know, and an interrupted write are not damaged.
+         */
+        data class Unreadable(val file: String, val reason: String, val notebookUid: String? = null, val damaged: Boolean = false) : Read()
     }
 
     /**
@@ -191,10 +231,13 @@ internal class PendingNotesStore private constructor(
         val failureCount: Int = 0,
         val lastFailureAt: Long? = null,
         val lastFailureCategory: String? = null,
+        /** A pending delete made by a move ([PendingEntry.move]). */
+        val moved: Boolean = false,
     ) {
         companion object {
             fun of(e: PendingEntry) =
-                EntryHeader(e.noteUid, e.notebookUid, e.state, e.version, e.failureCount, e.lastFailureAt, e.lastFailureCategory)
+                EntryHeader(e.noteUid, e.notebookUid, e.state, e.version, e.failureCount, e.lastFailureAt, e.lastFailureCategory,
+                    moved = e.move != null)
         }
     }
 
@@ -206,7 +249,10 @@ internal class PendingNotesStore private constructor(
      * whether any file the permit names is there, checked by path and not taken from the listing, which can come
      * back short and leave such a note out of [headers]: a run does not record success while it is. While a permit
      * that may be there cannot be read, or the permit was recorded as for an answer that could not be counted
-     * ([permitNames]), [discardConfirmed] holds every note among [headers], and [discardUnfinished] is true.
+     * ([permitNames]), [discardConfirmed] holds every note among [headers], [discardUnfinished] is true, and
+     * [permitUnreadable] says so: those notes are held back because the permit could not be checked, not because
+     * the user named them. A note whose entry file fails its whole-file checksum is in [unreadable], never in
+     * [headers], whether or not [entries] asked for it.
      */
     data class Snapshot(
         val headers: List<EntryHeader>,
@@ -215,15 +261,26 @@ internal class PendingNotesStore private constructor(
         val sequence: Long,
         val discardConfirmed: Set<String> = emptySet(),
         val discardUnfinished: Boolean = false,
+        val permitUnreadable: Boolean = false,
     )
 
-    /** One note's entry and the store-wide sequence, read together. */
-    data class Observed(val read: Read, val sequence: Long)
+    /**
+     * One note's entry and the store-wide sequence, read together. [discardConfirmed]: the store's discard permit names
+     * this present entry, as [Snapshot.discardConfirmed] does. [discardUnfinished]: a discard of the whole store has not
+     * finished, as [Snapshot.discardUnfinished] says, for every note: the editor opens on no note while it is.
+     */
+    data class Observed(val read: Read, val sequence: Long, val discardConfirmed: Boolean = false, val discardUnfinished: Boolean = false)
 
     sealed class SaveOutcome {
         data class Saved(val version: Long) : SaveOutcome()
         /** The text is held (read-only, lost access, rejected, a repeated conflict, a note that could not be built): kept there, never pushed. The editor becomes a viewer. */
         data class SavedToHolding(val version: Long) : SaveOutcome()
+        /**
+         * The note's text is held, and it is not the text this save was built on ([EditorHandle.owns], or the base a
+         * save by uid gives): someone else's text, or text the user saw changed since. Nothing was written, so the held
+         * text stays as it is for the Unsynced text screen, and the text is still the caller's to keep.
+         */
+        object HeldChanged : SaveOutcome()
         /**
          * A conflict gave the editor's text a new note, [noteUid], after the editor built this save for
          * the original. Nothing was written. The editor applies its text to that note and saves again.
@@ -235,19 +292,39 @@ internal class PendingNotesStore private constructor(
         object Blocked : SaveOutcome()
         /** The note is larger than the store keeps ([PendingCodec.MAX_BLOB]); nothing was written. */
         object TooLarge : SaveOutcome()
+        /**
+         * A removal guard is checking this store for a removal of the account it may be for, or allowed that removal,
+         * which may be under way ([RemovalHold]); nothing was written, and the text is still the caller's to keep. A
+         * save once the hold is released, at once after a no, and after a yes once the removal is done or can't come
+         * any more, writes as before.
+         */
+        object RemovalPending : SaveOutcome()
+        /** The user deleted the note ([deleteNote]) and the delete waits to be sent; nothing was written, and the text is still the caller's to keep. */
+        object Deleted : SaveOutcome()
+        /**
+         * The user moved the note to another notebook on this device ([moveNote]): its text went to a copy there, and the
+         * original waits to be deleted. Nothing was written, and the text is still the caller's to keep.
+         */
+        object MovedAway : SaveOutcome()
     }
 
     sealed class SendOutcome {
         object Done : SendOutcome()
         /** The user changed the note while it was being sent; rebase this entry onto the landed item. */
         data class NewerLocalChange(val entry: PendingEntry) : SendOutcome()
+        /**
+         * The upload landed, and the entry's file cannot be read now. It is kept as it is: nothing shows
+         * whether the user changed the note meanwhile.
+         */
+        object Unreadable : SendOutcome()
     }
 
     /**
-     * What every operation but [unsynced], [removalCheck], [discardStore], [acknowledged], [clearedInFull],
-     * [clearStopped], [unregister], [unregisterIfFinishedOnce] and [clearAll] throws once [clearAll], or a
-     * [discardStore] that got as far as deleting, has closed the store: nothing in it is read, pushed, pruned or
-     * written from then on. An IllegalStateException, as before it had a type of its own.
+     * What every operation but [unsynced], [unsyncedInNotebook], [removalCheck], [discardStore], [discardOrphan],
+     * [acknowledged], [clearedInFull], [clearStopped], [unregister], [unregisterIfFinishedOnce] and [clearAll] throws
+     * once [clearAll], or a [discardStore] or [discardOrphan] that got as far as deleting, has closed the store:
+     * nothing in it is read, pushed or written from then on. An IllegalStateException, as before it had a type of its
+     * own.
      */
     class Cleared : IllegalStateException("the pending store was cleared")
 
@@ -284,11 +361,11 @@ internal class PendingNotesStore private constructor(
 
     /**
      * Like [scan], but keeps a blob only for the entries [keep] selects, so a screen that needs a few
-     * blobs, or none, does not hold every one. Entries it does not keep are read by header alone
-     * ([PendingCodec.decodeEntryHeader]), so their blobs are not read at all: a blob damaged after its
-     * header was written counts by its header here, and is found by whatever reads the whole entry (the
-     * notebook's own screen, the viewer, a push). A kept entry that fails its full read is reported with
-     * the notebook its header names. [keep] runs under the store lock and must not take the Etebase
+     * blobs, or none, does not hold every one. Entries it does not keep are decoded by header alone
+     * ([PendingCodec.decodeEntryHeader]), and their bytes are streamed once against the whole-file checksum, so
+     * a blob damaged after its header was written is reported as unreadable (and damaged) instead of counted by
+     * its header; one whose read fails is reported as unreadable, not damaged. A kept entry that fails its full
+     * read is reported with the notebook its header names. [keep] runs under the store lock and must not take the Etebase
      * cache monitor or the cache's write fence. A listing that fails throws IOException, as in [scan].
      */
     fun snapshot(keep: (EntryHeader) -> Boolean): Snapshot = locked {
@@ -298,7 +375,13 @@ internal class PendingNotesStore private constructor(
         for (file in files(NOTE)) {
             val header = readHeader(file)
             if (header != null && !keep(header)) {
-                headers += header
+                // The header alone reads fine; the blob is checked against the whole-file checksum, streamed,
+                // so a waiting change whose text is damaged is reported as unreadable in every snapshot.
+                when (streamedIntact(file)) {
+                    true -> headers += header
+                    false -> unreadable += Read.Unreadable(file.name, "checksum mismatch", header.notebookUid, damaged = true)
+                    null -> unreadable += Read.Unreadable(file.name, "could not be read", header.notebookUid)
+                }
                 continue
             }
             when (val read = decodeFile(file)) {
@@ -318,19 +401,56 @@ internal class PendingNotesStore private constructor(
             currentSequence(strict = false),
             headers.filter { confirmed == null || noteFile(it.noteUid).name in confirmed }
                 .mapTo(HashSet()) { it.noteUid },
-            discardUnfinished = namedThere(confirmed))
+            discardUnfinished = namedThere(confirmed),
+            permitUnreadable = confirmed == null)
+    }
+
+    /**
+     * Whether [file] reads in full with its whole-file checksum matching, read in pieces so a large blob is never
+     * held; null when the read itself fails, which says nothing about the bytes, so the file is unreadable but not
+     * damaged.
+     */
+    private fun streamedIntact(file: File): Boolean? = try {
+        val length = file.length()
+        if (length < 9) {
+            false
+        } else {
+            val crc = java.util.zip.CRC32()
+            DataInputStream(java.io.BufferedInputStream(checksumStreamForTesting?.invoke(file) ?: FileInputStream(file))).use { input ->
+                val buffer = ByteArray(8192)
+                var left = length - 4
+                while (left > 0) {
+                    val n = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                    if (n < 0) throw java.io.EOFException("truncated")
+                    crc.update(buffer, 0, n)
+                    left -= n
+                }
+                input.readInt() == crc.value.toInt() && input.read() == -1
+            }
+        }
+    } catch (_: IOException) {
+        null
     }
 
     /**
      * One note's entry with the store-wide sequence at the same moment. A load carries the sequence, so
      * an editor can drop any load older than its last save whether or not an entry existed.
      */
-    fun observe(noteUid: String): Observed = locked { Observed(readEntry(noteUid), currentSequence(strict = false)) }
+    fun observe(noteUid: String): Observed = locked {
+        val read = readEntry(noteUid)
+        val names = permitNames()
+        val confirmed = read is Read.Present && (names == null || noteFile(noteUid).name in names)
+        Observed(read, currentSequence(strict = false), confirmed, discardUnfinished = namedThere(names))
+    }
 
     // ---- the one primitive every change goes through ----
 
-    /** Reads the entry and applies [transform] atomically under the store lock. Returns the new state. */
-    fun update(noteUid: String, transform: (Read) -> Change): Read = locked {
+    /**
+     * Reads the entry and applies [transform] atomically under the store lock. Returns the new state.
+     * Private, so every write of new text is in the store, where each takes a new version ([nextVersion]):
+     * a confirmation covers a sequence, and only a new version moves it on and withdraws the permit.
+     */
+    private fun update(noteUid: String, transform: (Read) -> Change): Read = locked {
         val current = readEntry(noteUid)
         when (val change = transform(current)) {
             Change.Keep -> current
@@ -353,6 +473,10 @@ internal class PendingNotesStore private constructor(
      * writes a new entry for it, which would get the same 409 and become a second conflicted copy.
      * A handle that was closed still saves, so text is not lost to a save that arrives late, and it is
      * still redirected.
+     *
+     * Into held text it writes only when the held entry is the editor's own ([EditorHandle.owns]): the version its
+     * base names, or the version of its last save that threw. Otherwise nothing is written and the answer is
+     * [SaveOutcome.HeldChanged]. Each version it writes becomes the handle's base.
      */
     fun saveLocal(
         editor: EditorHandle,
@@ -364,7 +488,25 @@ internal class PendingNotesStore private constructor(
         notebookCopy: ByteArray? = null,
     ): SaveOutcome = locked {
         movedTo(editor, noteUid)?.let { return@locked SaveOutcome.Moved(it) }
-        saveLocal(noteUid, notebookUid, revision, blob, isCreate, notebookCopy)
+        if (editor.movedAway) return@locked SaveOutcome.MovedAway
+        // Set before the write: a save that throws after its rename leaves that version on disk as the editor's.
+        val outcome = saveLocal(noteUid, notebookUid, revision, blob, isCreate, notebookCopy, editor::owns) { editor.unsure = it }
+        when (outcome) {
+            is SaveOutcome.Saved -> outcome.version
+            is SaveOutcome.SavedToHolding -> outcome.version
+            else -> null
+        }?.let { version ->
+            editor.base = version
+            editor.unsure = null
+        }
+        outcome
+    }
+
+    /** Whether a removal hold that is not released stands on this store's folder ([RemovalHold]). */
+    private fun heldForRemoval(): Boolean {
+        val holds = removalHolds[dir.path] ?: return false
+        holds.removeIf { it.released }
+        return holds.isNotEmpty()
     }
 
     /** The note [editor]'s text belongs to now, when that is no longer [noteUid]. */
@@ -376,8 +518,10 @@ internal class PendingNotesStore private constructor(
     /**
      * A save by note uid. An open editor saves through its handle instead (above), which is what keeps
      * a late save away from a note that a conflict copy replaced. Resets the failure backoff, since new
-     * content may push where the old did not. [notebookCopy], when given, is written in the same step,
-     * so no prune can remove it in between.
+     * content may push where the old did not. [notebookCopy], when given, is written in the same step.
+     * While a removal hold stands on the store, nothing is written ([SaveOutcome.RemovalPending]). Into held text it
+     * writes only when [base] is the held entry's version, the text the caller built this save on; with no base, or
+     * another one, nothing is written ([SaveOutcome.HeldChanged]).
      */
     fun saveLocal(
         noteUid: String,
@@ -386,8 +530,24 @@ internal class PendingNotesStore private constructor(
         blob: ByteArray,
         isCreate: Boolean,
         notebookCopy: ByteArray? = null,
+        base: Long? = null,
     ): SaveOutcome = locked {
-        if (blob.size > PendingCodec.MAX_BLOB) return@locked SaveOutcome.TooLarge
+        saveLocal(noteUid, notebookUid, revision, blob, isCreate, notebookCopy, owns = { base != null && it == base }) {}
+    }
+
+    /** Both saves, under the lock: [owns] says whether a held entry's version is the caller's text; [writing] gets the version about to be written. */
+    private fun saveLocal(
+        noteUid: String,
+        notebookUid: String,
+        revision: String,
+        blob: ByteArray,
+        isCreate: Boolean,
+        notebookCopy: ByteArray?,
+        owns: (Long) -> Boolean,
+        writing: (Long) -> Unit,
+    ): SaveOutcome {
+        if (heldForRemoval()) return SaveOutcome.RemovalPending
+        if (blob.size > PendingCodec.MAX_BLOB) return SaveOutcome.TooLarge
         var outcome: SaveOutcome = SaveOutcome.Blocked
         update(noteUid) { read ->
             when (read) {
@@ -395,20 +555,34 @@ internal class PendingNotesStore private constructor(
                     notebookCopy?.let { putNotebookLocked(notebookUid, it) }
                     val version = nextVersion()
                     outcome = SaveOutcome.Saved(version)
+                    writing(version)
                     Change.Write(fromLanded(PendingEntry(noteUid, notebookUid, PendingEntry.State.UPSERT, version, revision, isCreate, blob = blob)))
                 }
                 is Read.Present -> when (read.entry.state) {
                     PendingEntry.State.UPSERT -> {
                         notebookCopy?.let { putNotebookLocked(read.entry.notebookUid, it) }
-                        val version = nextVersion()
+                        val version = nextVersion(above = read.entry.version)
                         outcome = SaveOutcome.Saved(version)
+                        writing(version)
                         Change.Write(read.entry.copy(version = version, revision = revision, blob = blob,
                             failureCount = 0, lastFailureAt = null, lastFailureCategory = null))
                     }
-                    PendingEntry.State.HELD -> {
+                    // Held text that is not the caller's stays as it is: a save over it would replace text the user
+                    // has not seen, which a Discard shown for it would then answer as changed (design 3.2).
+                    // The user deleted the note: a save that arrives after that never brings it back or replaces
+                    // the delete. Nothing is written, and the text is still the caller's to keep.
+                    PendingEntry.State.DELETE -> {
+                        outcome = if (read.entry.move != null) SaveOutcome.MovedAway else SaveOutcome.Deleted
+                        Change.Keep
+                    }
+                    PendingEntry.State.HELD -> if (!owns(read.entry.version)) {
+                        outcome = SaveOutcome.HeldChanged
+                        Change.Keep
+                    } else {
                         // The editor's latest text joins the held text instead of being lost.
-                        val version = nextVersion()
+                        val version = nextVersion(above = read.entry.version)
                         outcome = SaveOutcome.SavedToHolding(version)
+                        writing(version)
                         Change.Write(read.entry.copy(version = version, revision = revision, blob = blob))
                     }
                 }
@@ -418,7 +592,7 @@ internal class PendingNotesStore private constructor(
                 }
             }
         }
-        outcome
+        return outcome
     }
 
     // ---- push operations ----
@@ -450,7 +624,7 @@ internal class PendingNotesStore private constructor(
      * nothing back. Once this instance has shown the permit gone, nothing is held back until a [discardStore],
      * which has it read the permit again.
      */
-    fun startSend(noteUid: String): SendStart = locked {
+    fun startSend(noteUid: String, copyShown: PendingEntry.Move? = null): SendStart = locked {
         val confirmed = permitNames()
         if (confirmed == null || noteFile(noteUid).name in confirmed) {
             return@locked SendStart.Refused(Refusal.DISCARD_CONFIRMED)
@@ -473,6 +647,11 @@ internal class PendingNotesStore private constructor(
                     start = SendStart.Refused(Refusal.LINKED_COPY)
                     Change.Keep
                 }
+                // A move's delete of the original goes only from a run that has just fetched that same copy, alive.
+                e.move != null && e.move != copyShown -> {
+                    start = SendStart.MoveUnconfirmed(e)
+                    Change.Keep
+                }
                 else -> {
                     val updated = e.withSent(e.revision)
                     start = SendStart.Ready(updated)
@@ -489,6 +668,12 @@ internal class PendingNotesStore private constructor(
         /** The snapshot to upload, with its revision recorded as sent. */
         data class Ready(val entry: PendingEntry) : SendStart()
         data class Refused(val reason: Refusal) : SendStart()
+        /**
+         * A move's delete of the original ([PendingEntry.move]), and the run has not just fetched its copy: nothing is
+         * sent. The run looks for the copy, then sends the delete with that copy as [startSend]'s copyShown, or drops the
+         * delete ([dropDelete]).
+         */
+        data class MoveUnconfirmed(val entry: PendingEntry) : SendStart()
     }
 
     enum class Refusal {
@@ -512,24 +697,50 @@ internal class PendingNotesStore private constructor(
      * After a successful upload of the snapshot at [sentVersion]: keep the landed item while an editor
      * for the note is open, then drop the entry, unless the user changed the note meanwhile, in which
      * case the entry stays for a rebase. With no editor open nothing can start from the landed item, so
-     * no full copy of the note is kept.
+     * no full copy of the note is kept, and none is kept for a pending delete either. A pending delete whose
+     * revision is the one that landed, or whose note the server's copy shows deleted ([serverDeleted]), is
+     * dropped as well, whatever its version: only the copy a move's delete waits for has changed since
+     * ([follow], [ordinary]), and the note is deleted on the server either way.
      *
      * An entry that stays loses the mark of a note made from a conflict, since the note is on the server
      * now (design 3.8). That write leaves the version where it is, as [hold] and [recordFailure] do, so
      * the rebase that follows still applies, and the outcome carries the entry as written. If the write
      * fails, the upload has still landed: the outcome carries the entry with its mark, and the rebase
      * clears it.
+     *
+     * An entry whose file cannot be read now is kept as it is, and the outcome says so
+     * ([SendOutcome.Unreadable]) rather than [SendOutcome.Done], so the run does not record success over it.
      */
-    fun completeSend(noteUid: String, sentVersion: Long, revision: String, blob: ByteArray): SendOutcome = locked {
-        if (hasEditor(noteUid)) {
+    fun completeSend(
+        noteUid: String,
+        sentVersion: Long,
+        revision: String,
+        blob: ByteArray,
+        serverDeleted: Boolean = false,
+    ): SendOutcome = locked {
+        val read = readEntry(noteUid)
+        val e = (read as? Read.Present)?.entry
+        // A delete that landed leaves no landed record: no save may start from a deleted item. A save from an editor still
+        // open on the note starts from the copy it had, and its push meets the deleted copy, which gives the text a note
+        // of its own.
+        if (hasEditor(noteUid) && e?.state != PendingEntry.State.DELETE) {
             writeAtomically(landedFile(noteUid), PendingCodec.encodeLanded(LandedRecord(noteUid, revision, sentVersion, blob)))
         } else {
             remove(landedFile(noteUid))
         }
-        val e = (readEntry(noteUid) as? Read.Present)?.entry
         when {
+            read is Read.Unreadable -> SendOutcome.Unreadable
             e == null -> SendOutcome.Done
             e.version == sentVersion -> {
+                remove(noteFile(noteUid))
+                SendOutcome.Done
+            }
+            // A delete that landed is done, though its entry moved on while it was out: once a delete is written, only the
+            // copy a move's delete waits for changes, or whether it waits at all ([follow], [ordinary]), never the deleted
+            // item, whose revision is the one that landed. Kept, it would wait for the new copy, and a run that then found
+            // that copy missing would drop it and say the original stays, though the server deleted it. The same holds
+            // for a delete whose note another client deleted first, as the server's copy shows.
+            e.state == PendingEntry.State.DELETE && (e.revision == revision || serverDeleted) -> {
                 remove(noteFile(noteUid))
                 SendOutcome.Done
             }
@@ -567,7 +778,11 @@ internal class PendingNotesStore private constructor(
             val e = (read as? Read.Present)?.entry
             if (e == null || e.version != expectedVersion || e.state == PendingEntry.State.HELD) Change.Keep else {
                 applied = true
-                Change.Write(e.withNewestSent(onto).copy(version = nextRunVersion(), revision = revision, blob = blob, fromConflict = false))
+                val version = nextRunVersion(above = e.version)
+                // The editor's text, on the revision that landed: the editors whose base it was keep it as theirs.
+                moveBases(noteUid, e.version, version)
+                Change.Write(e.withNewestSent(onto).copy(version = version, revision = revision, blob = blob,
+                    fromConflict = false))
             }
         }
         applied
@@ -592,6 +807,12 @@ internal class PendingNotesStore private constructor(
      * built for its upload), so a newer change is not held with it; a reason about the notebook
      * (read-only, lost access, deleted) holds whatever is there. The mark of a note made from a
      * conflict stays through a hold.
+     *
+     * A pending delete is never held: it holds no text, and held text can be sent again as an edit
+     * (Try again), which for a deleted item would send the delete. It is removed instead, with the same
+     * version check, and the note shows its server copy again ([HoldOutcome.DELETE_DROPPED] and the other drops, which say
+     * whether that delete was sent before and whether it was a move's; design 3.5). Both are read from the entry removed,
+     * so a caller's earlier listing cannot name a move's delete that the user's delete of its copy has made plain since.
      */
     fun hold(noteUid: String, reason: HeldReason, now: Long, sentVersion: Long? = null): HoldOutcome = locked {
         if (noteUid in unfinishedOriginals) {
@@ -600,6 +821,24 @@ internal class PendingNotesStore private constructor(
             // breaks the copy's link and sends the original as an ordinary edit.
             recovered = false
             return@locked HoldOutcome.UNFINISHED_ORIGINAL
+        }
+        val current = (readEntry(noteUid) as? Read.Present)?.entry
+        if (current != null && current.state == PendingEntry.State.DELETE) {
+            if (sentVersion != null && current.version != sentVersion) return@locked HoldOutcome.NOT_APPLIED
+            // A delete sent before may have landed though no answer came back, and a move's delete gets its own notice: the
+            // caller is told both on either exit.
+            val sent = current.revision in current.sent
+            val moved = current.move != null
+            try {
+                remove(noteFile(noteUid))
+            } catch (unsynced: RemovalNotSynced) {
+                throw if (sent || moved) {
+                    RemovalNotSynced(unsynced.cause as IOException, deleteSent = sent, moveDelete = moved)
+                } else {
+                    unsynced
+                }
+            }
+            return@locked HoldOutcome.dropped(sent = sent, moved = moved)
         }
         var outcome = HoldOutcome.NOT_APPLIED
         update(noteUid) { read ->
@@ -615,11 +854,35 @@ internal class PendingNotesStore private constructor(
         outcome
     }
 
-    enum class HoldOutcome {
+    /**
+     * [deleteSent] and [moveDelete] describe a dropped delete as it was when removed: sent at least once (its own revision
+     * is in [PendingEntry.sent]: a send whose answer never came back may have landed, so the server may already hold the
+     * note deleted), and a move's delete of the original ([PendingEntry.move]).
+     */
+    enum class HoldOutcome(val deleteSent: Boolean = false, val moveDelete: Boolean = false) {
         HELD,
         NOT_APPLIED,
         /** An original that a conflict copy has not finished replacing: nothing was written. */
         UNFINISHED_ORIGINAL,
+        /** A pending delete, which is never held, was removed: the note's server copy shows again. */
+        DELETE_DROPPED,
+        /** As [DELETE_DROPPED], for a delete sent at least once. */
+        SENT_DELETE_DROPPED(deleteSent = true),
+        /** As [DELETE_DROPPED], for a move's delete. */
+        MOVE_DELETE_DROPPED(moveDelete = true),
+        /** As [DELETE_DROPPED], for a move's delete sent at least once. */
+        SENT_MOVE_DELETE_DROPPED(deleteSent = true, moveDelete = true),
+        ;
+
+        companion object {
+            /** The drop of a delete that was [sent] at least once or not, and a move's ([moved]) or not. */
+            fun dropped(sent: Boolean, moved: Boolean): HoldOutcome = when {
+                sent && moved -> SENT_MOVE_DELETE_DROPPED
+                sent -> SENT_DELETE_DROPPED
+                moved -> MOVE_DELETE_DROPPED
+                else -> DELETE_DROPPED
+            }
+        }
     }
 
     /**
@@ -637,7 +900,10 @@ internal class PendingNotesStore private constructor(
             val e = (read as? Read.Present)?.entry
             if (e == null || e.state != PendingEntry.State.HELD) Change.Keep else {
                 applied = true
-                Change.Write(e.copy(state = PendingEntry.State.UPSERT, version = nextVersion(), held = null,
+                val version = nextVersion(above = e.version)
+                // The same text waits again under a new version: an editor whose text it was keeps it as its own.
+                moveBases(noteUid, e.version, version)
+                Change.Write(e.copy(state = PendingEntry.State.UPSERT, version = version, held = null,
                     failureCount = 0, lastFailureAt = null, lastFailureCategory = null, fromConflict = false))
             }
         }
@@ -648,8 +914,750 @@ internal class PendingNotesStore private constructor(
      * The user's explicit discard of held or unreadable text. Throws, and discards nothing, when the text
      * is a conflict copy whose original is not shown gone and cannot be removed or read ([removeReplacedOriginal]).
      */
-    fun discard(noteUid: String): Unit = locked {
-        (readEntry(noteUid) as? Read.Present)?.entry?.let { removeReplacedOriginal(it) }
+    fun discard(noteUid: String): Unit = locked { removeEntry(noteUid, (readEntry(noteUid) as? Read.Present)?.entry) }
+
+    /**
+     * The user's confirmed discard of one note's held or unreadable text, as the screen showed it: [shownVersion]
+     * is the version of the entry the user saw, or null when the screen showed it as a file that cannot be read.
+     * It removes the entry only when what is there now is that one, checked under the same lock as the removal, so a
+     * confirmation for older text never deletes text the user has not seen. Every write of new text takes a new
+     * version ([nextVersion]), and this instance never hands out a version twice, so an equal version is the text
+     * that was shown; a hold or a recorded failure keeps the version and the text. A file shown as unreadable goes
+     * only when it is the note's own entry file, read in full now, and still does not decode: a read that fails says
+     * nothing about what the file holds (it may be newer text a run read fine meanwhile), and an interrupted write
+     * goes only with the whole store. Otherwise nothing is written or deleted, and the answer carries what is there
+     * now, for the screen to show and ask again. Throws, and discards nothing, as [discard] does for a conflict copy
+     * whose original cannot be removed or read.
+     *
+     * [shownDigest], when given, is [digestOf] the blob the user saw, compared alongside the version: a version is
+     * unique only within this instance's run (after a restart that follows a finished whole-store discard, a new
+     * entry can take a version a confirmation still carries), and the blob is the text itself.
+     *
+     * A present entry goes only when no run will ever send it, decided here under the lock that [startSend] takes:
+     * held text, or text the store's discard permit names, or every note while the permit cannot be read. A change a
+     * run may send, even one whose notebook the screen saw as read-only, is refused ([NoteDiscard.MaySync]): a run
+     * that finds the notebook writable again would send it, so a discard of it could race the upload.
+     *
+     * An earlier removal that unlinked a file but could not sync the directory left that removal unfinished: an
+     * answer of [NoteDiscard.Missing] syncs the directory first, so the text a confirmation was for cannot come back
+     * after a power loss. A removal whose unlink went through but whose directory sync failed throws
+     * [RemovalNotSynced].
+     */
+    fun discard(noteUid: String, shownVersion: Long?, shownDigest: String? = null): NoteDiscard = locked {
+        val now = readEntry(noteUid)
+        when (now) {
+            Read.Missing -> {
+                if (unlinkUnsynced) {
+                    try {
+                        syncDirectory(dir)
+                    } catch (e: IOException) {
+                        throw RemovalNotSynced(e)
+                    }
+                    unlinkUnsynced = false
+                }
+                NoteDiscard.Missing
+            }
+            is Read.Present -> when {
+                shownVersion == null || now.entry.version != shownVersion -> NoteDiscard.Changed(now)
+                shownDigest != null && digestOf(now.entry.blob) != shownDigest -> NoteDiscard.Changed(now)
+                !neverSent(now.entry) -> NoteDiscard.MaySync(now)
+                else -> {
+                    removeEntry(noteUid, now.entry)
+                    NoteDiscard.Done
+                }
+            }
+            is Read.Unreadable -> if (shownVersion == null && now.file == noteFile(noteUid).name && decodedBad(noteUid)) {
+                removeEntry(noteUid, null)
+                NoteDiscard.Done
+            } else {
+                NoteDiscard.Changed(now)
+            }
+        }
+    }
+
+    /**
+     * Whether [noteUid]'s entry file reads in full and fails its whole-file checksum; false when the read itself
+     * fails, and false for an intact file of a layout this build cannot decode, which a newer build may have written
+     * and which goes only with the whole store.
+     */
+    private fun decodedBad(noteUid: String): Boolean {
+        val bytes = try {
+            readIfPresent(noteFile(noteUid))
+        } catch (_: IOException) {
+            return false
+        } ?: return false
+        return !PendingCodec.isIntact(bytes)
+    }
+
+    /** Whether no run will ever send [e]: the cases [startSend] refuses under the same lock, for text and permit. */
+    private fun neverSent(e: PendingEntry): Boolean {
+        if (e.state == PendingEntry.State.HELD) return true
+        val confirmed = permitNames()
+        return confirmed == null || noteFile(e.noteUid).name in confirmed
+    }
+
+    sealed class NoteDiscard {
+        /** The entry the user was shown is gone. */
+        object Done : NoteDiscard()
+
+        /** No entry was there, so nothing was deleted. */
+        object Missing : NoteDiscard()
+
+        /** What is there now is not what the user was shown: [now]. Nothing was deleted. */
+        data class Changed(val now: Read) : NoteDiscard()
+
+        /** What is there is the text shown, but a run may still send it ([now]); nothing was deleted. */
+        data class MaySync(val now: Read) : NoteDiscard()
+    }
+
+    /**
+     * A removal whose unlink went through but whose directory sync failed: the file is gone until a power loss.
+     * [deleteSent] and [moveDelete]: the file removed was a pending delete sent at least once, and a move's
+     * ([HoldOutcome.deleteSent], [HoldOutcome.moveDelete]).
+     */
+    class RemovalNotSynced(
+        cause: IOException,
+        val deleteSent: Boolean = false,
+        val moveDelete: Boolean = false,
+        /** For a move's delete dropped by [keepMovedCopy] or [dropMoveDelete]: what that call did, as it answers when it returns. */
+        val dropped: MovedCopy.Dropped? = null,
+    ) : IOException("the removal is not synced yet", cause)
+
+    /** A write whose rename went through but whose directory sync failed: the new content is there until a power loss. */
+    class WriteNotSynced(cause: IOException) : IOException("the write is not synced yet", cause)
+
+    // ---- deleting a note ----
+
+    /**
+     * The user's confirmed delete of one note, as the note screen showed it. [shownVersion] and [shownDigest] name the
+     * entry the screen showed (its version, and [digestOf] its blob), or are both null when it showed none: the server
+     * copy, or an upload of the editor's text that landed. [deleted] is the note item that screen showed, marked
+     * deleted, with its etag [revision], so its base is the revision the user saw and the server refuses it once
+     * another client changed the note. [discardConfirmed]: the user also confirmed, separately, that the note's
+     * unsynced text goes (the maintainer's answer 4 on #709, 2026-10-04); without it no entry is replaced or removed.
+     *
+     * Decided under the store lock, against what is there now:
+     * - no entry, and none shown: a pending delete is written as a new entry ([fromLanded]), for a run to send.
+     * - the entry shown, still there, and the discard confirmed: a note that never reached the server (a create with
+     *   no revision recorded as sent and no landed record there, shown by path) is removed with its replaced original,
+     *   as a discard removes it, and nothing is sent ([NoteDelete.Dropped]). Any other is replaced by a pending delete
+     *   that keeps the entry's sent list, so a 409 against an upload of ours is still known as ours.
+     * - anything else writes nothing and says why ([NoteDelete]).
+     * A delete that goes ahead first finds the moves still waiting for the note as their copy ([pendingMovesOf]), which
+     * then go as ordinary deletes, so a note that never reached the server answers [NoteDelete.Recorded] when there were
+     * any; while they cannot all be told, it is refused before anything is written ([DeleteRefusal.MOVES_UNKNOWN]).
+     *
+     * A delete never withdraws the store's discard permit. While a file it names is there, or a permit that may be
+     * there cannot be read or was recorded for an answer that could not be counted, the delete is refused before
+     * anything is written, so it never releases text the user confirmed for that discard ([nextVersion] withdraws the
+     * permit, as a save does). [notebookCopy], when given, is written with a new entry, as a save writes it.
+     */
+    fun deleteNote(
+        noteUid: String,
+        notebookUid: String,
+        shownVersion: Long?,
+        shownDigest: String?,
+        discardConfirmed: Boolean,
+        revision: String,
+        deleted: ByteArray,
+        notebookCopy: ByteArray? = null,
+    ): NoteDelete = locked {
+        if (heldForRemoval()) return@locked NoteDelete.RemovalPending
+        if (namedThere(permitNames())) return@locked NoteDelete.Refused(DeleteRefusal.DISCARD_UNFINISHED)
+        if (noteUid in unfinishedOriginals) {
+            recovered = false
+            return@locked NoteDelete.Refused(DeleteRefusal.UNFINISHED_ORIGINAL)
+        }
+        if (deleted.size > PendingCodec.MAX_BLOB) return@locked NoteDelete.Refused(DeleteRefusal.TOO_LARGE)
+        val read = readEntry(noteUid)
+        // The moves waiting for this note as their copy, asked only once the delete goes ahead, before anything is written.
+        var waiting: List<PendingEntry> = emptyList()
+        // Set once the delete's own step went through, though it may not last a power loss: a never-synced note's file
+        // unlinked, or a pending delete renamed into place. It stands in this process from then on, whatever a read says.
+        var tookEffect = false
+        val outcome = try {
+            when (read) {
+                Read.Missing -> if (shownVersion != null || shownDigest != null) NoteDelete.Changed(read) else {
+                    waiting = pendingMovesOf(noteUid) ?: return@locked NoteDelete.Refused(DeleteRefusal.MOVES_UNKNOWN)
+                    notebookCopy?.let { putNotebookLocked(notebookUid, it) }
+                    val entry = fromLanded(PendingEntry(noteUid, notebookUid, PendingEntry.State.DELETE, nextVersion(), revision,
+                        isCreate = false, blob = deleted))
+                    try {
+                        writeAtomically(noteFile(noteUid), PendingCodec.encodeEntry(entry))
+                    } catch (unsynced: WriteNotSynced) {
+                        tookEffect = true
+                        throw unsynced
+                    }
+                    NoteDelete.Recorded
+                }
+                is Read.Unreadable -> NoteDelete.Refused(DeleteRefusal.UNREADABLE)
+                is Read.Present -> {
+                    val e = read.entry
+                    when {
+                        e.state == PendingEntry.State.DELETE -> NoteDelete.AlreadyDeleted
+                        e.state == PendingEntry.State.HELD -> NoteDelete.Refused(DeleteRefusal.HELD)
+                        e.notebookUid != notebookUid || shownVersion == null || e.version != shownVersion ||
+                            shownDigest == null || digestOf(e.blob) != shownDigest -> NoteDelete.Changed(read)
+                        !discardConfirmed -> NoteDelete.NeedsDiscard(read)
+                        neverReachedServer(e) -> {
+                            waiting = pendingMovesOf(noteUid) ?: return@locked NoteDelete.Refused(DeleteRefusal.MOVES_UNKNOWN)
+                            // The replaced original goes first, so the last step removes only this note's own file, and a
+                            // removal that throws RemovalNotSynced has unlinked it.
+                            removeReplacedOriginal(e)
+                            try {
+                                removeEntry(noteUid, null)
+                            } catch (unsynced: RemovalNotSynced) {
+                                tookEffect = true
+                                throw unsynced
+                            }
+                            NoteDelete.Dropped
+                        }
+                        else -> {
+                            waiting = pendingMovesOf(noteUid) ?: return@locked NoteDelete.Refused(DeleteRefusal.MOVES_UNKNOWN)
+                            // A copy that still links to its original takes it along first, as a discard does, so the
+                            // original's text cannot be sent later as an ordinary edit (a copy that links is never sent,
+                            // so this is only reached when its landed record could not be shown absent).
+                            removeReplacedOriginal(e)
+                            val version = nextVersion(above = e.version)
+                            try {
+                                writeAtomically(noteFile(noteUid), PendingCodec.encodeEntry(e.copy(state = PendingEntry.State.DELETE,
+                                    version = version, revision = revision, blob = deleted, failureCount = 0, lastFailureAt = null,
+                                    lastFailureCategory = null, origin = null, fromConflict = false)))
+                            } catch (unsynced: WriteNotSynced) {
+                                tookEffect = true
+                                throw unsynced
+                            }
+                            NoteDelete.Recorded
+                        }
+                    }
+                }
+            }
+        } catch (failed: IOException) {
+            // A step that threw may still delete the copy: a rename or unlink that went through before its directory sync
+            // failed, or a first write of its file stopped before the rename, which recovery commits. The originals waiting
+            // for it then go as ordinary deletes too, so none waits for a copy this device is deleting. A step known to have
+            // gone through counts though a read after it fails.
+            if (tookEffect || deleteTookEffect(noteUid, read)) waiting.forEach { ordinary(it) }
+            throw failed
+        }
+        // The copy of moves that have not finished: the user deleted the note, so every original waiting for it goes as an
+        // ordinary delete, whether or not the copy reached the server. A run never takes a copy deleted on this device for
+        // one deleted elsewhere, which keeps the original ([NotePushStep] confirmMove).
+        val sent = if (outcome == NoteDelete.Recorded || outcome == NoteDelete.Dropped) waiting.count(::ordinary) else 0
+        // A note that never reached the server, as the copy of such moves: their originals' deletes are sent now. One whose
+        // write failed still waits for the copy, and a run drops it, so it is not counted as sent.
+        if (outcome == NoteDelete.Dropped && sent > 0) NoteDelete.Recorded else outcome
+    }
+
+    /**
+     * Whether moves that have not finished wait for [noteUid] as their copy ([pendingMovesOf]), or that cannot be told: a
+     * delete of it then sends their originals' deletes, also when it never reached the server itself. For the wording of a
+     * delete's confirmation; [deleteNote] decides again under its own hold of the lock.
+     */
+    fun hasWaitingMoves(noteUid: String): Boolean = locked { pendingMovesOf(noteUid)?.isNotEmpty() ?: true }
+
+    /**
+     * Whether [e] never reached the server: a create whose revision no send recorded ([startSend] records it before
+     * each upload) and with no landed record there. The landed record is asked by path, and a check that fails, or a
+     * record that does not decode, counts as there: such a note gets a pending delete instead, which the server
+     * answers. A conflict copy that still links to its original is never sent, so it is one of these.
+     */
+    private fun neverReachedServer(e: PendingEntry): Boolean =
+        e.isCreate && e.sent.isEmpty() && presenceOf(landedFile(e.noteUid)) == Presence.ABSENT
+
+    /**
+     * Removes the pending delete at [sentVersion] once a run found the note changed by another client and wrote that
+     * server copy into the cache: the edit made elsewhere wins, and the note shows again (design 3.4). False, and
+     * nothing removed, when there is no pending delete at that version.
+     */
+    fun dropDelete(noteUid: String, sentVersion: Long): Boolean = locked {
+        val e = (readEntry(noteUid) as? Read.Present)?.entry
+        if (e == null || e.state != PendingEntry.State.DELETE || e.version != sentVersion) return@locked false
+        remove(noteFile(noteUid))
+        true
+    }
+
+    sealed class NoteDelete {
+        /**
+         * A pending delete was written: the note is hidden, and a run sends the delete. Also a note that never reached the
+         * server and is gone, whose earlier moves had not finished: a run sends their originals' deletes.
+         */
+        object Recorded : NoteDelete()
+
+        /** The note never reached the server: its entry is gone, and nothing is sent. */
+        object Dropped : NoteDelete()
+
+        /** A pending delete was there already; nothing was written. */
+        object AlreadyDeleted : NoteDelete()
+
+        /** What is there now is not what the user was shown: [now]. Nothing was written or removed. */
+        data class Changed(val now: Read) : NoteDelete()
+
+        /** The entry shown is there, with text that has not synced, and its discard was not confirmed. Nothing was written. */
+        data class NeedsDiscard(val now: Read) : NoteDelete()
+
+        /** Nothing was written, for [reason]. */
+        data class Refused(val reason: DeleteRefusal) : NoteDelete()
+
+        /** A removal guard is checking this store or allowed a removal ([RemovalHold]); nothing was written. */
+        object RemovalPending : NoteDelete()
+    }
+
+    enum class DeleteRefusal {
+        /** The note's text is held: its Discard is on the Unsynced text screen. */
+        HELD,
+        /** The note's entry file cannot be read. */
+        UNREADABLE,
+        /** An original that a conflict copy has not finished replacing. */
+        UNFINISHED_ORIGINAL,
+        /** A discard of the whole store has not finished, or its permit cannot be checked. */
+        DISCARD_UNFINISHED,
+        /** The deleted item is larger than the store keeps ([PendingCodec.MAX_BLOB]). */
+        TOO_LARGE,
+        /**
+         * The moves still waiting for this note, as their copy, cannot all be told: the store could not be listed in full,
+         * or a file in it could not be read ([pendingMovesOf]).
+         */
+        MOVES_UNKNOWN,
+    }
+
+    // ---- moving a note ----
+
+    /**
+     * The user's move of one note to another notebook, as the note screen showed it. An Etebase item cannot change its
+     * notebook, so the move is a new note there, [copy], and a delete of the original. [shownVersion] and [shownDigest]
+     * name the entry the screen showed, or are both null when it showed none, as for [deleteNote]; [deleted] and
+     * [revision] are the item the screen showed, marked deleted, with its etag. [copy] is a pending create in another
+     * notebook, with its own uid, carrying the text the screen showed (the entry's, when there is one) and its metadata
+     * byte for byte; its version is given here. [notebookCopy] is written with a new entry for the original, as a save
+     * writes it, and [targetCopy] with the copy's. [landedRevision] is the revision of the note's landed record that the
+     * screen read when it built the copy with no entry shown (the copy's base, or older than it), or null when it read
+     * none; with no entry, any other record there answers [NoteMove.Changed], and one that does not decode
+     * [NoteMove.LandedUnreadable].
+     *
+     * Decided under the store lock, against what is there now, with the same checks and refusals as [deleteNote] (no
+     * discard question: no text is deleted). Then the copy is written first, and the original second:
+     * - a note that never reached the server ([neverReachedServer]) has its entry removed, with its replaced original, and
+     *   a save through an editor still on it answers [SaveOutcome.MovedAway];
+     * - any other gets a pending delete that names the copy ([PendingEntry.move]), which [startSend] holds back unless the
+     *   run has just fetched that copy, alive, from the server, so the original is never deleted while its copy is not there.
+     * When the note is the copy of earlier moves that have not finished, whether or not it reached the server, each of their
+     * deletes then follows the text to the new copy ([pendingMovesOf], [follow]): an original never waits for a copy that this
+     * device is deleting, so the order in which a run sends the deletes does not matter.
+     *
+     * Every way this stops keeps the text: a crash between the two writes leaves the copy as an ordinary pending create
+     * next to the original (a duplicate). When the second step throws, the original is read again by path: still as it
+     * was, the copy is removed again ([NoteMove.NotMoved]); changed by the step, the move is there but may not last a
+     * power loss ([NoteMove.Unsure]); anything else keeps both ([NoteMove.MaybeBoth]). The copy is never removed while
+     * that cannot be told, since it may then hold the only text. An original's step that went through before its directory
+     * sync failed (the file unlinked, or the delete renamed into place) stands in this process: that is [NoteMove.Unsure],
+     * and a never-synced original's editors stop, whatever the read says.
+     */
+    fun moveNote(
+        noteUid: String,
+        notebookUid: String,
+        shownVersion: Long?,
+        shownDigest: String?,
+        revision: String,
+        deleted: ByteArray,
+        copy: PendingEntry,
+        notebookCopy: ByteArray? = null,
+        targetCopy: ByteArray? = null,
+        landedRevision: String? = null,
+    ): NoteMove = locked {
+        require(copy.noteUid != noteUid && copy.notebookUid != notebookUid) { "a move makes a new note in another notebook" }
+        require(copy.state == PendingEntry.State.UPSERT && copy.isCreate && copy.sent.isEmpty() && copy.origin == null &&
+            !copy.fromConflict) { "the copy is a plain pending create" }
+        if (heldForRemoval()) return@locked NoteMove.RemovalPending
+        if (namedThere(permitNames())) return@locked NoteMove.Refused(DeleteRefusal.DISCARD_UNFINISHED)
+        if (noteUid in unfinishedOriginals) {
+            recovered = false
+            return@locked NoteMove.Refused(DeleteRefusal.UNFINISHED_ORIGINAL)
+        }
+        if (deleted.size > PendingCodec.MAX_BLOB || copy.blob.size > PendingCodec.MAX_BLOB) {
+            return@locked NoteMove.Refused(DeleteRefusal.TOO_LARGE)
+        }
+        val read = readEntry(noteUid)
+        val e = when (read) {
+            // With no entry, the copy holds the server copy the screen showed. An upload of this device that landed since it
+            // was built (a second editor's save) is newer than the copy, and its delete would count that upload as ours
+            // ([fromLanded]) and go over it on a 409, so the landed record has to be the one the screen read when it built
+            // the copy.
+            Read.Missing -> when {
+                shownVersion != null || shownDigest != null -> return@locked NoteMove.Changed(read)
+                landedIs(noteUid, landedRevision) -> null
+                // A record that does not decode may be such an upload or may not: the answer says it cannot be read.
+                landedUnreadable(noteUid) -> return@locked NoteMove.LandedUnreadable
+                else -> return@locked NoteMove.Changed(read)
+            }
+            is Read.Unreadable -> return@locked NoteMove.Refused(DeleteRefusal.UNREADABLE)
+            is Read.Present -> read.entry.also {
+                when {
+                    it.state == PendingEntry.State.HELD -> return@locked NoteMove.Refused(DeleteRefusal.HELD)
+                    it.state == PendingEntry.State.DELETE || it.notebookUid != notebookUid || shownVersion == null ||
+                        it.version != shownVersion || shownDigest == null || digestOf(it.blob) != shownDigest ->
+                        return@locked NoteMove.Changed(read)
+                }
+            }
+        }
+        // A fresh uid: anything under its name, a write left beside it, or a check that cannot tell is never written over.
+        if (readEntry(copy.noteUid) != Read.Missing) return@locked NoteMove.NotMoved
+        val neverSent = e != null && neverReachedServer(e)
+        // The note may be the copy of earlier moves that have not finished: their deletes of the originals follow the text to
+        // the new copy, so each original still goes once the new copy is there. Refused while they cannot all be told.
+        val waiting = pendingMovesOf(noteUid) ?: return@locked NoteMove.Refused(DeleteRefusal.MOVES_UNKNOWN)
+        val copyFile = noteFile(copy.noteUid)
+        // A copy that still links to its original takes it along first, as a delete does, so the original's text cannot be
+        // sent later as an ordinary edit. It throws, before anything is written, when that original cannot be removed.
+        e?.let { removeReplacedOriginal(it) }
+        targetCopy?.let { putNotebookLocked(copy.notebookUid, it) }
+        val moved = copy.copy(version = nextVersion(above = e?.version ?: 0L), failureCount = 0, lastFailureAt = null,
+            lastFailureCategory = null)
+        try {
+            writeAtomically(copyFile, PendingCodec.encodeEntry(moved))
+        } catch (_: IOException) {
+            // A write left half done would be committed by a later recovery, as a note the user was told was not made.
+            File(dir, copyFile.name + NEW).delete()
+            return@locked takeBackCopy(moved.noteUid)
+        }
+        val original = noteFile(noteUid)
+        // Set once the original's step went through, though it may not last a power loss: a never-synced original's file
+        // unlinked, or its move delete renamed into place. It stands in this process from then on, whatever a read says after.
+        var originalDone = false
+        try {
+            if (e != null && neverSent) {
+                // Its replaced original went before the copy was written, so only this note's own file is removed here, and a
+                // removal that throws RemovalNotSynced has unlinked it.
+                try {
+                    removeEntry(noteUid, null)
+                } catch (unsynced: RemovalNotSynced) {
+                    originalDone = true
+                    throw unsynced
+                }
+                originalDone = true
+                movedAway(noteUid)
+            } else {
+                if (e == null) notebookCopy?.let { putNotebookLocked(notebookUid, it) }
+                val target = PendingEntry.Move(moved.noteUid, moved.notebookUid)
+                val version = nextVersion(above = moved.version)
+                val delete = if (e == null) {
+                    fromLanded(PendingEntry(noteUid, notebookUid, PendingEntry.State.DELETE, version, revision, isCreate = false,
+                        blob = deleted, move = target))
+                } else {
+                    e.copy(state = PendingEntry.State.DELETE, version = version, revision = revision, blob = deleted,
+                        failureCount = 0, lastFailureAt = null, lastFailureCategory = null, origin = null, fromConflict = false,
+                        move = target)
+                }
+                try {
+                    writeAtomically(original, PendingCodec.encodeEntry(delete))
+                } catch (unsynced: WriteNotSynced) {
+                    originalDone = true
+                    throw unsynced
+                }
+                originalDone = true
+            }
+            // After the original's step, so a copy taken back again is never what a delete waits for. A failure here leaves
+            // the rest waiting for this note, whose own delete now waits for the new copy (a duplicate at worst, never a loss).
+            waiting.forEach { follow(it, moved) }
+        } catch (_: IOException) {
+            File(dir, original.name + NEW).delete()
+            val answer = if (originalDone) {
+                // The original's step went through, though it may not last a power loss. A read that fails now is not taken
+                // for the original still as it was: a never-synced one's editors stop, so no save writes it back.
+                if (neverSent) movedAway(noteUid)
+                NoteMove.Unsure(moved.noteUid)
+            } else when (val now = readEntry(noteUid)) {
+                // The step did not change the original: its text is still there, so the copy goes again.
+                is Read.Present -> when {
+                    e != null && now.entry.version == e.version && now.entry.state == e.state -> takeBackCopy(moved.noteUid)
+                    now.entry.move?.noteUid == moved.noteUid -> NoteMove.Unsure(moved.noteUid)
+                    else -> NoteMove.MaybeBoth
+                }
+                // Never there, or removed by the step (a note that never synced; the removal may not last a power loss).
+                Read.Missing -> if (e == null) takeBackCopy(moved.noteUid) else {
+                    movedAway(noteUid)
+                    NoteMove.Unsure(moved.noteUid)
+                }
+                is Read.Unreadable -> NoteMove.MaybeBoth
+            }
+            // The move stands, though it may not last a power loss: the originals waiting for this note follow it as well.
+            if (answer is NoteMove.Unsure) followAfterFailure(waiting, moved)
+            return@locked answer
+        }
+        NoteMove.Moved(moved.noteUid)
+    }
+
+    /**
+     * Removes the copy a move wrote, once the original is shown to hold its text as before. [NoteMove.NotMoved] once it
+     * is shown gone; [NoteMove.MaybeBoth] when the removal fails or may not last a power loss.
+     */
+    private fun takeBackCopy(copyUid: String): NoteMove = try {
+        remove(noteFile(copyUid))
+        NoteMove.NotMoved
+    } catch (_: IOException) {
+        NoteMove.MaybeBoth
+    }
+
+    /**
+     * The moves' deletes that wait for [copyUid], among the entries the store lists, or null when they cannot all be told:
+     * the store cannot be listed, its listing comes back short by the store's own counter ([shortOfCounter]), a first write
+     * that recovery has not committed is there, or the read of a listed entry fails, its header or, for a header that
+     * names a move, the rest. Any of those may hide such a delete, and a delete left out would keep waiting for [copyUid]:
+     * a run would then drop it, and its original would show again beside the note's newer place, or come back after the
+     * user deleted the note. So the caller refuses, with nothing written. Read under the store lock, so no run sends or
+     * drops them meanwhile. A file whose name is not a uid, or that holds another note than its name gives, is left alone,
+     * as everywhere in the store: no run sends it under that name. So is a file that reads in full and holds no entry this
+     * build decodes (damaged, cut short, or of another layout): no run of this build sends it either, and one such file
+     * never holds back every move and delete. A listing that skips an entry and still lists the counter is the one short
+     * listing no check here can see.
+     */
+    private fun pendingMovesOf(copyUid: String): List<PendingEntry>? {
+        val listed = try {
+            listing()
+        } catch (_: IOException) {
+            return null
+        }
+        val names = listed.mapTo(HashSet()) { it.name }
+        if (shortOfCounter(names.toList())) return null
+        val stranded = names.any {
+            it.endsWith(NOTE + NEW) && isNoteUid(it.removeSuffix(NOTE + NEW)) && it.removeSuffix(NEW) !in names
+        }
+        if (stranded) return null
+        val waiting = ArrayList<PendingEntry>()
+        for (file in withSuffix(listed, NOTE)) {
+            val uid = file.name.removeSuffix(NOTE)
+            if (!isNoteUid(uid)) continue
+            val header = try {
+                beforeReadForTesting?.invoke(file)
+                headerIn(file)
+            } catch (_: IOException) {
+                return null
+            }
+            if (header == null || header.noteUid != uid || !header.moved) continue
+            val bytes = try {
+                readIfPresent(file)
+            } catch (_: IOException) {
+                return null
+            } ?: return null
+            val e = (PendingCodec.decodeEntry(bytes) as? PendingCodec.Decoded.Ok)?.value ?: continue
+            // A file must hold the note its name gives: another note's entry under this name is never written back.
+            if (e.noteUid == uid && e.move?.noteUid == copyUid) waiting += e
+        }
+        return waiting
+    }
+
+    /**
+     * Whether a delete step on [noteUid] that threw deletes the note anyway: its entry now reads as a plain delete that was
+     * not there before ([before]), a never-synced entry is gone, or the first write of its file is left for recovery to
+     * commit (it reads as an interrupted write). Anything else changed nothing.
+     */
+    private fun deleteTookEffect(noteUid: String, before: Read): Boolean = when (val now = readEntry(noteUid)) {
+        is Read.Present -> now.entry.state == PendingEntry.State.DELETE && now.entry.move == null &&
+            (before as? Read.Present)?.entry?.state != PendingEntry.State.DELETE
+        Read.Missing -> before is Read.Present
+        is Read.Unreadable -> before == Read.Missing && now.file == noteFile(noteUid).name + NEW
+    }
+
+    /**
+     * Points every delete in [waiting] at [copy] after a move whose last step threw but stands ([NoteMove.Unsure]), as a
+     * step that went through does. A write that fails here leaves the rest waiting for the moved note: a duplicate at worst.
+     */
+    private fun followAfterFailure(waiting: List<PendingEntry>, copy: PendingEntry) {
+        try {
+            waiting.forEach { follow(it, copy) }
+        } catch (failed: IOException) {
+            Logger.log.warning("A moved note's waiting deletes could not all follow the new copy: ${failed.javaClass.name}")
+        }
+    }
+
+    /** Marks every editor handle on [noteUid], open or closed, whose note a move removed ([EditorHandle.movedAway]). */
+    private fun movedAway(noteUid: String) {
+        for (editor in handles()) if (editor.target == noteUid) editor.movedAway = true
+    }
+
+    /**
+     * Points [waiting], a move's delete whose copy the user moved on before the move finished, at [copy]. It takes a new
+     * version, so a run that read it before, and is fetching the old copy, cannot drop it ([dropDelete] checks the
+     * version), and a send for the old copy is refused ([startSend] compares the copy).
+     */
+    private fun follow(waiting: PendingEntry, copy: PendingEntry) {
+        writeAtomically(noteFile(waiting.noteUid), PendingCodec.encodeEntry(waiting.copy(
+            version = nextVersion(above = maxOf(waiting.version, copy.version)),
+            move = PendingEntry.Move(copy.noteUid, copy.notebookUid))))
+    }
+
+    /**
+     * Makes [waiting], a move's delete whose copy the user deleted, an ordinary delete of its original, under a new
+     * version; whether it is one now (also when its rename went through before the directory sync failed). If that write
+     * fails, the move's delete stays, and a run drops it once its copy is shown gone or deleted: the original then shows
+     * again, and nothing is lost.
+     */
+    private fun ordinary(waiting: PendingEntry): Boolean = try {
+        writeAtomically(noteFile(waiting.noteUid), PendingCodec.encodeEntry(waiting.copy(
+            version = nextVersion(above = waiting.version), move = null)))
+        true
+    } catch (failed: IOException) {
+        Logger.log.warning("A moved note's original could not be made an ordinary delete: ${failed.javaClass.name}")
+        failed is WriteNotSynced
+    }
+
+    sealed class NoteMove {
+        /** The copy [copyUid] was written in the other notebook and the original's delete recorded (or a note that never synced removed). */
+        data class Moved(val copyUid: String) : NoteMove()
+
+        /** As [Moved], but the second write may not last a power loss: the note may then show in both notebooks. Nothing is lost either way. */
+        data class Unsure(val copyUid: String) : NoteMove()
+
+        /** Nothing changed: the copy was not written, or was removed again. */
+        object NotMoved : NoteMove()
+
+        /** The move stopped halfway and what is there could not be told: the copy is kept, and the note may show in both notebooks. */
+        object MaybeBoth : NoteMove()
+
+        /** What is there now is not what the user was shown: [now]. Nothing was written or removed. */
+        data class Changed(val now: Read) : NoteMove()
+
+        /**
+         * With no entry, and none shown, the note's landed record (an upload of this device that landed while an editor was
+         * open on the note) does not decode, so whether it is newer than the copy cannot be told. Nothing was written or
+         * removed. The record goes once no editor is open on the note ([editorClosed]), or with this process.
+         */
+        object LandedUnreadable : NoteMove()
+
+        /** Nothing was written, for [reason], the same reasons a delete is refused for. */
+        data class Refused(val reason: DeleteRefusal) : NoteMove()
+
+        /** A removal guard is checking this store or allowed a removal ([RemovalHold]); nothing was written. */
+        object RemovalPending : NoteMove()
+    }
+
+    /**
+     * The end of a move whose copy a run fetched alive from the server, in a notebook found deleted, or gone for this account
+     * ([reason]): the original's delete, [noteUid] at [sentVersion] waiting for [copy], is dropped, and the copy's text is kept
+     * in holding first. The move put the original's text into the copy, changes not synced before it included, so the copy
+     * may hold the only such text, while the original falls back to its last synced copy. The text is held where a run holds
+     * text waiting for such a notebook ([hold]): under the copy's uid, in the copy's notebook, so Unsynced text shows it with
+     * its reason, Copy, Try again and a confirmed Discard. [revision] and [blob] are the copy as the server answered, in the
+     * encrypted form the cache uses.
+     *
+     * Decided under the store lock, against what is there now:
+     * - the original's entry is not that delete (another version, or no longer waiting for [copy]) or cannot be read:
+     *   nothing is written or removed ([MovedCopy.NotApplied]);
+     * - the copy has no entry: its text is held as a new entry under a new version, which starts from a landed record of
+     *   the copy as any new entry does ([fromLanded]);
+     * - the copy waits as an edit (saved after the run read it): that edit is held, as a notebook answer holds what is there;
+     * - the copy is held already: its text is on this device as it is;
+     * - the copy is a pending delete (deleted on this device): nothing is kept, and the original's delete is dropped all
+     *   the same;
+     * - the copy's file cannot be read: nothing is written or removed ([MovedCopy.CopyUnreadable]).
+     * The held text is written before the delete goes, so a failure between the two keeps both, and a later run drops the
+     * delete then. A new entry takes its version as any write of a run does ([nextRunVersion]): while a discard that has not
+     * finished holds new versions back it throws [HeldBack], with nothing written or removed. A drop whose removal is not
+     * synced throws [RemovalNotSynced] with whether the delete was sent and whether the text was kept.
+     */
+    fun keepMovedCopy(
+        noteUid: String,
+        sentVersion: Long,
+        copy: PendingEntry.Move,
+        reason: HeldReason,
+        revision: String,
+        blob: ByteArray,
+        now: Long,
+    ): MovedCopy = locked {
+        require(reason == HeldReason.NOTEBOOK_DELETED || reason == HeldReason.LOST_ACCESS) { "a notebook gone for this account" }
+        require(copy.noteUid != noteUid) { "a move's copy is another note" }
+        val original = (readEntry(noteUid) as? Read.Present)?.entry
+        if (original == null || original.state != PendingEntry.State.DELETE || original.version != sentVersion ||
+            original.move != copy) {
+            return@locked MovedCopy.NotApplied
+        }
+        val sent = original.revision in original.sent
+        var kept = false
+        var held = false
+        var unreadable = false
+        update(copy.noteUid) { read ->
+            when (read) {
+                is Read.Unreadable -> {
+                    unreadable = true
+                    Change.Keep
+                }
+                Read.Missing -> {
+                    if (blob.size > PendingCodec.MAX_BLOB) throw IOException("the moved copy is larger than the store keeps")
+                    kept = true
+                    held = true
+                    // The text is the server's copy at [revision]: a 409 that shows that copy is ours, as for a landed upload.
+                    Change.Write(fromLanded(PendingEntry(copy.noteUid, copy.notebookUid, PendingEntry.State.HELD, nextRunVersion(),
+                        revision, isCreate = false, blob = blob, held = PendingEntry.Held(reason, now))).withSent(revision))
+                }
+                is Read.Present -> when (read.entry.state) {
+                    PendingEntry.State.UPSERT -> {
+                        kept = true
+                        held = true
+                        Change.Write(read.entry.copy(state = PendingEntry.State.HELD, held = PendingEntry.Held(reason, now)))
+                    }
+                    PendingEntry.State.HELD -> {
+                        kept = true
+                        Change.Keep
+                    }
+                    PendingEntry.State.DELETE -> Change.Keep
+                }
+            }
+        }
+        if (unreadable) return@locked MovedCopy.CopyUnreadable
+        dropMove(noteUid, MovedCopy.Dropped(textKept = kept, held = held, deleteSent = sent))
+    }
+
+    /**
+     * Drops the move's delete [noteUid] at [sentVersion], whose copy is not on the server where this account can see it, as
+     * [dropDelete] does. The answer says, as found under the same lock, whether the copy's text is in holding for a notebook
+     * deleted or gone for this account (a run held it before it was sent), and whether the delete was sent before, so the
+     * notice never rests on an earlier read: the user can discard that held text while a run checks the copy. Nothing is
+     * removed ([MovedCopy.NotApplied]) when there is no move's delete at that version, or it cannot be read. A removal that
+     * is not synced throws [RemovalNotSynced] with the same answer.
+     */
+    fun dropMoveDelete(noteUid: String, sentVersion: Long): MovedCopy = locked {
+        val e = (readEntry(noteUid) as? Read.Present)?.entry
+        val move = e?.move
+        if (e == null || e.state != PendingEntry.State.DELETE || e.version != sentVersion || move == null) {
+            return@locked MovedCopy.NotApplied
+        }
+        val copyHeld = ((readEntry(move.noteUid) as? Read.Present)?.entry?.held?.reason)
+            .let { it == HeldReason.NOTEBOOK_DELETED || it == HeldReason.LOST_ACCESS }
+        dropMove(noteUid, MovedCopy.Dropped(textKept = copyHeld, held = false, deleteSent = e.revision in e.sent))
+    }
+
+    /** Removes the move's delete [noteUid] and answers [dropped], also through a [RemovalNotSynced] it throws. Under the lock. */
+    private fun dropMove(noteUid: String, dropped: MovedCopy.Dropped): MovedCopy.Dropped {
+        try {
+            remove(noteFile(noteUid))
+        } catch (unsynced: RemovalNotSynced) {
+            throw RemovalNotSynced(unsynced.cause as IOException, deleteSent = dropped.deleteSent, moveDelete = true, dropped = dropped)
+        }
+        return dropped
+    }
+
+    /** What [keepMovedCopy] or [dropMoveDelete] did. */
+    sealed class MovedCopy {
+        /**
+         * The original's delete was dropped. [textKept]: the copy's text is in holding on this device, false only for a copy
+         * deleted on this device. [held]: this call put it there (a new entry, or the copy's waiting edit). [deleteSent]: the
+         * delete was sent at least once, so the original may already be deleted on the server.
+         */
+        data class Dropped(val textKept: Boolean, val held: Boolean, val deleteSent: Boolean) : MovedCopy()
+
+        /** The original's entry is not that delete now, or cannot be read: nothing was written or removed. */
+        object NotApplied : MovedCopy()
+
+        /** The copy's file cannot be read: nothing was written or removed. */
+        object CopyUnreadable : MovedCopy()
+    }
+
+    /**
+     * Removes [noteUid]'s entry as the user's discard does, whose full read gave [entry], or null when it read as
+     * missing or unreadable: a conflict copy takes the original it replaced with it ([removeReplacedOriginal]).
+     */
+    private fun removeEntry(noteUid: String, entry: PendingEntry?) {
+        entry?.let { removeReplacedOriginal(it) }
         remove(noteFile(noteUid))
         // A conflict copy keeps its origin link, and so is not sent, while its original cannot be read.
         // If this was that original, the recovery before the next operation clears the link.
@@ -667,7 +1675,7 @@ internal class PendingNotesStore private constructor(
         val origin = copy.origin ?: return
         when (val original = readEntry(origin.noteUid)) {
             is Read.Present -> if (original.entry.version == origin.version && original.entry.revision == origin.revision) {
-                moveEditors(origin.noteUid, copy.noteUid)
+                moveEditors(origin.noteUid, copy.noteUid, origin.version, copy.version)
                 remove(noteFile(origin.noteUid))
                 remove(landedFile(origin.noteUid))
             }
@@ -711,7 +1719,7 @@ internal class PendingNotesStore private constructor(
                 File(dir, copyFile.name + NEW).delete()
                 throw failed
             }
-            moveEditors(originalUid, copy.noteUid)
+            moveEditors(originalUid, copy.noteUid, e.version, copy.version)
             beforeOriginalRemovedForTesting?.invoke()
             remove(noteFile(originalUid))
             remove(landedFile(originalUid))
@@ -725,9 +1733,13 @@ internal class PendingNotesStore private constructor(
 
     fun clearLanded(noteUid: String): Unit = locked { remove(landedFile(noteUid)) }
 
-    /** An editor for [noteUid] opened. Each call is matched by one [editorClosed] with the handle it returned. */
-    fun editorOpened(noteUid: String): EditorHandle = locked {
-        EditorHandle(checkedUid(noteUid)).also { editors += it }
+    /**
+     * An editor for [noteUid] opened. Each call is matched by one [editorClosed] with the handle it returned. [base] is
+     * the version of the entry the editor's load showed, or null when it showed none: the text it will save over
+     * ([EditorHandle]).
+     */
+    fun editorOpened(noteUid: String, base: Long? = null): EditorHandle = locked {
+        EditorHandle(checkedUid(noteUid), base).also { editors += it }
     }
 
     /**
@@ -750,11 +1762,43 @@ internal class PendingNotesStore private constructor(
     /** Whether an open editor is on [noteUid]. Closed handles do not count. */
     private fun hasEditor(noteUid: String): Boolean = editors.any { it.target == noteUid }
 
-    /** Points every handle on [from] at [to], open or closed: the text they edit lives in [to] now. */
-    private fun moveEditors(from: String, to: String) {
-        for (editor in editors) if (editor.target == from) editor.target = to
-        for (closed in closedEditors) closed.get()?.let { if (it.target == from) it.target = to }
+    /**
+     * Whether the entry or the landed upload at [version] holds [editor]'s own text ([EditorHandle.owns]): the entry its
+     * load showed, a version it wrote, or one a run's rebase, a conflict copy or a release moved its text to. Another
+     * editor's save on the same note is none of these, so a note screen asks about a delete only over text it showed.
+     */
+    fun owns(editor: EditorHandle, version: Long): Boolean = locked {
+        require(editor.store === this) { "an editor of another store" }
+        editor.owns(version)
     }
+
+    /**
+     * Points every handle on [from] at [to], open or closed: the text they edit lives in [to] now. A handle whose base
+     * was [fromVersion], the original entry the copy replaced, takes [toVersion], the copy's, as its base.
+     */
+    private fun moveEditors(from: String, to: String, fromVersion: Long, toVersion: Long) {
+        for (editor in handles()) if (editor.target == from) {
+            editor.target = to
+            if (editor.owns(fromVersion)) {
+                editor.base = toVersion
+                editor.unsure = null
+            }
+        }
+    }
+
+    /**
+     * The handles on [noteUid] whose text the entry at [from] holds take [to], the version a step writes the same text
+     * under, as their base. [from] stays theirs as well, so a write of [to] that fails leaves them owning what is there.
+     */
+    private fun moveBases(noteUid: String, from: Long, to: Long) {
+        for (editor in handles()) if (editor.target == noteUid && editor.owns(from)) {
+            editor.base = to
+            editor.unsure = from
+        }
+    }
+
+    /** Every handle, open or closed, that is still held somewhere. */
+    private fun handles(): List<EditorHandle> = editors + closedEditors.mapNotNull { it.get() }
 
     // ---- notebook copies ----
 
@@ -769,36 +1813,6 @@ internal class PendingNotesStore private constructor(
         (PendingCodec.decodeNotebook(bytes) as? PendingCodec.Decoded.Ok)?.value?.second
     }
 
-    /**
-     * Removes notebook copies no entry references, decided from one listing: a listing that reads as
-     * empty then has no copy to remove either. Skipped entirely while anything is unreadable, since its
-     * notebook is unknown and its copy may be the only way to decrypt it, and while the listing holds a
-     * first write that is not committed yet ("<uid>.note.new"), which may be the only copy of a note
-     * whose notebook no committed entry names. A listing that fails throws, as every listing of the store
-     * does, and nothing is removed. Skipped as well while a file the store's discard permit names is there, or a
-     * permit that may be there cannot be read or was recorded as for an answer that could not be counted
-     * ([Snapshot.discardUnfinished]): the listing can come back short and leave out such a file, whose notebook
-     * copy may be the only key to its text once a save withdraws the permit. Skipping a prune is always safe.
-     *
-     * It runs no recovery: while one is owed, it lists and removes nothing and returns at once. The runner
-     * only logs a prune that fails, so a recovery that failed here would be logged and nothing more. The
-     * next other call runs it instead, at the latest the snapshot of the next run, where a failure counts.
-     */
-    fun pruneNotebooks(): List<String> = synchronized(lock) {
-        if (closed) throw Cleared()
-        if (!recovered) emptyList() else locked {
-            if (namedThere(permitNames())) return@locked emptyList()
-            val listed = listing()
-            if (listed.any { it.name.endsWith(NOTE + NEW) }) return@locked emptyList()
-            val scan = scanOf(withSuffix(listed, NOTE))
-            if (scan.unreadable.isNotEmpty()) return@locked emptyList()
-            val referenced = scan.entries.map { it.notebookUid }.toSet()
-            withSuffix(listed, NOTEBOOK).filter { it.isFile }.map { it.name.removeSuffix(NOTEBOOK) }
-                .filter { it !in referenced }
-                .onEach { remove(notebookFile(it)) }
-        }
-    }
-
     // ---- the whole store ----
 
     /**
@@ -807,14 +1821,18 @@ internal class PendingNotesStore private constructor(
      * for the rest of the process, so a late save that opens the store again gets this instance and is
      * refused instead of recreating the directory. A call after a failed one tries the deletion again.
      *
-     * It returns only once the directory is shown gone by two checks that agree ([shownGone]). Otherwise it
-     * throws IOException, whatever the deletion answered, since the deletion counts a file it could not
-     * remove as gone when File.exists() says so, and that answers false for a check that failed as well. A
-     * caller may rely on a clear only when it returned, and a run takes the store for cleared in full only then
-     * ([clearedInFull]). A clear writes the store, so it withdraws the store's acknowledgement first
+     * The files go as in [discardStore] ([deleteAll]): the ones in a listing of the store, entries first and the
+     * counter last, each committed file's removal synced, as in a discard, and none followed, so a link in the store
+     * goes as a link and a folder in it that holds anything stays. A listing that fails, unless the directory is shown
+     * not to be there, throws before anything goes. A partial clear leaves what [deleteAll] did not reach, with the
+     * counter there while any note is listed, unless two listings come back short the same way ([deleteAll]).
+     *
+     * It returns only once the directory is shown gone by two checks that agree ([shownGone]) and its removal is
+     * synced ([syncRemoval]), whoever removed it, so a retry that finds it gone still syncs. Otherwise it throws
+     * IOException. A caller may rely on a clear only when it returned, and a run takes the store for cleared in full
+     * only then ([clearedInFull]). A clear writes the store, so it withdraws the store's acknowledgement first
      * ([acknowledged]), and throws before anything goes when that cannot be shown. While the folder is a link, or
-     * lstat cannot tell ([followable]), it throws before that and deletes nothing, since the deletion would follow a
-     * link to a directory.
+     * lstat cannot tell ([followable]), it throws before that and deletes nothing.
      */
     fun clearAll() {
         synchronized(lock) {
@@ -823,8 +1841,9 @@ internal class PendingNotesStore private constructor(
             beforeClearForTesting?.invoke()
             if (!followable()) throw IOException(LINKED)
             withdrawAcknowledgement()
-            dir.deleteRecursively()
+            deleteAll(listing().map { it.name })
             if (!shownGone(dir)) throw IOException("could not clear the pending store")
+            syncRemoval()
             clearReturned = true
             finishes++
         }
@@ -988,9 +2007,28 @@ internal class PendingNotesStore private constructor(
     }
 
     /**
+     * A hold on new text for the stores a removal guard checks for one question about an account's removal: each
+     * [removalCheck] given it takes it in the same hold of the store lock as its answer, and until it is [released], a
+     * save into any of those stores writes nothing and answers [SaveOutcome.RemovalPending], whatever instance of the
+     * folder it reaches. So a save cannot land between an answer that let the removal go ahead and Android's removal
+     * of the account. Whoever asked the guard releases it once the removal cannot follow that answer any more: at once
+     * for a no, and once the removal is done or did not happen for a yes. Held in memory only, so a new process has
+     * none.
+     */
+    class RemovalHold {
+        @Volatile var released = false
+            private set
+
+        fun release() {
+            released = true
+        }
+    }
+
+    /**
      * What a removal of this identity's account would lose, decided in one hold of the store lock, for a guard of
      * account removals. Like [unsynced], it runs no recovery, writes nothing in the store, and answers on a cleared
-     * instance too; it calls no function of the caller's.
+     * instance too; it calls no function of the caller's. Given a [hold], it takes it first, in that same hold of the
+     * lock, whatever it answers ([RemovalHold]).
      *
      * 1. When the folder is a link, or lstat cannot tell ([followable]), it is not listed and nothing in it is read:
      *    [RemovalCheck.Acknowledged] when an acknowledgement holds for the link's own identity, else
@@ -1026,8 +2064,9 @@ internal class PendingNotesStore private constructor(
      *    then [RemovalCheck.Covered], whatever that listing left out, also for a permit recorded so in place of another
      *    while the user confirmed a counted answer.
      */
-    fun removalCheck(): RemovalCheck = synchronized(lock) {
+    fun removalCheck(hold: RemovalHold? = null): RemovalCheck = synchronized(lock) {
         checkNotDropped()
+        if (hold != null) removalHolds.computeIfAbsent(dir.path) { CopyOnWriteArrayList() }.add(hold)
         if (!followable()) {
             return@synchronized if (holdsAcknowledgement()) RemovalCheck.Acknowledged else RemovalCheck.Unlisted
         }
@@ -1111,7 +2150,8 @@ internal class PendingNotesStore private constructor(
 
         /**
          * The store holds what the confirmation does not cover, or it lists now where the confirmation was for a
-         * store that could not be listed, or the reverse: [now]. Nothing was written or deleted.
+         * store that could not be listed, or the reverse, or, for [discardOrphan], the store could not be listed, or
+         * a listing of another kind failed or did not hold the same names: [now]. Nothing was written or deleted.
          */
         data class Changed(val now: UnsyncedNotes) : DiscardOutcome()
 
@@ -1199,8 +2239,8 @@ internal class PendingNotesStore private constructor(
      *    version to withdraw, and a permit from before stays unless its presence check shows it not there
      *    ([PendingNotesDiscardPermits.mayHold]), read or not.
      * 4. The instance is closed for the rest of the process, as by [clearAll]: every operation but [unsynced],
-     *    [removalCheck], [discardStore], [unregister], [unregisterIfFinishedOnce], [acknowledged], [clearedInFull],
-     *    [clearStopped] and [clearAll] is refused.
+     *    [unsyncedInNotebook], [removalCheck], [discardStore], [discardOrphan], [unregister],
+     *    [unregisterIfFinishedOnce], [acknowledged], [clearedInFull], [clearStopped] and [clearAll] is refused.
      * 5. The files the count listed go ([deleteAll]), each of a kind this build writes with its write beside it, in
      *    this order: entries and first writes, landed records, then, once a second listing works (or the directory
      *    is shown gone) and shows no note and nothing the count's listing did not hold, notebook copies and anything
@@ -1220,17 +2260,57 @@ internal class PendingNotesStore private constructor(
      */
     fun discardStore(confirmed: UnsyncedNotes?): DiscardOutcome = synchronized(lock) {
         checkNotDropped()
+        discardLocked(confirmed, orphan = false)
+    }
+
+    /**
+     * The discard of a store whose account is gone, for the startup sweep, which asks no one. It runs as [discardStore]
+     * does, in one hold of the store lock, with the store's own permit for the confirmation, a second listing of
+     * another kind, and no acknowledgement:
+     *
+     * 1. The confirmation is the store's discard permit, read in the same hold ([PendingNotesDiscardPermits.read]). So
+     *    a store that holds anything goes only while a permit of a discard the user confirmed covers what is there, as
+     *    after one that stopped; one that holds nothing goes without one. A permit that cannot be read is none, and an
+     *    acknowledgement is never read as one. Anything else gives [DiscardOutcome.Changed], with nothing written or
+     *    deleted, as in [discardStore], step 1.
+     * 2. A store that cannot be listed, or whose folder is a link or lstat cannot tell ([followable]), gives
+     *    [DiscardOutcome.Changed] in place of [discardStore]'s acknowledgement, also when one recorded earlier still
+     *    holds ([acknowledged]).
+     * 3. Before any permit is recorded and before the instance is closed, the store is listed again through java.nio,
+     *    read to the end ([streamed]), which reports a read that fails partway where File.listFiles returns what it
+     *    read so far. Unless that listing works and holds exactly the names the count was made from, the answer is
+     *    [DiscardOutcome.Changed], with nothing written or deleted and the instance left open: a listing that fails at
+     *    its open, the folder not there included, or partway, or that holds other names. Both kinds read the folder
+     *    through the same system call, so a read that skips a name without an error passes both, and the discard's own
+     *    second listing too ([deleteAll]).
+     * 4. The rest is [discardStore]'s, steps 3 to 6: a permit for what is there is recorded before any file goes, the
+     *    files go with the counter last, and [DiscardOutcome.Done] only once the directory is shown gone and its
+     *    removal synced.
+     *
+     * Like [discardStore], it runs on an instance that a clear or a discard closed, so a discard that stopped can be
+     * finished, and a dropped instance refuses it ([unregister]).
+     */
+    fun discardOrphan(): DiscardOutcome = synchronized(lock) {
+        checkNotDropped()
+        discardLocked(permits.read(dir.name), orphan = true)
+    }
+
+    /** [discardStore], or [discardOrphan] when [orphan], under the store lock, with [confirmed] for what covers it. */
+    private fun discardLocked(confirmed: UnsyncedNotes?, orphan: Boolean): DiscardOutcome {
         // Whatever happens below may leave a permit on disk, so the next new version withdraws it again.
         permitWithdrawn = false
         val count = countUnsynced()
         val now = count.answer
         // A confirmation given as an acknowledgement is no authority for a deletion, also once the store lists and
         // holds nothing it counts: what is left is not deleted under it.
-        if (confirmed != null && confirmed.listed != now.listed) return@synchronized DiscardOutcome.Changed(now)
+        if (confirmed != null && confirmed.listed != now.listed) return DiscardOutcome.Changed(now)
         if (now.anything && (confirmed == null || !confirmed.covers(now))) {
-            return@synchronized DiscardOutcome.Changed(now)
+            return DiscardOutcome.Changed(now)
         }
-        val names = count.names ?: return@synchronized acknowledge()
+        val names = count.names ?: return if (orphan) DiscardOutcome.Changed(now) else acknowledge()
+        // File.listFiles returns what it read so far when a read fails partway, and says nothing; a listing of another
+        // kind, read to the end, says so.
+        if (orphan && streamed(dir) != names.toSet()) return DiscardOutcome.Changed(now)
         if (now.anything) {
             // Told by path, not by a read: a permit from before whose read fails is still there, and may be what
             // holds back the text the user confirmed.
@@ -1258,17 +2338,17 @@ internal class PendingNotesStore private constructor(
                         // Then it covers only what the user confirmed, until the next new version withdraws it.
                     }
                 }
-                return@synchronized DiscardOutcome.PermitNotRecorded
+                return DiscardOutcome.PermitNotRecorded
             }
         }
         closed = true
         try {
             beforeClearForTesting?.invoke()
             deleteAll(names)
-            if (!shownGone(dir)) return@synchronized DiscardOutcome.NotFinished
+            if (!shownGone(dir)) return DiscardOutcome.NotFinished
             syncRemoval()
         } catch (e: IOException) {
-            return@synchronized DiscardOutcome.NotFinished
+            return DiscardOutcome.NotFinished
         }
         discarded = true
         finishes++
@@ -1281,13 +2361,30 @@ internal class PendingNotesStore private constructor(
             // each of its runs records a storage failure.
             Logger.log.warning("Pending notes discard permit could not be removed")
         }
-        DiscardOutcome.Done
+        return DiscardOutcome.Done
     }
 
     /**
-     * Removes every file of the store in [listed] ([removeListed]), the listing the count was made from, in the
-     * order [discardStore] gives, then the directory. A listing can come back short, so a note it left out may
-     * still be there, and with it the notebook copy that note needs once the Etebase cache drops the notebook. So
+     * The names in [d] by a listing through java.nio, read to the end, or null when it fails: at its open, [d] not
+     * there included, or partway, which File.listFiles does not report ([listDirectory]). The stream is closed on every
+     * path.
+     */
+    private fun streamed(d: File): Set<String>? = try {
+        val path = d.toPath()
+        directoryStreamForTesting.let { if (it != null) it(path) else Files.newDirectoryStream(path) }.use { stream ->
+            stream.mapTo(HashSet()) { it.fileName.toString() }
+        }
+    } catch (e: DirectoryIteratorException) {
+        null
+    } catch (e: IOException) {
+        null
+    }
+
+    /**
+     * Removes every file of the store in [listed] ([removeListed]), the listing the count was made from (for
+     * [clearAll], which counts nothing, its own listing), in the order [discardStore] gives, then the directory. A
+     * listing can come back short, so a note it left out may still be there, and with it the notebook copy that
+     * note needs once the Etebase cache drops the notebook. So
      * after the entries, first writes and landed records, the directory is listed again, and the notebook copies,
      * the counter and the rest go only when that listing holds no note and nothing the first one did not hold;
      * otherwise this throws and they stay. Two listings that come back short the same way still get past it. A file
@@ -1295,8 +2392,8 @@ internal class PendingNotesStore private constructor(
      * directory, which is then not shown gone.
      *
      * The removal of the directory is not synced here, since this call finds the directory already gone when an
-     * earlier one removed it and then failed at that sync: [discardStore] syncs it once the directory is shown
-     * gone, whoever removed it ([syncRemoval]).
+     * earlier one removed it and then failed at that sync: [discardStore] and [clearAll] sync it once the directory
+     * is shown gone, whoever removed it ([syncRemoval]).
      */
     private fun deleteAll(listed: List<String>) {
         val held = listed.toHashSet()
@@ -1388,32 +2485,33 @@ internal class PendingNotesStore private constructor(
     }
 
     /**
-     * Whether a clear of this instance finished: [clearAll] returned, or [discardStore] gave [DiscardOutcome.Done].
-     * Told by this instance's state alone, never by a listing or a count, which can come back short, and an unlink
-     * whose sync failed can come back. So a clear or a discard that stopped answers false for the rest of the
-     * process, also once nothing is left to list, until another one finishes. It reads memory only, so it answers on
-     * a cleared instance and on a dropped one, which had [DiscardOutcome.Done].
+     * Whether a clear of this instance finished: [clearAll] returned, or [discardStore] or [discardOrphan] gave
+     * [DiscardOutcome.Done]. Told by this instance's state alone, never by a listing or a count, which can come back
+     * short, and an unlink whose sync failed can come back. So a clear or a discard that stopped answers false for the
+     * rest of the process, also once nothing is left to list, until another one finishes. It reads memory only, so it
+     * answers on a cleared instance and on a dropped one, which had [DiscardOutcome.Done].
      */
     fun clearedInFull(): Boolean = synchronized(lock) { discarded || clearReturned }
 
     /**
      * Whether a clear or a discard of this instance got as far as deleting and has not finished: [clearAll], or a
-     * [discardStore] that got as far as deleting, closed it, and [clearedInFull] answers false. Told by this
-     * instance's state alone, as [clearedInFull] is, never by a listing or a count: a discard that stopped can leave
-     * nothing to count while an unlink whose sync failed can come back. So it holds for the rest of the process,
+     * [discardStore] or [discardOrphan] that got as far as deleting, closed it, and [clearedInFull] answers false. Told
+     * by this instance's state alone, as [clearedInFull] is, never by a listing or a count: a discard that stopped can
+     * leave nothing to count while an unlink whose sync failed can come back. So it holds for the rest of the process,
      * whatever [unsynced] answers, until another call finishes. It reads memory only, so it answers on a cleared
-     * instance, and false on a dropped one, which had [DiscardOutcome.Done]. A new instance, as after a restart,
-     * starts with it false, and the discard permit holds back what it names, or every note for a permit recorded as
-     * for an answer that could not be counted ([startSend], [permitNames]).
+     * instance, and false on a dropped one, which had [DiscardOutcome.Done]. A new instance, as after a restart, starts
+     * with it false, and the discard permit holds back what it names, or every note for a permit recorded as for an
+     * answer that could not be counted ([startSend], [permitNames]).
      */
     fun clearStopped(): Boolean = synchronized(lock) { closed && !discarded && !clearReturned }
 
     /**
-     * Drops this instance from the registry once [discardStore] has finished, so the next [open] of the
-     * directory gets a new instance, over a directory that is not there, which takes saves again. This one
-     * refuses every operation from then on, [unsynced], [removalCheck], [discardStore], [acknowledged] and [clearAll]
-     * included, since the new instance may own the directory by then. Only [clearedInFull] and [clearStopped] still
-     * answer, from memory. A second call does nothing, and so does [unregisterIfFinishedOnce].
+     * Drops this instance from the registry once [discardStore] or [discardOrphan] has finished, so the next [open] of
+     * the directory gets a new instance, over a directory that is not there, which takes saves again. This one refuses
+     * every operation from then on, [unsynced], [unsyncedInNotebook], [removalCheck], [discardStore], [discardOrphan],
+     * [acknowledged] and [clearAll] included, since the new instance may own the directory by then. Only
+     * [clearedInFull] and [clearStopped] still answer, from memory. A second call does nothing, and so does
+     * [unregisterIfFinishedOnce].
      */
     fun unregister() {
         synchronized(lock) {
@@ -1426,11 +2524,11 @@ internal class PendingNotesStore private constructor(
     }
 
     /**
-     * [unregister], only when one clear of this instance finished, and that was a [discardStore] that gave
-     * [DiscardOutcome.Done]; it answers whether it dropped the instance. For a caller that has just had that Done:
-     * told under the store lock, so it never drops an instance that another call finished as well, before that Done
-     * or after it, such as the sign-out's, which keeps the instance it cleared closed for the rest of the process so
-     * that a late save for a removed account is refused. On a dropped instance it does nothing and answers false.
+     * [unregister], only when one clear of this instance finished, and that was a [discardStore] or [discardOrphan]
+     * that gave [DiscardOutcome.Done]; it answers whether it dropped the instance. For a caller that has just had that
+     * Done: told under the store lock, so it never drops an instance that another call finished as well, before that
+     * Done or after it, such as the sign-out's, which keeps the instance it cleared closed for the rest of the process
+     * so that a late save for a removed account is refused. On a dropped instance it does nothing and answers false.
      */
     fun unregisterIfFinishedOnce(): Boolean = synchronized(lock) {
         if (dropped || !discarded || finishes != 1) return@synchronized false
@@ -1440,27 +2538,315 @@ internal class PendingNotesStore private constructor(
 
     private fun checkNotDropped() = check(!dropped) { "the pending store was dropped" }
 
+    // ---- one notebook ----
+
+    /**
+     * What one notebook holds that has not synced, for the user who leaves or deletes it, decided from one
+     * listing. Like [unsynced], it runs no recovery, writes nothing in the store, answers on a cleared instance from
+     * what is on disk, and withdraws the store's acknowledgement once the store lists ([withdrawAcknowledgement]):
+     * - A folder that is a link, or whose lstat cannot tell ([followable]), is not listed and nothing in it is read,
+     *   the counter included: every notebook's answer is the one [unsynced] gives for it, "could not be counted" with
+     *   [UnsyncedNotes.listed] false, no names, and [highWater] for its sequence, and the acknowledgement is not
+     *   withdrawn.
+     * - A store whose directory cannot be listed, and is not shown gone, answers as [unsynced] does, with
+     *   [UnsyncedNotes.listed] false, for every notebook.
+     * - A listing that lacks the store's counter while its presence check, by path, does not show it absent came back
+     *   short, as [unsynced] takes it ([shortOfCounter]): every notebook's answer is "could not be counted", naming
+     *   what the listing placed in it. A lost counter, a store never made and an empty folder are no such listing. One
+     *   that skipped an entry and still listed the counter is taken as it comes, so a count can be low, and an answer
+     *   of nothing is no proof that the notebook holds nothing.
+     * - An entry file counts in the notebook its header names, read alone ([readHeader]), when the header names the
+     *   note its file is named for: a held entry and a conflict copy too. A first write with no entry beside it counts
+     *   the same way under its entry's name when it is intact, and nowhere when it is cut short, since recovery drops
+     *   it. Landed records, notebook copies, the counter and their writes hold no unsynced text.
+     * - A file that cannot be placed in a notebook may hold this notebook's text, so it leaves every notebook's answer
+     *   "could not be counted" ([UnsyncedNotes.unreadable]), with each entry, first write and file of an unknown kind
+     *   named as in [unsynced]: an entry whose header cannot be read or names another note, a name that is not an
+     *   Etebase uid, a first write whose header cannot be read, and a file of a kind this build does not know. So does
+     *   a withdrawal of the acknowledgement that cannot be shown. A sequence that cannot be read gives "could not be
+     *   counted" only for a notebook that holds anything; one that holds nothing counts nothing then.
+     *
+     * That one such file leaves every notebook uncountable is my chosen default; [countNotebook] holds that rule in
+     * one branch. A header carries its own checksum and the text does not, so an entry counted here can turn out
+     * unreadable at [discardNotebook], which keeps it.
+     */
+    fun unsyncedInNotebook(notebookUid: String): UnsyncedNotes = synchronized(lock) {
+        checkNotDropped()
+        countNotebook(checkedUid(notebookUid)).answer
+    }
+
+    /** What [discardNotebook] did. */
+    sealed class NotebookDiscard {
+        /**
+         * Every entry of the notebook that could be read went, [deleted] of them, as far as a second listing in the same
+         * hold of the store lock shows, and a look by path at what the confirmation names and neither listing showed:
+         * an entry that the confirmation does not name, and that two listings leave out while they still list the
+         * counter, is not seen. The [unreadable] ones, whose header names the notebook and whose text cannot be read,
+         * stay.
+         * [uncounted] when the notebook could not be counted, by the count the confirmation was compared with or by the
+         * second listing: the files that could not be placed in a notebook, which may hold its text, stay too.
+         */
+        data class Done(val deleted: Int, val unreadable: Int, val uncounted: Boolean = false) : NotebookDiscard()
+
+        /** The notebook holds what the confirmation does not cover: [now]. Nothing was deleted. */
+        data class Changed(val now: UnsyncedNotes) : NotebookDiscard()
+
+        /**
+         * The store's directory cannot be listed. None of the notebook's entries was deleted, and nothing was
+         * recorded. While its folder is a link, or lstat cannot tell, [discardNotebook] throws instead, before
+         * anything is read; the count checks again, so a link that takes the folder's place after that first check
+         * gives this answer too.
+         */
+        object NotListed : NotebookDiscard()
+
+        /**
+         * [deleted] entries went, and [kept] of the notebook's entries stay: a removal failed, the loop stopped, a
+         * throw after the loop stopped the discard, the second listing still places an entry in the notebook that this
+         * call did not keep for being unreadable, or the confirmation names one that neither listing showed and that a
+         * look by path does not show gone. [unsure] when a removal that failed had unlinked a file already, such as an
+         * entry whose directory sync then failed or a conflict copy's original whose copy then stayed, or when the
+         * directory sync owed before Done failed: some of the notebook's text may be gone that [deleted] does not
+         * count, and an unlink whose sync failed can come back after a power loss. [unsure] too when a throw after the
+         * loop stopped a discard that had unlinked a file, before it could check what went.
+         */
+        data class Partly(val deleted: Int, val kept: Int, val unsure: Boolean = false) : NotebookDiscard()
+    }
+
+    /**
+     * The user's confirmed discard of one notebook's unsynced Notes changes, once their leave or delete of it went
+     * through on the server. [confirmed] is the answer of [unsyncedInNotebook] they were shown. Like [discard], it runs
+     * any recovery that is owed first and refuses a cleared instance ([Cleared]); a recovery that cannot list the store
+     * throws before anything goes. While the store's folder is a link, or lstat cannot tell ([followable]), it throws
+     * IOException at its start, before recovery, and nothing is listed, read, recorded or deleted ([locked]). Its count
+     * checks again, so a link that takes the folder's place after that check and before the count gives
+     * [NotebookDiscard.NotListed], and the loop deletes nothing; the recovery that runs in between when one is owed
+     * does not check again, so it does not see a link that comes while it runs, as no operation does ([followable]).
+     * Then, in the same hold of the store lock:
+     * 1. The notebook is counted again, as [unsyncedInNotebook] counts it.
+     * 2. While the store's directory cannot be listed, nothing is deleted and nothing is recorded, neither a permit
+     *    nor an acknowledgement ([NotebookDiscard.NotListed]).
+     * 3. A notebook that holds nothing now has nothing to delete, also under a confirmation given while the store could
+     *    not be listed, and goes on to step 6 with none.
+     * 4. When [confirmed] does not cover what the notebook holds now ([UnsyncedNotes.covers], which compares
+     *    [UnsyncedNotes.listed] too), nothing is deleted ([NotebookDiscard.Changed]).
+     * 5. Each entry placed in the notebook is read in full. One whose text cannot be read is kept and reported, as
+     *    the maintainer's rule for unreadable drafts asks; keeping it in a notebook's discard is my chosen default,
+     *    held in that one branch. Any other goes as [discard] removes it, a conflict copy's original with
+     *    it. A removal that throws an IOException or a RuntimeException keeps that entry while the others still go;
+     *    any other throw, such as running out of memory on a large entry, keeps it and the rest
+     *    ([NotebookDiscard.Partly]), and is not passed on. A removal that throws after it unlinked a file, such as one
+     *    whose directory sync failed, or a conflict copy whose original went first, marks that outcome
+     *    [NotebookDiscard.Partly.unsure].
+     * 6. [NotebookDiscard.Done] comes only after two more steps. Under a [confirmed] from a listed store that holds
+     *    anything, while an unlink by [remove], in this call or an earlier one, has had no directory sync that worked
+     *    since, the store's directory is synced, so a retry after a partial success makes that durability step too; a
+     *    sync that fails gives [NotebookDiscard.Partly] with [NotebookDiscard.Partly.unsure]. Under any other
+     *    [confirmed] the loop walked nothing, so there is no discard to make last, and the unlink stays owed. Then the
+     *    notebook is listed again, and an entry that listing places in it, other than one kept for being unreadable,
+     *    stays and gives [NotebookDiscard.Partly], since the first listing can have come back short; nothing more is
+     *    deleted for it. So does a name in [confirmed] that neither listing showed, which the loop did not walk, unless
+     *    its path is shown absent ([namesThere]). An entry that [confirmed] does not name, and that two listings leave
+     *    out while they still list the counter, gets past this. A second listing that cannot count the notebook, or
+     *    cannot list the store, otherwise gives Done with [NotebookDiscard.Done.uncounted].
+     *
+     * From step 5 on nothing is passed on, since a caller takes a throw for a discard that deleted nothing: a throw
+     * that no step turns into an outcome of its own gives [NotebookDiscard.Partly], in the loop as step 5 says, and
+     * after it, such as running out of memory while an outcome is made, with [NotebookDiscard.Partly.unsure] once
+     * this call unlinked a file.
+     *
+     * It records no permit and no acknowledgement, hands out no version, and never closes or drops the instance, so
+     * what it keeps is held by the next push step. The notebook's copy stays too, as every copy does until the store is
+     * discarded or cleared. Other notebooks' entries, files that cannot be placed, landed records and the counter
+     * stay. Anything it throws comes before an entry went, except an Error: memory can run out again while that last
+     * [NotebookDiscard.Partly] is made.
+     */
+    fun discardNotebook(notebookUid: String, confirmed: UnsyncedNotes): NotebookDiscard = locked {
+        val uid = checkedUid(notebookUid)
+        val count = countNotebook(uid)
+        val now = count.answer
+        // No permit and no acknowledgement, here or below: my chosen default.
+        val placed = count.placed ?: return@locked NotebookDiscard.NotListed
+        if (now.anything && !confirmed.covers(now)) return@locked NotebookDiscard.Changed(now)
+        var deleted = 0
+        val unreadable = HashSet<String>()
+        var failed = 0
+        var unsure = false
+        // For a throw that stops the discard: the entries from [reached] on stay, the one being tried among them, and
+        // [unlinksBefore] is the count of unlinks before that one, or before the loop once it ended.
+        var reached = 0
+        val unlinksAtStart = unlinks
+        var unlinksBefore = unlinksAtStart
+        try {
+            for (entry in placed.sorted()) {
+                unlinksBefore = unlinks
+                val noteUid = entry.removeSuffix(NOTE)
+                try {
+                    when (val read = readEntry(noteUid)) {
+                        // Kept, as unreadable drafts are: my chosen default for this discard.
+                        is Read.Unreadable -> unreadable += entry
+                        is Read.Present -> {
+                            removeEntry(noteUid, read.entry)
+                            deleted++
+                        }
+                        Read.Missing -> Unit
+                    }
+                } catch (e: IOException) {
+                    failed++
+                    if (unlinks != unlinksBefore) unsure = true
+                } catch (e: RuntimeException) {
+                    failed++
+                    if (unlinks != unlinksBefore) unsure = true
+                }
+                reached++
+            }
+            unlinksBefore = unlinksAtStart
+            if (failed > 0) return@locked NotebookDiscard.Partly(deleted, failed + unreadable.size, unsure)
+            // Step 6: an unlink whose directory sync has not worked since, in this call or an earlier one, lasts only
+            // once the directory is synced. A confirmation of nothing, or one from a store that could not be listed,
+            // walked nothing, so it has no discard to make last.
+            if (confirmed.anything && confirmed.listed && unlinkUnsynced) {
+                try {
+                    syncDirectory(dir)
+                    unlinkUnsynced = false
+                } catch (e: Throwable) {
+                    return@locked NotebookDiscard.Partly(deleted, unreadable.size, unsure = true)
+                }
+            }
+            // The listing the count came from can have come back short: what a second one still places in the
+            // notebook stays, and nothing more is deleted for it. That one can leave out the same entry, so what the
+            // confirmation names and neither listing showed, which the loop did not walk, is looked up by path.
+            val again = try {
+                countNotebook(uid)
+            } catch (e: Throwable) {
+                null
+            }
+            val left = again?.placed.orEmpty().toHashSet()
+            left += namesThere(confirmed.names - count.shown - again?.shown.orEmpty())
+            left -= unreadable
+            if (left.isNotEmpty()) return@locked NotebookDiscard.Partly(deleted, unreadable.size + left.size)
+            NotebookDiscard.Done(deleted, unreadable.size,
+                uncounted = now.unreadable || again?.answer?.unreadable != false)
+        } catch (e: Throwable) {
+            // Any other throw, such as running out of memory on a large entry or once the loop ended, stops the discard
+            // and is not passed on: the entry being tried and those after it stay, and the outcome is unsure when that
+            // entry had unlinked a file or, once the loop ended, when this call had unlinked any.
+            NotebookDiscard.Partly(deleted, failed + unreadable.size + placed.size - reached,
+                unsure || unlinks != unlinksBefore)
+        }
+    }
+
+    /**
+     * An answer of [unsyncedInNotebook], the entries it placed in the notebook, null when not listed, and the names
+     * its listing showed, as [UnsyncedNotes.names] gives them: every entry placed in any notebook, and what could not
+     * be placed. A first write cut short gives no name, so it shows nothing of its entry.
+     */
+    private class NotebookCount(
+        val answer: UnsyncedNotes,
+        val placed: List<String>?,
+        val shown: Set<String> = emptySet(),
+    )
+
+    /** [unsyncedInNotebook] for [notebookUid], a checked uid, under the store lock. */
+    private fun countNotebook(notebookUid: String): NotebookCount {
+        if (!followable()) return NotebookCount(UnsyncedNotes(0, highWater, unreadable = true, listed = false), null)
+        val listed = listDirectory(dir)
+        if (listed == null && !shownGone(dir)) {
+            return NotebookCount(UnsyncedNotes(0, uncountedSequence(), unreadable = true, listed = false), null)
+        }
+        val names = listed.orEmpty().map { it.name }
+        val withdrawn = try {
+            withdrawAcknowledgement()
+            true
+        } catch (e: IOException) {
+            false
+        }
+        // A listing that lacks the counter while its presence check does not show it absent came back short.
+        val short = shortOfCounter(names)
+        val held = names.toHashSet()
+        val shown = HashSet<String>()
+        val placed = ArrayList<String>()
+        val unplaced = ArrayList<String>()
+        for (name in names) {
+            when (val placement = placementOf(name, held)) {
+                is Placement.In -> {
+                    shown += placement.entry
+                    if (placement.notebookUid == notebookUid) placed += placement.entry
+                }
+                Placement.Unknown -> unplaced += name
+                Placement.Nowhere -> Unit
+            }
+        }
+        shown += uncountedNames(unplaced)
+        // One file that cannot be placed leaves every notebook uncountable, since it may hold this notebook's text, and
+        // so does a listing that came back short, which may have left out this notebook's entries.
+        if (withdrawn && unplaced.isEmpty() && !short) {
+            if (placed.isEmpty()) return NotebookCount(UnsyncedNotes.NOTHING, placed, shown)
+            try {
+                return NotebookCount(UnsyncedNotes(placed.size, currentSequence(strict = true), unreadable = false,
+                    names = placed.toSet()), placed, shown)
+            } catch (e: IOException) {
+                // A sequence that cannot be read: the notebook could not be counted.
+            }
+        }
+        return NotebookCount(UnsyncedNotes(placed.size + unplaced.size, uncountedSequence(), unreadable = true,
+            names = placed.toSet() + uncountedNames(unplaced)), placed, shown)
+    }
+
+    /** The notebook a listed file's unsynced text belongs to: [In] one, [Nowhere], or [Unknown]. */
+    private sealed class Placement {
+        /** In the notebook [notebookUid], as the entry [entry] ("<uid>.note"). */
+        data class In(val notebookUid: String, val entry: String) : Placement()
+
+        /** It holds no unsynced text. */
+        object Nowhere : Placement()
+
+        /** It may hold unsynced text, and its notebook cannot be told. */
+        object Unknown : Placement()
+    }
+
+    /**
+     * Where the file [name] belongs, from a listing of the store that worked and held [held]. An entry's own header
+     * decides, and must name the note its file is named for. A first write beside its entry holds nothing, since
+     * recovery drops it unread, and neither does one that is cut short; an intact one counts as its entry would.
+     */
+    private fun placementOf(name: String, held: Set<String>): Placement {
+        if (!isKnownKind(name)) return Placement.Unknown
+        val first = name.endsWith(NOTE + NEW)
+        if (!first && !name.endsWith(NOTE)) return Placement.Nowhere
+        val entry = name.removeSuffix(NEW)
+        if (first && entry in held) return Placement.Nowhere
+        val noteUid = entry.removeSuffix(NOTE)
+        if (!UID.matches(noteUid)) return Placement.Unknown
+        val header = if (!first) readHeader(File(dir, name)) else {
+            val bytes = try {
+                File(dir, name).readBytes()
+            } catch (e: IOException) {
+                return Placement.Unknown
+            }
+            if (!PendingCodec.isIntact(bytes)) return Placement.Nowhere
+            (PendingCodec.decodeEntryHeader(bytes) as? PendingCodec.Decoded.Ok)?.value
+        }
+        return if (header == null || header.noteUid != noteUid) Placement.Unknown
+        else Placement.In(header.notebookUid, entry)
+    }
+
     // ---- internals ----
 
     /**
-     * Every public operation except [unsynced], [removalCheck], [discardStore], [acknowledged], [clearedInFull],
-     * [clearStopped], [unregister], [unregisterIfFinishedOnce], [clearAll] and [pruneNotebooks]: refuse ([Cleared])
-     * once [clearAll], or a [discardStore] that got as far as deleting, has closed the store, and finish any
-     * interrupted work first. Recovery runs again before the next operation for as long as anything in it did not
-     * work out, including a write or removal inside recovery itself, or a listing it works from. A recovery whose
-     * listing fails throws, so the operation fails with it and the recovery is not taken for done: a first write it
-     * did not see may be the only copy of a note's text, and an original it did not see may still wait for its
-     * conflict copy. A listing also fails while the store's acknowledgement cannot be shown gone ([listing]), so a
-     * new instance does nothing while notes-discard is there but cannot be listed.
+     * Every public operation except [unsynced], [unsyncedInNotebook], [removalCheck], [discardStore], [discardOrphan],
+     * [acknowledged], [clearedInFull], [clearStopped], [unregister], [unregisterIfFinishedOnce] and [clearAll]:
+     * refuse ([Cleared]) once [clearAll], or a [discardStore] or [discardOrphan] that got as far as deleting, has
+     * closed the store, and finish any interrupted work first. Recovery runs again before the next operation for as
+     * long as anything in it did not work out, including a write or removal inside recovery itself, or a listing it
+     * works from. A recovery whose listing fails throws, so the operation fails with it and the recovery is not taken
+     * for done: a first write it did not see may be the only copy of a note's text, and an original it did not see may
+     * still wait for its conflict copy. A listing also fails while the store's acknowledgement cannot be shown gone
+     * ([listing]), so a new instance does nothing while notes-discard is there but cannot be listed.
      *
      * While the store's folder is a link, or lstat cannot tell ([followable]), every such operation throws
      * IOException at its start, before recovery and on every call, also in an instance that recovered before the
      * link came, so nothing is read, written or deleted through the link. Recovery is then owed again, so it runs
      * over whatever the folder holds once it can be followed.
-     *
-     * [pruneNotebooks] refuses ([Cleared]) after [clearAll] as well, but runs no recovery: while one is owed it does
-     * nothing, and it comes here only when none is, so no recovery runs inside a prune, where a failure
-     * would show only as a log line.
      *
      * Recovery runs once per operation, at its start. An operation that calls another one under the lock (a
      * save through a handle, anything that goes through [update]) does not recover again in between:
@@ -1496,6 +2882,22 @@ internal class PendingNotesStore private constructor(
         return entry.copy(isCreate = false).withSent(landed.revision)
     }
 
+    /**
+     * Whether the note's landed record is the one of [revision], or, for a null [revision], shown not to be there. A record
+     * there that does not decode is neither, since it may be a newer upload; a read that fails throws, as [readIfPresent].
+     */
+    private fun landedIs(noteUid: String, revision: String?): Boolean {
+        val bytes = readIfPresent(landedFile(noteUid)) ?: return revision == null
+        val landed = (PendingCodec.decodeLanded(bytes) as? PendingCodec.Decoded.Ok)?.value ?: return false
+        return landed.revision == revision
+    }
+
+    /** Whether the note has a landed record that does not decode; throws as [readIfPresent] does. */
+    private fun landedUnreadable(noteUid: String): Boolean {
+        val bytes = readIfPresent(landedFile(noteUid)) ?: return false
+        return PendingCodec.decodeLanded(bytes) !is PendingCodec.Decoded.Ok
+    }
+
     /** Null when there is no landed record or it does not decode; throws as [readIfPresent] does. */
     private fun readLanded(noteUid: String): LandedRecord? {
         val bytes = readIfPresent(landedFile(noteUid)) ?: return null
@@ -1524,10 +2926,18 @@ internal class PendingNotesStore private constructor(
      * restart holds only while the counter reads, as [UnsyncedNotes.covers] says, and one shown before a
      * discard that finished, which deletes the counter, does not hold at all. The push order, which compares
      * versions across notes, is bounded the same way.
+     *
+     * And it is above [above], the version of the entry the new one replaces, which the caller read by name.
+     * In a new instance, as after a restart, that first reads the store once the counter is lost, [highWater]
+     * is the rebuild, and the rebuild rests on a listing, which can come back short and leave that entry out.
+     * Every check of an entry's version (a drop, a rebase, a recorded failure, a hold, a conflict copy and its
+     * recovery) compares it only with an earlier one of the same note, so a new version above the one it
+     * replaces is what they need, whatever the listing showed. A new entry has no version to replace. What is
+     * compared across notes, the push order and the store-wide sequence, gets only the [highWater] bound.
      */
-    private fun nextVersion(): Long {
+    private fun nextVersion(above: Long = 0): Long {
         withdrawPermit()
-        val next = currentSequence(strict = true) + 1
+        val next = maxOf(currentSequence(strict = true), above) + 1
         writeAtomically(File(dir, SEQUENCE), PendingCodec.encodeSequence(next))
         highWater = next
         return next
@@ -1542,9 +2952,9 @@ internal class PendingNotesStore private constructor(
      * release from holding still withdraw the permit. Once this instance has shown the permit gone
      * ([withdrawPermit]), nothing holds a new version back, and the permit is not read again ([permitNames]).
      */
-    private fun nextRunVersion(): Long {
+    private fun nextRunVersion(above: Long = 0): Long {
         if (namedThere(permitNames())) throw HeldBack()
-        return nextVersion()
+        return nextVersion(above)
     }
 
     /**
@@ -1621,11 +3031,17 @@ internal class PendingNotesStore private constructor(
         if (names == null) return true
         if (names.isEmpty()) return false
         if (!followable()) return true
-        return names.any { name ->
-            name.isEmpty() || name == "." || name == ".." || '\u0000' in name || File(name).name != name ||
-                listOf(name, name + NEW).any { presenceOf(File(dir, it)) != Presence.ABSENT }
-        }
+        return names.any { fileThere(it) }
     }
+
+    /** The ones of [names] that are there, as [namedThere] asks it: all of them while the folder may not be followed. */
+    private fun namesThere(names: Set<String>): Set<String> =
+        if (followable()) names.filterTo(HashSet()) { fileThere(it) } else names
+
+    /** Whether the file [name], or the write beside it, is there, as [namedThere] asks it for each name. */
+    private fun fileThere(name: String): Boolean =
+        name.isEmpty() || name == "." || name == ".." || '\u0000' in name || File(name).name != name ||
+            listOf(name, name + NEW).any { presenceOf(File(dir, it)) != Presence.ABSENT }
 
     /**
      * An acknowledgement holds only while the store cannot be listed and is not written ([acknowledged]), so
@@ -1803,7 +3219,7 @@ internal class PendingNotesStore private constructor(
     private fun decodeEntry(name: String, bytes: ByteArray): Read =
         when (val decoded = PendingCodec.decodeEntry(bytes)) {
             is PendingCodec.Decoded.Ok -> Read.Present(decoded.value)
-            is PendingCodec.Decoded.Bad -> Read.Unreadable(name, decoded.reason)
+            is PendingCodec.Decoded.Bad -> Read.Unreadable(name, decoded.reason, damaged = !PendingCodec.isIntact(bytes))
         }
 
     /**
@@ -1813,6 +3229,7 @@ internal class PendingNotesStore private constructor(
      * one on a file whose presence cannot be told ([isPresent]).
      */
     private fun readIfPresent(file: File): ByteArray? = try {
+        beforeReadForTesting?.invoke(file)
         file.readBytes()
     } catch (e: IOException) {
         if (isPresent(file)) throw e
@@ -1844,8 +3261,9 @@ internal class PendingNotesStore private constructor(
         // away (design 3.1). An entry file this build cannot read is then reported like every committed
         // entry that cannot be read. The other kinds are kept for a build that can read them but not
         // reported. A landed record goes in step 2 unless an editor is open, and a notebook copy lasts until
-        // a run prunes or rewrites it. A counter this build cannot read stays as it is, and every write that
-        // needs a new version fails while it does: the build that wrote it may have handed out higher ones.
+        // a run rewrites it or the store is discarded or cleared. A counter this build cannot read stays as it
+        // is, and every write that needs a new version fails while it does: the build that wrote it may have
+        // handed out higher ones.
         // A ".new" of any other kind is left as it is: not deleted, not committed and not reported, since
         // this build cannot judge it and a newer build may keep versions in it. With the counter lost, the
         // version rebuild ([versionOf]) then takes it for a file of a kind this build does not know.
@@ -1873,8 +3291,7 @@ internal class PendingNotesStore private constructor(
         }
         // 2. A landed record only matters while an editor for its note is open. Any other is left from an
         // editor that closed without clearing it, or from an earlier process (no editor survives one),
-        // and would otherwise keep a full copy of the note on the device. Only regular files are removed,
-        // as in [pruneNotebooks].
+        // and would otherwise keep a full copy of the note on the device. Only regular files are removed.
         for (file in files(LANDED).filter { it.isFile && !hasEditor(it.name.removeSuffix(LANDED)) }) {
             try {
                 remove(file)
@@ -1897,7 +3314,7 @@ internal class PendingNotesStore private constructor(
                     unfinished += origin.noteUid
                     // The copy's file is committed, so it owns the text: editors still on the original
                     // follow it, as in replaceWithNewNote, which may have failed before it moved them.
-                    moveEditors(origin.noteUid, copy.noteUid)
+                    moveEditors(origin.noteUid, copy.noteUid, origin.version, copy.version)
                     remove(noteFile(origin.noteUid))
                     unfinished -= origin.noteUid
                     remove(landedFile(origin.noteUid))
@@ -1923,9 +3340,9 @@ internal class PendingNotesStore private constructor(
 
     /**
      * The files in [listed] with [suffix], chosen by name alone. File.isFile also answers false when its
-     * check fails, and an entry dropped for that would be neither reported nor pushed, its version would
-     * be passed over, and its notebook copy would look unreferenced. A caller that removes what it lists
-     * keeps only regular files on top, since there a shorter list can only keep more.
+     * check fails, and an entry dropped for that would be neither reported nor pushed, and its version
+     * would be passed over. A caller that removes what it lists keeps only regular files on top, since
+     * there a shorter list can only keep more.
      */
     private fun withSuffix(listed: Array<out File>, suffix: String): List<File> =
         listed.filter { it.name.endsWith(suffix) }.sortedBy { it.name }
@@ -1978,7 +3395,11 @@ internal class PendingNotesStore private constructor(
             }
             beforeRenameForTesting?.invoke(target)
             rename(tmp, target)
-            syncDirectory(dir)
+            try {
+                syncDirectory(dir)
+            } catch (e: IOException) {
+                throw WriteNotSynced(e)
+            }
         } catch (e: Throwable) {
             // Anything left half done is sorted out by recovery before the next operation.
             recovered = false
@@ -2042,16 +3463,31 @@ internal class PendingNotesStore private constructor(
         try {
             beforeRemoveForTesting?.invoke(file)
             val tmp = File(dir, file.name + NEW)
-            if (isPresent(tmp) && !tmp.delete()) throw IOException("could not remove ${tmp.name}")
+            if (isPresent(tmp)) {
+                if (!tmp.delete()) throw IOException("could not remove ${tmp.name}")
+                unlinked()
+            }
             if (isPresent(file)) {
                 if (!file.delete()) throw IOException("could not remove ${file.name}")
-                syncDirectory(dir)
+                unlinked()
+                try {
+                    syncDirectory(dir)
+                } catch (e: IOException) {
+                    throw RemovalNotSynced(e)
+                }
+                unlinkUnsynced = false
             }
         } catch (e: Throwable) {
             // A removal stopped halfway (for example inside a conflict copy) is finished by recovery.
             recovered = false
             throw e
         }
+    }
+
+    /** A file [remove] unlinked, whose removal lasts only once the store's directory is synced. */
+    private fun unlinked() {
+        unlinks++
+        unlinkUnsynced = true
     }
 
     /** [remove] for [file] alone: a write beside it stays. */
@@ -2075,6 +3511,16 @@ internal class PendingNotesStore private constructor(
      * it properly.
      */
     private fun readHeader(file: File): EntryHeader? = try {
+        headerIn(file)
+    } catch (e: IOException) {
+        null
+    }
+
+    /**
+     * [readHeader], but a read that fails throws, since it says nothing about what the file holds: null is a file that reads
+     * and is not in the current format, is cut short, or does not check out.
+     */
+    private fun headerIn(file: File): EntryHeader? = try {
         DataInputStream(FileInputStream(file)).use { input ->
             val prefix = ByteArray(PendingCodec.ENTRY_PREFIX)
             input.readFully(prefix)
@@ -2084,7 +3530,7 @@ internal class PendingNotesStore private constructor(
             input.readFully(head, prefix.size, end - prefix.size)
             (PendingCodec.decodeEntryHeader(head) as? PendingCodec.Decoded.Ok)?.value
         }
-    } catch (e: IOException) {
+    } catch (_: java.io.EOFException) {
         null
     }
 
@@ -2105,6 +3551,12 @@ internal class PendingNotesStore private constructor(
          */
         private val floors = ConcurrentHashMap<String, Long>()
 
+        /**
+         * The removal holds ([RemovalHold]) on each store folder in this process, by its path, so an instance opened
+         * after the one a guard checked was dropped is held too. Released ones go at the next save into that folder.
+         */
+        private val removalHolds = ConcurrentHashMap<String, CopyOnWriteArrayList<RemovalHold>>()
+
         /** The folder in noBackupFilesDir that holds one store folder per exact identity ([identityDir]). */
         internal const val PENDING = "notes-pending"
 
@@ -2116,16 +3568,27 @@ internal class PendingNotesStore private constructor(
         @Volatile internal var beforeRenameForTesting: ((File) -> Unit)? = null
         @Volatile internal var beforeRemoveForTesting: ((File) -> Unit)? = null
         @Volatile internal var beforeClearForTesting: (() -> Unit)? = null
+        /** Test seam: called with the file before each read of one file by its path (an entry, a landed record, a notebook copy). */
+        @Volatile internal var beforeReadForTesting: ((File) -> Unit)? = null
+        /** Unit tests only: the stream a snapshot checks an entry it does not keep through ([streamedIntact]). */
+        @Volatile internal var checksumStreamForTesting: ((File) -> java.io.InputStream)? = null
 
         /**
          * Test seam: what a listing of the directory it is given answers in place of File.listFiles();
          * null is a listing that failed. It answers every listing the store makes itself: of its own
          * directory, and of the directories above it that [knownAbsent] lists, after a listing of it fails or
-         * when [clearAll] or [discardStore] checks that the directory is gone, but not the deletion in
-         * [clearAll]. It answers the listings of the discard permits' root too ([PendingNotesDiscardPermits.remove],
+         * when [clearAll] or [discardStore] checks that the directory is gone, the listing [clearAll] deletes
+         * by included. It answers the listings of the discard permits' root too ([PendingNotesDiscardPermits.remove],
          * [PendingNotesDiscardPermits.listNames]).
          */
         @Volatile internal var listFilesForTesting: ((File) -> Array<File>?)? = null
+
+        /**
+         * Test seam: what opens the java.nio listing of a store's directory that [discardOrphan] checks its count
+         * against, in place of Files.newDirectoryStream. It may throw as that open does, and the stream it gives is
+         * read to the end and closed as the real one is, so it can fail partway, from hasNext().
+         */
+        @Volatile internal var directoryStreamForTesting: ((Path) -> DirectoryStream<Path>)? = null
 
         /**
          * The files in [d], or null when the listing fails, as File.listFiles answers: [d] is not there, is
@@ -2375,9 +3838,17 @@ internal class PendingNotesStore private constructor(
         internal fun resetForTesting() {
             registry.clear()
             floors.clear()
+            removalHolds.clear()
         }
 
         /** Uids come from the server and from collaborators, so they never reach a file name unchecked. */
+        /** A digest of [blob], the text of an entry, which a confirmation carries to name the text it showed. */
+        fun digestOf(blob: ByteArray): String =
+            MessageDigest.getInstance("SHA-256").digest(blob).joinToString("") { "%02x".format(it) }
+
+        /** Whether [uid] is one this store keeps a note's file under. */
+        fun isNoteUid(uid: String): Boolean = UID.matches(uid)
+
         internal fun checkedUid(uid: String): String {
             require(UID.matches(uid)) { "not an Etebase uid" }
             return uid

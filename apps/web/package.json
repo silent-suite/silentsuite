@@ -1,6 +1,6 @@
 {
   "name": "@silentsuite/web",
-  "version": "0.5.17-beta",
+  "version": "0.5.23-beta",
   "private": true,
   "scripts": {
     "dev": "next dev --port 3000",
@@ -24,6 +24,7 @@
     "@hookform/resolvers": "^5.2.2",
     "@lezer/highlight": "^1.2.3",
     "@schedule-x/calendar": "4.3.1",
+    "@schedule-x/current-time": "4.3.1",
     "@schedule-x/events-service": "4.3.1",
     "@schedule-x/react": "4.1.0",
     "@schedule-x/theme-default": "4.3.1",
@@ -32,11 +33,9 @@
     "@silentsuite/ui": "workspace:*",
     "@stripe/react-stripe-js": "^5.6.1",
     "@stripe/stripe-js": "^8.11.0",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
     "jszip": "^3.10.1",
     "lucide-react": "^0.400.0",
-    "next": "15.5.28",
+    "next": "15.5.29",
     "next-intl": "^4.13.0",
     "next-themes": "^0.4.4",
     "qrcode.react": "^4.2.0",
@@ -44,7 +43,7 @@
     "react-dom": "^19.0.0",
     "react-hook-form": "^7.71.2",
     "react-markdown": "^10.1.0",
-    "tailwind-merge": "^2.3.0",
+    "remark-gfm": "^4.0.1",
     "temporal-polyfill": "^0.3.2",
     "zod": "4.6.6",
     "zustand": "^5.0.11"
@@ -58,7 +57,7 @@
     "@vitejs/plugin-react": "^6.0.2",
     "autoprefixer": "^10.4.19",
     "eslint": "^8.57.0",
-    "eslint-config-next": "15.5.28",
+    "eslint-config-next": "15.5.29",
     "fake-indexeddb": "^6.2.5",
     "jsdom": "^29.1.1",
     "postcss": "^8.5.18",
@@ -66,7 +65,7 @@
     "tailwindcss-animate": "^1.0.7",
     "typescript": "^5.5.2",
     "vite": "8.1.6",
-    "vitest": "^4.1.0",
+    "vitest": "^4.1.12",
     "yaml": "2.8.3"
   }
 }

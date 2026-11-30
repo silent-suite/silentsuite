@@ -150,6 +150,18 @@ describe('useContactStore', () => {
     expect(updatedContent).not.toContain('UID:remote-contact-item')
   })
 
+  it('keeps additional names and hidden address components through create and edit', async () => {
+    const { deserializeContact } = await import('@silentsuite/core')
+    const source = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:hidden', 'FN:John Public', 'N:Public;John;Quinlan,James;;', 'ADR;TYPE=home:PO Box 123;Apartment 4;;;;;', 'END:VCARD'].join('\r\n')
+    const { createItem, updateItem } = onlineAccount()
+    await useContactStore.getState().createContact({ ...deserializeContact(source), listId: 'contacts-1' })
+    expect(createItem.mock.calls[0]![1]).toContain('N:Public;John;Quinlan,James;;')
+    const saved = useContactStore.getState().contacts[0]!
+    await useContactStore.getState().updateContact(saved.id, { notes: 'New note' })
+    expect(updateItem.mock.calls[0]![2]).toContain('ADR;TYPE=home:PO Box 123;Apartment 4;;;;;')
+    expect(updateItem.mock.calls[0]![2]).toContain('N:Public;John;Quinlan,James;;')
+  })
+
   it('keeps unsupported properties through import, name/phone edits and a favorite, with the exact stored witness (#865)', async () => {
     const extras = ['X-TESTA:testA', 'X-TestB:testB', 'X-testC:testC', 'X-testd:testD']
     const customLinesOf = (content: string) => content.split('\r\n').filter((line) => /^X-test/i.test(line))
@@ -573,6 +585,34 @@ describe('C3a import-store contract: importContacts', () => {
 
   afterEach(() => {
     EtebaseRequest.default = originalRequest
+  })
+
+  it.each([null, 'https://example.invalid/new.png'])('preserves the PHOTO in the save witness and permits replacing it with %s', async (replacement) => {
+    const { deserializeContact, savedRevisionOf } = await import('@silentsuite/core')
+    const { collection, serverItems } = await installReferenceAccount('etebase.vcard')
+    useContactListStore.setState({ lists: [{ id: collection.uid, name: 'Contacts', color: '#fff', visible: true, accessLevel: 2 }] })
+    const photo = 'item1.PHOTO;ENCODING=b;TYPE=PNG:' + 'AAAA'.repeat(250_001)
+    const source = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:large', 'FN:Ada', photo, 'END:VCARD'].join('\r\n')
+    const id = await useEtebaseStore.getState().createItem('contacts', source, undefined, collection.uid)
+    const revision = savedRevisionOf(useEtebaseStore.getState().itemCache.get(id!))
+    expect(revision).toBeTruthy()
+    useContactStore.getState().syncFromRemote([{ ...deserializeContact(source), id: id!, listId: collection.uid, revision }])
+    const update = vi.spyOn(useEtebaseStore.getState(), 'updateItem')
+    const photos = (content: string) => content.replace(/\r\n[ \t]/g, '').split('\r\n').filter((line) => /(?:^|\.)PHOTO[;:]/.test(line))
+
+    await expect(useContactStore.getState().updateContact(id!, { displayName: 'Ada Lovelace' })).resolves.toBe(true)
+    const witness = update.mock.calls[0]![3]!.contactBase!
+    expect(witness.revision).toBe(revision)
+    expect(photos(witness.witness)[0] === photo).toBe(true)
+    await expect(useContactStore.getState().setContactFavorite(id!, true)).resolves.toBe(true)
+    const readSaved = async () => new TextDecoder().decode(await (await serverItems())[0].getContent())
+    expect(photos(await readSaved())[0] === photo).toBe(true)
+
+    await expect(useContactStore.getState().updateContact(id!, { photoUrl: replacement })).resolves.toBe(true)
+    expect(photos(await readSaved())).toEqual(replacement ? ['PHOTO;VALUE=URI:' + replacement] : [])
+    const stored = useContactStore.getState().contacts[0]!
+    expect(stored.photoSourceLine).toBeUndefined()
+    expect(stored.photoIsUri).toBeUndefined()
   })
 
   it.each(importContractCases)('$id contacts: $label reports only acknowledged contacts and keeps no unacknowledged temp', async (c) => {

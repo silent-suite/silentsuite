@@ -3,29 +3,44 @@
 import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
 import Link from 'next/link'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { useTranslations } from 'next-intl'
 import { LogOut, Menu, Settings, Lock } from 'lucide-react'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { ThemeToggle } from '@/app/components/theme-toggle'
 import { SyncIndicator } from '@/app/components/SyncIndicator'
+import { SignOutDialog } from '@/app/components/SignOutDialog'
+import {
+  captureSignOutAccount,
+  isSignOutAccountCurrent,
+  readLocalOnlyChanges,
+  type LocalOnlyChanges,
+  type SignOutAccount,
+} from '@/app/lib/local-only-changes'
 
-const titles: Record<string, string> = {
-  '/calendar': 'Calendar',
-  '/tasks': 'Tasks',
-  '/notes': 'Notes',
-  '/contacts': 'Contacts',
-  '/settings': 'Settings',
+// Route names come from the same Navigation keys as the sidebar, so both speak one language.
+const titleKeys: Record<string, 'calendar' | 'tasks' | 'notes' | 'contacts' | 'settings'> = {
+  '/calendar': 'calendar',
+  '/tasks': 'tasks',
+  '/notes': 'notes',
+  '/contacts': 'contacts',
+  '/settings': 'settings',
 }
 
 export function Header() {
   const pathname = usePathname()
+  const t = useTranslations('Navigation')
   const { user, logout } = useAuthStore()
   const [menuOpen, setMenuOpen] = useState(false)
+  // Changes only on this device that a sign-out would delete, counted for this account.
+  const [signOutCheck, setSignOutCheck] = useState<{ account: SignOutAccount; changes: LocalOnlyChanges | null } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const menuItemsRef = useRef<(HTMLAnchorElement | HTMLButtonElement | null)[]>([])
 
-  const title = Object.entries(titles).find(([path]) =>
+  const titleKey = Object.entries(titleKeys).find(([path]) =>
     pathname.startsWith(path)
-  )?.[1] ?? 'SilentSuite'
+  )?.[1]
+  const title = titleKey ? t(titleKey) : 'SilentSuite'
 
   // L-01: Page titles are set via useEffect rather than Next.js metadata API because
   // this app uses a client-side layout with 'use client' throughout the (app) route group.
@@ -33,8 +48,8 @@ export function Header() {
   // the natural place to manage document.title. Moving to the metadata API would require
   // refactoring the entire layout hierarchy to support server components.
   useEffect(() => {
-    document.title = title === 'SilentSuite' ? 'SilentSuite' : `${title} | SilentSuite`
-  }, [title])
+    document.title = titleKey ? `${title} | SilentSuite` : 'SilentSuite'
+  }, [title, titleKey])
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
@@ -49,9 +64,29 @@ export function Header() {
   // Auto-focus first menu item on open
   useEffect(() => {
     if (menuOpen) {
-      requestAnimationFrame(() => menuItemsRef.current[0]?.focus())
+      requestAnimationFrame(() => menuItemsRef.current.find(Boolean)?.focus())
     }
   }, [menuOpen])
+
+  // Log out deletes this device's offline changes and held note text, so it counts them
+  // first; a count that fails counts as having changes (#1113 D1).
+  const logoutCheckRunning = useRef(false)
+  const handleLogout = async () => {
+    if (logoutCheckRunning.current) return
+    logoutCheckRunning.current = true
+    try {
+      const account = captureSignOutAccount()
+      const changes = await readLocalOnlyChanges(account)
+      if (!isSignOutAccountCurrent(account)) return
+      if (changes?.count === 0) {
+        await logout()
+        return
+      }
+      setSignOutCheck({ account, changes })
+    } finally {
+      logoutCheckRunning.current = false
+    }
+  }
 
   const handleMenuKeyDown = (e: React.KeyboardEvent) => {
     const items = menuItemsRef.current.filter(Boolean) as HTMLElement[]
@@ -121,7 +156,7 @@ export function Header() {
                   {user?.email}
                 </p>
               </div>
-              <Link
+              {!isAndroidBundle && <Link
                 ref={(el) => { menuItemsRef.current[0] = el }}
                 href="/settings/account"
                 onClick={() => setMenuOpen(false)}
@@ -131,12 +166,12 @@ export function Header() {
               >
                 <Settings className="h-4 w-4" />
                 Account settings
-              </Link>
+              </Link>}
               <button
                 ref={(el) => { menuItemsRef.current[1] = el }}
                 onClick={() => {
                   setMenuOpen(false)
-                  logout()
+                  void handleLogout()
                 }}
                 role="menuitem"
                 tabIndex={-1}
@@ -149,6 +184,14 @@ export function Header() {
           )}
         </div>
       </div>
+      {signOutCheck && (
+        <SignOutDialog
+          account={signOutCheck.account}
+          changes={signOutCheck.changes}
+          onLogout={logout}
+          onClose={() => setSignOutCheck(null)}
+        />
+      )}
     </header>
   )
 }

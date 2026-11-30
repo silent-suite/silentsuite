@@ -77,7 +77,7 @@ vi.setConfig({ testTimeout: 15_000 })
 
 /** Shared persistence as another tab's newer account B left it. */
 async function seedNewerAccount() {
-  await secureSet('etebase_session', SESSION_B)
+  await secureSet('etebase_session', SESSION_B, { persist: true })
   await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'nb-b', itemUid: 'note-b' }, { accountEpoch: getAccountEpoch(), accountFingerprint: FP_B })
   await putMeta({ accountFingerprint: FP_B, cacheSchemaVersion: 1, lastInvalidatedAt: null })
   for (const [key, value] of Object.entries(NEWER_KEYS)) localStorage.setItem(key, value)
@@ -86,7 +86,7 @@ async function seedNewerAccount() {
 
 async function sharedPersistence() {
   return {
-    session: await secureGet('etebase_session'),
+    session: await secureGet('etebase_session', { storedOnly: true }),
     queue: (await getAll()).map((entry) => [entry.itemUid, entry.accountFingerprint]),
     meta: (await getMeta())?.accountFingerprint ?? null,
     keys: Object.fromEntries(Object.keys(NEWER_KEYS).map((key) => [key, localStorage.getItem(key)])),
@@ -134,11 +134,11 @@ function withCalendar() {
 
 const contactItem = { uid: 'ct-1', isDeleted: false, getMeta: () => ({}), getContent: async () => 'BEGIN:VCARD\r\nEND:VCARD' }
 
-/** Two calendars, both loaded, so collection writes are allowed. */
+/** Two calendars the user administers, both loaded, so collection writes are allowed. */
 function withTwoCalendars() {
   const engine = withCalendar()
   useEtebaseStore.setState({
-    collections: { calendar: [{ uid: 'cal-1', getMeta: () => ({}) }, { uid: 'cal-2', getMeta: () => ({}) }], tasks: [], contacts: [], notes: [], preferences: [] },
+    collections: { calendar: [{ uid: 'cal-1', accessLevel: 1, getMeta: () => ({}) }, { uid: 'cal-2', accessLevel: 1, getMeta: () => ({}) }], tasks: [], contacts: [], notes: [], preferences: [] },
     domainLoadState: { calendar: 'loaded', tasks: 'loaded', contacts: 'loaded', notes: 'loaded', preferences: 'unknown' },
   } as any)
   return engine
@@ -180,7 +180,7 @@ beforeEach(async () => {
   // A self-hosted tab with account A's session, opened after an earlier logout generation.
   localStorage.setItem('silentsuite-server-url', CUSTOM)
   localStorage.setItem(GENERATION, OLD_GENERATION)
-  await secureSet('etebase_session', SESSION_A)
+  await secureSet('etebase_session', SESSION_A, { persist: true })
 })
 
 describe('collection and sharing writes after a logout elsewhere', () => {
@@ -259,7 +259,7 @@ describe('the receiving tab while it ends its account', () => {
       stop()
     }
 
-    expect(await secureGet('etebase_session')).toBeNull()
+    expect(await secureGet('etebase_session', { storedOnly: true })).toBeNull()
     expect(await getAll()).toEqual([])
     expect(await getMeta()).toBeNull()
     expect(useEtebaseStore.getState().account).toBeNull()
@@ -344,7 +344,7 @@ describe('the receiving tab while it ends its account', () => {
 describe('a server-acknowledged change whose display-cache write is refused', () => {
   const noteItem = { uid: 'note-1', isDeleted: false, getMeta: () => ({ name: 'Synthetic note', mtime: 1 }) }
 
-  /** Account A with one note, the local cache on, and the cache record cleared by another tab. */
+  /** Account A with one note, its encrypted envelope ready, and the local records cleared by another tab. */
   async function noteTabWithClearedCache() {
     await openSignedInTab()
     useEtebaseStore.setState({
@@ -356,11 +356,9 @@ describe('a server-acknowledged change whose display-cache write is refused', ()
     await clearCache()
     _setEncryptedCacheAvailableForTests(true)
     _setEnvelopeKeyForTests(await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']))
-    vi.stubEnv('NEXT_PUBLIC_LOCAL_CACHE_ENABLED', 'true')
   }
 
   afterEach(() => {
-    vi.unstubAllEnvs()
     _setEncryptedCacheAvailableForTests(null)
     _setEnvelopeKeyForTests(null)
   })
@@ -480,7 +478,7 @@ describe('explicit logout in another tab', () => {
     await openSignedInTab()
     withCalendar()
 
-    await secureSet('etebase_session', 'SYNTHETIC-ETEBASE-SESSION-A-AFTER-PASSWORD-CHANGE')
+    await secureSet('etebase_session', 'SYNTHETIC-ETEBASE-SESSION-A-AFTER-PASSWORD-CHANGE', { persist: true })
     document.dispatchEvent(new Event('visibilitychange'))
 
     expect(await useEtebaseStore.getState().createItem('calendar', EVENT_TEXT, 'tmp-1', 'cal-1')).toBe('ev-new')
@@ -496,7 +494,7 @@ describe('explicit logout in another tab', () => {
 
     expect(localStorage.getItem(GENERATION)).not.toBe(OLD_GENERATION)
     expect(localStorage.getItem(GENERATION)).not.toBeNull()
-    expect(await secureGet('etebase_session')).toBeNull()
+    expect(await secureGet('etebase_session', { storedOnly: true })).toBeNull()
     expect(await getAll()).toEqual([])
     expect(useEtebaseStore.getState().account).toBeNull()
   })

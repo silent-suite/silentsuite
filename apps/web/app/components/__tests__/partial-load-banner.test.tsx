@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { PartialLoadBanner } from '../partial-load-banner'
 
 const authState = {
@@ -7,6 +8,7 @@ const authState = {
 }
 
 const etebaseState = {
+  domainLoadState: { calendar: 'loaded' },
   restoreBlocked: false,
 }
 
@@ -32,6 +34,7 @@ describe('PartialLoadBanner', () => {
   beforeEach(() => {
     authState.isAuthenticated = false
     etebaseState.restoreBlocked = false
+    etebaseState.domainLoadState.calendar = 'loaded'
     syncState.partialLoad = false
     syncState.syncStatus = 'synced'
     syncState.simulateSyncCycle.mockClear()
@@ -63,6 +66,14 @@ describe('PartialLoadBanner', () => {
     syncState.partialLoad = false
     rerender(<PartialLoadBanner />)
     expect(container).toBeEmptyDOMElement()
+  })
+
+  it('offers a report immediately for an actual failed domain', () => {
+    authState.isAuthenticated = true
+    syncState.partialLoad = true
+    etebaseState.domainLoadState.calendar = 'failed'
+    renderWithIntl(<PartialLoadBanner />)
+    expect(screen.getByRole('link', { name: 'Send a report' })).toHaveAttribute('href', '/settings/report?reason=domain')
   })
 
   it('uses static privacy-safe copy and retries sync', () => {

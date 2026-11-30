@@ -12,7 +12,7 @@ Open-source, zero-knowledge sync. Plaintext stays off the server; encryption key
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-0A1018.svg)](./LICENSE)
 [![Stars](https://img.shields.io/github/stars/silent-suite/silentsuite?style=flat&logo=github)](https://github.com/silent-suite/silentsuite/stargazers)
 
-[Website](https://silentsuite.io) · [Web app](https://app.silentsuite.io) · [Documentation](https://docs.silentsuite.io) · [Latest release](https://github.com/silent-suite/silentsuite/releases/latest)
+[Website](https://silentsuite.io) · [Web app](https://app.silentsuite.io) · [Documentation](https://docs.silentsuite.io) · [Latest release](https://github.com/silent-suite/silentsuite/releases/latest) · [Roadmap](./ROADMAP.md)
 
 <br />
 
@@ -41,10 +41,10 @@ SilentSuite encrypts calendar events, contacts, tasks, and notes on your device 
 | Surface | What works today |
 |---|---|
 | **Web** | Calendar, contact, and task management, plus experimental Markdown notes, in the hosted web app |
-| **Android** | Sync through Android's calendar, contacts, and task providers |
+| **Android** | Sync through Android's calendar, contacts, and task providers, plus experimental Markdown notes in the app |
 | **Desktop** | Local CalDAV/CardDAV Bridge for compatible calendar and address-book apps |
 | **Self-hosting** | Open-source server deployment on infrastructure you control |
-| **iOS** | On the roadmap, coming soon; the native app is in development, and EteSync for iOS is not a supported or working SilentSuite client |
+| **iOS** | Not supported yet. A native app is planned, but its scope and timing haven't been decided. EteSync for iOS is not a supported or working SilentSuite client |
 
 Built on the open [Etebase protocol](https://www.etebase.com/) and the EteSync open-source lineage.
 
@@ -85,7 +85,7 @@ See the [latest public beta release](https://github.com/silent-suite/silentsuite
 |---|---|
 | **Available now** | Hosted web app, self-hosting, Google Play, F-Droid, Obtainium, Zapstore, signed Android APK, desktop Bridge binaries, import/export, and GitHub Releases |
 | **In progress** | Broader Android testing and more DAV compatibility reports |
-| **Not in this beta** | Native iOS app, push notifications, shared or multiple collections, encrypted notes outside the web app (Android and Bridge), and OAuth-based Google/iCloud import |
+| **Not in this beta** | Native iOS app, push notifications, encrypted notes in the desktop Bridge, and OAuth-based Google/iCloud import |
 
 The source is public for inspection, but SilentSuite has not yet completed an independent third-party security audit. See the [security page](https://silentsuite.io/security) for the threat model, limitations, and disclosure route.
 
@@ -101,6 +101,8 @@ Install SilentSuite for Android through [Google Play](https://play.google.com/st
 signed APK. The [Android installation guide](https://docs.silentsuite.io/user-guide/apps/android)
 explains each channel and its update behavior.
 
+Featured on [PrivacyTools.io](https://privacytools.io/app/silentsuite) and [AlternativeTo](https://alternativeto.net/software/silentsuite/). Listed in [F-Droid](https://f-droid.org/packages/io.silentsuite.android/), [android-foss](https://github.com/offa/android-foss#-synchronisation), [Awesome Android Apps](https://github.com/fiedri/awesome-android-apps/blob/main/content/ALL_APPS.md) and [IzzyOnDroid's calendar and contact sync list](https://android.izzysoft.de/applists/category/named/office_calendar_sync?lang=en). Works with [Tasks.org](https://github.com/tasks/tasks/blob/main/CHANGELOG.md) and [KashCal](https://github.com/KashCal/KashCal#device-calendar).
+
 Download Bridge binaries and signed Android APKs with checksums from
 [GitHub Releases](https://github.com/silent-suite/silentsuite/releases/latest).
 
@@ -109,14 +111,15 @@ Download Bridge binaries and signed Android APKs with checksums from
 
 ### Self-host
 
+Install a published release with the installer:
+
 ```bash
-git clone https://github.com/silent-suite/silentsuite.git
-cd silentsuite/self-host
-cp .env.example .env   # then edit
-docker compose up -d
+curl -fsSL https://raw.githubusercontent.com/silent-suite/silentsuite/main/self-host/install.sh | bash
 ```
 
-Full guide: [Self-host SilentSuite](./docs/self-hosting/)
+It verifies the release bundle and the server image, then writes `.env` (with the verified image digest) and `etebase-server.ini` before it starts anything. A plain clone has neither file, so `docker compose up` in `self-host/` will not start the stack on its own.
+
+Next steps, including the reverse proxy: [Quick Start](https://docs.silentsuite.io/self-hosting/quick-start). Full guide: [Self-host SilentSuite](https://docs.silentsuite.io/self-hosting/)
 
 ## Help test and contribute
 
@@ -128,7 +131,7 @@ Useful contributions include:
 - Translation proposals reviewed by fluent human speakers
 - Documentation and privacy-claim review
 
-Browse the open [good first issues](https://github.com/silent-suite/silentsuite/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22), read the [contributing guide](./docs/contributing/), or open a [GitHub issue](https://github.com/silent-suite/silentsuite/issues).
+Browse the open [good first issues](https://github.com/silent-suite/silentsuite/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22), read the [contributing guide](./CONTRIBUTING.md), or open a [GitHub issue](https://github.com/silent-suite/silentsuite/issues).
 
 Do not include passwords, recovery material, private calendar/contact data, or other secrets in reports. Send security disclosures to <info@silentsuite.io> rather than opening a public issue.
 
@@ -140,7 +143,7 @@ Thanks to everyone helping build SilentSuite, from code and translations to test
   <img src="https://contrib.rocks/image?repo=silent-suite/silentsuite" alt="GitHub contributors to SilentSuite" />
 </a>
 
-[Meet the code contributors](https://github.com/silent-suite/silentsuite/graphs/contributors) · [Find a way to contribute](./docs/contributing/)
+[Meet the code contributors](https://github.com/silent-suite/silentsuite/graphs/contributors) · [Find a way to contribute](./CONTRIBUTING.md)
 
 ### Stargazers
 
@@ -158,9 +161,10 @@ If SilentSuite is useful to you, a star helps others discover the project.
 
 ## Documentation
 
-- [User guide](./docs/user-guide/)
-- [Self-hosting](./docs/self-hosting/)
-- [Contributing](./docs/contributing/)
+- [User guide](https://docs.silentsuite.io/user-guide/)
+- [Self-hosting](https://docs.silentsuite.io/self-hosting/)
+- [Roadmap](./ROADMAP.md)
+- [Contributing](./CONTRIBUTING.md)
 - [Translating SilentSuite](./TRANSLATING.md)
 - [Security model](https://silentsuite.io/security)
 - [Hosted documentation](https://docs.silentsuite.io)
@@ -177,7 +181,7 @@ pnpm install
 pnpm dev
 ```
 
-The Etebase sync server, CalDAV/CardDAV Bridge, and Android adapter have separate setup requirements. See the [contributing guide](./docs/contributing/) for the complete development environment.
+The Etebase sync server, CalDAV/CardDAV Bridge, and Android adapter have separate setup requirements. See the [Development Setup guide](./apps/docs/contributing/dev-setup.md) for the complete development environment.
 
 ### Repository map
 

@@ -1,10 +1,11 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
 // Real core and the SDK it bundles; only the SDK account boundary below is faked.
 import * as Etebase from '../../../../../../../packages/core/node_modules/etebase'
 import { getPublicKeyFingerprint } from '@silentsuite/core'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
-import { bumpAccountEpoch } from '@/app/lib/account-epoch'
+import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import SharingSettingsPage from '../page'
 
@@ -84,7 +85,7 @@ function createSdkAccount(id: string, incoming: unknown[] = []) {
     getInvitationManager: () => invitationManager,
     getCollectionManager: () => ({ getMemberManager: () => memberManager }),
   }
-  return { account, invitationManager }
+  return { account, invitationManager, memberManager }
 }
 
 function adminCollection(type: SharingType) {
@@ -120,7 +121,7 @@ function switchAccount() {
 }
 
 function startInvite(username = 'friend@example.com', access = 'readWrite') {
-  fireEvent.change(screen.getByPlaceholderText('friend@example.com'), { target: { value: username } })
+  fireEvent.change(screen.getByLabelText('Invite by username or email'), { target: { value: username } })
   fireEvent.change(screen.getByRole('combobox'), { target: { value: access } })
   const inviteButton = screen.getByRole('button', { name: 'Invite' })
   inviteButton.focus()
@@ -239,7 +240,7 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
 
     startInvite()
     await inviteDialog()
-    fireEvent.change(screen.getByPlaceholderText('friend@example.com'), { target: { value: 'other@example.com' } })
+    fireEvent.change(screen.getByLabelText('Invite by username or email'), { target: { value: 'other@example.com' } })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
     startInvite()
@@ -267,6 +268,54 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
     expect(invitationManager.invite).not.toHaveBeenCalled()
     expect(next.invitationManager.invite).not.toHaveBeenCalled()
     expect(screen.queryByText(/Invitation sent/)).toBeNull()
+  })
+
+  describe('#738 a managed Birthdays calendar cannot be shared', () => {
+    const markManaged = (uids: string[]) => act(() => {
+      useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: uids } })
+    })
+    afterEach(() => useBirthdayMarkerStore.setState({ snapshot: null }))
+
+    it('offers no invitation for an active Birthdays calendar while an ordinary calendar stays shareable', () => {
+      const sdk = createSdkAccount('account-1')
+      const collections = emptyCollections()
+      collections.calendar = [adminCollection('calendar'), { uid: 'bday-1', accessLevel: 1, getMeta: () => ({ name: 'Birthdays' }) }]
+      useEtebaseStore.setState({ account: sdk.account as any, collections: collections as any, accountFingerprint: 'account-1-fp', reconcileCollections: vi.fn(async () => {}) })
+      useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: ['bday-1'] } })
+      renderWithIntl(<SharingSettingsPage />)
+
+      expect(screen.getAllByLabelText('Invite by username or email')).toHaveLength(1)
+      expect(screen.getByText(/birthdays calendar is generated from your contacts and can’t be shared/i)).toBeInTheDocument()
+    })
+
+    it('sends nothing when the selected calendar becomes managed while its recipient key is fetched', async () => {
+      let release!: (value: unknown) => void
+      const { invitationManager } = setupPage()
+      invitationManager.fetchUserProfile.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+      startInvite()
+      await waitFor(() => expect(invitationManager.fetchUserProfile).toHaveBeenCalledTimes(1))
+
+      markManaged(['calendar-1'])
+      await act(async () => { release({ pubkey: sharingKey(21) }) })
+
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(invitationManager.invite).not.toHaveBeenCalled()
+    })
+
+    it('sends nothing when the calendar becomes managed after the fingerprint dialog is shown', async () => {
+      const { invitationManager } = setupPage()
+      invitationManager.fetchUserProfile.mockResolvedValueOnce({ pubkey: sharingKey(22) })
+      startInvite()
+      const dialog = await inviteDialog()
+
+      markManaged(['calendar-1'])
+      const confirm = within(dialog).queryByRole('button', { name: 'Fingerprint matches, send invitation' })
+      if (confirm) fireEvent.click(confirm)
+      await act(async () => {})
+
+      expect(invitationManager.invite).not.toHaveBeenCalled()
+      expect(screen.queryByText('Invitation sent to friend@example.com.')).toBeNull()
+    })
   })
 
   it('shows no dialog when the account switches before the profile fetch resolves', async () => {
@@ -331,10 +380,33 @@ async function changeFieldAsDialogCommits(field: () => HTMLInputElement | HTMLSe
   }
 }
 
+describe('SharingSettingsPage invite field', () => {
+  it('labels the recipient field and keeps Invite disabled until it has a value', () => {
+    const { invitationManager } = setupPage()
+
+    const field = screen.getByLabelText('Invite by username or email')
+    expect(field).toHaveValue('')
+    expect(field).toHaveAttribute('placeholder', 'e.g. friend@example.com')
+    const inviteButton = screen.getByRole('button', { name: 'Invite' })
+    expect(inviteButton).toBeDisabled()
+
+    fireEvent.change(field, { target: { value: '   ' } })
+    expect(inviteButton).toBeDisabled()
+    fireEvent.click(inviteButton)
+    expect(invitationManager.fetchUserProfile).not.toHaveBeenCalled()
+
+    fireEvent.change(field, { target: { value: 'friend@example.com' } })
+    expect(inviteButton).toBeEnabled()
+
+    fireEvent.change(field, { target: { value: '' } })
+    expect(inviteButton).toBeDisabled()
+  })
+})
+
 describe('SharingSettingsPage invite form input as the dialog commits', () => {
   it.each([
     ['access selection', () => screen.getByRole('combobox') as HTMLSelectElement, 'admin'],
-    ['username', () => screen.getByPlaceholderText('friend@example.com') as HTMLInputElement, 'other@example.com'],
+    ['username', () => screen.getByLabelText('Invite by username or email') as HTMLInputElement, 'other@example.com'],
   ] as const)('keeps the %s chosen as the dialog commits and closes the pending invite', async (_label, field, value) => {
     const { invitationManager } = setupPage()
     invitationManager.fetchUserProfile.mockResolvedValueOnce({ pubkey: sharingKey(17) })
@@ -437,5 +509,24 @@ describe('SharingSettingsPage copy', () => {
     expect(screen.queryByText('Zero-knowledge sharing')).toBeNull()
     expect(screen.getByText(/removing a member does not revoke a key they already received/i)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Settings → Security' })).toHaveAttribute('href', '/settings/security')
+  })
+})
+
+describe('SharingSettingsPage phone touch targets', () => {
+  it('gives invitation, invite and member controls the 44px mobile minimum', async () => {
+    const { memberManager } = setupPage('calendar', [incomingInvitation()])
+    memberManager.list.mockResolvedValue(page([{ username: 'friend@example.com', accessLevel: 2 }]) as any)
+
+    await screen.findByText('From friend@example.com')
+    fireEvent.click(screen.getByRole('button', { name: 'Load members' }))
+    await screen.findByRole('button', { name: 'Remove' })
+
+    const controls = [
+      ...['Refresh', 'Reject', 'Accept', 'Load members', 'Invite', 'Save', 'Remove'].map((name) =>
+        screen.getByRole('button', { name })),
+      screen.getByLabelText('Invite by username or email'),
+      ...screen.getAllByRole('combobox'),
+    ]
+    for (const control of controls) expect(control.className).toContain('max-md:min-h-[44px]')
   })
 })

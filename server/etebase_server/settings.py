@@ -12,8 +12,11 @@ https://docs.djangoproject.com/en/3.0/ref/settings/
 
 import configparser
 import os
+import re
 
-from .utils import get_secret_from_file
+from django.core.exceptions import ImproperlyConfigured
+
+from .utils import get_secret_from_file, signup_mode
 
 
 def env_flag(name: str, default: bool = False) -> bool:
@@ -21,6 +24,18 @@ def env_flag(name: str, default: bool = False) -> bool:
     if value is None:
         return default
     return value.lower() in ("true", "1", "yes")
+
+
+def env_byte_limit(name: str, default: int, minimum: int, maximum: int) -> int:
+    """A byte count from the environment; anything malformed or out of range stops startup."""
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    if re.fullmatch(r"[0-9]{1,10}", value) is None or not minimum <= int(value) <= maximum:
+        raise ImproperlyConfigured(
+            f"{name} must be a whole number of bytes from {minimum} to {maximum}, got {value!r}"
+        )
+    return int(value)
 
 # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
 SOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -48,6 +63,13 @@ ETEBASE_REGISTRATION_TOKEN = os.environ.get("ETEBASE_REGISTRATION_TOKEN", "")
 # Opt-in installation-owner login password (POST /api/v1/owner/login/). When set, it must be
 # 32-256 characters and differ from ETEBASE_REGISTRATION_TOKEN; otherwise owner login fails closed.
 ETEBASE_OWNER_PASSWORD = os.environ.get("ETEBASE_OWNER_PASSWORD", "")
+# Hosted only: every signup must carry a one-time pass Billing obtained from
+# POST /api/v1/billing/signup-pass/ (in the X-SilentSuite-Registration-Token header). Off by default.
+ETEBASE_HOSTED_SIGNUP_PASS_REQUIRED = env_flag("ETEBASE_HOSTED_SIGNUP_PASS_REQUIRED")
+# Largest accepted request body in bytes: authentication and billing-link routes, then all other
+# MsgpackRoute (sync API) routes. The owner-login router and Django admin are not covered.
+ETEBASE_MAX_AUTH_REQUEST_BYTES = env_byte_limit("ETEBASE_MAX_AUTH_REQUEST_BYTES", 65536, 65536, 1073741824)
+ETEBASE_MAX_REQUEST_BYTES = env_byte_limit("ETEBASE_MAX_REQUEST_BYTES", 67108864, 1048576, 1073741824)
 
 # Database
 # https://docs.djangoproject.com/en/2.0/ref/settings/#databases
@@ -213,7 +235,8 @@ if any(os.path.isfile(x) for x in config_locations):
 
 # Efficient file streaming (for large files)
 SENDFILE_BACKEND = "etebase_server.fastapi.sendfile.backends.simple"
-SENDFILE_ROOT = MEDIA_ROOT
+# SENDFILE_ROOT defaults to the final MEDIA_ROOT; it is set at the end of this
+# file, after every MEDIA_ROOT override has been applied.
 
 if "DJANGO_STATIC_ROOT" in os.environ:
     STATIC_ROOT = os.environ["DJANGO_STATIC_ROOT"]
@@ -255,5 +278,17 @@ try:
 except ImportError:
     pass
 
+# Downloads are only served from inside SENDFILE_ROOT, so it has to follow
+# MEDIA_ROOT wherever that ended up (INI, DJANGO_MEDIA_ROOT or the settings
+# module), unless the settings module set it explicitly.
+if "SENDFILE_ROOT" not in locals():
+    SENDFILE_ROOT = MEDIA_ROOT
+
 if "SECRET_KEY" not in locals():
     SECRET_KEY = get_secret_from_file(SECRET_FILE)
+
+# The signup mode name, logged at startup, from the final settings (after the settings module):
+# refuses to start with conflicting signup settings.
+ETEBASE_SIGNUP_MODE = signup_mode(
+    ETEBASE_REGISTRATION_TOKEN, ETEBASE_OWNER_PASSWORD, ETEBASE_HOSTED_SIGNUP_PASS_REQUIRED
+)

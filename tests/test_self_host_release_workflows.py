@@ -941,7 +941,6 @@ def test_ci_server_covers_every_surface_that_can_change_the_image():
             "scripts/check-server-image-dependencies.py",
             "scripts/lock-server-requirements.py",
             "contracts/self-host-server-image.schema.json",
-            "docs/self-hosting/**",
             "apps/docs/self-hosting/**",
             "tests/test_self_host_*.py",
             "tests/test_umbrella_release_*.py",
@@ -1084,6 +1083,133 @@ def test_every_workflow_action_is_pinned_to_an_immutable_commit():
     assert violations == []
 
 
+BRIDGE_BUILD_REQUIREMENTS = ROOT / "bridge" / "requirements-build.txt"
+BRIDGE_LOCK = ROOT / "bridge" / "requirements-lock.txt"
+BRIDGE_ETEBASE_BUILD_REQUIREMENTS = ROOT / "bridge" / "requirements-etebase-build.txt"
+BRIDGE_ETEBASE_SDIST = ROOT / "bridge" / "requirements-etebase-sdist.txt"
+BRIDGE_TEST_LINUX_WORKFLOW = WORKFLOW_DIR / "test-bridge-linux.yml"
+HASHED_BUILD_INSTALL = (
+    "python -m pip install --disable-pip-version-check --require-hashes "
+    "--only-binary=:all: -r requirements-build.txt"
+)
+HASHED_LOCK_INSTALL = (
+    "python -m pip install --disable-pip-version-check --require-hashes "
+    "--only-binary=:all: -r requirements-lock.txt"
+)
+BRIDGE_ONLY_INSTALL = "python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e ."
+DIGEST_PINNED_IMAGE = re.compile(r"^[^\s@]+:[^\s@]+@sha256:[0-9a-f]{64}$")
+
+
+def hashed_pin_names(path: Path) -> set[str]:
+    """Every requirement in the file is ==-pinned with sha256 hashes; return the names."""
+    lines = [
+        line
+        for line in path.read_text(encoding="utf-8").replace("\\\n", " ").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    names = set()
+    for line in lines:
+        requirement, _, options = line.partition("--hash=")
+        specifier = requirement.split(";")[0].strip()
+        assert re.fullmatch(r"[A-Za-z0-9._-]+==[A-Za-z0-9.]+", specifier), line
+        hashes = ("--hash=" + options).split()
+        assert hashes and all(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", item) for item in hashes), line
+        names.add(specifier.split("==")[0])
+    return names
+
+
+def assert_hash_locked_bridge_install(script: str) -> None:
+    # Build tools, then the locked dependencies, then the bridge itself with
+    # nothing left to resolve; pip check proves the result is complete.
+    build_tools = script.index(HASHED_BUILD_INSTALL)
+    lock = script.index(HASHED_LOCK_INSTALL)
+    bridge = script.index(BRIDGE_ONLY_INSTALL)
+    check = script.index("python -m pip check")
+    assert build_tools < lock < bridge < check
+    assert "pip install pyinstaller" not in script
+    assert "--upgrade pip" not in script
+    # No range resolution of the bridge's dependencies and no fallback.
+    assert ".[" not in script
+    assert "||" not in script
+    # Every install is hash-checked from a file, a source build that resolves
+    # nothing (no dependencies, no isolated build environment, build requirements
+    # checked against what is already installed), or a wheel this job just built.
+    source_build = ("--no-deps", "--no-build-isolation", "--check-build-dependencies")
+    for line in script.splitlines():
+        if re.search(r"\bpip (?:install|wheel)\b", line):
+            assert (
+                "--require-hashes" in line
+                or all(flag in line for flag in source_build)
+                or ("--no-deps" in line and "--no-index" in line and line.rstrip().endswith(".whl"))
+            ), line
+
+
+def test_bridge_build_tools_are_installed_from_the_hash_pinned_requirements():
+    build = load(BRIDGE_BUILD_WORKFLOW)["jobs"]["build"]
+    native = step_named(build, "Install dependencies (native)")["run"]
+    qemu = step_named(build, "Build + smoke test (QEMU arm64)")["with"]["run"]
+    for script in (native, qemu):
+        assert_hash_locked_bridge_install(script)
+
+    # macOS x86_64 builds etebase from its hash-pinned PyPI sdist, after the lock,
+    # into a wheel in a throwaway virtualenv that alone gets the hash-locked build
+    # tool (maturin); cargo is held to the sdist's Cargo.lock. The PyInstaller
+    # environment only installs the built wheel.
+    venv_python = '"$ETEBASE_BUILD/venv/bin/python" -m pip'
+    build_venv = native.index('python -m venv "$ETEBASE_BUILD/venv"')
+    tools = native.index(
+        f"{venv_python} install --disable-pip-version-check --require-hashes "
+        "--only-binary=:all: -r requirements-etebase-build.txt"
+    )
+    wheel = native.index(
+        f'MATURIN_PEP517_ARGS="--locked" {venv_python} wheel --disable-pip-version-check --no-deps '
+        "--no-build-isolation --check-build-dependencies --require-hashes --no-binary=etebase "
+        '-w "$ETEBASE_BUILD/wheel" -r requirements-etebase-sdist.txt'
+    )
+    install = native.index(
+        'python -m pip install --disable-pip-version-check --no-deps --no-index "$ETEBASE_BUILD"/wheel/etebase-*.whl'
+    )
+    assert native.index(HASHED_LOCK_INSTALL) < build_venv < tools < wheel < install < native.index(BRIDGE_ONLY_INSTALL)
+    assert native.count("requirements-etebase-build.txt") == 1
+    assert native.count("requirements-etebase-sdist.txt") == 1
+    assert "git+" not in native
+    assert hashed_pin_names(BRIDGE_ETEBASE_BUILD_REQUIREMENTS) == {"maturin"}
+    assert hashed_pin_names(BRIDGE_ETEBASE_SDIST) == {"etebase"}
+    # The etebase build tool never reaches the bundled environment.
+    assert "maturin" not in hashed_pin_names(BRIDGE_LOCK)
+
+    # Python 3.12 no longer ships setuptools, which PyInstaller requires.
+    assert {"pip", "pyinstaller", "pyinstaller-hooks-contrib", "setuptools"} <= hashed_pin_names(
+        BRIDGE_BUILD_REQUIREMENTS
+    )
+
+
+def test_bridge_dependencies_come_from_the_hash_locked_requirements():
+    names = hashed_pin_names(BRIDGE_LOCK)
+    # The runtime core, the tray extra and the build backend are all locked.
+    assert {"etebase", "radicale", "pystray", "pillow", "pytest", "hatchling", "editables"} <= names
+
+    # The Linux test build mirrors the release install, so a pull request that
+    # changes the lock also proves it installs.
+    linux_build = load(BRIDGE_TEST_LINUX_WORKFLOW)["jobs"]["build"]
+    assert_hash_locked_bridge_install(step_named(linux_build, "Install dependencies")["run"])
+
+
+def test_bridge_build_container_inputs_are_pinned_and_verified():
+    build = load(BRIDGE_BUILD_WORKFLOW)["jobs"]["build"]
+    qemu_setup = step_named(build, "Set up QEMU")["with"]
+    assert DIGEST_PINNED_IMAGE.match(qemu_setup.get("image", "")), qemu_setup
+    assert qemu_setup.get("cache-image") == "false"
+
+    container = step_named(build, "Build + smoke test (QEMU arm64)")["with"]
+    assert DIGEST_PINNED_IMAGE.match(container["image"]), container["image"]
+    script = container["run"]
+    # etebase is an abi3 wheel from the lock, so nothing is downloaded or compiled
+    # in the container; PyInstaller still needs objdump from binutils.
+    assert "rustup" not in script and "cargo" not in script and "curl" not in script
+    assert "apt-get install -y --no-install-recommends binutils" in script
+
+
 ALLOWED_RELEASE_SECRETS = {
     "GITHUB_TOKEN",
     "ANDROID_KEYSTORE_BASE64",
@@ -1138,6 +1264,34 @@ def test_production_deploy_workflow_is_not_callable_and_not_called():
         assert "deploy-server.yml" not in path.read_text(encoding="utf-8"), (
             f"{path.name} must not reference the production deploy workflow"
         )
+
+
+def test_production_deploy_pins_the_ssh_host_key_behind_a_fail_closed_preflight():
+    # appleboy/ssh-action skips host-key verification when the fingerprint is
+    # empty (scripts/ssh-host-verification-transport.test.mjs proves this for
+    # the pinned binary), so the preflight must run before the SSH step.
+    steps = DEPLOY["jobs"]["deploy"]["steps"]
+    names = [step.get("name") for step in steps]
+    preflight_name = "Require protected SSH host-key fingerprint before final authorization"
+    assert preflight_name in names
+    ssh_index = names.index("Deploy via SSH")
+    assert names.index(preflight_name) < ssh_index
+    assert steps[ssh_index]["with"]["fingerprint"] == "${{ secrets.VPS_SSH_FINGERPRINT }}"
+
+    import subprocess
+
+    run = steps[names.index(preflight_name)]["run"]
+    def preflight(value):
+        return subprocess.run(
+            ["bash", "--noprofile", "--norc", "-c", run],
+            env={"PATH": "/usr/bin:/bin", "VPS_SSH_FINGERPRINT": value},
+            capture_output=True,
+        ).returncode
+
+    valid = "SHA256:" + "A" * 42 + "E"
+    assert preflight(valid) == 0
+    for bad in ["", "SHA256:", "MD5:" + "a" * 32, valid + "\n" + valid, valid + "=", "SHA256:" + "A" * 42 + "B"]:
+        assert preflight(bad) != 0, bad
 
 
 def test_production_deploy_remains_the_only_lane_running_in_its_environment():

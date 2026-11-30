@@ -194,6 +194,59 @@ describe('photo', () => {
     const restored = parseVCard(vcardStr);
     expect(restored.photo).toBe('https://example.com/avatar.png');
   });
+
+  // vCard 3.0 has no data: URIs; Android (ez-vcard) reads VALUE=URI as a link to download (#1127).
+  it('writes an embedded photo as vCard 3.0 inline base64', () => {
+    const original = makeFullVCard({ photo: 'data:image/png;base64,iVBORw0KGgo=' });
+    const vcardStr = generateVCard(original);
+    expect(vcardStr).toContain('PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgo=');
+    expect(vcardStr).not.toContain('data:image');
+    expect(parseVCard(vcardStr).photo).toBe('data:image/png;base64,iVBORw0KGgo=');
+  });
+
+  it('writes the web app JPEG photo inline and reads it back unchanged', () => {
+    const photo = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    const vcardStr = generateVCard(makeFullVCard({ photo }));
+    expect(vcardStr).toContain('PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRg==');
+    expect(parseVCard(vcardStr).photo).toBe(photo);
+  });
+
+  it('keeps a data URI the parser cannot map back as VALUE=URI', () => {
+    const photo = 'data:image/svg+xml;base64,PHN2Zy8+';
+    expect(generateVCard(makeFullVCard({ photo }))).toContain(`PHOTO;VALUE=URI:${photo}`);
+  });
+
+  it('round-trips a file: photo as VALUE=URI, never as base64', () => {
+    const card = 'BEGIN:VCARD\r\nVERSION:2.1\r\nFN:Ada\r\nPHOTO;VALUE=URL:file:///home/ada/pictures/ada.jpg\r\nEND:VCARD';
+    const parsed = parseVCard(card);
+    expect(parsed.photo).toBe('file:///home/ada/pictures/ada.jpg');
+    const written = generateVCard(parsed);
+    expect(written).toContain('PHOTO;VALUE=URI:file:///home/ada/pictures/ada.jpg');
+    expect(written).not.toContain('ENCODING=b');
+    expect(parseVCard(written).photo).toBe('file:///home/ada/pictures/ada.jpg');
+  });
+
+  it('writes cid: and relative photo references as VALUE=URI', () => {
+    for (const photo of ['cid:photo-1@example.com', 'photos/ada.jpg', 'photos/ada']) {
+      const written = generateVCard(makeFullVCard({ photo }));
+      expect(written).toContain(`PHOTO;VALUE=URI:${photo}`);
+      expect(written).not.toContain('ENCODING=b');
+    }
+  });
+
+  it('keeps a declared URI photo that looks like base64 as VALUE=URI', () => {
+    const parsed = parseVCard('BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nPHOTO;VALUE=URI:icons/me\r\nEND:VCARD');
+    expect(parsed.photo).toBe('icons/me');
+    const written = generateVCard(parsed);
+    expect(written).toContain('PHOTO;VALUE=URI:icons/me');
+    expect(written).not.toContain('ENCODING=b');
+    expect(parseVCard(written).photo).toBe('icons/me');
+  });
+
+  it('keeps a long URI value as written instead of guessing base64', () => {
+    const photo = `photos/${'a'.repeat(120)}`;
+    expect(parseVCard(`BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nPHOTO;VALUE=URI:${photo}\r\nEND:VCARD`).photo).toBe(photo);
+  });
 });
 
 // ── Line folding ──
@@ -396,6 +449,25 @@ describe('CATEGORIES', () => {
     expect(vcard.categories).toBeUndefined();
   });
 
+  it('merges repeated CATEGORIES properties instead of keeping only the last', () => {
+    const raw = [
+      'BEGIN:VCARD',
+      'VERSION:4.0',
+      'UID:vcf-cat-repeat',
+      'FN:Jane Doe',
+      'CATEGORIES:Family',
+      'CATEGORIES:Work,Team\\, West',
+      'CATEGORIES:work,Amis été',
+      'END:VCARD',
+    ].join('\r\n');
+
+    const parsed = parseVCard(raw);
+    expect(parsed.categories).toEqual(['Family', 'Work', 'Team, West', 'Amis été']);
+
+    const reparsed = parseVCard(generateVCard(parsed));
+    expect(reparsed.categories).toEqual(['Family', 'Work', 'Team, West', 'Amis été']);
+  });
+
   it('omits CATEGORIES line when categories is empty or undefined', () => {
     const without: VCard = { uid: 'vcf-cat-omit', fn: 'Jane Doe' };
     expect(generateVCard(without)).not.toContain('CATEGORIES');
@@ -554,5 +626,45 @@ describe('unsupported property preservation (#865)', () => {
     const regenerated = generateVCard(parseVCard(generateVCard(parsed)));
     expect(regenerated).toContain('FN:John Q. Doe');
     expect(customLinesOf(regenerated)).toEqual(customLines);
+  });
+});
+
+describe('large PHOTO preservation', () => {
+  const card = (...photos: string[]) => [
+    'BEGIN:VCARD', 'VERSION:3.0', 'UID:large-photo', 'FN:Ada', ...photos, 'END:VCARD',
+  ].join('\r\n');
+  const prefix = 'item1.PHOTO;ENCODING=b;TYPE=PNG:';
+  const atLimit = 'A'.repeat(1_000_000);
+  const payload = atLimit + 'AAA=';
+  const large = prefix + payload;
+  const folded = prefix + payload.slice(0, 24) + '\r\n ' + payload.slice(24);
+  const small = 'PHOTO;VALUE=URI:https://example.invalid/photo';
+
+  it('retains only the unfolded source when the photo exceeds the display threshold', () => {
+    const within = parseVCard(card(prefix + atLimit));
+    expect(within.photo?.length).toBe(atLimit.length + 'data:image/png;base64,'.length);
+    expect(within.photoSourceLine).toBeUndefined();
+
+    const parsed = parseVCard(card(folded, 'X-TOO-LARGE:' + payload));
+    expect(parsed.photo).toBeUndefined();
+    expect(parsed.unknownProperties).toBeUndefined();
+    const written = generateVCard({ ...parsed, fn: 'Ada Lovelace' }).replace(/\r\n[ \t]/g, '');
+    expect(written.split('\r\n').filter((line) => /(?:^|\.)PHOTO[;:]/.test(line))).toEqual([large]);
+    expect(parseVCard(written).photoSourceLine === large).toBe(true);
+  });
+
+  it('uses the last PHOTO whether it is large or small', () => {
+    expect(parseVCard(card(folded, small)).photoSourceLine).toBeUndefined();
+    expect(parseVCard(card(folded, small)).photo).toBe('https://example.invalid/photo');
+    const lastLarge = parseVCard(card(small, folded));
+    expect(lastLarge.photo).toBeUndefined();
+    expect(lastLarge.photoIsUri).toBeUndefined();
+    expect(lastLarge.photoSourceLine === large).toBe(true);
+  });
+
+  it('drops a malformed or injected retained photo line', () => {
+    const parsed = parseVCard(card(folded));
+    expect(generateVCard({ ...parsed, photoSourceLine: large + '\r\nFN:Injected' })).not.toContain('PHOTO');
+    expect(generateVCard({ ...parsed, photoSourceLine: 'item1.NOTE:' + payload })).not.toContain('NOTE');
   });
 });

@@ -5,6 +5,7 @@ import android.accounts.AccountManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.MenuItem
 import androidx.fragment.app.commit
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
@@ -16,7 +17,7 @@ import io.silentsuite.sync.ui.ExactAccountIdentity
 import io.silentsuite.sync.ui.setup.ExactAccountRouting
 
 /**
- * Read-only Notes screen (experimental): notebook list, note list, note viewer. The route is
+ * Notes screen (experimental): notebook list, note list, note viewer and editor. The route is
  * exact-account bound like every other account surface, and it only exists while the account
  * has Notes enabled. Opening it triggers a Notes sync; the content itself is read from the cache.
  */
@@ -50,7 +51,8 @@ class NotesActivity : BaseActivity() {
                 replace(R.id.fragment_container, NotebookListFragment.newInstance(resolved, expectedCreationId))
             }
             // Opening the screen is one of the Notes sync triggers; rotation is not. It is not a
-            // user sync gesture, so it honors the account's Wi-Fi-only restriction.
+            // user sync gesture, so the run is automatic: it needs the automatic Notes network
+            // setting and the account's own Wi-Fi rule.
             NotesSyncCoordinator.request(applicationContext, resolved, expectedCreationId, NotesSyncPolicy.Trigger.SCREEN_OPEN)
         }
     }
@@ -76,8 +78,25 @@ class NotesActivity : BaseActivity() {
     }
 
     override fun onSupportNavigateUp(): Boolean {
-        if (!supportFragmentManager.popBackStackImmediate()) finish()
+        up()
         return true
+    }
+
+    /** The toolbar's Up arrow, which [BaseActivity] would take before [onSupportNavigateUp]. */
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId != android.R.id.home) return super.onOptionsItemSelected(item)
+        up()
+        return true
+    }
+
+    /**
+     * Up goes back one screen, or closes Notes from the first one. The note editor asks first while its text is not
+     * saved on this device ([NoteViewFragment.guardLeave]), as it does for Back.
+     */
+    private fun up() {
+        val editor = supportFragmentManager.findFragmentById(R.id.fragment_container) as? NoteViewFragment
+        if (editor?.guardLeave() == true) return
+        if (!supportFragmentManager.popBackStackImmediate()) finish()
     }
 
     companion object {

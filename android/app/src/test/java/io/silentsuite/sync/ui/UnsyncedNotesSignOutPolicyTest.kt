@@ -398,6 +398,15 @@ class UnsyncedNotesSignOutPolicyTest {
             "UnsyncedNotesDialogFragment.kt" to Triple(1, 0, true),
             "AccountActivity.kt" to Triple(0, 1, false),
             "UnsyncedNotesFragment.kt" to Triple(1, 1, true),
+            "NotebookLeaveOrDeleteDialogFragment.kt" to Triple(1, 0, true),
+            "EditCollectionFragment.kt" to Triple(0, 1, false),
+            "CollectionMembersFragment.kt" to Triple(0, 1, false),
+            "NotesRemovalDialogFragment.kt" to Triple(1, 1, true),
+            "HeldTextFragment.kt" to Triple(1, 1, true),
+            "NoteDeleteConfirmation.kt" to Triple(1, 0, true),
+            "NoteMoveConfirmation.kt" to Triple(1, 0, true),
+            "NoteViewFragment.kt" to Triple(1, 3, true),
+            "NoteEditorViewModel.kt" to Triple(0, 1, false),
         ), found.toMap())
     }
 

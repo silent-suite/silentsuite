@@ -1,9 +1,9 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { StrictMode, useSyncExternalStore } from 'react'
 import type { CalendarEvent } from '@silentsuite/core'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CalendarGrid } from '../CalendarGrid'
 
 const packageJson = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as {
@@ -114,6 +114,13 @@ vi.mock('@schedule-x/react', () => ({
 }))
 
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
+
+// #738: which calendars are managed Birthdays calendars (identity is tested in the birthday library).
+const birthdayGrid = vi.hoisted(() => ({ managed: [] as string[] }))
+vi.mock('@/app/lib/birthday-calendar/session', () => ({
+  isManagedBirthdayCalendar: (calendarId: string | null | undefined) => Boolean(calendarId && birthdayGrid.managed.includes(calendarId)),
+  useManagedBirthdayCalendarIds: () => birthdayGrid.managed,
+}))
 
 vi.mock('@/app/stores/use-auth-store', () => ({
   useAuthStore: (selector: (state: { canWrite: () => boolean }) => unknown) => selector({ canWrite: () => true }),
@@ -346,6 +353,36 @@ describe('CalendarGrid timed-event integration', () => {
     })
   })
 
+  it('registers the current-time plugin next to the events service, in the display timezone', () => {
+    mocks.calendar.$app.config.timezone.value = 'UTC'
+    mocks.preferencesState.defaultTimezone = 'Europe/Berlin'
+    render(<CalendarGrid events={[]} />)
+
+    const plugins = mocks.latestConfig?.plugins as Array<{ name?: string; set?: unknown }>
+    expect(plugins).toHaveLength(2)
+    expect(plugins[0].set).toBe(mocks.setEvents)
+    expect(plugins[1].name).toBe('currentTime')
+    expect(mocks.latestConfig?.timezone).toBe('Europe/Berlin')
+    expect(packageJson.dependencies['@schedule-x/current-time']).toBe('4.3.1')
+  })
+
+  it('redraws the current-time line when the display timezone changes', async () => {
+    mocks.calendar.$app.config.timezone.value = 'UTC'
+    const { rerender } = render(<CalendarGrid events={[]} />)
+    const plugin = (mocks.latestConfig?.plugins as Array<Record<string, any>>)
+      .find((p) => p.name === 'currentTime')!
+    plugin.$app = mocks.calendar.$app
+    const redraw = vi.spyOn(plugin, 'onTimezoneChange').mockImplementation(() => {})
+
+    mocks.preferencesState.defaultTimezone = 'Asia/Tokyo'
+    rerender(<CalendarGrid events={[]} />)
+
+    await waitFor(() => {
+      expect(mocks.calendar.$app.config.timezone.value).toBe('Asia/Tokyo')
+      expect(redraw).toHaveBeenCalled()
+    })
+  })
+
   it('suppresses mouse and touch gesture side effects for projected segments', () => {
     const { container, target, eventElement: projectedEvent } = renderGestureHarness(true)
     const timeoutSpy = vi.spyOn(globalThis, 'setTimeout')
@@ -382,6 +419,40 @@ describe('CalendarGrid timed-event integration', () => {
     expect(mocks.requestAnimationFrame.mock.calls.length).toBe(initialRafCalls)
   })
 
+  it('#738: a generated birthday in a managed calendar cannot be dragged, moved or resized', () => {
+    birthdayGrid.managed = ['bday-1']
+    mocks.calendarState.updateEvent.mockClear()
+    try {
+      mocks.projectedSegment = false
+      const birthday = event({ startDate: new Date(2026, 6, 13, 9, 0), endDate: new Date(2026, 6, 13, 10, 0), calendarId: 'bday-1' })
+      render(<StrictMode><CalendarGrid events={[birthday]} /></StrictMode>)
+      const target = screen.getByTestId('projected-segment')
+      const eventElement = screen.getByTestId('projected-event')
+      const grid = screen.getByTestId('time-grid')
+      vi.spyOn(eventElement, 'getBoundingClientRect').mockReturnValue(rect(0, 100, 200, 200))
+      vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+      vi.spyOn(screen.getByTestId('day-column'), 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+      vi.spyOn(screen.getByTestId('schedule-x').parentElement as HTMLElement, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+      Object.defineProperty(grid, 'scrollHeight', { configurable: true, value: 1600 })
+      Object.defineProperty(grid, 'scrollTop', { configurable: true, value: 0, writable: true })
+
+      // Move (same gesture that drags the ordinary event in the next test).
+      fireEvent.mouseDown(target, { button: 0, clientX: 20, clientY: 200 })
+      fireEvent.mouseMove(target, { clientX: 25, clientY: 260 })
+      expect(document.body.classList.contains('is-drag-moving')).toBe(false)
+      fireEvent.mouseUp(target, { clientX: 25, clientY: 260 })
+      // Bottom-edge resize.
+      fireEvent.mouseDown(target, { button: 0, clientX: 20, clientY: 296 })
+      fireEvent.mouseMove(target, { clientX: 20, clientY: 360 })
+      expect(document.body.classList.contains('is-drag-resizing')).toBe(false)
+      fireEvent.mouseUp(target, { clientX: 20, clientY: 360 })
+
+      expect(mocks.calendarState.updateEvent).not.toHaveBeenCalled()
+    } finally {
+      birthdayGrid.managed = []
+    }
+  })
+
   it('proves the unguarded mouse-move path activates, cancels, and completes', () => {
     const { container, target, eventElement } = renderGestureHarness(false)
     fireEvent.mouseMove(target, { clientX: 20, clientY: 200 })
@@ -409,6 +480,34 @@ describe('CalendarGrid timed-event integration', () => {
       'event-1',
       expect.objectContaining({ startDate: expect.any(Date), endDate: expect.any(Date) }),
     )
+  })
+
+  it('#1097: a zero-length event (no DTEND) can be dragged and keeps its zero length', () => {
+    mocks.projectedSegment = false
+    const zero = event({ startDate: new Date(2026, 6, 13, 9, 0), endDate: new Date(2026, 6, 13, 9, 0) })
+    const { container } = render(<StrictMode><CalendarGrid events={[zero]} /></StrictMode>)
+    const target = screen.getByTestId('projected-segment')
+    const grid = screen.getByTestId('time-grid')
+    vi.spyOn(screen.getByTestId('projected-event'), 'getBoundingClientRect').mockReturnValue(rect(0, 200, 200, 50))
+    vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+    vi.spyOn(screen.getByTestId('day-column'), 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+    vi.spyOn(screen.getByTestId('schedule-x').parentElement as HTMLElement, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+    Object.defineProperty(grid, 'scrollHeight', { configurable: true, value: 1600 })
+    Object.defineProperty(grid, 'scrollTop', { configurable: true, value: 0, writable: true })
+
+    // 100 px per hour from 07:00: y=210 is 09:06, inside the drawn 30-minute chip.
+    fireEvent.mouseDown(target, { button: 0, clientX: 20, clientY: 210 })
+    fireEvent.mouseMove(target, { clientX: 25, clientY: 310 })
+    expect(document.body.classList.contains('is-drag-moving')).toBe(true)
+    const preview = container.querySelector('[class*="bg-emerald-500"]') as HTMLElement | null
+    expect(preview).not.toBeNull()
+    expect(parseFloat(preview!.style.height)).toBeGreaterThan(0)
+    fireEvent.mouseUp(target, { clientX: 25, clientY: 310 })
+
+    expect(mocks.calendarState.updateEvent).toHaveBeenCalledTimes(1)
+    const [, update] = mocks.calendarState.updateEvent.mock.calls[0]!
+    expect(update.endDate.getTime()).toBe(update.startDate.getTime())
+    expect(update.startDate.getTime()).not.toBe(zero.startDate.getTime())
   })
 
   it('proves the unguarded bottom-edge resize path activates, cancels, and completes', () => {
@@ -470,5 +569,212 @@ describe('CalendarGrid timed-event integration', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a slow scroll that starts on an event never arms the long-press drag', () => {
+    vi.useFakeTimers()
+    try {
+      const { target } = renderGestureHarness(false)
+
+      fireEvent.touchStart(target, { touches: [{ clientX: 20, clientY: 200, target }] })
+      act(() => vi.advanceTimersByTime(200))
+      // The finger travels more than 10 px before the 500 ms hold completes: this is a scroll.
+      fireEvent.touchMove(target, { touches: [{ clientX: 20, clientY: 230, target }] })
+      act(() => vi.advanceTimersByTime(400))
+      expect(document.body.classList.contains('is-drag-moving')).toBe(false)
+      expect(navigator.vibrate).not.toHaveBeenCalled()
+
+      fireEvent.touchMove(target, { touches: [{ clientX: 20, clientY: 400, target }] })
+      fireEvent.touchEnd(target, { changedTouches: [{ clientX: 20, clientY: 400, target }] })
+      expect(mocks.calendarState.updateEvent).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a cancelled touch (browser took over the gesture) drops the drag without moving the event', () => {
+    vi.useFakeTimers()
+    try {
+      const { container, target } = renderGestureHarness(false)
+
+      // Cancelled before the hold completes: the timer must not fire later.
+      fireEvent.touchStart(target, { touches: [{ clientX: 20, clientY: 200, target }] })
+      fireEvent.touchCancel(target, { changedTouches: [{ clientX: 20, clientY: 200, target }] })
+      act(() => vi.advanceTimersByTime(600))
+      expect(document.body.classList.contains('is-drag-moving')).toBe(false)
+
+      // Cancelled after the drag armed: preview cleared, nothing written.
+      fireEvent.touchStart(target, { touches: [{ clientX: 20, clientY: 200, target }] })
+      act(() => vi.advanceTimersByTime(500))
+      fireEvent.touchMove(target, { touches: [{ clientX: 25, clientY: 300, target }] })
+      expect(container.querySelector('[class*="bg-emerald-500"]')).not.toBeNull()
+      fireEvent.touchCancel(target, { changedTouches: [{ clientX: 25, clientY: 300, target }] })
+      expect(document.body.classList.contains('is-drag-moving')).toBe(false)
+      expect(container.querySelector('[class*="bg-emerald-500"]')).toBeNull()
+      // A later stray touchend must not complete the cancelled move.
+      fireEvent.touchEnd(target, { changedTouches: [{ clientX: 25, clientY: 300, target }] })
+      expect(mocks.calendarState.updateEvent).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('CalendarGrid slot clicks', () => {
+  it('calls the latest onSlotClick although Schedule-X keeps its first callbacks', () => {
+    const first = vi.fn()
+    const latest = vi.fn()
+    const { rerender } = render(<CalendarGrid events={[]} onSlotClick={first} />)
+    const createdWith = mocks.latestConfig!.callbacks.onClickDateTime as (dt: { epochMilliseconds: number }) => void
+    rerender(<CalendarGrid events={[]} onSlotClick={latest} />)
+    act(() => createdWith({ epochMilliseconds: Date.parse('2026-07-13T10:10:00.000Z') }))
+    expect(first).not.toHaveBeenCalled()
+    expect(latest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ startDate: new Date('2026-07-13T10:00:00.000Z'), allDay: false }))
+  })
+
+  describe('snaps to 30 minutes in the calendar timezone, not the browser one', () => {
+    const browserTz = process.env.TZ
+    beforeEach(() => { process.env.TZ = 'UTC' })
+    afterEach(() => {
+      if (browserTz === undefined) delete process.env.TZ
+      else process.env.TZ = browserTz
+    })
+
+    it.each([
+      // Kathmandu is UTC+5:45: 09:10 and 09:20 there snap to 09:00 and 09:30 Kathmandu time.
+      ['Asia/Kathmandu', '2026-07-13T03:25:00.000Z', '2026-07-13T03:15:00.000Z'],
+      ['Asia/Kathmandu', '2026-07-13T03:35:00.000Z', '2026-07-13T03:45:00.000Z'],
+      ['Asia/Kolkata', '2026-07-13T03:40:00.000Z', '2026-07-13T03:30:00.000Z'],
+      ['UTC', '2026-07-13T09:20:00.000Z', '2026-07-13T09:30:00.000Z'],
+    ])('%s: a click at %s starts at %s', (timeZone, clicked, expected) => {
+      mocks.preferencesState.defaultTimezone = timeZone
+      const onSlotClick = vi.fn()
+      render(<CalendarGrid events={[]} onSlotClick={onSlotClick} />)
+      const click = mocks.latestConfig!.callbacks.onClickDateTime as (dt: { epochMilliseconds: number }) => void
+
+      act(() => click({ epochMilliseconds: Date.parse(clicked) }))
+
+      const start = new Date(expected)
+      expect(onSlotClick).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        startDate: start,
+        endDate: new Date(start.getTime() + 3_600_000),
+      }))
+    })
+  })
+})
+
+describe('CalendarGrid drag-to-select', () => {
+  const browserTz = process.env.TZ
+  afterEach(() => {
+    if (browserTz === undefined) delete process.env.TZ
+    else process.env.TZ = browserTz
+  })
+
+  // 16 displayed hours (07:00-23:00) over 1600px: 100px per hour, so y=200 is 09:00.
+  function dragSelect(fromY: number, toY: number) {
+    const onSlotClick = vi.fn()
+    render(<CalendarGrid events={[]} onSlotClick={onSlotClick} />)
+    const grid = screen.getByTestId('time-grid')
+    vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+    vi.spyOn(screen.getByTestId('day-column'), 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+    Object.defineProperty(grid, 'scrollHeight', { configurable: true, value: 1600 })
+    Object.defineProperty(grid, 'scrollTop', { configurable: true, value: 0, writable: true })
+    fireEvent.mouseDown(grid, { button: 0, clientX: 50, clientY: fromY })
+    fireEvent.mouseMove(grid, { clientX: 50, clientY: toY })
+    fireEvent.mouseUp(grid, { clientX: 50, clientY: toY })
+    return onSlotClick
+  }
+
+  it('keeps both endpoints of an upward drag', () => {
+    process.env.TZ = 'UTC'
+    const onSlotClick = dragSelect(400, 300)
+    expect(onSlotClick).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      startDate: new Date('2026-07-13T10:00:00.000Z'),
+      endDate: new Date('2026-07-13T11:00:00.000Z'),
+      allDay: false,
+    }))
+  })
+
+  it('builds both ends on the calendar day when the browser zone differs', () => {
+    // 09:00 on 13 July in Kathmandu (UTC+5:45) is still 12 July in Los Angeles.
+    process.env.TZ = 'America/Los_Angeles'
+    mocks.preferencesState.defaultTimezone = 'Asia/Kathmandu'
+    const onSlotClick = dragSelect(200, 300)
+    expect(onSlotClick).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      startDate: new Date('2026-07-13T03:15:00.000Z'),
+      endDate: new Date('2026-07-13T04:15:00.000Z'),
+      allDay: false,
+    }))
+  })
+})
+
+describe('CalendarGrid external drop (planning view)', () => {
+  function dropHarness(props: { externalDragType?: string; onExternalDrop?: (start: Date, dataTransfer: DataTransfer) => void; externalDropMinutes?: number }) {
+    render(<CalendarGrid events={[]} {...props} />)
+    const grid = screen.getByTestId('time-grid')
+    const wrapper = screen.getByTestId('schedule-x').parentElement as HTMLElement
+    vi.spyOn(grid, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+    vi.spyOn(screen.getByTestId('day-column'), 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+    vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 200, 1600))
+    Object.defineProperty(grid, 'scrollHeight', { configurable: true, value: 1600 })
+    Object.defineProperty(grid, 'scrollTop', { configurable: true, value: 0, writable: true })
+    return { wrapper }
+  }
+  const transfer = (types: string[]) => ({ types, dropEffect: 'none', getData: vi.fn(() => 'task-1') })
+  // jsdom has no DragEvent: dispatch a MouseEvent carrying the pointer position and a DataTransfer stand-in.
+  function drag(type: 'dragover' | 'drop', target: HTMLElement, clientY: number, dataTransfer: ReturnType<typeof transfer>) {
+    const native = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 50, clientY })
+    Object.defineProperty(native, 'dataTransfer', { value: dataTransfer })
+    act(() => { target.dispatchEvent(native) })
+    return native
+  }
+
+  it('drops into the 30-minute slot under the pointer, in the user timezone', () => {
+    const onExternalDrop = vi.fn()
+    const { wrapper } = dropHarness({ externalDragType: 'application/x-test-task', onExternalDrop })
+    const dataTransfer = transfer(['application/x-test-task'])
+    // 16 displayed hours over 1600px: y=280 is 09:48, inside the 09:30 slot.
+    drag('dragover', wrapper, 280, dataTransfer)
+    expect(screen.getByTestId('external-drop-preview')).toHaveTextContent('09:30 \u2013 10:00')
+    drag('drop', wrapper, 280, dataTransfer)
+    expect(onExternalDrop).toHaveBeenCalledExactlyOnceWith(new Date('2026-07-13T09:30:00.000Z'), expect.anything())
+    expect(screen.queryByTestId('external-drop-preview')).not.toBeInTheDocument()
+  })
+
+  it('sizes the preview to the event length', () => {
+    const { wrapper } = dropHarness({ externalDragType: 'application/x-test-task', onExternalDrop: vi.fn(), externalDropMinutes: 60 })
+    drag('dragover', wrapper, 280, transfer(['application/x-test-task']))
+    const preview = screen.getByTestId('external-drop-preview')
+    expect(preview).toHaveTextContent('09:30 \u2013 10:30')
+    // 100px per hour in this harness.
+    expect(preview.style.height).toBe('100px')
+  })
+
+  it('does not stretch a short event length in the preview', () => {
+    const { wrapper } = dropHarness({ externalDragType: 'application/x-test-task', onExternalDrop: vi.fn(), externalDropMinutes: 6 })
+    drag('dragover', wrapper, 280, transfer(['application/x-test-task']))
+    expect(screen.getByTestId('external-drop-preview').style.height).toBe('10px')
+  })
+
+  it('clamps a drop at the bottom edge to the last slot of the day', () => {
+    const onExternalDrop = vi.fn()
+    const { wrapper } = dropHarness({ externalDragType: 'application/x-test-task', onExternalDrop })
+    drag('drop', wrapper, 1599, transfer(['application/x-test-task']))
+    expect(onExternalDrop).toHaveBeenCalledExactlyOnceWith(new Date('2026-07-13T22:30:00.000Z'), expect.anything())
+  })
+
+  it('ignores other drag types, and all drops when not enabled or not in week view', () => {
+    const onExternalDrop = vi.fn()
+    const { wrapper } = dropHarness({ externalDragType: 'application/x-test-task', onExternalDrop })
+    drag('drop', wrapper, 280, transfer(['text/plain']))
+    expect(onExternalDrop).not.toHaveBeenCalled()
+    cleanup()
+    const { wrapper: plain } = dropHarness({})
+    expect(drag('drop', plain, 280, transfer(['application/x-test-task'])).defaultPrevented).toBe(false)
+    cleanup()
+    mocks.calendarState.currentView = 'month' as never
+    const { wrapper: month } = dropHarness({ externalDragType: 'application/x-test-task', onExternalDrop })
+    drag('drop', month, 280, transfer(['application/x-test-task']))
+    expect(onExternalDrop).not.toHaveBeenCalled()
   })
 })

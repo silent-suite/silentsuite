@@ -141,7 +141,10 @@ class CollectionActivity() : BaseActivity() {
                         return@observe
                     }
                     val presentation = if (route.recovery) ItemPresentation.DELETED_CONTACTS else ItemPresentation.ORDINARY
-                    itemsModel.loadItems(this, route.account, route.creationId, route.collectionUid, accountHolder, cachedCollection, presentation)
+                    // A notebook's items are not shown here (ViewCollectionFragment), so none is decrypted for it.
+                    if (cachedCollection.collectionType != Constants.ETEBASE_TYPE_NOTES) {
+                        itemsModel.loadItems(this, route.account, route.creationId, route.collectionUid, accountHolder, cachedCollection, presentation)
+                    }
                     if (installInitialView) {
                         installInitialView = false
                         val exactIdentity = CollectionLifecycleIdentity.existing(
@@ -234,6 +237,19 @@ class AccountViewModel : ViewModel() {
     private val holder = MutableLiveData<AccountHolder>()
     private var initializedAccount: Account? = null
 
+    /** Backs the held Etebase account, so it stays open until the model is cleared. */
+    private val httpClientLock = Any()
+    private var httpClient: HttpClient? = null
+    private var cleared = false
+
+    override fun onCleared() {
+        synchronized(httpClientLock) {
+            cleared = true
+            httpClient?.close()
+            httpClient = null
+        }
+    }
+
     fun initialize(context: Context, account: Account, creationId: String, sessionOverride: String? = null) {
         if (initializedAccount == account)
             return
@@ -251,8 +267,15 @@ class AccountViewModel : ViewModel() {
                 val etebaseLocalCache = EtebaseLocalCache.getInstance(context, account.name)
                 if (ExactAccountRouting.validate(account, creationId, App.accountType, manager) == null)
                     return@withContext null
-                val httpClient = HttpClient.Builder(context).setForeground(true).build().okHttpClient
-                val etebase = EtebaseLocalCache.getEtebase(context, httpClient, settings, sessionOverride)
+                val httpClient = HttpClient.Builder(context).setForeground(true).build()
+                synchronized(httpClientLock) {
+                    if (cleared) {
+                        httpClient.close()
+                        return@withContext null
+                    }
+                    this@AccountViewModel.httpClient = httpClient
+                }
+                val etebase = EtebaseLocalCache.getEtebase(context, httpClient.okHttpClient, settings, sessionOverride)
                 if (ExactAccountRouting.validate(account, creationId, App.accountType, manager) == null)
                     return@withContext null
                 val colMgr = etebase.collectionManager
@@ -324,8 +347,15 @@ class CollectionViewModel : ViewModel() {
 class ItemsViewModel : ViewModel() {
     private val cachedItems = MutableLiveData<List<CachedItem>>()
 
+    companion object {
+        /** Device tests only: told the collection uid of every [loadItems] call, as it is made. */
+        @androidx.annotation.VisibleForTesting
+        @Volatile internal var loadsForTesting: ((String) -> Unit)? = null
+    }
+
     internal fun loadItems(context: Context, account: Account, creationId: String, collectionUid: String, accountCollectionHolder: AccountHolder, cachedCollection: CachedCollection,
                   presentation: ItemPresentation = ItemPresentation.ORDINARY) {
+        loadsForTesting?.invoke(collectionUid)
         viewModelScope.launch {
             val items = withContext(Dispatchers.IO) {
                 if (ExactAccountRouting.validate(account, creationId, App.accountType, AccountManager.get(context)) == null ||

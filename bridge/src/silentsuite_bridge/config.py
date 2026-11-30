@@ -414,6 +414,14 @@ DAV_SYNC_TOKEN_RETENTION = 256
 DAV_SYNC_TOKEN_MAX_AGE = 30 * 24 * 60 * 60
 DAV_CHANGE_RETENTION = 10_000
 
+# Display a lock in DAV clients; only an explicit JSON false disables it.
+E2EE_LOCK_PREFIX = True
+
+# --- Experimental features ---
+# Birthdays calendar (#738) is an opt-in experiment; anything but a JSON true in
+# settings.json ("experimentalBirthdays") means off.
+EXPERIMENTAL_BIRTHDAYS = False
+
 # --- Settings file ---
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 # Sibling lock file that serializes every settings.json writer across
@@ -580,11 +588,6 @@ def requested_loopback_listeners() -> list[dict]:
     return [r for r in parse_server_hosts(SERVER_HOSTS) if r["kind"] == "loopback"]
 
 
-def requested_remote_listeners() -> list[dict]:
-    """Return only remote (non-loopback, non-wildcard) records from SERVER_HOSTS."""
-    return [r for r in parse_server_hosts(SERVER_HOSTS) if r["kind"] == "remote"]
-
-
 def requested_dashboard_listener() -> dict | None:
     """Return the first loopback record from SERVER_HOSTS, or None."""
     for r in parse_server_hosts(SERVER_HOSTS):
@@ -668,15 +671,6 @@ def _address_family_of(host: str, kind: str) -> str | None:
         return "ipv4" if ip_address(host).version == 4 else "ipv6"
     except ValueError:
         return None
-
-
-def _normalised_listener_key(host: str, port: int) -> str:
-    """Return a stable key for deduplication: canonical IP + port."""
-    try:
-        canonical = str(ip_address(host.strip()))
-    except ValueError:
-        canonical = host.strip().lower()
-    return f"{canonical}:{port}"
 
 
 def listener_conflicts() -> list[str]:
@@ -904,6 +898,7 @@ def load_settings():
     listener. Loading never raises, so ``--remove-autostart`` stays usable.
     """
     global SYNC_INTERVAL, SSL_ENABLED, SSL_CERT_FILE, SSL_KEY_FILE, SAVED_SERVER_URL
+    global EXPERIMENTAL_BIRTHDAYS, E2EE_LOCK_PREFIX
     settings_error: str | None = None
     try:
         settings = read_settings_strict()
@@ -923,6 +918,8 @@ def load_settings():
         )
     except ValueError:
         SAVED_SERVER_URL = None
+    EXPERIMENTAL_BIRTHDAYS = settings.get("experimentalBirthdays") is True
+    E2EE_LOCK_PREFIX = settings.get("e2eeLockPrefix") is not False
     _resolve_network(settings, settings_error)
     # Environment variables override settings even if tests/processes set them
     # after the module was imported.

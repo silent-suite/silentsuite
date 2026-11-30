@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useExperimentalStore } from '../use-experimental-store'
+import { isBirthdaysEnabledFor, planningDispositionFor, planningDurationFor, useExperimentalStore } from '../use-experimental-store'
 
 const key = 'silentsuite-experimental-v1'
+const birthdaysKey = 'silentsuite-experimental-birthdays-v1'
 
 beforeEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
-  useExperimentalStore.setState({ hydrated: false, notesAccounts: [] })
+  useExperimentalStore.setState({ hydrated: false, notesAccounts: [], birthdayAccounts: [] })
 })
 
 describe('experimental preferences', () => {
@@ -16,7 +17,7 @@ describe('experimental preferences', () => {
     useExperimentalStore.getState().setNotesEnabled('account-a', true)
     useExperimentalStore.getState().setNotesEnabled('account-b', true)
     useExperimentalStore.getState().setNotesEnabled('account-a', false)
-    useExperimentalStore.setState({ hydrated: false, notesAccounts: [] })
+    useExperimentalStore.setState({ hydrated: false, notesAccounts: [], birthdayAccounts: [] })
     useExperimentalStore.getState().hydrate()
     expect(useExperimentalStore.getState().notesAccounts).toEqual(['account-b'])
   })
@@ -43,5 +44,82 @@ describe('experimental preferences', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked') })
     expect(() => useExperimentalStore.getState().setNotesEnabled('account-a', true)).toThrow()
     expect(useExperimentalStore.getState().notesAccounts).toEqual([])
+  })
+
+  it('keeps the Birthdays choice per account under its own key, off by default', () => {
+    expect(isBirthdaysEnabledFor('account-a')).toBe(false)
+    useExperimentalStore.getState().setBirthdaysEnabled('account-a', true)
+    useExperimentalStore.getState().setBirthdaysEnabled('account-b', true)
+    useExperimentalStore.getState().setBirthdaysEnabled('account-b', false)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(JSON.parse(localStorage.getItem(birthdaysKey)!)).toEqual(['account-a'])
+    useExperimentalStore.setState({ hydrated: false, notesAccounts: [], birthdayAccounts: [] })
+    expect(isBirthdaysEnabledFor('account-a')).toBe(true)
+    expect(isBirthdaysEnabledFor('account-b')).toBe(false)
+    expect(isBirthdaysEnabledFor(null)).toBe(false)
+    expect(useExperimentalStore.getState().notesAccounts).toEqual([])
+  })
+
+  it('does not change Notes when Birthdays is toggled, or Birthdays when Notes is', () => {
+    localStorage.setItem(key, '["account-a"]')
+    useExperimentalStore.getState().hydrate()
+    useExperimentalStore.getState().setBirthdaysEnabled('account-b', true)
+    useExperimentalStore.getState().setNotesEnabled('account-a', false)
+    expect(localStorage.getItem(key)).toBe('[]')
+    expect(localStorage.getItem(birthdaysKey)).toBe('["account-b"]')
+  })
+
+  it.each(['not-json', 'true', '{}', '[true]', '["account-a", null]', '[""]'])('fails closed for malformed Birthdays storage %s', (value) => {
+    localStorage.setItem(birthdaysKey, value)
+    localStorage.setItem(key, '["account-a"]')
+    expect(isBirthdaysEnabledFor('account-a')).toBe(false)
+    expect(useExperimentalStore.getState()).toMatchObject({ hydrated: true, notesAccounts: ['account-a'], birthdayAccounts: [] })
+  })
+
+  it('keeps Birthdays off when storage cannot be read, and does not claim a failed write succeeded', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
+    expect(isBirthdaysEnabledFor('account-a')).toBe(false)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked') })
+    expect(() => useExperimentalStore.getState().setBirthdaysEnabled('account-a', true)).toThrow()
+    expect(isBirthdaysEnabledFor('account-a')).toBe(false)
+  })
+
+  it('keeps the planning view off and its disposition non-destructive by default, per account', () => {
+    useExperimentalStore.getState().hydrate()
+    const state = () => useExperimentalStore.getState()
+    expect(state().planningAccounts).toEqual([])
+    expect(planningDispositionFor(state(), 'account-a')).toBe('label')
+    state().setPlanningEnabled('account-a', true)
+    state().setPlanningDisposition('account-a', 'delete')
+    useExperimentalStore.setState({ hydrated: false, planningAccounts: [], planningDispositions: {} })
+    state().hydrate()
+    expect(state().planningAccounts).toEqual(['account-a'])
+    expect(planningDispositionFor(state(), 'account-a')).toBe('delete')
+    expect(planningDispositionFor(state(), 'account-b')).toBe('label')
+    expect(state().notesAccounts).toEqual([])
+  })
+
+  it.each(['not-json', '[]', '{"account-a":"purge"}', '{"account-a":1}'])('falls back to labelling for malformed disposition storage %s', (value) => {
+    localStorage.setItem('silentsuite-experimental-planning-disposition-v1', value)
+    useExperimentalStore.getState().hydrate()
+    expect(planningDispositionFor(useExperimentalStore.getState(), 'account-a')).toBe('label')
+  })
+
+  it('keeps the planning event length per account, 30 minutes by default, and refuses invalid lengths', () => {
+    useExperimentalStore.getState().hydrate()
+    const state = () => useExperimentalStore.getState()
+    expect(planningDurationFor(state(), 'account-a')).toBe(30)
+    state().setPlanningDuration('account-a', 45)
+    for (const bad of [0, 4, 1441, 12.5, Number.NaN]) state().setPlanningDuration('account-a', bad)
+    useExperimentalStore.setState({ hydrated: false, planningDurations: {} })
+    state().hydrate()
+    expect(planningDurationFor(state(), 'account-a')).toBe(45)
+    expect(planningDurationFor(state(), 'account-b')).toBe(30)
+  })
+
+  it.each(['not-json', '[]', '{"account-a":0}', '{"account-a":"60"}', '{"account-a":2000}'])('falls back to 30 minutes for malformed length storage %s', (value) => {
+    localStorage.setItem('silentsuite-experimental-planning-duration-v1', value)
+    useExperimentalStore.getState().hydrate()
+    expect(planningDurationFor(useExperimentalStore.getState(), 'account-a')).toBe(30)
   })
 })

@@ -9,8 +9,8 @@ import json
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-CURRENT_RELEASE_VERSION = "0.5.17-beta"
-CURRENT_ANDROID_VERSION_CODE = 31
+CURRENT_RELEASE_VERSION = "0.5.23-beta"
+CURRENT_ANDROID_VERSION_CODE = 40
 
 PACKAGE_JSON_PATHS = [
     "package.json",
@@ -18,7 +18,6 @@ PACKAGE_JSON_PATHS = [
     "apps/docs/package.json",
     "packages/core/package.json",
     "packages/ui/package.json",
-    "packages/config/package.json",
 ]
 
 

@@ -1,16 +1,16 @@
 services:
   postgres:
-    # PostgreSQL 16.9-alpine, pinned to its immutable multi-platform OCI index
+    # PostgreSQL 16.16-alpine, pinned to its immutable multi-platform OCI index
     # digest rather than the tag. The tag is how the image was found once; the
     # digest is what runs. This container holds the database password and every
     # account and sync row, so "restart the version you have" has to mean the
     # same bytes — a republished or compromised tag must not be able to change
     # them under an unchanged SilentSuite release.
     #
-    # Source: docker.io/library/postgres:16.9-alpine
-    #   linux/amd64    sha256:b441677c946de564fe88ae4245ba80fe84a69485b22bf560e9c7c3710cd5e21d
-    #   linux/arm64/v8 sha256:a833a42d2f60170d90d8fb46b99e80f29b083a173c85ffd1e7e366730dc5529c
-    image: postgres@sha256:7c688148e5e156d0e86df7ba8ae5a05a2386aaec1e2ad8e6d11bdf10504b1fb7
+    # Source: docker.io/library/postgres:16.16-alpine
+    #   linux/amd64    sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
+    #   linux/arm64/v8 sha256:40e58641410e030f5769096bca8372f68f243e1859c8ecdf11f227da390d514d
+    image: postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
     container_name: silentsuite-postgres
     restart: unless-stopped
     expose:
@@ -52,15 +52,24 @@ services:
       SUPER_USER: ${SUPER_USER:-admin}
       SUPER_PASS: ${SUPER_PASS}
       # Open registration toggle. "true" blocks new signups (use after the
-      # operator's admin account is registered). Default "false" allows signup.
+      # operator's first account is registered). Default "false" allows signup.
       ETEBASE_DISABLE_SIGNUP: ${ETEBASE_DISABLE_SIGNUP:-false}
-      # One-time first-admin signup token. When set, the first signup must use
+      # One-time first-signup token. When set, the first signup must use
       # https://YOUR_DOMAIN/?bootstrap_token=TOKEN as the server URL.
       ETEBASE_BOOTSTRAP_ADMIN_TOKEN: ${ETEBASE_BOOTSTRAP_ADMIN_TOKEN:-}
       # Hide the advanced Django admin panel unless explicitly re-enabled.
       ETEBASE_DISABLE_DJANGO_ADMIN: ${ETEBASE_DISABLE_DJANGO_ADMIN:-true}
-      # Only these reverse proxy IPs may set X-Forwarded-* headers.
+      # Only these reverse proxy IPs may set X-Forwarded-* headers. The entry
+      # "docker-gateway" trusts this network's gateway, which is where a proxy
+      # on the host comes from through the 127.0.0.1 port above. install.sh
+      # writes it; drop it if the port is ever published beyond 127.0.0.1.
       TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-127.0.0.1}
+      # Largest accepted request body in bytes for sign-up, login and password
+      # change (65536 to 1073741824), and for the app's other sync API requests
+      # such as sync batches and attachment uploads (1048576 to 1073741824).
+      # Neither covers the installation-owner login or the Django admin panel.
+      ETEBASE_MAX_AUTH_REQUEST_BYTES: ${ETEBASE_MAX_AUTH_REQUEST_BYTES:-65536}
+      ETEBASE_MAX_REQUEST_BYTES: ${ETEBASE_MAX_REQUEST_BYTES:-67108864}
     volumes:
       - server_data:/data
       - ./success.html:/app/etebase_server/templates/success.html:ro

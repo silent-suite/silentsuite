@@ -13,7 +13,6 @@ on:
       - 'contracts/self-host-server-image.schema.json'
       - 'contracts/umbrel-images.schema.json'
       - 'scripts/umbrel_release_contract.py'
-      - 'docs/self-hosting/**'
       - 'apps/docs/self-hosting/**'
       - 'scripts/build-self-host-bundle.py'
       - 'scripts/verify-self-host-bundle.py'
@@ -28,6 +27,8 @@ on:
       - 'scripts/umbrella_release_contract.py'
       - 'scripts/check-server-image-dependencies.py'
       - 'scripts/lock-server-requirements.py'
+      - 'scripts/pip-audit-requirements.in'
+      - 'scripts/pip-audit-requirements.txt'
       - 'scripts/stage-bridge-release-assets.sh'
       - 'tests/test_self_host_*.py'
       - 'tests/fixtures/self-host-backup/**'
@@ -37,13 +38,13 @@ on:
       - 'tests/test_umbrella_release_*.py'
       - 'tests/test_server_image_verifier.py'
       - 'tests/test_reusable_workflow_caller_permissions.py'
-      - 'tests/test_annual_cutover_admission_preflight.py'
       # Any checked-in workflow can be, or become, a local reusable caller or
       # callee, so the caller/callee permission-subset contract this job runs
       # is only truthfully enforced by watching the whole directory. This also
       # subsumes the release-controller/android/bridge/server-image/readiness
       # entries this replaced.
       - '.github/workflows/**'
+      - '.github/trivy/**'
   pull_request:
     branches: [main]
     paths:
@@ -56,7 +57,6 @@ on:
       - 'contracts/self-host-server-image.schema.json'
       - 'contracts/umbrel-images.schema.json'
       - 'scripts/umbrel_release_contract.py'
-      - 'docs/self-hosting/**'
       - 'apps/docs/self-hosting/**'
       - 'scripts/build-self-host-bundle.py'
       - 'scripts/verify-self-host-bundle.py'
@@ -71,6 +71,8 @@ on:
       - 'scripts/umbrella_release_contract.py'
       - 'scripts/check-server-image-dependencies.py'
       - 'scripts/lock-server-requirements.py'
+      - 'scripts/pip-audit-requirements.in'
+      - 'scripts/pip-audit-requirements.txt'
       - 'scripts/stage-bridge-release-assets.sh'
       - 'tests/test_self_host_*.py'
       - 'tests/fixtures/self-host-backup/**'
@@ -80,19 +82,98 @@ on:
       - 'tests/test_umbrella_release_*.py'
       - 'tests/test_server_image_verifier.py'
       - 'tests/test_reusable_workflow_caller_permissions.py'
-      - 'tests/test_annual_cutover_admission_preflight.py'
       # Any checked-in workflow can be, or become, a local reusable caller or
       # callee, so the caller/callee permission-subset contract this job runs
       # is only truthfully enforced by watching the whole directory. This also
       # subsumes the release-controller/android/bridge/server-image/readiness
       # entries this replaced.
       - '.github/workflows/**'
+      - '.github/trivy/**'
+  # Manual run of the full suite on an exact commit, for example a deploy
+  # candidate whose own merge touched none of the paths above.
+  workflow_dispatch:
 
 concurrency:
   group: ci-server-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  authorization-http:
+    name: Isolated Sync HTTP Authorization
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      AUTH_CONTAINER: authorization-http-${{ github.run_id }}-${{ github.run_attempt }}
+      AUTH_IMAGE: silentsuite-authorization:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      # Pulls and hash-locked dependency downloads happen during this build,
+      # before the network-isolated test container is created.
+      - name: Build the existing server image
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          docker build --platform linux/amd64 --file Dockerfile.server \
+            --build-arg "VCS_REF=$CANDIDATE_SHA" --tag "$AUTH_IMAGE" .
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$AUTH_IMAGE")" = "$CANDIDATE_SHA"
+          echo "commit=$CANDIDATE_SHA"
+          docker image inspect --format 'image={{.Id}}' "$AUTH_IMAGE"
+
+      - name: Create and verify the isolated container
+        run: |
+          docker create --name "$AUTH_CONTAINER" --platform linux/amd64 \
+            --network none --user 65532:65532 --cap-drop ALL \
+            --security-opt no-new-privileges --read-only \
+            --memory 512m --cpus 1 --pids-limit 128 \
+            --tmpfs /data:rw,nosuid,nodev,noexec,size=64m,uid=65532,gid=65532,mode=0700 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m,uid=65532,gid=65532,mode=0700 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/server/tests/security-http,target=/harness,readonly" \
+            --entrypoint python3 "$AUTH_IMAGE" -B /harness/run.py > /dev/null
+          docker inspect "$AUTH_CONTAINER" | jq -e '
+            .[0] |
+            .HostConfig.NetworkMode == "none" and
+            .Config.User == "65532:65532" and
+            .HostConfig.ReadonlyRootfs == true and
+            .HostConfig.Privileged == false and
+            .HostConfig.CapDrop == ["ALL"] and
+            (.HostConfig.SecurityOpt | index("no-new-privileges") != null) and
+            .HostConfig.Memory == 536870912 and
+            .HostConfig.NanoCpus == 1000000000 and
+            .HostConfig.PidsLimit == 128 and
+            ((.HostConfig.PortBindings // {}) | length == 0) and
+            (.HostConfig.Tmpfs | keys == ["/data", "/tmp"]) and
+            ([.Mounts[] | select(.Type == "bind")] | length == 1) and
+            all(.Mounts[];
+              (.Type == "bind" and .Destination == "/harness" and .RW == false) or
+              (.Type == "tmpfs" and (.Destination == "/data" or .Destination == "/tmp")))
+          ' > /dev/null
+
+      - name: Run the HTTP authorization matrix
+        run: |
+          timeout --signal=TERM 90s docker start --attach "$AUTH_CONTAINER"
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$AUTH_CONTAINER")" = 0
+
+      - name: Destroy the container and its tmpfs
+        if: always()
+        run: |
+          remaining=$(docker container ls --all --filter "name=^/${AUTH_CONTAINER}$" --format '{{.Names}}')
+          if [ -n "$remaining" ]; then
+            docker rm --force --volumes "$AUTH_CONTAINER" > /dev/null
+          fi
+          remaining=$(docker container ls --all --filter "name=^/${AUTH_CONTAINER}$" --format '{{.Names}}')
+          if [ -n "$remaining" ]; then
+            echo 'FAIL teardown.container-present'
+            exit 1
+          fi
+          echo 'PASS teardown.container-absent'
+
   test-server:
     name: Server Tests & Lint
     runs-on: ubuntu-latest
@@ -149,6 +230,7 @@ jobs:
             etebase_server/fastapi/test_collection_route_contracts.py \
             etebase_server/fastapi/test_item_list_queryset.py \
             etebase_server/fastapi/test_authentication.py \
+            etebase_server/fastapi/test_request_body_limits.py \
             -v --tb=short
 
       - name: Verify Docker secret exclusions
@@ -166,6 +248,102 @@ jobs:
       - name: Run tests
         working-directory: server
         run: python -m pytest etebase_server/ -v --tb=short
+
+      # Dependency audit of both Python locks. The audit tool is hash-locked
+      # separately and installed into its own virtualenv so the test environment
+      # stays untouched. Each audit step fails on pip-audit's own exit status;
+      # a nonzero exit means vulnerabilities or an audit error, and its log says
+      # which. These steps run from the repository root.
+      - name: Install the hash-locked audit tool into an isolated virtualenv
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/pip" install --require-hashes --only-binary=:all: -r scripts/pip-audit-requirements.txt
+
+      - name: Audit the runtime lock
+        if: ${{ !cancelled() }}
+        run: |
+          rm -f "$RUNNER_TEMP/runtime-audit.json"
+          "$RUNNER_TEMP/audit/bin/pip-audit" -r server/requirements.txt --require-hashes --disable-pip --strict \
+            -s osv -f json -o "$RUNNER_TEMP/runtime-audit.json" --progress-spinner off
+
+      - name: Audit the development lock
+        if: ${{ !cancelled() }}
+        run: |
+          rm -f "$RUNNER_TEMP/dev-audit.json"
+          "$RUNNER_TEMP/audit/bin/pip-audit" -r server/requirements-dev.txt --no-deps --disable-pip --strict \
+            -s osv -f json -o "$RUNNER_TEMP/dev-audit.json" --progress-spinner off
+
+      - name: Print the audited dependency inventories and vulnerability IDs
+        if: ${{ !cancelled() }}
+        run: |
+          for report in "$RUNNER_TEMP/runtime-audit.json" "$RUNNER_TEMP/dev-audit.json"; do
+            echo "== $(basename "$report")"
+            if [ -f "$report" ]; then
+              jq -r '.dependencies[] | "\(.name)==\(.version // ("SKIPPED " + (.skip_reason // ""))) \([.vulns[]?.id] | join(","))"' "$report"
+            else
+              echo "no report was produced"
+            fi
+          done
+
+  test-server-postgres:
+    name: Server Tests (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    # A throwaway PostgreSQL for tests that need real row and advisory locks (pytest marker
+    # postgres_only). Same pinned image as the self-host stack (16.16-alpine). The password is a
+    # fixed test value for this job-local container only.
+    services:
+      postgres:
+        image: postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e
+        env:
+          POSTGRES_DB: etebase_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DJANGO_SETTINGS_MODULE: etebase_server.postgres_test_settings
+      ETEBASE_TEST_POSTGRES_DB: etebase_test
+      ETEBASE_TEST_POSTGRES_USER: postgres
+      ETEBASE_TEST_POSTGRES_PASSWORD: ci-test-only
+      ETEBASE_TEST_POSTGRES_HOST: 127.0.0.1
+      ETEBASE_TEST_POSTGRES_PORT: "5432"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        working-directory: server
+        run: |
+          python -m pip install --upgrade pip
+          pip install --require-hashes --only-binary=:all: -r requirements.txt
+          pip install -r requirements-dev.txt
+
+      # Exit code 5 means no test carries the marker yet; that is not a failure.
+      - name: Run PostgreSQL-only tests
+        working-directory: server
+        run: |
+          set +e
+          python -m pytest etebase_server/ -m postgres_only -v --tb=short
+          status=$?
+          if [ "$status" -eq 5 ]; then echo "No postgres_only tests collected."; exit 0; fi
+          exit "$status"
 
   self-host-contracts:
     name: Self-Host Release Contracts
@@ -206,9 +384,6 @@ jobs:
       - name: Check reusable-workflow caller/callee permission subsets
         run: python -m pytest -q tests/test_reusable_workflow_caller_permissions.py
 
-      - name: Check the annual Stage B cutover admission preflight and outcome contract
-        run: python -m pytest -q tests/test_annual_cutover_admission_preflight.py
-
       - name: Verify the effective self-host Compose configuration
         run: scripts/self-host-compose-effective-check.sh
 
@@ -230,11 +405,6 @@ jobs:
             scripts/umbrel-candidate-smoke.sh; do
             bash -n "$script"
           done
-
-      # Runs the real add-on setup/update/remove/build scripts against isolated
-      # fixtures with stubbed docker, caddy and systemctl, and builds the .deb.
-      - name: Run the Libre Workspace add-on lifecycle tests
-        run: integrations/libre-workspace/tests/lifecycle.test.sh
 
       - name: Compile the release control-plane Python helpers
         run: |
@@ -302,9 +472,13 @@ jobs:
           - platform: linux/amd64
             arch: amd64
             runner: ubuntu-24.04
+            trivy_asset: trivy_0.76.2_Linux-64bit.tar.gz
+            trivy_sha256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
           - platform: linux/arm64
             arch: arm64
             runner: ubuntu-24.04-arm
+            trivy_asset: trivy_0.76.2_Linux-ARM64.tar.gz
+            trivy_sha256: ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
 
     steps:
       - name: Checkout
@@ -319,6 +493,7 @@ jobs:
       # This is the same image content the release workflow publishes, built and
       # smoked here before any tag exists.
       - name: Build the server image for ${{ matrix.platform }}
+        id: build
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
@@ -350,3 +525,52 @@ jobs:
             --image "silentsuite-server:ci-${{ matrix.arch }}" \
             --platform "${{ matrix.platform }}" \
             --expect-revision "${{ github.sha }}"
+
+      # Vulnerability audit of the image built above. Trivy is fetched from its
+      # release and checked against this lane's literal digest. One scan writes a
+      # full-severity inventory; every finding is printed, installed Python
+      # coverage is compared with the image's own metadata, and the HIGH/CRITICAL
+      # gate reads the same report. Only the gate reads the reviewed, expiring
+      # exceptions in .github/trivy/server-image-exceptions.yaml. Each step fails
+      # on the tool's own exit status.
+      - name: Install Trivy v0.76.2 (digest-checked)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-bin"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/${{ matrix.trivy_asset }}" \
+            "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/${{ matrix.trivy_asset }}"
+          echo "${{ matrix.trivy_sha256 }}  $RUNNER_TEMP/${{ matrix.trivy_asset }}" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/${{ matrix.trivy_asset }}" -C "$RUNNER_TEMP/trivy-bin" trivy
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+
+      - name: Scan the built image (all severities, OS and library packages)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          rm -f "$RUNNER_TEMP/trivy-image.json" "$RUNNER_TEMP/server-image.tar"
+          docker save "silentsuite-server:ci-${{ matrix.arch }}" -o "$RUNNER_TEMP/server-image.tar"
+          trivy image --input "$RUNNER_TEMP/server-image.tar" --scanners vuln --pkg-types os,library \
+            --list-all-pkgs --format json --output "$RUNNER_TEMP/trivy-image.json" \
+            --ignorefile "" --cache-dir "$RUNNER_TEMP/trivy-cache"
+
+      - name: Print every image finding
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: trivy convert --format table --ignorefile "" "$RUNNER_TEMP/trivy-image.json"
+
+      - name: Prove the scan covered the installed Python distributions and OS packages
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          report="$RUNNER_TEMP/trivy-image.json"
+          jq -e '.Metadata.OS.Family == "alpine" and any(.Results[]?; .Class == "os-pkgs" and ((.Packages // []) | length > 0))' "$report" > /dev/null
+          docker run --rm --network none --entrypoint python3 "silentsuite-server:ci-${{ matrix.arch }}" -I -c '
+          import importlib.metadata, re
+          names = {re.sub(r"[-_.]+", "-", d.metadata["Name"]).lower() + "==" + d.version for d in importlib.metadata.distributions()}
+          print("\n".join(sorted(names)))
+          ' > "$RUNNER_TEMP/image-installed.txt"
+          jq -r '[.Results[]? | select(.Class == "lang-pkgs" and .Type == "python-pkg") | .Packages[]? | ((.Name | ascii_downcase | gsub("[-_.]+"; "-")) + "==" + .Version)] | unique[]' "$report" > "$RUNNER_TEMP/trivy-installed.txt"
+          test -s "$RUNNER_TEMP/image-installed.txt"
+          diff -u "$RUNNER_TEMP/image-installed.txt" "$RUNNER_TEMP/trivy-installed.txt"
+          echo "installed Python distributions covered: $(wc -l < "$RUNNER_TEMP/image-installed.txt")"
+
+      - name: HIGH/CRITICAL image vulnerability gate
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: trivy convert --format table --severity HIGH,CRITICAL --exit-code 1 --ignorefile .github/trivy/server-image-exceptions.yaml "$RUNNER_TEMP/trivy-image.json"

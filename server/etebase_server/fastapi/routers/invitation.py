@@ -16,8 +16,9 @@ from ..utils import (
     PERMISSIONS_READWRITE,
     BaseModel,
     Context,
+    clamp_list_limit,
     get_object_or_404,
-    get_user_username_email_kwargs,
+    get_user_by_username_or_email,
     is_collection_admin,
     permission_responses,
 )
@@ -105,6 +106,7 @@ def list_common(
     limit: int,
 ) -> InvitationListResponse:
     queryset = queryset.order_by("id")
+    limit = clamp_list_limit(limit)
 
     if iterator is not None:
         iterator_obj = get_object_or_404(queryset, uid=iterator)
@@ -166,9 +168,13 @@ def incoming_accept(
     data: CollectionInvitationAcceptIn,
     queryset: InvitationQuerySet = Depends(get_incoming_queryset),
 ):
-    invitation = get_object_or_404(queryset, uid=invitation_uid)
+    invitation = get_object_or_404(queryset.select_related("fromMember__collection"), uid=invitation_uid)
 
-    with transaction.atomic():
+    with models.stoken_write_transaction():
+        # Removal takes the same collection lock. Re-read after acquiring it:
+        # an invitation loaded before removal must not recreate membership.
+        models.Collection.objects.select_for_update().get(pk=invitation.collection.pk)
+        invitation = get_object_or_404(queryset.select_related("fromMember__collection"), pk=invitation.pk)
         user = invitation.user
         if invitation.collection.members.filter(user=user).exists():
             raise HttpError(
@@ -192,7 +198,15 @@ def incoming_accept(
 
         models.CollectionMemberRemoved.objects.filter(user=invitation.user, collection=invitation.collection).delete()
 
-        invitation.delete()
+        models.CollectionInvitation.objects.filter(user=user, fromMember__collection=invitation.collection).delete()
+
+
+def get_user_or_404(request: Request, username: str) -> UserType:
+    user_queryset = get_user_queryset(User.objects.all(), CallbackContext(request.path_params))
+    try:
+        return get_user_by_username_or_email(user_queryset, username)
+    except User.DoesNotExist as e:
+        raise HttpError("does_not_exist", str(e), status_code=status.HTTP_404_NOT_FOUND)
 
 
 @invitation_outgoing_router.post("/", status_code=status.HTTP_201_CREATED, dependencies=PERMISSIONS_READWRITE)
@@ -202,8 +216,7 @@ def outgoing_create(
     user: UserType = Depends(get_authenticated_user),
 ):
     collection = get_object_or_404(models.Collection.objects, uid=data.collection)
-    kwargs = get_user_username_email_kwargs(data.username)
-    to_user = get_object_or_404(get_user_queryset(User.objects.all(), CallbackContext(request.path_params)), **kwargs)
+    to_user = get_user_or_404(request, data.username)
 
     context = Context(user, None)
     data.validate_db(context)
@@ -255,7 +268,6 @@ def outgoing_fetch_user_profile(
     request: Request,
     user: UserType = Depends(get_authenticated_user),
 ):
-    kwargs = get_user_username_email_kwargs(username)
-    user = get_object_or_404(get_user_queryset(User.objects.all(), CallbackContext(request.path_params)), **kwargs)
+    user = get_user_or_404(request, username)
     user_info = get_object_or_404(models.UserInfo.objects.all(), owner=user)
     return MsgpackResponse(UserInfoOut.from_orm(user_info))

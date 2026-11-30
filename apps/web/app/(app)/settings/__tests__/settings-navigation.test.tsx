@@ -1,22 +1,40 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import SettingsLayout from '../layout'
+import SettingsLayout, { metadata } from '../layout'
 import SettingsPage from '../page'
 
 const state = vi.hoisted(() => ({
   pathname: '/settings',
   selfHosted: false,
+  isAdmin: false,
   redirect: vi.fn(),
+  replace: vi.fn(),
+  wide: false,
+  listeners: new Set<() => void>(),
 }))
 
 vi.mock('next/navigation', () => ({
   usePathname: () => state.pathname,
   redirect: state.redirect,
+  useRouter: () => ({ replace: state.replace }),
 }))
+
+function setViewportWide(wide: boolean) {
+  state.wide = wide
+  state.listeners.forEach((listener) => listener())
+}
 vi.mock('@/app/lib/self-hosted', () => ({
   get isSelfHosted() {
     return state.selfHosted
   },
+}))
+
+vi.mock('@/app/stores/use-auth-store', () => ({
+  useAuthStore: (selector: (value: { user: { isAdmin: boolean } }) => unknown) => selector({ user: { isAdmin: state.isAdmin } }),
+}))
+
+vi.mock('@/app/components/OnboardingChecklist', () => ({
+  OnboardingChecklistAt: ({ width }: { width: string }) => <div data-testid="onboarding-checklist">{width}</div>,
 }))
 
 const hostedLinks = [
@@ -29,6 +47,7 @@ const hostedLinks = [
   ['Mobile app', '/settings/mobile', 'Android install options'],
   ['Desktop bridge', '/settings/desktop', 'Use desktop calendar clients'],
   ['Experimental', '/settings/experimental', 'Optional features in development'],
+  ['Report a problem', '/settings/report', 'Problems & feature requests'],
 ]
 
 function settingsNav() {
@@ -52,10 +71,49 @@ describe('settings navigation', () => {
   beforeEach(() => {
     state.pathname = '/settings'
     state.selfHosted = false
+    state.isAdmin = false
     state.redirect.mockClear()
+    state.replace.mockClear()
+    state.wide = false
+    state.listeners.clear()
+    window.matchMedia = vi.fn((query: string) => ({
+      get matches() {
+        return query === '(min-width: 1024px)' && state.wide
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => state.listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => state.listeners.delete(listener),
+    })) as unknown as typeof window.matchMedia
   })
 
-  it('renders /settings as a grouped overview instead of redirecting', () => {
+  it('opens Account straight away when the settings rail is visible', () => {
+    state.wide = true
+    render(
+      <SettingsLayout>
+        <SettingsPage />
+      </SettingsLayout>,
+    )
+
+    expect(state.replace).toHaveBeenCalledWith('/settings/account')
+    expect(settingsNav().parentElement).toHaveClass('lg:hidden')
+  })
+
+  it('keeps the overview list below lg and opens Account if the window widens', () => {
+    const view = render(
+      <SettingsLayout>
+        <SettingsPage />
+      </SettingsLayout>,
+    )
+    expect(state.replace).not.toHaveBeenCalled()
+
+    act(() => setViewportWide(true))
+    expect(state.replace).toHaveBeenCalledWith('/settings/account')
+
+    view.unmount()
+    expect(state.listeners.size).toBe(0)
+  })
+
+  it('renders /settings as a grouped overview on narrow screens', () => {
     render(
       <SettingsLayout>
         <SettingsPage />
@@ -68,6 +126,7 @@ describe('settings navigation', () => {
       'Data',
       'Get the apps',
       'Advanced',
+      'Help',
     ])
     const links = navLinks()
     expect(links.map((link) => link.getAttribute('href'))).toEqual(hostedLinks.map(([, href]) => href))
@@ -81,6 +140,19 @@ describe('settings navigation', () => {
     })
   })
 
+  it('opens the overview with the phone-width onboarding checklist', () => {
+    render(<SettingsPage />)
+    const checklist = screen.getByTestId('onboarding-checklist')
+    expect(checklist).toHaveTextContent('below-md')
+    expect(checklist.parentElement).toBe(settingsNav().parentElement)
+    expect(checklist.parentElement?.firstElementChild).toBe(checklist)
+  })
+
+  it('leaves the onboarding checklist off settings detail routes', () => {
+    renderDetail('/settings/account')
+    expect(screen.queryByTestId('onboarding-checklist')).toBeNull()
+  })
+
   it('does not duplicate a rail or back link on the overview', () => {
     render(
       <SettingsLayout>
@@ -89,20 +161,60 @@ describe('settings navigation', () => {
     )
 
     expect(screen.getAllByRole('navigation', { name: 'Settings' })).toHaveLength(1)
-    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).not.toHaveClass('sr-only')
+    // The app header holds the page's one h1; the settings title is an h2.
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
+    expect(screen.getByRole('heading', { level: 2, name: 'Settings' })).not.toHaveClass('sr-only')
     expect(document.querySelector('a[href="/settings"]')).toBeNull()
+  })
+
+  it('gives every settings route the Settings document title', () => {
+    expect(metadata.title).toBe('Settings | SilentSuite')
+  })
+
+  it('adds no h1 on detail routes', () => {
+    renderDetail('/settings/account')
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
   })
 
   it('omits Subscription from the overview and the rail when self-hosted', () => {
     state.selfHosted = true
     const view = render(<SettingsPage />)
     expect(navLinks().map((link) => link.getAttribute('href'))).not.toContain('/settings/subscription')
-    expect(navLinks()).toHaveLength(hostedLinks.length - 1)
+    // Self-hosted users are admins, so the overview adds the Admin link.
+    expect(navLinks()).toHaveLength(hostedLinks.length)
     view.unmount()
 
     renderDetail('/settings/account')
     expect(navLinks().map((link) => link.getAttribute('href'))).not.toContain('/settings/subscription')
     expect(navLinks()).toHaveLength(hostedLinks.length - 1)
+  })
+
+  // The desktop sidebar holds the Admin link; below md the sidebar is hidden, so the
+  // phone-width settings overview carries it instead.
+  it('lists Admin last in the overview for hosted admins only', () => {
+    const view = render(<SettingsPage />)
+    expect(within(settingsNav()).queryByRole('link', { name: /^Admin/ })).toBeNull()
+    view.unmount()
+
+    state.isAdmin = true
+    render(<SettingsPage />)
+    const admin = within(settingsNav()).getByRole('link', { name: /^Admin/ })
+    expect(admin).toHaveAttribute('href', '/admin')
+    expect(admin).toHaveClass('min-h-11')
+    expect(navLinks().at(-1)).toBe(admin)
+    expect(settingsNav().parentElement).toHaveClass('lg:hidden')
+  })
+
+  it('lists Admin in the overview for self-hosted users', () => {
+    state.selfHosted = true
+    render(<SettingsPage />)
+    expect(within(settingsNav()).getByRole('link', { name: /^Admin/ })).toHaveAttribute('href', '/admin')
+  })
+
+  it('keeps Admin out of the desktop rail, where the sidebar already links it', () => {
+    state.isAdmin = true
+    renderDetail('/settings/account')
+    expect(navLinks().map((link) => link.getAttribute('href'))).not.toContain('/admin')
   })
 
   it('shows a desktop-only grouped rail with the current page marked on detail routes', () => {
@@ -114,6 +226,18 @@ describe('settings navigation', () => {
     expect(within(nav).getByRole('link', { name: 'Security' })).toHaveAttribute('aria-current', 'page')
     expect(within(nav).getAllByRole('link').filter((link) => link.hasAttribute('aria-current'))).toHaveLength(1)
     expect(screen.queryByRole('tab')).not.toBeInTheDocument()
+  })
+
+  it('offers Report a problem in the overview and the rail, also when self-hosted', () => {
+    state.selfHosted = true
+    const view = render(<SettingsPage />)
+    expect(within(settingsNav()).getByRole('link', { name: /^Report a problem/ })).toHaveAttribute('href', '/settings/report')
+    view.unmount()
+
+    renderDetail('/settings/report')
+    const report = within(settingsNav()).getByRole('link', { name: 'Report a problem' })
+    expect(report).toHaveAttribute('href', '/settings/report')
+    expect(report).toHaveAttribute('aria-current', 'page')
   })
 
   it('marks nested paths active only on whole path segments', () => {

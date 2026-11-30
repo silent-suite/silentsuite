@@ -1,14 +1,20 @@
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { NextIntlClientProvider } from 'next-intl'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NotesPage from '../page'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import itMessages from '../../../../messages/it.json'
 import type { Note } from '@silentsuite/core'
 import type { Notebook } from '@/app/stores/use-notebook-store'
 import type { StoredNote } from '@/app/stores/use-note-store'
 import { useSidebarStore } from '@/app/stores/use-sidebar-store'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
+import { NoteNotCreatedError } from '@/app/lib/note-not-created'
+import { useToastStore } from '@/app/stores/use-toast-store'
+import { clearNotePreviewVerdict } from '@/app/lib/note-preview-verdict'
+import { OkWorker } from './probe-test-workers'
 
 vi.mock('@/app/stores/use-etebase-store', () => ({
   useEtebaseStore: (selector: (state: typeof storeMock.etebaseState) => unknown) => selector(storeMock.etebaseState),
@@ -31,6 +37,7 @@ const storeMock = vi.hoisted(() => ({
     updateNote: vi.fn(),
     deleteNote: vi.fn(),
     moveNote: vi.fn(),
+    saveNoteCopy: vi.fn(),
     canWriteNote: (note: Note) => {
       const notebook = storeMock.notebookState.lists.find((list) => list.id === note.notebookId)
       return notebook?.accessLevel === 1 || notebook?.accessLevel === 2
@@ -51,7 +58,16 @@ vi.mock('@/app/stores/use-note-store', () => ({
   observeNoteCustody: async () => {},
   proveNoteBase: async () => false,
   registerNoteEditor: () => () => {},
+  noteEditorStateChanged: () => {},
   releaseNoteObligation: () => {},
+  // Held text and closing saves are covered by the rendered #744 editor test.
+  getHeldNoteDraft: () => undefined,
+  holdNoteDraft: () => {},
+  releaseHeldNoteDraft: () => {},
+  beginClosingNoteSave: () => {},
+  endClosingNoteSave: () => {},
+  getNoteCopyInFlight: () => undefined,
+  readNewerNoteVersion: async () => ({ kind: 'unknown' }),
 }))
 
 vi.mock('@/app/stores/use-notebook-store', async (importOriginal) => ({
@@ -136,6 +152,14 @@ function loaded(notes: Note[], lists: Notebook[] = [NOTEBOOK]) {
 
 const hasSkeleton = () => document.querySelector('.skeleton-shimmer') !== null
 
+/** The body field of the open note. The page loads its editor with next/dynamic, so wait for that import. */
+async function noteBody() {
+  await act(async () => {
+    await import('../MarkdownEditor')
+  })
+  return screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Note body' })
+}
+
 describe('NotesPage loading skeleton (#747)', () => {
   beforeEach(() => {
     useExperimentalStore.setState({ hydrated: true, notesAccounts: ['notes-test-account'] })
@@ -194,6 +218,9 @@ describe('NotesPage loading skeleton (#747)', () => {
 
 describe('NotesPage', () => {
   beforeEach(() => {
+    // jsdom has no Worker: the preview's time-budget worker answers ok at once.
+    vi.stubGlobal('Worker', OkWorker)
+    clearNotePreviewVerdict()
     localStorage.clear()
     useExperimentalStore.setState({ hydrated: true, notesAccounts: ['notes-test-account'] })
     storeMock.noteState.isLoading = true
@@ -211,6 +238,7 @@ describe('NotesPage', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
   it('shows a loading skeleton and disables creation until notebooks are loaded', () => {
@@ -223,6 +251,8 @@ describe('NotesPage', () => {
     useExperimentalStore.setState({ notesAccounts: [] })
     loaded([note('existing')])
     renderWithIntl(<NotesPage />)
+    expect(screen.getByRole('heading', { name: 'Notes is experimental' })).toBeInTheDocument()
+    expect(screen.getByText(/Enable Notes in Settings to use encrypted Markdown notes/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open Experimental settings' })).toHaveAttribute('href', '/settings/experimental')
     expect(screen.queryByRole('button', { name: 'New note' })).not.toBeInTheDocument()
     expect(storeMock.noteState.createNote).not.toHaveBeenCalled()
@@ -230,6 +260,62 @@ describe('NotesPage', () => {
     expect(storeMock.noteState.deleteNote).not.toHaveBeenCalled()
     act(() => useExperimentalStore.getState().setNotesEnabled('notes-test-account', true))
     expect(screen.getByRole('button', { name: /existing/ })).toBeInTheDocument()
+  })
+
+  it('shows the not-enabled panel in Italian when that catalog is chosen', () => {
+    useExperimentalStore.setState({ notesAccounts: [] })
+    loaded([note('existing')])
+    render(
+      <NextIntlClientProvider locale="it" messages={itMessages}>
+        <NotesPage />
+      </NextIntlClientProvider>,
+    )
+    expect(screen.getByRole('heading', { name: 'Le note sono una funzione sperimentale' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Apri le impostazioni sperimentali' })).toHaveAttribute('href', '/settings/experimental')
+    expect(screen.queryByText('Open Experimental settings')).not.toBeInTheDocument()
+  })
+
+  it('explains a refused save and offers the copy and the newer version in Italian', async () => {
+    vi.useFakeTimers()
+    storeMock.noteState.updateNote.mockImplementation(async (_id: string, _patch: unknown, capture?: { onRefused?: (reason?: 'changed') => void }) => {
+      capture?.onRefused?.('changed')
+      return false
+    })
+    loaded([note('note-1', { title: 'Originale', content: 'testo' })])
+    render(
+      <NextIntlClientProvider locale="it" messages={itMessages}>
+        <NotesPage />
+      </NextIntlClientProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Originale/ }))
+    await act(async () => {
+      await import('../MarkdownEditor')
+    })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Corpo della nota' }), { target: { value: 'bozza' } })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500)
+    })
+
+    expect(screen.getByText(/^Questa nota è stata modificata altrove/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Salva come copia' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Mostra la versione più recente' })).toBeInTheDocument()
+    expect(screen.queryByText('Save as a copy')).not.toBeInTheDocument()
+  })
+
+  it('shows the translated Cancel button in the note deletion dialog', () => {
+    loaded([note('note-1', { title: 'Doomed' })])
+    render(
+      <NextIntlClientProvider locale="it" messages={itMessages}>
+        <NotesPage />
+      </NextIntlClientProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Doomed/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Elimina nota' }))
+
+    const dialog = screen.getByRole('dialog', { name: 'Eliminare la nota?' })
+    expect(within(dialog).getByRole('button', { name: 'Annulla' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
   })
 
   it('flushes pending edits when hidden and preserves existing notes for re-enabling', async () => {
@@ -262,6 +348,126 @@ describe('NotesPage', () => {
     // The default title is selected so typing replaces it.
     expect(title.selectionStart).toBe(0)
     expect(title.selectionEnd).toBe('Untitled'.length)
+  })
+
+  describe('while a new note is being created', () => {
+    function pendingCreate() {
+      let finish: (created: StoredNote) => void = () => {}
+      storeMock.noteState.createNote.mockImplementation(() => new Promise<StoredNote>((resolve) => { finish = resolve }))
+      return (created: StoredNote) => finish(created)
+    }
+
+    it('creates one note for rapid clicks, and turns New note off, in the header and the empty list, until it ends', async () => {
+      const finish = pendingCreate()
+      loaded([])
+      renderWithIntl(<NotesPage />)
+      // Its own precondition: the empty list shows the header button and the empty-state action, both on.
+      const buttons = () => screen.getAllByRole('button', { name: 'New note' })
+      expect(buttons()).toHaveLength(2)
+      expect(buttons().map((button) => (button as HTMLButtonElement).disabled)).toEqual([false, false])
+
+      fireEvent.click(buttons()[1]!)
+      fireEvent.click(buttons()[0]!)
+      fireEvent.click(buttons()[0]!)
+
+      expect(storeMock.noteState.createNote).toHaveBeenCalledTimes(1)
+      // The empty-state action is gone while it runs; the header button is off.
+      expect(buttons()).toHaveLength(1)
+      expect(buttons()[0]).toBeDisabled()
+
+      storeMock.noteState.notes = [note('new-note', { title: 'Untitled' })]
+      await act(async () => { finish(note('new-note', { title: 'Untitled' })) })
+      expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveValue('Untitled')
+      expect(screen.getByRole('button', { name: 'New note' })).toBeEnabled()
+      expect(storeMock.noteState.createNote).toHaveBeenCalledTimes(1)
+    })
+
+    it('creates one note for two clicks in the same tick, before anything has rendered', async () => {
+      const finish = pendingCreate()
+      loaded([note('existing', { title: 'Existing' })])
+      renderWithIntl(<NotesPage />)
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: 'New note' })
+      expect(button.disabled).toBe(false)
+
+      act(() => {
+        button.click()
+        button.click()
+      })
+
+      expect(storeMock.noteState.createNote).toHaveBeenCalledTimes(1)
+      await act(async () => { finish(note('new-note', { title: 'Untitled' })) })
+    })
+
+    it('lets the next create run after one was refused', async () => {
+      storeMock.noteState.createNote
+        .mockRejectedValueOnce(new NoteNotCreatedError('failed'))
+        .mockResolvedValueOnce(note('new-note', { title: 'Untitled' }))
+      loaded([note('existing', { title: 'Existing' })])
+      renderWithIntl(<NotesPage />)
+
+      fireEvent.click(screen.getByRole('button', { name: 'New note' }))
+      await vi.waitFor(() => expect(screen.getByRole('button', { name: 'New note' })).toBeEnabled())
+      expect(storeMock.noteState.createNote).toHaveBeenCalledTimes(1)
+
+      fireEvent.click(screen.getByRole('button', { name: 'New note' }))
+      await vi.waitFor(() => expect(storeMock.noteState.createNote).toHaveBeenCalledTimes(2))
+    })
+  })
+
+  describe('when no note was created', () => {
+    const toastMessages = () => useToastStore.getState().toasts.map((toast) => toast.message)
+
+    beforeEach(() => {
+      useToastStore.setState({ toasts: [] })
+    })
+
+    async function clickNewNote() {
+      loaded([note('existing', { title: 'Existing' })])
+      renderWithIntl(<NotesPage />)
+      // Its own precondition: online, the button on, nothing shown yet.
+      expect(screen.getByRole('button', { name: 'New note' })).toBeEnabled()
+      expect(toastMessages()).toEqual([])
+      fireEvent.click(screen.getByRole('button', { name: 'New note' }))
+      await vi.waitFor(() => expect(storeMock.noteState.createNote).toHaveBeenCalledTimes(1))
+    }
+
+    it.each([
+      ['queue-refused', 'error', 'No note was created. The server could not be reached, and a new note needs a connection.'],
+      ['failed', 'error', 'No note was created because saving it to your account failed.'],
+      ['unavailable', 'error', 'No note was created. Your account or this notebook is not loaded on this page. Reloading the page loads them again.'],
+      ['no-session', 'error', 'No note was created. Your account is not unlocked on this page yet. If an Unlock now button is shown at the top, use it. Otherwise reload the page.'],
+      ['queued', 'warning', 'The note is not in your list yet. It is saved on this device and is added to your account when you reconnect, without a name.'],
+    ] as const)('says why for %s, once, with no "try again"', async (reason, variant, message) => {
+      storeMock.noteState.createNote.mockRejectedValue(new NoteNotCreatedError(reason))
+      await clickNewNote()
+
+      await vi.waitFor(() => expect(toastMessages()).toEqual([message]))
+      expect(useToastStore.getState().toasts[0]!.variant).toBe(variant)
+      expect(toastMessages()[0]).not.toMatch(/try again/i)
+      // Nothing was added to the list, so no editor opened.
+      expect(screen.queryByRole('textbox', { name: 'Note title' })).not.toBeInTheDocument()
+    })
+
+    it('says it in Italian when that catalog is chosen', async () => {
+      storeMock.noteState.createNote.mockRejectedValue(new NoteNotCreatedError('queue-refused'))
+      loaded([note('existing', { title: 'Existing' })])
+      render(
+        <NextIntlClientProvider locale="it" messages={itMessages}>
+          <NotesPage />
+        </NextIntlClientProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Nuova nota' }))
+
+      await vi.waitFor(() => expect(toastMessages()).toEqual(['Nessuna nota è stata creata. Il server non è raggiungibile e una nuova nota richiede una connessione.']))
+    })
+
+    it('shows nothing for a rejection the store did not name, as before', async () => {
+      storeMock.noteState.createNote.mockRejectedValue(new Error('Your subscription has ended. Upgrade to make changes.'))
+      await clickNewNote()
+      await act(async () => {})
+
+      expect(toastMessages()).toEqual([])
+    })
   })
 
   it('does not flush an old account draft into the next account on gate unmount', async () => {
@@ -349,13 +555,26 @@ describe('NotesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
     expect(await screen.findByTestId('markdown-preview')).toHaveTextContent('# Hello')
     // The editor stays mounted (hidden) during preview so its undo history survives.
-    expect(screen.getByRole('textbox', { name: 'Note body' })).toHaveClass('hidden')
+    expect(await noteBody()).toHaveClass('hidden')
     // The toggle keeps its label; only the pressed state changes.
     expect(screen.getByRole('button', { name: 'Preview' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
     expect(screen.getByRole('button', { name: 'Preview' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('textbox', { name: 'Note body' })).not.toHaveClass('hidden')
     expect(screen.getByRole('textbox', { name: 'Note body' })).toHaveValue('# Hello')
+  })
+
+  it('keeps note text out of browser page translation: the list row and the preview', async () => {
+    loaded([note('secret', { title: 'Secret title', content: 'Secret body' })])
+
+    renderWithIntl(<NotesPage />)
+
+    // A translating browser sends the text it finds on the page to its service.
+    expect(screen.getByRole('button', { name: /Secret title/ })).toHaveAttribute('translate', 'no')
+
+    fireEvent.click(screen.getByRole('button', { name: /Secret title/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(await screen.findByTestId('note-preview')).toHaveAttribute('translate', 'no')
   })
 
   it('autosaves the latest draft after a pause and keeps it when the same note refreshes from the server', async () => {
@@ -365,7 +584,7 @@ describe('NotesPage', () => {
     const view = renderWithIntl(<NotesPage />)
     fireEvent.click(screen.getByRole('button', { name: /Original/ }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Note title' }), { target: { value: 'Renamed' } })
-    fireEvent.change(screen.getByRole('textbox', { name: 'Note body' }), { target: { value: 'local draft' } })
+    fireEvent.change(await noteBody(), { target: { value: 'local draft' } })
 
     storeMock.noteState.notes = [note('note-1', { title: 'Original', content: 'stale server body', updated_at: new Date('2026-03-01T00:00:00Z') })]
     view.rerender(<NotesPage />)
@@ -385,7 +604,7 @@ describe('NotesPage', () => {
 
     const view = renderWithIntl(<NotesPage />)
     fireEvent.click(screen.getByRole('button', { name: /Original/ }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Note body' }), { target: { value: 'saved draft' } })
+    fireEvent.change(await noteBody(), { target: { value: 'saved draft' } })
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1500)
     })
@@ -403,7 +622,7 @@ describe('NotesPage', () => {
     renderWithIntl(<NotesPage />)
 
     fireEvent.click(screen.getByRole('button', { name: /Note A/ }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Note body' }), { target: { value: 'typed in A' } })
+    fireEvent.change(await noteBody(), { target: { value: 'typed in A' } })
     fireEvent.click(screen.getByRole('button', { name: /Note B/ }))
 
     await vi.waitFor(() => expect(storeMock.noteState.updateNote).toHaveBeenCalledWith('a', { title: 'Note A', content: 'typed in A' }, typedOn('Note A', '')))
@@ -436,7 +655,7 @@ describe('NotesPage', () => {
     expect(screen.getByRole('button', { name: 'New note' })).toBeDisabled()
   })
 
-  it('disables editing, deletion, and creation for a read-only shared notebook', () => {
+  it('disables editing, deletion, and creation for a read-only shared notebook', async () => {
     loaded([note('note-1', { title: 'Shared note', content: 'Read only', notebookId: 'shared' })], [
       { id: 'shared', name: 'Shared', color: '#111', visible: true, accessLevel: 0 },
     ])
@@ -445,7 +664,7 @@ describe('NotesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /Shared note/ }))
 
     expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveAttribute('readonly')
-    expect(screen.getByRole('textbox', { name: 'Note body' })).toHaveAttribute('readonly')
+    expect(await noteBody()).toHaveAttribute('readonly')
     expect(screen.queryByRole('button', { name: 'Delete note' })).not.toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Notebook' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'New note' })).toBeDisabled()
@@ -502,7 +721,7 @@ describe('NotesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /Original/ }))
     expect(screen.getByRole('status')).toHaveTextContent('')
 
-    fireEvent.change(screen.getByRole('textbox', { name: 'Note body' }), { target: { value: 'draft one' } })
+    fireEvent.change(await noteBody(), { target: { value: 'draft one' } })
     expect(screen.getByRole('status')).toHaveTextContent('Unsaved changes')
 
     await act(async () => {
@@ -586,7 +805,7 @@ describe('NotesPage', () => {
     })
     renderWithIntl(<NotesPage />)
     fireEvent.click(screen.getByRole('button', { name: /Mover/ }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Note body' }), { target: { value: 'draft' } })
+    fireEvent.change(await noteBody(), { target: { value: 'draft' } })
 
     const picker = screen.getByRole('combobox', { name: 'Notebook' })
     expect(picker).toHaveValue('notes-1')
@@ -619,7 +838,7 @@ describe('NotesPage', () => {
     renderWithIntl(<NotesPage />)
     fireEvent.click(screen.getByRole('button', { name: /Mover/ }))
     const title = screen.getByRole<HTMLInputElement>('textbox', { name: 'Note title' })
-    const body = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Note body' })
+    const body = await noteBody()
     const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Notebook' })
     expect([title.readOnly, body.readOnly]).toEqual([false, false])
 
@@ -648,7 +867,7 @@ describe('NotesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /Other/ }))
     fireEvent.click(screen.getByRole('button', { name: /Mover/ }))
     const title = screen.getByRole<HTMLInputElement>('textbox', { name: 'Note title' })
-    const body = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Note body' })
+    const body = await noteBody()
     const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Notebook' })
     expect(title).toHaveValue('Mover')
     expect([title.readOnly, body.readOnly, picker.disabled]).toEqual([true, true, true])
@@ -721,22 +940,247 @@ describe('NotesPage', () => {
     storeMock.syncState.isOnline = true
   })
 
-  it('shows the compact Experimental · Web app only label next to the heading on every layout', () => {
+  describe('while offline, a new note needs a connection', () => {
+    const NOTICE = /You are offline\. Edits to an open note are saved encrypted on this device and sync when you reconnect, unless the note changed elsewhere or the editor shows Not saved\. New notes and moves need a connection, so New note and the notebook picker are turned off\./
+
+    const OFFLINE_EMPTY = 'New notes need a connection, so New note is turned off while you are offline.'
+
+    beforeEach(() => {
+      storeMock.syncState.isOnline = false
+    })
+    afterEach(() => {
+      storeMock.syncState.isOnline = true
+    })
+
+    it('turns the header button off and explains why in its title and its description', () => {
+      loaded([note('n1', { title: 'Existing' })])
+      renderWithIntl(<NotesPage />)
+      // Its own precondition: the notice is up and the notes loaded.
+      const notice = screen.getByText(NOTICE)
+      expect(screen.getByRole('button', { name: /Existing/ })).toBeInTheDocument()
+
+      const button = screen.getByRole('button', { name: 'New note' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute('title', 'New note is turned off while you are offline. A new note needs a connection.')
+      expect(button).toHaveAccessibleDescription(notice.textContent!)
+
+      fireEvent.click(button)
+      expect(storeMock.noteState.createNote).not.toHaveBeenCalled()
+    })
+
+    it('offers no New note action in the empty list', () => {
+      loaded([])
+      renderWithIntl(<NotesPage />)
+      expect(screen.getByText('No notes yet')).toBeInTheDocument()
+      // Only the disabled header button remains; the empty state adds none.
+      expect(screen.getAllByRole('button', { name: 'New note' })).toHaveLength(1)
+      expect(screen.getByRole('button', { name: 'New note' })).toBeDisabled()
+      // The empty state does not invite a note it cannot create.
+      expect(screen.getByText(OFFLINE_EMPTY)).toBeInTheDocument()
+      expect(screen.queryByText(/Add a note to get started/)).not.toBeInTheDocument()
+    })
+
+    it('keeps the usual empty text online, and for a read-only account offline', () => {
+      storeMock.syncState.isOnline = true
+      loaded([])
+      const view = renderWithIntl(<NotesPage />)
+      expect(screen.getByText('Write privately in Markdown. Add a note to get started.')).toBeInTheDocument()
+      expect(screen.queryByText(OFFLINE_EMPTY)).not.toBeInTheDocument()
+
+      // Offline but without write access, New note was never available: nothing about connections.
+      storeMock.syncState.isOnline = false
+      storeMock.authState.canWrite.mockReturnValue(false)
+      view.rerender(<NotesPage />)
+      expect(screen.getByText(NOTICE)).toBeInTheDocument()
+      expect(screen.getByText('Write privately in Markdown. Add a note to get started.')).toBeInTheDocument()
+      expect(screen.queryByText(OFFLINE_EMPTY)).not.toBeInTheDocument()
+    })
+
+    it('says the same in Italian', () => {
+      loaded([])
+      render(
+        <NextIntlClientProvider locale="it" messages={itMessages}>
+          <NotesPage />
+        </NextIntlClientProvider>,
+      )
+      expect(screen.getByText('Le nuove note richiedono una connessione, quindi il pulsante Nuova nota è disattivato mentre sei offline.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Nuova nota' })).toBeDisabled()
+    })
+
+    it('offers no New note action in an empty notebook either', () => {
+      const EMPTY: Notebook = { id: 'notes-3', name: 'Empty', color: '#10b981', visible: true, accessLevel: 1 }
+      loaded([note('a', { title: 'Alpha', notebookId: 'notes-1' })], [NOTEBOOK, EMPTY])
+      renderWithIntl(<NotesPage />)
+      fireEvent.click(within(screen.getByRole('group', { name: 'Show notes from' })).getByRole('button', { name: 'Empty' }))
+      expect(screen.getByText('No notes in Empty')).toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: 'New note' })).toHaveLength(1)
+      expect(screen.getByRole('button', { name: 'New note' })).toBeDisabled()
+      expect(screen.getByText(OFFLINE_EMPTY)).toBeInTheDocument()
+      expect(screen.queryByText('New notes go here while this notebook is selected.')).not.toBeInTheDocument()
+    })
+
+    it('turns New note back on, with its usual title, once the connection returns', async () => {
+      loaded([])
+      const view = renderWithIntl(<NotesPage />)
+      expect(screen.getByRole('button', { name: 'New note' })).toBeDisabled()
+
+      storeMock.syncState.isOnline = true
+      view.rerender(<NotesPage />)
+
+      expect(screen.queryByText(/You are offline/)).not.toBeInTheDocument()
+      const button = screen.getAllByRole('button', { name: 'New note' })[0]!
+      expect(button).toBeEnabled()
+      expect(button).toHaveAttribute('title', 'New note in Personal Notes')
+      expect(button).not.toHaveAttribute('aria-describedby')
+      fireEvent.click(button)
+      await vi.waitFor(() => expect(storeMock.noteState.createNote).toHaveBeenCalledTimes(1))
+    })
+
+    describe('notebook picker', () => {
+      const MOVE_TITLE = 'Moving a note is turned off while you are offline. A move needs a connection.'
+      const openMover = (lists: Notebook[] = [NOTEBOOK, WORK], overrides: Partial<StoredNote> = {}) => {
+        loaded([note('n1', { title: 'Mover', content: 'body', notebookId: 'notes-1', ...overrides })], lists)
+        const view = renderWithIntl(<NotesPage />)
+        fireEvent.click(screen.getByRole('button', { name: /Mover/ }))
+        return view
+      }
+      const picker = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Notebook' })
+
+      it('is turned off with its reason, while the title and body stay editable', async () => {
+        openMover()
+        // Its own precondition: offline, with the banner up and a note open on two notebooks.
+        const notice = screen.getByText(NOTICE)
+        expect(screen.getByRole('textbox', { name: 'Note title' })).toBeInTheDocument()
+
+        expect(picker()).toBeDisabled()
+        expect(picker()).toHaveAttribute('title', MOVE_TITLE)
+        expect(picker()).toHaveAccessibleDescription(notice.textContent!)
+        // Edits queue offline, so only the move is turned off.
+        expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Note title' }).readOnly).toBe(false)
+        expect((await noteBody()).readOnly).toBe(false)
+      })
+
+      it('is unchanged online, and turns back on when the connection returns', () => {
+        storeMock.syncState.isOnline = true
+        const view = openMover()
+        expect(screen.queryByText(/You are offline/)).not.toBeInTheDocument()
+        expect(picker()).toBeEnabled()
+        expect(picker()).not.toHaveAttribute('title')
+        expect(picker()).not.toHaveAttribute('aria-describedby')
+
+        storeMock.syncState.isOnline = false
+        view.rerender(<NotesPage />)
+        expect(picker()).toBeDisabled()
+
+        storeMock.syncState.isOnline = true
+        view.rerender(<NotesPage />)
+        expect(picker()).toBeEnabled()
+        expect(picker()).not.toHaveAttribute('title')
+        expect(picker()).not.toHaveAttribute('aria-describedby')
+      })
+
+      it('keeps the read-only state without an offline reason for a shared notebook', () => {
+        const SHARED: Notebook = { id: 'shared', name: 'Shared', color: '#111', visible: true, accessLevel: 0 }
+        openMover([SHARED, WORK], { notebookId: 'shared' })
+        expect(screen.getByText(NOTICE)).toBeInTheDocument()
+        expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Note title' }).readOnly).toBe(true)
+        expect(picker()).toBeDisabled()
+        expect(picker()).not.toHaveAttribute('title')
+        expect(picker()).not.toHaveAttribute('aria-describedby')
+      })
+
+      it('keeps the one-notebook state without an offline reason', () => {
+        openMover([NOTEBOOK])
+        expect(screen.getByText(NOTICE)).toBeInTheDocument()
+        expect(picker()).toBeDisabled()
+        expect(picker()).not.toHaveAttribute('title')
+        expect(picker()).not.toHaveAttribute('aria-describedby')
+      })
+
+      it('lets a running move keep its own state, then gives the offline reason when it ends', async () => {
+        storeMock.syncState.isOnline = true
+        let finishMove: (movedId: string | null) => void = () => {}
+        storeMock.noteState.moveNote.mockImplementation(() => new Promise<string | null>((resolve) => { finishMove = resolve }))
+        const view = openMover()
+        fireEvent.change(picker(), { target: { value: 'notes-2' } })
+        await vi.waitFor(() => expect(storeMock.noteState.moveNote).toHaveBeenCalledWith('n1', 'notes-2'))
+        // Its own precondition: the move is running.
+        expect(picker().disabled).toBe(true)
+
+        storeMock.syncState.isOnline = false
+        view.rerender(<NotesPage />)
+        expect(screen.getByText(NOTICE)).toBeInTheDocument()
+        expect(picker()).toBeDisabled()
+        expect(picker()).not.toHaveAttribute('title')
+
+        await act(async () => { finishMove(null) })
+        expect(picker()).toBeDisabled()
+        expect(picker()).toHaveAttribute('title', MOVE_TITLE)
+      })
+    })
+
+    it('keeps the subscription reason first when both apply', () => {
+      storeMock.authState.canWrite.mockReturnValue(false)
+      loaded([note('n1', { title: 'Existing' })])
+      renderWithIntl(<NotesPage />)
+      expect(screen.getByText(NOTICE)).toBeInTheDocument()
+      const button = screen.getByRole('button', { name: 'New note' })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute('title', 'Subscription required')
+      expect(button).not.toHaveAttribute('aria-describedby')
+    })
+  })
+
+  it('shows the compact Experimental label next to the heading on every layout', () => {
     loaded([note('note-1', { title: 'Any' })])
     renderWithIntl(<NotesPage />)
 
     // One label, attached to the Notes heading, with no responsive hiding:
     // the same DOM serves desktop and mobile (only the panes below switch).
+    // Notes also runs in the Android app, so the label no longer says "Web app only".
     const label = screen.getByTestId('notes-experimental-label')
     expect(screen.getAllByTestId('notes-experimental-label')).toHaveLength(1)
-    expect(label).toHaveTextContent('Experimental · Web app only')
+    expect(label).toHaveTextContent(/^Experimental$/)
     expect(label.className).not.toMatch(/(^|\s)(hidden|md:hidden|lg:hidden|max-md:hidden)(\s|$)/)
     // Inside the heading, so screen readers announce it as part of the name.
-    const heading = screen.getByRole('heading', { level: 2, name: 'Notes Experimental · Web app only' })
+    const heading = screen.getByRole('heading', { level: 2, name: 'Notes Experimental' })
     expect(label.parentElement).toBe(heading)
 
     // Still present with a note open (mobile single-pane view).
     fireEvent.click(screen.getByRole('button', { name: /Any/ }))
-    expect(screen.getByTestId('notes-experimental-label')).toHaveTextContent('Experimental · Web app only')
+    expect(screen.getByTestId('notes-experimental-label')).toHaveTextContent(/^Experimental$/)
+  })
+
+  // #295: the mobile bottom nav sits outside the page's `main`, which is its own stacking context, so a
+  // confirmation rendered inside the page paints under the nav and the nav stays tappable while it is open.
+  it('portals the note delete confirmation to <body> at its call site; cancel keeps the note and confirm deletes once', async () => {
+    loaded([note('note-1', { title: 'Doomed' })])
+    const { container } = renderWithIntl(<NotesPage />)
+    fireEvent.click(screen.getByRole('button', { name: /Doomed/ }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete note' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete note?' })
+    expect(within(dialog).getByRole('button', { name: 'Delete note' })).toBeInTheDocument()
+    // The message names the note, so a translating browser would send its title away.
+    expect(within(dialog).getByText(/Doomed/)).toHaveAttribute('translate', 'no')
+
+    expect(container.contains(dialog), 'confirmation is rendered inside the page container').toBe(false)
+    let outer: HTMLElement | null = null
+    for (let node: HTMLElement | null = dialog; node && node !== document.body; node = node.parentElement) {
+      if (node.classList.contains('fixed')) outer = node
+    }
+    expect(outer, 'fixed overlay wrapper').not.toBeNull()
+    expect(outer!.parentElement, 'overlay wrapper is a direct child of <body>').toBe(document.body)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog', { name: 'Delete note?' })).not.toBeInTheDocument()
+    expect(storeMock.noteState.deleteNote).not.toHaveBeenCalled()
+    expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveValue('Doomed')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete note' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete note?' })).getByRole('button', { name: 'Delete note' }))
+    expect(screen.queryByRole('dialog', { name: 'Delete note?' })).not.toBeInTheDocument()
+    await vi.waitFor(() => expect(storeMock.noteState.deleteNote).toHaveBeenCalledTimes(1))
+    expect(storeMock.noteState.deleteNote).toHaveBeenCalledWith('note-1')
   })
 })

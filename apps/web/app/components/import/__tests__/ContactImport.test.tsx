@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
-import ContactImport from '../ContactImport'
+import ContactImport, { MAX_CONTACT_IMPORT_FILE_BYTES } from '../ContactImport'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { deserializeContact, serializeContact, type Contact } from '@silentsuite/core'
 import { ImportIncompleteError } from '@/app/lib/import-outcome'
@@ -67,6 +67,18 @@ describe('ContactImport categories normalization', () => {
     const payload = mocks.importContacts.mock.calls[0]![0] as Array<{ categories: string[]; favorite: boolean }>
     expect(payload[0]!.categories).toEqual(['Work', 'Home'])
     expect(payload[0]!.favorite).toBe(true)
+  })
+
+  it('carries hidden name and address components from a file into its import payload', async () => {
+    const { container } = renderWithIntl(<ContactImport onImportComplete={mocks.onImportComplete} />)
+    const source = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:hidden', 'FN:John Public', 'N:Public;John;Quinlan,James;;', 'ADR;TYPE=home:PO Box 123;Apartment 4;;;;;', 'END:VCARD'].join('\r\n')
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File([source], 'hidden.vcf', { type: 'text/vcard' })] } })
+    fireEvent.click(await screen.findByRole('button', { name: /Import 1 contacts/ }))
+    await waitFor(() => expect(mocks.importContacts).toHaveBeenCalledTimes(1))
+    const payload = mocks.importContacts.mock.calls[0]![0][0]
+    const wire = serializeContact({ ...deserializeContact(source), ...payload, phones: payload.phones ?? [], emails: payload.emails ?? [] })
+    expect(wire).toContain('N:Public;John;Quinlan,James;;')
+    expect(wire).toContain('ADR;TYPE=home:PO Box 123;Apartment 4;;;;;')
   })
 
   it('imports legacy text and labels through the real parser and serializer', async () => {
@@ -210,14 +222,16 @@ describe('ContactImport categories normalization', () => {
     }
   })
 
-  it.each(['bad=QZ', 'unfinished=', 'bad=C3'])('does not offer a partial import for malformed encoding or a dangling END boundary: %s', async (value) => {
+  it.each(['bad=QZ', 'unfinished=', 'bad=C3'])('skips a card with malformed encoding or a dangling END boundary and keeps the rest: %s', async (value) => {
     const { container } = renderWithIntl(<ContactImport onImportComplete={mocks.onImportComplete} />)
     const source = `BEGIN:VCARD\nVERSION:2.1\nFN:Valid\nEND:VCARD\nBEGIN:VCARD\nVERSION:2.1\nFN;ENCODING=QUOTED-PRINTABLE:${value}\nEND:VCARD\nBEGIN:VCARD\nVERSION:2.1\nFN:Following\nEND:VCARD`
     fireEvent.change(container.querySelector('input[type="file"]')!, {
       target: { files: [new File([source], 'synthetic-invalid.vcf', { type: 'text/vcard' })] },
     })
-    expect(await screen.findByText('Failed to parse the file. Please make sure it is a valid .vcf file.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Import \d+ contacts/ })).not.toBeInTheDocument()
+    expect(await screen.findByText("1 contact couldn't be read.")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Import 2 contacts' })).toBeInTheDocument()
+    expect(screen.getByText('Valid')).toBeInTheDocument()
+    expect(screen.getByText('Following')).toBeInTheDocument()
     expect(mocks.importContacts).not.toHaveBeenCalled()
   })
 })
@@ -246,7 +260,7 @@ describe('C3a-R6 ContactImport reports only acknowledged contacts and keeps the 
 
   it('C3a-R6 contacts: a partial unconfirmed import reports the acknowledged count, warns before retry, and retries only the rest', async () => {
     mocks.importContacts
-      .mockRejectedValueOnce(new ImportIncompleteError(1, [1], true))
+      .mockRejectedValueOnce(new ImportIncompleteError(1, [1], true, ['saved', 'uncertain']))
       .mockResolvedValueOnce(1)
     fireEvent.click(await previewContacts(['Ada One', 'Bea Two']))
 
@@ -269,7 +283,7 @@ describe('C3a-R6 ContactImport reports only acknowledged contacts and keeps the 
   })
 
   it('C3a-R6 contacts: an unconfirmed import with nothing acknowledged keeps every contact and warns they may already be saved', async () => {
-    mocks.importContacts.mockRejectedValueOnce(new ImportIncompleteError(0, [0, 1], true))
+    mocks.importContacts.mockRejectedValueOnce(new ImportIncompleteError(0, [0, 1], true, ['uncertain', 'uncertain']))
     fireEvent.click(await previewContacts(['Ada One', 'Bea Two']))
 
     const message = await screen.findByText(/Imported 0 of 2 contacts/)
@@ -281,7 +295,7 @@ describe('C3a-R6 ContactImport reports only acknowledged contacts and keeps the 
   })
 
   it('C3a-R6 contacts: an import that sent nothing says none were saved, without the may-already-be-saved caveat', async () => {
-    mocks.importContacts.mockRejectedValueOnce(new ImportIncompleteError(0, [0, 1], false))
+    mocks.importContacts.mockRejectedValueOnce(new ImportIncompleteError(0, [0, 1], false, ['notSent', 'notSent']))
     fireEvent.click(await previewContacts(['Ada One', 'Bea Two']))
 
     const message = await screen.findByText(/None of the 2 contacts were saved/i)
@@ -491,5 +505,202 @@ describe('ContactImport birthdays', () => {
       // Only the real frame lines may look like a card boundary to a line-trimming splitter.
       expect(wire.split('\r\n').filter(cardFrame), 'BEHAVIOR: no continuation reads as a frame').toEqual(['BEGIN:VCARD', 'END:VCARD'])
     })
+  })
+})
+
+describe('ContactImport file size limit', () => {
+  const card = 'BEGIN:VCARD\nVERSION:4.0\nUID:big-1\nFN:Long Notes\nEND:VCARD'
+  const sized = (bytes: number) => {
+    const file = new File([card], 'contacts.vcf', { type: 'text/vcard' })
+    Object.defineProperty(file, 'size', { value: bytes })
+    return file
+  }
+
+  it('accepts a 40 MB file, like a large address book with long notes', async () => {
+    const { container } = renderWithIntl(<ContactImport onImportComplete={vi.fn()} />)
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [sized(40 * 1024 * 1024)] } })
+    expect(await screen.findByRole('button', { name: /Import 1 contacts/ })).toBeTruthy()
+    expect(screen.queryByText(/File is too large/)).toBeNull()
+  })
+
+  it('refuses a file over 50 MB', async () => {
+    expect(MAX_CONTACT_IMPORT_FILE_BYTES).toBe(50 * 1024 * 1024)
+    const { container } = renderWithIntl(<ContactImport onImportComplete={vi.fn()} />)
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [sized(MAX_CONTACT_IMPORT_FILE_BYTES + 1)] } })
+    expect(await screen.findByText('File is too large. Maximum size is 50 MB.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Import 1 contacts/ })).toBeNull()
+  })
+})
+
+describe('ContactImport large-file robustness', () => {
+  const file = (text: string, name = 'contacts.vcf') => new File([text], name, { type: 'text/vcard' })
+  const select = async (...files: File[]) => {
+    const view = renderWithIntl(<ContactImport onImportComplete={mocks.onImportComplete} />)
+    fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files } })
+    return view
+  }
+  const sentUids = async (count: number) => {
+    fireEvent.click(await screen.findByRole('button', { name: `Import ${count} contacts` }))
+    await waitFor(() => expect(mocks.importContacts).toHaveBeenCalledTimes(1))
+    return (mocks.importContacts.mock.calls[0]![0] as { uid?: string }[]).map(({ uid }) => uid)
+  }
+
+  beforeEach(() => {
+    mocks.importContacts.mockReset().mockResolvedValue(1)
+    mocks.onImportComplete.mockReset()
+  })
+
+  it('keeps a card whole when a folded continuation reads BEGIN:VCARD or END:VCARD', async () => {
+    await select(file('BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nEMAIL:a@example.com\r\nNOTE:x\r\n BEGIN:VCARD\r\nNOTE:y\r\n END:VCARD\r\nTITLE:Kept\r\nEND:VCARD\r\n'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import 1 contacts' }))
+    await waitFor(() => expect(mocks.importContacts).toHaveBeenCalledTimes(1))
+    const [imported] = mocks.importContacts.mock.calls[0]![0] as { displayName: string; title: string; emails: { value: string }[] }[]
+    expect(imported).toMatchObject({ displayName: 'Ada', title: 'Kept', emails: [{ value: 'a@example.com' }] })
+  })
+
+  it("re-imports the app's own serialization when a fold lands on BEGIN:VCARD", async () => {
+    const note = `${'n'.repeat(70)}BEGIN:VCARD`
+    const content = serializeContact({ id: 'x', uid: 'x', displayName: 'Folded', name: { given: 'Folded', family: '', prefix: '', suffix: '' }, phones: [], emails: [], addresses: [], organization: '', title: '', notes: note, birthday: null, photoUrl: null, categories: [], favorite: false, created_at: new Date(), updated_at: new Date() } as Contact)
+    expect(content).toContain('\r\n BEGIN:VCARD')
+    await select(file(content))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import 1 contacts' }))
+    await waitFor(() => expect(mocks.importContacts).toHaveBeenCalledTimes(1))
+    const [imported] = mocks.importContacts.mock.calls[0]![0] as { displayName: string; notes: string }[]
+    expect(imported).toMatchObject({ displayName: 'Folded', notes: note })
+  })
+
+  it('warns about notes over 200,000 characters but still imports them', async () => {
+    await select(file(`BEGIN:VCARD\r\nFN:Long\r\nNOTE:${'n'.repeat(200_001)}\r\nEND:VCARD\r\nBEGIN:VCARD\r\nFN:Edge\r\nNOTE:${'n'.repeat(200_000)}\r\nEND:VCARD\r\n`))
+    expect(await screen.findByText('1 contact has a note over 200,000 characters and may not sync to Android.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Import 2 contacts' })).toBeInTheDocument()
+  })
+
+  it('drops the long-note warning when the retry lists only contacts with short notes', async () => {
+    mocks.importContacts.mockRejectedValueOnce(new ImportIncompleteError(1, [1], false, ['saved', 'refused']))
+    await select(file(`BEGIN:VCARD\r\nFN:Long\r\nNOTE:${'n'.repeat(200_001)}\r\nEND:VCARD\r\nBEGIN:VCARD\r\nFN:Short\r\nNOTE:short\r\nEND:VCARD\r\n`))
+    expect(await screen.findByText('1 contact has a note over 200,000 characters and may not sync to Android.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Import 2 contacts' }))
+    expect(await screen.findByRole('button', { name: 'Import 1 contacts' })).toBeInTheDocument()
+    expect(screen.getByText('Short')).toBeInTheDocument()
+    expect(screen.queryByText(/note over 200,000 characters/)).toBeNull()
+  })
+
+  it('counts a final card without END and a BEGIN before an END as unreadable', async () => {
+    await select(file('BEGIN:VCARD\nFN:Open\nBEGIN:VCARD\nFN:Whole\nEND:VCARD\nBEGIN:VCARD\nFN:Tail'))
+    expect(await screen.findByText("2 contacts couldn't be read.")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Import 1 contacts' })).toBeInTheDocument()
+  })
+
+  it('skips bad QP and ENCODING=B cards and shows how many could not be read', async () => {
+    await select(file('BEGIN:VCARD\nFN:One\nEND:VCARD\nBEGIN:VCARD\nNOTE;ENCODING=QUOTED-PRINTABLE:=G0\nFN:Bad\nEND:VCARD\nBEGIN:VCARD\nFN:Two\nNOTE;ENCODING=B:YWJj\nEND:VCARD\nBEGIN:VCARD\nFN:Three\nEND:VCARD'))
+    expect(await screen.findByText("2 contacts couldn't be read.")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Import 2 contacts' })).toBeInTheDocument()
+  })
+
+  it('keeps the existing error when no card is readable', async () => {
+    await select(file('BEGIN:VCARD\nNOTE;ENCODING=B:YWJj\nFN:Bad\nEND:VCARD'))
+    expect(await screen.findByText('Failed to parse the file. Please make sure it is a valid .vcf file.')).toBeInTheDocument()
+  })
+
+  it('passes the file UID and the file-import options', async () => {
+    await select(file('BEGIN:VCARD\nUID:source-1\nFN:Ada\nEND:VCARD'))
+    expect(await sentUids(1)).toEqual(['source-1'])
+    expect(mocks.importContacts.mock.calls[0]![1]).toMatchObject({ fileImport: expect.any(Object) })
+  })
+
+  it('keeps a folded nonempty UID; generates UIDs for empty, unsafe and QP-payload ones', async () => {
+    const folded = 'BEGIN:VCARD\nUID:abc-\n def\nFN:Folded\nEND:VCARD'
+    const empty = 'BEGIN:VCARD\nUID:\nFN:Empty\nEND:VCARD'
+    const unsafe = 'BEGIN:VCARD\nUID:bad\u0001uid\nFN:Unsafe\nEND:VCARD'
+    const qpPayload = 'BEGIN:VCARD\nFN:Qp\nNOTE;ENCODING=QUOTED-PRINTABLE:a=\nUID:not-a-uid\nEND:VCARD'
+    await select(file([folded, empty, unsafe, qpPayload].join('\n')))
+    const uids = await sentUids(4)
+    expect(uids[0]).toBe('abc-def')
+    for (const uid of uids.slice(1)) expect(uid).toMatch(/^import-[0-9a-f]{64}-1$/)
+    expect(uids).not.toContain('not-a-uid')
+  })
+
+  it('makes UIDs unique across files and never reuses an explicit UID for a generated one', async () => {
+    const plain = 'BEGIN:VCARD\r\nFN:NoUid\r\nEND:VCARD'
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(plain))), (b) => b.toString(16).padStart(2, '0')).join('')
+    await select(
+      file(`BEGIN:VCARD\r\nUID:shared\r\nFN:First\r\nEND:VCARD\r\nBEGIN:VCARD\r\nUID:import-${hash}-1\r\nFN:Explicit\r\nEND:VCARD`, 'a.vcf'),
+      file(`BEGIN:VCARD\r\nUID:shared\r\nFN:Second\r\nEND:VCARD\r\n${plain}`, 'b.vcf'),
+    )
+    const uids = await sentUids(4)
+    expect(uids[0]).toBe('shared')
+    expect(uids[1]).toBe(`import-${hash}-1`)
+    expect(uids[2]).toMatch(/^import-[0-9a-f]{64}-1$/)
+    expect(uids[3]).toBe(`import-${hash}-2`)
+    expect(new Set(uids).size).toBe(4)
+  })
+
+  it('gives a card without UID the same UID on every read of the file', async () => {
+    const text = 'BEGIN:VCARD\nFN:Stable\nEND:VCARD'
+    const first = await select(file(text))
+    const [uid] = await sentUids(1)
+    first.unmount()
+    mocks.importContacts.mockClear()
+    await select(file(text))
+    expect(await sentUids(1)).toEqual([uid])
+  })
+
+  it('keeps assigned UIDs, and only unsaved original positions, for a partial retry', async () => {
+    mocks.importContacts
+      .mockRejectedValueOnce(new ImportIncompleteError(0, [1], false, ['skipped', 'refused']))
+      .mockResolvedValueOnce(1)
+    await select(file('BEGIN:VCARD\nUID:a\nFN:Already\nEND:VCARD\nBEGIN:VCARD\nFN:Refused\nEND:VCARD'))
+    const [, refusedUid] = await sentUids(2)
+    expect(await screen.findByText(/None of the 1 contacts were saved/)).toBeInTheDocument()
+    expect(screen.queryByText('Already')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Import 1 contacts' }))
+    await waitFor(() => expect(mocks.importContacts).toHaveBeenCalledTimes(2))
+    expect((mocks.importContacts.mock.calls[1]![0] as { uid?: string; displayName: string }[]).map(({ uid, displayName }) => [uid, displayName])).toEqual([[refusedUid, 'Refused']])
+  })
+
+  it('builds the message from never-sent, refused and unconfirmed counts', async () => {
+    mocks.importContacts.mockRejectedValueOnce(new ImportIncompleteError(1, [1, 2, 3], true, ['saved', 'notSent', 'refused', 'uncertain']))
+    await select(file(['A', 'B', 'C', 'D'].map((n) => `BEGIN:VCARD\nUID:${n}\nFN:${n}\nEND:VCARD`).join('\n')))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import 4 contacts' }))
+    expect(await screen.findByText(
+      "Imported 1 of 4 contacts. 2 weren't saved and are listed below so you can import them again. 1 weren't confirmed as saved and are listed below. If the connection dropped, some may already be saved, so check your list before importing them again.",
+    )).toBeInTheDocument()
+  })
+
+  it('reports skipped contacts and a failed check of what is saved', async () => {
+    mocks.importContacts.mockImplementationOnce(async (_contacts: unknown, options: { fileImport: { onSkipped: (n: number) => void } }) => {
+      options.fileImport.onSkipped(2)
+      return 0
+    })
+    await select(file('BEGIN:VCARD\nUID:a\nFN:A\nEND:VCARD\nBEGIN:VCARD\nUID:b\nFN:B\nEND:VCARD'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import 2 contacts' }))
+    expect(await screen.findByText('2 already imported contacts were skipped.')).toBeInTheDocument()
+
+    mocks.importContacts.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'ImportReconcileFailedError' }))
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file('BEGIN:VCARD\nUID:c\nFN:C\nEND:VCARD')] } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Import 1 contacts' }))
+    expect(await screen.findByText(/Couldn't check what is already saved/)).toBeInTheDocument()
+  })
+})
+
+describe('ContactImport selection order', () => {
+  it('a slower, older file never replaces a newer file', async () => {
+    let release!: () => void
+    const real = crypto.subtle.digest.bind(crypto.subtle)
+    const digest = vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce((...args: Parameters<typeof real>) => new Promise((resolve) => {
+      release = () => resolve(real(...args))
+    }))
+    const { container } = renderWithIntl(<ContactImport onImportComplete={vi.fn()} />)
+    const input = container.querySelector('input[type="file"]')!
+    fireEvent.change(input, { target: { files: [new File(['BEGIN:VCARD\nFN:Older file\nEND:VCARD\nBEGIN:VCARD\nFN:Broken'], 'a.vcf')] } })
+    await waitFor(() => expect(digest).toHaveBeenCalled())
+    fireEvent.change(input, { target: { files: [new File(['BEGIN:VCARD\nUID:b\nFN:Newer file\nEND:VCARD'], 'b.vcf')] } })
+    expect(await screen.findByText('Newer file')).toBeInTheDocument()
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByText('Older file')).toBeNull()
+    expect(screen.queryByText("1 contact couldn't be read.")).toBeNull()
+    expect(screen.getByText('Newer file')).toBeInTheDocument()
+    digest.mockRestore()
   })
 })

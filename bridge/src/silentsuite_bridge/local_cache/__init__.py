@@ -11,17 +11,21 @@ Original: https://github.com/etesync/etesync-dav
 import hashlib
 import logging
 import os
+import pathlib
 import re
+import secrets
+import sqlite3
 import threading
 import time
 from contextlib import contextmanager
 from functools import wraps
 
-import msgpack
 import peewee as pw
+import vobject
 from etebase import Account, Client, CollectionAccessLevel, FetchOptions
+from etebase import etebase_python as _etebase_sdk
 
-from .. import config
+from .. import birthdays, config
 from ..privacy_logging import BoundedDiagnosticError, bounded_exception_class
 from . import db, models
 
@@ -32,6 +36,71 @@ DAV_UNRESOLVED_RETRY_LIMIT = 8
 
 class DavUnresolvedItemsError(RuntimeError):
     """A sync applied safe changes but retained unresolved DAV conflicts."""
+
+
+def _unresolved_item_is_skipped(unresolved):
+    """Return whether a quarantined remote item no longer fails the cycle.
+
+    A live remote item that is no longer retried (exhausted retries, or a
+    legacy duplicate) and has no unsynced local change waiting on it only
+    stays hidden from DAV clients; failing every later cycle would keep the
+    account in error with nothing the user can do. Deletions, rows still
+    being retried and rows holding local intent keep failing the cycle.
+    """
+    if unresolved.deleted:
+        return False
+    if unresolved.local_item_id is not None:
+        local_item = models.ItemEntity.get_or_none(
+            models.ItemEntity.id == unresolved.local_item_id
+        )
+        if local_item is not None and (local_item.dirty or local_item.new):
+            return False
+    return (
+        unresolved.reason == "legacy_duplicate"
+        or unresolved.attempts >= DAV_UNRESOLVED_RETRY_LIMIT
+    )
+
+
+class DavCollectionPathError(ValueError):
+    """A DAV collection path has more than one live owner."""
+
+
+def resolve_dav_collection_uid(username, segment):
+    if getattr(db.database_proxy, "obj", None) is None:
+        return segment
+    with db.atomic_connection():
+        if not db.database_proxy.table_exists("collectionentity"):
+            return segment
+        matches = list(
+            models.CollectionEntity.select(models.CollectionEntity.uid)
+            .join(models.User)
+            .where(
+                (models.User.username == username)
+                & ~models.CollectionEntity.deleted
+                & ((models.CollectionEntity.uid == segment)
+                   | (models.CollectionEntity.dav_href == segment))
+            ).limit(2)
+        )
+    if len(matches) > 1:
+        raise DavCollectionPathError("ambiguous DAV collection path")
+    return matches[0].uid if matches else segment
+
+
+def dav_collection_path(username, uid):
+    if getattr(db.database_proxy, "obj", None) is None:
+        return uid
+    with db.atomic_connection():
+        if not db.database_proxy.table_exists("collectionentity"):
+            return uid
+        row = (
+            models.CollectionEntity.select(models.CollectionEntity.dav_href)
+            .join(models.User)
+            .where((models.User.username == username)
+                   & (models.CollectionEntity.uid == uid)
+                   & ~models.CollectionEntity.deleted)
+            .first()
+        )
+    return row.dav_href if row is not None and row.dav_href else uid
 
 
 def _bounded_integrity(diagnostic_code):
@@ -108,6 +177,7 @@ def _init_cache_database(db_path=None):
     with _private_umask():
         database = SqliteExtDatabase(
             path,
+            timeout=5.0,
             pragmas={
                 "journal_mode": "wal",
                 "foreign_keys": 1,
@@ -139,7 +209,7 @@ def _create_and_migrate_base_tables(database):
 
 
 def _ensure_cache_tables(database):
-    with _private_umask():
+    with _private_umask(), database.atomic():
         _create_and_migrate_base_tables(database)
         database.create_tables(
             [
@@ -166,8 +236,13 @@ def _migrate_cache_schema(database):
     if "collectionentity" not in tables or "itementity" not in tables:
         return
 
+    indexes = {
+        row[0] for row in database.execute_sql("SELECT name FROM sqlite_master WHERE type='index'")
+    }
     collection_columns = {column.name for column in database.get_columns("collectionentity")}
     item_columns = {column.name for column in database.get_columns("itementity")}
+    if "dav_href" not in collection_columns:
+        database.execute_sql("ALTER TABLE collectionentity ADD COLUMN dav_href VARCHAR(255)")
     if "dav_revision" not in collection_columns:
         database.execute_sql(
             "ALTER TABLE collectionentity "
@@ -177,16 +252,17 @@ def _migrate_cache_schema(database):
         database.execute_sql(
             "ALTER TABLE itementity ADD COLUMN remote_uid VARCHAR(255)"
         )
-    try:
-        database.execute_sql(
-            "CREATE UNIQUE INDEX IF NOT EXISTS "
-            "itementity_collection_remote_uid "
-            "ON itementity (collection_id, remote_uid)"
-        )
-    except pw.IntegrityError:
-        raise BoundedDiagnosticError(
-            "CacheSchemaRemoteUidIntegrityError"
-        ) from None
+    if "itementity_collection_remote_uid" not in indexes:
+        try:
+            database.execute_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "itementity_collection_remote_uid "
+                "ON itementity (collection_id, remote_uid)"
+            )
+        except pw.IntegrityError:
+            raise BoundedDiagnosticError(
+                "CacheSchemaRemoteUidIntegrityError"
+            ) from None
     if "davsynctoken" in tables:
         token_columns = {
             column.name for column in database.get_columns("davsynctoken")
@@ -195,16 +271,17 @@ def _migrate_cache_schema(database):
             database.execute_sql(
                 "ALTER TABLE davsynctoken ADD COLUMN state_hash VARCHAR(255)"
             )
-        try:
-            database.execute_sql(
-                "CREATE UNIQUE INDEX IF NOT EXISTS "
-                "davsynctoken_collection_revision "
-                "ON davsynctoken (collection_id, revision)"
-            )
-        except pw.IntegrityError:
-            raise BoundedDiagnosticError(
-                "CacheSchemaTokenRevisionIntegrityError"
-            ) from None
+        if "davsynctoken_collection_revision" not in indexes:
+            try:
+                database.execute_sql(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS "
+                    "davsynctoken_collection_revision "
+                    "ON davsynctoken (collection_id, revision)"
+                )
+            except pw.IntegrityError:
+                raise BoundedDiagnosticError(
+                    "CacheSchemaTokenRevisionIntegrityError"
+                ) from None
     if "davrevision" in tables:
         revision_columns = {
             column.name for column in database.get_columns("davrevision")
@@ -232,6 +309,16 @@ def _migrate_cache_schema(database):
             database.execute_sql(
                 "ALTER TABLE davunresolveditem ADD COLUMN local_item_id INTEGER"
             )
+    # Ordinary session initialization must remain a reader when no cleanup is due.
+    if database.execute_sql(
+        "SELECT 1 FROM collectionentity WHERE deleted=1 AND dav_href IS NOT NULL LIMIT 1"
+    ).fetchone() is not None:
+        database.execute_sql("UPDATE collectionentity SET dav_href=NULL WHERE deleted=1 AND dav_href IS NOT NULL")
+    if "collectionentity_local_user_dav_href" not in indexes:
+        database.execute_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS collectionentity_local_user_dav_href "
+            "ON collectionentity (local_user_id, dav_href)"
+        )
 
 
 def _activate_dav_revision_ledger():
@@ -250,6 +337,47 @@ def clear_cached_user(username, db_path=None):
     """Delete one user's cache while serializing proxy setup and migrations."""
     with _cache_database_init_lock:
         return _clear_cached_user_locked(username, db_path)
+
+
+def list_cached_users():
+    """Return usernames that still have rows in the local cache.
+
+    Read-only: never creates the cache file, its tables or the global proxy,
+    and never reconnects a closed proxy (that would recreate a missing file).
+    """
+    with _cache_database_init_lock:
+        database = getattr(db.database_proxy, "obj", None)
+        if database is not None and not database.is_closed():
+            with db.atomic_connection():
+                if not database.table_exists(models.User._meta.table_name):
+                    return []
+                return sorted(
+                    user.username
+                    for user in models.User.select(models.User.username)
+                )
+        path = database.database if database is not None else config.DATABASE_FILE
+        if not os.path.exists(path):
+            return []
+        uri = pathlib.Path(os.path.abspath(path)).as_uri() + "?mode=ro"
+        try:
+            with _private_umask():
+                connection = sqlite3.connect(uri, timeout=5.0, uri=True)
+        except sqlite3.OperationalError:
+            if not os.path.exists(path):
+                return []
+            raise
+        try:
+            table = models.User._meta.table_name
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (table,),
+            ).fetchone() is None:
+                return []
+            return sorted(
+                row[0] for row in connection.execute(f'SELECT username FROM "{table}"')
+            )
+        finally:
+            connection.close()
 
 
 def clear_unconfigured_cached_users(configured_users, db_path=None):
@@ -343,14 +471,6 @@ def _extract_uid(vobject_item):
     raise ValueError(f"Cannot extract UID from vobject item: {vobject_item.name}")
 
 
-def msgpack_encode(content):
-    return msgpack.packb(content, use_bin_type=True)
-
-
-def msgpack_decode(content):
-    return msgpack.unpackb(content, raw=False)
-
-
 def batch(iterable, n=1):
     length = len(iterable)
     for ndx in range(0, length, n):
@@ -362,7 +482,7 @@ def get_millis():
 
 
 def dav_collection_state_hash(cache_col):
-    """Hash DAV-relevant encrypted cache state without exposing its contents."""
+    """Keep the legacy content proof, reading optional hrefs in one join."""
     digest = hashlib.sha256()
 
     def add(value):
@@ -376,33 +496,84 @@ def dav_collection_state_hash(cache_col):
         digest.update(payload)
 
     current_col = models.CollectionEntity.get_by_id(cache_col.id)
-    for value in (
-        current_col.eb_col,
-        current_col.new,
-        current_col.dirty,
-        current_col.deleted,
-        current_col.dav_revision,
-    ):
+    for value in (current_col.eb_col, current_col.new, current_col.dirty,
+                  current_col.deleted, current_col.dav_revision):
         add(value)
-    items = (
-        models.ItemEntity.select()
+    rows = (
+        models.ItemEntity.select(
+            models.ItemEntity.id, models.ItemEntity.uid, models.ItemEntity.remote_uid,
+            models.ItemEntity.eb_item, models.ItemEntity.new, models.ItemEntity.dirty,
+            models.ItemEntity.deleted, models.HrefMapper.href,
+        )
+        .join(models.HrefMapper, pw.JOIN.LEFT_OUTER,
+              on=(models.HrefMapper.content == models.ItemEntity.id))
         .where(models.ItemEntity.collection == current_col)
         .order_by(models.ItemEntity.id)
+        .tuples()
     )
-    for item in items:
-        href = models.HrefMapper.get_or_none(models.HrefMapper.content == item)
-        for value in (
-            item.id,
-            item.uid,
-            item.remote_uid,
-            item.eb_item,
-            item.new,
-            item.dirty,
-            item.deleted,
-            href.href if href is not None else None,
-        ):
+    for row in rows:
+        for value in row:
             add(value)
     return digest.hexdigest()
+
+
+class _DavStateBatch:
+    """Carry proof links only within an existing multi-item writer transaction."""
+
+    def __init__(self, cache_col):
+        if not db.database_proxy.in_transaction():
+            raise RuntimeError("DAV batch requires a writer transaction")
+        self.collection = cache_col
+        self.initial_hash = dav_collection_state_hash(cache_col)
+        self.state_hash = self.initial_hash
+        self.prefix = f"dav-batch:{secrets.token_hex(12)}:{cache_col.id}"
+        self.last_revision = None
+        self.reanchored = False
+        self.tainted = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, _exc, _traceback):
+        if exc_type is None:
+            self.finish()
+
+    def marker(self, revision):
+        return f"{self.prefix}:{revision}"
+
+    def previous_hash(self):
+        if self.tainted:
+            # An unrecorded write must break the next historical link.
+            return f"{self.prefix}:gap:{secrets.token_hex(8)}"
+        return self.state_hash
+
+    def recorded(self, revision):
+        self.last_revision = revision
+        self.state_hash = self.marker(revision)
+        self.tainted = False
+
+    def finish(self):
+        if self.last_revision is None:
+            if self.reanchored and not self.tainted:
+                reanchor_dav_state(self.collection, self.initial_hash)
+            return
+        current_revision = models.CollectionEntity.get_by_id(self.collection.id).dav_revision
+        tail = (
+            (models.DavRevision.collection == self.collection.id)
+            & (models.DavRevision.revision == current_revision)
+            & (models.DavRevision.revision == self.last_revision)
+            & (models.DavRevision.state_hash == self.state_hash)
+        )
+        rows = list(models.DavRevision.select(models.DavRevision.id).where(tail).limit(2))
+        if len(rows) != 1:
+            raise RuntimeError("DAV batch lost its current proof")
+        if self.tainted:
+            # A later unrecorded write leaves the current proof unprovable.
+            return
+        state_hash = dav_collection_state_hash(self.collection)
+        changed = models.DavRevision.update(state_hash=state_hash).where(tail).execute()
+        if changed != 1:
+            raise RuntimeError("DAV batch could not finalize its current proof")
 
 
 def is_safe_dav_href(href):
@@ -424,11 +595,43 @@ def opaque_dav_href(identity, suffix):
 _dav_href_allocation_lock = threading.RLock()
 
 
+@contextmanager
+def _dav_href_writer_lock(cache_item):
+    database = db.database_proxy.obj
+    borrowed = database.in_transaction()
+    with database.atomic("IMMEDIATE"):
+        if borrowed:
+            # A nested atomic block is a savepoint, not an IMMEDIATE upgrade.
+            database.execute_sql(
+                "UPDATE collectionentity SET dav_revision=dav_revision WHERE id=?",
+                (cache_item.collection_id,),
+            )
+        with _dav_href_allocation_lock:
+            yield
+
+
 def ensure_dav_href(
     cache_item, preferred_href, suffix, *, strict=False, replace_existing=False
 ):
     """Return one collection-unique href, including retained tombstones."""
-    with _dav_href_allocation_lock:
+    def conflicts_for(item, href):
+        return list(
+            models.HrefMapper.select(models.HrefMapper)
+            .join(models.ItemEntity)
+            .where(
+                (models.HrefMapper.href == href)
+                & (models.ItemEntity.collection == item.collection_id)
+                & (models.HrefMapper.content != item.id)
+            )
+            .order_by(models.ItemEntity.remote_uid, models.ItemEntity.uid)
+        )
+
+    if not replace_existing:
+        mapper = models.HrefMapper.get_or_none(models.HrefMapper.content == cache_item)
+        if mapper is not None and is_safe_dav_href(mapper.href) and not conflicts_for(cache_item, mapper.href):
+            return mapper
+
+    with _dav_href_writer_lock(cache_item):
         mapper = models.HrefMapper.get_or_none(
             models.HrefMapper.content == cache_item
         )
@@ -454,18 +657,6 @@ def ensure_dav_href(
                 identity(item),
                 str(item.remote_uid or ""),
                 str(item.uid or ""),
-            )
-
-        def conflicts_for(item, href):
-            return list(
-                models.HrefMapper.select(models.HrefMapper)
-                .join(models.ItemEntity)
-                .where(
-                    (models.HrefMapper.href == href)
-                    & (models.ItemEntity.collection == item.collection_id)
-                    & (models.HrefMapper.content != item.id)
-                )
-                .order_by(models.ItemEntity.remote_uid, models.ItemEntity.uid)
             )
 
         def fallback_candidates(item):
@@ -498,15 +689,12 @@ def ensure_dav_href(
         # lets attacker-controlled encrypted href metadata exhaust Python's call
         # stack; this loop is bounded by the number of collection items and
         # resolves every retained/legacy claimant, not only the first row.
-        item_count = models.ItemEntity.select().where(
-            models.ItemEntity.collection == cache_item.collection_id
-        ).count()
-        max_steps = max(32, item_count * 8)
+        max_steps = None
         steps = 0
         stack = [("assign", cache_item, mapper, candidate, frozenset())]
         while stack:
             steps += 1
-            if steps > max_steps:
+            if max_steps is not None and steps > max_steps:
                 raise RuntimeError("DAV href allocation did not converge")
             operation, target_item, target_mapper, href, excluded = stack.pop()
             if operation == "persist":
@@ -519,6 +707,11 @@ def ensure_dav_href(
                 continue
             if strict:
                 raise ValueError("DAV href already exists")
+            if max_steps is None:
+                item_count = models.ItemEntity.select().where(
+                    models.ItemEntity.collection == cache_item.collection_id
+                ).count()
+                max_steps = max(32, item_count * 8)
 
             claimants = [(target_item, target_mapper)] + [
                 (conflict_mapper.content, conflict_mapper)
@@ -553,9 +746,33 @@ def ensure_dav_href(
         return models.HrefMapper.get(models.HrefMapper.content == cache_item)
 
 
+def retire_settled_tombstone(cache_item):
+    """Drop a settled tombstone so a new item may reuse its local name.
+
+    Only a deletion with no pending local intent and no attached quarantine
+    qualifies. Its DAV deletion stays in the change ledger; the caller must
+    run inside its writer transaction and record the replacement there, so
+    retained tokens see one revision covering both writes. Returns whether
+    the row was removed.
+    """
+    if not cache_item.deleted or cache_item.dirty or cache_item.new:
+        return False
+    if models.DavUnresolvedItem.select().where(
+        models.DavUnresolvedItem.local_item == cache_item
+    ).exists():
+        return False
+    models.HrefMapper.delete().where(
+        models.HrefMapper.content == cache_item
+    ).execute()
+    models.ItemEntity.delete().where(
+        models.ItemEntity.id == cache_item.id
+    ).execute()
+    return True
+
+
 @_bounded_integrity("CacheRevisionIntegrityError")
 def record_dav_change(
-    cache_col, href, *, previous_state_hash, etag=None, deleted=False
+    cache_col, href, *, previous_state_hash, etag=None, deleted=False, batch=None
 ):
     """Atomically advance a collection revision and record its latest href change."""
     with db.database_proxy.atomic("IMMEDIATE"):
@@ -569,6 +786,10 @@ def record_dav_change(
             or 0
         )
         revision = max(current_revision, retained_revision) + 1
+        if batch is not None:
+            if batch.collection.id != cache_col.id:
+                raise RuntimeError("DAV batch collection mismatch")
+            previous_state_hash = batch.previous_hash()
         (
             models.CollectionEntity.update(dav_revision=revision)
             .where(models.CollectionEntity.id == cache_col.id)
@@ -602,13 +823,16 @@ def record_dav_change(
             etag=etag,
             deleted=deleted,
             previous_state_hash=previous_state_hash,
-            state_hash=dav_collection_state_hash(cache_col),
+            state_hash=(batch.marker(revision) if batch is not None
+                        else dav_collection_state_hash(cache_col)),
         )
         cache_col.dav_revision = revision
+        if batch is not None:
+            batch.recorded(revision)
         return revision
 
 
-def reanchor_dav_state(cache_col, previous_state_hash):
+def reanchor_dav_state(cache_col, previous_state_hash, *, batch=None):
     """Carry current-revision DAV proofs across a non-DAV-visible cache write.
 
     Ordinary writers such as the collection-envelope refresh and the upload
@@ -624,6 +848,12 @@ def reanchor_dav_state(cache_col, previous_state_hash):
     in ``Collection.sync`` keeps failing closed. Must run inside the writer's
     own transaction. Returns True when at least one proof was re-anchored.
     """
+    if batch is not None:
+        if batch.collection.id != cache_col.id:
+            raise RuntimeError("DAV batch collection mismatch")
+        # Only these already-proven writes may fold into the batch's tail.
+        batch.reanchored = True
+        return False
     current_col = models.CollectionEntity.get_by_id(cache_col.id)
     state_hash = dav_collection_state_hash(current_col)
     if state_hash == previous_state_hash:
@@ -648,6 +878,88 @@ def reanchor_dav_state(cache_col, previous_state_hash):
         .execute()
     )
     return moved > 0
+
+
+CONFLICT_COPY_LABEL = " (conflict copy)"
+_CONFLICT_COPY_CANDIDATES = 8
+_CONFLICT_COPY_COMPONENTS = ("VEVENT", "VTODO", "VJOURNAL")
+
+
+def _parse_conflict_copy(content):
+    """Parse a local edit for its conflict copy; None if it cannot be copied."""
+    try:
+        parsed = vobject.readOne(content.decode("utf-8"))
+    except Exception:
+        return None
+    if parsed.name == "VCARD":
+        return parsed
+    if parsed.name == "VCALENDAR" and any(
+        child.name in _CONFLICT_COPY_COMPONENTS for child in parsed.getChildren()
+    ):
+        return parsed
+    return None
+
+
+def _label_conflict_copy(component, label_name, uid):
+    """Give one component the copy UID and a recognisable label."""
+    if "uid" in component.contents:
+        component.uid.value = uid
+    else:
+        component.add("uid").value = uid
+    if label_name in component.contents:
+        line = component.contents[label_name][0]
+        line.value = f"{line.value}{CONFLICT_COPY_LABEL}"
+    else:
+        component.add(label_name).value = CONFLICT_COPY_LABEL.strip()
+
+
+def _conflict_copy_content(parsed, uid):
+    """Serialize ``parsed`` as a copy: every item component gets ``uid``.
+
+    All components of an event or task move together, so recurrence
+    overrides stay attached to their copied master.
+    """
+    if parsed.name == "VCARD":
+        _label_conflict_copy(parsed, "fn", uid)
+    else:
+        for child in parsed.getChildren():
+            if child.name in _CONFLICT_COPY_COMPONENTS:
+                _label_conflict_copy(child, "summary", uid)
+    return parsed.serialize().encode("utf-8")
+
+
+def _log_collection_failure(stage, error):
+    """Log one deferred collection failure: no identifiers, message or trace."""
+    logger.warning(
+        "%s failed; other collections continue (%s)",
+        stage,
+        bounded_exception_class(error),
+    )
+
+
+# The etebase SDK raises one exception type, ``etebase_python.Error``, for
+# every failure: the Rust error variant (Unauthorized, PermissionDenied, ...)
+# and the HTTP status are dropped and ``str(error)`` is the server's ``detail``.
+# An HTTP 401 from the server's token check carries one of these details
+# (server/etebase_server/fastapi/dependencies.py); a 401 without a readable
+# detail becomes "Unauthorized" in the SDK. Exact comparison only: the text is
+# never logged or stored.
+_SESSION_REFUSED_DETAILS = frozenset(
+    {
+        "Invalid token.",
+        "Malformed Authorization header.",
+        "User inactive or deleted.",
+        "Unauthorized",
+    }
+)
+
+
+def is_session_refused(error):
+    """Return True when the server refused this account's stored session (401)."""
+    return (
+        isinstance(error, _etebase_sdk.Error)
+        and str(error) in _SESSION_REFUSED_DETAILS
+    )
 
 
 class StorageException(Exception):
@@ -706,9 +1018,6 @@ class Etebase:
         else:
             self._init_db(db_path)
 
-    def reinit(self):
-        self._set_db(self._database)
-
     def _set_db(self, database):
         self._database = database
         db.database_proxy.initialize(database)
@@ -725,6 +1034,7 @@ class Etebase:
                             unresolved,
                         )
         _restrict_cache_database_files(getattr(database, "database", None))
+
 
     def _init_db(self, db_path):
         _ensure_private_cache_dir(db_path)
@@ -879,24 +1189,77 @@ class Etebase:
                 )
 
     def sync(self):
-        """Full bidirectional sync: push local changes, pull remote changes."""
+        """Full bidirectional sync: push local changes, pull remote changes.
+
+        A collection that fails (for example after losing write access or
+        membership while it still has unsynced edits) does not stop the
+        others. Its edits stay pending, and the first failure is raised once
+        every collection has had its turn so the cycle is reported as failed.
+        A refused session (HTTP 401) is raised in preference to earlier
+        failures so the account is reported as needing a new sign-in.
+        """
         logger.info("=== Starting full sync cycle ===")
-        self.sync_collection_list()
+        failures = []
+        # Collection uploads failing inside the list sync are deferred here.
+        self._deferred_collection_failures = failures
+        try:
+            self.sync_collection_list()
+        finally:
+            self._deferred_collection_failures = None
         for collection in self.list():
-            self.sync_collection(collection.uid)
-        unresolved = (
+            try:
+                self.sync_collection(collection.uid)
+            except SessionSuperseded:
+                raise
+            except Exception as exc:
+                _log_collection_failure("Collection sync", exc)
+                failures.append(exc)
+        if failures:
+            logger.warning(
+                "Sync cycle left %d collection operation(s) unsynchronized",
+                len(failures),
+            )
+            raise next(
+                (failure for failure in failures if is_session_refused(failure)),
+                failures[0],
+            )
+        unresolved = list(
             models.DavUnresolvedItem.select()
             .join(models.CollectionEntity)
             .where(
                 (models.CollectionEntity.local_user == self.user)
                 & (models.CollectionEntity.deleted == False)  # noqa: E712
             )
-            .exists()
         )
-        if unresolved:
+        skipped = [row for row in unresolved if _unresolved_item_is_skipped(row)]
+        if len(skipped) < len(unresolved):
             logger.warning("Sync completed with unresolved DAV conflicts")
             raise DavUnresolvedItemsError("DAV synchronization is incomplete")
+        if skipped:
+            # Aggregate count only: no identifiers.
+            logger.warning(
+                "Sync complete; %d server item(s) are not shown to DAV clients "
+                "because they could not be matched to a single local item "
+                "(usually another item in the same collection uses the same "
+                "name). They stay unchanged on the server.",
+                len(skipped),
+            )
         logger.info("=== Full sync cycle complete ===")
+        self._after_successful_sync()
+
+    def _after_successful_sync(self):
+        """Birthdays generation after a clean cycle (also an empty inventory).
+
+        Runs outside any cache transaction. Called through the module attribute so
+        tests and callers see the live hook; a failure never changes the sync result.
+        """
+        try:
+            birthdays.reconcile_after_sync(self)
+        except Exception as exc:  # noqa: BLE001 - birthdays must never fail a sync
+            logger.warning(
+                "Birthdays calendar update skipped (%s)",
+                bounded_exception_class(exc),
+            )
 
     def sync_collection_list(self):
         """Sync the list of collections (push then pull)."""
@@ -918,6 +1281,14 @@ class Etebase:
         with self._mutation_session_guard():
             with db.database_proxy.atomic("IMMEDIATE"):
                 for col in col_list.data:
+                    if not col.deleted and models.CollectionEntity.select().where(
+                        (models.CollectionEntity.local_user == self.user)
+                        & ~models.CollectionEntity.deleted
+                        & (models.CollectionEntity.dav_href == col.uid)
+                        & (models.CollectionEntity.uid != col.uid)
+                    ).exists():
+                        logger.warning("Collection list rejected (dav_collection_path_conflict)")
+                        raise DavCollectionPathError("ambiguous DAV collection path")
                     collection = models.CollectionEntity.get_or_none(
                         local_user=self.user, uid=col.uid
                     )
@@ -945,9 +1316,16 @@ class Etebase:
                         previous_state_hash = dav_collection_state_hash(
                             collection
                         )
+                    revived = collection.deleted and not col.deleted
+                    if revived:
+                        # Shared again after a removed membership purged its
+                        # items: pull every item, not only those changed since.
+                        collection.local_stoken = None
                     collection.eb_col = col_mgr.cache_save(col)
                     collection.stoken = col.stoken
                     collection.deleted = col.deleted
+                    if collection.deleted:
+                        collection.dav_href = None
                     collection.save(
                         only=[
                             models.CollectionEntity.local_user,
@@ -955,7 +1333,9 @@ class Etebase:
                             models.CollectionEntity.eb_col,
                             models.CollectionEntity.stoken,
                             models.CollectionEntity.deleted,
+                            models.CollectionEntity.dav_href,
                         ]
+                        + ([models.CollectionEntity.local_stoken] if revived else [])
                     )
                     if previous_state_hash is not None:
                         reanchor_dav_state(collection, previous_state_hash)
@@ -979,7 +1359,8 @@ class Etebase:
                             collection.save(only=[models.CollectionEntity.dirty])
                             continue
                         collection.deleted = True
-                        collection.save(only=[models.CollectionEntity.deleted])
+                        collection.dav_href = None
+                        collection.save(only=[models.CollectionEntity.deleted, models.CollectionEntity.dav_href])
                         models.DavUnresolvedItem.delete().where(
                             models.DavUnresolvedItem.collection == collection
                         ).execute()
@@ -1010,12 +1391,15 @@ class Etebase:
             models.CollectionEntity.dirty | models.CollectionEntity.new
         )
 
-    def collection_list_is_dirty(self):
-        changed = list(self._collection_list_dirty_get())
-        return len(changed) > 0
-
     def push_collection_list(self):
+        """Upload changed collections, one failure not blocking the others.
+
+        Failed collections stay dirty. Within ``sync`` the failures are
+        handed to the cycle, which raises after the remaining work; a direct
+        call raises the first failure once every collection was tried.
+        """
         col_mgr = self.etebase.get_collection_manager()
+        failures = []
 
         with db.database_proxy.connection_context():
             changed = list(self._collection_list_dirty_get())
@@ -1025,11 +1409,19 @@ class Etebase:
                 original_dirty = collection.dirty
                 original_new = collection.new
                 original_deleted = collection.deleted
-                col = col_mgr.cache_load(collection.eb_col)
+                try:
+                    col = col_mgr.cache_load(collection.eb_col)
 
-                if collection.deleted:
-                    col.delete()
-                col_mgr.upload(col, None)
+                    if collection.deleted:
+                        col.delete()
+                    col_mgr.upload(col, None)
+                except SessionSuperseded:
+                    raise
+                except Exception as exc:
+                    # The collection stays dirty and is retried next cycle.
+                    _log_collection_failure("Collection upload", exc)
+                    failures.append(exc)
+                    continue
                 with self._mutation_session_guard():
                     with db.database_proxy.atomic("IMMEDIATE"):
                         self._assert_session_current()
@@ -1046,6 +1438,11 @@ class Etebase:
                             .execute()
                         )
                         reanchor_dav_state(collection, previous_state_hash)
+        if failures:
+            deferred = getattr(self, "_deferred_collection_failures", None)
+            if deferred is None:
+                raise failures[0]
+            deferred.extend(failures)
 
     def sync_collection(self, uid):
         """Sync a single collection (push then pull)."""
@@ -1114,6 +1511,7 @@ class Etebase:
         resolve_unresolved=True,
         prepared_meta=None,
         allow_settle=True,
+        batch=None,
     ):
         if prepared_meta is None:
             metadata = item.meta
@@ -1122,7 +1520,9 @@ class Etebase:
             # Retry callers pass a dict copied from one authenticated read.
             metadata = meta = prepared_meta
         with db.database_proxy.atomic("IMMEDIATE"):
-            previous_state_hash = dav_collection_state_hash(cache_col)
+            previous_state_hash = (
+                batch.state_hash if batch is not None else dav_collection_state_hash(cache_col)
+            )
             cache_item = models.ItemEntity.get_or_none(
                 (models.ItemEntity.collection == cache_col)
                 & (models.ItemEntity.remote_uid == item.uid)
@@ -1155,7 +1555,12 @@ class Etebase:
                         & (models.ItemEntity.uid == local_uid)
                         & (models.ItemEntity.remote_uid.is_null(False))
                     )
-                    if identity_bound_collision is not None:
+                    if identity_bound_collision is not None and not (
+                        # A new remote item reusing the name of an item that
+                        # was deleted remotely replaces the settled tombstone.
+                        item.deleted is False
+                        and retire_settled_tombstone(identity_bound_collision)
+                    ):
                         if quarantine:
                             self._quarantine_unresolved_item(
                                 cache_col, item_mgr, item
@@ -1175,7 +1580,7 @@ class Etebase:
                 if cache_item.remote_uid is None:
                     cache_item.remote_uid = item.uid
                     cache_item.save(only=[models.ItemEntity.remote_uid])
-                    reanchor_dav_state(cache_col, previous_state_hash)
+                    reanchor_dav_state(cache_col, previous_state_hash, batch=batch)
                 if resolve_unresolved:
                     models.DavUnresolvedItem.delete().where(
                         (models.DavUnresolvedItem.collection == cache_col)
@@ -1183,6 +1588,8 @@ class Etebase:
                     ).execute()
                 return "preserved"
 
+            old_state = (cache_item.uid, cache_item.remote_uid, cache_item.eb_item,
+                         cache_item.new, cache_item.dirty, cache_item.deleted)
             cache_item.remote_uid = item.uid
             cache_item.eb_item = item_mgr.cache_save(item)
             cache_item.deleted = item.deleted
@@ -1233,7 +1640,14 @@ class Etebase:
                     previous_state_hash=previous_state_hash,
                     etag=item.etag,
                     deleted=item.deleted,
+                    batch=batch,
                 )
+            elif batch is not None and old_state != (
+                cache_item.uid, cache_item.remote_uid, cache_item.eb_item,
+                cache_item.new, cache_item.dirty, cache_item.deleted,
+            ):
+                # An identical mapper-less tombstone re-save changes no proof.
+                batch.tainted = True
             if resolve_unresolved:
                 models.DavUnresolvedItem.delete().where(
                     (models.DavUnresolvedItem.collection == cache_col)
@@ -1243,6 +1657,56 @@ class Etebase:
                     )
                 ).execute()
             return True
+
+    def _capped_item_blocked_by_settled_tombstone(
+        self, cache_col, item_mgr, unresolved
+    ):
+        """Return whether a capped live quarantine is now retryable.
+
+        Older releases quarantined a live remote item whose name matched a
+        settled tombstone, and the retry cap then froze it. Such a row is
+        retried normally so the tombstone can be retired. Read-only; the
+        envelope is parsed outside any writer transaction.
+        """
+        settled_tombstones = models.ItemEntity.select().where(
+            (models.ItemEntity.collection == cache_col)
+            & models.ItemEntity.remote_uid.is_null(False)
+            & (models.ItemEntity.remote_uid != unresolved.remote_uid)
+            & (models.ItemEntity.deleted == True)  # noqa: E712
+            & (models.ItemEntity.dirty == False)  # noqa: E712
+            & (models.ItemEntity.new == False)  # noqa: E712
+            & ~(
+                models.ItemEntity.id
+                << models.DavUnresolvedItem.select(
+                    models.DavUnresolvedItem.local_item
+                ).where(models.DavUnresolvedItem.local_item.is_null(False))
+            )
+        )
+        if (
+            unresolved.reason != "remote_unresolved"
+            or unresolved.local_item_id is not None
+            or unresolved.deleted is not False
+            # Exhausted rows are not parsed unless a candidate blocker exists.
+            or not settled_tombstones.exists()
+        ):
+            return False
+        try:
+            capped_item = item_mgr.cache_load(unresolved.eb_item)
+            capped_metadata = capped_item.meta
+            capped_uid = capped_item.uid
+            capped_deleted = capped_item.deleted
+        except Exception:
+            return False
+        if (
+            not isinstance(capped_metadata, dict)
+            or capped_uid != unresolved.remote_uid
+            or capped_deleted is not False
+        ):
+            return False
+        local_uid = capped_metadata.get("name") or capped_uid
+        return settled_tombstones.where(
+            models.ItemEntity.uid == local_uid
+        ).exists()
 
     @_bounded_integrity("CacheUnresolvedRetryIntegrityError")
     def _retry_unresolved_items(self, cache_col, col, item_mgr):
@@ -1286,6 +1750,9 @@ class Etebase:
             if (
                 unresolved.attempts >= DAV_UNRESOLVED_RETRY_LIMIT
                 and not preserves_local_intent
+                and not self._capped_item_blocked_by_settled_tombstone(
+                    cache_col, item_mgr, unresolved
+                )
             ):
                 # Settlement only: an exhausted row is never applied, and every
                 # non-settling outcome leaves it byte-identical.
@@ -1564,21 +2031,23 @@ class Etebase:
                 ) = 0
                 with self._mutation_session_guard():
                     with db.database_proxy.atomic("IMMEDIATE"):
-                        for item in items_data:
-                            outcome = self._apply_pulled_item(
-                                cache_col, col, item_mgr, item
-                            )
-                            if outcome == "preserved":
-                                preserved_local_intent += 1
-                            elif outcome == "settled":
-                                # A never-held deletion applies nothing.
-                                pass
-                            elif outcome:
-                                applied += 1
-                                if item.deleted:
-                                    tombstones_applied += 1
-                            else:
-                                page_quarantined += 1
+                        if items_data:
+                            with _DavStateBatch(cache_col) as batch:
+                                for item in items_data:
+                                    outcome = self._apply_pulled_item(
+                                        cache_col, col, item_mgr, item, batch=batch
+                                    )
+                                    if outcome == "preserved":
+                                        preserved_local_intent += 1
+                                    elif outcome == "settled":
+                                        # A never-held deletion applies nothing.
+                                        pass
+                                    elif outcome:
+                                        applied += 1
+                                        if item.deleted:
+                                            tombstones_applied += 1
+                                    else:
+                                        page_quarantined += 1
 
                         done = item_list.done
                         stoken = item_list.stoken
@@ -1609,13 +2078,16 @@ class Etebase:
             & ~(models.ItemEntity.id << quarantined_local_items)
         )
 
-    def collection_is_dirty(self, uid):
-        with db.atomic_connection():
-            cache_col = models.CollectionEntity.get(local_user=self.user, uid=uid)
-            changed = list(self._collection_dirty_get(cache_col))
-            return len(changed) > 0
-
     def push_collection(self, uid):
+        """Upload pending item changes without overwriting newer server data.
+
+        Items whose server revision moved on since they were last synced are
+        conflicts: the server version is kept and a local edit is saved as a
+        new "conflict copy" item (a local deletion simply yields to the
+        server). Everything else is uploaded with an etag-checked
+        transaction, so a change racing this push fails the chunk instead of
+        being overwritten; the rows stay dirty and are retried next cycle.
+        """
         CHUNK_PUSH = 30
 
         with db.database_proxy.connection_context():
@@ -1624,45 +2096,232 @@ class Etebase:
             col = col_mgr.cache_load(cache_col.eb_col)
             item_mgr = col_mgr.get_item_manager(col)
 
-            changed = list(self._collection_dirty_get(cache_col))
-            logger.info("PUSH collection: %d dirty/new items to push", len(changed))
+            # A second pass uploads conflict copies made by the first.
+            for _pass in range(2):
+                changed = list(self._collection_dirty_get(cache_col))
+                logger.info(
+                    "PUSH collection: %d dirty/new items to push", len(changed)
+                )
+                if not changed:
+                    return
+                copies = 0
+                for chunk in batch(changed, CHUNK_PUSH):
+                    copies += self._push_chunk(cache_col, col, item_mgr, chunk)
+                if not copies:
+                    return
 
-            if not changed:
-                return
+    def _push_chunk(self, cache_col, col, item_mgr, chunk):
+        original_rows = [
+            (item.id, item.eb_item, item.dirty, item.new) for item in chunk
+        ]
+        chunk_items = [item_mgr.cache_load(row.eb_item) for row in chunk]
+        # Read-only: returns only items whose server revision differs from
+        # the revision each local edit was based on.
+        remote_by_uid = {
+            remote.uid: remote
+            for remote in item_mgr.fetch_updates(chunk_items, None).data
+        }
+        upload = []
+        acknowledged = []
+        copies = conflicts = 0
+        for row, original, local in zip(chunk, original_rows, chunk_items):
+            remote = remote_by_uid.get(local.uid)
+            if remote is None:
+                upload.append((original, local))
+            elif remote.etag == local.etag:
+                # The server already holds this revision (an earlier upload
+                # whose acknowledgement was lost). Store the server envelope:
+                # it carries that revision as the base of the next edit.
+                acknowledged.append((original, remote))
+            else:
+                conflicts += 1
+                copies += self._resolve_push_conflict(
+                    cache_col, col, item_mgr, row, original, local, remote
+                )
+        if acknowledged:
+            self._acknowledge_push(cache_col, item_mgr, acknowledged)
+        if upload:
+            logger.info(
+                "PUSH collection: uploading batch of %d items", len(upload)
+            )
+            item_mgr.transaction([local for _original, local in upload], None, None)
+            logger.info("PUSH collection: batch upload succeeded")
+            self._acknowledge_push(cache_col, item_mgr, upload)
+        if conflicts or acknowledged:
+            logger.info(
+                "PUSH collection: %d conflicts (%d kept as copies), "
+                "%d already on the server",
+                conflicts,
+                copies,
+                len(acknowledged),
+            )
+        return copies
 
-            for chunk in batch(changed, CHUNK_PUSH):
-                original_rows = [
-                    (item.id, item.eb_item, item.dirty, item.new)
-                    for item in chunk
-                ]
-                chunk_items = list(map(lambda x: item_mgr.cache_load(x.eb_item), chunk))
-                logger.info("PUSH collection: uploading batch of %d items", len(chunk_items))
-                item_mgr.batch(chunk_items, None, None)
-                logger.info("PUSH collection: batch upload succeeded")
-                with self._mutation_session_guard():
-                    with db.database_proxy.atomic("IMMEDIATE"):
-                        self._assert_session_current()
-                        # Acknowledgement rewrites envelopes and clears flags
-                        # without a DAV-visible change; keep tokens provable.
-                        previous_state_hash = dav_collection_state_hash(cache_col)
-                        for original, item in zip(original_rows, chunk_items):
-                            item_id, original_envelope, original_dirty, original_new = original
-                            uploaded_envelope = item_mgr.cache_save(item)
-                            (
-                                models.ItemEntity.update(
-                                    eb_item=uploaded_envelope,
-                                    dirty=False,
-                                    new=False,
-                                )
-                                .where(
-                                    (models.ItemEntity.id == item_id)
-                                    & (models.ItemEntity.eb_item == original_envelope)
-                                    & (models.ItemEntity.dirty == original_dirty)
-                                    & (models.ItemEntity.new == original_new)
-                                )
-                                .execute()
-                            )
-                        reanchor_dav_state(cache_col, previous_state_hash)
+    def _acknowledge_push(self, cache_col, item_mgr, pairs):
+        with self._mutation_session_guard():
+            with db.database_proxy.atomic("IMMEDIATE"):
+                self._assert_session_current()
+                # Acknowledgement rewrites envelopes and clears flags
+                # without a DAV-visible change; keep tokens provable.
+                previous_state_hash = dav_collection_state_hash(cache_col)
+                for original, item in pairs:
+                    item_id, original_envelope, original_dirty, original_new = original
+                    uploaded_envelope = item_mgr.cache_save(item)
+                    (
+                        models.ItemEntity.update(
+                            eb_item=uploaded_envelope,
+                            dirty=False,
+                            new=False,
+                        )
+                        .where(
+                            (models.ItemEntity.id == item_id)
+                            & (models.ItemEntity.eb_item == original_envelope)
+                            & (models.ItemEntity.dirty == original_dirty)
+                            & (models.ItemEntity.new == original_new)
+                        )
+                        .execute()
+                    )
+                reanchor_dav_state(cache_col, previous_state_hash)
+
+    @staticmethod
+    def _first_free_copy_identity(cache_col, base_uid, suffix):
+        """Return the first unused (uid, href) for a conflict copy, or None.
+
+        Every occupied candidate belongs to another item: a copy is created
+        in the same transaction that settles its original, so it cannot
+        exist while the original is still pending at that revision.
+        """
+        copy_uid = None
+        for index in range(1, _CONFLICT_COPY_CANDIDATES + 1):
+            candidate = base_uid if index == 1 else f"{base_uid}-{index}"
+            if not models.ItemEntity.select().where(
+                (models.ItemEntity.collection == cache_col)
+                & (models.ItemEntity.uid == candidate)
+            ).exists():
+                copy_uid = candidate
+                break
+        if copy_uid is None:
+            return None
+        for index in range(_CONFLICT_COPY_CANDIDATES + 1):
+            href = opaque_dav_href(
+                copy_uid if index == 0 else f"{copy_uid}:{index}", suffix
+            )
+            # Tombstones keep their mapper, so they block a candidate too.
+            if not (
+                models.HrefMapper.select()
+                .join(models.ItemEntity)
+                .where(
+                    (models.ItemEntity.collection == cache_col)
+                    & (models.HrefMapper.href == href)
+                )
+                .exists()
+            ):
+                return copy_uid, href
+        return None
+
+    def _resolve_push_conflict(
+        self, cache_col, col, item_mgr, row, original, local, remote
+    ):
+        """Settle one conflict: server version wins, a local edit is copied.
+
+        Returns 1 when a copy was created, else 0. Leaves the row pending
+        (to retry next cycle) when it changed meanwhile, when the edit
+        cannot be parsed, or when no copy identity is free.
+        """
+        item_id, original_envelope, original_dirty, original_new = original
+        parsed = None
+        if not local.deleted:
+            # Decrypt and parse outside the writer transaction.
+            parsed = _parse_conflict_copy(local.content)
+            if parsed is None:
+                logger.warning(
+                    "PUSH collection: a conflicting local edit could not be "
+                    "copied; it stays pending"
+                )
+                return 0
+        base_uid = "{}-conflict-{}".format(
+            row.uid,
+            hashlib.sha256(f"{remote.uid}:{local.etag}".encode("utf-8")).hexdigest()[:12],
+        )
+        suffix = ".vcf" if col.collection_type == "etebase.vcard" else ".ics"
+        with self._mutation_session_guard():
+            with db.database_proxy.atomic("IMMEDIATE"):
+                self._assert_session_current()
+                current = models.ItemEntity.get_or_none(
+                    models.ItemEntity.id == item_id
+                )
+                if current is None or (
+                    current.eb_item,
+                    current.dirty,
+                    current.new,
+                ) != (original_envelope, original_dirty, original_new):
+                    return 0
+                copy_identity = None
+                if parsed is not None:
+                    copy_identity = self._first_free_copy_identity(
+                        cache_col, base_uid, suffix
+                    )
+                    if copy_identity is None:
+                        logger.warning(
+                            "PUSH collection: no free identity for a conflict "
+                            "copy; the local edit stays pending"
+                        )
+                        return 0
+                with _DavStateBatch(cache_col) as batch:
+                    # Server version wins for the original item and its href.
+                    state_before_original = batch.state_hash
+                    current.eb_item = item_mgr.cache_save(remote)
+                    current.deleted = remote.deleted
+                    current.dirty = False
+                    current.new = False
+                    current.save(
+                        only=[
+                            models.ItemEntity.eb_item,
+                            models.ItemEntity.deleted,
+                            models.ItemEntity.dirty,
+                            models.ItemEntity.new,
+                        ]
+                    )
+                    mapper = models.HrefMapper.get_or_none(
+                        models.HrefMapper.content == current
+                    )
+                    if mapper is not None:
+                        record_dav_change(
+                            cache_col,
+                            mapper.href,
+                            previous_state_hash=state_before_original,
+                            etag=remote.etag,
+                            deleted=remote.deleted,
+                            batch=batch,
+                        )
+                    else:
+                        reanchor_dav_state(cache_col, state_before_original, batch=batch)
+                    if copy_identity is None:
+                        return 0
+                    copy_uid, copy_href = copy_identity
+                    # Taken after the first revision so the ledger stays chained.
+                    state_before_copy = batch.state_hash
+                    copy_item = item_mgr.create(
+                        {"name": copy_uid, "mtime": get_millis(), "dav_href": copy_href},
+                        _conflict_copy_content(parsed, copy_uid),
+                    )
+                    copy_row = models.ItemEntity.create(
+                        collection=cache_col,
+                        uid=copy_uid,
+                        remote_uid=copy_item.uid,
+                        eb_item=item_mgr.cache_save(copy_item),
+                        new=True,
+                        dirty=True,
+                    )
+                    models.HrefMapper.create(content=copy_row, href=copy_href)
+                    record_dav_change(
+                        cache_col,
+                        copy_href,
+                        previous_state_hash=state_before_copy,
+                        etag=copy_item.etag,
+                        batch=batch,
+                    )
+                    return 1
 
     # --- CRUD operations ---
 
@@ -1689,10 +2348,6 @@ class Etebase:
             except models.CollectionEntity.DoesNotExist as e:
                 raise DoesNotExist(e)
 
-    def clear_user(self):
-        clear_cached_user(self.username)
-        self.user = None
-
 
 class Collection:
     """Wrapper around an Etebase collection with local cache."""
@@ -1708,7 +2363,15 @@ class Collection:
 
     @property
     def read_only(self):
-        return self.col.access_level == CollectionAccessLevel.ReadOnly
+        # Shared read-only access, or an active Birthdays calendar: its events are
+        # generated from contacts, so DAV clients must not write it. The marker is read
+        # from the collection content kept by the existing with-content cache envelope.
+        return self.col.access_level == CollectionAccessLevel.ReadOnly or birthdays.is_managed_collection(self.col)
+
+    @property
+    def is_admin(self):
+        # Only an admin may delete the whole collection; the server refuses others.
+        return self.col.access_level == CollectionAccessLevel.Admin
 
     @property
     def stoken(self):
@@ -1793,10 +2456,12 @@ class Collection:
             current_cache = models.CollectionEntity.get_by_id(self.cache_col.id)
             current_cache.deleted = True
             current_cache.dirty = True
+            current_cache.dav_href = None
             current_cache.save(
                 only=[
                     models.CollectionEntity.deleted,
                     models.CollectionEntity.dirty,
+                    models.CollectionEntity.dav_href,
                 ]
             )
             self.cache_col = current_cache

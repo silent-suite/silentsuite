@@ -1,7 +1,7 @@
 """Static contracts for the root Android build toolchain.
 
-The Android subprojects share this root build. Their standalone wrappers are
-intentionally independent and must not be upgraded as part of the root build.
+The vendored Android libraries build only as subprojects of this root build,
+through android/gradlew.
 """
 
 from pathlib import Path
@@ -19,8 +19,10 @@ def test_root_android_toolchain_versions_are_pinned_consistently():
     build = read("android/build.gradle")
     wrapper = read("android/gradle/wrapper/gradle-wrapper.properties")
 
-    assert re.findall(r"(?:ext\.)?gradle_version\s*=\s*'([^']+)'", build) == ["8.11.1", "8.11.1"]
-    assert re.findall(r"(?:ext\.)?kotlin_version\s*=\s*'([^']+)'", build) == ["2.2.20", "2.2.20"]
+    # Declared once, in buildscript.ext, so plugins and subprojects read the same value.
+    assert re.findall(r"(?:ext\.)?gradle_version\s*=\s*'([^']+)'", build) == ["8.11.1"]
+    assert re.findall(r"(?:ext\.)?kotlin_version\s*=\s*'([^']+)'", build) == ["2.2.20"]
+    assert "ext.gradle_version = '8.11.1'" in build and "ext.kotlin_version = '2.2.20'" in build
     assert 'classpath "com.android.tools.build:gradle:$gradle_version"' in build
     assert 'classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"' in build
     assert "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.13-all.zip" in wrapper
@@ -55,12 +57,29 @@ def test_root_android_platform_and_jvm_contracts_remain_unchanged():
         assert "sourceCompatibility JavaVersion.VERSION_17" in library
 
 
-def test_nested_standalone_wrapper_versions_are_not_root_toolchain_inputs():
-    expected_urls = {
-        "android/vcard4android/gradle/wrapper/gradle-wrapper.properties": "gradle-6.6.1-all.zip",
-        "android/ical4android/gradle/wrapper/gradle-wrapper.properties": "gradle-6.6.1-all.zip",
-        "android/cert4android/gradle/wrapper/gradle-wrapper.properties": "gradle-6.3-all.zip",
-    }
+def test_root_gradle_distribution_is_checksum_pinned():
+    wrapper = read("android/gradle/wrapper/gradle-wrapper.properties")
 
-    for path, distribution in expected_urls.items():
-        assert distribution in read(path), path
+    # Official sha256 of gradle-8.13-all.zip from services.gradle.org.
+    assert (
+        "distributionSha256Sum=fba8464465835e74f7270bbf43d6d8a8d7709ab0a43ce1aa3323f73e9aa0c612"
+        in wrapper.splitlines()
+    )
+
+
+def test_jitpack_serves_only_the_module_missing_from_maven_central():
+    build = read("android/build.gradle")
+
+    assert build.count("https://jitpack.io") == 1
+    jitpack = build[build.index("maven { url 'https://jitpack.io'"):]
+    jitpack = jitpack[: jitpack.index("google()")]
+    assert re.findall(r'include\w+\(([^)]*)\)', jitpack) == ['"com.github.cachapa", "ExpandableLayout"']
+
+
+def test_android_ci_validates_every_gradle_wrapper_jar():
+    workflow = read(".github/workflows/build-android.yml")
+
+    assert (
+        "uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1"
+        in workflow
+    )

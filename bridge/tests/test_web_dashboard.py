@@ -156,13 +156,14 @@ def test_render_dashboard_lists_each_configured_account(tmp_path, monkeypatch):
     assert "http://127.0.0.1:37358/alice@example.com/" in html
     assert "http://127.0.0.1:37358/bob@example.com/" in html
     assert "Collections (all configured accounts)" in html
-    assert "2 calendars, 1 contacts, 0 tasks" in html
+    assert "2 calendars \u00b7 1 address book \u00b7 0 task lists" in html
     assert "window.SILENTSUITE_DASHBOARD_CSRF" in html
     assert "X-SilentSuite-CSRF" in html
 
     assert "Add / Re-authenticate Account" in html
     assert "Add or re-authenticate an account" in html
     assert 'class="login-panel hidden"' in html
+    assert 'onclick="hideLoginPanel()">Cancel</button>' in html
     assert 'data-account="alice@example.com"' in html
     assert 'onclick="logoutAccount(this)"' in html
     assert 'onclick="removeAccount(this)"' in html
@@ -202,7 +203,7 @@ def test_update_status_aggregates_background_sync_counts(tmp_path, monkeypatch):
     assert _bridge_status["collections_scope"] == "all configured accounts"
 
     html = _render_dashboard()
-    assert "3 calendars, 3 contacts, 1 tasks" in html
+    assert "3 calendars \u00b7 3 address books \u00b7 1 task list" in html
 
 
 def test_successful_account_does_not_clear_another_account_failure():
@@ -217,6 +218,52 @@ def test_successful_account_does_not_clear_another_account_failure():
 
     assert _bridge_status["state"] == "error"
     assert _bridge_status["error"] == "One or more configured accounts failed to sync"
+
+
+def _account_card(page, username):
+    start = page.index(f"<h4>{username}</h4>")
+    return page[start:page.index('<div class="account-actions">', start)]
+
+
+def test_reauth_required_account_shows_sign_in_again_notice(tmp_path, monkeypatch):
+    _reset_status()
+    monkeypatch.setitem(_bridge_status, "account_states", {})
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda _creds, _username: None)
+    creds = Credentials()
+    creds.set_etebase("alice@example.com", "alice-session", "https://server-a.test")
+    creds.set_etebase("bob@example.com", "bob-session", "https://server-b.test")
+    creds.set_etebase("carol@example.com", "carol-session", "https://server-c.test")
+    creds.save()
+    notice = (
+        "This account needs you to sign in again. If you changed your login email, "
+        "sign in with the new email. Keep this account until you have checked that "
+        "its changes are synced."
+    )
+    assert web_module.REAUTH_REQUIRED_TEXT == notice
+
+    update_status("error", error=web_module.REAUTH_REQUIRED, account="alice@example.com")
+    update_status("error", error="ConnectionError", account="bob@example.com")
+    update_status(
+        "connected",
+        collections={"calendars": 1, "contacts": 0, "tasks": 0},
+        account="carol@example.com",
+    )
+    page = _render_dashboard()
+
+    assert page.count(notice) == 1
+    assert notice in _account_card(page, "alice@example.com")
+    assert notice not in _account_card(page, "bob@example.com")
+    assert notice not in _account_card(page, "carol@example.com")
+    assert _bridge_status["account_states"]["bob@example.com"]["error"] == "ConnectionError"
+    assert _bridge_status["error"] == "One or more configured accounts failed to sync"
+
+    update_status(
+        "connected",
+        collections={"calendars": 1, "contacts": 0, "tasks": 0},
+        account="alice@example.com",
+    )
+    assert notice not in _render_dashboard()
 
 
 def test_render_dashboard_uses_https_urls_when_ssl_enabled(tmp_path, monkeypatch):
@@ -258,9 +305,16 @@ def test_render_dashboard_handles_no_accounts(tmp_path, monkeypatch):
     assert "No accounts configured" in html
     assert "Set up your bridge account" in html
     assert 'data-required="true"' in html
+    # The panel can't be hidden without an account, so first run has no Cancel.
+    assert 'onclick="hideLoginPanel()"' not in html
     assert 'id="dashboardLoginForm"' in html
     assert 'name="password"' in html
     assert "Add / Re-authenticate Account" in html
+    # First run leads with sign-in; network details sit below it, collapsed.
+    network = html.index('<details class="url-section network-details">')
+    assert html.index('id="dashboardLoginForm"') < network
+    assert html.index("<summary>Advanced: network</summary>") > network
+    assert html.index("CSRF token") > network
 
 
 def test_render_dashboard_escapes_account_action_attributes(tmp_path, monkeypatch):
@@ -518,6 +572,7 @@ def test_dashboard_sync_post_returns_request_id_without_waiting(monkeypatch):
 
 def test_dashboard_sync_post_fails_when_no_live_worker(monkeypatch):
     web_module._sync_requests.clear()
+    monkeypatch.setattr(accounts, "list_accounts", lambda: ["account@example.com"])
     thread = MagicMock()
     thread.is_alive.return_value = False
     monkeypatch.setattr(storage, "_sync_threads", {"account@example.com": thread})
@@ -534,8 +589,38 @@ def test_dashboard_sync_post_fails_when_no_live_worker(monkeypatch):
     assert headers["Content-Type"] == "application/json"
     assert json.loads(body) == {
         "ok": False,
-        "error": "No sync workers available",
+        "error": "Sync isn't running yet. Try again in a moment, or restart the bridge.",
     }
+
+
+def test_dashboard_sync_post_without_account_says_to_sign_in(monkeypatch):
+    web_module._sync_requests.clear()
+    monkeypatch.setattr(accounts, "list_accounts", lambda: [])
+    monkeypatch.setattr(storage, "_sync_threads", {})
+
+    status, _, body = Web.__new__(Web).post(
+        _post_environ(csrf_token=_dashboard_csrf_token), "", "/.web/api/sync", None,
+    )
+
+    assert status == 503
+    assert json.loads(body) == {"ok": False, "error": "Sign in to an account first."}
+
+
+def test_dashboard_disables_sync_now_until_an_account_is_configured(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda _creds, _username: None)
+
+    html = _render_dashboard()
+    assert 'onclick="triggerSync()" disabled>Sync Now</button>' in html
+    assert 'color:#888;">Sign in to an account first.</span>' in html
+
+    creds = Credentials()
+    creds.set_etebase("alice@example.com", "alice-session", "https://server-a.test")
+    creds.save()
+
+    html = _render_dashboard()
+    assert 'onclick="triggerSync()">Sync Now</button>' in html
+    assert 'Sign in to an account first.' not in html
 
 
 def test_dashboard_sync_request_reports_generation_completion(monkeypatch):
@@ -582,6 +667,60 @@ def test_dashboard_sync_request_reports_generation_completion(monkeypatch):
         "timed_out": 0,
     }
     assert "account@example.com" not in body.decode()
+
+
+@pytest.mark.parametrize(
+    "error_code, expected_flag",
+    [("ReauthRequired", True), ("ConnectionError", False), ("SyncTimeout", False)],
+)
+def test_dashboard_sync_request_flags_refused_session(
+    monkeypatch, error_code, expected_flag
+):
+    web_module._sync_requests.clear()
+    monkeypatch.setattr(
+        accounts, "list_accounts", lambda: ["refused@example.com", "fine@example.com"]
+    )
+    refused = MagicMock()
+    refused.is_alive.return_value = True
+    refused.force_sync.return_value = 3
+    refused.generation_status.return_value = {
+        "generation": 3,
+        "state": "failed",
+        "started_at": 100.0,
+        "completed_at": 101.0,
+        "error_code": error_code,
+    }
+    fine = MagicMock()
+    fine.is_alive.return_value = True
+    fine.force_sync.return_value = 4
+    fine.generation_status.return_value = {
+        "generation": 4,
+        "state": "succeeded",
+        "started_at": 100.0,
+        "completed_at": 101.0,
+        "error_code": None,
+    }
+    monkeypatch.setattr(
+        storage,
+        "_sync_threads",
+        {"refused@example.com": refused, "fine@example.com": fine},
+    )
+    web = Web.__new__(Web)
+    _, _, post_body = web.post(
+        _post_environ(csrf_token=_dashboard_csrf_token), "", "/.web/api/sync", None
+    )
+    request_id = json.loads(post_body)["request_id"]
+
+    status, _, body = web.get(_get_environ(), "", f"/.web/api/sync/{request_id}", None)
+
+    assert status == 200
+    payload = json.loads(body)
+    assert payload["state"] == "partial_failure"
+    assert payload["reauth_required"] is expected_flag
+    assert "refused@example.com" not in body.decode()
+    # The terminal result is kept, flag included, for later polls.
+    _, _, again = web.get(_get_environ(), "", f"/.web/api/sync/{request_id}", None)
+    assert json.loads(again)["reauth_required"] is expected_flag
 
 
 def test_dashboard_sync_waits_for_all_configured_accounts(monkeypatch):
@@ -1046,6 +1185,196 @@ def test_dashboard_account_mutation_unknown_account_is_noop(monkeypatch, path, h
     assert "nothing changed" in payload["message"]
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_dashboard_lock_setting_saves_reloads_and_renders(tmp_path, monkeypatch, enabled):
+    settings_file = _isolated_settings(tmp_path, monkeypatch)
+    settings_file.write_text(json.dumps({"syncInterval": 900}), encoding="utf-8")
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    monkeypatch.setattr(config, "E2EE_LOCK_PREFIX", not enabled)
+    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", config.EXPERIMENTAL_BIRTHDAYS)
+    body = json.dumps({"e2eeLockPrefix": enabled}).encode()
+    web = Web.__new__(Web)
+
+    status, _, response = web.post(
+        _post_environ(body=body, csrf_token=_dashboard_csrf_token), "", "/.web/api/settings", None,
+    )
+
+    assert status == 200
+    assert json.loads(response)["e2eeLockPrefix"] is enabled
+    assert config.E2EE_LOCK_PREFIX is enabled
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == {
+        "syncInterval": 900, "e2eeLockPrefix": enabled,
+    }
+    config.E2EE_LOCK_PREFIX = not enabled
+    config.load_settings()
+    assert config.E2EE_LOCK_PREFIX is enabled
+    status, _, response = web.get(_get_environ(), "", "/.web/api/settings", None)
+    assert status == 200
+    assert json.loads(response)["e2eeLockPrefix"] is enabled
+    html = _render_dashboard()
+    checked = " checked" if enabled else ""
+    assert f'id="e2eeLockPrefix" onchange="updateE2eeLockPrefix(this)"{checked}>' in html
+    assert "Apps update as items change or after a re-sync." in html
+
+
+@pytest.mark.parametrize("bad_value", ["false", 0, None])
+def test_dashboard_lock_setting_rejects_invalid_values_before_any_write(tmp_path, monkeypatch, bad_value):
+    settings_file = _isolated_settings(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "E2EE_LOCK_PREFIX", True)
+    body = json.dumps({"e2eeLockPrefix": bad_value, "syncInterval": 60}).encode()
+    status, _, _ = Web.__new__(Web).post(
+        _post_environ(body=body, csrf_token=_dashboard_csrf_token), "", "/.web/api/settings", None,
+    )
+    assert status == 400
+    assert not settings_file.exists()
+    assert config.SYNC_INTERVAL == 900
+    assert config.E2EE_LOCK_PREFIX is True
+
+
+def test_dashboard_lock_setting_requires_csrf(tmp_path, monkeypatch):
+    settings_file = _isolated_settings(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "E2EE_LOCK_PREFIX", True)
+    status, _, _ = Web.__new__(Web).post(
+        _post_environ(body=b'{"e2eeLockPrefix":false}'), "", "/.web/api/settings", None,
+    )
+    assert status == 403
+    assert not settings_file.exists()
+    assert config.E2EE_LOCK_PREFIX is True
+
+
+@pytest.mark.parametrize("error,status_code", [
+    ("SettingsDurabilityError", 500), ("SettingsLockError", 503), ("OSError", 500),
+])
+def test_dashboard_lock_setting_reports_save_failure(tmp_path, monkeypatch, error, status_code):
+    _isolated_settings(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "E2EE_LOCK_PREFIX", True)
+
+    def refuse_save(_settings):
+        error_type = OSError if error == "OSError" else getattr(config, error)
+        raise error_type("synthetic failure")
+
+    monkeypatch.setattr(config, "save_settings", refuse_save)
+    status, _, response = Web.__new__(Web).post(
+        _post_environ(body=b'{"e2eeLockPrefix":false}', csrf_token=_dashboard_csrf_token),
+        "", "/.web/api/settings", None,
+    )
+    assert status == status_code
+    assert "error" in json.loads(response)
+    assert config.E2EE_LOCK_PREFIX is True
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_lock_toggle_handles_success_and_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    html = _render_dashboard()
+    functions = "\n".join(_extract_js_function(html, name) for name in (
+        "handleJsonResponse", "updateE2eeLockPrefix",
+    ))
+    harness = r"""
+const assert = require('node:assert/strict');
+const status = {textContent: '', style: {}};
+global.document = {getElementById: () => status};
+global.window = {SILENTSUITE_DASHBOARD_CSRF: 'csrf-test'};
+(async () => {
+    for (const ok of [true, false]) {
+        const box = {checked: false, disabled: false};
+        global.fetch = async (url, options) => {
+            assert.equal(url, '/.web/api/settings');
+            assert.equal(options.headers['X-SilentSuite-CSRF'], 'csrf-test');
+            assert.deepEqual(JSON.parse(options.body), {e2eeLockPrefix: false});
+            return {ok, status: ok ? 200 : 500,
+                json: async () => ok ? {e2eeLockPrefix: false} : {error: 'write failed'}};
+        };
+        await updateE2eeLockPrefix(box);
+        assert.equal(box.checked, !ok);
+        assert.equal(box.disabled, false);
+        assert.equal(status.textContent, ok ? 'Saved' : 'Not saved: write failed');
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run([NODE, "-e", functions + harness], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_open_dashboard_reloads_after_sync_attempt_with_refused_session(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    html = _render_dashboard()
+    functions = _extract_js_function(html, "pollSyncRequest")
+    harness = r"""
+const assert = require('node:assert/strict');
+const cases = [
+    [{state: 'failed', reauth_required: true}, 'Sync failed', 1],
+    [{state: 'partial_failure', reauth_required: true}, 'Partially failed', 1],
+    [{state: 'failed', reauth_required: false}, 'Sync failed', 0],
+    [{state: 'partial_failure'}, 'Partially failed', 0],
+    [{state: 'timed_out', reauth_required: false}, 'Timed out', 0],
+];
+(async () => {
+    for (const [data, label, reloads] of cases) {
+        let reloaded = 0;
+        global.location = {reload: () => { reloaded += 1; }};
+        global.setTimeout = (fn) => { fn(); };
+        global.fetch = async (url) => {
+            assert.equal(url, '/.web/api/sync/request-1');
+            return {ok: true, json: async () => data};
+        };
+        const btn = {textContent: '', disabled: true};
+        pollSyncRequest('request-1', btn);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(btn.textContent, label);
+        assert.equal(btn.disabled, false);
+        assert.equal(reloaded, reloads, JSON.stringify(data));
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run([NODE, "-e", functions + harness], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_sync_now_shows_the_bridge_reason_when_sync_cannot_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    html = _render_dashboard()
+    functions = "\n".join(_extract_js_function(html, name) for name in (
+        "syncNowFailed", "triggerSync",
+    ))
+    harness = r"""
+const assert = require('node:assert/strict');
+const reason = "Sync isn't running yet. Try again in a moment, or restart the bridge.";
+const offline = "Couldn't reach the bridge. Check that it is still running.";
+const cases = [
+    [async () => ({ok: false, status: 503, json: async () => ({ok: false, error: reason})}), reason],
+    [async () => ({ok: false, status: 502, json: async () => { throw new SyntaxError('not json'); }}), offline],
+    [async () => { throw new TypeError('Failed to fetch'); }, offline],
+];
+global.window = {SILENTSUITE_DASHBOARD_CSRF: 'csrf-test'};
+(async () => {
+    for (const [respond, expected] of cases) {
+        const btn = {textContent: 'Sync Now', disabled: false};
+        const status = {textContent: 'old message', style: {}};
+        global.document = {getElementById: (id) => id === 'syncNowBtn' ? btn : status};
+        global.fetch = async (url, options) => {
+            assert.equal(url, '/.web/api/sync');
+            assert.equal(options.headers['X-SilentSuite-CSRF'], 'csrf-test');
+            return respond();
+        };
+        triggerSync();
+        assert.equal(btn.disabled, true);
+        assert.equal(status.textContent, '');
+        for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+        assert.equal(btn.textContent, 'Sync Now');
+        assert.equal(btn.disabled, false);
+        assert.equal(status.textContent, expected);
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run([NODE, "-e", functions + harness], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
 def test_dashboard_settings_post_requires_csrf_before_writing(tmp_path, monkeypatch):
     settings_file = tmp_path / "settings.json"
     monkeypatch.setattr(config, "SETTINGS_FILE", str(settings_file))
@@ -1083,6 +1412,8 @@ def test_dashboard_settings_post_accepts_valid_csrf(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SETTINGS_FILE", str(tmp_path / "settings.json"))
     monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(config, "SYNC_INTERVAL", config.SYNC_INTERVAL)
+    events = []
+    monkeypatch.setattr(web_module, "log_sync_event", lambda kind, message: events.append(message))
     web = Web.__new__(Web)
     body = json.dumps({"syncInterval": 60}).encode()
 
@@ -1096,6 +1427,31 @@ def test_dashboard_settings_post_accepts_valid_csrf(tmp_path, monkeypatch):
     assert status == 200
     assert headers["Content-Type"] == "application/json"
     assert json.loads(response_body) == {"ok": True, "syncInterval": 60}
+    # Logged in the dashboard's wording, not raw seconds.
+    assert events == ["Sync interval changed to 1 min"]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "logged"),
+    [(60, "1 min"), (900, "15 min"), (3600, "1 hr"), (90, "90 s"), (5400, "90 min"), (45, "45 s")],
+)
+def test_dashboard_settings_logs_the_exact_interval(tmp_path, monkeypatch, seconds, logged):
+    monkeypatch.setattr(config, "SETTINGS_FILE", str(tmp_path / "settings.json"))
+    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "SYNC_INTERVAL", config.SYNC_INTERVAL)
+    events = []
+    monkeypatch.setattr(web_module, "log_sync_event", lambda kind, message: events.append(message))
+    web = Web.__new__(Web)
+
+    status, _headers, _body = web.post(
+        _post_environ(body=json.dumps({"syncInterval": seconds}).encode(), csrf_token=_dashboard_csrf_token),
+        "",
+        "/.web/api/settings",
+        None,
+    )
+
+    assert status == 200
+    assert events == [f"Sync interval changed to {logged}"]
 
 
 # --- Settings failures must never look like success (#658) ------------------
@@ -1375,6 +1731,9 @@ function page(scenario) {
     select.disabled = false;
     select.setAttribute('data-saved', '900');
     const status = element('');
+    // The status card's "Sync interval" value, rendered for the saved 900.
+    const card = element('');
+    card.textContent = '15 min';
     const requests = [];
     const deferreds = [];
     const timers = [];
@@ -1384,6 +1743,7 @@ function page(scenario) {
             getElementById: function(id) {
                 if (id === 'syncInterval') return select;
                 if (id === 'syncIntervalStatus') return status;
+                if (id === 'syncIntervalValue') return card;
                 return null;
             }
         },
@@ -1403,7 +1763,7 @@ function page(scenario) {
     };
     const context = vm.createContext(sandbox);
     vm.runInContext(source, context);
-    return { select: select, status: status, requests: requests, deferreds: deferreds, timers: timers, context: context };
+    return { select: select, status: status, card: card, requests: requests, deferreds: deferreds, timers: timers, context: context };
 }
 
 function snapshot(p) {
@@ -1413,6 +1773,7 @@ function snapshot(p) {
         selected: p.select.value,
         saved: p.select.getAttribute('data-saved'),
         disabled: p.select.disabled,
+        card: p.card.textContent,
         requests: p.requests.map(function(r) { return r.body; }),
         timers: p.timers.map(function(t) { return { delay: t.delay, cleared: t.cleared, fired: t.fired }; })
     };
@@ -1431,6 +1792,7 @@ async function run(scenario) {
         selected: state.selected,
         saved: state.saved,
         disabled: state.disabled,
+        card: state.card,
         requests: p.requests,
         timers: p.timers.map(function(t) { return t.delay; })
     };
@@ -1498,6 +1860,7 @@ def test_dashboard_update_interval_never_shows_saved_on_http_failure(tmp_path, m
     assert ok["selected"] == "300"
     assert ok["saved"] == "300"
     assert ok["disabled"] is False
+    assert ok["card"] == "5 min"
     assert ok["timers"] == [2000]
     assert ok["requests"] == [
         {"url": "/.web/api/settings", "method": "POST", "csrf": "csrf-token", "body": '{"syncInterval":300}'}
@@ -1514,6 +1877,7 @@ def test_dashboard_update_interval_never_shows_saved_on_http_failure(tmp_path, m
         assert failed["selected"] == "900", scenario["id"]
         assert failed["saved"] == "900", scenario["id"]
         assert failed["disabled"] is False, scenario["id"]
+        assert failed["card"] == "15 min", scenario["id"]
         assert failed["timers"] == [], scenario["id"]
         assert len(failed["requests"]) == 1, scenario["id"]
         if scenario["body"] and "error" in scenario["body"]:
@@ -1622,6 +1986,7 @@ def test_dashboard_update_interval_serializes_overlapping_saves_and_cancels_stal
     assert failed["selected"] == "300"
     assert failed["saved"] == "300"
     assert failed["disabled"] is False
+    assert failed["card"] == "5 min"
     assert failed["timers"] == [{"delay": 2000, "cleared": True, "fired": False}]
     # Firing whatever timers are still alive leaves the error visible.
     assert snaps["final"]["status"] == "Not saved: " + WRITE_ERROR
@@ -1643,6 +2008,7 @@ def test_dashboard_update_interval_serializes_overlapping_saves_and_cancels_stal
     assert reconciled["selected"] == "60"
     assert reconciled["saved"] == "60"
     assert reconciled["disabled"] is False
+    assert reconciled["card"] == "1 min"
 
     repeated = results["repeat-of-acknowledged-value-is-not-resent"]
     assert repeated["calls"][1]["sameAsFirst"] is True
@@ -2175,3 +2541,77 @@ class TestNetworkCard:
         assert "DAV URL unavailable" in page
         assert "/alice@example.com/" not in page
         assert 'id="davUrl0"' not in page
+
+
+def test_render_dashboard_keeps_signed_out_account_with_remove_local_data(
+    tmp_path, monkeypatch, mem_db,
+):
+    from silentsuite_bridge.local_cache.models import User
+
+    _reset_status()
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    monkeypatch.setattr(
+        web_module,
+        "_account_fingerprint",
+        lambda _creds, username: f"fingerprint for {username}",
+    )
+    creds = Credentials()
+    creds.set_etebase("alice@example.com", "alice-session", "https://server-a.test")
+    creds.save()
+    User.create(username="alice@example.com")
+    User.create(username="bob@example.com")
+
+    html = _render_dashboard()
+
+    assert html.count("Signed out, local copy kept") == 1
+    assert (
+        '<h4>bob@example.com</h4>'
+        '<div class="account-meta">Signed out, local copy kept</div>'
+        '<div class="account-actions">'
+        '<button class="account-action-btn danger" data-account="bob@example.com" '
+        'onclick="removeAccount(this)">Remove local data</button>'
+    ) in html
+    assert html.count('onclick="removeAccount(this)"') == 2
+
+
+def test_render_dashboard_shows_signed_out_account_when_none_configured(
+    tmp_path, monkeypatch, mem_db,
+):
+    from silentsuite_bridge.local_cache.models import User
+
+    _reset_status()
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    User.create(username="bob@example.com")
+
+    html = _render_dashboard()
+
+    assert "Signed out, local copy kept" in html
+    assert 'data-account="bob@example.com"' in html
+    assert "Remove local data" in html
+
+
+def test_render_dashboard_survives_signed_out_listing_failure(tmp_path, monkeypatch):
+    _reset_status()
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+
+    def boom(**_kwargs):
+        raise RuntimeError("cache unavailable")
+
+    monkeypatch.setattr(accounts, "list_signed_out_accounts", boom)
+
+    html = _render_dashboard()
+
+    assert "No accounts configured yet" in html
+    assert "Signed out, local copy kept" not in html
+
+
+@pytest.mark.parametrize(
+    "page",
+    [web_module.REPORT_HTML, auth_browser.AUTH_PAGE_HTML, auth_browser.SUCCESS_PAGE_HTML],
+)
+def test_report_and_sign_in_pages_use_the_dashboard_secondary_grey(page):
+    import re
+
+    text_colours = re.findall(r"(?<![-\w])color:\s*(#[0-9a-fA-F]{3,6})", page)
+    assert "#888" in text_colours
+    assert not {"#555", "#666", "#777"} & set(text_colours)

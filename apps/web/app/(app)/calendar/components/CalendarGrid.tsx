@@ -8,9 +8,11 @@ import {
   type CalendarEventExternal,
 } from '@schedule-x/calendar'
 import { createEventsServicePlugin } from '@schedule-x/events-service'
+import { createCurrentTimePlugin } from '@schedule-x/current-time'
 import { useTheme } from 'next-themes'
 import { useCalendarStore, type CalendarView } from '@/app/stores/use-calendar-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
+import { isManagedBirthdayCalendar } from '@/app/lib/birthday-calendar/session'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import type { CalendarEvent, DateRange, FirstDayOfWeek } from '@silentsuite/core'
@@ -18,10 +20,12 @@ import { resolveUserTimezone, instantFromWallClock } from '@/app/lib/tz'
 import { startOfWeek, endOfWeek } from '@/app/lib/date'
 import {
   expandGridEventsForRange,
+  floatingFromDisplay,
   getRequiredTimedHourBounds,
   isTimeGridGestureEligible,
   toScheduleXProjection,
   visibleDateRangeToInstantRange,
+  ZERO_LENGTH_DISPLAY_MS,
   type DisplayEvent,
   type VisibleDateRange,
 } from '../lib/calendar-grid-events'
@@ -31,6 +35,7 @@ import {
   toScheduleXDayBoundariesInternal,
 } from '../lib/calendar-day-boundaries'
 
+import { CHIP_SURFACES, readableTextColor } from '@/app/lib/readable-text-color'
 import '@schedule-x/theme-default/dist/index.css'
 
 // Temporal polyfill — patches globalThis.Temporal and registers types
@@ -129,17 +134,13 @@ function plainDateToDate(pd: Temporal.PlainDate): Date {
   return new Date(pd.year, pd.month - 1, pd.day)
 }
 
-/** Snap a Date to the nearest 30-minute boundary */
-function snapTo30Min(date: Date): Date {
-  const snapped = new Date(date)
-  const minutes = snapped.getMinutes()
-  const remainder = minutes % 30
-  if (remainder < 15) {
-    snapped.setMinutes(minutes - remainder, 0, 0)
-  } else {
-    snapped.setMinutes(minutes + (30 - remainder), 0, 0)
-  }
-  return snapped
+/** Snap a Date to the nearest 30-minute boundary of the wall clock in `timeZone` (the grid's zone,
+ * which can sit on a :15 or :45 offset from the browser). */
+function snapTo30Min(date: Date, timeZone: string): Date {
+  const zoned = toScheduleXDateTime(date, timeZone)
+    .with({ second: 0, millisecond: 0, microsecond: 0, nanosecond: 0 })
+    .round({ smallestUnit: 'minute', roundingIncrement: 30, roundingMode: 'halfExpand' })
+  return zonedToDate(zoned)
 }
 
 const DEFAULT_DAY_START_HOUR = 7
@@ -187,7 +188,11 @@ function findEventAtPosition(
       ev.startDate.getFullYear() === colDate.getFullYear() &&
       ev.startDate.getMonth() === colDate.getMonth() &&
       ev.startDate.getDate() === colDate.getDate()
-    return sameDay && ev.startDate <= clickTime && ev.endDate > clickTime
+    // A zero-length event is drawn as a short chip; hit-test the chip, not its zero length.
+    const end = ev.endDate.getTime() === ev.startDate.getTime()
+      ? new Date(ev.startDate.getTime() + ZERO_LENGTH_DISPLAY_MS)
+      : ev.endDate
+    return sameDay && ev.startDate <= clickTime && end > clickTime
   })
 
   if (candidates.length === 0) return null
@@ -221,9 +226,15 @@ interface CalendarGridProps {
   displayView?: CalendarGridDisplayView
   onSlotClick?: (event: SlotClickEvent) => void
   onEventClick?: (info: EventClickInfo) => void
+  /** Drag data type accepted from outside the grid (week view only), e.g. a task from the planning panel. */
+  externalDragType?: string
+  /** Called with the start of the 30-minute slot an external item was dropped on. */
+  onExternalDrop?: (start: Date, dataTransfer: DataTransfer) => void
+  /** Length the dropped item will have, for the drop preview. Defaults to one 30-minute slot. */
+  externalDropMinutes?: number
 }
 
-export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }: CalendarGridProps) {
+export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, externalDragType, onExternalDrop, externalDropMinutes = 30 }: CalendarGridProps) {
   const { resolvedTheme } = useTheme()
   const canWrite = useAuthStore((s) => s.canWrite())
   const currentView = useCalendarStore((s) => s.currentView)
@@ -268,6 +279,18 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
   }, [calendars])
 
   const [eventsPlugin] = useState(() => createEventsServicePlugin())
+  // Draws the "now" line in today's column, in the calendar's configured timezone.
+  const [currentTimePlugin] = useState(() => createCurrentTimePlugin())
+  // Schedule-X 4.3.1 does not tell plugins when we push a new timezone or day
+  // boundaries through the config signals, so redraw the line ourselves.
+  const refreshCurrentTimeLine = useCallback(() => {
+    if (!currentTimePlugin.$app) return
+    try {
+      currentTimePlugin.onTimezoneChange()
+    } catch {
+      // The line is decorative; never let it break the grid.
+    }
+  }, [currentTimePlugin])
 
   // Keep the browser-local range only for existing pointer-coordinate math.
   const viewRange = useMemo(() => getViewRange(currentDate, effectiveView, firstDayOfWeek), [currentDate, effectiveView, firstDayOfWeek])
@@ -280,8 +303,8 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
     [visibleDates, userTz],
   )
   const expansion = useMemo(
-    () => expandGridEventsForRange(events, instantViewRange),
-    [events, instantViewRange],
+    () => expandGridEventsForRange(events, instantViewRange, userTz),
+    [events, instantViewRange, userTz],
   )
   const displayEvents = expansion.events
   const projectionView = effectiveView === 'month' ? 'month' : 'week'
@@ -325,8 +348,12 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
         const cls = `sx-cal-color-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`
         const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(color) ? color : '#10b981'
         // Schedule-X nests text spans inside event chips; keep descendants readable on custom colors.
-        return `.${cls} { background-color: ${safeColor} !important; color: #fff !important; }
-.${cls} * { color: #fff !important; }`
+        // A translucent colour shows the page through it, so each theme judges its own composite.
+        const textColor = readableTextColor(safeColor, CHIP_SURFACES.light)
+        const darkTextColor = readableTextColor(safeColor, CHIP_SURFACES.dark)
+        return `.${cls} { background-color: ${safeColor} !important; color: ${textColor} !important; }
+.${cls} * { color: ${textColor} !important; }
+.dark .${cls}, .dark .${cls} * { color: ${darkTextColor} !important; }`
       })
       .join('\n')
     // Keep the shared style node in place across multiple CalendarGrid instances
@@ -365,6 +392,8 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
     y: number
     time: number
     date: Date | null
+    /** The pressed column's day (browser-local Y/M/D, as buildDateFromHour expects). */
+    day: Date
     dayColRect: DOMRect | null
   } | null>(null)
   const selectionRef = useRef<HTMLDivElement>(null)
@@ -391,6 +420,8 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
 
   // Phase 2C: Touch long-press timer
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Where the finger went down, so movement before the hold completes can cancel it (a scroll).
+  const touchStartPointRef = useRef<{ x: number; y: number } | null>(null)
 
   // Phase 3: Drag-to-resize state
   const isDragResizingRef = useRef(false)
@@ -410,13 +441,20 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
     newEnd: Date
   } | null>(null)
 
+  // Schedule-X keeps the callbacks it was created with, so a slot click reads the latest handler
+  // through a ref (the planning view changes what a click does while the grid stays mounted).
+  const onSlotClickRef = useRef(onSlotClick)
+  onSlotClickRef.current = onSlotClick
+  const userTzRef = useRef(userTz)
+  userTzRef.current = userTz
+
   const handleClickDateTime = useCallback(
     (dateTime: Temporal.ZonedDateTime, e?: UIEvent) => {
       // If we just finished a drag (select or move), skip the click handler
       if (isDraggingRef.current || isDragMovingRef.current) return
 
       const raw = zonedToDate(dateTime)
-      const start = snapTo30Min(raw)
+      const start = snapTo30Min(raw, userTzRef.current)
       const end = new Date(start)
       end.setHours(end.getHours() + 1) // 1 hour default
 
@@ -425,9 +463,9 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
         ? { x: mouseEvent.clientX, y: mouseEvent.clientY }
         : { x: window.innerWidth / 2, y: window.innerHeight / 3 }
 
-      onSlotClick?.({ startDate: start, endDate: end, allDay: false, position })
+      onSlotClickRef.current?.({ startDate: start, endDate: end, allDay: false, position })
     },
-    [onSlotClick],
+    [],
   )
 
   const handleClickDate = useCallback(
@@ -497,7 +535,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
       eventOverlap: false,
       nDays: effectiveWeekDays,
     },
-    plugins: [eventsPlugin],
+    plugins: [eventsPlugin, currentTimePlugin],
     callbacks: {
       onEventClick: handleEventClick,
       onClickDateTime: handleClickDateTime,
@@ -526,11 +564,12 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
       const tzSignal = app?.config?.timezone
       if (tzSignal && tzSignal.value !== userTz) {
         tzSignal.value = userTz
+        refreshCurrentTimeLine()
       }
     } catch {
       // Schedule-X internals may not be ready
     }
-  }, [calendar, userTz])
+  }, [calendar, userTz, refreshCurrentTimeLine])
 
   // Push first-day-of-week changes to the Schedule-X config signal. Week/month
   // use the user's preference; mobile 3-day mode anchors the first rendered
@@ -602,11 +641,12 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
       const next = toScheduleXDayBoundariesInternal(displayDayStartHour, displayDayEndHour)
       if (boundariesSignal) {
         boundariesSignal.value = next
+        refreshCurrentTimeLine()
       }
     } catch {
       // Schedule-X internals may not be ready
     }
-  }, [calendar, displayDayStartHour, displayDayEndHour])
+  }, [calendar, displayDayStartHour, displayDayEndHour, refreshCurrentTimeLine])
 
   // Sync view AND date changes from store → Schedule-X via internal API.
   // CalendarApp has NO public navigation methods. We access the private $app
@@ -861,7 +901,8 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
         gridEl.scrollTop +
         gridRect.top -
         wrapperRect.top
-      const heightPx = durationHours * pixelsPerHour
+      // A zero-length event keeps its zero length; its preview is as tall as its drawn chip.
+      const heightPx = ((dragMoveStartRef.current.duration || ZERO_LENGTH_DISPLAY_MS) / (60 * 60 * 1000)) * pixelsPerHour
 
       const timeLabel = `${clampedStart.toLocaleTimeString('en-US', {
         hour: 'numeric',
@@ -922,7 +963,10 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
       const durationHours = moveStart.duration / (60 * 60 * 1000)
       const maxStartHour = displayDayEndHour - durationHours
       const clampedHour = Math.max(displayDayStartHour, Math.min(snappedHour, maxStartHour))
-      const newStart = buildDateFromHour(dayInfo.date, clampedHour)
+      const droppedStart = buildDateFromHour(dayInfo.date, clampedHour)
+      // A floating event keeps the wall clock it was dropped at, as the grid shows it.
+      const floating = displayEvents.find((event) => event.id === moveStart.eventId)?.floating
+      const newStart = floating ? floatingFromDisplay(droppedStart, userTz) : droppedStart
       const newEnd = new Date(newStart.getTime() + moveStart.duration)
 
       if (newStart.getTime() !== moveStart.originalStart.getTime()) {
@@ -947,7 +991,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
         isDragMovingRef.current = false
       }, 100)
     },
-    [getDayColumnInfo, getTimeFromY, buildDateFromHour, setSelectedEvent, updateEvent, displayDayStartHour, displayDayEndHour],
+    [getDayColumnInfo, getTimeFromY, buildDateFromHour, setSelectedEvent, updateEvent, displayDayStartHour, displayDayEndHour, displayEvents, userTz],
   )
 
   // Track mouse position for event click anchoring + drag-to-select start
@@ -986,6 +1030,8 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
           getTimeFromY,
         )
         if (!event) return
+        // A generated birthday is read-only: no move or resize gesture starts.
+        if (isManagedBirthdayCalendar(event.calendarId)) return
 
         if (isNearBottom) {
           // Phase 3: Start potential resize
@@ -1033,6 +1079,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
         y: e.clientY,
         time: Date.now(),
         date: startDate,
+        day: dayInfo.date,
         dayColRect: dayInfo.rect,
       }
       isDraggingRef.current = false
@@ -1263,11 +1310,14 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
       const colRect = dragStartRef.current.dayColRect
       if (!colRect) return
 
-      // Build display times
-      const dayDate = dragStartRef.current.date
+      // Build display times on the pressed column's day, not the browser-local
+      // day of the start instant (they differ when the browser and calendar zones do).
+      const dayDate = dragStartRef.current.day
       const startTime = buildDateFromHour(dayDate, snappedStart)
       const endTime = buildDateFromHour(dayDate, snappedEnd)
-      dragEndTimeRef.current = endTime
+      // Keep the cursor's end, not the later of the two: mouse-up puts start and end
+      // in order, so an upward drag keeps both endpoints.
+      dragEndTimeRef.current = buildDateFromHour(dayDate, snapHour(endHour))
 
       setDragSelection({
         left: colRect.left - wrapperRect.left,
@@ -1312,7 +1362,9 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
         const origStartHour = origStart.getHours() + origStart.getMinutes() / 60
         const minEndHour = origStartHour + 0.5
         const clampedEndHour = Math.max(minEndHour, Math.min(snappedHour, displayDayEndHour))
-        const newEnd = buildDateFromHour(origStart, clampedEndHour)
+        const resizedEnd = buildDateFromHour(origStart, clampedEndHour)
+        const floating = displayEvents.find((event) => event.id === resizeStart.eventId)?.floating
+        const newEnd = floating ? floatingFromDisplay(resizedEnd, userTz) : resizedEnd
 
         if (newEnd.getTime() !== resizeStart.originalEnd.getTime()) {
           if (resizeStart.eventId.includes('__')) {
@@ -1361,8 +1413,8 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
       }
 
       // Compute snapped start and end
-      let start = snapTo30Min(dragStart.date)
-      let end = snapTo30Min(dragEndTimeRef.current)
+      let start = snapTo30Min(dragStart.date, userTz)
+      let end = snapTo30Min(dragEndTimeRef.current, userTz)
 
       // Ensure start is before end (user may drag upward)
       if (start > end) {
@@ -1385,7 +1437,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
         isDraggingRef.current = false
       }, 100)
     },
-    [onSlotClick, getTimeFromY, buildDateFromHour, setSelectedEvent, updateEvent, completeDragMove, displayDayEndHour],
+    [onSlotClick, getTimeFromY, buildDateFromHour, setSelectedEvent, updateEvent, completeDragMove, displayDayEndHour, displayEvents, userTz],
   )
 
   // ESC key handler for cancelling drag-to-move and drag-to-resize
@@ -1440,12 +1492,16 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
         getTimeFromY,
       )
       if (!event) return
+      if (isManagedBirthdayCalendar(event.calendarId)) return
 
       const startX = touch.clientX
       const startY = touch.clientY
+      touchStartPointRef.current = { x: startX, y: startY }
 
       // Start long-press timer
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current)
       longPressTimerRef.current = setTimeout(() => {
+        longPressTimerRef.current = null
         // Activate drag
         dragMoveStartRef.current = {
           eventId: event.id,
@@ -1471,11 +1527,13 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
       if (longPressTimerRef.current && !isDragMovingRef.current) {
         // Cancel long-press if finger moves before 500ms
         const touch = e.touches[0]
-        const dx = touch.clientX - (dragMoveStartRef.current?.startX ?? touch.clientX)
-        const dy = touch.clientY - (dragMoveStartRef.current?.startY ?? touch.clientY)
+        const origin = touchStartPointRef.current
+        const dx = origin ? touch.clientX - origin.x : 0
+        const dy = origin ? touch.clientY - origin.y : 0
         if (Math.sqrt(dx * dx + dy * dy) > 10) {
           clearTimeout(longPressTimerRef.current)
           longPressTimerRef.current = null
+          touchStartPointRef.current = null
           return
         }
       }
@@ -1525,6 +1583,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
         clearTimeout(longPressTimerRef.current)
         longPressTimerRef.current = null
       }
+      touchStartPointRef.current = null
 
       if (!isDragMovingRef.current || !dragMoveStartRef.current) return
 
@@ -1533,6 +1592,99 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
       completeDragMove(touch.clientX, touch.clientY, e.currentTarget as HTMLElement)
     },
     [completeDragMove],
+  )
+
+  // The browser cancels the touch when it takes the gesture over (a scroll, a system gesture):
+  // drop any pending or active drag without moving the event.
+  const handleTouchCancel = useCallback(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current)
+      longPressTimerRef.current = null
+    }
+    touchStartPointRef.current = null
+    if (!isDragMovingRef.current && !dragMoveStartRef.current) return
+    dragMoveStartRef.current = null
+    isDragMovingRef.current = false
+    setDragMovePreview(null)
+    document.body.classList.remove('is-drag-moving')
+    if (scrollAnimRef.current) {
+      cancelAnimationFrame(scrollAnimRef.current)
+      scrollAnimRef.current = null
+    }
+  }, [])
+
+  // External drop (planning view): the 30-minute slot under the pointer, in the user's timezone.
+  const [externalDropPreview, setExternalDropPreview] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
+    timeLabel: string
+  } | null>(null)
+
+  const acceptsExternalDrag = useCallback(
+    (e: React.DragEvent) => !!externalDragType && !!onExternalDrop && effectiveView === 'week'
+      && Array.from(e.dataTransfer.types).includes(externalDragType),
+    [externalDragType, onExternalDrop, effectiveView],
+  )
+
+  const getExternalDropSlot = useCallback(
+    (clientX: number, clientY: number, wrapper: HTMLElement) => {
+      const gridEl = wrapper.querySelector('.sx__week-grid, .sx__day-grid-wrapper, .sx__time-grid') as HTMLElement | null
+      const dayInfo = getDayColumnInfo(clientX, wrapper)
+      if (!gridEl || !dayInfo) return null
+      const gridRect = gridEl.getBoundingClientRect()
+      if (clientY < gridRect.top || clientY > gridRect.bottom) return null
+      const slotHour = Math.floor(getTimeFromY(clientY, gridEl) * 2) / 2
+      const hour = Math.max(displayDayStartHour, Math.min(slotHour, displayDayEndHour - 0.5))
+      const start = buildDateFromHour(dayInfo.date, hour)
+      const formatTime = (date: Date) => date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: use12h, timeZone: userTz })
+      const pixelsPerHour = gridEl.scrollHeight / (displayDayEndHour - displayDayStartHour)
+      const wrapperRect = wrapper.getBoundingClientRect()
+      return {
+        start,
+        preview: {
+          left: dayInfo.rect.left - wrapperRect.left,
+          top: (hour - displayDayStartHour) * pixelsPerHour - gridEl.scrollTop + gridRect.top - wrapperRect.top,
+          width: dayInfo.rect.width,
+          // The preview shows the event's real length, kept inside the visible day.
+          height: Math.min(externalDropMinutes / 60, displayDayEndHour - hour) * pixelsPerHour,
+          timeLabel: `${formatTime(start)} \u2013 ${formatTime(new Date(start.getTime() + externalDropMinutes * 60_000))}`,
+        },
+      }
+    },
+    [getDayColumnInfo, getTimeFromY, buildDateFromHour, displayDayStartHour, displayDayEndHour, use12h, userTz, externalDropMinutes],
+  )
+
+  const handleExternalDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (!acceptsExternalDrag(e)) return
+      const slot = getExternalDropSlot(e.clientX, e.clientY, e.currentTarget)
+      if (!slot) {
+        setExternalDropPreview(null)
+        return
+      }
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'move'
+      setExternalDropPreview(slot.preview)
+    },
+    [acceptsExternalDrag, getExternalDropSlot],
+  )
+
+  const handleExternalDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setExternalDropPreview(null)
+  }, [])
+
+  const handleExternalDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      setExternalDropPreview(null)
+      if (!acceptsExternalDrag(e)) return
+      const slot = getExternalDropSlot(e.clientX, e.clientY, e.currentTarget)
+      if (!slot) return
+      e.preventDefault()
+      onExternalDrop?.(slot.start, e.dataTransfer)
+    },
+    [acceptsExternalDrag, getExternalDropSlot, onExternalDrop],
   )
 
   // Cleanup auto-scroll and timers on unmount
@@ -1556,6 +1708,10 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+        onDragOver={handleExternalDragOver}
+        onDragLeave={handleExternalDragLeave}
+        onDrop={handleExternalDrop}
       >
         {/* Calendar color styles injected via useInsertionEffect above */}
         <ScheduleXCalendar calendarApp={calendar} />
@@ -1572,7 +1728,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
           >
             {dragSelection.startTime && dragSelection.endTime && (
               <>
-                <span className="text-[11px] font-medium text-[rgb(var(--primary))] leading-none">
+                <span className="text-[11px] font-medium text-[rgb(var(--primary-text))] leading-none">
                   {dragSelection.startTime.toLocaleTimeString('en-US', {
                     hour: 'numeric',
                     minute: '2-digit',
@@ -1580,7 +1736,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
                     timeZone: userTz,
                   })}
                 </span>
-                <span className="text-[11px] font-medium text-[rgb(var(--primary))] leading-none self-end">
+                <span className="text-[11px] font-medium text-[rgb(var(--primary-text))] leading-none self-end">
                   {dragSelection.endTime.toLocaleTimeString('en-US', {
                     hour: 'numeric',
                     minute: '2-digit',
@@ -1590,6 +1746,22 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
                 </span>
               </>
             )}
+          </div>
+        )}
+        {externalDropPreview && (
+          <div
+            data-testid="external-drop-preview"
+            className="pointer-events-none absolute rounded-lg bg-emerald-500/20 border-2 border-emerald-500/60 z-20 px-2 py-0.5"
+            style={{
+              left: externalDropPreview.left,
+              top: externalDropPreview.top,
+              width: externalDropPreview.width,
+              height: externalDropPreview.height,
+            }}
+          >
+            <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 leading-none">
+              {externalDropPreview.timeLabel}
+            </span>
           </div>
         )}
         {/* Drag-to-move ghost */}
@@ -1641,7 +1813,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick }:
               setUndoToast(null)
               if (undoTimerRef.current) clearTimeout(undoTimerRef.current)
             }}
-            className="font-medium text-emerald-400 hover:text-emerald-300 transition-colors"
+            className="font-medium text-emerald-300 hover:text-emerald-200 dark:text-emerald-800 dark:hover:text-emerald-900 transition-colors"
           >
             Undo
           </button>

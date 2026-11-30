@@ -8,19 +8,23 @@ Forked and adapted from etesync-dav (AGPL-3.0).
 Original: https://github.com/etesync/etesync-dav
 """
 
+import base64
 import email.utils
 import hashlib
+import io
 import logging
 import posixpath
 import re
 import secrets
 import threading
 import time
-from contextlib import contextmanager
+import urllib.parse
+from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 
 import peewee as pw
 import vobject
-from radicale import pathutils
+from radicale import pathutils, xmlutils
 from radicale.item import Item
 from radicale.storage import (
     BaseCollection,
@@ -34,8 +38,12 @@ from ..local_cache import (
     db,
     ensure_dav_href,
     is_safe_dav_href,
+    is_session_refused,
     opaque_dav_href,
     record_dav_change,
+    resolve_dav_collection_uid,
+    dav_collection_path,
+    retire_settled_tombstone,
 )
 from ..local_cache.models import (
     CollectionEntity,
@@ -46,7 +54,7 @@ from ..local_cache.models import (
     ItemEntity,
 )
 from ..privacy_logging import BoundedDiagnosticError, bounded_exception_class
-from ..web import log_sync_event, update_status
+from ..web import REAUTH_REQUIRED, log_sync_event, update_status
 from .etesync_cache import etesync_for_user, forget_etesync_user
 
 logger = logging.getLogger("silentsuite-bridge.storage")
@@ -392,7 +400,11 @@ class SyncThread(threading.Thread):
                     logger.info("Stopped account sync discarded its late result")
                 else:
                     state = "failed"
-                    error_code = bounded_exception_class(e)
+                    error_code = (
+                        REAUTH_REQUIRED
+                        if is_session_refused(e)
+                        else bounded_exception_class(e)
+                    )
                     logger.warning(
                         "Sync failed for configured account (%s)",
                         error_code,
@@ -463,12 +475,6 @@ def refresh_sync_thread(user):
     forget_etesync_user(user)
     update_status("syncing", account=user)
     return start_sync_thread(user)
-
-
-def get_sync_thread(user):
-    """Get the SyncThread for a user, or None."""
-    with _sync_threads_lock:
-        return _sync_threads.get(user)
 
 
 def stop_sync_thread(user, timeout=2.0):
@@ -578,12 +584,114 @@ def _get_attributes_from_path(path):
 
 # --- vCard compatibility ---
 
-VCARD_4_TO_3_PHOTO_URI_REGEX = re.compile(
-    r"^(PHOTO|LOGO):http", re.MULTILINE
-)
-VCARD_4_TO_3_PHOTO_INLINE_REGEX = re.compile(
-    r"^(PHOTO|LOGO):data:image/([^;]*);base64,", re.MULTILINE
-)
+# vobject has no NICKNAME behavior, so its default vCard text behavior keeps
+# only the text before the first unescaped comma. NICKNAME is a comma list
+# (RFC 2426 3.1.3, RFC 6350 6.2.3); parse and serialize it like CATEGORIES.
+# Radicale parses PUT bodies in this process, so this also covers uploads.
+class _VCardNicknameBehavior(vobject.icalendar.MultiTextBehavior):
+    # vCard properties may carry a group prefix (item1.NICKNAME), like the
+    # default vCard text behavior allows.
+    allowGroup = True
+
+
+vobject.base.registerBehavior(_VCardNicknameBehavior, "NICKNAME")
+vobject.vcard.VCard3_0.knownChildren.setdefault("NICKNAME", (0, None, None))
+
+_DATA_URI_REGEX = re.compile(r"data:([^,]*),(.*)\Z", re.IGNORECASE | re.DOTALL)
+_BASE64_REGEX = re.compile(r"[A-Za-z0-9+/]*={0,2}\Z")
+
+
+def _vcard4_media_line_to_3(name, params, value, group):
+    """Return the vCard 3.0 text of one vCard 4 PHOTO/LOGO line, or None to keep it.
+
+    A data: URI becomes ENCODING=b with the image subtype as TYPE; any other URI
+    gets VALUE=uri. Other parameters and the group prefix are kept.
+    """
+    keys = {param[0].upper() for param in params}
+    if "ENCODING" in keys:
+        return None  # already the vCard 3.0 inline form
+    match = _DATA_URI_REGEX.match(value)
+    if match:
+        mediatype, *flags = match.group(1).split(";")
+        if any(flag.strip().lower() == "base64" for flag in flags):
+            # A data URI may percent-escape base64 characters (%3D for =).
+            value = urllib.parse.unquote(match.group(2))
+            # Never emit decoded line breaks or other text, and keep a payload
+            # that does not decode: an undecodable ENCODING=b line would make
+            # the whole card unreadable.
+            if len(value) % 4 or not _BASE64_REGEX.match(value):
+                return None
+            try:
+                base64.b64decode(value, validate=True)
+            except ValueError:
+                return None
+        else:
+            value = base64.b64encode(
+                urllib.parse.unquote_to_bytes(match.group(2))
+            ).decode("ascii")
+        params = [
+            param for param in params
+            if param[0].upper() not in ("VALUE", "MEDIATYPE", "TYPE")
+        ] + [["ENCODING", "b"]]
+        subtype = mediatype.partition("/")[2]
+        if subtype:
+            params.append(["TYPE", subtype])
+    elif "VALUE" in keys:
+        return None
+    else:
+        params = params + [["VALUE", "uri"]]
+    param_text = "".join(
+        ";" + param[0]
+        + ("=" + ",".join(vobject.base.dquoteEscape(v) for v in param[1:]) if len(param) > 1 else "")
+        for param in params
+    )
+    return f"{group + '.' if group else ''}{name}{param_text}:{value}"
+
+
+def _vcard4_media_to_3(content, data_uris_only=False):
+    """Rewrite vCard 4 PHOTO/LOGO lines into the vCard 3.0 forms clients read.
+
+    Works on unfolded content lines, so parameters and group prefixes are kept.
+    With ``data_uris_only`` (vCard 3.0 cards, which have no data: URIs) only
+    data: URI values are rewritten; other URIs are served as stored.
+    A line that is already in a 3.0 form, or that cannot be converted, is left
+    unchanged: dropping it would let a client edit delete the photo everywhere.
+    """
+    lines = []
+    changed = False
+    for line, _number in vobject.base.getLogicalLines(io.StringIO(content), allowQP=False):
+        try:
+            name, params, value, group = vobject.base.parseLine(line)
+        except vobject.base.ParseError:
+            name = None
+        if (
+            name is not None
+            and name.upper() in ("PHOTO", "LOGO")
+            and not (data_uris_only and not _DATA_URI_REGEX.match(value))
+        ):
+            converted = _vcard4_media_line_to_3(name, params, value, group)
+            if converted is not None:
+                line = converted
+                changed = True
+        lines.append(line)
+    return "\r\n".join(lines) + "\r\n" if changed else content
+
+
+def _read_rewritten(item, content, stored_content):
+    """Parse rewritten card text, or keep the already parsed stored card.
+
+    A photo rewrite must never make a readable contact unreadable.
+    """
+    if content == stored_content:
+        return item
+    try:
+        return vobject.readOne(content)
+    except MemoryError:
+        raise
+    except Exception:
+        return item
+
+
 # vCard 3.0 has no year-less date. A vCard 4 --MMDD / --MM-DD birthday is served
 # with the marked sentinel year that Apple clients and vcard4android read back
 # without a year; 1604 is a leap year, so --02-29 survives. ASCII digits only,
@@ -625,6 +733,60 @@ def _mark_yearless_birthdays(item):
 # --- Radicale Item ---
 
 
+_E2EE_LOCK_PREFIX = "\U0001f512 "
+
+
+def _fallback_contact_fn(card):
+    """Keep the existing missing-FN compatibility value shared by reads and writes."""
+    return str(card.n)
+
+
+def _title_lines(item):
+    """Yield a stable component key and its display title, without adding fields."""
+    if item.name == "VCARD":
+        if hasattr(item, "fn"):
+            yield ("VCARD",), item.fn
+    elif item.name == "VCALENDAR":
+        for component in item.components():
+            if component.name not in ("VEVENT", "VTODO") or not hasattr(component, "summary"):
+                continue
+            recurrence = None
+            if hasattr(component, "recurrence_id"):
+                value = component.recurrence_id.value
+                if isinstance(value, datetime) and value.utcoffset() is not None:
+                    recurrence = ("instant", value.astimezone(timezone.utc))
+                else:
+                    recurrence = ("text", str(value))
+            uid = component.uid.value if hasattr(component, "uid") else None
+            yield (component.name, uid, recurrence), component.summary
+
+
+def _unlock_for_store(incoming_vobject, stored_content):
+    """Remove the served lock without changing unchanged user-authored prefixes.
+
+    Compare against raw stored titles, not the served view or the current setting:
+    a client may still have a copy fetched before the setting changed.
+    """
+    incoming = vobject.readOne(incoming_vobject.serialize())
+    reference = {}
+    if stored_content is not None:
+        stored = vobject.readOne(stored_content)
+        reference = {key: line.value for key, line in _title_lines(stored)}
+        if stored.name == "VCARD" and not hasattr(stored, "fn"):
+            reference[("VCARD",)] = _fallback_contact_fn(stored)
+
+    for key, line in _title_lines(incoming):
+        value = line.value
+        if not value:
+            continue
+        original = reference.get(key)
+        if original is not None and value in (original, _E2EE_LOCK_PREFIX + original):
+            line.value = original
+        elif value.startswith(_E2EE_LOCK_PREFIX):
+            line.value = value[len(_E2EE_LOCK_PREFIX):]
+    return incoming
+
+
 class EteSyncItem(Item):
     """Radicale item backed by an Etebase cache entry."""
 
@@ -640,6 +802,14 @@ class EteSyncItem(Item):
 # --- Radicale Collection ---
 
 
+class UnreadableDavItemError(RuntimeError):
+    """A stored item could not be parsed into a DAV object."""
+
+
+class CollectionDeleteNotAllowed(PermissionError):
+    """A DAV client asked to delete a whole collection this account does not administer."""
+
+
 class Collection(BaseCollection):
     """Radicale collection backed by an Etebase collection via local cache."""
 
@@ -651,7 +821,7 @@ class Collection(BaseCollection):
         self.etesync = self._storage.etesync
         if len(attributes) == 2:
             self.is_fake = False
-            self.uid = attributes[-1]
+            self.uid = resolve_dav_collection_uid(attributes[0], attributes[-1])
             self.collection = self.etesync.get(self.uid)
             col_type = self.collection.col_type
 
@@ -901,11 +1071,34 @@ class Collection(BaseCollection):
             )
             yield href_mapper.href
 
+    def _readable_items(self, hrefs):
+        """Yield (href, item) pairs, leaving out stored items that cannot be parsed.
+
+        One unreadable card must not fail a whole listing, multiget or
+        sync-collection response. It is omitted rather than reported as
+        missing: a 404 would make clients delete their local copy. The stored
+        item is not changed. Count only: no href, UID or content is logged.
+        """
+        skipped = 0
+        try:
+            for href in hrefs:
+                try:
+                    item = self._get(href)
+                except UnreadableDavItemError:
+                    skipped += 1
+                    continue
+                yield href, item
+        finally:
+            if skipped:
+                logger.warning(
+                    "DAV response left out %d unreadable item(s)", skipped
+                )
+
     def get_multi(self, hrefs):
-        return ((href, self._get(href)) for href in hrefs)
+        return self._readable_items(hrefs)
 
     def get_all(self):
-        return (self._get(href) for href in self._list())
+        return (item for _href, item in self._readable_items(self._list()))
 
     def has_uid(self, uid):
         for item in self.get_all():
@@ -937,8 +1130,10 @@ class Collection(BaseCollection):
         if etesync_item is None:
             return None
 
+        # Reading decrypts the item: backend and decryption failures propagate.
+        stored_content = etesync_item.content
         try:
-            item = vobject.readOne(etesync_item.content)
+            item = vobject.readOne(stored_content)
 
             # vCard 4.0 -> 3.0 compatibility for broader client support
             if (
@@ -948,26 +1143,39 @@ class Collection(BaseCollection):
                 if hasattr(item, "kind") and item.kind.value.lower() == "group":
                     pass
                 else:
-                    if "photo" in item.contents:
-                        content = etesync_item.content
-                        content = VCARD_4_TO_3_PHOTO_URI_REGEX.sub(
-                            r"\1;VALUE=uri:", content
-                        )
-                        content = VCARD_4_TO_3_PHOTO_INLINE_REGEX.sub(
-                            r"\1;ENCODING=b;TYPE=\2:", content
-                        )
-                        item = vobject.readOne(content)
-                        if content == etesync_item.content:
-                            del item.contents["photo"]
+                    item = _read_rewritten(
+                        item, _vcard4_media_to_3(stored_content), stored_content
+                    )
 
                     item.contents["version"][0].value = "3.0"
                     _mark_yearless_birthdays(item)
+            elif (
+                item.name == "VCARD"
+                and item.contents["version"][0].value == "3.0"
+            ):
+                # Older web writes put data: URI photos into vCard 3.0 cards.
+                item = _read_rewritten(
+                    item,
+                    _vcard4_media_to_3(stored_content, data_uris_only=True),
+                    stored_content,
+                )
 
-            # Ensure VCARD has FN property
+            if config.E2EE_LOCK_PREFIX:
+                for _key, line in _title_lines(item):
+                    if line.value:
+                        line.value = _E2EE_LOCK_PREFIX + line.value
+
+            # Ensure VCARD has FN property, without decorating a synthesized name.
             if item.name == "VCARD" and not hasattr(item, "fn"):
-                item.add("fn").value = str(item.n)
+                item.add("fn").value = _fallback_contact_fn(item)
 
+        except MemoryError:
+            raise
         except Exception:
+            # Only contact listings leave an unparseable card out; events and
+            # tasks keep failing the request.
+            if self.content_suffix == ".vcf":
+                raise UnreadableDavItemError("Failed to parse DAV item") from None
             raise RuntimeError("Failed to parse DAV item") from None
 
         mtime_ms = etesync_item.meta.get("mtime", 0)
@@ -1000,6 +1208,10 @@ class Collection(BaseCollection):
             self._sanitize_href_mappings()
             previous_state_hash = dav_collection_state_hash(cache_col)
             existing = self._get(href)
+            vobject_item = _unlock_for_store(
+                vobject_item,
+                existing.etesync_item.content if existing is not None else None,
+            )
             if existing is not None:
                 etesync_item = existing.etesync_item
                 etesync_item.content = vobject_item.serialize()
@@ -1028,6 +1240,23 @@ class Collection(BaseCollection):
                     vobject_item,
                     dav_href=href,
                 )
+                created_cache = etesync_item.cache_item
+                reused_ids = {created_cache.id}
+                if stale_mappers:
+                    reused_ids.add(stale_mappers[0].content.id)
+                uid_holders = list(
+                    ItemEntity.select().where(
+                        (ItemEntity.collection == cache_col)
+                        & (ItemEntity.uid == created_cache.uid)
+                    )
+                )
+                for holder in uid_holders:
+                    # A settled deletion at another href gives up its UID;
+                    # anything else keeps it and the upload is rejected.
+                    if holder.id not in reused_ids and not (
+                        retire_settled_tombstone(holder)
+                    ):
+                        raise ValueError("item UID is already in use")
                 if stale_mappers:
                     # Revive the row that already owns this collection-scoped
                     # href so retained DAV history never loses its identity.
@@ -1067,6 +1296,10 @@ class Collection(BaseCollection):
             return
 
         if href is None:
+            if not self.collection.is_admin:
+                # The server refuses this delete, so marking it here would only leave
+                # a push that fails on every sync. Refuse it before anything changes.
+                raise CollectionDeleteNotAllowed("only a collection admin can delete the collection")
             self.collection.delete()
             log_sync_event("sync", "Deleted collection")
             return
@@ -1096,11 +1329,16 @@ class Collection(BaseCollection):
             return {}
 
         if key is None:
-            ret = {}
+            ret = {"tag": self.tag}
             meta = self.collection.meta
-            for k in meta.keys():
-                ret[k] = self.meta_mappings.map_get(meta, k)[1]
-            ret["tag"] = self.tag
+            for prop in set(self.meta_mappings._mappings) | set(meta):
+                try:
+                    xmlutils.make_clark(prop)
+                except ValueError:
+                    continue
+                value = self.get_meta(prop)
+                if value is not None:
+                    ret[prop] = value
             return ret
         elif key == "tag":
             return self.tag
@@ -1167,6 +1405,18 @@ class Storage(BaseStorage):
         """Verify storage is accessible."""
         return True
 
+    @contextmanager
+    def write_scope(self, method, path):
+        """Only depth-three item requests need check-through-write atomicity."""
+        previous = getattr(self._request_context, "collection_write", False)
+        self._request_context.collection_write = (
+            method in {"PUT", "DELETE"} and len(_get_attributes_from_path(path)) <= 2
+        )
+        try:
+            yield
+        finally:
+            self._request_context.collection_write = previous
+
     def _path_belongs_to_user(self, path):
         attributes = _get_attributes_from_path(path)
         return not self.user or not attributes or attributes[0] == self.user
@@ -1221,6 +1471,8 @@ class Storage(BaseStorage):
                 return
 
             collection = Collection(self, path)
+        except pw.OperationalError:
+            raise
         except Exception:
             return
 
@@ -1237,11 +1489,11 @@ class Storage(BaseStorage):
                 if journal.col_type not in config.COL_TYPES:
                     continue
                 yield Collection(
-                    self, posixpath.join(path, journal.uid)
+                    self, posixpath.join(path, dav_collection_path(attributes[0], journal.uid))
                 )
         elif len(attributes) == 2:
-            for href in collection._list():
-                yield collection._get(href)
+            for _href, item in collection._readable_items(collection._list()):
+                yield item
         elif len(attributes) > 2:
             raise RuntimeError(
                 "Found more than one attribute. Shouldn't happen"
@@ -1268,6 +1520,8 @@ class Storage(BaseStorage):
         if len(attributes) < 2:
             # Creating the user principal itself — nothing to do
             return Collection(self, href)
+        if len(attributes) != 2 or not is_safe_dav_href(attributes[1]):
+            raise ValueError("invalid DAV collection path")
 
         props = props or {}
         tag = props.get("tag", "")
@@ -1306,14 +1560,27 @@ class Storage(BaseStorage):
         # Create and cache locally. The background generation queued by the
         # write lock performs the potentially unbounded upstream upload.
         col_mgr = self.etesync.etebase.get_collection_manager()
-        col = col_mgr.create(col_type, meta, b"")
-
-        # Cache it locally
         from ..local_cache import db, models
-        with db.atomic_connection():
+        with db.database_proxy.atomic("IMMEDIATE"):
+            existing = models.CollectionEntity.get_or_none(
+                (models.CollectionEntity.local_user == self.etesync.user)
+                & ~models.CollectionEntity.deleted
+                & ((models.CollectionEntity.uid == attributes[1])
+                   | (models.CollectionEntity.dav_href == attributes[1]))
+            )
+            if existing is not None and items is None:
+                raise ValueError("DAV collection path already exists")
+            col = col_mgr.create(col_type, meta, b"")
+            if models.CollectionEntity.select().where(
+                (models.CollectionEntity.local_user == self.etesync.user)
+                & ((models.CollectionEntity.uid == col.uid)
+                   | (~models.CollectionEntity.deleted & (models.CollectionEntity.dav_href == col.uid)))
+            ).exists():
+                raise ValueError("DAV collection identity already exists")
             cache_col = models.CollectionEntity(
                 local_user=self.etesync.user,
                 uid=col.uid,
+                dav_href=attributes[1] if existing is None and col.uid != attributes[1] else None,
             )
             cache_col.eb_col = col_mgr.cache_save(col)
             cache_col.stoken = col.stoken or ""
@@ -1372,7 +1639,17 @@ class Storage(BaseStorage):
             self.user = user
             self.etesync = etesync
             try:
-                yield
+                database = db.database_proxy.obj
+                owns_connection = database.is_closed()
+                connection = database.connection_context() if owns_connection else nullcontext()
+                with connection:
+                    transaction = (
+                        database.atomic("IMMEDIATE")
+                        if mode == "w" and not getattr(self._request_context, "collection_write", False)
+                        else nullcontext()
+                    )
+                    with transaction:
+                        yield
             finally:
                 self.etesync = None
                 self.user = None

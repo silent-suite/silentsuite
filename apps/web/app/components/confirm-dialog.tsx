@@ -10,6 +10,8 @@ interface ConfirmDialogProps {
   confirmLabel?: string
   cancelLabel?: string
   variant?: 'danger' | 'warning'
+  /** 'no' keeps the message out of a browser's page translation, for a message that carries user text. */
+  messageTranslate?: 'yes' | 'no'
   onConfirm: () => void
   onCancel: () => void
 }
@@ -20,6 +22,7 @@ export function ConfirmDialog({
   confirmLabel = 'Delete',
   cancelLabel = 'Cancel',
   variant = 'danger',
+  messageTranslate,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -77,6 +80,7 @@ export function ConfirmDialog({
             </h3>
             <p
               id="confirm-message"
+              translate={messageTranslate}
               className="mt-1 text-sm text-[rgb(var(--muted))]"
             >
               {message}
@@ -88,13 +92,13 @@ export function ConfirmDialog({
           <button
             ref={cancelRef}
             onClick={onCancel}
-            className="rounded-lg px-4 py-2 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            className="rounded-lg px-4 py-2 max-md:min-h-[44px] text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
           >
             {cancelLabel}
           </button>
           <button
             onClick={onConfirm}
-            className={`rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
+            className={`rounded-lg px-4 py-2 max-md:min-h-[44px] text-sm font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
               variant === 'danger'
                 ? 'bg-red-600 hover:bg-red-500 focus-visible:ring-red-500'
                 : 'bg-amber-600 hover:bg-amber-500 focus-visible:ring-amber-500'

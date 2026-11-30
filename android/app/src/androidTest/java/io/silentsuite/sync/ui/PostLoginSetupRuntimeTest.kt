@@ -26,6 +26,8 @@ import io.silentsuite.sync.ui.setup.PostLoginSyncConfigurator
 
 import io.silentsuite.sync.ui.setup.PostLoginSetupState
 import io.silentsuite.sync.ui.setup.AccountCreationRegistry
+import io.silentsuite.sync.ui.setup.GuardedRecoveryRemoval
+import io.silentsuite.sync.ui.setup.RecoveryRemovalCoordinator
 import io.silentsuite.sync.ui.setup.LoginActivity
 import io.silentsuite.sync.ui.setup.PostLoginSetupViewModel
 import io.silentsuite.sync.ui.setup.PostLoginStartupChecks
@@ -34,6 +36,7 @@ import io.silentsuite.sync.ui.setup.PostLoginSetupMigration
 import io.silentsuite.sync.ui.setup.StartupDiagnosticReport
 import io.silentsuite.sync.ui.setup.StartupDiagnosticReportDialog
 import io.silentsuite.sync.utils.AndroidCompat
+import io.silentsuite.sync.utils.NotificationUtils
 import at.bitfire.ical4android.TaskProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -217,6 +220,61 @@ class PostLoginSetupRuntimeTest {
             AndroidCompat.removeAccount(manager, target); AndroidCompat.removeAccount(manager, sibling); ActiveAccountManager.clearActiveAccount(context)
         }
     }
+    /**
+     * Another removal and a sign-in with the same name replace the recovering row while the guard runs, after the
+     * screen checked its ownership: the removal checks the generation again and leaves the replacement alone.
+     */
+    @Test fun recoveryRemovalLeavesSameNameReplacementMadeDuringTheGuard() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = AccountManager.get(context)
+        val target = Account("replaced-${System.nanoTime()}@example.invalid", App.accountType)
+        val id = "recovery-generation"
+        val replacement = "replacement-generation"
+        check(manager.addAccountExplicitly(target, null, null))
+        check(AccountSettings.writeVerified(manager, target, AccountSettings.KEY_CREATION_ID, id))
+        check(AccountSettings.writeSetupState(manager, target, PostLoginSetupState.RECOVERY_REQUIRED))
+        val registry = AccountCreationRegistry.open(context)
+        check(registry.prepare(AccountCreationRegistry.Record(target.name, id, AccountCreationRegistry.Phase.RECOVERY_REQUIRED, System.currentTimeMillis(), target.type)))
+        val replaced = java.util.concurrent.CountDownLatch(1)
+        // Runs on the removal's worker: a failed step is kept for the test thread, never thrown into the app.
+        var replacing: Result<Unit>? = null
+        GuardedRecoveryRemoval.afterGuardForTest = {
+            replacing = runCatching {
+                AndroidCompat.removeAccount(manager, target)
+                check(registry.clearOwned(target.type, target.name, id))
+                check(registry.prepare(AccountCreationRegistry.Record(target.name, replacement, AccountCreationRegistry.Phase.CREATING, System.currentTimeMillis(), target.type)))
+                check(manager.addAccountExplicitly(target, null, null))
+                check(AccountSettings.writeVerified(manager, target, AccountSettings.KEY_CREATION_ID, replacement))
+            }
+            replaced.countDown()
+        }
+        try {
+            ActivityScenario.launch<PostLoginSetupActivity>(PostLoginSetupActivity.newIntent(context, target, id)).use { scenario ->
+                scenario.onActivity { activity ->
+                    assertTrue(activity.findViewById<android.widget.Button>(R.id.setup_remove_incomplete).isShown)
+                    activity.findViewById<android.widget.Button>(R.id.setup_remove_incomplete).performClick()
+                }
+                assertTrue("the replacement ran", replaced.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                replacing!!.getOrThrow()
+                var removal: RecoveryRemovalCoordinator.State? = null
+                val deadline = android.os.SystemClock.uptimeMillis() + 5_000
+                while (removal != RecoveryRemovalCoordinator.State.Failed && android.os.SystemClock.uptimeMillis() < deadline) {
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                    scenario.onActivity { removal = androidx.lifecycle.ViewModelProvider(it)[PostLoginSetupViewModel::class.java].recoveryRemoval.value }
+                    if (removal != RecoveryRemovalCoordinator.State.Failed) android.os.SystemClock.sleep(25)
+                }
+                assertEquals(RecoveryRemovalCoordinator.State.Failed, removal)
+            }
+            assertTrue("the replacement row stays", target in manager.getAccountsByType(target.type))
+            assertEquals(replacement, manager.getUserData(target, AccountSettings.KEY_CREATION_ID))
+            assertEquals(replacement, registry.get(target.type, target.name)?.creationId)
+        } finally {
+            GuardedRecoveryRemoval.afterGuardForTest = null
+            registry.clearOwned(target.type, target.name, id); registry.clearOwned(target.type, target.name, replacement)
+            AndroidCompat.removeAccount(manager, target)
+        }
+    }
+
     @Test fun noNetworkDashboardShellRoutesExactAccountAfterReadyDone() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -501,6 +559,19 @@ class PostLoginSetupRuntimeTest {
                         org.junit.Assert.assertTrue("Unapproved setup title: $title", title in approvedTitles)
                         org.junit.Assert.assertFalse(states.any { body == it.name })
                         org.junit.Assert.assertFalse(body.startsWith("Setup:"))
+                        val notificationHint = activity.findViewById<android.widget.TextView>(
+                            requiredViewId(activity, "setup_notification_hint")
+                        )
+                        assertEquals(
+                            "Allow notifications so SilentSuite can tell you when sync needs attention.",
+                            notificationHint.text.toString(),
+                        )
+                        assertEquals(
+                            if (state == PostLoginSetupState.READY &&
+                                NotificationUtils.shouldRequestPermission(activity)
+                            ) View.VISIBLE else View.GONE,
+                            notificationHint.visibility,
+                        )
                         org.junit.Assert.assertTrue(
                             activity.findViewById<View>(requiredViewId(activity, "setup_stepper"))
                                 .contentDescription.toString().startsWith("Setup progress, step ")
@@ -667,6 +738,22 @@ class PostLoginSetupRuntimeTest {
             })
             launchSetup(context, account, creationId) { activity ->
                 assertEquals("Android access wasn't allowed", setupTitle(activity))
+                assertEquals(
+                    "Contacts access wasn't allowed. Try again, or continue without it.",
+                    viewText(activity, "setup_body"),
+                )
+                assertEquals(
+                    "Events appear in Android Calendar.\nAllowed",
+                    viewText(activity, "setup_calendar_outcome"),
+                )
+                assertEquals(
+                    "Contacts appear in Android Contacts.\nNot allowed",
+                    viewText(activity, "setup_contacts_outcome"),
+                )
+                assertEquals(
+                    "Tasks appear in Tasks.org or OpenTasks when a compatible app is installed.",
+                    viewText(activity, "setup_tasks_outcome"),
+                )
                 assertEquals(PostLoginSetupState.PERMISSIONS, AccountSettings.setupState(manager, account, true))
             }
 
@@ -1216,6 +1303,10 @@ class PostLoginSetupRuntimeTest {
 
     private fun setupTitle(activity: PostLoginSetupActivity): String =
         activity.findViewById<android.widget.TextView>(requiredViewId(activity, "setup_title"))
+            .text.toString()
+
+    private fun viewText(activity: PostLoginSetupActivity, name: String): String =
+        activity.findViewById<android.widget.TextView>(requiredViewId(activity, name))
             .text.toString()
 
     private fun requiredViewId(activity: android.app.Activity, name: String): Int {

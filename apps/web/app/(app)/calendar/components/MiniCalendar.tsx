@@ -3,11 +3,12 @@
 import { useCallback, useMemo } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { expandRecurrence, type CalendarEvent } from '@silentsuite/core'
+import type { CalendarEvent } from '@silentsuite/core'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { formatDate, weekStartIndex, weekdayLabels } from '@/app/lib/date'
+import { expandGridEventsForRange, isDetachedCancellation } from '../lib/calendar-grid-events'
 
 const FALLBACK_CALENDAR_COLOR = '#10b981'
 const MAX_DOTS_PER_DAY = 4
@@ -68,22 +69,16 @@ function addEventDots(
     }
   }
 
+  if (isDetachedCancellation(event)) return
   if (!event.recurrenceRule) {
     addSpan(event.startDate, event.endDate)
     return
   }
 
-  const durationMs = Math.max(0, event.endDate.getTime() - event.startDate.getTime())
-  const expansionStart = new Date(rangeStart.getTime() - Math.max(durationMs, 86400000))
-  const occurrences = expandRecurrence(
-    event.recurrenceRule,
-    event.startDate,
-    { start: expansionStart, end: rangeEnd },
-    event.exceptions,
-  )
-
-  for (const occurrenceStart of occurrences) {
-    addSpan(occurrenceStart, new Date(occurrenceStart.getTime() + durationMs))
+  // The grid's expansion: each occurrence with its own end, moved occurrences at their new time
+  // and cancelled ones left out.
+  for (const occurrence of expandGridEventsForRange([event], { start: rangeStart, end: rangeEnd }).events) {
+    addSpan(occurrence.startDate, occurrence.endDate)
   }
 }
 
@@ -239,9 +234,9 @@ export function MiniCalendar() {
             aria-label={formatDayLabel(cell.date, dateFormat)}
             className={`relative flex h-7 w-full items-center justify-center rounded text-[11px] transition-colors duration-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 ${
               cell.isToday
-                ? 'bg-[rgb(var(--primary))] font-bold text-white'
+                ? 'bg-[rgb(var(--primary-strong))] font-bold text-white'
                 : cell.isSelected
-                  ? 'bg-[rgb(var(--primary))]/20 font-medium text-[rgb(var(--primary))]'
+                  ? 'bg-[rgb(var(--primary))]/20 font-medium text-emerald-800 dark:text-emerald-400'
                   : cell.inCurrentMonth
                     ? 'text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]'
                     : 'text-[rgb(var(--muted))]/50 hover:bg-[rgb(var(--background))]'

@@ -2,7 +2,10 @@ import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 const appsRoot = path.resolve('apps')
-const analyticsEndpoint = 'plausible.silentsuite.io/api/event'
+// App browser senders post to the same-origin relay; only the server-side relay
+// module names the upstream analytics host.
+const analyticsEndpoint = '/api/event'
+const upstreamAnalyticsHost = 'plausible.silentsuite.io'
 const generatedAppRootArgument = process.argv.find((argument) => argument.startsWith('--generated-app-root='))
 const generatedAppRoot = generatedAppRootArgument
   ? path.resolve(generatedAppRootArgument.slice('--generated-app-root='.length))
@@ -11,11 +14,19 @@ const generatedAuthRootArgument = process.argv.find((argument) => argument.start
 const generatedAuthRoot = generatedAuthRootArgument
   ? path.resolve(generatedAuthRootArgument.slice('--generated-auth-root='.length))
   : path.join(appsRoot, 'web/.next/static/chunks/app/(auth)')
+const generatedStaticRootArgument = process.argv.find((argument) => argument.startsWith('--generated-static-root='))
+// The browser telemetry artifact scan reads the whole emitted static tree. It runs
+// on the default build output, or on an explicit root; a run aimed only at other
+// generated roots (fixtures) skips it.
+const generatedStaticRoot = generatedStaticRootArgument
+  ? path.resolve(generatedStaticRootArgument.slice('--generated-static-root='.length))
+  : generatedAppRootArgument || generatedAuthRootArgument ? undefined : path.join(appsRoot, 'web/.next/static')
 const enabledGeneratedBuild = process.argv.includes('--enabled-generated-build') || process.env.PUBLIC_ANALYTICS_ENABLED_BUILD === 'true'
 const allowedAnalyticsFiles = new Set([
   path.join(appsRoot, 'web/app/(auth)/signup/signup-analytics.tsx'),
   path.join(appsRoot, 'web/app/(auth)/signup/commercial-funnel-analytics.tsx'),
   path.join(appsRoot, 'web/app/(app)/settings/subscription/subscription-entry.tsx'),
+  path.join(appsRoot, 'web/app/lib/analytics-relay.ts'),
   path.join(appsRoot, 'web/next.config.js'),
   path.join(appsRoot, 'docs/.vitepress/config.mts'),
   path.join(appsRoot, 'docs/.vitepress/theme/index.mts'),
@@ -63,8 +74,24 @@ const requiredContracts = new Map([
   ]],
   ['apps/web/app/(auth)/signup/commercial-funnel-analytics.tsx', ["enabled === 'true'", 'buildPlanSelectedPayload', 'buildCheckoutInitiatedPayload', 'buildCheckoutReturnedPayload']],
   ['apps/web/app/(app)/settings/subscription/subscription-entry.tsx', ['buildSubscriptionManagementEntryPayload']],
+  // Same-origin relay: fixed upstream, hosted-only gates, rebuilt payloads and the
+  // peer-validated client address header.
+  ['apps/web/app/lib/analytics-relay.ts', [
+    "export const ANALYTICS_UPSTREAM = 'https://plausible.silentsuite.io/api/event'",
+    "process.env.NEXT_PUBLIC_SELF_HOSTED !== 'true'",
+    "process.env.NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED === 'true'",
+    'INVENTORY.get(canonicalJson(parsed))',
+    "headers.get('x-real-ip')",
+    'X-Plausible-IP',
+    "process.env.WEB_VITALS_FORWARD === 'on'",
+    "entry.kind === 'vital' ? '' :",
+  ]],
+  ['apps/web/app/api/event/route.ts', ['relayAnalyticsEvent']],
+  // Public-page speed ratings: own default-off build gate (relay gate and header
+  // omission are pinned on the relay entry above).
+  ['apps/web/app/(auth)/public-web-vitals.tsx', ["process.env.NEXT_PUBLIC_WEB_VITALS_ENABLED === 'true'", 'webVitalsPageFor(win.location.pathname)']],
   ['Dockerfile.web', ['ARG NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED=false']],
-  ['.github/workflows/deploy-web.yml', ['NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED=true']],
+  ['.github/workflows/deploy-web-standalone.yml', ['NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED=true']],
   ['.github/workflows/preview-web.yml', ['NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED=false']],
   // Baseline pageview transport must be verified in both build flag modes, because it
   // is independent of NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED and must ship in every build.
@@ -89,6 +116,7 @@ try {
       if (entry.isDirectory()) await scanGenerated(fullPath)
       else if (/\.js$/.test(entry.name)) {
         const source = await readFile(fullPath, 'utf8')
+        if (source.includes(upstreamAnalyticsHost)) violations.push(`${path.relative(process.cwd(), fullPath)}: upstream analytics host in browser bundle`)
         if (!source.includes(analyticsEndpoint)) continue
         const relativePath = path.relative(generatedAppRoot, fullPath)
         const isSubscriptionRouteChunk = /^settings[\\/]subscription[\\/]page-[^\\/]+\.js$/.test(relativePath)
@@ -98,6 +126,32 @@ try {
     }
   }
   await scanGenerated(generatedAppRoot)
+  // The same-origin sender is shared with the signup pages, so webpack may emit it
+  // in a shared chunk that the subscription route loads rather than in the route
+  // chunk itself. The app build manifest (four levels above chunks/app/(app))
+  // lists every chunk each route loads: the subscription route must load the
+  // endpoint, and no other authenticated route may.
+  const nextDirectory = path.resolve(generatedAppRoot, '../../../..')
+  let manifestPages
+  try {
+    manifestPages = JSON.parse(await readFile(path.join(nextDirectory, 'app-build-manifest.json'), 'utf8')).pages
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  if (manifestPages) {
+    const endpointChunks = new Map()
+    async function chunkCarriesEndpoint(file) {
+      if (!endpointChunks.has(file)) endpointChunks.set(file, (await readFile(path.join(nextDirectory, file), 'utf8')).includes(analyticsEndpoint))
+      return endpointChunks.get(file)
+    }
+    for (const [route, files] of Object.entries(manifestPages)) {
+      if (!route.startsWith('/(app)/')) continue
+      let carries = false
+      for (const file of files) if (await chunkCarriesEndpoint(file)) carries = true
+      if (route === '/(app)/settings/subscription/page') subscriptionRouteContainsEndpoint ||= carries
+      else if (carries) violations.push(`${route}: analytics endpoint in authenticated production bundle`)
+    }
+  }
   if (enabledGeneratedBuild && !subscriptionRouteContainsEndpoint) {
     violations.push('subscription route chunk: expected analytics endpoint absent')
   }
@@ -120,6 +174,7 @@ try {
       if (entry.isDirectory()) await scanGeneratedAuth(fullPath)
       else if (/\.js$/.test(entry.name)) {
         const source = await readFile(fullPath, 'utf8')
+        if (source.includes(upstreamAnalyticsHost)) violations.push(`${path.relative(process.cwd(), fullPath)}: upstream analytics host in browser bundle`)
         if (source.includes('NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED')) {
           violations.push(`${path.relative(process.cwd(), fullPath)}: unresolved signup analytics flag literal in public bundle`)
         }
@@ -162,6 +217,52 @@ try {
 } catch (error) {
   if (error.code !== 'ENOENT') throw error
 }
+// Relay settings (GLITCHTIP_*, WEB_VITALS_FORWARD) belong to the server, never to a
+// workflow or image. Browser error reports and public-page speed ratings are switched
+// on only by the standalone production Web build: the error-report DSN from its
+// protected secret, the speed gate as a literal, both through off-by-default
+// Dockerfile build arguments.
+const dormantTelemetrySettings = /NEXT_PUBLIC_WEB_VITALS_ENABLED\s*[=:]\s*["']?true|WEB_VITALS_FORWARD|GLITCHTIP_|NEXT_PUBLIC_SENTRY_DSN/
+const allowedErrorReportSwitch = {
+  'deploy-web-standalone.yml': /^ {12}(?:NEXT_PUBLIC_SENTRY_DSN=\$\{\{ secrets\.NEXT_PUBLIC_SENTRY_DSN \}\}|NEXT_PUBLIC_WEB_VITALS_ENABLED=true)$/gm,
+  'Dockerfile.web': /^ARG NEXT_PUBLIC_SENTRY_DSN=$/gm,
+}
+const workflowDirectory = path.resolve('.github/workflows')
+for (const file of [...(await readdir(workflowDirectory)).map((name) => path.join(workflowDirectory, name)), path.resolve('Dockerfile.web')]) {
+  if (!/\.ya?ml$|Dockerfile\.web$/.test(file)) continue
+  const allowed = allowedErrorReportSwitch[path.basename(file)]
+  const source = await readFile(file, 'utf8')
+  if (dormantTelemetrySettings.test(allowed ? source.replace(allowed, '') : source)) {
+    violations.push(`${path.relative(process.cwd(), file)}: enables dormant browser telemetry (error reports or speed ratings)`)
+  }
+}
+
+// Emitted browser chunks: no tracing or session-replay code, no source maps, and
+// each telemetry sender present only when its build gate was given.
+if (generatedStaticRoot) {
+  try {
+    const sentryDsnBuild = Boolean(process.env.NEXT_PUBLIC_SENTRY_DSN)
+    const webVitalsBuild = process.env.NEXT_PUBLIC_WEB_VITALS_ENABLED === 'true'
+    async function scanStatic(directory) {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        const fullPath = path.join(directory, entry.name)
+        const shown = path.relative(process.cwd(), fullPath)
+        if (entry.isDirectory()) await scanStatic(fullPath)
+        else if (entry.name.endsWith('.map')) violations.push(`${shown}: source map in served static output`)
+        else if (entry.name.endsWith('.js')) {
+          const source = await readFile(fullPath, 'utf8')
+          if (/rrweb|name:"Replay"|"BrowserTracing"/.test(source)) violations.push(`${shown}: tracing or session replay code in browser bundle`)
+          if (!sentryDsnBuild && source.includes('/api/error')) violations.push(`${shown}: error reporter present without NEXT_PUBLIC_SENTRY_DSN`)
+          if (!webVitalsBuild && source.includes('"Web Vital"')) violations.push(`${shown}: speed reporter present without NEXT_PUBLIC_WEB_VITALS_ENABLED=true`)
+        }
+      }
+    }
+    await scanStatic(generatedStaticRoot)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
+
 if (violations.length) {
   console.error(violations.join('\n'))
   process.exit(1)

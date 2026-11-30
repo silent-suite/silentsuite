@@ -3,11 +3,8 @@
 # Produces a single-file executable that bundles all dependencies including
 # the etebase native library (Rust-compiled .so/.dylib/.pyd).
 #
-# Usage:
-#   pyinstaller bridge/silentsuite-bridge.spec
-#
-# Or via the helper:
-#   cd bridge && python build.py
+# Usage (as in CI):
+#   cd bridge && pyinstaller silentsuite-bridge.spec --clean --noconfirm --distpath dist/ --workpath build/
 
 import os
 import sys
@@ -136,7 +133,6 @@ a = Analysis(
         *safe_copy_metadata("vobject"),
         *safe_copy_metadata("radicale"),
         *safe_copy_metadata("etebase"),
-        *safe_copy_metadata("requests"),
         *safe_copy_metadata("peewee"),
         *safe_copy_metadata("msgpack"),
         *safe_copy_metadata("appdirs"),
@@ -149,7 +145,7 @@ a = Analysis(
     hiddenimports=[
         # etebase — the Rust extension exposes submodules dynamically
         "etebase",
-        "etebase._etebase",
+        "etebase.etebase_python",
 
         # Radicale core modules
         "radicale",
@@ -201,6 +197,7 @@ a = Analysis(
         "silentsuite_bridge.radicale.server",
         "silentsuite_bridge.web",
         "silentsuite_bridge.web.__init__",
+        "silentsuite_bridge.web.report",
 
         # Bridge modules
         "silentsuite_bridge",
@@ -210,6 +207,7 @@ a = Analysis(
         "silentsuite_bridge.autostart",
         "silentsuite_bridge.config",
         "silentsuite_bridge.tray",
+        "silentsuite_bridge.windows_background",
         "silentsuite_bridge.local_cache",
         "silentsuite_bridge.local_cache.db",
         "silentsuite_bridge.local_cache.models",
@@ -238,14 +236,6 @@ a = Analysis(
         "playhouse",
         "playhouse.sqlite_ext",
         "appdirs",
-        "requests",
-        "requests.adapters",
-        "requests.auth",
-        "requests.packages",
-        "urllib3",
-        "certifi",
-        "charset_normalizer",
-        "idna",
 
         # jaraco namespace packages — required by pkg_resources at runtime
         "jaraco",

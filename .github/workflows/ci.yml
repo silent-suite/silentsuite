@@ -119,19 +119,28 @@ jobs:
       - name: Enforce annual billing copy
         run: pnpm run check:billing-copy
 
-      - name: Test closed annual-only public Stage A to Stage B handshake
-        run: pnpm run check:annual-public-handshake
+      - name: Check annual billing v2 contract
+        run: pnpm run check:annual-billing-v2-contract
 
       - name: Prove the pinned SSH transport rejects a changed server key
         env:
           SSH_TRANSPORT_PROOF: required
         run: node --test scripts/ssh-host-verification-transport.test.mjs
 
+      - name: Keep deploy credentials inside their environments
+        run: node --test scripts/deploy-secret-scope.test.mjs scripts/preview-notification-policy.test.mjs
+
+      - name: Test the /retry-ci command and its workflow boundary
+        run: node --test scripts/retry-ci/retry-ci.test.mjs
+
       - name: Install the isolated Zapstore lane package
         run: npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/zapstore
 
       - name: Test the dormant Zapstore publication lane
         run: pnpm run check:zapstore-automation
+
+      - name: Test the Google Play publication lane
+        run: pnpm run check:play-automation
 
       # Run directly: these tests read workflow and runbook files outside the Turbo cache inputs.
       - name: Test production deployment workflow contracts
@@ -175,7 +184,8 @@ jobs:
     name: Build Web App
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [lint-and-typecheck, test]
+    # Runs alongside lint and tests: it uses none of their outputs, and each is a
+    # required check of its own.
     env:
       WEB_BUILD_ARGS: |
         NEXT_PUBLIC_ETEBASE_SERVER_URL=https://server.silentsuite.io

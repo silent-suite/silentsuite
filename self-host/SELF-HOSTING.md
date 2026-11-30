@@ -30,7 +30,7 @@ You provide your own reverse proxy (Caddy, nginx, Traefik, Cloudflare Tunnel) to
 | Service | Image | Role |
 |---------|-------|------|
 | **SilentSuite Server** | `ghcr.io/silent-suite/silentsuite-server`, pinned to the immutable OCI index digest of the release you installed | Sync server (Etebase protocol). All data is E2E encrypted. |
-| **PostgreSQL** | `postgres`, pinned to the immutable OCI index digest of 16.9-alpine | Database for encrypted sync data and user accounts. |
+| **PostgreSQL** | `postgres`, pinned to the immutable OCI index digest in the installed release bundle | Database for encrypted sync data and user accounts. Existing installations keep the digest in their installed Compose file. |
 
 ## Prerequisites
 
@@ -95,9 +95,11 @@ what the manifest records.
 check above has passed. A mutable `:version` tag is used to *find* a release,
 never to decide what runs.
 
-PostgreSQL is different: it is fixed source data rather than release data, so its
-immutable index digest is written directly in the bundled `docker-compose.yml`
-and travels inside the checksummed bundle. Neither container is ever started
+PostgreSQL's immutable index digest is written directly in the bundled
+`docker-compose.yml`. The installer accepts only the reviewed 16.9-alpine and
+16.16-alpine digests, then pulls and verifies the one that bundle pins. New
+installs use 16.16 only once a published release bundle includes the updated
+Compose file; earlier bundles keep 16.9. Neither container is ever started
 from a mutable tag, and the installer refuses a bundle whose Compose file
 unpins the database.
 
@@ -134,7 +136,7 @@ If the path you give runs through a symlink, the installer resolves it once
 while checking the parent and then uses only the resolved location, so
 re-pointing that symlink later cannot redirect the install.
 
-The first user to sign up in the SilentSuite app becomes the server admin.
+The first account to sign up in the SilentSuite app is an ordinary app account; it does not become a server administrator. The server administrator is the separate Django admin login created from `SUPER_USER` and `SUPER_PASS` (see [Admin Panel](#admin-panel)).
 
 Then set up your reverse proxy to forward HTTPS traffic to `localhost:3735`.
 
@@ -173,6 +175,13 @@ managed files.
 The stage directory must not exist yet, and its parent must be a directory you
 own that other local users cannot write. Like an install, it is created by a
 single atomic `mkdir` only after every check it performs has passed.
+
+## Dokploy
+
+If you run [Dokploy](https://dokploy.com), you can deploy SilentSuite as a Compose service from the
+blueprint in [`self-host/dokploy/`](https://github.com/silent-suite/silentsuite/blob/main/self-host/dokploy/README.md). Dokploy generates the secrets and provides the
+HTTPS certificate. Switch the domain to HTTPS before the first signup. The package README covers
+install, the first account, backup and restore, and updates.
 
 ## Manual Setup
 
@@ -326,15 +335,33 @@ server {
 }
 ```
 
+The server applies its own request size limits as well (`ETEBASE_MAX_AUTH_REQUEST_BYTES` and `ETEBASE_MAX_REQUEST_BYTES`; see the configuration reference). If you raise `ETEBASE_MAX_REQUEST_BYTES` above 50 MB, raise `client_max_body_size` too, or nginx will refuse the larger requests with its own 413 page first.
+
 ### Trusted Proxy Headers
 
 The server only accepts `X-Forwarded-*` headers from `TRUSTED_PROXY_IPS`.
-Keep the default `127.0.0.1` when Caddy/nginx/cloudflared connects through the
-host loopback port. If a Docker-network proxy connects directly to the server
-container, set `TRUSTED_PROXY_IPS` in `.env` to that proxy's exact container IP
-before recreating the server. Multiple values are comma-separated, for example
-`TRUSTED_PROXY_IPS=127.0.0.1,172.18.0.5`. Uvicorn matches exact IPs here; CIDR
-ranges are not supported.
+When Caddy, nginx or cloudflared runs on the host and connects to
+`127.0.0.1:3735`, Docker hands the connection to the server from its network
+gateway (often `172.x.0.1`), not from `127.0.0.1`. The installer therefore writes
+`TRUSTED_PROXY_IPS=127.0.0.1,docker-gateway`. The server replaces
+`docker-gateway` with that gateway address each time it starts. Because the
+port is published on `127.0.0.1` only, the gateway carries connections from
+programs on this machine and nothing else. If you publish the port on any other
+address, remove `docker-gateway`.
+
+If a Docker-network proxy connects directly to the server container, add that
+proxy's exact container IP to `TRUSTED_PROXY_IPS` in `.env` before recreating
+the server, for example `TRUSTED_PROXY_IPS=127.0.0.1,docker-gateway,172.18.0.5`.
+Prefer exact addresses. Uvicorn also accepts CIDR subnets, but trusting an
+address or subnet is only safe if nothing except your proxy can reach the
+server from it. Never use `*`.
+
+Installs made by an older installer have `TRUSTED_PROXY_IPS=127.0.0.1`. If a
+host proxy gets "too many redirects" or a `301` back to the same `https://`
+URL, add `,docker-gateway` to that line and run
+`docker compose up -d --force-recreate server`. This needs a server image that
+knows the entry; an older image ignores it and keeps trusting only the other
+addresses.
 
 ### Traefik (Docker labels)
 
@@ -355,6 +382,10 @@ labels:
 cloudflared tunnel --url http://localhost:3735
 ```
 
+### NetBird
+
+NetBird can either publish the server through its own reverse proxy, or act as the private network for one of the proxies above. Three things matter. If the proxy connects over the tunnel (NetBird's proxy, or your proxy on another machine), the default `127.0.0.1` port mapping can't be reached. Replace it with the host's NetBird IP, never all interfaces. The proxy must pass the original `Host` header. And `TRUSTED_PROXY_IPS` must contain the exact address the proxy connects from. The full guide, including Cloud versus self-hosted NetBird and troubleshooting, is at [docs.silentsuite.io/self-hosting/netbird](https://docs.silentsuite.io/self-hosting/netbird).
+
 ### Recommended Security Headers
 
 Add these in your reverse proxy for defense in depth if your proxy example does
@@ -371,7 +402,7 @@ Once your server is running and your reverse proxy is configured:
 
 1. Open [app.silentsuite.io](https://app.silentsuite.io) in a browser for the first signup
 2. On the signup page, expand **Advanced Settings**
-3. Enter the one-time first-admin URL printed by the installer as the server URL:
+3. Enter the one-time first-signup URL printed by the installer as the server URL:
    `https://sync.example.com/?bootstrap_token=YOUR_TOKEN`
 4. Create your account and start syncing
 5. **Run `./close-signups.sh`** from your install directory — see below.
@@ -384,13 +415,13 @@ The server ships with `ETEBASE_DISABLE_SIGNUP=false` so your first account can b
 https://sync.example.com/?bootstrap_token=YOUR_TOKEN
 ```
 
-This keeps a random visitor from racing you for the first account if they discover the server URL during setup. Once any user exists, the token is no longer required; you should still close signups immediately after creating your admin account. After that first browser signup, you can connect the mobile app with the normal server URL (`https://sync.example.com`).
+This keeps a random visitor from racing you for the first account if they discover the server URL during setup. Once any user exists, the token is no longer required; you should still close signups immediately after creating your first account. After that first browser signup, you can connect the mobile app with the normal server URL (`https://sync.example.com`).
 
 If you configure self-hosting manually instead of using `install.sh`, generate and set a strong `ETEBASE_BOOTSTRAP_ADMIN_TOKEN` yourself before first boot. Leaving it empty preserves the old open-first-signup behavior for compatibility and does **not** protect the first account from a public first-signup race.
 
 Because the bootstrap token is passed in the server URL, it may appear in local browser history, terminal scrollback, or reverse-proxy access logs. Complete the first signup promptly; after the first app account exists, the token is ignored. If you suspect it was exposed before signup, rotate `ETEBASE_BOOTSTRAP_ADMIN_TOKEN` in `.env`, clear any leaked URL from logs/history where practical, and recreate the server container before trying again.
 
-Once your admin account is registered, close signups:
+Once your first account is registered, close signups:
 
 ```bash
 cd silentsuite-server
@@ -446,6 +477,8 @@ before you ran it.
 ## Admin Panel
 
 The advanced Django admin panel is disabled by default in self-host installs (`ETEBASE_DISABLE_DJANGO_ADMIN=true`) because normal operators do not need it exposed on the public sync domain. If you need it for recovery or advanced maintenance, set `ETEBASE_DISABLE_DJANGO_ADMIN=false` in `.env`, recreate the server container, and protect `/admin/` with your reverse proxy or Cloudflare Access before exposing it.
+
+To delete a user, enable the panel, log in with `SUPER_USER` and `SUPER_PASS`, open **Users**, delete the app account, then set `ETEBASE_DISABLE_DJANGO_ADMIN=true` again and recreate the server container. Deleting an app account removes it and its collections from the database. See [Admin Dashboard](https://docs.silentsuite.io/self-hosting/admin-dashboard) for the full steps.
 
 ## Backup and Recovery
 
@@ -566,6 +599,17 @@ re-running `install.sh` is not an upgrade or reset path — it refuses to touch 
 existing installation. Take and verify a backup before any maintenance you are
 unsure about.
 
+## StartOS (Start9)
+
+A StartOS package lives in [`self-host/startos/`](https://github.com/silent-suite/silentsuite/tree/main/self-host/startos). It runs the same released
+server and web images, generates its own installation password and database password, and
+uses StartOS backups (a PostgreSQL dump plus the server data). On StartOS, open the
+**Show Installation Password** action, then sign up at the service's `https://` address.
+The Android app needs a public domain on that address, because it only trusts publicly
+issued certificates. The package is built and smoke-tested in CI. It has not been tested on
+a StartOS server yet and is not in the Start9 registry. See
+[`self-host/startos/instructions.md`](https://github.com/silent-suite/silentsuite/blob/main/self-host/startos/instructions.md).
+
 ## Security Notes
 
 - PostgreSQL is only accessible within the Docker network (not exposed to the host)
@@ -573,6 +617,17 @@ unsure about.
 - All sync traffic is end-to-end encrypted. The server never sees your plaintext data.
 - The server image is selected by an immutable digest, never by a mutable tag, so the bytes you verified at install time are the bytes that keep running.
 - Built on the [Etebase protocol](https://docs.etebase.com), an open standard for E2E encrypted data sync.
+
+## CasaOS and ZimaOS
+
+A package for the CasaOS / ZimaOS app store lives in the repository's [`self-host/casaos/` folder](https://github.com/silent-suite/silentsuite/blob/main/self-host/casaos/README.md). It runs
+the web app and the sync server together on one port, makes its own credentials on first
+start, and needs your own HTTPS proxy or tunnel before sign-up works. Its backup is a copy of
+the stopped app's folder, described in that README. The `backup.sh` helper in this guide is for the installer stack only.
+
+## YunoHost
+
+A YunoHost package lives in [`self-host/yunohost/silentsuite_ynh`](https://github.com/silent-suite/silentsuite/tree/main/self-host/yunohost/silentsuite_ynh) in the source repository (it is not part of this release bundle). It installs the published server and web images without Docker: each image is downloaded by its pinned digest, unpacked, and run under systemd. It needs a whole domain or subdomain with a trusted certificate, and is amd64 only for now. It is not in the YunoHost catalogue yet; install it from a local copy with `yunohost app install ./silentsuite_ynh`. The package's `doc/ADMIN.md` explains the installation password and which paths bypass the YunoHost login.
 
 ## Full Documentation
 

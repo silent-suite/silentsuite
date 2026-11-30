@@ -1,13 +1,18 @@
 'use client'
 
+import { recordSyncOutcome } from '@/app/lib/sync-activity'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { normalizeServerUrl } from '@/app/lib/server-url'
+import { canDeleteCollection, canWriteCollection } from '@/app/lib/collection-access'
+import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
+import { projectBirthdayMarkers, resetBirthdayMarkers } from '@/app/lib/birthday-calendar/markers'
 import type {
   CollectionAccessLevel,
   CollectionType,
   ItemMeta,
   SyncChangeEvent,
+  ScopedCalendarItems,
 } from '@silentsuite/core'
 import {
   enqueue,
@@ -29,22 +34,15 @@ import {
 import { secureGet } from '@/app/lib/secure-storage'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { logger } from '@/app/lib/logger'
+import { parseVCard, splitVCardFile } from '@silentsuite/core/utils/vcard-parser'
 import {
   ensureEncryptedEnvelope as cacheEnsureEncryptedEnvelope,
   ensureFingerprint as cacheEnsureFingerprint,
-  getCacheCapabilityStatus,
-  getStoken as cacheGetStoken,
-  setStoken as cacheSetStoken,
-  putItems as cachePutItems,
   putItem as cachePutItem,
   getItemsByType as cacheGetItemsByType,
-  deleteItem as cacheDeleteItem,
-  replaceItemsForCollection as cacheReplaceItemsForCollection,
-  isCacheEnabled as isLocalCacheEnabled,
   openQueuePayload as cacheOpenQueuePayload,
   sealQueuePayload as cacheSealQueuePayload,
   sealedPayloadDigest as cacheSealedPayloadDigest,
-  type CachedItem,
 } from '@/app/lib/data-cache'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { RestoreDiagnosticsRecorder, classifySessionPersistence } from '@/app/lib/sync-restore-diagnostics'
@@ -58,7 +56,7 @@ import {
   readLogoutGeneration,
   releaseLogoutGeneration,
 } from '@/app/lib/account-epoch'
-import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard } from '@/app/lib/offline-queue-account'
+import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard, isOfflineQueueBoundaryCancellation } from '@/app/lib/offline-queue-account'
 
 /**
  * Holds live Etebase SDK objects (Account, Collections, Items, SyncEngine).
@@ -109,6 +107,30 @@ type EtebaseCore = typeof import('@silentsuite/core')
 /** `revision` is paired from the same SDK item as `content` by core `savedRevisionOf` (#744); null when unknown. */
 type CachedContentItem = { uid: string; content: string; collectionUid: string; meta?: ItemMeta; revision: string | null }
 
+interface ScopedCalendarRequest {
+  masterUid: string
+  tempUid?: string
+  baseRevision: string
+  sourceCalendarUid: string
+  targetCalendarUid: string
+  masterContent: string
+  copyContent: string
+  intent: string
+}
+
+type ScopedCalendarResult =
+  | { kind: 'saved'; master: CachedContentItem; copy: CachedContentItem; moveUnconfirmed: boolean; previousIntent?: true }
+  | { kind: 'retry-online' | 'conflict' | 'failed' | 'unconfirmed' }
+
+interface ScopedCalendarProgress {
+  busy: boolean
+  pending?: { prepared: ScopedCalendarItems; request: ScopedCalendarRequest }
+  completedRevision?: string
+}
+
+const scopedCalendarProgress = new WeakMap<object, { epoch: number; items: Map<string, ScopedCalendarProgress> }>()
+
+
 /** One visible domain reaching a terminal state during initial restore. */
 export type InitialVisibleDomainKey = VisibleCollectionTypeKey
 export type InitialDomainLoadStatus = 'loaded' | 'failed'
@@ -127,13 +149,6 @@ export interface InitialDomainLoadEvent {
 }
 
 export interface InitializeOptions {
-  /**
-   * Called once after the Etebase session fingerprint has been verified and
-   * the encrypted local-cache envelope is available, before network item
-   * enumeration starts. This keeps cache-first paint account-scoped.
-   */
-  onCacheHydrate?: () => void | Promise<void>
-
   /**
    * Called after each visible domain reaches a terminal ('loaded'/'failed')
    * state and the store's maps + domainLoadState have been published. Lets a
@@ -168,14 +183,6 @@ const COLLECTION_DEFINITIONS: [VisibleCollectionTypeKey, string, string][] = [
   ['contacts', COLLECTION_TYPE_CONTACTS, 'Personal Contacts'],
   ['notes', COLLECTION_TYPE_NOTES, 'Personal Notes'],
 ]
-
-function collectionTypeToKey(ct: string): CollectionTypeKey | null {
-  if (ct === COLLECTION_TYPE_CALENDAR) return 'calendar'
-  if (ct === COLLECTION_TYPE_TASKS) return 'tasks'
-  if (ct === COLLECTION_TYPE_CONTACTS) return 'contacts'
-  if (ct === COLLECTION_TYPE_NOTES) return 'notes'
-  return null
-}
 
 function keyToCollectionType(type: CollectionTypeKey): string {
   if (type === 'calendar') return COLLECTION_TYPE_CALENDAR
@@ -248,16 +255,15 @@ async function startSyncEngine(
   serverUrl: string,
   collections: Record<CollectionTypeKey, any[]>,
   accountEpoch: number,
-  cacheEnabled: boolean,
   diagnostics?: RestoreDiagnosticsRecorder,
 ): Promise<any | null> {
   const engine = new core.SyncEngine({
     serverUrl,
     pollIntervalMs: 30_000,
-  })
+  }, success => recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed'))
 
   try {
-    return await trackAndStartSyncEngine(engine, account, collections, accountEpoch, cacheEnabled, diagnostics)
+    return await trackAndStartSyncEngine(engine, account, collections, accountEpoch, diagnostics)
   } catch (err) {
     // A partially started engine may already hold a poll or reconnect timer.
     engine.stop()
@@ -270,14 +276,13 @@ async function trackAndStartSyncEngine(
   account: any,
   collections: Record<CollectionTypeKey, any[]>,
   accountEpoch: number,
-  cacheEnabled: boolean,
   diagnostics?: RestoreDiagnosticsRecorder,
 ): Promise<any | null> {
   // Track all collections
   diagnostics?.startPhase('syncEngineTrackCollections')
   for (const [key, colType] of COLLECTION_DEFINITIONS) {
     for (const collection of collections[key]) {
-      await trackCollectionWithSyncEngine(engine, colType, key, collection.uid, accountEpoch)
+      await trackCollectionWithSyncEngine(engine, colType, collection.uid, accountEpoch)
       assertCurrentAccountEpoch(accountEpoch)
     }
   }
@@ -285,29 +290,36 @@ async function trackAndStartSyncEngine(
     collectionCount: COLLECTION_DEFINITIONS.reduce((count, [key]) => count + collections[key].length, 0),
   })
 
-  // Seed persisted stokens before starting so the first sync round
-  // pulls only deltas instead of refetching the whole vault. Wire the
-  // advance handler so subsequent stoken updates are persisted too.
-  if (cacheEnabled) {
-    engine.onStokenAdvance((event: { collectionType: string; collectionUid: string; stoken: string | null }) => {
-      if (!isCurrentAccountEpoch(accountEpoch)) return
-      const key = collectionTypeToKey(event.collectionType)
-      if (!key) return
-      void cacheSetStoken(key, event.collectionUid, event.stoken, accountEpoch).catch((err) => {
-        if (err instanceof AccountBoundaryChangedError) return
-        logger.warn('[etebase-store] Failed to persist sync cursor', getSafeErrorDetails(err))
-      })
-    })
-  }
-
   diagnostics?.startPhase('syncEngineStart')
-  await engine.start(account)
+  await engine.start(account, diagnostics ? (success: boolean) => {
+    if (!success) recordSyncOutcome(accountEpoch, 'sync_init_failed')
+  } : undefined)
   if (!isCurrentAccountEpoch(accountEpoch)) {
     engine.stop()
     return null
   }
   diagnostics?.completePhase('syncEngineStart')
   return engine
+}
+
+/** Far above any real collection; a listing that reaches it is treated as broken. */
+const MAX_ITEM_LIST_PAGES = 10_000
+
+/**
+ * One per listing. Called for each page the server marks not done, it returns the
+ * cursor for the next page, or throws when that cursor is missing or repeats or the
+ * listing runs past `maxPages`, so a misbehaving server cannot keep a loop paging
+ * forever or restart it from the first page.
+ */
+export function nextItemPageStoken(maxPages = MAX_ITEM_LIST_PAGES) {
+  const seen = new Set<string>()
+  return (page: { stoken?: string | null; done: boolean }): string => {
+    if (seen.size + 1 >= maxPages) throw new Error(`Item listing has more than ${maxPages} pages`)
+    if (!page.stoken) throw new Error('Item listing is not done but returned no stoken')
+    if (seen.has(page.stoken)) throw new Error('Item listing returned a repeated stoken')
+    seen.add(page.stoken)
+    return page.stoken
+  }
 }
 
 /**
@@ -333,6 +345,7 @@ async function loadInitialDomainItems(
   for (const collection of typedCollections) {
     let stoken: string | null = null
     let done = false
+    const nextStoken = nextItemPageStoken()
 
     while (!done) {
       const response = await core.listItems(account, collection, stoken)
@@ -348,8 +361,8 @@ async function loadInitialDomainItems(
         maps.itemCollectionMap.set(item.uid, collection.uid)
         itemCount += 1
       }
-      stoken = response.stoken
       done = response.done
+      if (!done) stoken = nextStoken(response)
     }
   }
 
@@ -404,64 +417,12 @@ function buildInitialDomainPublish(
 async function trackCollectionWithSyncEngine(
   syncEngine: any | null,
   collectionType: string,
-  type: CollectionTypeKey,
   collectionUid: string,
   accountEpoch?: number,
 ): Promise<void> {
   if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
   if (!syncEngine) return
   syncEngine.trackCollection(collectionType as CollectionType, collectionUid)
-  if (!isLocalCacheEnabled()) return
-  try {
-    const stoken = await cacheGetStoken(collectionUid)
-    if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
-    if (stoken) {
-      syncEngine.setStoken?.(collectionUid, stoken)
-      logger.debug(`[etebase-store] Seeded ${type} stoken from cache`)
-    }
-  } catch (err) {
-    if (err instanceof AccountBoundaryChangedError) throw err
-    logger.warn(`[etebase-store] Failed to seed ${type} stoken`, err)
-  }
-}
-
-/**
- * Best-effort cache write. Decodes the item content (already decrypted by
- * the Etebase SDK at this point) and stores it under the item UID. Failures
- * are swallowed inside data-cache; we never block on cache writes.
- */
-async function writeItemToCache(
-  type: CollectionTypeKey,
-  collectionUid: string,
-  itemUid: string,
-  content: string,
-  accountEpoch: number,
-  meta?: ItemMeta,
-): Promise<void> {
-  if (!isLocalCacheEnabled()) return
-  const record: CachedItem = {
-    itemUid,
-    collectionType: type,
-    collectionUid,
-    content: await toCacheContent(type, itemUid, collectionUid, content, meta),
-    lastModified: Date.now(),
-  }
-  await displayCacheAfterAck(() => cachePutItem(record, accountEpoch), accountEpoch)
-}
-
-/**
- * A display-cache write after the server acknowledged a change. The cache is
- * never authority: a record another tab cleared or re-owned refuses the write,
- * and that does not undo the remote change while this tab still owns its
- * account. A boundary this tab crossed still propagates.
- */
-async function displayCacheAfterAck(write: () => Promise<void>, accountEpoch: number): Promise<void> {
-  try {
-    await write()
-  } catch (err) {
-    if (!(err instanceof AccountBoundaryChangedError) || !isCurrentAccountEpoch(accountEpoch)) throw err
-    logger.warn('[etebase-store] Display cache refused a write after a remote change')
-  }
 }
 
 /**
@@ -481,84 +442,42 @@ async function toCacheContent(
   return core.serializeNote(core.noteFromEtebaseItem(itemUid, content, meta, collectionUid))
 }
 
-/**
- * When replacing cached records with server truth, keep the encrypted replay
- * payloads of items that still have queued offline mutations. The offline
- * queue stores no plaintext and reads that payload back at replay time.
- */
-export async function keepPendingCacheRecords(
-  type: CollectionTypeKey,
-  records: CachedItem[],
-  accountEpoch: number,
-  accountFingerprint: string | null,
-  collectionUid?: string,
-): Promise<CachedItem[]> {
-  if (!accountFingerprint) return records
-  const entries = await getQueuedMutations({ accountEpoch, accountFingerprint })
-  assertCurrentAccountEpoch(accountEpoch)
-  const pendingUids = new Set(
-    entries.filter((entry) => entry.collectionType === type && entry.itemUid).map((entry) => entry.itemUid as string),
-  )
-  if (pendingUids.size === 0) return records
-  const existing = await cacheGetItemsByType(type)
-  assertCurrentAccountEpoch(accountEpoch)
-  const keptByUid = new Map(
-    existing
-      .filter((record) => pendingUids.has(record.itemUid) && (!collectionUid || record.collectionUid === collectionUid))
-      .map((record) => [record.itemUid, record] as const),
-  )
-  // A pending item whose payload is unreadable keeps the server record instead.
-  const merged = records.map((record) => keptByUid.get(record.itemUid) ?? record)
-  const serverUids = new Set(records.map((record) => record.itemUid))
-  for (const [uid, record] of keptByUid) {
-    if (!serverUids.has(uid)) merged.push(record)
-  }
-  return merged
-}
-
-/**
- * When painting from the cache, hide records whose delete is still pending in
- * the offline queue of this account. The cached copy stays for replay; a queue
- * that cannot be read hides nothing.
- */
-export async function withoutPendingDeletes(
-  type: CollectionTypeKey,
-  records: CachedItem[],
-  accountEpoch: number,
-  accountFingerprint: string | null,
-): Promise<CachedItem[]> {
-  if (!accountFingerprint || records.length === 0) return records
-  let entries: QueueEntry[]
-  try {
-    entries = await getQueuedMutations({ accountEpoch, accountFingerprint })
-  } catch (err) {
-    if (err instanceof AccountBoundaryChangedError) throw err
-    // A read that failed across an account change belongs to the old account.
-    assertCurrentAccountEpoch(accountEpoch)
-    logger.warn('[etebase-store] Failed to read pending deletes for cache hydration', getSafeErrorDetails(err))
-    return records
-  }
-  assertCurrentAccountEpoch(accountEpoch)
-  const deletedUids = new Set(
-    entries
-      .filter((entry) => entry.type === 'delete' && entry.status === 'pending' && entry.collectionType === type && entry.itemUid)
-      .map((entry) => entry.itemUid as string),
-  )
-  if (deletedUids.size === 0) return records
-  return records.filter((record) => !deletedUids.has(record.itemUid))
-}
-
 export type SealIntent = 'note' | 'favorite'
 
+/**
+ * The Save as a copy prepared for refused note text (#1113 D1): the copy's UID,
+ * its revision, the SDK's cacheSave of the item, base64, and every revision of
+ * the copy sent so far, oldest first (`revision` last). The cacheSave bytes are
+ * Etebase ciphertext under the notebook's keys, never plaintext; revisions are
+ * random IDs the server already holds for a copy that landed.
+ */
+export interface SealedNoteCopy {
+  uid: string
+  item: string
+  revision: string
+  sent: string[]
+}
+
+/** The most revisions one copy is sent with; newer text after that goes onto the copy once it is confirmed. */
+export const MAX_NOTE_COPY_REVISIONS = 32
+
+/**
+ * v1: queued note custody (#744). v2: the same, written for note text whose save
+ * was refused (held 'base-changed') or failed (held 'retry-exhausted') (#1113 D1),
+ * with an optional prepared copy. Replay of
+ * v2 ignores `copy`; a build that knows only v1 holds a v2 record as 'unreadable'.
+ */
 interface SealedNotePayload {
-  v: 1
+  v: 1 | 2
   kind: 'note'
   body: { content: string; meta: { name: string; mtime: number } }
   base: { revision: string | null; digest: string }
   prior: string[]
+  copy?: SealedNoteCopy
 }
 
 const SEALED_DIGEST = /^[0-9a-f]{64}$/
+const SEALED_COPY_ITEM = /^[A-Za-z0-9+/]+={0,2}$/
 
 function hasExactKeys(value: unknown, keys: string[]): value is Record<string, any> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -574,8 +493,26 @@ function parseSealedNotePayload(plaintext: string): SealedNotePayload | null {
   } catch {
     return null
   }
-  if (!hasExactKeys(value, ['v', 'kind', 'body', 'base', 'prior'])) return null
-  if (value.v !== 1 || value.kind !== 'note') return null
+  const v1Keys = ['v', 'kind', 'body', 'base', 'prior']
+  if (!hasExactKeys(value, v1Keys) && !hasExactKeys(value, [...v1Keys, 'copy'])) return null
+  if (value.kind !== 'note') return null
+  if (value.v === 1) {
+    if ('copy' in value) return null
+  } else if (value.v === 2) {
+    if ('copy' in value) {
+      const copy = value.copy
+      if (!hasExactKeys(copy, ['uid', 'item', 'revision', 'sent'])) return null
+      if (typeof copy.uid !== 'string' || copy.uid.length === 0) return null
+      if (typeof copy.revision !== 'string' || copy.revision.length === 0) return null
+      if (typeof copy.item !== 'string' || !SEALED_COPY_ITEM.test(copy.item)) return null
+      const { sent } = copy
+      if (!Array.isArray(sent) || sent.length === 0 || sent.length > MAX_NOTE_COPY_REVISIONS) return null
+      if (!sent.every((revision: unknown) => typeof revision === 'string' && revision.length > 0)) return null
+      if (sent[sent.length - 1] !== copy.revision) return null
+    }
+  } else {
+    return null
+  }
   const { body, base, prior } = value
   if (!hasExactKeys(body, ['content', 'meta']) || typeof body.content !== 'string') return null
   if (!hasExactKeys(body.meta, ['name', 'mtime']) || typeof body.meta.name !== 'string') return null
@@ -593,6 +530,12 @@ export interface SealedEditingBase {
   title: string
   content: string
   revision: string | null
+  /**
+   * Set on a base reopened from a held note record (#1113 D1), which keeps only
+   * the base text's digest: `title` and `content` are then not the base text, no
+   * text comparison can prove this base, and only its revision can.
+   */
+  digestOnly?: string
 }
 
 function knownRevision(revision: unknown): revision is string {
@@ -608,6 +551,8 @@ async function noteMatchesBase(
   assertGuard: () => void,
 ): Promise<boolean> {
   if (!item || item.isDeleted) return false
+  // A digest-only base has no text to compare: never proved by text.
+  if (base.digestOnly !== undefined) return false
   const raw = await item.getContent()
   assertGuard()
   const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
@@ -637,6 +582,8 @@ async function replaceNoteStubWithDescendant(
   const stub = outstanding[0]
   if (outstanding.length !== 1 || !stub || stub.type !== 'sealed-update' || !stub.sealed || typeof stub.rev !== 'number') return false
   if (typeof meta?.name !== 'string' || typeof meta.mtime !== 'number' || !Number.isFinite(meta.mtime)) return false
+  // A digest-only base cannot show that this edit was typed on the stub's text.
+  if (base.digestOnly !== undefined) return false
   const associatedData = `${offlineQueueGuard.accountFingerprint}|notes|${itemUid}`
   const opened = await cacheOpenQueuePayload(stub.sealed, associatedData, accountEpoch)
   assertGuard()
@@ -650,12 +597,14 @@ async function replaceNoteStubWithDescendant(
   if (normTitle(payload.body.meta.name) !== normTitle(base.title) || payload.body.content !== base.content) return false
   const replacedDigest = await cacheSealedPayloadDigest(['note', normTitle(payload.body.meta.name), payload.body.content])
   assertGuard()
-  const successor = {
-    v: 1,
+  // A v2 stub keeps its version and prepared copy (#1113 D1), so the copy id outlives the replacement.
+  const successor: SealedNotePayload = {
+    v: payload.v,
     kind: 'note',
     body: { content, meta: { name: meta.name, mtime: meta.mtime } },
     base: payload.base,
     prior: [...payload.prior, replacedDigest].slice(-32),
+    ...(payload.copy ? { copy: payload.copy } : {}),
   }
   const sealed = await cacheSealQueuePayload(JSON.stringify(successor), associatedData, accountEpoch)
   assertGuard()
@@ -668,7 +617,7 @@ async function replaceNoteStubWithDescendant(
     const collectionUid = stub.collectionUid ?? ''
     const cacheContent = await toCacheContent('notes', itemUid, collectionUid, content, meta)
     assertGuard()
-    await cachePutItem({ itemUid, collectionType: 'notes', collectionUid, content: cacheContent, lastModified: Date.now() }, accountEpoch, { allowWithoutFeatureFlag: true })
+    await cachePutItem({ itemUid, collectionType: 'notes', collectionUid, content: cacheContent, lastModified: Date.now() }, accountEpoch)
   } catch (displayErr) {
     // Only a boundary this tab crossed revokes it; a display record another tab cleared does not.
     if (displayErr instanceof AccountBoundaryChangedError && !isCurrentAccountEpoch(accountEpoch)) throw displayErr
@@ -676,6 +625,251 @@ async function replaceNoteStubWithDescendant(
   }
   assertGuard()
   return true
+}
+
+/**
+ * How a note's held page text record is held (#1113 D1): 'base-changed' for text
+ * whose save was refused, 'retry-exhausted' for text whose save failed otherwise.
+ * Both are existing held reasons; replay never sends either until the user retries.
+ */
+export type HeldTextReason = 'base-changed' | 'retry-exhausted'
+
+function isHeldTextReason(held: QueueEntry['held']): held is HeldTextReason {
+  return held === 'base-changed' || held === 'retry-exhausted'
+}
+
+/**
+ * Whether a note's outstanding custody is exactly its own held text (#1113 D1):
+ * one sealed v2 note record held as 'base-changed' or 'retry-exhausted' that opens
+ * and validates in this account. Anything else, including an unreadable record, is not.
+ */
+async function isHeldRefusedTextRecord(
+  outstanding: QueueEntry[],
+  itemUid: string,
+  guard: OfflineQueueAccountGuard,
+  accountEpoch: number,
+): Promise<boolean> {
+  const record = outstanding[0]
+  if (outstanding.length !== 1 || !record || record.type !== 'sealed-update' || !record.sealed) return false
+  if (!isHeldTextReason(record.held) || typeof record.rev !== 'number' || record.itemUid !== itemUid) return false
+  const opened = await cacheOpenQueuePayload(record.sealed, `${guard.accountFingerprint}|notes|${itemUid}`, accountEpoch)
+  if (opened.kind !== 'opened') return false
+  return parseSealedNotePayload(opened.plaintext)?.v === 2
+}
+
+/** A held note record this page wrote or reopened: the queue record's id at its revision. */
+export interface HeldNoteRecordRef {
+  id: string
+  rev: number
+}
+
+/** A refused note text reopened from its held record (#1113 D1). */
+export interface ReopenedHeldNote {
+  ref: HeldNoteRecordRef
+  itemUid: string
+  collectionUid: string
+  draft: { title: string; content: string }
+  mtime: number
+  /** Only the base's revision and digest are stored; its text is not. */
+  base: { revision: string | null; digest: string }
+  /** Refused, or failed otherwise. */
+  reason: HeldTextReason
+  copy?: SealedNoteCopy
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(binary)
+}
+
+function base64ToBytes(text: string): Uint8Array {
+  const binary = atob(text)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+/**
+ * Writes held note text as a sealed v2 record held for `reason` (#1113 D1):
+ * an update of `known` at its revision when given, else a new record, inserted only
+ * while the note has no outstanding custody. The record keeps the draft, the base
+ * revision and digest, and the prepared copy, all inside the AES-GCM payload bound
+ * to `<fingerprint>|notes|<itemUid>`. Replay never sends it until the user retries
+ * it, and no display record is written. Resolves the record now holding this text;
+ * null when nothing was written and `known`, if given, is gone; 'blocked' when
+ * `known` still exists but could not be updated, so it may hold older text or copy.
+ */
+export async function writeHeldNoteRecord(
+  itemUid: string,
+  collectionUid: string,
+  draft: { title: string; content: string },
+  base: SealedEditingBase,
+  copy: SealedNoteCopy | undefined,
+  known: HeldNoteRecordRef | undefined,
+  reason: HeldTextReason = 'base-changed',
+): Promise<HeldNoteRecordRef | null | 'blocked'> {
+  const accountEpoch = getAccountEpoch()
+  const { account, accountFingerprint } = useEtebaseStore.getState()
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  if (!guard) return null
+  const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+  await cacheEnsureFingerprint(guard.accountFingerprint, accountEpoch)
+  assertGuard()
+  if (!await cacheEnsureEncryptedEnvelope(accountEpoch)) return null
+  assertGuard()
+  const core = await import('@silentsuite/core')
+  assertGuard()
+  const meta = core.noteToItemMeta({ title: draft.title, updated_at: new Date() })
+  const digest = base.digestOnly ?? await cacheSealedPayloadDigest([
+    'note',
+    core.noteFromEtebaseItem(itemUid, '', { name: base.title }).title,
+    base.content,
+  ])
+  assertGuard()
+  const payload: SealedNotePayload = {
+    v: 2,
+    kind: 'note',
+    body: { content: draft.content, meta: { name: String(meta.name), mtime: Number(meta.mtime) } },
+    base: { revision: knownRevision(base.revision) ? base.revision : null, digest },
+    prior: [],
+    ...(copy ? { copy } : {}),
+  }
+  const sealed = await cacheSealQueuePayload(JSON.stringify(payload), `${guard.accountFingerprint}|notes|${itemUid}`, accountEpoch)
+  assertGuard()
+  if (!sealed) return null
+  if (known) {
+    const updated = await casStub(known.id, known.rev, { sealed, held: reason }, guard)
+    assertGuard()
+    if (updated) return { id: known.id, rev: known.rev + 1 }
+    // The record moved on (the banner's Retry, replay holding it again): while it is still this
+    // note's held v2 record, it is updated at its current revision. A record that is gone gets a
+    // new one below; one that still exists in any other state blocks the write.
+    const current = (await readOutstanding({ collectionType: 'notes', itemUid }, guard)).find((entry) => entry.id === known.id)
+    assertGuard()
+    if (current) {
+      const ours = isHeldTextReason(current.held) && typeof current.rev === 'number'
+        && await isHeldRefusedTextRecord([current], itemUid, guard, accountEpoch)
+      assertGuard()
+      if (!ours || !await casStub(current.id, current.rev, { sealed, held: reason }, guard)) return 'blocked'
+      assertGuard()
+      return { id: current.id, rev: (current.rev as number) + 1 }
+    }
+  }
+  const inserted = await insertIfNoOutstanding(
+    { type: 'sealed-update', collectionType: 'notes', collectionUid, itemUid, sealed, rev: 1, held: reason },
+    guard,
+  )
+  assertGuard()
+  if (!inserted) return null
+  // The record just inserted is found by its own random IV.
+  const outstanding = await readOutstanding({ collectionType: 'notes', itemUid }, guard)
+  assertGuard()
+  const ours = outstanding.find((entry) => (
+    entry.sealed && typeof entry.rev === 'number'
+    && entry.sealed.iv.length === sealed.iv.length && entry.sealed.iv.every((byte, i) => byte === sealed.iv[i])
+  ))
+  return ours && typeof ours.rev === 'number' ? { id: ours.id, rev: ours.rev } : null
+}
+
+/** Deletes a held note record at its revision only (#1113 D1); false when it moved on or is gone. */
+export async function deleteHeldNoteRecord(known: HeldNoteRecordRef): Promise<boolean> {
+  const { account, accountFingerprint } = useEtebaseStore.getState()
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  if (!guard) return false
+  const deleted = await casStub(known.id, known.rev, 'delete', guard)
+  assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+  return deleted
+}
+
+/**
+ * Opens this account's held refused-text records (#1113 D1): sealed v2 note records
+ * held as 'base-changed' or 'retry-exhausted'. Only records of the current account fingerprint are read,
+ * and each opens only under its own `<fingerprint>|notes|<itemUid>` binding. Each is
+ * decoded on its own; one that does not open or validate is left as it is. Resolves
+ * 'not-ready' when the key is not available yet, so nothing can be known.
+ */
+export async function openHeldNoteRecords(): Promise<ReopenedHeldNote[] | 'not-ready'> {
+  const accountEpoch = getAccountEpoch()
+  const { account, accountFingerprint } = useEtebaseStore.getState()
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  if (!guard) return 'not-ready'
+  const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+  const entries = await getQueuedMutations(guard)
+  assertGuard()
+  const reopened: ReopenedHeldNote[] = []
+  for (const entry of entries) {
+    if (entry.accountFingerprint !== guard.accountFingerprint) continue
+    if (entry.type !== 'sealed-update' || entry.collectionType !== 'notes' || !isHeldTextReason(entry.held)) continue
+    const reason = entry.held
+    if (!entry.sealed || typeof entry.rev !== 'number' || !entry.itemUid || !entry.collectionUid) continue
+    const opened = await cacheOpenQueuePayload(entry.sealed, `${guard.accountFingerprint}|notes|${entry.itemUid}`, accountEpoch)
+    assertGuard()
+    if (opened.kind === 'not-ready') return 'not-ready'
+    if (opened.kind !== 'opened') continue
+    const payload = parseSealedNotePayload(opened.plaintext)
+    if (payload?.v !== 2) continue
+    let rev = entry.rev
+    if (opened.resealed) {
+      // Opened with the previous key only: store the identical plaintext under the current key.
+      if (!await casStub(entry.id, rev, { sealed: opened.resealed }, guard)) continue
+      assertGuard()
+      rev += 1
+    }
+    reopened.push({
+      ref: { id: entry.id, rev },
+      itemUid: entry.itemUid,
+      collectionUid: entry.collectionUid,
+      draft: { title: payload.body.meta.name, content: payload.body.content },
+      mtime: payload.body.meta.mtime,
+      base: payload.base,
+      reason,
+      ...(payload.copy ? { copy: payload.copy } : {}),
+    })
+  }
+  return reopened
+}
+
+/**
+ * The prepared copy as stored with its held text: the SDK's cacheSave, base64, with
+ * the revisions sent so far, ending with this item's (#1113 D1).
+ */
+export function storeNoteCopyItem(collectionUid: string, item: any, sent: string[]): SealedNoteCopy | null {
+  const { account, collections } = useEtebaseStore.getState()
+  if (!account || !item?.uid || !item.etag) return null
+  if (sent.length === 0 || sent.length > MAX_NOTE_COPY_REVISIONS || sent[sent.length - 1] !== item.etag) return null
+  const collection = resolveCollection(collections, 'notes', collectionUid)
+  if (!collection) return null
+  const saved = account.getCollectionManager().getItemManager(collection).cacheSave(item)
+  return { uid: item.uid, item: bytesToBase64(saved), revision: item.etag, sent: [...sent] }
+}
+
+/**
+ * Loads a stored prepared copy (#1113 D1), with the title and text of its revision
+ * decrypted locally. Null when it does not load as the same UID at the same revision
+ * or cannot be decrypted; nothing is sent.
+ */
+export async function loadNoteCopyItem(
+  collectionUid: string,
+  copy: SealedNoteCopy,
+): Promise<{ item: any; title: string; content: string; mtime: number | null } | null> {
+  const { account, collections } = useEtebaseStore.getState()
+  if (!account) return null
+  const collection = resolveCollection(collections, 'notes', collectionUid)
+  if (!collection) return null
+  try {
+    const item = account.getCollectionManager().getItemManager(collection).cacheLoad(base64ToBytes(copy.item))
+    if (item.uid !== copy.uid || item.etag !== copy.revision) return null
+    const meta = item.getMeta()
+    const raw = await item.getContent()
+    const content = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
+    const mtime = typeof meta?.mtime === 'number' && Number.isFinite(meta.mtime) ? meta.mtime : null
+    return { item, title: typeof meta?.name === 'string' ? meta.name : '', content, mtime }
+  } catch {
+    return null
+  }
 }
 
 type UpdateItemOptions = NonNullable<Parameters<EtebaseActions['updateItem']>[3]>
@@ -698,8 +892,9 @@ async function updateNoteAtCapturedBase(
   const { account, collections, itemCache, itemCollectionMap, accountFingerprint } = get()
   const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
   if (!offlineQueueGuard) return false
-  const refuse = (): false => {
-    if (isCurrentAccountEpoch(accountEpoch)) options.onRefused?.()
+  // 'changed' only with proof that the note moved on from the base (#1113 D1).
+  const refuse = (reason?: 'changed'): false => {
+    if (isCurrentAccountEpoch(accountEpoch)) options.onRefused?.(reason)
     return false
   }
   const base = options.base
@@ -713,6 +908,7 @@ async function updateNoteAtCapturedBase(
   let admissionRevision: string | null = knownRevision(base.revision) ? base.revision : null
   let sawConflict = false
   let proving = false
+  let standIn = false
   const admitOffline = async (): Promise<'queued' | false> => {
     const queued = await queueOfflineUpdate(
       'notes',
@@ -737,7 +933,19 @@ async function updateNoteAtCapturedBase(
     if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return false
     return refuse()
   }
+  // The note's own refused text, held as a v2 record (#1113 D1), is not queued work:
+  // it never replays on its own, so the save goes on and an accepted one deletes it.
+  let ownRefusedText = false
   if (outstanding.length > 0) {
+    try {
+      ownRefusedText = await isHeldRefusedTextRecord(outstanding, itemUid, offlineQueueGuard, accountEpoch)
+      assertGuard()
+    } catch (err) {
+      if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return false
+      ownRefusedText = false
+    }
+  }
+  if (outstanding.length > 0 && !ownRefusedText) {
     options.onCustodyObserved?.()
     try {
       const merged = await replaceNoteStubWithDescendant(
@@ -760,40 +968,55 @@ async function updateNoteAtCapturedBase(
       etagOverride: etag,
       beforeDispatch: assertGuard,
     })
-    const publish = async (saved: { item: any; etag: string }): Promise<'remote'> => {
+    // `replaced` is the revision the write went over; null when the server already held the text.
+    const publish = async (saved: { item: any; etag: string }, replaced: string | null): Promise<'remote'> => {
       assertGuard()
       const nextCache = new Map(get().itemCache)
       nextCache.set(itemUid, saved.item)
       set({ itemCache: nextCache })
-      options.onSaved?.(saved.etag)
-      await writeItemToCache('notes', collection.uid, itemUid, content, accountEpoch, meta ?? itemMetaOf(saved.item))
-      assertGuard()
+      options.onSaved?.(saved.etag, replaced)
       return 'remote'
     }
     // An obligated save skips the revision dispatch: it writes only after the fresh proof below.
-    if (!options.obligated && cached && admissionRevision) {
+    // So does a save whose cached item is at another revision (a sync can leave an older one):
+    // its metadata, merged into the write, would not be the metadata of the revision written over.
+    // The fresh read then stands in for that dispatch, so a server error there shows the save
+    // error, as one on the dispatch would.
+    standIn = !options.obligated && Boolean(cached && admissionRevision) && core.savedRevisionOf(cached) !== admissionRevision
+    if (!options.obligated && cached && admissionRevision && !standIn) {
       const first = await dispatch(cached, admissionRevision)
       assertGuard()
-      if (first.kind === 'saved') return await publish(first)
+      if (first.kind === 'saved') return await publish(first, admissionRevision)
       sawConflict = true
     }
     // One rebind: a fresh, live copy that still equals the editing base.
     proving = true
     const fresh = await core.fetchItemFresh(account, collection, itemUid)
     assertGuard()
-    if (!fresh || !await noteMatchesBase(core, fresh, itemUid, base, assertGuard)) return refuse()
+    // A missing copy is not proof of anything; a live or deleted one that differs is.
+    if (!fresh) return refuse()
+    // The server already holds exactly this text (the banner's Retry replayed this note's own
+    // record, or the same edit was saved elsewhere): nothing is written, and the save is done
+    // at that revision.
+    const typedTitle = meta?.name
+    if (typeof typedTitle === 'string' && await noteMatchesBase(core, fresh, itemUid, { title: typedTitle, content, revision: null }, assertGuard)) {
+      const heldRevision = core.savedRevisionOf(fresh)
+      if (heldRevision) return await publish({ item: fresh, etag: heldRevision }, null)
+    }
+    // A digest-only base cannot be compared, so a mismatch proves nothing about it.
+    if (!await noteMatchesBase(core, fresh, itemUid, base, assertGuard)) return base.digestOnly !== undefined ? refuse() : refuse('changed')
     const freshRevision = core.savedRevisionOf(fresh)
     if (!freshRevision) return refuse()
     if (!admissionRevision) admissionRevision = freshRevision
     const second = await dispatch(fresh, freshRevision)
     assertGuard()
-    if (second.kind === 'saved') return await publish(second)
-    return refuse()
+    if (second.kind === 'saved') return await publish(second, freshRevision)
+    return refuse('changed')
   } catch (err) {
     if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return false
     if (!isOfflineError(err)) {
       console.error('[etebase-store] Failed to update notes item', getSafeErrorDetails(err))
-      if (sawConflict || proving) return refuse()
+      if (sawConflict || (proving && !standIn)) return refuse()
       if (!options.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun('notes')}. Please try again.`)
       return false
     }
@@ -816,7 +1039,11 @@ export async function hasOutstandingNoteCustody(itemUid: string): Promise<boolea
   try {
     const outstanding = await readOutstanding({ collectionType: 'notes', itemUid }, guard)
     assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
-    return outstanding.length > 0
+    if (outstanding.length === 0) return false
+    // The note's own refused text (#1113 D1) is not queued work, as in the save path.
+    const own = await isHeldRefusedTextRecord(outstanding, itemUid, guard, accountEpoch)
+    assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+    return !own
   } catch (err) {
     if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return false
     return true
@@ -855,11 +1082,19 @@ export async function proveLiveNoteBase(itemUid: string, base: SealedEditingBase
   }
 }
 
+/** A fresh live note copy that equals the shown note, with its own saved revision. */
+export interface ProvedNote {
+  revision: string
+  /** The fresh SDK item the proof read; never published to the item cache. */
+  item: any
+}
+
 /**
  * #744 §9 proof for a destructive note path: a fresh live copy that equals
- * `base`, returning that copy's own saved revision. Any error is not proved.
+ * `base`, returning that copy with its own saved revision. Any error, or an
+ * unknown revision, is not proved.
  */
-export async function proveNoteRevision(itemUid: string, base: SealedEditingBase): Promise<string | null> {
+export async function proveNoteRevision(itemUid: string, base: SealedEditingBase): Promise<ProvedNote | null> {
   const { account, accountFingerprint, collections, itemCollectionMap } = useEtebaseStore.getState()
   const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
   if (!guard) return null
@@ -873,10 +1108,193 @@ export async function proveNoteRevision(itemUid: string, base: SealedEditingBase
     const fresh = await core.fetchItemFresh(account, collection, itemUid)
     assertGuard()
     if (!fresh || !await noteMatchesBase(core, fresh, itemUid, base, assertGuard)) return null
-    return core.savedRevisionOf(fresh)
+    const revision = core.savedRevisionOf(fresh)
+    return revision ? { revision, item: fresh } : null
   } catch {
     return null
   }
+}
+
+/** What a read of a note's live server copy found (#1113 D1). */
+export type LiveNoteRead =
+  | { kind: 'note'; title: string; content: string; revision: string | null; updatedAt: Date; item: unknown }
+  /** The server holds a tombstone: proof that the note was deleted. */
+  | { kind: 'deleted' }
+  | { kind: 'offline' }
+  /** The copy could not be decrypted, or another app made it something other than a note. */
+  | { kind: 'unreadable' }
+  /** Anything else, including a missing copy, which is not proof of deletion. */
+  | { kind: 'unknown' }
+
+/**
+ * A fresh read of a note's live server copy, decrypted in memory for display
+ * only. It never touches the item cache, the note store or any editor.
+ */
+export async function readLiveNote(itemUid: string, collectionUid?: string): Promise<LiveNoteRead> {
+  const { account, accountFingerprint, collections, itemCollectionMap } = useEtebaseStore.getState()
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  if (!guard) return { kind: 'unknown' }
+  const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+  const knownCollectionUid = itemCollectionMap.get(itemUid) ?? collectionUid
+  const collection = knownCollectionUid ? resolveCollection(collections, 'notes', knownCollectionUid) : null
+  if (!collection) return { kind: 'unknown' }
+  let core: EtebaseCore
+  let fresh: any
+  try {
+    core = await import('@silentsuite/core')
+    assertGuard()
+    fresh = await core.fetchItemFresh(account, collection, itemUid)
+    assertGuard()
+  } catch (err) {
+    if (err instanceof AccountBoundaryChangedError) return { kind: 'unknown' }
+    return isOfflineError(err) ? { kind: 'offline' } : { kind: 'unknown' }
+  }
+  if (!fresh) return { kind: 'unknown' }
+  if (fresh.isDeleted) return { kind: 'deleted' }
+  try {
+    const meta = fresh.getMeta()
+    if (!core.isMarkdownNoteItem(meta)) return { kind: 'unreadable' }
+    const raw = await fresh.getContent()
+    assertGuard()
+    const content = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
+    const read = core.noteFromEtebaseItem(itemUid, content, meta)
+    return { kind: 'note', title: read.title, content, revision: core.savedRevisionOf(fresh), updatedAt: read.updated_at, item: fresh }
+  } catch (err) {
+    if (err instanceof AccountBoundaryChangedError) return { kind: 'unknown' }
+    return { kind: 'unreadable' }
+  }
+}
+
+/**
+ * Puts a note's freshly read SDK item into the item cache (#1113 D1), as a sync of
+ * that one item would, only while the cache still holds `expected` for it. The
+ * list row and the cached item then stay one revision, which the save and move
+ * paths rely on. Only an existing entry is replaced, so its type and notebook maps
+ * already hold it. Resolves false, changing nothing, when the cache moved on.
+ */
+export function publishFetchedNoteItem(itemUid: string, expected: unknown, fresh: unknown): boolean {
+  const state = useEtebaseStore.getState()
+  if (expected === undefined || state.itemCache.get(itemUid) !== expected) return false
+  const itemCache = new Map(state.itemCache)
+  itemCache.set(itemUid, fresh)
+  useEtebaseStore.setState({ itemCache })
+  return true
+}
+
+/**
+ * Builds a Save as a copy item locally (#1113 D1): its UID and revision are
+ * chosen here, before anything is sent. No network.
+ */
+export async function prepareNoteCopyItem(collectionUid: string, content: string, meta: ItemMeta): Promise<any | null> {
+  const { account, collections } = useEtebaseStore.getState()
+  if (!account) return null
+  const collection = resolveCollection(collections, 'notes', collectionUid)
+  if (!collection) return null
+  return account.getCollectionManager().getItemManager(collection).create(meta, content)
+}
+
+/**
+ * The same copy with newer text (#1113 D1): a new revision of the prepared
+ * item, same UID, built locally. No network.
+ */
+export async function reviseNoteCopyItem(prepared: any, content: string, meta: ItemMeta): Promise<any> {
+  const next = prepared._clone()
+  next.setMeta(meta)
+  await next.setContent(content)
+  return next
+}
+
+/** What an upload of a prepared copy established (#1113 D1). */
+export type NoteCopyUpload =
+  /** The copy exists on the server and is published here; title and content are the server's. */
+  | { kind: 'copied'; item: any; revision: string | null; title: string; content: string }
+  /** The copy's UID holds a tombstone: it landed and was deleted, so a new copy needs a new UID. */
+  | { kind: 'deleted' }
+  /** Sent, but not confirmed: the copy may or may not exist. */
+  | { kind: 'unconfirmed' }
+  /** The server refused the write. */
+  | { kind: 'refused' }
+  | { kind: 'no-notebook' }
+
+function sdkErrorNamed(err: unknown, name: string): boolean {
+  return err instanceof Error && err.name === name
+}
+
+/**
+ * Uploads a prepared copy (#1113 D1). Every call sends a clone of the same item,
+ * so a retry carries the same UID at the same revision, which the server answers
+ * as a success when it already holds it. The upload is a transaction: a copy that
+ * another device changed since it landed gets a 409, never an overwrite, and that
+ * 409 counts as copied only once a fresh fetch of the UID finds the copy live,
+ * still a note, and readable here. Only a confirmed copy is published to the item
+ * cache and the display cache.
+ */
+export async function uploadNoteCopyItem(collectionUid: string, prepared: any, own: { title: string; content: string }): Promise<NoteCopyUpload> {
+  const accountEpoch = getAccountEpoch()
+  const { account, collections, accountFingerprint } = useEtebaseStore.getState()
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  if (!guard) return { kind: 'unconfirmed' }
+  const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+  const collection = resolveCollection(collections, 'notes', collectionUid)
+  if (!collection) return { kind: 'no-notebook' }
+  const core = await import('@silentsuite/core')
+  assertGuard()
+  const itemManager = account.getCollectionManager().getItemManager(collection)
+  let committed: any
+  let fetched = false
+  try {
+    const clone = prepared._clone()
+    // A clone reads as saved at its own revision; the copy goes out as a create, with no etag.
+    clone.encryptedItem.lastEtag = null
+    await itemManager.transaction([clone])
+    assertGuard()
+    committed = clone
+  } catch (err) {
+    if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+    if (sdkErrorNamed(err, 'PermissionDeniedError')) return { kind: 'refused' }
+    if (!sdkErrorNamed(err, 'ConflictError')) {
+      logger.warn('[etebase-store] Note copy upload not confirmed', getSafeErrorDetails(err))
+      return { kind: 'unconfirmed' }
+    }
+    try {
+      committed = await core.fetchItemFresh(account, collection, prepared.uid)
+      assertGuard()
+    } catch (fetchErr) {
+      if (fetchErr instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+      return { kind: 'unconfirmed' }
+    }
+    if (!committed) return { kind: 'unconfirmed' }
+    if (committed.isDeleted) return { kind: 'deleted' }
+    fetched = true
+  }
+  let { title, content } = own
+  const revision = core.savedRevisionOf(committed)
+  if (fetched) {
+    // The copy landed earlier at a revision other than the one just sent: show the server's text.
+    try {
+      const meta = committed.getMeta()
+      // Another app made it something other than a note: it is not published as one.
+      if (!core.isMarkdownNoteItem(meta)) return { kind: 'unconfirmed' }
+      const raw = await committed.getContent()
+      const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw)
+      title = core.noteFromEtebaseItem(committed.uid, '', meta).title
+      content = text
+    } catch {
+      // Unreadable here, so nothing shows which text the server holds: this tab's text stays held.
+      return { kind: 'unconfirmed' }
+    }
+    assertGuard()
+  }
+  const state = useEtebaseStore.getState()
+  const itemCache = new Map(state.itemCache)
+  const itemTypeMap = new Map(state.itemTypeMap)
+  const itemCollectionMap = new Map(state.itemCollectionMap)
+  itemCache.set(committed.uid, committed)
+  itemTypeMap.set(committed.uid, 'notes')
+  itemCollectionMap.set(committed.uid, collection.uid)
+  useEtebaseStore.setState({ itemCache, itemTypeMap, itemCollectionMap })
+  assertGuard()
+  return { kind: 'copied', item: committed, revision, title, content }
 }
 
 /** #744 §9 editor check: the mounted editor shows exactly the shown note, saved, with nothing in flight. */
@@ -931,6 +1349,7 @@ async function clearMembersConditionally(
       const editor = noteStore.getMountedNoteEditor(member.uid)
       const shown = shownNotes.find((note) => note.id === member.uid)
       isProtected = Boolean(noteStore.getNoteObligation(member.uid))
+        || Boolean(noteStore.getHeldNoteDraft(member.uid))
         || Boolean(editor && (!shown || !noteEditorMatches(editor, { ...shown, revision: member.revision })))
       periods.set(member.uid, editor?.periodGen())
     }
@@ -963,6 +1382,7 @@ async function clearMembersConditionally(
   // Typing or a draft begun on a member while the clear was in flight stays shown (#744).
   const retired = removed.filter((uid) => {
     if (contactStore) return !contactStore.useContactStore.getState().contactSaveStates[uid]
+    if (noteStore!.getHeldNoteDraft(uid)) return false
     const editor = noteStore!.getMountedNoteEditor(uid)
     return !editor || (editor.isClean() && editor.periodGen() === periods.get(uid))
   })
@@ -975,11 +1395,6 @@ async function clearMembersConditionally(
       itemCache.delete(uid)
       itemTypeMap.delete(uid)
       itemCollectionMap.delete(uid)
-      if (isLocalCacheEnabled()) {
-        // The server deleted this member at its shown revision; the display cache is not authority.
-        await displayCacheAfterAck(() => cacheDeleteItem(uid, accountEpoch), accountEpoch)
-        assertGuard()
-      }
     }
     set({ itemCache, itemTypeMap, itemCollectionMap })
     await removeItemsFromDomainStore(type, collection.uid, retired, accountEpoch)
@@ -1000,14 +1415,21 @@ async function clearMembersConditionally(
  * and the tombstone is sent only at S and the main item's fetched revision.
  * Anything unproved refuses; there is no unconditional or offline fallback.
  */
+/**
+ * Why a proved notebook or address book delete was refused (#1113 D1): this device
+ * still owes work on it, or the server holds items or changes this context does not show.
+ */
+export type CollectionDeleteRefusal = 'unsaved' | 'changed'
+
 async function deleteCollectionIfProved(
   type: 'notes' | 'contacts',
   collectionUid: string,
   get: () => EtebaseState,
-): Promise<boolean> {
+): Promise<'deleted' | CollectionDeleteRefusal> {
   const { account, accountFingerprint } = get()
   const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
-  if (!guard) return false
+  // Without the account guard nothing owed here can be checked: an error, not a refusal.
+  if (!guard) throw new Error('No account guard for a proved collection delete')
   const assertGuard = () => assertOfflineQueueAccountGuard(guard, get())
   const noteStore = type === 'notes' ? await import('@/app/stores/use-note-store') : null
   const contactStore = type === 'contacts' ? await import('@/app/stores/use-contact-store') : null
@@ -1025,7 +1447,7 @@ async function deleteCollectionIfProved(
         const editor = noteStore.getMountedNoteEditor(uid)
         // An open editor must show exactly the shown note, saved and idle, not merely be clean.
         const shown = noteStore.useNoteStore.getState().notes.find((note) => note.id === uid)
-        if (noteStore.getNoteObligation(uid) || (editor && (!shown || !noteEditorMatches(editor, shown)))) return true
+        if (noteStore.getNoteObligation(uid) || noteStore.getHeldNoteDraft(uid) || (editor && (!shown || !noteEditorMatches(editor, shown)))) return true
       } else if (contactStore!.useContactStore.getState().contactSaveStates[uid]) {
         return true
       }
@@ -1034,34 +1456,35 @@ async function deleteCollectionIfProved(
   }
   for (let attempt = 0; attempt < 3; attempt++) {
     const members = shownMembers()
-    if (await localWorkOwed(members)) return false
+    if (await localWorkOwed(members)) return 'unsaved'
     const before = await core.getCollection(account, collectionUid)
     assertGuard()
     const stoken = before.stoken
-    if (!stoken || before.isDeleted) return false
+    if (!stoken || before.isDeleted) return 'changed'
     let pageToken: string | null = null
+    const nextStoken = nextItemPageStoken()
     for (;;) {
       const page = await core.listItems(account, before, pageToken)
       assertGuard()
       for (const child of page.items) {
         if (child.isDeleted) continue
-        if (type === 'notes' && !core.isMarkdownNoteItem(itemMetaOf(child))) return false
+        if (type === 'notes' && !core.isMarkdownNoteItem(itemMetaOf(child))) return 'changed'
         const revision = members.get(child.uid)
-        if (!knownRevision(revision) || core.savedRevisionOf(child) !== revision) return false
+        if (!knownRevision(revision) || core.savedRevisionOf(child) !== revision) return 'changed'
       }
       if (page.done) break
-      pageToken = page.stoken
+      pageToken = nextStoken(page)
     }
     const after = await core.getCollection(account, collectionUid)
     assertGuard()
     // Something changed while the children were listed: list them again.
     if (after.stoken !== stoken) continue
-    if (await localWorkOwed(shownMembers())) return false
+    if (await localWorkOwed(shownMembers())) return 'unsaved'
     const result = await core.deleteCollectionIfUnchanged(account, after, stoken, { beforeDispatch: assertGuard })
     assertGuard()
-    return result.kind === 'deleted'
+    return result.kind === 'deleted' ? 'deleted' : 'changed'
   }
-  return false
+  return 'changed'
 }
 
 /** The record a contact edit was made on (#744 §8): its revision (null if unknown) and complete vCard. */
@@ -1269,8 +1692,6 @@ async function updateContactAtCapturedBase(
       nextCache.set(itemUid, saved.item)
       set({ itemCache: nextCache })
       options.onSaved?.(saved.etag)
-      await writeItemToCache('contacts', collection.uid, itemUid, content, accountEpoch, itemMetaOf(saved.item))
-      assertGuard()
       return 'remote'
     }
     // The item cached at dispatch, written only at the record's own revision.
@@ -1326,6 +1747,8 @@ async function queueSealedNoteUpdate(
 ): Promise<'queued' | false> {
   const base = options.base
   if (type !== 'notes' || options.sealIntent !== 'note' || !base) return false
+  // Custody needs the base text's proof; a digest-only base is never admitted offline.
+  if (base.digestOnly !== undefined) return false
   if (typeof meta?.name !== 'string' || typeof meta.mtime !== 'number' || !Number.isFinite(meta.mtime)) return false
   await cacheEnsureFingerprint(offlineQueueGuard.accountFingerprint, accountEpoch)
   assertOfflineQueueAccountGuard(offlineQueueGuard, getState())
@@ -1388,7 +1811,7 @@ async function queueSealedNoteUpdate(
       collectionUid,
       content: cacheContent,
       lastModified: Date.now(),
-    }, accountEpoch, { allowWithoutFeatureFlag: true })
+    }, accountEpoch)
   } catch (displayErr) {
     // Only a boundary this tab crossed revokes it; a display record another tab cleared does not.
     if (displayErr instanceof AccountBoundaryChangedError && !isCurrentAccountEpoch(accountEpoch)) throw displayErr
@@ -1445,7 +1868,7 @@ async function queueOfflineUpdate(
         collectionUid,
         content: cacheContent,
         lastModified: Date.now(),
-      }, accountEpoch, { allowWithoutFeatureFlag: true })
+      }, accountEpoch)
       assertOfflineQueueAccountGuard(offlineQueueGuard, getState())
       const cachedItems = await cacheGetItemsByType(type)
       assertOfflineQueueAccountGuard(offlineQueueGuard, getState())
@@ -1581,12 +2004,25 @@ async function hydrateListStores(
   ])
   assertCurrentAccountEpoch(accountEpoch)
 
+  // Mark active Birthdays calendars (from their encrypted content marker) before they
+  // are listed, so a managed calendar is never shown as editable. Never throws.
+  const fingerprint = useEtebaseStore.getState().accountFingerprint
+  if (fingerprint) {
+    await projectBirthdayMarkers({
+      epoch: accountEpoch,
+      fingerprint,
+      isCurrent: () => isCurrentAccountEpoch(accountEpoch) && useEtebaseStore.getState().accountFingerprint === fingerprint,
+    }, collections.calendar)
+    assertCurrentAccountEpoch(accountEpoch)
+  }
+
   calendarListStore.useCalendarListStore.getState().replaceCalendarsFromRemote(
     collections.calendar.map((collection, index) => ({
       id: collection.uid,
       name: getCollectionName(collection, index === 0 ? 'Personal' : `Calendar ${index + 1}`),
       color: getCollectionColor(collection) || calendarListStore.DEFAULT_CALENDAR_COLORS[index % calendarListStore.DEFAULT_CALENDAR_COLORS.length],
       visible: true,
+      accessLevel: getCollectionAccessLevel(collection),
     })),
   )
   taskListStore.useTaskListStore.getState().replaceListsFromRemote(
@@ -1595,6 +2031,7 @@ async function hydrateListStores(
       name: getCollectionName(collection, index === 0 ? 'My Tasks' : `Task List ${index + 1}`),
       color: getCollectionColor(collection) || taskListStore.DEFAULT_TASK_LIST_COLORS[index % taskListStore.DEFAULT_TASK_LIST_COLORS.length],
       visible: true,
+      accessLevel: getCollectionAccessLevel(collection),
     })),
   )
   contactListStore.useContactListStore.getState().replaceListsFromRemote(
@@ -1615,6 +2052,8 @@ async function hydrateListStores(
       accessLevel: getCollectionAccessLevel(collection),
     })),
   )
+  // A complete collection refresh (including the last address book going away) may change birthdays.
+  requestBirthdayReconcile(accountEpoch)
 }
 
 async function removeItemsFromDomainStore(type: CollectionTypeKey, collectionUid: string, itemUids?: string[], accountEpoch?: number): Promise<number> {
@@ -1660,14 +2099,14 @@ async function removeItemsFromDomainStore(type: CollectionTypeKey, collectionUid
     return removed
   }
   if (type === 'notes') {
-    const { useNoteStore, getMountedNoteEditor, getNoteObligation } = await import('@/app/stores/use-note-store')
+    const { useNoteStore, hasUnsavedNoteText, getNoteObligation } = await import('@/app/stores/use-note-store')
     if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
     let removed = 0
     useNoteStore.setState((state) => ({
       notes: state.notes.filter((note) => {
-        // Every removal keeps a note with unsaved typing or an owed reconciliation, read here at the
-        // removal itself, after any earlier await (#744).
-        const owned = getMountedNoteEditor(note.id)?.isClean() === false || Boolean(getNoteObligation(note.id))
+        // Every removal keeps a note with unsaved typing, held text (#1113 D1) or an owed
+        // reconciliation, read here at the removal itself, after any earlier await (#744).
+        const owned = hasUnsavedNoteText(note.id) || Boolean(getNoteObligation(note.id))
         const shouldRemove = !owned && (itemUidSet
           ? itemUidSet.has(note.id)
           : (note.notebookId ?? 'default') === collectionUid)
@@ -1745,6 +2184,13 @@ function collectionDisplayName(type: CollectionTypeKey): string {
   return 'preferences'
 }
 
+/**
+ * Why `createItem` neither created nor queued an item: the offline queue refused
+ * it ('queue-refused', as it does for a note's text), or the request or the queue
+ * failed another way ('failed').
+ */
+export type CreateItemRefusal = 'queue-refused' | 'failed'
+
 function itemSaveNoun(type: CollectionTypeKey): string {
   if (type === 'calendar') return 'event'
   if (type === 'tasks') return 'task'
@@ -1755,6 +2201,169 @@ function itemSaveNoun(type: CollectionTypeKey): string {
 
 function isDomainLoadedForBulkMutation(domainLoadState: DomainLoadState, type: CollectionTypeKey): boolean {
   return domainLoadState[type] === 'loaded'
+}
+
+// ── File contact import uploads (opt-in) ──
+
+/** Attempts per batch for a file import, with 1 s, 2 s and 4 s backoff between them. */
+export const FILE_IMPORT_ATTEMPTS = 4
+/** No single file-import request (upload, collection read or page) may wait longer. */
+export const FILE_IMPORT_TIMEOUT_MS = 60_000
+
+export type FileImportOutcome = 'saved' | 'notSent' | 'refused' | 'uncertain'
+export interface FileImportResult {
+  outcome: FileImportOutcome
+  /** The SDK item created or replayed for this content, null if none was created. */
+  item: any | null
+}
+export interface FileImportUpload {
+  /** SDK items from an earlier uncertain upload, replayed as they are, by content index. */
+  replay?: ReadonlyMap<number, any>
+  onProgress?: (saved: number, total: number) => void
+  /** Receives one result per content index once the upload has settled. */
+  onSettled?: (results: FileImportResult[]) => void
+}
+
+export class FileImportTimeoutError extends Error {
+  constructor() {
+    super('Request timed out')
+    this.name = 'FileImportTimeoutError'
+  }
+}
+
+/** Rejects after `ms`; the underlying request is left to finish on its own. */
+function withFileImportTimeout<T>(request: Promise<T>, ms = FILE_IMPORT_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new FileImportTimeoutError()), ms)
+  })
+  return Promise.race([request, timeout]).finally(() => clearTimeout(timer))
+}
+
+/** A refusal the server made in full: its batch transaction did not commit, and resending
+ * the same request cannot succeed. Everything else (network, timeout, 5xx, 408, 429,
+ * unknown) may have committed and is retried. */
+function isDefinitiveRefusal(err: unknown): boolean {
+  const name = (err as { name?: unknown } | null)?.name
+  if (name === 'UnauthorizedError' || name === 'PermissionDeniedError' || name === 'ConflictError' || name === 'NotFoundError') return true
+  const status = (err as { status?: unknown } | null)?.status
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+async function createItemsForFileImport(
+  get: () => EtebaseState,
+  set: (partial: Partial<EtebaseState>) => void,
+  type: CollectionTypeKey,
+  contents: { content: string; tempId: string }[],
+  collectionUid: string | undefined,
+  onCommitted: ((tempId: string, item: any) => void) | undefined,
+  upload: FileImportUpload,
+): Promise<(string | null)[]> {
+  const accountEpoch = getAccountEpoch()
+  const { account, collections, syncEngine } = get()
+  // A replayed item already had an attempt whose outcome is unknown.
+  const ambiguous = contents.map((_, index) => upload.replay?.has(index) === true)
+  const results: FileImportResult[] = contents.map((_, index) => ({
+    outcome: ambiguous[index] ? 'uncertain' : 'notSent',
+    item: upload.replay?.get(index) ?? null,
+  }))
+  const settle = () => upload.onSettled?.(results)
+  const collection = account ? resolveCollection(collections, type, collectionUid) : null
+  if (!account || !collection) {
+    settle()
+    return contents.map(() => null)
+  }
+  const noun = type === 'calendar' ? 'events' : type === 'tasks' ? 'tasks' : type === 'contacts' ? 'contacts' : 'preferences'
+  syncEngine?.pause()
+  try {
+    const itemManager = account.getCollectionManager().getItemManager(collection)
+    const items: any[] = []
+    for (let i = 0; i < contents.length; i++) {
+      const item = results[i]!.item ?? await itemManager.create({}, contents[i]!.content)
+      assertCurrentAccountEpoch(accountEpoch)
+      results[i]!.item = item
+      items.push(item)
+      if (i > 0 && i % 25 === 0) {
+        await sleep(0)
+        assertCurrentAccountEpoch(accountEpoch)
+      }
+    }
+
+    let saved = 0
+    let failure: unknown = null
+    upload.onProgress?.(0, items.length)
+    batches: for (let start = 0; start < items.length; start += 20) {
+      const positions = items.slice(start, start + 20).map((_, offset) => start + offset)
+      for (let attempt = 1; ; attempt++) {
+        try {
+          assertCurrentAccountEpoch(accountEpoch)
+          await withFileImportTimeout(itemManager.batch(positions.map((position) => items[position])))
+          assertCurrentAccountEpoch(accountEpoch)
+          for (const position of positions) results[position]!.outcome = 'saved'
+          saved += positions.length
+          upload.onProgress?.(saved, items.length)
+          break
+        } catch (err) {
+          if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+          if (isDefinitiveRefusal(err)) {
+            for (const position of positions) results[position]!.outcome = ambiguous[position] ? 'uncertain' : 'refused'
+            failure = err
+            break batches
+          }
+          for (const position of positions) {
+            ambiguous[position] = true
+            results[position]!.outcome = 'uncertain'
+          }
+          if (attempt >= FILE_IMPORT_ATTEMPTS) {
+            failure = err
+            break batches
+          }
+          logger.warn(`[etebase-store] File import batch ${start / 20 + 1} failed (attempt ${attempt}/${FILE_IMPORT_ATTEMPTS}), retrying`)
+          await sleep(1000 * 2 ** (attempt - 1))
+          assertCurrentAccountEpoch(accountEpoch)
+        }
+      }
+    }
+
+    // Publish exactly what the server acknowledged, with the content that was uploaded.
+    const itemCache = new Map(get().itemCache)
+    const itemTypeMap = new Map(get().itemTypeMap)
+    const itemCollectionMap = new Map(get().itemCollectionMap)
+    const uids: (string | null)[] = []
+    for (let i = 0; i < items.length; i++) {
+      if (results[i]!.outcome !== 'saved') {
+        uids.push(null)
+        continue
+      }
+      const item = items[i]
+      itemCache.set(item.uid, item)
+      itemTypeMap.set(item.uid, type)
+      itemCollectionMap.set(item.uid, collection.uid)
+      uids.push(item.uid)
+    }
+    assertCurrentAccountEpoch(accountEpoch)
+    set({ itemCache, itemTypeMap, itemCollectionMap })
+    for (let i = 0; i < items.length; i++) {
+      assertCurrentAccountEpoch(accountEpoch)
+      if (results[i]!.outcome === 'saved') onCommitted?.(contents[i]!.tempId, items[i])
+    }
+    if (failure) {
+      console.error('[etebase-store] File import failed', getSafeErrorDetails(failure))
+      showErrorToast(saved > 0 ? `Imported ${saved} of ${items.length} ${noun}. Please try again to import the rest.` : `Failed to import ${noun}. Please try again.`)
+    }
+    settle()
+    return uids
+  } catch (err) {
+    settle()
+    if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return contents.map(() => null)
+    console.error(`[etebase-store] Failed to file-import ${type} items`, getSafeErrorDetails(err))
+    showErrorToast(`Failed to import ${noun}. Please try again.`)
+    return contents.map(() => null)
+  } finally {
+    if (isCurrentAccountEpoch(accountEpoch) && get().syncEngine === syncEngine) syncEngine?.resume()
+  }
 }
 
 interface EtebaseState {
@@ -1808,6 +2417,15 @@ interface EtebaseActions {
     meta?: ItemMeta,
     /** Receives the committed SDK item synchronously, after it is published and before the cache write (#744). */
     onCommitted?: (item: any) => void,
+    /** Opt-in for a caller that words its own failure message; other callers keep the default toasts. */
+    options?: {
+      /** Skip the generic "Please try again." toasts when the item was neither created nor queued. */
+      suppressErrorToast?: boolean
+      /** Called once when the create request or the queue failed. Not called for a missing session or collection, an account change, or a queued create. */
+      onRefused?: (reason: CreateItemRefusal) => void
+      /** Called once when the create was queued for replay instead of created now. The call still resolves null. */
+      onQueued?: () => void
+    },
   ) => Promise<string | null>
 
   /** Execute a queued mutation remotely without ordinary offline fallback/requeue behavior. */
@@ -1821,7 +2439,15 @@ interface EtebaseActions {
   /**
    * Delete an Etebase collection and remove its cached items locally.
    */
-  deleteCollection: (type: CollectionTypeKey, collectionUid: string) => Promise<boolean>
+  /**
+   * `onRefused` (#1113 D1, notes and contacts): a refused proved delete reports its
+   * reason there instead of the generic toast, so the caller can say why.
+   */
+  deleteCollection: (
+    type: CollectionTypeKey,
+    collectionUid: string,
+    options?: { onRefused?: (reason: CollectionDeleteRefusal) => void },
+  ) => Promise<boolean>
 
   /**
    * Update Etebase collection metadata and refresh local list stores.
@@ -1910,7 +2536,19 @@ interface EtebaseActions {
     collectionUid?: string,
     /** Receives each acknowledged SDK item with its temp id, after it is published (#744). */
     onCommitted?: (tempId: string, item: any) => void,
+    /** File contact import only: bounded requests, retry policy, progress, per-item outcomes. */
+    options?: { fileImport?: FileImportUpload },
   ) => Promise<(string | null)[]>
+
+  /** The concrete collection uid an alias such as 'default' resolves to, or null. */
+  resolveCollectionUid: (type: CollectionTypeKey, collectionUid?: string) => string | null
+
+  /**
+   * vCard UIDs of every item in one concrete collection, read from the server with a
+   * bounded wait per request. Read-only: no store or cache writes, no cached fallback.
+   * Null on any error, timeout, unreadable item, or a changed account.
+   */
+  readCollectionVCardUids: (type: CollectionTypeKey, collectionUid: string) => Promise<Set<string> | null>
 
   /**
    * Update an existing item by UID.
@@ -1933,10 +2571,16 @@ interface EtebaseActions {
       sealIntent?: SealIntent
       /** The editing base the content was typed on; required with `sealIntent`. */
       base?: SealedEditingBase
-      /** Called with the saved etag right after a conditional save is published. */
-      onSaved?: (etag: string) => void
-      /** Called when the save is refused because reconciliation is unproved. */
-      onRefused?: () => void
+      /**
+       * Called with the saved etag right after a conditional save is published; a note save
+       * also passes the revision its write replaced, or null when nothing was written.
+       */
+      onSaved?: (etag: string, replaced?: string | null) => void
+      /**
+       * Called when the save is refused because reconciliation is unproved; a note
+       * save passes 'changed' when the note proved to have moved on (#1113 D1).
+       */
+      onRefused?: (reason?: 'changed') => void
       /** The note owes a reconciliation proof: write only through a proved fresh copy, never offline (#744 §7). */
       obligated?: boolean
       /** Called when the save gate observes outstanding custody for this note (#744 T1). */
@@ -1945,6 +2589,9 @@ interface EtebaseActions {
       contactBase?: ContactEditingBase
     },
   ) => Promise<'remote' | 'queued' | false>
+
+  /** Commit a recurring-series edit in its source collection, then move the saved copy if needed. */
+  saveScopedCalendarEdit: (request: ScopedCalendarRequest) => Promise<ScopedCalendarResult>
 
   /**
    * Move an existing item to another concrete collection by recreating it there.
@@ -1961,7 +2608,7 @@ interface EtebaseActions {
      * #744 §9: remove the source only at `sourceRevision`. On a conflict the copy is
      * taken back; offline, the source delete is admitted only conditionally.
      */
-    options?: { sourceRevision?: string; offlineAllowed?: boolean },
+    options?: { sourceRevision?: string; offlineAllowed?: boolean; suppressErrorToast?: boolean; onSaved?: (etag: string) => void },
   ) => Promise<string | null>
 
   /**
@@ -1992,8 +2639,9 @@ interface EtebaseActions {
    * Re-fetch all items from the Etebase server for a collection type.
    * Updates the local cache and returns fresh content.
    * This is what the sync change handler should call.
+   * `report.unreadable` counts server items left out because their content could not be read.
    */
-  refreshCollection: (type: CollectionTypeKey, collectionUid?: string) => Promise<CachedContentItem[]>
+  refreshCollection: (type: CollectionTypeKey, collectionUid?: string, report?: { unreadable: number }) => Promise<CachedContentItem[]>
 
   /**
    * Clean up on logout -- stop sync engine, clear all state.
@@ -2069,27 +2717,21 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       set({ account, accountFingerprint })
       establishLogoutGeneration(logoutGenerationAtStart)
       logger.debug('[etebase-store] Session restored')
+      // Learn a login name changed elsewhere (hosted only; never blocks the restore).
+      void import('@/app/lib/login-email-change').then((m) => m.syncLoginIdentity()).catch(() => undefined)
 
       // Local-cache fingerprint check: if a different account previously
       // hydrated this browser, wipe before reseeding. Belt-and-braces against
       // the Android-style stale-cache contamination bug.
       //
-      // The encrypted envelope is restored even when the instant-reload cache
-      // flag is off: offline edits keep their replay payload in that envelope
-      // (the queue entries themselves are content-free), and it must still be
-      // readable after a reload.
-      const cacheFeatureEnabled = getCacheCapabilityStatus().featureFlagEnabled
-      let cacheEnabled = isLocalCacheEnabled()
+      // The encrypted envelope is restored on every session: offline edits keep
+      // their replay payload in that envelope (the queue entries themselves are
+      // content-free), and it must still be readable after a reload.
       try {
-        const cacheSurvived = await cacheEnsureFingerprint(accountFingerprint, accountEpoch)
+        await cacheEnsureFingerprint(accountFingerprint, accountEpoch)
         assertCurrentAccountEpoch(accountEpoch)
         await cacheEnsureEncryptedEnvelope(accountEpoch)
         assertCurrentAccountEpoch(accountEpoch)
-        cacheEnabled = isLocalCacheEnabled()
-        if (cacheFeatureEnabled && cacheSurvived && cacheEnabled) {
-          await options?.onCacheHydrate?.()
-          assertCurrentAccountEpoch(accountEpoch)
-        }
       } catch (err) {
         if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) {
           throw new AccountBoundaryChangedError()
@@ -2214,7 +2856,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       logger.debug(`[etebase-store] Loaded ${totalLoadedItemCount} items into cache`)
 
       // 4. Start SyncEngine
-      const engine = await startSyncEngine(core, account, serverUrl, collections, accountEpoch, cacheEnabled, diagnostics)
+      const engine = await startSyncEngine(core, account, serverUrl, collections, accountEpoch, diagnostics)
       if (!engine) return
       // The boundary can change after the helper's own check; teardown never
       // saw this unpublished engine, so stop it here instead of publishing.
@@ -2276,7 +2918,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
   },
 
-  deleteCollection: async (type: CollectionTypeKey, collectionUid: string) => {
+  deleteCollection: async (type: CollectionTypeKey, collectionUid: string, options) => {
     const accountEpoch = getAccountEpoch()
     const { account, collections, domainLoadState, syncEngine, accountFingerprint } = get()
     const collection = resolveCollection(collections, type, collectionUid)
@@ -2293,6 +2935,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       showErrorToast(`Create another ${collectionDisplayName(type)} before deleting this one.`)
       return false
     }
+    if (!canDeleteCollection(collection)) {
+      showErrorToast(`Only an admin of this shared ${collectionDisplayName(type)} can delete it.`)
+      return false
+    }
 
     try {
       const core = await import('@silentsuite/core')
@@ -2301,8 +2947,9 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         // #744 §9: only a proved, unchanged collection with nothing owed here is tombstoned.
         const deleted = await deleteCollectionIfProved(type, collection.uid, get)
         assertCurrentAccountEpoch(accountEpoch)
-        if (!deleted) {
-          showErrorToast(`Failed to delete ${collectionDisplayName(type)}. Please try again.`)
+        if (deleted !== 'deleted') {
+          if (options?.onRefused) options.onRefused(deleted)
+          else showErrorToast(`Failed to delete ${collectionDisplayName(type)}. Please try again.`)
           return false
         }
       } else {
@@ -2332,9 +2979,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         itemTypeMap: newItemTypeMap,
         itemCollectionMap: newItemCollectionMap,
       })
-      if (isLocalCacheEnabled()) {
-        await displayCacheAfterAck(() => cacheReplaceItemsForCollection(collection.uid, [], accountEpoch), accountEpoch)
-      }
       assertCurrentAccountEpoch(accountEpoch)
       await removeQueuedMutationsForCollection(type, collection.uid, true, accountEpoch, accountFingerprint)
       assertCurrentAccountEpoch(accountEpoch)
@@ -2437,14 +3081,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           }
           cleanupPromises.push(removeQueuedMutationsForCollection(type, collectionUid, true, accountEpoch, accountFingerprint))
           cleanupPromises.push(removeItemsFromDomainStore(type, collectionUid, undefined, accountEpoch))
-          if (isLocalCacheEnabled()) {
-            cleanupPromises.push(cacheReplaceItemsForCollection(collectionUid, [], accountEpoch))
-          }
         }
 
         for (const collection of activeCollections[type]) {
           if (!previousUids.has(collection.uid)) {
-            await trackCollectionWithSyncEngine(syncEngine, colType, type, collection.uid, accountEpoch)
+            await trackCollectionWithSyncEngine(syncEngine, colType, collection.uid, accountEpoch)
           }
         }
       }
@@ -2473,7 +3114,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (pendingSyncEngineStartEpoch === accountEpoch && !get().syncEngine) {
         pendingSyncEngineStartEpoch = null
         try {
-          const engine = await startSyncEngine(core, account, getServerUrl(), activeCollections, accountEpoch, isLocalCacheEnabled())
+          const engine = await startSyncEngine(core, account, getServerUrl(), activeCollections, accountEpoch)
           if (!engine) throw new AccountBoundaryChangedError()
           if (!isCurrentAccountEpoch(accountEpoch)) {
             engine.stop()
@@ -2825,8 +3466,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       }
     }
 
-    /** `acknowledged`: the server confirmed these deletes, so the display cache is not authority. */
-    const removeCachedItems = async (uids: string[], acknowledged: boolean) => {
+    const removeCachedItems = (uids: string[]) => {
       if (uids.length === 0) return
       assertCurrentAccountEpoch(accountEpoch)
       const uidSet = new Set(uids)
@@ -2837,11 +3477,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         newItemCache.delete(uid)
         newItemTypeMap.delete(uid)
         newItemCollectionMap.delete(uid)
-        if (isLocalCacheEnabled()) {
-          if (acknowledged) await displayCacheAfterAck(() => cacheDeleteItem(uid, accountEpoch), accountEpoch)
-          else await cacheDeleteItem(uid, accountEpoch)
-          assertCurrentAccountEpoch(accountEpoch)
-        }
       }
       assertCurrentAccountEpoch(accountEpoch)
       set({ itemCache: newItemCache, itemTypeMap: newItemTypeMap, itemCollectionMap: newItemCollectionMap })
@@ -2879,11 +3514,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         successfulUids.push(...batchEntries.map(({ uid }) => uid))
       }
 
-      await removeCachedItems(successfulUids, true)
-      if (isLocalCacheEnabled()) {
-        await displayCacheAfterAck(() => cacheReplaceItemsForCollection(collection.uid, [], accountEpoch), accountEpoch)
-        assertCurrentAccountEpoch(accountEpoch)
-      }
+      removeCachedItems(successfulUids)
       await removeQueuedMutationsForCollection(type, collection.uid, true, accountEpoch, accountFingerprint)
       const removedLocal = await removeItemsFromDomainStore(type, collection.uid, undefined, accountEpoch)
       assertCurrentAccountEpoch(accountEpoch)
@@ -2906,11 +3537,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
               console.error('[etebase-store] Failed to enqueue collection item delete', getSafeErrorDetails(queueErr))
             }
           }
-          await removeCachedItems(itemEntries.map(({ uid }) => uid), false)
-          if (isLocalCacheEnabled()) {
-            await cacheReplaceItemsForCollection(collection.uid, [], accountEpoch)
-            assertCurrentAccountEpoch(accountEpoch)
-          }
+          removeCachedItems(itemEntries.map(({ uid }) => uid))
           const removedLocal = await removeItemsFromDomainStore(type, collection.uid, undefined, accountEpoch)
           assertCurrentAccountEpoch(accountEpoch)
           return Math.max(itemEntries.length, removedLocal)
@@ -2918,7 +3545,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
         console.error(`[etebase-store] Failed to clear ${type} collection`, getSafeErrorDetails(err))
         if (successfulUids.length > 0) {
-          await removeCachedItems(successfulUids, true)
+          removeCachedItems(successfulUids)
           await removeItemsFromDomainStore(type, collection.uid, successfulUids, accountEpoch)
           assertCurrentAccountEpoch(accountEpoch)
           showErrorToast(`Deleted ${successfulUids.length} of ${itemEntries.length} ${collectionItemNoun(type)}. Please try again to delete the rest.`)
@@ -2960,6 +3587,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         throw new ReplayNotConfirmedError('Replay create cannot be reconciled without content identity')
       }
       let stoken: string | null | undefined
+      const nextStoken = nextItemPageStoken()
       do {
         assertOfflineQueueAccountGuard(guard, get())
         const response = await core.listItems(account, collection, stoken)
@@ -2973,11 +3601,12 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           if (wantedLogicalUid ? logicalUid(candidateContent) === wantedLogicalUid : candidateContent === wantedContent) return candidate
         }
         if (response.done) return null
-        stoken = response.stoken
+        stoken = nextStoken(response)
       } while (true)
     }
     const findRemoteItemByUid = async (collection: any, uid: string) => {
       let stoken: string | null | undefined
+      const nextStoken = nextItemPageStoken()
       do {
         assertOfflineQueueAccountGuard(guard, get())
         const response = await core.listItems(account, collection, stoken)
@@ -2985,7 +3614,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         const found = response.items.find((candidate: any) => !candidate.isDeleted && candidate.uid === uid)
         if (found) return found
         if (response.done) return null
-        stoken = response.stoken
+        stoken = nextStoken(response)
       } while (true)
     }
 
@@ -3148,13 +3777,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           if (collection.isDeleted) return hold('target-missing')
           let child: any = null
           let stoken: string | null | undefined
+          const nextStoken = nextItemPageStoken()
           do {
             assertOfflineQueueAccountGuard(guard, get())
             const response = await core.listItems(account, collection, stoken)
             assertOfflineQueueAccountGuard(guard, get())
             child = response.items.find((candidate: any) => candidate.uid === itemUid) ?? null
             if (child || response.done) break
-            stoken = response.stoken
+            stoken = nextStoken(response)
           } while (true)
           if (!child) return hold('target-missing')
           // Deleted elsewhere: the item is gone, not changed (#744).
@@ -3182,8 +3812,13 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           if (written.kind === 'saved' && kind === 'favorite') {
             const { contactSealedFavoriteAcknowledged } = await import('@/app/stores/use-contact-store')
             assertOfflineQueueAccountGuard(guard, get())
+            // The record now on the server, paired with the revision this write produced.
+            const accepted = {
+              over: provedRevision,
+              record: { ...core.deserializeContact(payload.body.content), id: itemUid, listId: entry.collectionUid, revision: written.etag },
+            }
             const onAcknowledged = () => {
-              if (getAccountEpoch() === guard.accountEpoch) contactSealedFavoriteAcknowledged(itemUid)
+              if (getAccountEpoch() === guard.accountEpoch) contactSealedFavoriteAcknowledged(itemUid, accepted)
             }
             return { remoteMutationConfirmed: true, acknowledgeRev: rev, onAcknowledged }
           }
@@ -3302,7 +3937,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
   },
 
-  createItem: async (type: CollectionTypeKey, content: string, tempId?: string, collectionUid?: string, meta?: ItemMeta, onCommitted?: (item: any) => void) => {
+  createItem: async (type: CollectionTypeKey, content: string, tempId?: string, collectionUid?: string, meta?: ItemMeta, onCommitted?: (item: any) => void, options?) => {
     const accountEpoch = getAccountEpoch()
     const { account, collections, accountFingerprint } = get()
     const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
@@ -3329,8 +3964,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       // The committed SDK object, still under the account the item was created in.
       assertCurrentAccountEpoch(accountEpoch)
       onCommitted?.(item)
-      // Write through to the local persistence cache so a reload paints it.
-      await writeItemToCache(type, collection.uid, item.uid, content, accountEpoch, meta ?? itemMetaOf(item))
       return item.uid
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return null
@@ -3341,20 +3974,75 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           await enqueue({ type: 'create', collectionType: type, collectionUid: collection.uid, content, tempId: queueTempId }, offlineQueueGuard)
           assertOfflineQueueAccountGuard(offlineQueueGuard, get())
           logger.warn(`[etebase-store] Offline — queued create for ${type} (tempId: ${queueTempId})`)
+          options?.onQueued?.()
         } catch (queueErr) {
           if (!isCurrentAccountEpoch(accountEpoch) || queueErr instanceof AccountBoundaryChangedError) return null
           console.error('[etebase-store] Failed to enqueue create', getSafeErrorDetails(queueErr))
-          showErrorToast(`Failed to save ${itemSaveNoun(type)} for offline sync. Please try again.`)
+          if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)} for offline sync. Please try again.`)
+          // The queue names its refusal by class name; this file does not import the class.
+          options?.onRefused?.(queueErr instanceof Error && queueErr.name === 'OfflineQueueRefusedError' ? 'queue-refused' : 'failed')
         }
       } else {
         console.error(`[etebase-store] Failed to create ${type} item`, getSafeErrorDetails(err))
-        showErrorToast(`Failed to save ${itemSaveNoun(type)}. Please try again.`)
+        if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)}. Please try again.`)
+        options?.onRefused?.('failed')
       }
       return null
     }
   },
 
-  createItemsBatch: async (type: CollectionTypeKey, contents: { content: string; tempId: string }[], collectionUid?: string, onCommitted?: (tempId: string, item: any) => void) => {
+  resolveCollectionUid: (type: CollectionTypeKey, collectionUid?: string) =>
+    resolveCollection(get().collections, type, collectionUid)?.uid ?? null,
+
+  readCollectionVCardUids: async (type: CollectionTypeKey, collectionUid: string) => {
+    const accountEpoch = getAccountEpoch()
+    const { account, collections } = get()
+    const collection = (collections[type] ?? []).find((candidate: any) => candidate.uid === collectionUid)
+    if (!account || !collection) return null
+    try {
+      const colManager = account.getCollectionManager()
+      const fresh = await withFileImportTimeout(colManager.fetch(collection.uid))
+      assertCurrentAccountEpoch(accountEpoch)
+      const itemManager = colManager.getItemManager(fresh)
+      const uids = new Set<string>()
+      let stoken: string | undefined
+      let done = false
+      const nextStoken = nextItemPageStoken()
+      while (!done) {
+        const page: { data: any[]; stoken: string | null; done: boolean } = await withFileImportTimeout(itemManager.list({ stoken }))
+        assertCurrentAccountEpoch(accountEpoch)
+        for (const item of page.data) {
+          if (item.isDeleted) continue
+          const raw = await item.getContent()
+          assertCurrentAccountEpoch(accountEpoch)
+          // Only one complete, valid UTF-8 vCard vouches for its UID; an unframed or
+          // damaged payload never makes a file card look already imported. A failed read
+          // or decrypt above still aborts the whole check.
+          let text: string
+          try {
+            text = typeof raw === 'string' ? raw : new TextDecoder('utf-8', { fatal: true }).decode(raw)
+          } catch (err) {
+            if (err instanceof TypeError) continue
+            throw err
+          }
+          const { cards, incomplete } = splitVCardFile(text)
+          if (cards.length !== 1 || incomplete !== 0) continue
+          const uid = parseVCard(cards[0]!, { keepMissingUid: true }).uid
+          if (uid) uids.add(uid)
+        }
+        done = page.done
+        if (!done) stoken = nextStoken(page)
+      }
+      return uids
+    } catch (err) {
+      if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+      console.error(`[etebase-store] Failed to read ${type} before import`, getSafeErrorDetails(err))
+      return null
+    }
+  },
+
+  createItemsBatch: async (type: CollectionTypeKey, contents: { content: string; tempId: string }[], collectionUid?: string, onCommitted?: (tempId: string, item: any) => void, options?: { fileImport?: FileImportUpload }) => {
+    if (options?.fileImport) return createItemsForFileImport(get, set, type, contents, collectionUid, onCommitted, options.fileImport)
     const accountEpoch = getAccountEpoch()
     const { account, collections, accountFingerprint } = get()
     const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
@@ -3463,7 +4151,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const itemTypeMap = new Map(get().itemTypeMap)
       const itemCollectionMap = new Map(get().itemCollectionMap)
       const uids: (string | null)[] = []
-      const cachedRecords: CachedItem[] = []
       for (let i = 0; i < items.length; i++) {
         if (i <= lastSuccessfulItemIndex) {
           const item = items[i]
@@ -3471,16 +4158,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           itemTypeMap.set(item.uid, type)
           itemCollectionMap.set(item.uid, collection.uid)
           uids.push(item.uid)
-          const original = contents[i]
-          if (original) {
-            cachedRecords.push({
-              itemUid: item.uid,
-              collectionType: type,
-              collectionUid: collection.uid,
-              content: original.content,
-              lastModified: Date.now(),
-            })
-          }
         } else {
           uids.push(null)
         }
@@ -3491,10 +4168,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       for (let i = 0; i <= lastSuccessfulItemIndex; i++) {
         assertCurrentAccountEpoch(accountEpoch)
         onCommitted?.(contents[i]!.tempId, items[i])
-      }
-      if (isLocalCacheEnabled() && cachedRecords.length > 0) {
-        await displayCacheAfterAck(() => cachePutItems(cachedRecords, accountEpoch), accountEpoch)
-        assertCurrentAccountEpoch(accountEpoch)
       }
 
       if (permanentFailure) {
@@ -3570,8 +4243,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const newCache = new Map(get().itemCache)
       newCache.set(itemUid, updated)
       set({ itemCache: newCache })
-      await writeItemToCache(type, collection.uid, itemUid, content, accountEpoch, options?.meta ?? itemMetaOf(updated))
       assertCurrentAccountEpoch(accountEpoch)
+      if (type === 'calendar' && options?.onSaved) {
+        const revision = core.savedRevisionOf(updated)
+        if (revision) options.onSaved(revision)
+      }
       if (type === 'notes') {
         // A confirmed online save supersedes queued offline edits of this note;
         // replaying them later would resurrect the older cached body.
@@ -3598,7 +4274,139 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
   },
 
-  moveItem: async (type: CollectionTypeKey, itemUid: string, content: string, targetCollectionUid: string, sourceCollectionUid?: string, meta?: ItemMeta, options?: { sourceRevision?: string; offlineAllowed?: boolean }) => {
+  saveScopedCalendarEdit: async (request) => {
+    const { account, accountFingerprint } = get()
+    const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+    if (!account || !guard) return { kind: 'failed' }
+    if (!navigator.onLine) return { kind: 'retry-online' }
+    const { masterUid } = request
+    let scope = scopedCalendarProgress.get(account)
+    if (!scope || scope.epoch !== guard.accountEpoch) {
+      scope = { epoch: guard.accountEpoch, items: new Map() }
+      scopedCalendarProgress.set(account, scope)
+    }
+    const progress = scope.items.get(masterUid) ?? { busy: false }
+    if (progress.busy) return { kind: 'failed' }
+    if (progress.completedRevision === request.baseRevision) return { kind: 'conflict' }
+    progress.busy = true
+    scope.items.set(masterUid, progress)
+
+    const assertGuard = () => assertOfflineQueueAccountGuard(guard, get())
+    const hasOutstanding = async (write: ScopedCalendarRequest): Promise<boolean> => {
+      const uids = [write.masterUid, ...(write.tempUid ? [write.tempUid] : [])]
+      const entries = await Promise.all(uids.map((itemUid) => readOutstanding({ collectionType: 'calendar', itemUid }, guard)))
+      assertGuard()
+      return entries.some((matches) => matches.length > 0)
+    }
+
+    try {
+      const pending = progress.pending
+      const write = pending?.request ?? request
+      const current = get()
+      const source = resolveCollection(current.collections, 'calendar', write.sourceCalendarUid)
+      const target = () => resolveCollection(get().collections, 'calendar', write.targetCalendarUid)
+      if (!source || current.itemCollectionMap.get(masterUid) !== source.uid) return { kind: 'conflict' }
+      const core = await import('@silentsuite/core')
+      assertGuard()
+
+      let prepared = pending?.prepared
+      let saved: Awaited<ReturnType<typeof core.commitScopedCalendarItems>> | undefined
+      const reconcile = async (attempt: ScopedCalendarItems) => {
+        try {
+          assertGuard()
+          const result = await core.reconcileScopedCalendarItems(account, source, attempt)
+          assertGuard()
+          return result
+        } catch (err) {
+          assertGuard()
+          return { kind: 'unconfirmed' } as const
+        }
+      }
+      const sameIntent = write.baseRevision === request.baseRevision && write.intent === request.intent
+      if (prepared) {
+        const recovered = await reconcile(prepared)
+        if (recovered.kind === 'saved') saved = recovered
+        else if (recovered.kind !== 'retry' || !sameIntent) return { kind: 'unconfirmed' }
+      }
+      if (!saved) {
+        if (!canWriteCollection(source) || !canWriteCollection(target())) return { kind: 'failed' }
+        const master = get().itemCache.get(masterUid)
+        if (!master || master.isDeleted || !knownRevision(write.baseRevision)) return { kind: 'conflict' }
+        if (!prepared) {
+          prepared = await core.prepareScopedCalendarItems(account, source, master, write.baseRevision, write.masterContent, write.copyContent)
+        }
+        try {
+          if (await hasOutstanding(write)) return { kind: 'retry-online' }
+        } catch (err) {
+          assertGuard()
+          return { kind: 'retry-online' }
+        }
+        assertGuard()
+        if (!navigator.onLine) return { kind: 'retry-online' }
+        const liveSource = resolveCollection(get().collections, 'calendar', write.sourceCalendarUid)
+        if (!canWriteCollection(liveSource) || !canWriteCollection(target())) return { kind: 'failed' }
+        if (get().itemCollectionMap.get(masterUid) !== source.uid) return { kind: 'conflict' }
+
+        saved = await core.commitScopedCalendarItems(account, source, prepared)
+        assertGuard()
+        if (saved.kind === 'unconfirmed' || (pending && saved.kind !== 'saved')) {
+          progress.pending = { prepared, request: write }
+          const recovered = await reconcile(prepared)
+          if (recovered.kind !== 'saved') return { kind: 'unconfirmed' }
+          saved = recovered
+        }
+      }
+
+      if (saved.kind !== 'saved') return { kind: saved.kind === 'conflict' ? 'conflict' : 'failed' }
+      progress.pending = undefined
+      progress.completedRevision = write.baseRevision
+      const itemCache = new Map(get().itemCache)
+      const itemTypeMap = new Map(get().itemTypeMap)
+      const itemCollectionMap = new Map(get().itemCollectionMap)
+      for (const item of [saved.master, saved.copy]) {
+        itemCache.set(item.uid, item)
+        itemTypeMap.set(item.uid, 'calendar')
+        itemCollectionMap.set(item.uid, source.uid)
+      }
+      set({ itemCache, itemTypeMap, itemCollectionMap })
+      assertGuard()
+
+      const master = { uid: saved.master.uid, content: write.masterContent, collectionUid: source.uid, revision: core.savedRevisionOf(saved.master) }
+      const copy = { uid: saved.copy.uid, content: write.copyContent, collectionUid: source.uid, revision: core.savedRevisionOf(saved.copy) }
+      const destination = target()
+      let moveUnconfirmed = destination?.uid !== source.uid
+      if (moveUnconfirmed && copy.revision && navigator.onLine && canWriteCollection(destination)) {
+        try {
+          let destinationRevision: string | null = null
+          const movedUid = await get().moveItem('calendar', copy.uid, copy.content, destination.uid, source.uid, undefined, {
+            sourceRevision: copy.revision,
+            offlineAllowed: false,
+            suppressErrorToast: true,
+            onSaved: (etag) => { destinationRevision = etag },
+          })
+          assertGuard()
+          if (movedUid) {
+            copy.uid = movedUid
+            copy.revision = destinationRevision
+            copy.collectionUid = destination.uid
+            moveUnconfirmed = false
+          }
+        } catch (err) {
+          assertGuard()
+          logger.warn('[etebase-store] Scoped calendar move failed', getSafeErrorDetails(err))
+        }
+      }
+      return { kind: 'saved', master, copy, moveUnconfirmed, ...(!sameIntent ? { previousIntent: true } : {}) }
+    } catch (err) {
+      if (!isOfflineQueueBoundaryCancellation(err)) logger.warn('[etebase-store] Scoped calendar edit failed', getSafeErrorDetails(err))
+      return { kind: 'failed' }
+    } finally {
+      progress.busy = false
+      if (!progress.pending && !progress.completedRevision) scope.items.delete(masterUid)
+    }
+  },
+
+  moveItem: async (type: CollectionTypeKey, itemUid: string, content: string, targetCollectionUid: string, sourceCollectionUid?: string, meta?: ItemMeta, options?: { sourceRevision?: string; offlineAllowed?: boolean; suppressErrorToast?: boolean; onSaved?: (etag: string) => void }) => {
     const sourceRevision = options?.sourceRevision
     const accountEpoch = getAccountEpoch()
     const { account, collections, itemCache, itemCollectionMap, accountFingerprint } = get()
@@ -3627,7 +4435,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       let keepSourceUntilQueuedDelete = false
 
       const moveFailed = (): null => {
-        showErrorToast(`Failed to move ${collectionItemNoun(type).replace(/s$/, '')}. Please try again.`)
+        if (!options?.suppressErrorToast) showErrorToast(`Failed to move ${collectionItemNoun(type).replace(/s$/, '')}. Please try again.`)
         return null
       }
       // #744 §13: a failed conditional move takes its copy back, only at the copy's own
@@ -3723,17 +4531,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       newCollectionMap.set(created.uid, targetCollection.uid)
       assertCurrentAccountEpoch(accountEpoch)
       set({ itemCache: newCache, itemTypeMap: newTypeMap, itemCollectionMap: newCollectionMap })
-      if (isLocalCacheEnabled()) {
-        if (!keepSourceUntilQueuedDelete) await displayCacheAfterAck(() => cacheDeleteItem(itemUid, accountEpoch), accountEpoch)
-        assertCurrentAccountEpoch(accountEpoch)
-        await writeItemToCache(type, targetCollection.uid, created.uid, content, accountEpoch, meta ?? itemMetaOf(created))
-        assertCurrentAccountEpoch(accountEpoch)
-      }
+      assertCurrentAccountEpoch(accountEpoch)
+      const revision = core.savedRevisionOf(created)
+      if (revision) options?.onSaved?.(revision)
       return created.uid
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return null
       console.error(`[etebase-store] Failed to move ${type} item`, getSafeErrorDetails(err))
-      showErrorToast(`Failed to move ${collectionItemNoun(type).replace(/s$/, '')}. Please try again.`)
+      if (!options?.suppressErrorToast) showErrorToast(`Failed to move ${collectionItemNoun(type).replace(/s$/, '')}. Please try again.`)
       return null
     }
   },
@@ -3786,10 +4591,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         newTypeMap.delete(itemUid)
         newCollectionMap.delete(itemUid)
         set({ itemCache: newCache, itemTypeMap: newTypeMap, itemCollectionMap: newCollectionMap })
-        if (isLocalCacheEnabled()) {
-          await displayCacheAfterAck(() => cacheDeleteItem(itemUid, accountEpoch), accountEpoch)
-          assertCurrentAccountEpoch(accountEpoch)
-        }
         return 'remote'
       } catch (err) {
         if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return false
@@ -3830,10 +4631,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       newTypeMap.delete(itemUid)
       newCollectionMap.delete(itemUid)
       set({ itemCache: newCache, itemTypeMap: newTypeMap, itemCollectionMap: newCollectionMap })
-      if (isLocalCacheEnabled()) {
-        await displayCacheAfterAck(() => cacheDeleteItem(itemUid, accountEpoch), accountEpoch)
-        assertCurrentAccountEpoch(accountEpoch)
-      }
       if (type === 'notes') {
         // Queued offline edits of a note that no longer exists can never replay.
         try {
@@ -3893,7 +4690,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     return results
   },
 
-  refreshCollection: async (type: CollectionTypeKey, collectionUid?: string) => {
+  refreshCollection: async (type: CollectionTypeKey, collectionUid?: string, report?: { unreadable: number }) => {
     const accountEpoch = getAccountEpoch()
     const { account, collections, accountFingerprint } = get()
     const targetCollections = collectionUid
@@ -3920,6 +4717,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         // Paginate through all items
         let stoken: string | undefined = undefined
         let done = false
+        const nextStoken = nextItemPageStoken()
         while (!done) {
           const response: { data: any[]; stoken: string | null; done: boolean } = await itemManager.list({ stoken })
           assertCurrentAccountEpoch(accountEpoch)
@@ -3936,10 +4734,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             } catch (err) {
               if (err instanceof AccountBoundaryChangedError) throw err
               // Skip items that fail to decode
+              if (report) report.unreadable += 1
             }
           }
-          stoken = response.stoken || undefined
           done = response.done
+          if (!done) stoken = nextStoken(response)
         }
 
         refreshed.push({ collection: freshCollection, items: collectionItems })
@@ -3985,28 +4784,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         domainLoadState: { ...state.domainLoadState, [type]: nextDomainStatus },
       }))
 
-      // Mirror the refresh into the local cache. Use replace-style writes so
-      // items deleted upstream are also dropped from disk.
-      for (const { collection, items } of refreshed) {
-        assertCurrentAccountEpoch(accountEpoch)
-        if (isLocalCacheEnabled()) {
-          const cached: CachedItem[] = []
-          for (const { item, content } of items) {
-            cached.push({
-              itemUid: item.uid,
-              collectionType: type,
-              collectionUid: collection.uid,
-              content: await toCacheContent(type, item.uid, collection.uid, content, itemMetaOf(item)),
-              lastModified: Date.now(),
-            })
-          }
-          assertCurrentAccountEpoch(accountEpoch)
-          const records = await keepPendingCacheRecords(type, cached, accountEpoch, accountFingerprint, collection.uid)
-          await cacheReplaceItemsForCollection(collection.uid, records, accountEpoch)
-          assertCurrentAccountEpoch(accountEpoch)
-        }
-      }
-
       logger.debug(`[etebase-store] Refreshed ${type}: ${allResults.length} items`)
       return allResults
     } catch (err) {
@@ -4022,7 +4799,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
   },
 
   destroy: () => {
+    const leaving = getAccountEpoch()
     const epoch = bumpAccountEpoch()
+    resetBirthdayMarkers(leaving)
+    void import('@/app/lib/birthday-calendar/session').then(({ resetBirthdayProjection }) => {
+      resetBirthdayProjection(leaving)
+    }).catch(() => {
+      // The projection was already dropped above; a pending debounce re-checks its account.
+    })
     // The account goes with its generation; released first so the check below sees only this bump.
     releaseLogoutGeneration()
     // Any failure after the bump, including a nested teardown's typed error,

@@ -10,17 +10,18 @@ package io.silentsuite.sync.notes
 class NotesSyncPolicy {
     /**
      * MANUAL, TOGGLE, and SCREEN are explicit user gestures (Sync now, enabling Notes, pull to
-     * refresh) and bypass the Wi-Fi-only restriction like a manual adapter sync. SCREEN_OPEN and
-     * PIGGYBACK are automatic and honor it.
+     * refresh): they follow the account's Sync now network setting alone. SCREEN_OPEN, PIGGYBACK and
+     * SAVE (the note editor, after a save and when it closes) are automatic: they need the automatic
+     * network setting and the account's own Wi-Fi rule ([NotesNetworkPolicy]). A save never overrides it.
      */
-    enum class Trigger { MANUAL, TOGGLE, SCREEN, SCREEN_OPEN, PIGGYBACK }
+    enum class Trigger { MANUAL, TOGGLE, SCREEN, SCREEN_OPEN, PIGGYBACK, SAVE }
     enum class State { IDLE, PENDING, RUNNING }
     enum class Decision { START, COALESCED, DROPPED }
 
     /**
      * @property queuedRequestId the durable request the next run must attribute itself to; a
      * later user request replaces an earlier one so the newest request evidence is closed.
-     * @property manual whether the queued run is user-initiated (skips the Wi-Fi-only restriction).
+     * @property manual whether the queued run is user-initiated (it then follows the Sync now network setting).
      * @property forceRefresh whether the queued run must list the collections from scratch rather
      * than from the saved cursor, as the adapters do after an invitation is accepted. While a run
      * is in progress it belongs to the follow-up run only; the running one took its own at start.
@@ -34,7 +35,7 @@ class NotesSyncPolicy {
     )
 
     fun request(slot: Slot, trigger: Trigger, requestId: String?, forceRefresh: Boolean = false): Pair<Slot, Decision> {
-        val userInitiated = trigger != Trigger.PIGGYBACK && trigger != Trigger.SCREEN_OPEN
+        val userInitiated = trigger != Trigger.PIGGYBACK && trigger != Trigger.SCREEN_OPEN && trigger != Trigger.SAVE
         return when (slot.state) {
             // An idle slot can still owe a forced refresh that an earlier run did not complete.
             State.IDLE -> Slot(State.PENDING, rerun = false, queuedRequestId = requestId, manual = userInitiated,
@@ -54,12 +55,19 @@ class NotesSyncPolicy {
                 // The running run may already be past its collection refresh, so a forced refresh
                 // is never dropped, even from an automatic trigger: it queues the follow-up run.
                 // Unless a user request queued that follow-up already, it is automatic: it neither
-                // reuses the running run's request id nor skips the Wi-Fi-only restriction.
+                // reuses the running run's request id nor follows the Sync now network setting.
                 forceRefresh -> slot.copy(
                     rerun = true,
                     queuedRequestId = if (slot.rerun) slot.queuedRequestId else requestId,
                     manual = slot.rerun && slot.manual,
                     forceRefresh = true,
+                ) to Decision.COALESCED
+                // The running run may have pushed before the save landed, so a save queues one automatic
+                // follow-up as well, and leaves the forced refresh as it was.
+                trigger == Trigger.SAVE -> slot.copy(
+                    rerun = true,
+                    queuedRequestId = if (slot.rerun) slot.queuedRequestId else requestId,
+                    manual = slot.rerun && slot.manual,
                 ) to Decision.COALESCED
                 else -> slot to Decision.DROPPED
             }

@@ -95,7 +95,7 @@ test('AJV 8 validates URI format through patched fast-uri', () => {
 })
 
 test('AJV 8 resolves schema references through its patched fast-uri resolver', () => {
-  assert.equal(ajvRequire('fast-uri/package.json').version, '3.1.8')
+  assert.equal(ajvRequire('fast-uri/package.json').version, '3.1.9')
   const ajv = new Ajv({ strict: false })
   assert.equal(ajv.opts.uriResolver, ajvRequire('fast-uri'))
   ajv.addSchema({
@@ -370,13 +370,13 @@ test('js-yaml counts empty merge mappings against the CPU budget', () => {
 
 test('Next and its ESLint config stay on the patched compatible release', () => {
   const web = requireFrom('apps/web/package.json')
-  assert.equal(web('next/package.json').version, '15.5.28')
-  assert.equal(web('eslint-config-next/package.json').version, '15.5.28')
+  assert.equal(web('next/package.json').version, '15.5.29')
+  assert.equal(web('eslint-config-next/package.json').version, '15.5.29')
   assert.equal(web('@sentry/nextjs/package.json').version, '10.75.2')
 })
 
 // Vite (GHSA-587h-7wmj-h5pm / CVE-2026-112942, with GHSA-698v-4r3x-3vcv and
-// GHSA-r825-w8mm-5pxw): Vite ships launch-editor, so the patched lines are 6.4.4 and 8.1.6.
+// GHSA-r825-w8mm-5pxw): Vite ships launch-editor, so the patched lines are 6.4.5 (GHSA-8g5g-mxqh-grgj) and 8.1.6.
 // pnpm resolves Vite once per consumer peer context, so every real consumer is walked from
 // its installed directory, one hop at a time, instead of through a package exports map.
 function installedPackageDir(fromDir, name) {
@@ -410,18 +410,18 @@ test('Vite 8 web and core consumers resolve the patched 8.1.6 release in every p
   const core = resolve(import.meta.dirname, '..', 'packages/core')
   assertViteConsumers([
     ['apps/web', web],
-    ['apps/web > vitest', installedPackageDir(web, 'vitest'), '4.1.0'],
-    ['packages/core > vitest', installedPackageDir(core, 'vitest'), '4.1.0'],
+    ['apps/web > vitest', installedPackageDir(web, 'vitest'), '4.1.12'],
+    ['packages/core > vitest', installedPackageDir(core, 'vitest'), '4.1.12'],
     ['apps/web > @vitejs/plugin-react', installedPackageDir(web, '@vitejs/plugin-react'), '6.0.2'],
   ], '8.1.6')
 })
 
-test('Vite 6 docs consumers resolve the patched 6.4.4 release', () => {
+test('Vite 6 docs consumers resolve the patched 6.4.5 release', () => {
   const vitepress = installedPackageDir(resolve(import.meta.dirname, '..', 'apps/docs'), 'vitepress')
   assertViteConsumers([
     ['apps/docs > vitepress', vitepress, '1.6.4'],
     ['apps/docs > vitepress > @vitejs/plugin-vue', installedPackageDir(vitepress, '@vitejs/plugin-vue'), '5.2.4'],
-  ], '6.4.4')
+  ], '6.4.5')
 })
 
 test('Next resolves patched Sharp and transforms image data with patched libheif', async () => {
@@ -455,13 +455,13 @@ test('security overrides remain scoped to compatible vulnerable major lines', ()
   assert.equal(manifest.pnpm.overrides['js-yaml@>=3.0.0 <3.15.2'], '3.15.2')
   assert.equal(manifest.pnpm.overrides['nanoid@>=3.0.0 <3.3.18'], '3.3.18')
   assert.equal(manifest.pnpm.overrides['browserslist@>=4.0.0 <4.28.8'], '4.28.8')
-  assert.equal(manifest.pnpm.overrides['fast-uri@>=2.0.0 <2.4.7'], '2.4.7')
-  assert.equal(manifest.pnpm.overrides['fast-uri@>=3.0.0 <3.1.8'], '3.1.8')
-  assert.equal(manifest.pnpm.overrides['fast-uri@>=4.0.0 <4.1.5'], '4.1.5')
+  assert.equal(manifest.pnpm.overrides['fast-uri@>=2.0.0 <2.4.8'], '2.4.8')
+  assert.equal(manifest.pnpm.overrides['fast-uri@>=3.0.0 <3.1.9'], '3.1.9')
+  assert.equal(manifest.pnpm.overrides['fast-uri@>=4.0.0 <4.2.3'], '4.2.3')
   assert.deepEqual(Object.keys(manifest.pnpm.overrides).filter((selector) => selector.startsWith('fast-uri')), [
-    'fast-uri@>=2.0.0 <2.4.7',
-    'fast-uri@>=3.0.0 <3.1.8',
-    'fast-uri@>=4.0.0 <4.1.5',
+    'fast-uri@>=2.0.0 <2.4.8',
+    'fast-uri@>=3.0.0 <3.1.9',
+    'fast-uri@>=4.0.0 <4.2.3',
   ])
   assert.deepEqual(
     Object.entries(manifest.pnpm.overrides).filter(([selector]) => /^(undici|brace-expansion)(@|$)/.test(selector)),
@@ -482,7 +482,7 @@ test('security overrides remain scoped to compatible vulnerable major lines', ()
   assert.equal(Object.hasOwn(manifest.pnpm.overrides, 'js-yaml'), false)
   assert.equal(Object.hasOwn(manifest.pnpm.overrides, 'nanoid@<3.3.18'), false)
   assert.equal(Object.hasOwn(manifest.pnpm.overrides, 'browserslist'), false)
-  assert.equal(manifest.pnpm.overrides['vitepress>vite'], '6.4.4')
+  assert.equal(manifest.pnpm.overrides['vitepress>vite'], '6.4.5')
   assert.equal(Object.hasOwn(manifest.pnpm.overrides, 'vite'), false)
   // Only the bounded same-major Vite 8 selector may exist; Vite is never forced across a major.
   const viteSelectors = Object.entries(manifest.pnpm.overrides).filter(([selector]) => /^vite(@|$)/.test(selector))

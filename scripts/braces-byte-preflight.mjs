@@ -12,7 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 
 export const defaultRoot = resolve(import.meta.dirname, '..')
 export const patchPath = 'patches/braces@3.0.3.patch'
-// sha256 of the patch with CRLF normalized to LF, the rule pnpm 10.6.5 uses for its lock hash.
+// sha256 of the patch with CRLF normalized to LF, the rule pnpm 10.6.5 and 10.34.9 use for the lock hash.
 export const patchDigest = '00379a6565da333c7a8a7d701771eb7bfbfecd1627bcab191ced1b94fc3e3ea6'
 export const canonicalIntegrity = 'sha512-yQbXgO/OSZVD2IsiLlro+7Hf6Q18EJrKSEsdoMzKePKXct3gvD8oLcOQdIzGupr5Fj+EDe8gO/lxc1BzfMpxvA=='
 // Every path in the canonical braces@3.0.3 tarball with its sha256 after the reviewed patch.
@@ -32,7 +32,7 @@ export const expectedFiles = Object.freeze({
 // exported entry, never by a shortened lookup.
 export const consumerChains = Object.freeze([
   [['@ducanh2912/next-pwa', '10.2.9'], ['fast-glob', '3.3.2'], ['micromatch', '4.0.8'], ['braces', '3.0.3']],
-  [['eslint-config-next', '15.5.28'], ['@next/eslint-plugin-next', '15.5.28'], ['fast-glob', '3.3.1'],
+  [['eslint-config-next', '15.5.29'], ['@next/eslint-plugin-next', '15.5.29'], ['fast-glob', '3.3.1'],
     ['micromatch', '4.0.8'], ['braces', '3.0.3']],
   [['tailwindcss', '3.4.19'], ['chokidar', '3.6.0'], ['braces', '3.0.3']],
   [['tailwindcss', '3.4.19'], ['fast-glob', '3.3.3'], ['micromatch', '4.0.8'], ['braces', '3.0.3']],
@@ -60,7 +60,7 @@ export function packageRootOf(entry, name) {
 // The only patch allowed beside braces: the pinned etebase SDK patch, bound by the same lock-hash rule.
 const etebaseKey = 'etebase@0.43.1'
 const etebasePatchPath = 'patches/etebase@0.43.1.patch'
-const etebasePatchDigest = '78084d835e90b41b34784e7f037bfa8ca5ee715d614a39d2779539293a8fcb02'
+const etebasePatchDigest = 'ed9318d4a1ed8315fbdae808f01f5af710a05dbe7de8dd571352a77a16119601'
 const lockBinding = (key, path, digest) => `  ${key}:\n    hash: ${digest}\n    path: ${path}\n`
 
 function checkBinding(root, failures) {

@@ -77,11 +77,18 @@ internal class EtebasePushRemote(
         return serverItem(itemMgr, item)
     }
 
+    override fun fetchMoved(move: PendingEntry.Move): ServerItem {
+        val itemMgr = manager(move.notebookUid)
+        guard.check()
+        val item = itemMgr.fetch(move.noteUid)
+        requireMovedCopy(move, item.uid, item::verify)
+        return serverItem(itemMgr, item)
+    }
+
     override fun fetchNotebook(notebookUid: String): NotebookCheck.Found {
         guard.check()
         val col = colMgr.fetch(notebookUid)
-        // Its answer holds or releases every change waiting in the notebook, so it has to be this notebook.
-        check(col.uid == notebookUid && col.collectionType == Constants.ETEBASE_TYPE_NOTES) { "the server answered with another collection" }
+        requireFetchedNotebook(notebookUid, col.uid, { col.collectionType }, col::verify)
         return NotebookCheck.Found(readOnly = col.accessLevel == CollectionAccessLevel.ReadOnly, deleted = col.isDeleted)
     }
 
@@ -104,6 +111,8 @@ internal class EtebasePushRemote(
      * The server copy with the entry's change on top: its text, with its name and mtime
      * merged into the server copy's metadata, so fields another client wrote there are kept. The result
      * keeps the server copy's revision as its base, so its push names the copy it was built on.
+     * For a pending delete, the server copy marked deleted: the step rebases a delete only onto a copy
+     * of ours (NotePushPolicy.decide), so it never deletes over another client's change.
      */
     override fun rebase(entry: PendingEntry, onto: ServerItem): Built {
         val itemMgr = manager(entry.notebookUid)
@@ -115,6 +124,7 @@ internal class EtebasePushRemote(
                 target.setContent(local.content)
                 writeNameAndMtime(target, name, mtime)
             }
+            PendingEntry.State.DELETE -> markDeleted(target, now())
             PendingEntry.State.HELD -> error("held text is never rebased")
         }
         return Built(target.etag, itemMgr.cacheSaveWithContent(target))
@@ -185,6 +195,38 @@ internal class EtebasePushRemote(
         private const val CONFLICTED_COPY = "(conflicted copy)"
 
         /**
+         * [fetchMoved]'s check of the server's answer for [move]'s copy. That answer lets the original be deleted, so it
+         * has to be the copy itself ([uid]), as the server signed it ([verifies]): another note of the same notebook
+         * verifies as well.
+         */
+        fun requireMovedCopy(move: PendingEntry.Move, uid: String, verifies: () -> Boolean) {
+            check(uid == move.noteUid && verifies()) { "the server answered with another note, or one that does not verify" }
+        }
+
+        /**
+         * [fetchNotebook]'s check of the server's answer for [notebookUid]. That answer holds or releases every change waiting
+         * in the notebook, and lets a move's delete of the original go, so it has to be that notebook ([uid]), as signed
+         * ([verifies]), and a notes notebook ([type]). Anything else throws, which the push step takes as no answer.
+         */
+        fun requireFetchedNotebook(notebookUid: String, uid: String, type: () -> String, verifies: () -> Boolean) {
+            check(uid == notebookUid && verifies() && type() == Constants.ETEBASE_TYPE_NOTES) {
+                "the server answered with another collection, or one that does not verify"
+            }
+        }
+
+        /**
+         * Marks [item] deleted so that it carries no note text: its content is emptied and its name blanked first, so a
+         * delete built on unsynced text the user confirmed for discard sends none of that text, not even encrypted, into
+         * the deleted revision the server keeps. The name goes through the raw merge, which keeps every other field
+         * another client wrote; metadata the merge refuses is left as it is rather than not deleting the note.
+         */
+        fun markDeleted(item: Item, now: Long) {
+            item.setContent("")
+            (NoteMetaCodec.merge(item.metaRaw, "", now) as? NoteMetaCodec.Merge.Merged)?.let { item.setMetaRaw(it.bytes) }
+            item.delete()
+        }
+
+        /**
          * The metadata to write when [name] and [mtime] go onto a copy whose metadata is [raw]: the raw
          * merge, which keeps every other field byte for byte. Metadata this app cannot write into without
          * losing or changing what is there is left alone, and the text is held ([NotBuilt]): a map with a
@@ -212,7 +254,9 @@ internal class EtebasePushRemote(
         /**
          * The name and time of a pending change, from its own raw metadata. Metadata that gives no readable
          * name (not one map, or the name missing, repeated, aliased, not a string or not UTF-8) is not
-         * guessed at and not read through the typed decoder: the text is held. No save of the app writes it.
+         * guessed at and not read through the typed decoder: the text is held. The note editor writes such
+         * metadata only by keeping, as it is, metadata another client wrote that it cannot merge into
+         * (NoteEditing.metadataToWrite).
          * A time that is missing or unusable becomes [now].
          */
         fun pendingNameAndMtime(raw: ByteArray?, now: () -> Long): Pair<String, Long> {

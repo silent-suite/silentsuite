@@ -8,6 +8,8 @@ import { useNoteStore } from '@/app/stores/use-note-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { CollectionListItem } from '@/app/components/CollectionListItem'
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
+import { showErrorToast } from '@/app/stores/use-toast-store'
+import { canDeleteCollection } from '@/app/lib/collection-access'
 
 export function NotebookListPanel() {
   const t = useTranslations('Notes')
@@ -42,8 +44,13 @@ export function NotebookListPanel() {
   const confirmDelete = useCallback(async () => {
     const target = pendingDelete
     setPendingDelete(null)
-    if (target) await deleteCollection('notes', target.id)
-  }, [deleteCollection, pendingDelete])
+    // A refused delete says why and that nothing was deleted (#1113 D1).
+    if (target) {
+      await deleteCollection('notes', target.id, {
+        onRefused: (reason) => showErrorToast(t(reason === 'unsaved' ? 'deleteNotebookUnsaved' : 'deleteNotebookChanged')),
+      })
+    }
+  }, [deleteCollection, pendingDelete, t])
 
   const handleColorChange = useCallback((id: string, color: string) => {
     void updateCollectionMeta('notes', id, { color })
@@ -67,7 +74,7 @@ export function NotebookListPanel() {
         </span>
         <button
           onClick={() => setIsAdding(true)}
-          className="rounded p-0.5 text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors"
+          className="rounded p-0.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors"
           aria-label={t('addNotebook')}
         >
           <Plus className="h-3.5 w-3.5" />
@@ -83,6 +90,7 @@ export function NotebookListPanel() {
             visible={list.visible}
             isDefault={list.id === activeListId}
             canDelete={lists.length > 1}
+            isAdmin={canDeleteCollection(list)}
             itemLabel={t('notebook')}
             defaultLabel={t('defaultNotebook')}
             deleteLabel={t('deleteNotebook')}
@@ -129,6 +137,7 @@ export function NotebookListPanel() {
             count: notes.filter((note) => note.notebookId === pendingDelete.id).length,
           })}
           confirmLabel={t('deleteNotebook')}
+          cancelLabel={t('cancel')}
           onConfirm={() => void confirmDelete()}
           onCancel={() => setPendingDelete(null)}
         />

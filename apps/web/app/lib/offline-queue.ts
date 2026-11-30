@@ -4,7 +4,7 @@
  * and replays them in FIFO order when connectivity returns.
  */
 import { logger } from '@/app/lib/logger'
-import { AccountBoundaryChangedError, assertCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 
 type CollectionTypeKey = 'calendar' | 'tasks' | 'contacts' | 'notes' | 'preferences'
 type MutationType = 'create' | 'update' | 'delete' | 'move' | 'sealed-update'
@@ -68,6 +68,18 @@ export class ReplayNotConfirmedError extends Error {
   }
 }
 
+/**
+ * The queue itself refused the entry (plaintext content without encrypted
+ * persistence, or a full queue). Nothing was queued, so this is a save failure,
+ * never a connectivity failure.
+ */
+export class OfflineQueueRefusedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'OfflineQueueRefusedError'
+  }
+}
+
 const DB_NAME = 'silentsuite-offline-queue'
 const DB_VERSION = 1
 const STORE_NAME = 'mutations'
@@ -100,7 +112,7 @@ function assertCanPersistEntry(
 ): void {
   if (!hasPersistedPlaintextContent(entry)) return
   if (isEncryptedQueuePersistenceAvailable()) return
-  throw new Error(
+  throw new OfflineQueueRefusedError(
     `Offline queue refuses to persist plaintext ${entry.collectionType} ${entry.type} content without encrypted local persistence.`,
   )
 }
@@ -279,7 +291,7 @@ async function enqueueInternal(
 
   // Enforce queue size limit (count only pending entries)
   if (await isQueueFull(guard)) {
-    throw new Error(`Offline queue is full (max ${MAX_QUEUE_SIZE} pending entries). Connect to the internet to sync your changes.`)
+    throw new OfflineQueueRefusedError(`Offline queue is full (max ${MAX_QUEUE_SIZE} pending entries). Connect to the internet to sync your changes.`)
   }
   assertGuard(guard)
 
@@ -717,6 +729,50 @@ export async function clearAll(): Promise<void> {
   })
 }
 
+/**
+ * Sign-in boundary: keep only the work owned by the account that just proved
+ * its credentials, and remove every other account's records (and records with
+ * no owner) in one transaction. Re-signing in to the same account, for example
+ * after a Billing outage signed this tab out, must not erase its pending
+ * changes. An empty fingerprint keeps nothing.
+ */
+export async function clearOtherAccounts(accountFingerprint: string): Promise<void> {
+  await clearMatchingEntries((entry) => !accountFingerprint || entry.accountFingerprint !== accountFingerprint)
+}
+
+/** Android Log out removes only changes the signed-in account owns. */
+export async function clearAccount(accountFingerprint: string | null): Promise<void> {
+  if (!accountFingerprint) return
+  const guard = { accountEpoch: getAccountEpoch(), accountFingerprint }
+  await clearMatchingEntries((entry) => entry.accountFingerprint === accountFingerprint, guard)
+}
+
+async function clearMatchingEntries(matches: (entry: QueueEntry) => boolean, guard?: OfflineQueueAccountGuard): Promise<void> {
+  const db = await openDB()
+  assertGuard(guard)
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    const store = tx.objectStore(STORE_NAME)
+    const request = store.openCursor()
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) {
+        queueCommitGuard(store, tx, guard)
+        return
+      }
+      const entry = cursor.value as QueueEntry
+      if (matches(entry)) cursor.delete()
+      cursor.continue()
+    }
+    tx.oncomplete = () => {
+      notifyListeners(guard)
+      resolve()
+    }
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(guard ? new AccountBoundaryChangedError() : tx.error)
+  })
+}
+
 export async function clearFailed(guard: OfflineQueueAccountGuard): Promise<void> {
   const entries = await getAll(guard)
   assertGuard(guard)
@@ -886,6 +942,8 @@ function notifyEnqueueListeners(): void {
 
 /** Helper: returns true if an error looks like a network/offline error */
 export function isOfflineError(err: unknown): boolean {
+  // A queue refusal is never "offline": treating it so would hide a failed save.
+  if (err instanceof OfflineQueueRefusedError) return false
   if (!navigator.onLine) return true
   if (err instanceof TypeError && err.message.includes('fetch')) return true
   if (err instanceof DOMException && err.name === 'NetworkError') return true

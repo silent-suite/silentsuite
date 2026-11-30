@@ -1,12 +1,16 @@
 'use client'
 
+import { recordActivity, recordSyncOutcome } from '@/app/lib/sync-activity'
+import { ACTIVITY_DOMAINS, DOMAIN_FAILURES } from '@/app/lib/activity-log'
 import { create } from 'zustand'
 import type { SyncStatus } from '@silentsuite/core'
 import { replay, getHeldCount, getPendingCount, getFailedCount, onCountChange, type ConfirmedRemoteMutation, type QueueEntry, type OfflineQueueAccountGuard, type ReplayCheckpoint } from '@/app/lib/offline-queue'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { logger } from '@/app/lib/logger'
+import { parseRemoteItems } from '@/app/lib/parse-remote-items'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { allowsAndroidQueueReplay, isAndroidBundle } from '@/app/lib/android-bundle'
 
 async function captureQueueGuard(): Promise<OfflineQueueAccountGuard> {
   const accountEpoch = getAccountEpoch()
@@ -110,6 +114,13 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
     void import('@/app/stores/use-etebase-store').then(({ useEtebaseStore }) => {
       if (disposed) return
       unsubAccount = useEtebaseStore.subscribe((state, prev) => {
+        if (state.domainLoadState !== prev.domainLoadState && state.accountFingerprint) {
+          for (const domain of ACTIVITY_DOMAINS) {
+            if (state.domainLoadState[domain] === 'failed' && prev.domainLoadState[domain] !== 'failed') {
+              recordActivity(getAccountEpoch(), DOMAIN_FAILURES[domain])
+            }
+          }
+        }
         if (state.account && state.accountFingerprint && (state.accountFingerprint !== prev.accountFingerprint || !prev.account)) {
           void refreshCounts()
         }
@@ -137,6 +148,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
   replayOfflineQueue: async () => {
     try {
     const guard = await captureQueueGuard()
+    if (isAndroidBundle && !allowsAndroidQueueReplay(guard.accountEpoch, guard.accountFingerprint)) return 0
     const count = await getPendingCount(guard)
     assertCurrentAccountEpoch(guard.accountEpoch)
     if (count === 0) return 0
@@ -244,13 +256,22 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       }
 
       // Then run the SyncEngine poll to advance stokens for active collections.
-      if (reconciledEtebase.syncEngine) {
-        try { await reconciledEtebase.syncEngine.syncNow() } catch (err) {
+      const engine = reconciledEtebase.syncEngine
+      let pollSucceeded: boolean | undefined
+      let pollStatus: SyncStatus | 'rejected' | undefined
+      if (engine) {
+        try {
+          await engine.syncNow((success: boolean) => { pollSucceeded = success })
+          pollStatus = engine.getStatus()
+        } catch (err) {
           assertCurrentAccountEpoch(accountEpoch)
           logger.error('SyncStore', 'SyncEngine.syncNow() failed', err)
-          set({ syncStatus: 'error' })
+          pollStatus = 'rejected'
         }
         assertCurrentAccountEpoch(accountEpoch)
+        if (pollStatus === 'error' || pollStatus === 'rejected') {
+          set({ syncStatus: 'error', error: 'Sync error occurred' })
+        }
       }
 
       // Then refresh every collection of each type from the server
@@ -267,6 +288,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       const { useContactStore } = await import('@/app/stores/use-contact-store')
       const { useCalendarStore } = await import('@/app/stores/use-calendar-store')
       const { useNoteStore } = await import('@/app/stores/use-note-store')
+      const { useDomainSnapshotStore } = await import('@/app/stores/use-domain-snapshot-store')
       const { usePreferencesSyncStore } = await import('@/app/stores/use-preferences-sync-store')
       assertCurrentAccountEpoch(accountEpoch)
 
@@ -274,13 +296,14 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       const domainLoadState = refreshedEtebase.domainLoadState
       let partialDomainCount = 0
 
-      const tasks = taskItems.map((item) => {
+      const tasks = parseRemoteItems('tasks', taskItems, (item) => {
         const task = core.deserializeTask(item.content)
         return { ...task, id: item.uid, listId: item.collectionUid }
       })
       if (domainLoadState.tasks === 'loaded') {
         assertCurrentAccountEpoch(accountEpoch)
         useTaskStore.getState().syncFromRemote(tasks)
+        useDomainSnapshotStore.getState().markApplied('tasks', accountEpoch)
       } else {
         partialDomainCount += 1
       }
@@ -293,17 +316,19 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       if (domainLoadState.contacts === 'loaded') {
         assertCurrentAccountEpoch(accountEpoch)
         useContactStore.getState().syncFromRemote(contacts)
+        useDomainSnapshotStore.getState().markApplied('contacts', accountEpoch)
       } else {
         partialDomainCount += 1
       }
 
-      const events = eventItems.map((item) => {
+      const events = parseRemoteItems('calendar', eventItems, (item) => {
         const event = core.deserializeCalendarEvent(item.content)
-        return { ...event, id: item.uid, calendarId: item.collectionUid }
+        return { ...event, id: item.uid, calendarId: item.collectionUid, ...(item.revision ? { revision: item.revision } : {}) }
       })
       if (domainLoadState.calendar === 'loaded') {
         assertCurrentAccountEpoch(accountEpoch)
         useCalendarStore.getState().syncFromRemote(events)
+        useDomainSnapshotStore.getState().markApplied('calendar', accountEpoch)
       } else {
         partialDomainCount += 1
       }
@@ -327,10 +352,15 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       // Refresh counts to ensure UI is accurate after sync
       const { pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc } = await readQueueCounts(guard)
       assertCurrentAccountEpoch(guard.accountEpoch)
+      const currentEngineStatus = engine?.getStatus()
+      const engineFailed = pollStatus === 'rejected' || currentEngineStatus === 'error'
+        || (pollStatus === 'error' && currentEngineStatus !== 'synced')
+      const refreshFailed = pollSucceeded === false || pollStatus === 'error' || pollStatus === 'rejected'
+      recordSyncOutcome(accountEpoch, refreshFailed ? 'sync_failed' : 'success')
       set({
-        syncStatus: 'synced',
-        lastSyncedAt: new Date(),
-        error: null,
+        ...(engineFailed
+          ? { syncStatus: 'error', error: 'Sync error occurred' }
+          : { syncStatus: 'synced', lastSyncedAt: new Date(), error: null }),
         pendingQueueCount: pc,
         failedQueueCount: fc,
         heldQueueCount: hc,
@@ -340,6 +370,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
     }).catch((err) => {
       if (err instanceof AccountBoundaryChangedError) return
       try { assertCurrentAccountEpoch(accountEpoch) } catch { return }
+      recordSyncOutcome(accountEpoch, 'sync_failed')
       console.error('[sync-store] Manual sync failed', getSafeErrorDetails(err))
       set({ syncStatus: 'error', error: 'Sync failed' })
       const isOnline = get().isOnline

@@ -3,6 +3,7 @@ import logging
 import typing as t
 from datetime import datetime
 
+import msgpack
 import nacl
 import nacl.encoding
 import nacl.hash
@@ -11,13 +12,16 @@ import nacl.signing
 from django.conf import settings
 from django.contrib.auth import user_logged_in, user_logged_out
 from django.core import exceptions as django_exceptions
-from django.db import transaction
+from django.db import OperationalError, transaction
+from django.db.models import Q
+from django.utils import timezone
 from django.utils.functional import cached_property
 from fastapi import APIRouter, Depends, Request, status
+from fastapi.responses import JSONResponse
 from typing_extensions import Literal
 
 from etebase_server.django import app_settings, models
-from etebase_server.django.models import UserInfo
+from etebase_server.django.models import HeldUsername, LoginEmailChange, SignupPass, UserInfo, sha256_hex
 from etebase_server.django.signals import user_signed_up
 from etebase_server.django.token_auth.models import AuthToken
 from etebase_server.django.utils import CallbackContext, create_user, get_user_queryset
@@ -25,12 +29,21 @@ from etebase_server.myauth.models import UserType, get_typed_user_model
 
 from ..dependencies import AuthData, get_auth_data, get_authenticated_user
 from ..exceptions import AuthenticationFailed, HttpError, transform_validation_error
-from ..msgpack import MsgpackResponse, MsgpackRoute
-from ..utils import BaseModel, get_user_username_email_kwargs, msgpack_decode, msgpack_encode, permission_responses
+from ..msgpack import AuthMsgpackRoute, MsgpackResponse
+from ..utils import (
+    BaseModel,
+    claim_names,
+    get_user_by_username_or_email,
+    identity_snapshot,
+    msgpack_decode,
+    msgpack_encode,
+    normalize_login_name,
+    permission_responses,
+)
 from .owner import owner_mode_enabled, signup_grant_valid
 
 User = get_typed_user_model()
-authentication_router = APIRouter(route_class=MsgpackRoute)
+authentication_router = APIRouter(route_class=AuthMsgpackRoute)
 logger = logging.getLogger("etebase_server.fastapi.authentication")
 
 
@@ -48,7 +61,7 @@ class LoginResponse(BaseModel):
     username: str
     challenge: bytes
     host: str
-    action: Literal["login", "changePassword"]
+    action: Literal["login", "changePassword", "changeLoginEmail"]
 
 
 class UserOut(BaseModel):
@@ -89,7 +102,11 @@ class Authentication(BaseModel):
 class Login(Authentication):
     @cached_property
     def response_data(self) -> LoginResponse:
-        return LoginResponse(**msgpack_decode(self.response))
+        try:
+            return LoginResponse(**msgpack_decode(self.response))
+        except (msgpack.UnpackException, ValueError, TypeError):
+            # Pydantic validation errors are ValueErrors too.
+            raise HttpError("invalid_response", "Invalid authentication response.") from None
 
 
 class ChangePasswordResponse(LoginResponse):
@@ -100,7 +117,23 @@ class ChangePasswordResponse(LoginResponse):
 class ChangePassword(Authentication):
     @cached_property
     def response_data(self) -> ChangePasswordResponse:
-        return ChangePasswordResponse(**msgpack_decode(self.response))
+        try:
+            return ChangePasswordResponse(**msgpack_decode(self.response))
+        except (msgpack.UnpackException, ValueError, TypeError):
+            raise HttpError("invalid_response", "Invalid authentication response.") from None
+
+
+class ChangeLoginEmailResponse(LoginResponse):
+    newUsername: str
+
+
+class ChangeLoginEmail(Authentication):
+    @cached_property
+    def response_data(self) -> ChangeLoginEmailResponse:
+        try:
+            return ChangeLoginEmailResponse(**msgpack_decode(self.response))
+        except (msgpack.UnpackException, ValueError, TypeError):
+            raise HttpError("invalid_response", "Invalid authentication response.") from None
 
 
 class UserSignup(BaseModel):
@@ -119,10 +152,9 @@ class SignupIn(BaseModel):
 def get_login_user(request: Request, challenge: LoginChallengeIn) -> UserType:
     username = challenge.username
 
-    kwargs = get_user_username_email_kwargs(username)
     try:
         user_queryset = get_user_queryset(User.objects.all(), CallbackContext(request.path_params))
-        user = user_queryset.get(**kwargs)
+        user = get_user_by_username_or_email(user_queryset, username)
         if not hasattr(user, "userinfo"):
             raise AuthenticationFailed(code="user_not_init", detail="User not properly init")
         return user
@@ -178,6 +210,9 @@ def validate_login_request(
         verify_key.verify(challenge_sent_to_user.response, challenge_sent_to_user.signature)
     except nacl.exceptions.BadSignatureError:
         raise HttpError("login_bad_signature", "Wrong password for user.", status.HTTP_401_UNAUTHORIZED)
+    except ValueError:
+        # nacl raises ValueError for a signature of the wrong length.
+        raise HttpError("invalid_signature", "Invalid signature.", status.HTTP_401_UNAUTHORIZED)
 
 
 @authentication_router.get("/is_etebase/")
@@ -202,8 +237,14 @@ def login_challenge(user: UserType = Depends(get_login_user)):
 def login(data: Login, request: Request):
     user = get_login_user(request, LoginChallengeIn(username=data.response_data.username))
     host = request.headers.get("Host")
+    # Reject bad proofs without queuing unauthenticated traffic on the row lock.
     validate_login_request(data.response_data, data, user, "login", host)
-    ret = LoginOut.from_orm(user)
+    with transaction.atomic():
+        # Password changes take the same lock. Replace get_login_user's cached
+        # reverse relation before checking again and issuing a token.
+        user.userinfo = UserInfo.objects.select_for_update().get(owner=user)
+        validate_login_request(data.response_data, data, user, "login", host)
+        ret = LoginOut.from_orm(user)
     user_logged_in.send(sender=user.__class__, request=None, user=user)
     return MsgpackResponse(ret)
 
@@ -215,10 +256,24 @@ def logout(auth_data: AuthData = Depends(get_auth_data)):
 
 
 @authentication_router.post("/change_password/", status_code=status.HTTP_204_NO_CONTENT, responses=permission_responses)
-def change_password(data: ChangePassword, request: Request, user: UserType = Depends(get_authenticated_user)):
+def change_password(data: ChangePassword, request: Request, auth_data: AuthData = Depends(get_auth_data)):
+    user = auth_data.user
     host = request.headers.get("Host")
-    validate_login_request(data.response_data, data, user, "changePassword", host)
-    save_changed_password(data, user)
+    with transaction.atomic():
+        user.userinfo = UserInfo.objects.select_for_update().get(owner=user)
+        validate_login_request(data.response_data, data, user, "changePassword", host)
+        save_changed_password(data, user)
+        AuthToken.objects.filter(user=user).exclude(pk=auth_data.token.pk).delete()
+        # A login change signed with the old credentials must not commit after a password change.
+        LoginEmailChange.objects.filter(user=user, status__in=LoginEmailChange.OPEN_STATUSES).update(
+            status=LoginEmailChange.SUPERSEDED, ended_at=timezone.now()
+        )
+
+
+@authentication_router.get("/whoami/", responses=permission_responses)
+def whoami(user: UserType = Depends(get_authenticated_user)):
+    """The caller's current identity `{id, username, loginVersion}` from one consistent read (JSON)."""
+    return JSONResponse(identity_snapshot(user.pk))
 
 
 @authentication_router.post("/dashboard_url/", responses=permission_responses)
@@ -260,9 +315,90 @@ def check_registration_token(request: Request, username: str):
         )
 
 
+def signup_identity_taken(user_queryset, user_data: UserSignup) -> bool:
+    """Whether the new username or email already identifies another user.
+
+    Logins and invitations look a name containing '@' up by username or by email,
+    so a new account must not reuse another user's username, nor turn an existing
+    email or username into an ambiguous lookup (all compared case-insensitively).
+    Both values are normalized the way create_user stores them (NFKC and lower
+    case for the username), so look-alike characters can't slip past the check.
+    """
+    username = User.normalize_username(user_data.username)
+    email = User.objects.normalize_email(user_data.email)
+    taken = Q(**{User.USERNAME_FIELD: username})
+    if "@" in username:
+        taken |= Q(**{User.EMAIL_FIELD + "__iexact": username})
+    if email:
+        taken |= Q(**{User.USERNAME_FIELD + "__iexact": email}) | Q(**{User.EMAIL_FIELD + "__iexact": email})
+    if user_queryset.filter(taken).exists():
+        return True
+    # Checked after the users: a rename that commits in between is then seen by one of the two
+    # reads (the old name is either still a username or already held).
+    held_names = {normalize_login_name(username)} | ({normalize_login_name(email)} if email else set())
+    return HeldUsername.objects.filter(name__in=held_names).exists()
+
+
+def refuse_hosted_signup(reason: str) -> t.NoReturn:
+    # The reason code only, never the pass or the address. WARNING so it shows without a logging setup.
+    logger.warning("hosted signup refused: reason=%s", reason)
+    raise HttpError(
+        "registration_token_required",
+        "A valid registration token is required to create an account on this server.",
+        status.HTTP_403_FORBIDDEN,
+    )
+
+
+def supplied_signup_pass(request: Request) -> str:
+    """Hosted pass mode: the one signup pass header, or refuse."""
+    supplied = request.headers.getlist(REGISTRATION_TOKEN_HEADER)
+    if not supplied or supplied == [""]:
+        refuse_hosted_signup("missing")
+    if len(supplied) != 1:
+        refuse_hosted_signup("invalid")
+    return supplied[0]
+
+
+def consume_signup_pass(signup_pass: str, user_data: UserSignup) -> None:
+    """Use up a live pass issued for exactly this username and email, inside the signup transaction.
+
+    The raw values must already be the canonical address the pass was issued for, so the stored
+    username and email are both that address. A later refusal in the transaction rolls this back.
+    """
+    digest = sha256_hex(signup_pass)
+    now = timezone.now()
+    if user_data.username == user_data.email:
+        claimed = SignupPass.objects.filter(
+            pass_hash=digest, email=user_data.username, consumed_at__isnull=True, expires_at__gt=now
+        ).update(consumed_at=now)
+        if claimed == 1:
+            return
+    row = SignupPass.objects.filter(pass_hash=digest).first()
+    if row is None:
+        refuse_hosted_signup("invalid")
+    if row.email != user_data.username or user_data.username != user_data.email:
+        refuse_hosted_signup("mismatch")
+    refuse_hosted_signup("consumed" if row.consumed_at is not None else "expired")
+
+
 def signup_save(data: SignupIn, request: Request) -> UserType:
     user_data = data.user
-    check_registration_token(request, user_data.username)
+    signup_pass = None
+    if settings.ETEBASE_HOSTED_SIGNUP_PASS_REQUIRED:
+        signup_pass = supplied_signup_pass(request)
+    else:
+        check_registration_token(request, user_data.username)
+    try:
+        return _signup_save_atomic(data, request, signup_pass)
+    except OperationalError:
+        # SQLite: a concurrent writer claimed the database between our checks and our insert.
+        raise HttpError(
+            "try_again", "The server is busy. Please try again.", status.HTTP_503_SERVICE_UNAVAILABLE
+        ) from None
+
+
+def _signup_save_atomic(data: SignupIn, request: Request, signup_pass: t.Optional[str] = None) -> UserType:
+    user_data = data.user
     with transaction.atomic():
         bootstrap_token = settings.ETEBASE_BOOTSTRAP_ADMIN_TOKEN
         if bootstrap_token and not models.UserInfo.objects.exists():
@@ -274,27 +410,36 @@ def signup_save(data: SignupIn, request: Request) -> UserType:
                     status.HTTP_403_FORBIDDEN,
                 )
 
-        try:
-            user_queryset = get_user_queryset(User.objects.all(), CallbackContext(request.path_params))
-            user_queryset.get(**{User.USERNAME_FIELD: user_data.username.lower()})
+        # Serializes against renames and other signups claiming the same names (PostgreSQL). Lock the
+        # values create_user stores (normalized username, normalized and trimmed email), so a signup
+        # and a rename claiming the same stored address always take the same lock.
+        claim_names([User.normalize_username(user_data.username), User.objects.normalize_email(user_data.email)])
+        user_queryset = get_user_queryset(User.objects.all(), CallbackContext(request.path_params))
+        if signup_identity_taken(user_queryset, user_data):
             raise HttpError("user_exists", "User already exists", status_code=status.HTTP_409_CONFLICT)
-        except User.DoesNotExist:
-            # Create the user and save the casing the user chose as the first name
-            try:
-                instance = create_user(
-                    CallbackContext(request.path_params),
-                    **user_data.dict(),
-                    password=None,
-                    first_name=user_data.username,
-                )
-                instance.full_clean()
-            except HttpError as e:
-                raise e
-            except django_exceptions.ValidationError as e:
-                transform_validation_error("user", e)
-            except Exception:
-                logger.exception("Unexpected signup error while creating user")
-                raise HttpError("generic", "An error occurred during signup. Please try again.")
+        if signup_pass is not None:
+            consume_signup_pass(signup_pass, user_data)
+
+        # Create the user and save the casing the user chose as the first name
+        try:
+            instance = create_user(
+                CallbackContext(request.path_params),
+                **user_data.dict(),
+                password=None,
+                first_name=user_data.username,
+            )
+            instance.full_clean()
+        except HttpError as e:
+            raise e
+        except django_exceptions.ValidationError as e:
+            transform_validation_error("user", e)
+        except django_exceptions.PermissionDenied as e:
+            raise HttpError("signup_disabled", str(e), status.HTTP_403_FORBIDDEN) from None
+        except OperationalError:
+            raise
+        except Exception:
+            logger.exception("Unexpected signup error while creating user")
+            raise HttpError("generic", "An error occurred during signup. Please try again.")
 
         models.UserInfo.objects.create(**data.dict(exclude={"user"}), owner=instance)
     return instance

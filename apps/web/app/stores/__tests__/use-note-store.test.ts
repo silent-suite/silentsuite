@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest'
 import type { Note } from '@silentsuite/core'
 import { useNoteStore } from '../use-note-store'
 import { useEtebaseStore } from '../use-etebase-store'
@@ -70,6 +70,15 @@ function note(id: string, overrides: Partial<Note> = {}): Note {
   }
 }
 
+const UNREADABLE_TOAST = 'Note not moved: some of its details could not be read. It stays in its notebook, unchanged.'
+const CHANGED_TOAST = 'Note not moved: it changed since this page loaded it. It stays in its notebook. Move it again after sync finishes.'
+const NOT_A_NOTE_TOAST = 'Note not moved: another app changed it into an item that is not a note. It stays in its notebook, unchanged.'
+
+/** A cached SDK item saved at `revision` whose metadata decodes through `getMeta`. */
+function savedItem(revision: string, getMeta: () => unknown = () => ({ name: 'Note', mtime: 1 })) {
+  return { etag: revision, encryptedItem: { lastEtag: revision }, getMeta }
+}
+
 function etebase(overrides: Record<string, unknown>) {
   useEtebaseStore.setState({ account: {}, itemCache: new Map(), ...overrides } as any)
 }
@@ -101,6 +110,8 @@ describe('useNoteStore', () => {
         { name: 'Titled', mtime: created.updated_at.getTime() },
         // Receives the committed SDK item so the note publishes its paired saved revision (#744).
         expect.any(Function),
+        // The page words a failure itself, so the shared "try again" toasts are off for a new note.
+        { suppressErrorToast: true, onRefused: expect.any(Function), onQueued: expect.any(Function) },
       )
       expect(created).toMatchObject({ id: 'remote-note', uid: 'remote-note', title: 'Titled', content: '# Hi', notebookId: 'notes-1', revision: null })
       expect(useNoteStore.getState().notes).toEqual([created])
@@ -119,19 +130,60 @@ describe('useNoteStore', () => {
     it('adds nothing locally and rejects when the item cannot be created', async () => {
       etebase({ createItem: vi.fn(async () => null) })
 
-      await expect(useNoteStore.getState().createNote({ title: 'Lost' })).rejects.toThrow('could not be saved')
+      // No reason was reported: no session or no collection to create it in.
+      await expect(useNoteStore.getState().createNote({ title: 'Lost' })).rejects.toMatchObject({ name: 'NoteNotCreatedError', reason: 'unavailable', message: 'Note could not be saved.' })
 
       expect(useNoteStore.getState().notes).toEqual([])
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
     })
 
-    it('reports and rejects when creation throws', async () => {
+    it.each(['queue-refused', 'failed'] as const)('rejects with the reason the shared store reports (%s), with no toast of its own', async (reason) => {
+      const createItem = vi.fn(async (...args: unknown[]) => {
+        const options = args[6] as { onRefused: (reason: string) => void }
+        options.onRefused(reason)
+        return null
+      })
+      etebase({ createItem })
+
+      await expect(useNoteStore.getState().createNote({ title: 'Lost' })).rejects.toMatchObject({ name: 'NoteNotCreatedError', reason })
+
+      expect(createItem).toHaveBeenCalledTimes(1)
+      expect(useNoteStore.getState().notes).toEqual([])
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+    })
+
+    it('rejects with no session as no-session, without calling the shared store', async () => {
+      const createItem = vi.fn(async () => 'remote-note')
+      useEtebaseStore.setState({ account: null, createItem } as any)
+
+      await expect(useNoteStore.getState().createNote({ title: 'Lost' })).rejects.toMatchObject({ reason: 'no-session' })
+
+      expect(createItem).not.toHaveBeenCalled()
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+    })
+
+    it('rejects as queued when the shared store queued the create, and adds no note to the list', async () => {
+      const createItem = vi.fn(async (...args: unknown[]) => {
+        const options = args[6] as { onQueued: () => void }
+        options.onQueued()
+        return null
+      })
+      etebase({ createItem })
+
+      await expect(useNoteStore.getState().createNote({ title: 'Later' })).rejects.toMatchObject({ name: 'NoteNotCreatedError', reason: 'queued' })
+
+      expect(useNoteStore.getState().notes).toEqual([])
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+    })
+
+    it('rejects as failed, with no generic try-again toast, when creation throws', async () => {
       etebase({ createItem: vi.fn(async () => { throw new Error('boom') }) })
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
-      await expect(useNoteStore.getState().createNote({ title: 'Lost' })).rejects.toThrow()
+      await expect(useNoteStore.getState().createNote({ title: 'Lost' })).rejects.toMatchObject({ name: 'NoteNotCreatedError', reason: 'failed' })
 
       expect(useNoteStore.getState().notes).toEqual([])
-      expect(toastMock.showErrorToast).toHaveBeenCalledWith('Failed to save note. Please try again.')
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
       errorSpy.mockRestore()
     })
 
@@ -310,7 +362,7 @@ describe('useNoteStore', () => {
 
     it('recreates the note in the target notebook with its title and mtime, then follows the new id', async () => {
       const moveItem = vi.fn(async () => 'note-moved')
-      etebase({ moveItem, itemCache: new Map([['note-1', {}]]) })
+      etebase({ moveItem, itemCache: new Map([['note-1', savedItem('rev-1')]]) })
       useNotebookStore.setState({ lists: notebooks })
       // A move deletes the source only at the revision the note was shown at (#744 §9).
       const original = note('note-1', { title: 'Keep me', content: 'body', revision: 'rev-1' } as Partial<Note>)
@@ -325,7 +377,7 @@ describe('useNoteStore', () => {
 
     it('leaves the note in place when the move does not happen', async () => {
       const moveItem = vi.fn(async () => null)
-      etebase({ moveItem, itemCache: new Map([['note-1', {}]]) })
+      etebase({ moveItem, itemCache: new Map([['note-1', savedItem('rev-1')]]) })
       useNotebookStore.setState({ lists: notebooks })
       const original = note('note-1', { revision: 'rev-1' } as Partial<Note>)
       useNoteStore.setState({ notes: [original] })
@@ -352,6 +404,111 @@ describe('useNoteStore', () => {
       await expect(useNoteStore.getState().moveNote('missing', 'notes-2')).resolves.toBeNull()
       await expect(useNoteStore.getState().moveNote('note-1', 'notes-1')).resolves.toBe('note-1')
       expect(moveItem).not.toHaveBeenCalled()
+    })
+
+    it('keeps every metadata field other clients wrote on the moved copy, with the shown title and mtime', async () => {
+      const moveItem = vi.fn(async () => 'note-moved')
+      // Frozen: the cached SDK item's decoded metadata is never changed in place.
+      const sourceMeta = Object.freeze({
+        name: 'Source name',
+        mtime: 1,
+        description: 'Peer description',
+        color: '#123456',
+        'x-other-client': { kept: [1, 2] },
+      })
+      etebase({ moveItem, itemCache: new Map([['note-1', savedItem('rev-1', () => sourceMeta)]]) })
+      useNotebookStore.setState({ lists: notebooks })
+      const original = note('note-1', { title: 'Shown title', content: 'body', revision: 'rev-1' } as Partial<Note>)
+      useNoteStore.setState({ notes: [original] })
+
+      await expect(useNoteStore.getState().moveNote('note-1', 'notes-2')).resolves.toBe('note-moved')
+
+      expect(moveItem).toHaveBeenCalledWith('notes', 'note-1', 'body', 'notes-2', 'notes-1', {
+        name: 'Shown title',
+        mtime: original.updated_at.getTime(),
+        description: 'Peer description',
+        color: '#123456',
+        'x-other-client': { kept: [1, 2] },
+      }, { sourceRevision: 'rev-1', offlineAllowed: true })
+    })
+
+    it('moves a note whose metadata decodes to nothing with only its title and mtime', async () => {
+      const moveItem = vi.fn(async () => 'note-moved')
+      etebase({ moveItem, itemCache: new Map([['note-1', savedItem('rev-1', () => null)]]) })
+      useNotebookStore.setState({ lists: notebooks })
+      const original = note('note-1', { title: 'Shown title', content: 'body', revision: 'rev-1' } as Partial<Note>)
+      useNoteStore.setState({ notes: [original] })
+
+      await expect(useNoteStore.getState().moveNote('note-1', 'notes-2')).resolves.toBe('note-moved')
+
+      expect(moveItem).toHaveBeenCalledWith('notes', 'note-1', 'body', 'notes-2', 'notes-1', { name: 'Shown title', mtime: original.updated_at.getTime() }, { sourceRevision: 'rev-1', offlineAllowed: true })
+    })
+
+    const SECRET = 'PRIVATE NOTE DETAIL 1109'
+    it.each([
+      ['cannot be decoded', () => { throw new Error(SECRET) }],
+      ['decodes to text', () => SECRET],
+      ['decodes to a list', () => [SECRET]],
+      ['decodes to a number', () => 7],
+      ['decodes to bytes', () => new TextEncoder().encode(SECRET)],
+    ])('refuses to move a note whose metadata %s and leaves it in place', async (_case, getMeta) => {
+      const moveItem = vi.fn(async () => 'note-moved')
+      etebase({ moveItem, itemCache: new Map([['note-1', savedItem('rev-1', getMeta)]]) })
+      useNotebookStore.setState({ lists: notebooks })
+      const original = note('note-1', { title: SECRET, content: SECRET, revision: 'rev-1' } as Partial<Note>)
+      useNoteStore.setState({ notes: [original] })
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      onTestFinished(() => errorSpy.mockRestore())
+
+      await expect(useNoteStore.getState().moveNote('note-1', 'notes-2')).resolves.toBeNull()
+
+      expect(moveItem).not.toHaveBeenCalled()
+      expect(useNoteStore.getState().notes).toEqual([original])
+      // A refusal says why and that nothing moved, never a generic "try again".
+      expect(toastMock.showErrorToast).toHaveBeenCalledTimes(1)
+      expect(toastMock.showErrorToast).toHaveBeenCalledWith(UNREADABLE_TOAST)
+      expect(errorSpy).toHaveBeenCalledWith('[note-store] Failed to move note', { errorName: 'NoteMetaUnreadableError' })
+      // Safe details only: no note text, title or metadata value reaches the console.
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(SECRET)
+    })
+
+    it('refuses to move a note whose metadata gives it a type other than a note, and leaves it in place', async () => {
+      const moveItem = vi.fn(async () => 'note-moved')
+      etebase({ moveItem, itemCache: new Map([['note-1', savedItem('rev-1', () => ({ name: 'Note', mtime: 1, type: 'attachment' }))]]) })
+      useNotebookStore.setState({ lists: notebooks })
+      const original = note('note-1', { revision: 'rev-1' } as Partial<Note>)
+      useNoteStore.setState({ notes: [original] })
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      onTestFinished(() => errorSpy.mockRestore())
+
+      await expect(useNoteStore.getState().moveNote('note-1', 'notes-2')).resolves.toBeNull()
+
+      expect(moveItem).not.toHaveBeenCalled()
+      expect(useNoteStore.getState().notes).toEqual([original])
+      expect(toastMock.showErrorToast).toHaveBeenCalledTimes(1)
+      expect(toastMock.showErrorToast).toHaveBeenCalledWith(NOT_A_NOTE_TOAST)
+      expect(errorSpy).toHaveBeenCalledWith('[note-store] Failed to move note', { errorName: 'NoteMoveNotANoteError' })
+    })
+
+    it.each([
+      ['a newer revision', savedItem('rev-2')],
+      ['unsaved local changes', { etag: 'rev-2', encryptedItem: { lastEtag: 'rev-1' }, getMeta: () => ({ name: 'Note', mtime: 1 }) }],
+    ])('refuses to move a note whose cached item holds %s, since its metadata is not the revision the move removes', async (_case, cached) => {
+      const moveItem = vi.fn(async () => 'note-moved')
+      etebase({ moveItem, itemCache: new Map([['note-1', cached]]) })
+      useNotebookStore.setState({ lists: notebooks })
+      const original = note('note-1', { revision: 'rev-1' } as Partial<Note>)
+      useNoteStore.setState({ notes: [original] })
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      onTestFinished(() => errorSpy.mockRestore())
+
+      await expect(useNoteStore.getState().moveNote('note-1', 'notes-2')).resolves.toBeNull()
+
+      expect(moveItem).not.toHaveBeenCalled()
+      expect(useNoteStore.getState().notes).toEqual([original])
+      expect(toastMock.showErrorToast).toHaveBeenCalledTimes(1)
+      expect(toastMock.showErrorToast).toHaveBeenCalledWith(CHANGED_TOAST)
+      expect(errorSpy).toHaveBeenCalledWith('[note-store] Failed to move note', { errorName: 'NoteMoveSourceChangedError' })
     })
   })
 
@@ -396,7 +553,7 @@ describe('useNoteStore', () => {
     it.each(staleCases)('move leaves the current store alone after %s (%s)', async (boundary, completion) => {
       const pending = deferred<string | null>()
       const moveItem = vi.fn(() => pending.promise)
-      etebase({ moveItem, itemCache: new Map([['note-1', {}]]) })
+      etebase({ moveItem, itemCache: new Map([['note-1', savedItem('rev-1')]]) })
       useNotebookStore.setState({
         lists: [
           { id: 'notes-1', name: 'Notes', color: '#fff', visible: true, accessLevel: 1 },

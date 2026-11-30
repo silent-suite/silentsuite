@@ -9,8 +9,10 @@ import { z } from 'zod'
 import { ChevronRight } from 'lucide-react'
 import { Button } from '@silentsuite/ui'
 import { Input } from '@silentsuite/ui'
-import { useAuthStore } from '@/app/stores/use-auth-store'
+import { AUTH_REFRESH_RETRY_MESSAGE, useAuthStore } from '@/app/stores/use-auth-store'
 import { normalizeServerUrl } from '@/app/lib/server-url'
+import { safeReturnTo } from '@/app/lib/login-return'
+import { androidBoundAccount, isAndroidBundle, isLoginAllowedForAndroidAccount } from '@/app/lib/android-bundle'
 
 const loginSchema = z.object({
   email: z.string().email('Please enter a valid email address'),
@@ -19,19 +21,12 @@ const loginSchema = z.object({
 
 type LoginFormData = z.infer<typeof loginSchema>
 
-function safeReturnTo(raw: string | null): string {
-  if (!raw || !raw.startsWith('/') || raw.includes('://') || raw.includes('//')) return '/calendar'
-
-  // Never bounce back into login after a successful unlock. That can strand a
-  // direct-link user on the unlock route even after valid credentials.
-  return raw === '/login' || raw.startsWith('/login?') || raw.startsWith('/login/') ? '/calendar' : raw
-}
-
 export default function LoginPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { login, unlockEtebaseSession, isLoading, error, clearError, isAuthenticated } = useAuthStore()
+  const { login, unlockEtebaseSession, restoreSession, fetchSubscription, isLoading, error, clearError, isAuthenticated } = useAuthStore()
   const [serverUrl, setServerUrl] = useState('')
+  const [isRetryingRestore, setIsRetryingRestore] = useState(false)
   const [rememberDevice, setRememberDevice] = useState(false)
   const isUnlock = searchParams.get('reason') === 'unlock'
   const isBillingReauth = searchParams.get('reason') === 'billing'
@@ -39,6 +34,8 @@ export default function LoginPage() {
   const {
     register,
     handleSubmit,
+    setError,
+    setValue,
     formState: { errors },
   } = useForm<LoginFormData>({
     resolver: zodResolver(loginSchema) as any,
@@ -59,14 +56,41 @@ export default function LoginPage() {
     return () => clearError()
   }, [clearError])
 
+  // Inside the Android app this view belongs to one Android account.
+  const [androidAccount, setAndroidAccount] = useState<string | null>(null)
+  useEffect(() => {
+    const bound = androidBoundAccount()
+    setAndroidAccount(bound)
+    if (bound) setValue('email', bound)
+  }, [setValue])
+
+  // The automatic restore gave up on a transient refresh problem: offer the
+  // same restore again, as the app runs it at startup. The form stays usable.
+  const showRestoreRetry = !isAuthenticated && (isRetryingRestore || error === AUTH_REFRESH_RETRY_MESSAGE)
+  const retryRestore = async () => {
+    if (isRetryingRestore) return
+    setIsRetryingRestore(true)
+    try {
+      await restoreSession()
+      await fetchSubscription()
+    } finally {
+      setIsRetryingRestore(false)
+    }
+  }
+
   const onSubmit = async (data: LoginFormData) => {
+    if (!isLoginAllowedForAndroidAccount(data.email, androidAccount)) {
+      setError('email', {
+        message: androidAccount
+          ? `Sign in as ${androidAccount}, the account selected in the app.`
+          : 'Open this screen from the SilentSuite app.',
+      })
+      return
+    }
     const useHostedBilling = !serverUrl.trim()
     const normalizedUrl = useHostedBilling ? undefined : normalizeServerUrl(serverUrl)
-    if (normalizedUrl) {
-      localStorage.setItem('silentsuite-server-url', normalizedUrl)
-    } else {
-      localStorage.removeItem('silentsuite-server-url')
-    }
+    // The store saves this server selection only after the credentials are
+    // verified, so a failed attempt keeps the previous setting.
     if (isUnlock && isAuthenticated) {
       await unlockEtebaseSession(data.email, data.password, normalizedUrl)
     } else {
@@ -94,9 +118,21 @@ export default function LoginPage() {
 
       <form className="space-y-4" onSubmit={handleSubmit(onSubmit)}>
         {error && (
-          <div className="rounded-md border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+          <div role="alert" className="rounded-md border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
             {error}
           </div>
+        )}
+
+        {showRestoreRetry && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => { void retryRestore() }}
+            disabled={isRetryingRestore || isLoading}
+            className="w-full"
+          >
+            {isRetryingRestore ? 'Retrying...' : 'Retry'}
+          </Button>
         )}
 
         <div className="space-y-2">
@@ -110,6 +146,7 @@ export default function LoginPage() {
             id="email"
             type="email"
             autoFocus
+            readOnly={isAndroidBundle && androidAccount !== null}
             aria-invalid={!!errors.email}
             aria-describedby={errors.email ? 'email-error' : undefined}
             {...register('email')}
@@ -146,7 +183,7 @@ export default function LoginPage() {
               type="checkbox"
               checked={rememberDevice}
               onChange={(e) => setRememberDevice(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-[rgb(var(--primary))] focus:ring-[rgb(var(--primary))] focus:ring-offset-0"
+              className="mt-0.5 h-4 w-4 rounded border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-[rgb(var(--primary-text))] focus:ring-[rgb(var(--focus-ring))] focus:ring-offset-0"
             />
             <span className="text-sm font-medium text-[rgb(var(--foreground))]/80">Keep me signed in on this device</span>
           </label>
@@ -157,7 +194,7 @@ export default function LoginPage() {
         </Button>
 
         {/* Advanced Settings */}
-        <details className="group">
+        {!isAndroidBundle && <details className="group">
           <summary className="flex cursor-pointer items-center gap-2 text-xs text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors">
             <ChevronRight className="h-3 w-3 transition-transform group-open:rotate-90" />
             Advanced Settings
@@ -177,15 +214,15 @@ export default function LoginPage() {
               Leave empty to use the default silentsuite.io server. Self-hosters: enter your own server URL.
             </p>
           </div>
-        </details>
+        </details>}
       </form>
 
-      <p className="text-center text-sm text-[rgb(var(--muted))]">
+      {!isAndroidBundle && <p className="text-center text-sm text-[rgb(var(--muted))]">
         Don&apos;t have an account?{' '}
         <Link href="/signup" className="text-emerald-500 hover:underline">
           Sign up
         </Link>
-      </p>
+      </p>}
     </div>
   )
 }

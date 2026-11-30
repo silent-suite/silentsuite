@@ -1,6 +1,6 @@
 {
   "name": "@silentsuite/core",
-  "version": "0.5.17-beta",
+  "version": "0.5.23-beta",
   "private": true,
   "sideEffects": false,
   "main": "./src/index.ts",
@@ -9,11 +9,9 @@
     ".": "./src/index.ts",
     "./package.json": "./package.json",
     "./utils/ical-parser": "./src/utils/ical-parser.ts",
-    "./utils/vcard-parser": "./src/utils/vcard-parser.ts",
-    "./utils/csv-parser": "./src/utils/csv-parser.ts"
+    "./utils/vcard-parser": "./src/utils/vcard-parser.ts"
   },
   "scripts": {
-    "build": "tsc",
     "lint": "echo \"no lint yet\"",
     "test": "vitest run",
     "type-check": "tsc --noEmit"
@@ -24,6 +22,6 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^5.5.2",
-    "vitest": "^4.1.0"
+    "vitest": "^4.1.12"
   }
 }

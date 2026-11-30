@@ -1,9 +1,9 @@
 {
   "name": "silentsuite",
-  "version": "0.5.17-beta",
+  "version": "0.5.23-beta",
   "private": true,
   "engines": {
-    "node": ">=22.12.0"
+    "node": "^22.13.0 || >=24.0.0"
   },
   "author": "SilentSuite <info@silentsuite.io>",
   "scripts": {
@@ -18,16 +18,16 @@
     "check:public-analytics": "node scripts/check-public-analytics.mjs && node --test apps/web/next.config.public-analytics.test.mjs apps/web/signup-plan-selected-contract.test.mjs scripts/check-public-analytics.test.mjs scripts/verify-docs-analytics-build.test.mjs scripts/docs-analytics-deploy.test.mjs && node --experimental-strip-types --test apps/docs/.vitepress/theme/public-analytics.test.mts apps/docs/.vitepress/theme/docs-analytics-runtime.test.mts apps/docs/.vitepress/theme/analytics-transport.test.mts apps/docs/worker/relay.test.mts",
     "check:billing-copy": "node --test scripts/check-billing-copy.test.mjs scripts/check-billing-copy-workflow.test.mjs && node scripts/check-billing-copy.mjs",
     "check:annual-billing-v2-contract": "node --test scripts/check-annual-billing-v2-contract.test.mjs && node scripts/check-annual-billing-v2-contract.mjs",
-    "check:annual-public-contract-copy": "node scripts/check-annual-public-contract-copy.mjs /home/ss/silent-suite/worktrees/internal-annual-stage-a-reattest-main-20260831",
-    "check:annual-public-handshake": "pnpm run check:annual-billing-v2-contract && node --test scripts/verify-annual-pre-public-admission.test.mjs scripts/verify-annual-public-served-identities.test.mjs scripts/build-annual-public-served-attestation.test.mjs scripts/annual-public-handshake-workflows.test.mjs",
+    "check:annual-public-contract-copy": "node scripts/check-annual-public-contract-copy.mjs",
+    "check:play-automation": "node --test scripts/play/test/play.test.mjs",
     "check:zapstore-automation": "node --test scripts/zapstore/test/lane.test.mjs scripts/zapstore/test/protocol.test.mjs scripts/zapstore/test/orchestration.test.mjs scripts/zapstore/test/workflow-boundary.test.mjs scripts/zapstore/test/signing-rehearsal.test.mjs scripts/zapstore/test/manual-publish.test.mjs",
-    "test:dependency-security": "node --test scripts/braces-byte-preflight.test.mjs scripts/braces-remediation.test.mjs scripts/braces-remediation-audit.test.mjs scripts/audit-high-critical.test.mjs scripts/dependency-compatibility-smoke.test.mjs scripts/verify-braces-tooling-exposure.test.mjs",
+    "test:dependency-security": "node --test scripts/braces-byte-preflight.test.mjs scripts/braces-remediation.test.mjs scripts/braces-remediation-audit.test.mjs scripts/audit-high-critical.test.mjs scripts/dependency-compatibility-smoke.test.mjs scripts/verify-braces-tooling-exposure.test.mjs scripts/vitepress-vite-security.test.mjs",
     "audit:security": "node scripts/braces-byte-preflight.mjs && pnpm run test:dependency-security && node scripts/audit-high-critical.mjs"
   },
   "devDependencies": {
-    "turbo": "^2.4.0"
+    "turbo": "^2.11.11"
   },
-  "packageManager": "pnpm@10.6.5",
+  "packageManager": "pnpm@10.34.9",
   "pnpm": {
     "onlyBuiltDependencies": [
       "esbuild",
@@ -36,14 +36,14 @@
       "workerd"
     ],
     "overrides": {
-      "serialize-javascript": "^7.0.3",
+      "serialize-javascript": "^7.1.4",
       "flatted": "^3.4.2",
       "picomatch": "^4.0.4",
       "undici@>=7.0.0 <7.30.1": "7.30.1",
       "undici@>=8.0.0 <8.12.2": "8.12.2",
-      "fast-uri@>=2.0.0 <2.4.7": "2.4.7",
-      "fast-uri@>=3.0.0 <3.1.8": "3.1.8",
-      "fast-uri@>=4.0.0 <4.1.5": "4.1.5",
+      "fast-uri@>=2.0.0 <2.4.8": "2.4.8",
+      "fast-uri@>=3.0.0 <3.1.9": "3.1.9",
+      "fast-uri@>=4.0.0 <4.2.3": "4.2.3",
       "brace-expansion@<1.1.21": "1.1.21",
       "brace-expansion@>=2.0.0 <2.1.7": "2.1.7",
       "brace-expansion@>=5.0.0 <5.0.12": "5.0.12",
@@ -52,13 +52,14 @@
       "nanoid@>=3.0.0 <3.3.18": "3.3.18",
       "browserslist@>=4.0.0 <4.28.8": "4.28.8",
       "source-map-js@>=1.0.0 <1.2.2": "1.2.2",
+      "postcss-selector-parser@>=6.0.0 <6.1.6": "6.1.6",
       "vue": "3.5.42",
       "@vue/shared": "3.5.42",
       "postcss": "^8.5.18",
       "sharp": "0.35.5",
       "@babel/plugin-transform-modules-systemjs": "^7.29.4",
       "ws": "^7.5.11",
-      "vitepress>vite": "6.4.4",
+      "vitepress>vite": "6.4.5",
       "@sentry/nextjs@10.75.2>rollup": "4.60.3"
     },
     "patchedDependencies": {

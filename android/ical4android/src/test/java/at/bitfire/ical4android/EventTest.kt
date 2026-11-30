@@ -18,6 +18,7 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.InputStreamReader
+import java.io.StringReader
 import java.nio.charset.Charset
 import java.time.Duration
 
@@ -202,6 +203,84 @@ class EventTest {
         // DTEND is same as DTSTART which is not valid for Android – but this will be handled by AndroidEvent, not Event
         assertEquals(868838400000L, eAllDay0Sec.dtEnd!!.date.time)
         assertNull(eAllDay0Sec.dtEnd!!.timeZone)
+    }
+
+    @Test
+    fun testAlarmWithWeeksAndDays() {
+        // Proton Calendar exports reminders of all-day events like "1 week 2 days before at 09:00"
+        // with weeks and days in one duration. java.time.Duration can't parse that, and the
+        // DateTimeParseException stopped the whole calendar's sync.
+        val ics = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            PRODID:-//Proton AG//WebCalendar 5.0.0//EN
+            BEGIN:VEVENT
+            UID:qa-tmp-trigger-weeks-20261127
+            DTSTAMP:20261127T120000Z
+            DTSTART;VALUE=DATE:20261224
+            DTEND;VALUE=DATE:20261225
+            SUMMARY:weeks
+            BEGIN:VALARM
+            ACTION:DISPLAY
+            TRIGGER:-P1W2DT15H
+            END:VALARM
+            BEGIN:VALARM
+            ACTION:DISPLAY
+            TRIGGER:-P2W
+            END:VALARM
+            BEGIN:VALARM
+            ACTION:DISPLAY
+            TRIGGER:-PT15H
+            END:VALARM
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent().replace("\n", "\r\n") + "\r\n"
+        val e = Event.eventsFromReader(StringReader(ics)).single()
+        assertEquals(3, e.alarms.size)
+        assertEquals(Duration.ofDays(-9).minusHours(15), e.alarms[0].trigger.duration)
+        assertEquals(java.time.Period.ofWeeks(-2), e.alarms[1].trigger.duration)
+        assertEquals(Duration.ofHours(-15), e.alarms[2].trigger.duration)
+    }
+
+    @Test
+    fun testZoneNotBundledWithIcal4jWithoutVTimeZone() {
+        // ical4j 3.0.20 doesn't bundle Europe/Kyiv and generates its definition; the web app's
+        // .ics import stores events without VTIMEZONE
+        val ics = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            PRODID:-//SilentSuite//EN
+            BEGIN:VEVENT
+            UID:qa-tmp-sync-20261116-y001
+            DTSTART;TZID=Europe/Kyiv:20210601T100000
+            DTEND;TZID=Europe/Kyiv:20210601T110000
+            SUMMARY:kyiv
+            CREATED:20261116T113306Z
+            LAST-MODIFIED:20261116T113306Z
+            END:VEVENT
+            END:VCALENDAR
+        """.trimIndent().replace("\n", "\r\n") + "\r\n"
+        val e = Event.eventsFromReader(StringReader(ics)).single()
+        assertEquals("Europe/Kyiv", e.dtStart!!.timeZone.id)
+        assertEquals(1622530800000L, e.dtStart!!.date.time)   // 2021-06-01T07:00:00Z
+        assertEquals(1622534400000L, e.dtEnd!!.date.time)
+    }
+
+    @Test
+    fun testEndDateWithoutDtEnd() {
+        fun event(vararg lines: String) = Event.eventsFromReader(StringReader(
+            (listOf("BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:test", "BEGIN:VEVENT", "UID:no-dtend") +
+                lines + listOf("END:VEVENT", "END:VCALENDAR", "")).joinToString("\r\n"))).single()
+
+        val zeroLength = event("DTSTART:20210601T070000Z")
+        assertNull(zeroLength.dtEnd)
+        assertEquals(1622530800000L, zeroLength.getEndDate(true)!!.date.time)
+
+        val withDuration = event("DTSTART:20210601T070000Z", "DURATION:PT90M")
+        assertEquals(1622530800000L + 90 * 60000, withDuration.getEndDate(true)!!.date.time)
+
+        val allDay = event("DTSTART;VALUE=DATE:19970714")
+        assertEquals(868838400000L + 86400000, allDay.getEndDate(true)!!.date.time)
     }
 
     @Test

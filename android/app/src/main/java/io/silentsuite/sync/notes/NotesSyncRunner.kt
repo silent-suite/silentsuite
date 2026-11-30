@@ -30,7 +30,7 @@ import io.silentsuite.sync.syncadapter.PagedListingStalledException
 import io.silentsuite.sync.syncadapter.StaleSyncRunException
 import io.silentsuite.sync.syncadapter.SyncRunGuard
 import io.silentsuite.sync.syncadapter.SyncStatusStore
-import io.silentsuite.sync.syncadapter.syncConditionsAllow
+import io.silentsuite.sync.ui.ExactAccountIdentity
 import io.silentsuite.sync.ui.setup.ExactAccountRouting
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -49,8 +49,9 @@ internal object NotesSyncRunner {
     private val pushMemory = ConcurrentHashMap<String, NotePushStep.Memory>()
 
     /**
-     * @property manual user-initiated runs ignore the Wi-Fi-only restriction, like manual adapter syncs,
-     * and try every pending change, whatever its backoff.
+     * @property manual a run the user started: it follows the account's Sync now network setting, not
+     * the automatic one or the account's own Wi-Fi switch, and tries every pending change, whatever
+     * its backoff.
      * @property forceRefresh list the collections from scratch, not from the saved cursor (after an
      * invitation is accepted), so a newly shared notebook is seen whatever ran before.
      * @property stillScheduled false once the coordinator cancelled this run (sign-out, Notes turned
@@ -123,7 +124,18 @@ internal object NotesSyncRunner {
             }
             if (!exactGenerationStillCurrent()) { finishWithoutOutcome(); return false }
             val settings = AccountSettings(appContext, account)
-            if (!request.manual && !syncConditionsAllow(appContext, settings)) {
+            // Design 3.6 and the answers of 2026-10-12 on #709: a run the user started follows the
+            // account's Sync now setting alone; any other run needs its automatic setting, the
+            // account's own Wi-Fi switch and no saved network name. Decided once, before the run's own requests
+            // (the subscription check above comes first). A run that may not start records neither
+            // success nor failure. Opening and closing its attempt are two status commits, and each
+            // clears a recorded lifecycle storage fault.
+            val network = NotesNetwork.verdict(appContext, manager, account, settings, explicit = request.manual)
+            if (!network.run) {
+                // Rule names and the kind of connection only; never a network name. NONE also covers
+                // the reading some VPNs give while the device is online: no active network at all.
+                // "not read" is a saved network name, which refuses before the network is read.
+                Logger.log.info("Notes sync not started on this network: ${network.blockers.joinToString()} (${network.connection ?: "not read"})")
                 finishWithoutOutcome()
                 return false
             }
@@ -232,20 +244,20 @@ internal object NotesSyncRunner {
     ): NotePushStep.Result? {
         val store = PendingNotesStore.forIdentity(context, account.type, account.name, creationId)
         val waiting = waitingIn(store) ?: return null
-        if (nothingToPush(waiting)) {
-            // A copy whose last entry went outside a run (held text discarded), or whose removal failed
-            // before, goes here. Nothing is written when there is none.
-            pruneNotebookCopies(store)
-            return null
-        }
+        if (nothingToPush(waiting)) return null
         refreshNotebookCopies(store, cache, colMgr, guard, waiting.headers.mapTo(HashSet()) { it.notebookUid })
         val memory = pushMemory.getOrPut(listOf(account.type, account.name, creationId).joinToString("\u0000")) { NotePushStep.Memory() }
+        // Keyed by the exact generation, so the notice of a delete dropped by a run that is no longer current is still
+        // written: no screen of another generation shows it.
+        val notices = NoteDeleteNotices.of(context)
+        val identity = ExactAccountIdentity(account.type, account.name, creationId)
         val result = NotePushStep(store, EtebasePushRemote(cache, colMgr, store, guard), memory,
-            userInitiated = request.manual, mayWrite = guard::mayWrite).pass()
-        pruneNotebookCopies(store)
+            userInitiated = request.manual, mayWrite = guard::mayWrite,
+            onDeleteNotDone = { reason -> notices.add(identity, mapOf(reason to 1)) }).pass()
         // Counts only: no title, notebook name or text is ever logged.
         Logger.log.info("Notes push ${result.ended}: pushed ${result.pushed}, held ${result.held}, " +
-            "conflicts ${result.conflicts.values.sum()}, failure ${result.failure}, carried ${result.carriedFailure}")
+            "conflicts ${result.conflicts.values.sum()}, deletes not done ${result.deletesNotDone.values.sum()}, " +
+            "failure ${result.failure}, carried ${result.carriedFailure}")
         return result
     }
 
@@ -283,14 +295,6 @@ internal object NotesSyncRunner {
         null
     }
 
-    private fun pruneNotebookCopies(store: PendingNotesStore) {
-        try {
-            store.pruneNotebooks()
-        } catch (e: IOException) {
-            Logger.log.warning("Notebook copies no pending note needs could not be removed: ${e.javaClass.name}")
-        }
-    }
-
     /** What a run records when the pending store cannot be read at the start of its push step. */
     internal fun unreadableStore() = NotePushStep.Result(NotePushStep.Ended.STOPPED, pushed = 0, held = 0,
         conflicts = emptyMap(), failure = NotePushPolicy.FailureKind.LOCAL, carriedFailure = null)
@@ -299,7 +303,9 @@ internal object NotesSyncRunner {
      * Design 3.1: each pending note is decrypted through a copy of its notebook that the store keeps,
      * so its text stays readable after the Etebase cache drops the notebook. The copy is refreshed here,
      * after the collection refresh and never inside it, from the notebook as this run cached it, and
-     * never from a notebook seen as deleted. A copy that cannot be written stays as it was.
+     * never from a notebook seen as deleted. A copy that cannot be written stays as it was. No run removes
+     * a copy: a listing can come back short and leave out a note that needs it, and once the cache drops
+     * the notebook, nothing could write that copy again. It stays until the store is discarded or cleared.
      */
     private fun refreshNotebookCopies(
         store: PendingNotesStore,

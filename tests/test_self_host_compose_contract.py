@@ -23,7 +23,7 @@ ENV_EXAMPLE = SELF_HOST / ".env.example"
 EFFECTIVE_CHECK = ROOT / "scripts" / "self-host-compose-effective-check.sh"
 SELF_HOSTING = SELF_HOST / "SELF-HOSTING.md"
 
-POSTGRES_IMAGE = "postgres@sha256:7c688148e5e156d0e86df7ba8ae5a05a2386aaec1e2ad8e6d11bdf10504b1fb7"
+POSTGRES_IMAGE = "postgres@sha256:81e77a4833487b8132fe4b00bedd39dc3f74b8641e387f19312a48f7de218c2e"
 MANAGED_IMAGE = "${SILENTSUITE_SERVER_IMAGE:?Set by the verified SilentSuite installer or updater}"
 IMAGE_REPOSITORY = "ghcr.io/silent-suite/silentsuite-server"
 
@@ -34,7 +34,16 @@ REQUIRED_SERVER_ENVIRONMENT = {
     "ETEBASE_BOOTSTRAP_ADMIN_TOKEN",
     "ETEBASE_DISABLE_DJANGO_ADMIN",
     "TRUSTED_PROXY_IPS",
+    "ETEBASE_MAX_AUTH_REQUEST_BYTES",
+    "ETEBASE_MAX_REQUEST_BYTES",
 }
+
+# Operator-adjustable request-body limits and their documented defaults (bytes).
+REQUEST_LIMIT_DEFAULTS = {
+    "ETEBASE_MAX_AUTH_REQUEST_BYTES": "65536",
+    "ETEBASE_MAX_REQUEST_BYTES": "67108864",
+}
+CONFIGURATION_DOC = ROOT / "apps" / "docs" / "self-hosting" / "configuration.md"
 
 
 class StrictLoader(yaml.BaseLoader):
@@ -112,7 +121,41 @@ def test_advertised_security_controls_stay_plumbed_through():
     assert environment["TRUSTED_PROXY_IPS"] == "${TRUSTED_PROXY_IPS:-127.0.0.1}"
 
 
+def test_request_limits_plumbed_with_documented_defaults():
+    environment = COMPOSE_DOCUMENT["services"]["server"]["environment"]
+    for name, default in REQUEST_LIMIT_DEFAULTS.items():
+        assert environment.get(name) == f"${{{name}:-{default}}}", name
+
+
+def test_env_example_documents_request_limits():
+    text = ENV_EXAMPLE.read_text(encoding="utf-8")
+    for name, default in REQUEST_LIMIT_DEFAULTS.items():
+        assert re.search(rf"^{name}={default}$", text, re.MULTILINE), name
+
+
+def _request_limit_rows(text: str) -> list[str]:
+    """Only the request-limit rows of the configuration table."""
+    return [line for line in text.splitlines() if line.startswith("| `ETEBASE_MAX_")]
+
+
+def test_configuration_docs_document_request_limits():
+    text = CONFIGURATION_DOC.read_text(encoding="utf-8")
+    rows = _request_limit_rows(text)
+    assert rows, "the request-limit rows are missing"
+    for name, default in REQUEST_LIMIT_DEFAULTS.items():
+        assert any(row.startswith(f"| `{name}` | No | `{default}` |") for row in rows), name
+    recreate = [line for line in text.splitlines() if line.startswith("After changing a server runtime setting")]
+    assert len(recreate) == 1
+    for name in REQUEST_LIMIT_DEFAULTS:
+        assert f"`{name}`" in recreate[0], name
+    # Recovery guidance distinguishes the msgpack and billing JSON 413 responses.
+    assert "request_too_large" in text
+    assert "Request body too large" in text
+
+
 def test_server_port_stays_bound_to_host_loopback():
+    # install.sh trusts "docker-gateway" (the peer a host proxy arrives from
+    # through this port). That is only safe while the port is loopback-only.
     assert COMPOSE_DOCUMENT["services"]["server"]["ports"] == ["127.0.0.1:${SERVER_PORT:-3735}:3735"]
 
 
@@ -161,7 +204,7 @@ def test_postgres_runs_an_immutable_index_digest_not_a_tag():
 
     image = COMPOSE_DOCUMENT["services"]["postgres"]["image"]
     assert image == POSTGRES_IMAGE
-    assert "@sha256:" in image and ":16.9-alpine" not in image
+    assert "@sha256:" in image and ":16.16-alpine" not in image
     assert "${" not in image, "the database identity is fixed source, not release or env data"
 
 
@@ -189,10 +232,10 @@ def test_the_pinned_postgres_digest_is_traceable_to_its_source_tag():
     """The digest is unreadable on its own; the source comment is the provenance."""
 
     source = COMPOSE_SOURCE
-    assert "docker.io/library/postgres:16.9-alpine" in source
+    assert "docker.io/library/postgres:16.16-alpine" in source
     for child in (
-        "sha256:b441677c946de564fe88ae4245ba80fe84a69485b22bf560e9c7c3710cd5e21d",
-        "sha256:a833a42d2f60170d90d8fb46b99e80f29b083a173c85ffd1e7e366730dc5529c",
+        "sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1",
+        "sha256:40e58641410e030f5769096bca8372f68f243e1859c8ecdf11f227da390d514d",
     ):
         assert child in source, "both platform children stay recorded beside the index digest"
 

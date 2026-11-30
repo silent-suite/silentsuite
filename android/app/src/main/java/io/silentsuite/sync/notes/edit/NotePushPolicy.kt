@@ -41,6 +41,17 @@ internal object NotePushPolicy {
          * is the entry's failure, recorded as [FailureKind.TRANSIENT] with backoff (design 3.8).
          */
         RETRY_LATER,
+        /**
+         * A pending delete, and the server copy is deleted: by another client, or by an upload of ours that
+         * landed earlier. Done: the copy goes into the cache and the entry is dropped (design 3.4).
+         */
+        ALREADY_DELETED,
+        /**
+         * A pending delete, and another client changed the note since the revision the user saw. The edit made
+         * elsewhere wins: the server copy goes into the cache, the delete is dropped, the note shows again, and
+         * the notebook list says why ([DeleteNotDone.CHANGED_ELSEWHERE]; design 3.4).
+         */
+        RESTORE_SERVER_NOTE,
     }
 
     data class ServerCopy(val revision: String, val deleted: Boolean)
@@ -53,19 +64,104 @@ internal object NotePushPolicy {
      * server that answers every push with a 409 and a copy that is not ours would get a new note, a
      * notification and another push in every run; with it, the run that makes the note also holds it
      * (design 3.8). A copy of ours is handled as for any entry.
+     *
+     * A pending delete is never decided against a copy the user did not see: a copy that is not ours and not deleted
+     * restores the note, and only a copy of ours (an earlier upload of this device's text) is deleted over, by a
+     * rebase onto it. The mark of a note made from a conflict does not apply to a delete.
      */
     fun decide(entry: PendingEntry, landedRevision: String?, server: ServerCopy?): ConflictOutcome {
         require(entry.state != PendingEntry.State.HELD) { "held text is never pushed" }
         if (server == null) return ConflictOutcome.RETRY_LATER
         val ours = server.revision in entry.sent || server.revision == landedRevision
-        if (ours) return if (server.revision == entry.revision) ConflictOutcome.DONE else ConflictOutcome.REBASE
+        if (ours && server.revision == entry.revision) return ConflictOutcome.DONE
         return when (entry.state) {
             PendingEntry.State.UPSERT -> when {
+                ours -> ConflictOutcome.REBASE
                 entry.fromConflict -> ConflictOutcome.HOLD_REPEATED_CONFLICT
                 server.deleted -> ConflictOutcome.RECREATE_AS_NEW_NOTE
                 else -> ConflictOutcome.KEEP_BOTH
             }
+            PendingEntry.State.DELETE -> when {
+                server.deleted -> ConflictOutcome.ALREADY_DELETED
+                ours -> ConflictOutcome.REBASE
+                else -> ConflictOutcome.RESTORE_SERVER_NOTE
+            }
             PendingEntry.State.HELD -> error("unreachable")
+        }
+    }
+
+    /**
+     * Why a pending delete was dropped without deleting the note, for the notebook list's notice
+     * (NoteDeleteNotices). Stored by name, so a constant is never renamed.
+     */
+    enum class DeleteNotDone {
+        /** Another client changed the note since the revision the user saw ([ConflictOutcome.RESTORE_SERVER_NOTE]). */
+        CHANGED_ELSEWHERE,
+        /** The notebook is read-only for this account now, as a fetch of it confirmed. */
+        READ_ONLY,
+        /** The server refused the delete twice in a row with a 4xx about it. */
+        REJECTED,
+        /** The delete onto an earlier upload of ours could not be built on this device. */
+        NOT_BUILT,
+        /**
+         * A move's delete of the original ([PendingEntry.move]) met a change another client made to the original first: the
+         * original stays with that change, and the moved copy stays in the other notebook.
+         */
+        MOVED_CHANGED_ELSEWHERE,
+        /** A move's delete of the original was dropped for a reason that would drop a delete (read-only, rejected, not built): both stay. */
+        MOVED_ORIGINAL_KEPT,
+        /**
+         * A move's copy is not on the server where this account can see it (it never landed, or its notebook is deleted or gone
+         * for this account) and is no longer waiting: the move's delete was dropped, and the note shows in its old notebook again.
+         */
+        MOVE_NOT_DONE,
+        /** A move's copy was deleted on another device before the original's delete went: the original stays. */
+        MOVED_COPY_DELETED,
+        /**
+         * A move's copy is not on the server (it never landed, or was deleted on another device) after the original's delete
+         * was sent at least once ([PendingEntry.sent] holds the delete's revision): the delete was dropped, and the original
+         * may already be deleted on the server, since a send whose answer never came back may have landed.
+         */
+        MOVE_NOT_DONE_DELETE_SENT,
+        /**
+         * As [MOVED_ORIGINAL_KEPT], for a move's delete sent at least once and then dropped for a read-only notebook: the
+         * original may already be deleted on the server, since a send whose answer never came back may have landed.
+         */
+        MOVED_ORIGINAL_KEPT_DELETE_SENT,
+        /**
+         * A move's copy is not in a notebook this account can use (that notebook was deleted, or this account can no longer
+         * see it) and the copy's text is kept in holding on this device: the move's delete was dropped, the note shows in its
+         * old notebook as last synced, and the text it had in the copy, changes not synced before the move included, is in
+         * Unsynced text.
+         */
+        MOVE_NOT_DONE_TEXT_HELD,
+        /**
+         * As [MOVE_NOT_DONE_TEXT_HELD], after the original's delete was sent at least once: the original may already be deleted
+         * on the server, since a send whose answer never came back may have landed.
+         */
+        MOVE_NOT_DONE_TEXT_HELD_DELETE_SENT,
+    }
+
+    /**
+     * What the notebook list says about a pending delete dropped where an edit would have been held for [reason]
+     * (PendingNotesStore.hold), or null when it says nothing: the notebook was deleted or this account can no
+     * longer see it, so neither it nor the note shows. [moved]: the delete was a move's ([PendingEntry.move]). [sent]: it
+     * was sent at least once. Both as the store found the delete it dropped (PendingNotesStore.HoldOutcome); [sent]
+     * changes only a move's notice for a read-only notebook.
+     */
+    fun deleteNotDoneFor(reason: HeldReason, moved: Boolean = false, sent: Boolean = false): DeleteNotDone? = when (reason) {
+        HeldReason.NOTEBOOK_DELETED, HeldReason.LOST_ACCESS -> null
+        // For a move, every other reason gets the one notice: the original stays in its notebook, beside the copy. A
+        // read-only notebook can stop a delete sent before with no answer to it, and that send may have landed, so then
+        // the notice says the original may already be deleted. Every other reason follows a server answer to this delete
+        // that shows the original there: a 4xx, or a 409 whose copy is not our deleted one (a landed delete ends as done).
+        else -> if (moved) {
+            if (sent && reason == HeldReason.READ_ONLY) DeleteNotDone.MOVED_ORIGINAL_KEPT_DELETE_SENT
+            else DeleteNotDone.MOVED_ORIGINAL_KEPT
+        } else when (reason) {
+            HeldReason.READ_ONLY -> DeleteNotDone.READ_ONLY
+            HeldReason.REJECTED -> DeleteNotDone.REJECTED
+            else -> DeleteNotDone.NOT_BUILT
         }
     }
 
@@ -144,7 +240,8 @@ internal object NotePushPolicy {
 
     /**
      * Whether a notebook takes pushes: not deleted and not read-only. The push step applies the same rule
-     * through [EtebasePushRemote.notebook].
+     * through [EtebasePushRemote.notebook]; the Notes screens call this one (NotesOverlay, NotesLoader), so the
+     * notebook list, the note viewer and Unsynced text show what a run will do.
      */
     fun acceptsWrites(deleted: Boolean, readOnly: Boolean): Boolean = !deleted && !readOnly
 

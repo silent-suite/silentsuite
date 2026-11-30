@@ -17,14 +17,17 @@ import html as html_mod
 import http.server
 import json
 import logging
+import re
 import secrets
 import socket
+import sys
 import threading
 import urllib.parse
 import webbrowser
 from dataclasses import dataclass
 
 from etebase import Account, Client
+from etebase import etebase_python as _etebase_sdk
 
 from . import config
 from .accounts import store_authenticated_account
@@ -45,11 +48,61 @@ class AuthenticationError(Exception):
     """User-safe authentication failure for bridge login flows."""
 
 
+WRONG_CREDENTIALS_MESSAGE = "Wrong email or password."
+UNREACHABLE_MESSAGE = "Can't reach the server. Check your internet connection and try again."
+NOT_SILENTSUITE_MESSAGE = "This doesn't look like a SilentSuite server. Check the server URL."
+SIGN_IN_FAILED_MESSAGE = (
+    "Sign-in failed. Try again, or check the server URL in Advanced "
+    "if you use your own server."
+)
+
+# etebase 0.32 raises one exception type, ``etebase_python.Error``, and keeps
+# only a message: the server's ``detail``, or the SDK's fallback text. A 401 from
+# the login endpoints carries one of these details (an unknown account and a
+# wrong password stay indistinguishable); "Unauthorized" is the SDK's text for
+# a 401 without a readable detail.
+_WRONG_CREDENTIALS_DETAILS = frozenset(
+    {"User not found", "Wrong password for user.", "Unauthorized"}
+)
+# Connection, DNS, TLS and timeout failures carry reqwest's error text, which
+# starts with one of these. The two exact texts are the SDK's fallback for a
+# 5xx (gateway or server down) without a readable detail.
+_UNREACHABLE_PREFIXES = ("error sending request", "request or response body error")
+_UNREACHABLE_DETAILS = frozenset({"Temporary server error", "Server error"})
+# Replies that cannot come from a SilentSuite server: a 404 without detail, a
+# redirect, an HTTP error without an Etebase error body, or a body that does
+# not decode as msgpack (serde's decode error texts).
+_NOT_SILENTSUITE_DETAILS = frozenset({"NotFound", "Got a redirect - should never happen"})
+_NOT_SILENTSUITE_PREFIXES = (
+    "invalid type: ",
+    "invalid value: ",
+    "invalid length ",
+    "missing field ",
+    "unknown field ",
+    "unknown variant ",
+)
+
+
 def _auth_error_message(exc):
-    error_text = str(exc)
-    if any(marker in error_text for marker in ("401", "Unauthorized", "404", "Not Found")):
-        return "Invalid email or password."
-    return "Authentication failed. Check the server URL and try again."
+    """Map a login failure to a user-facing message.
+
+    Refused credentials, a network or server outage and a reply that is clearly
+    not from a SilentSuite server each get their own text. Anything else,
+    including server details the bridge does not know, gets a neutral one.
+    """
+    if isinstance(exc, _etebase_sdk.Error):
+        error_text = str(exc)
+        if error_text in _WRONG_CREDENTIALS_DETAILS:
+            return WRONG_CREDENTIALS_MESSAGE
+        if error_text in _UNREACHABLE_DETAILS or error_text.startswith(_UNREACHABLE_PREFIXES):
+            return UNREACHABLE_MESSAGE
+        if (
+            error_text in _NOT_SILENTSUITE_DETAILS
+            or error_text.startswith(_NOT_SILENTSUITE_PREFIXES)
+            or (error_text.startswith("HTTP error ") and error_text.endswith("Detail: 'null'"))
+        ):
+            return NOT_SILENTSUITE_MESSAGE
+    return SIGN_IN_FAILED_MESSAGE
 
 
 def authenticate_and_store_account(email, password, server_url=None):
@@ -201,7 +254,7 @@ AUTH_PAGE_HTML = """<!DOCTYPE html>
 
             <details style="margin-bottom:16px;">
                 <summary style="cursor:pointer;font-size:13px;color:#888;list-style:none;display:flex;align-items:center;gap:6px;">
-                    <span style="font-size:10px;color:#666;">&#9654;</span> Advanced
+                    <span style="font-size:10px;color:#888;">&#9654;</span> Advanced
                 </summary>
                 <div style="margin-top:10px;">
                     <label for="server_url">Server URL</label>
@@ -292,7 +345,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
         }
         .url-box label {
             font-size: 12px;
-            color: #666;
+            color: #888;
             display: block;
             margin-bottom: 2px;
         }
@@ -309,7 +362,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
         }
         .copy-btn:hover { background: #444; }
         .url-note {
-            color: #666;
+            color: #888;
             font-size: 12px;
             margin-top: 8px;
             font-style: italic;
@@ -383,7 +436,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
         summary::before {
             content: "\\25B6";
             font-size: 10px;
-            color: #666;
+            color: #888;
             transition: transform 0.2s;
         }
         details[open] summary::before { transform: rotate(90deg); }
@@ -446,7 +499,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
             <p class="url-note" style="color:#f59e0b;">This URL is for calendar/contact apps, not a web browser. Copy it into your app &mdash; opening it in a browser can expose your password in the address bar.</p>
             DASHBOARD_BOOKMARK
             <div class="next-step">
-                You're signed in. If you installed through PowerShell, this tab will switch to the bridge dashboard as soon as the installer starts it. Wait for the installer to say the bridge dashboard is reachable before adding the URL to your app.
+                You're signed in. This tab switches to the bridge dashboard as soon as the bridge is running. The PowerShell installer starts it for you. If you ran <code>--login</code> yourself, start the bridge now: on Windows with <code>silentsuite-bridge --background</code>, so it keeps running after you close the terminal; on macOS and Linux with <code>silentsuite-bridge</code>.
             </div>
             <p class="redirect-note" id="redirectNote">Waiting for the bridge dashboard...</p>
         </div>
@@ -588,7 +641,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                 }).catch(function() {
                     if (attempts >= maxAttempts) {
                         if (note) {
-                            note.textContent = 'Dashboard did not open automatically. Keep this tab as a reference and open ' + dashboardUrl + ' after the installer reports success.';
+                            note.textContent = 'The bridge is not running yet, so the dashboard did not open. Start the bridge (on Windows: silentsuite-bridge --background), then open ' + dashboardUrl + '. Keep this tab for the app URL above.';
                         }
                         return;
                     }
@@ -611,6 +664,26 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
     def _valid_csrf(provided, expected):
         return bool(provided) and bool(expected) and hmac.compare_digest(provided, expected)
 
+    def _expected_host(self):
+        host, port = self.server.server_address[:2]
+        return f"{host}:{port}"
+
+    def _trusted_request(self, state_changing=False):
+        """Accept only requests addressed to the exact loopback origin we bound.
+
+        A DNS-rebound name resolving to 127.0.0.1 still carries its own Host
+        header (and Origin on a POST), so checking both keeps another site
+        from reading this page or posting to it.
+        """
+        expected_host = self._expected_host()
+        if self.headers.get("Host") != expected_host:
+            return False
+        if state_changing:
+            origin = self.headers.get("Origin")
+            if origin is not None and origin != f"http://{expected_host}":
+                return False
+        return True
+
     def log_request(self, code="-", size="-"):
         method = self.command if self.command in {"GET", "POST"} else "OTHER"
         status = code if isinstance(code, int) else "unknown"
@@ -624,6 +697,9 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
         logger.debug("Auth server diagnostic suppressed")
 
     def do_GET(self):
+        if not self._trusted_request():
+            self.send_error(403)
+            return
         if self.path == "/" or self.path.startswith("/auth"):
             html = AUTH_PAGE_HTML.replace("SERVER_URL", html_mod.escape(config.ETEBASE_SERVER_URL))
             html = html.replace("CSRF_TOKEN", html_mod.escape(self.server.csrf_token))
@@ -710,6 +786,9 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
+        if not self._trusted_request(state_changing=True):
+            self.send_error(403)
+            return
         if self.path == "/auth":
             content_length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(content_length).decode()
@@ -748,7 +827,7 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
                 )
                 self._json_response(401, {
                     "success": False,
-                    "error": "Invalid email or password.",
+                    "error": str(exc),
                 })
                 return
             except Exception as exc:
@@ -801,11 +880,29 @@ def _find_free_port():
         return s.getsockname()[1]
 
 
+def _start_command():
+    if config.get_platform() == "windows":
+        if getattr(sys, "frozen", False):
+            # The download keeps its platform-specific name and is often not
+            # on PATH, so name the running executable (PowerShell syntax).
+            # PowerShell also ends a single-quoted string at U+2018-U+201B,
+            # so double those like the ASCII quote.
+            quoted = "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", sys.executable) + "'"
+            return f"& {quoted} --background"
+        return "silentsuite-bridge --background"
+    return "silentsuite-bridge"
+
+
 def browser_login(running_bridge=False):
     """Run the browser-based login flow.
 
     Starts a temporary HTTP server, opens the browser to the login page,
     and waits for the user to authenticate.
+
+    ``running_bridge`` is true when called from inside a running bridge (the
+    tray), which starts the account's sync itself. From the command line the
+    next step is printed: a bridge that is already running starts the new
+    account's worker on its next DAV request for it.
 
     Returns the authenticated email, or None if cancelled.
     """
@@ -852,8 +949,12 @@ def browser_login(running_bridge=False):
         if running_bridge:
             print(f"\n  Login successful! The bridge is already running.")
         else:
-            print(f"\n  Login successful! Now start the bridge daemon:")
-            print(f"    ./silentsuite-bridge")
+            print(
+                "\n  Login successful! If the bridge is already running, it starts "
+                "syncing this account the next time your calendar or contacts app connects."
+            )
+            print("  Otherwise start it with:")
+            print(f"    {_start_command()}")
         print()
         print("  Etebase server configured.")
         if config.is_dashboard_enabled():

@@ -9,12 +9,14 @@ package io.silentsuite.sync.ui
 
 import android.accounts.Account
 import android.accounts.AccountManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.CalendarContract
-import android.text.TextUtils
 import androidx.annotation.VisibleForTesting
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.EditTextPreference
@@ -25,20 +27,25 @@ import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.SwitchPreferenceCompat
 import at.bitfire.cert4android.CustomCertManager
 import at.bitfire.ical4android.TaskProvider.Companion.TASK_PROVIDERS
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.BuildConfig
+import io.silentsuite.sync.Constants
 import io.silentsuite.sync.InvalidAccountException
 import io.silentsuite.sync.R
+import io.silentsuite.sync.billing.BillingManager
+import io.silentsuite.sync.notes.NotesNetworkPolicy
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.syncadapter.SyncStatusStore
+import io.silentsuite.sync.ui.report.ProblemReport
+import io.silentsuite.sync.ui.report.ReportProblemActivity
 import io.silentsuite.sync.ui.settings.AppPreferences
 import io.silentsuite.sync.ui.settings.SettingsCategory
 import io.silentsuite.sync.ui.setup.ExactAccountRouting
 import io.silentsuite.sync.utils.HintManager
-import io.silentsuite.sync.utils.LanguageUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,6 +73,8 @@ class AppSettingsActivity : BaseActivity() {
         const val EXTRA_ACCOUNT = "account"
         const val EXTRA_CREATION_ID = "account_creation_id"
         const val EXTRA_CATEGORY = "settings_category"
+        /** Set by the account dashboard, so the Account Dashboard row returns to it instead of stacking another. */
+        internal const val EXTRA_FROM_DASHBOARD = "settings_from_dashboard"
         private const val STATE_ACCOUNT = "state_account"
         private const val STATE_CREATION_ID = "state_creation_id"
         private const val STATE_EXPLICIT_ACCOUNT = "state_explicit_account"
@@ -183,6 +192,9 @@ class AppSettingsActivity : BaseActivity() {
         return AccountRoute(exact, if (exact != null) creationId else null, false)
     }
 
+    internal val openedFromDashboard: Boolean
+        get() = intent.getBooleanExtra(EXTRA_FROM_DASHBOARD, false)
+
     internal fun exactSelectedAccount(): Account? {
         val exact = ExactAccountRouting.validate(selectedAccount, selectedCreationId, App.accountType,
             AccountManager.get(this))
@@ -279,8 +291,9 @@ class AppSettingsActivity : BaseActivity() {
                     true
                 }
             }
-            // For every store on this device, whatever the route: shown once the stores are read, while one holds
-            // anything or cannot be read.
+            // For every store on this device, whatever the route: shown once the stores and the removal section are
+            // read, while a store holds anything or cannot be read, or, with no store to show, while an account can't
+            // be removed or the accounts can't be read (UnsyncedNotesFragment.refreshHubRow).
             findPreference<Preference>(UNSYNCED_NOTES_KEY)?.apply {
                 isVisible = false
                 setOnPreferenceClickListener {
@@ -336,7 +349,8 @@ class AppSettingsActivity : BaseActivity() {
                 if (current.all { it.third.isNullOrEmpty() }) screen.addPreference(Preference(requireContext()).apply {
                     key = RECOVERY_NONE_KEY
                     setTitle(R.string.settings_recover_deleted_contacts_none)
-                    isEnabled = false
+                    // Not selectable rather than disabled, so the message keeps full contrast.
+                    isSelectable = false
                     isPersistent = false
                 })
             }
@@ -359,14 +373,15 @@ class AppSettingsActivity : BaseActivity() {
             return try {
                 val settings = AccountSettings(context, account)
                 val cache = io.silentsuite.sync.EtebaseLocalCache.getInstance(context, account.name)
-                val httpClient = io.silentsuite.sync.HttpClient.Builder(context).setForeground(true).build().okHttpClient
-                val colMgr = io.silentsuite.sync.EtebaseLocalCache.getEtebase(context, httpClient, settings).collectionManager
-                synchronized(cache) {
-                    cache.decodableCollectionList(colMgr, io.silentsuite.sync.Constants.ETEBASE_TYPE_ADDRESS_BOOK) { _, error ->
-                        // The binding's message can quote a decrypted value; log only the exception class.
-                        io.silentsuite.sync.log.Logger.log.warning("Skipping an address book that could not be decoded: ${error.javaClass.name}")
-                    }
-                }.map { RecoveryAddressBook(it.col.uid, it.meta.name.orEmpty()) }
+                io.silentsuite.sync.HttpClient.Builder(context).setForeground(true).build().use { httpClient ->
+                    val colMgr = io.silentsuite.sync.EtebaseLocalCache.getEtebase(context, httpClient.okHttpClient, settings).collectionManager
+                    synchronized(cache) {
+                        cache.decodableCollectionList(colMgr, io.silentsuite.sync.Constants.ETEBASE_TYPE_ADDRESS_BOOK) { _, error ->
+                            // The binding's message can quote a decrypted value; log only the exception class.
+                            io.silentsuite.sync.log.Logger.log.warning("Skipping an address book that could not be decoded: ${error.javaClass.name}")
+                        }
+                    }.map { RecoveryAddressBook(it.col.uid, it.meta.name.orEmpty()) }
+                }
             } catch (e: Exception) {
                 io.silentsuite.sync.log.Logger.log.warning("Could not list address books for recovery: ${e.javaClass.name}")
                 null
@@ -379,6 +394,15 @@ class AppSettingsActivity : BaseActivity() {
             get() = SettingsCategory.fromRoute(requireArguments().getString(ARG_CATEGORY))
         private val host: AppSettingsActivity get() = requireActivity() as AppSettingsActivity
         private lateinit var appPreferences: AppPreferences
+        /** The open "Remove saved network?" dialog, for the runtime tests. */
+        @VisibleForTesting internal var savedNetworkDialog: AlertDialog? = null
+
+        override fun onDestroyView() {
+            // A plain dialog does not survive recreation; close it rather than leak its window.
+            savedNetworkDialog?.dismiss()
+            savedNetworkDialog = null
+            super.onDestroyView()
+        }
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
             preferenceManager.sharedPreferencesName = AppPreferences.PREFERENCES_NAME
@@ -434,7 +458,23 @@ class AppSettingsActivity : BaseActivity() {
                 isEnabled = account != null
                 setOnPreferenceClickListener {
                     val exact = exactSelectedAccount() ?: return@setOnPreferenceClickListener false
-                    startActivity(AccountActivity.newIntent(requireContext(), exact, host.selectedCreationId!!))
+                    // Opened from this account's dashboard: go back to it rather than open a second one.
+                    if (host.openedFromDashboard) host.finish()
+                    else startActivity(AccountActivity.newIntent(requireContext(), exact, host.selectedCreationId!!))
+                    true
+                }
+            }
+            requirePreference<Preference>("manage_subscription").apply {
+                // Billing lives on the hosted web app; a self-hosted server has no subscription.
+                isVisible = account == null || !ProblemReport.isCustomServer(
+                    AccountManager.get(requireContext()).getUserData(account, AccountSettings.KEY_URI),
+                    Constants.serviceUrl.toString())
+                setOnPreferenceClickListener {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(BillingManager.BILLING_MANAGE_URL)))
+                    } catch (_: ActivityNotFoundException) {
+                        Snackbar.make(requireView(), R.string.dashboard_open_app_unavailable, Snackbar.LENGTH_LONG).show()
+                    }
                     true
                 }
             }
@@ -452,7 +492,9 @@ class AppSettingsActivity : BaseActivity() {
                     notesToggleEffectOverride?.invoke(appContext, exact, creationId, enabled) ?: run {
                         if (enabled) {
                             // A service that never synced would pull the dashboard to "First sync
-                            // pending", so enabling runs a Notes sync right away.
+                            // pending", so enabling asks for a Notes sync right away. The account's
+                            // Sync now network setting decides whether that run starts; a run it
+                            // refuses closes this request and records nothing.
                             val requestId = UUID.randomUUID().toString()
                             SyncStatusStore(appContext).recordRequested(exact, setOf(SyncStatusStore.Service.NOTES),
                                 requestId, System.currentTimeMillis())
@@ -463,6 +505,64 @@ class AppSettingsActivity : BaseActivity() {
                     }
                     true
                 }
+            }
+            notesNetworkPreference("notes_automatic_network", account, { it.automatic },
+                { m, a, v -> AccountSettings.writeNotesAutomaticNetwork(m, a, v) },
+                { if (it == NotesNetworkPolicy.Allowed.WIFI_ONLY) R.string.settings_notes_automatic_network_wifi
+                  else R.string.settings_notes_automatic_network_any })
+            notesNetworkPreference("notes_sync_now_network", account, { it.syncNow },
+                { m, a, v -> AccountSettings.writeNotesSyncNowNetwork(m, a, v) },
+                { if (it == NotesNetworkPolicy.Allowed.WIFI_ONLY) R.string.settings_notes_sync_now_network_wifi
+                  else R.string.settings_notes_sync_now_network_any })
+            requirePreference<SwitchPreferenceCompat>("birthdays_enabled").apply {
+                isEnabled = account != null
+                isChecked = account != null && AccountSettings.birthdaysEnabled(AccountManager.get(requireContext()), account)
+                setOnPreferenceChangeListener { _, value ->
+                    // Revalidate the retained generation immediately before the account-scoped write. Only the
+                    // opt-in is stored; turning it off leaves any Birthdays calendar on the server as it is.
+                    val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
+                    AccountSettings.writeBirthdaysEnabled(AccountManager.get(requireContext().applicationContext), exact, value as Boolean)
+                }
+            }
+            requirePreference<SwitchPreferenceCompat>("widgets_enabled").apply {
+                isEnabled = account != null
+                isChecked = account != null && AccountSettings.widgetsEnabled(AccountManager.get(requireContext()), account)
+                setOnPreferenceChangeListener { _, value ->
+                    val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
+                    val context = requireContext().applicationContext
+                    if (!AccountSettings.writeWidgetsEnabled(AccountManager.get(context), exact, value as Boolean))
+                        return@setOnPreferenceChangeListener false
+                    io.silentsuite.sync.widgets.WidgetSettings.applyComponentState(context)
+                    true
+                }
+            }
+        }
+
+        /** One of the two Notes network settings (design 3.6): never persisted by the preference, always written to the exact account. */
+        private fun notesNetworkPreference(
+            key: String,
+            account: Account?,
+            current: (NotesNetworkPolicy.Settings) -> NotesNetworkPolicy.Allowed,
+            write: (AccountManager, Account, NotesNetworkPolicy.Allowed) -> Boolean,
+            summaryOf: (NotesNetworkPolicy.Allowed) -> Int,
+        ) {
+            val preference = requirePreference<ListPreference>(key)
+            if (account == null) {
+                preference.isEnabled = false
+                return
+            }
+            val stored = current(AccountSettings.notesNetworkSettings(AccountManager.get(requireContext()), account))
+            preference.value = stored.name
+            preference.setSummary(summaryOf(stored))
+            preference.setOnPreferenceChangeListener { _, value ->
+                // Revalidate the retained generation immediately before the account-scoped write.
+                val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
+                val chosen = NotesNetworkPolicy.Allowed.values().firstOrNull { it.name == value }
+                    ?: return@setOnPreferenceChangeListener false
+                if (!write(AccountManager.get(requireContext().applicationContext), exact, chosen))
+                    return@setOnPreferenceChangeListener false
+                preference.setSummary(summaryOf(chosen))
+                true
             }
         }
 
@@ -504,16 +604,22 @@ class AppSettingsActivity : BaseActivity() {
                     }
                 }
             }
-            requirePreference<EditTextPreference>("sync_wifi_only_ssid").apply {
-                isEnabled = settings != null
-                if (settings != null) {
-                    text = settings.syncWifiOnlySSID
-                    updateSsidSummary(this, settings.syncWifiOnlySSID)
-                    setOnPreferenceChangeListener { _, value ->
-                        val ssid = (value as String).takeUnless { TextUtils.isEmpty(it) }
-                        if (!mutateExactAccount { it.syncWifiOnlySSID = ssid })
-                            return@setOnPreferenceChangeListener false
-                        updateSsidSummary(this, ssid)
+            // A saved network name can no longer be matched (#971): it is shown, explained and
+            // removable, and a new one cannot be entered.
+            requirePreference<Preference>("sync_wifi_only_ssid").apply {
+                val ssid = settings?.syncWifiOnlySSID
+                isVisible = ssid != null
+                if (ssid != null) {
+                    summary = getString(R.string.settings_sync_wifi_only_ssid_blocked, ssid)
+                    setOnPreferenceClickListener {
+                        savedNetworkDialog = MaterialAlertDialogBuilder(requireContext())
+                            .setTitle(R.string.settings_sync_wifi_only_ssid_remove_title)
+                            .setMessage(R.string.settings_sync_wifi_only_ssid_remove_message)
+                            .setPositiveButton(R.string.settings_sync_wifi_only_ssid_remove) { _, _ ->
+                                if (mutateExactAccount { it.syncWifiOnlySSID = null }) isVisible = false
+                            }
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .show()
                         true
                     }
                 }
@@ -533,11 +639,6 @@ class AppSettingsActivity : BaseActivity() {
                 preference.setSummary(R.string.settings_sync_summary_manually)
             else
                 preference.summary = getString(R.string.settings_sync_summary_periodically, preference.entry)
-        }
-
-        private fun updateSsidSummary(preference: EditTextPreference, ssid: String?) {
-            if (ssid == null) preference.setSummary(R.string.settings_sync_wifi_only_ssid_off)
-            else preference.summary = getString(R.string.settings_sync_wifi_only_ssid_on, ssid)
         }
 
         private fun setupNotifications() {
@@ -597,6 +698,10 @@ class AppSettingsActivity : BaseActivity() {
         }
 
         private fun setupHelp() {
+            requirePreference<Preference>("report_problem").setOnPreferenceClickListener {
+                startActivity(ReportProblemActivity.newIntent(requireContext()))
+                true
+            }
             requirePreference<Preference>("settings_category_advanced").setOnPreferenceClickListener {
                 host.showCategory(SettingsCategory.ADVANCED)
                 true
@@ -668,28 +773,8 @@ class AppSettingsActivity : BaseActivity() {
                 true
             }
             requirePreference<Preference>("show_debug_info").setOnPreferenceClickListener {
-                startActivity(DebugInfoActivity.newIntent(requireContext(), AppSettingsActivity::class.java.name))
+                startActivity(DebugInfoActivity.newIntent(requireContext()))
                 true
-            }
-            initLanguagePreference()
-        }
-
-        private fun initLanguagePreference() {
-            val preference = requirePreference<ListPreference>("select_language")
-            lifecycleScope.launch {
-                val locales = withContext(Dispatchers.IO) { LanguageUtils.getAppLanguages(requireContext()) }
-                preference.entries = locales.displayNames
-                preference.entryValues = locales.localeData
-                preference.value = appPreferences.forcedLanguage
-                preference.setOnPreferenceChangeListener { current, value ->
-                    if (value.toString() == (current as ListPreference).value) return@setOnPreferenceChangeListener true
-                    appPreferences.forcedLanguage = value.toString()
-                    LanguageUtils.setLanguage(requireContext(), value.toString())
-                    startActivity(Intent(requireContext(), AccountsActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
-                    })
-                    false
-                }
             }
         }
 
