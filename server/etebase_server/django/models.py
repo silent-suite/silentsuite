@@ -15,11 +15,12 @@
 import hashlib
 import typing as t
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from django.conf import settings
 from django.core.validators import RegexValidator
-from django.db import models, transaction
+from django.db import connection, models, transaction
 from django.db.models import Max, Value as Val
 from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
@@ -153,6 +154,23 @@ class Stoken(models.Model):
     objects: models.manager.BaseManager["Stoken"]
 
 
+@contextmanager
+def stoken_write_transaction():
+    """Serialize Stoken allocation through commit so sync cursors can advance safely."""
+    postgres = connection.vendor == "postgresql"
+    if postgres and (connection.in_atomic_block or not connection.get_autocommit()):
+        raise RuntimeError("Stoken writes require an outermost transaction on PostgreSQL")
+
+    with transaction.atomic():
+        if postgres:
+            with connection.cursor() as cursor:
+                # Acquire this before any write or row lock. The two-int key
+                # (ETEB, SYNC) is in a separate key space from login-name locks.
+                # IDs must come from the sequence in order (CACHE 1).
+                cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [0x45544542, 0x53594E43])
+        yield
+
+
 class BillingLinkProof(models.Model):
     """One-time, opaque link from an authenticated Etebase account to Billing.
 
@@ -251,7 +269,7 @@ class CollectionMember(models.Model):
         return "{} {}".format(self.collection.uid, self.user)
 
     def revoke(self):
-        with transaction.atomic():
+        with stoken_write_transaction():
             Collection.objects.select_for_update().get(pk=self.collection_id)
             CollectionInvitation.objects.filter(user=self.user, fromMember__collection_id=self.collection_id).delete()
             CollectionMemberRemoved.objects.update_or_create(

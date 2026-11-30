@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from .platform import PlatformMapping
-from .types import CheckResult, Platform, ReleaseInfo, UpdateStatus
+from .types import CheckResult, HttpError, Platform, ReleaseInfo, UpdateStatus
 
 if TYPE_CHECKING:
     from .http import SilentSuiteHttpAdapter
@@ -113,6 +113,34 @@ def _parse_numeric_parts(s: str) -> list[int]:
     return [int(p) for p in parts]
 
 
+_FETCH_FAILURE_MESSAGES = {
+    "tls_verify": (
+        "Could not fetch release information: the TLS certificate of "
+        "api.github.com could not be verified. Check that the system CA "
+        "certificates are installed."
+    ),
+    "tls": "Could not fetch release information: a secure connection to api.github.com could not be set up.",
+    "network": "Could not fetch release information: api.github.com could not be reached.",
+    "timeout": "Could not fetch release information: api.github.com did not answer in time.",
+    "rate_limited": (
+        "Could not fetch release information: GitHub's API rate limit for "
+        "this network is used up. Try again later."
+    ),
+    "invalid_response": "Could not fetch release information: GitHub sent an unexpected response.",
+}
+
+
+def _fetch_failure_message(exc: Exception) -> str:
+    """Return a fixed message for a failed release fetch, never raw text."""
+    if isinstance(exc, HttpError):
+        message = _FETCH_FAILURE_MESSAGES.get(exc.reason)
+        if message is not None:
+            return message
+        if exc.reason == "http_status" and isinstance(exc.status, int):
+            return f"Could not fetch release information: GitHub answered HTTP {exc.status}."
+    return "Could not fetch release information."
+
+
 def check_for_update(
     *,
     http: SilentSuiteHttpAdapter,
@@ -139,11 +167,11 @@ def check_for_update(
     # Fetch releases
     try:
         releases = http.fetch_releases()
-    except Exception:
+    except Exception as exc:
         return CheckResult(
             status=UpdateStatus.FAILURE,
             current_version=current_version,
-            error_message="Could not fetch release information.",
+            error_message=_fetch_failure_message(exc),
         )
 
     # Find the newest non-draft release with compatible assets.

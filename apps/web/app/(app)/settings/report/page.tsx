@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { Button, Input, buttonVariants } from '@silentsuite/ui'
+import { Button, Input } from '@silentsuite/ui'
+import { accessActivityLog, type ActivityOwner } from '@/app/lib/data-cache'
+import { activityOwner } from '@/app/lib/sync-activity'
+import { type ActivityLog } from '@/app/lib/activity-log'
 import { DISPLAY_VERSION } from '@/app/lib/constants'
 import { isCustomServer, isSelfHosted } from '@/app/lib/self-hosted'
 import { readRestoreDiagnostics } from '@/app/lib/sync-restore-diagnostics'
@@ -64,6 +67,14 @@ export default function ReportProblemPage() {
   const [contactEmail, setContactEmail] = useState('')
   const [includeDiagnostics, setIncludeDiagnostics] = useState(true)
   const [diagnostics, setDiagnostics] = useState<WebDiagnostics | null>(null)
+  const [activity, setActivity] = useState<{ owner: ActivityOwner; log: ActivityLog } | null>(null)
+  const [includeActivity, setIncludeActivity] = useState(false)
+  const [activityStatus, setActivityStatus] = useState<'loading' | 'ready' | 'unavailable' | 'clearing' | 'cleared' | 'clearFailed'>('loading')
+  const accountFingerprint = useEtebaseStore(s => s.accountFingerprint)
+  const initialized = useEtebaseStore(s => s.isInitialized)
+  const guided = useRef(false)
+  const formOwner = useRef<ActivityOwner | null>(null)
+  const loadedOwner = useRef<ActivityOwner | null>(null)
   const [sendState, setSendState] = useState<SendState>('editing')
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const sendStarted = useRef(false)
@@ -72,7 +83,51 @@ export default function ReportProblemPage() {
   // Collected after mount because the stores and storage exist only in the browser.
   useEffect(() => {
     setDiagnostics(collectDiagnostics())
+    const reason = new URLSearchParams(window.location.search).get('reason')
+    if (reason === 'sync' || reason === 'domain') {
+      guided.current = true
+      setSummary(t(reason === 'sync' ? 'summarySync' : 'summaryDomain'))
+    }
+    // A locale change must not replace the user's edited summary.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (loadedOwner.current?.isCurrent()) return
+    let active = true
+    const owner = activityOwner()
+    setActivity(null)
+    setIncludeActivity(false)
+    if (!owner) {
+      setActivityStatus('unavailable')
+      return
+    }
+    formOwner.current ??= owner
+    setActivityStatus('loading')
+    void accessActivityLog(owner).then(log => {
+      if (!active || !owner.isCurrent()) return
+      loadedOwner.current = owner
+      setActivity({ owner, log })
+      setIncludeActivity(guided.current && log.entries.length > 0)
+      guided.current = false
+      setActivityStatus('ready')
+    }).catch(() => { if (active) setActivityStatus('unavailable') })
+    return () => { active = false }
+  }, [accountFingerprint, initialized])
+
+  const clearActivity = async () => {
+    if (!activity || !activity.owner.isCurrent()) return
+    setActivityStatus('clearing')
+    try {
+      const log = await accessActivityLog(activity.owner, 'clear')
+      if (!activity.owner.isCurrent()) return
+      setActivity({ owner: activity.owner, log })
+      setIncludeActivity(false)
+      setActivityStatus('cleared')
+    } catch {
+      if (activity.owner.isCurrent()) setActivityStatus('clearFailed')
+    }
+  }
 
   const setInclude = (on: boolean) => {
     setIncludeDiagnostics(on)
@@ -80,20 +135,33 @@ export default function ReportProblemPage() {
   }
 
   const report = useMemo(
-    () => buildProblemReport({ kind, summary, description, contactEmail, diagnostics: includeDiagnostics ? diagnostics : null }),
-    [kind, summary, description, contactEmail, includeDiagnostics, diagnostics],
+    () => buildProblemReport({ kind, summary, description, contactEmail, activityLog: includeActivity ? activity?.log : null, diagnostics: includeDiagnostics ? diagnostics : null }),
+    [kind, summary, description, contactEmail, includeDiagnostics, diagnostics, activity, includeActivity],
   )
   // Before the mount effect runs, nothing can be sent, emailed or copied.
-  const ready = report.ok && (!includeDiagnostics || diagnostics !== null)
+  const ready = report.ok && activityStatus !== 'loading' && activityStatus !== 'clearing' && (!includeDiagnostics || diagnostics !== null)
   const locked = sendState !== 'editing'
 
   const chooseKind = (next: ReportKind) => {
     setKind(next)
+    if (next === 'feature') {
+      guided.current = false
+      setIncludeActivity(false)
+    }
     setInclude(next === 'problem')
   }
 
+  const canShare = () => {
+    if (!ready) return false
+    if (!formOwner.current || formOwner.current.isCurrent()) return true
+    setActivity(null)
+    setIncludeActivity(false)
+    setActivityStatus('unavailable')
+    return false
+  }
+
   const send = async () => {
-    if (!ready || sendStarted.current) return
+    if (!canShare() || !report.ok || sendStarted.current) return
     // One request per report: no automatic retries, and no second Send after an unknown outcome.
     sendStarted.current = true
     setSendState('sending')
@@ -118,7 +186,7 @@ export default function ReportProblemPage() {
   }
 
   const copy = async () => {
-    if (!ready || !report.ok) return
+    if (!canShare() || !report.ok) return
     try {
       if (!navigator.clipboard) throw new Error('Clipboard API unavailable')
       await navigator.clipboard.writeText(formatReportText(report.payload))
@@ -146,16 +214,12 @@ export default function ReportProblemPage() {
 
   const emailAndCopy = (
     <>
-      <a
-        href={ready && report.ok ? reportMailtoHref(report.payload) : undefined}
-        aria-disabled={!ready}
-        onClick={(event) => {
-          if (!ready) event.preventDefault()
-        }}
-        className={`${buttonVariants({ variant: 'secondary', size: 'sm' })} max-md:min-h-[44px] ${ready ? '' : 'pointer-events-none opacity-50'}`}
-      >
+      <Button type="button" variant="secondary" size="sm" className="max-md:min-h-[44px]" disabled={!ready}
+        onClick={() => {
+          if (canShare() && report.ok) window.location.assign(reportMailtoHref(report.payload))
+        }}>
         {t('emailInstead')}
-      </a>
+      </Button>
       <Button type="button" variant="secondary" size="sm" className="max-md:min-h-[44px]" disabled={!ready} onClick={copy}>
         {copyStatus === 'copied' ? t('copied') : copyStatus === 'failed' ? t('copyFailed') : t('copy')}
       </Button>
@@ -228,7 +292,7 @@ export default function ReportProblemPage() {
             aria-invalid={emailError ? true : undefined}
             className="text-[rgb(var(--foreground))]"
           />
-          <p className="text-xs text-[rgb(var(--muted))]">{emailError ?? t('emailHint')}</p>
+          <p className="text-xs text-[rgb(var(--muted))]">{emailError ?? t(contactEmail ? 'replyIncluded' : 'emailHint')}</p>
         </div>
 
         <div className="space-y-2">
@@ -254,6 +318,29 @@ export default function ReportProblemPage() {
             </div>
           )}
         </div>
+        <div className="space-y-2">
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" checked={includeActivity}
+              disabled={!activity?.log.entries.length || activityStatus === 'clearing'}
+              onChange={event => setIncludeActivity(event.target.checked)} />
+            {t('includeActivity', { count: activity?.log.entries.length ?? 0 })}
+          </label>
+          <p className="text-xs">{t('timestampHint')}</p>
+          {includeActivity && activity && (
+            <div>
+              <p id="activity-preview-label" className="text-xs">{t('activityPreview')}</p>
+              <pre aria-labelledby="activity-preview-label" className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">
+                {JSON.stringify(activity.log, null, 2)}
+              </pre>
+            </div>
+          )}
+          <Button type="button" size="sm" variant="secondary" onClick={clearActivity}
+            disabled={!activity?.log.entries.length || activityStatus === 'clearing'}>{t('clearLog')}</Button>
+          {activityStatus === 'unavailable' && <p role="status">{t('logUnavailable')}</p>}
+          {activityStatus === 'cleared' && <p role="status">{t('logCleared')}</p>}
+          {activityStatus === 'clearFailed' && <p role="alert">{t('logClearFailed')}</p>}
+        </div>
+        {errors.body && <p role="alert">{t('reportTooLarge')}</p>}
       </fieldset>
 
       <p className="text-xs text-[rgb(var(--muted))]">

@@ -52,6 +52,8 @@ export interface VCard {
    *  `true` is meaningful; absence means a date. */
   bdayIsText?: boolean;
   photo?: string;
+  /** Unfolded PHOTO whose value exceeds the display limit. */
+  photoSourceLine?: string;
   /** `photo` was declared `VALUE=URI`/`VALUE=URL`, so it is written back as a
    *  link even when it looks like base64. Only `true` is meaningful. */
   photoIsUri?: boolean;
@@ -76,8 +78,8 @@ const OWNED_PROPERTIES = new Set([
 ]);
 /** Properties whose grouped X-ABLabel the model consumes. */
 const LABELED_PROPERTIES = new Set(['TEL', 'EMAIL', 'ADR']);
-/** Same bound as PHOTO. */
 const MAX_RETAINED_LINE = 1_000_000;
+const MAX_DISPLAY_PHOTO = 1_000_000;
 
 // ── Escaping ──
 
@@ -450,10 +452,14 @@ function normalizeTelephoneValue(value: string): string {
  *  could alter card framing, owned fields or folding on re-parse. */
 function isRetainable(line: string, prop: ParsedProperty, consumedLabelGroups: Set<string>): boolean {
   if (line.length > MAX_RETAINED_LINE) return false;
-  // TAB is the only control character allowed; a lone CR could split the line elsewhere.
-  if (/[\u0000-\u0008\u000a-\u001f\u007f]/.test(line)) return false;
   if (OWNED_PROPERTIES.has(prop.name)) return false;
   if (prop.name === 'X-ABLABEL' && prop.group && consumedLabelGroups.has(prop.group)) return false;
+  return isSafeLogicalLine(line, prop);
+}
+
+function isSafeLogicalLine(line: string, prop: ParsedProperty): boolean {
+  // TAB is the only control character allowed; a lone CR could split the line elsewhere.
+  if (/[\u0000-\u0008\u000a-\u001f\u007f]/.test(line)) return false;
   const colonIdx = findPropertyColon(line);
   if (colonIdx === line.length) return false;
   const left = line.slice(0, colonIdx);
@@ -708,10 +714,11 @@ export function parseVCard(vcardStr: string, options: { strictTextEncoding?: boo
         break;
       case 'PHOTO': {
         const val = prop.value;
-        // Skip oversized photos (base64 > 1MB ≈ 750KB image)
         delete vcard.photoIsUri;
-        if (val.length > 1_000_000) {
+        delete vcard.photoSourceLine;
+        if (val.length > MAX_DISPLAY_PHOTO) {
           vcard.photo = undefined;
+          if (isSafeLogicalLine(line, prop)) vcard.photoSourceLine = line;
           break;
         }
         const valueType = (prop.params['VALUE'] ?? '').toUpperCase();
@@ -880,6 +887,12 @@ export function generateVCard(vcard: VCard): string {
     } else {
       // Not base64 (file:, cid:, a relative path): claiming ENCODING=b would make the card unreadable.
       lines.push(foldLine(`PHOTO;VALUE=URI:${vcard.photo}`));
+    }
+  } else if (vcard.photoSourceLine) {
+    const line = vcard.photoSourceLine;
+    const prop = parseProperty(line);
+    if (prop.name === 'PHOTO' && prop.value.length > MAX_DISPLAY_PHOTO && isSafeLogicalLine(line, prop)) {
+      lines.push(foldRetainedLine(line));
     }
   }
   if (vcard.rev) lines.push(foldLine(`REV:${vcard.rev}`));

@@ -79,6 +79,7 @@ describe('NotificationProvider schedules zone-correct alarms for a UTC-anchored 
     postMessage.mockReset()
     showNotification.mockReset().mockResolvedValue(undefined)
     notificationConstructed.mockReset()
+    FakeNotification.permission = 'granted'
     Object.defineProperty(window, 'Notification', { configurable: true, writable: true, value: FakeNotification })
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
@@ -290,4 +291,112 @@ describe('NotificationProvider schedules zone-correct alarms for a UTC-anchored 
     view.unmount()
   })
 
+
+  const hour = 60 * 60 * 1000
+  function visible() {
+    expect(document.visibilityState).toBe('visible')
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  }
+
+  it('brings a reminder into the foreground window without an event change or worker', async () => {
+    Reflect.deleteProperty(navigator, 'serviceWorker')
+    vi.setSystemTime(new Date('2026-03-08T16:45:00Z'))
+    const view = render(<NotificationProvider>{null}</NotificationProvider>)
+    await act(async () => { await vi.advanceTimersByTimeAsync(25 * hour - 1) })
+    expect(notificationConstructed).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(notificationConstructed).toHaveBeenCalledTimes(1)
+    visible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(hour) })
+    expect(notificationConstructed).toHaveBeenCalledTimes(1)
+    view.unmount()
+  })
+
+  it.each(['unchanged', 'cancelled', 'renamed'] as const)(
+    'rechecks a queued overdue callback for an occurrence that is %s',
+    async (change) => {
+      Reflect.deleteProperty(navigator, 'serviceWorker')
+      vi.setSystemTime(new Date('2026-03-09T17:30:00Z'))
+      const timeout = vi.spyOn(globalThis, 'setTimeout')
+      try {
+        const view = render(<NotificationProvider>{null}</NotificationProvider>)
+        const callback = timeout.mock.calls.find(([, delay]) => delay === 15 * 60 * 1000)?.[0]
+        expect(callback).toBeTypeOf('function')
+        vi.setSystemTime(new Date('2026-03-09T17:45:01Z'))
+        if (change === 'cancelled') {
+          state.events = [{ ...state.events[0]!, exceptions: [...state.events[0]!.exceptions, new Date('2026-03-09T18:00:00Z')] }]
+        } else if (change === 'renamed') {
+          state.events = [{ ...state.events[0]!, title: 'Updated occurrence title' }]
+        }
+        if (change !== 'unchanged') view.rerender(<NotificationProvider>{null}</NotificationProvider>)
+        visible()
+        await act(async () => {
+          if (typeof callback === 'function') callback()
+          await vi.advanceTimersByTimeAsync(1)
+        })
+        expect(notificationConstructed).toHaveBeenCalledTimes(change === 'cancelled' ? 0 : 1)
+        if (change === 'renamed') {
+          expect(notificationConstructed).toHaveBeenCalledWith(
+            'Event in 15 minutes',
+            expect.objectContaining({ body: expect.stringContaining('Updated occurrence title') }),
+          )
+        }
+        visible()
+        await act(async () => { await vi.advanceTimersByTimeAsync(hour) })
+        expect(notificationConstructed).toHaveBeenCalledTimes(change === 'cancelled' ? 0 : 1)
+        view.unmount()
+      } finally {
+        timeout.mockRestore()
+      }
+    },
+  )
+
+  it('replaces a pending end-relative callback when the event end changes', async () => {
+    Reflect.deleteProperty(navigator, 'serviceWorker')
+    vi.setSystemTime(new Date('2026-03-09T17:45:00Z'))
+    state.events = [deserializeCalendarEvent(SERIES_ICS.replace('TRIGGER:', 'TRIGGER;RELATED=END:'))]
+    const timeout = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      const view = render(<NotificationProvider>{null}</NotificationProvider>)
+      const oldCallback = timeout.mock.calls.find(([, delay]) => delay === hour)?.[0]
+      expect(oldCallback).toBeTypeOf('function')
+      state.events = [{ ...state.events[0]!, endDate: new Date(state.events[0]!.endDate.getTime() + hour) }]
+      view.rerender(<NotificationProvider>{null}</NotificationProvider>)
+      if (typeof oldCallback === 'function') oldCallback()
+      await act(async () => { await vi.advanceTimersByTimeAsync(2 * hour - 1) })
+      expect(notificationConstructed).not.toHaveBeenCalled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(notificationConstructed).toHaveBeenCalledTimes(1)
+      view.unmount()
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
+  it('refreshes the worker horizon and stops scheduling when permission is revoked', async () => {
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'))
+    const register = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { controller: { postMessage }, ready: Promise.resolve({ showNotification, periodicSync: { register } }) },
+    })
+    const view = render(<NotificationProvider>{null}</NotificationProvider>)
+    await flushAsync()
+    expect(register).toHaveBeenCalledTimes(1)
+    expect(scheduleMessages().at(-1)?.some((a) => a.triggerAt === ms('2026-03-23T17:45:00Z'))).toBe(false)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(6 * hour) })
+    expect(scheduleMessages().at(-1)?.some((a) => a.triggerAt === ms('2026-03-23T17:45:00Z'))).toBe(true)
+    expect(register).toHaveBeenCalledTimes(1)
+    showNotification.mockClear()
+    FakeNotification.permission = 'denied'
+    visible()
+    expect(vi.getTimerCount()).toBe(0)
+    const messageCount = scheduleMessages().length
+    visible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(24 * hour) })
+    expect(scheduleMessages()).toHaveLength(messageCount)
+    expect(showNotification).not.toHaveBeenCalled()
+    view.unmount()
+  })
 })

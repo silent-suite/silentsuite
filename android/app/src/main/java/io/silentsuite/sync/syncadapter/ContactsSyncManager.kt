@@ -28,6 +28,7 @@ import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.R
 import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.model.CollectionInfo
+import io.silentsuite.sync.resource.isPendingUpload
 import io.silentsuite.sync.resource.LocalAddress
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.resource.LocalContact
@@ -152,6 +153,9 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
             LocalGroup.applyPendingMemberships(localAddressBook(), keepLocalChanges = true)
         }
         propagateLabelGroupEdits()
+        // Membership-only edits queue their groups for this batch, before findDirty takes its snapshot.
+        if (!discardsLocalChanges())
+            markGroupsWithChangedMembers()
         super.prepareLocal()
     }
 
@@ -178,6 +182,23 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
     override fun prepareDirty() {
         super.prepareDirty()
 
+        if (discardsLocalChanges())
+            markGroupsWithChangedMembers()
+
+        // A replay withholds groups the server may already know until their server members are merged,
+        // so an incomplete local member list is never uploaded; groups without a filename upload as usual.
+        // A filename, not an eTag, marks them: an upload whose dirty flag could not be cleared afterwards
+        // leaves the filename without an eTag. A filename assigned before a failed upload only defers
+        // that group's creation to the next ordinary run.
+        if (keepsLocalEditsOfThisRun)
+            localDirty = localDirty.filterNot { it is LocalGroup && it.fileName != null }
+
+        // A held edit keeps its dirty flag but is not uploaded until its labels have a safe basis.
+        if (heldIds.isNotEmpty())
+            localDirty = localDirty.filterNot { it is LocalContact && it.id?.let { id -> id in heldIds } == true }
+    }
+
+    private fun markGroupsWithChangedMembers() {
         val addressBook = localAddressBook()
 
         /* groups as separate VCards: there are group contacts and individual contacts */
@@ -201,18 +222,6 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
 
         }
         batch.commit()
-
-        // A replay withholds groups the server may already know until their server members are merged,
-        // so an incomplete local member list is never uploaded; groups without a filename upload as usual.
-        // A filename, not an eTag, marks them: an upload whose dirty flag could not be cleared afterwards
-        // leaves the filename without an eTag. A filename assigned before a failed upload only defers
-        // that group's creation to the next ordinary run.
-        if (keepsLocalEditsOfThisRun)
-            localDirty = localDirty.filterNot { it is LocalGroup && it.fileName != null }
-
-        // A held edit keeps its dirty flag but is not uploaded until its labels have a safe basis.
-        if (heldIds.isNotEmpty())
-            localDirty = localDirty.filterNot { it is LocalContact && it.id?.let { id -> id in heldIds } == true }
     }
 
     /**
@@ -291,7 +300,7 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         val cursor = addressBook.provider!!.query(addressBook.syncAdapterURI(ContactsContract.RawContacts.CONTENT_URI),
                 arrayOf(ContactsContract.RawContacts._ID, at.bitfire.vcard4android.AndroidContact.COLUMN_FILENAME,
                         at.bitfire.vcard4android.AndroidContact.COLUMN_ETAG, ContactsContract.RawContacts.DIRTY,
-                        LocalContact.COLUMN_CATEGORIES),
+                        LocalContact.COLUMN_CATEGORIES, LocalContact.COLUMN_UPLOAD),
                 "${ContactsContract.RawContacts.DELETED}=0 AND " +
                         "(${LocalContact.COLUMN_CATEGORIES} IS NULL OR ${LocalContact.COLUMN_CATEGORIES}=?)",
                 arrayOf(LocalContact.CATEGORIES_RELEASED), null)
@@ -299,7 +308,7 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         cursor.use {
             while (it.moveToNext())
                 candidates += Candidate(it.getLong(0), it.getString(1), it.getString(2),
-                        !it.isNull(3) && it.getInt(3) != 0, it.getString(4) == LocalContact.CATEGORIES_RELEASED)
+                        isPendingUpload(it.getInt(3) != 0, it.getString(5)), it.getString(4) == LocalContact.CATEGORIES_RELEASED)
         }
 
         var recovered = 0
@@ -388,15 +397,13 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
     }
 
     private fun isDirty(local: LocalAddress): Boolean {
+        if (local is LocalContact)
+            return local.hasPendingUpload()
+        if (local !is LocalGroup)
+            return false
         val addressBook = localAddressBook()
-        val (uri, column) = when (local) {
-            is LocalContact -> ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, local.id ?: return false) to
-                ContactsContract.RawContacts.DIRTY
-            is LocalGroup -> ContentUris.withAppendedId(ContactsContract.Groups.CONTENT_URI, local.id ?: return false) to
-                ContactsContract.Groups.DIRTY
-            else -> return false
-        }
-        return addressBook.provider!!.query(addressBook.syncAdapterURI(uri), arrayOf(column), null, null, null)?.use { cursor ->
+        val uri = ContentUris.withAppendedId(ContactsContract.Groups.CONTENT_URI, local.id ?: return false)
+        return addressBook.provider!!.query(addressBook.syncAdapterURI(uri), arrayOf(ContactsContract.Groups.DIRTY), null, null, null)?.use { cursor ->
             cursor.moveToNext() && cursor.getInt(0) != 0
         } ?: false
     }
@@ -482,7 +489,12 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
                 listedUnusableIds += local.id!!
         }
 
-        if (local != null && !item.isDeleted && keepsLocalEditsOfThisRun && isDirty(local)) {
+        // An upload that skipped listing can echo on a later run. Reapplying that contact
+        // revision would clear the DIRTY flag that also queues its group membership changes.
+        if (local != null && !item.isDeleted &&
+                (keepsLocalEditsOfThisRun ||
+                        local is LocalContact && !discardsLocalChanges() && local.eTag == item.etag) &&
+                isDirty(local)) {
             Logger.log.info("Keeping a local change made during this listing for the next upload")
             // A locally edited group still takes the server's member list as its merge baseline.
             if (local is LocalGroup)

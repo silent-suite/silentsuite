@@ -150,9 +150,11 @@ def test_capped_quarantine_from_older_release_recovers(tmp_path, monkeypatch):
         remote.queue_item_page(
             _replacement("contact-a-again.vcf"), stoken="items-again"
         )
-        for _cycle in range(DAV_UNRESOLVED_RETRY_LIMIT + 1):
+        for _cycle in range(DAV_UNRESOLVED_RETRY_LIMIT):
             with pytest.raises(DavUnresolvedItemsError):
                 service.sync()
+        # Frozen at the cap, the item no longer fails the cycle.
+        service.sync()
     (capped,) = list(models.DavUnresolvedItem.select())
     assert capped.remote_uid == "remote-a-new"
     assert capped.attempts >= DAV_UNRESOLVED_RETRY_LIMIT

@@ -7,6 +7,7 @@ import { CalendarListPanel } from './CalendarListPanel'
 import { TaskListPanel } from './TaskListPanel'
 import { ContactListPanel } from './ContactListPanel'
 import { NotebookListPanel } from './NotebookListPanel'
+import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 
 export type MobileCollectionType = 'calendar' | 'tasks' | 'contacts' | 'notes'
 
@@ -44,6 +45,7 @@ function focusableIn(sheet: HTMLElement) {
 }
 
 export function MobileCollectionSheet({ type, open, onClose }: MobileCollectionSheetProps) {
+  useAndroidOverlayBack(type === 'calendar' && open, onClose)
   const sheetRef = useRef<HTMLDivElement>(null)
   const restoreRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)

@@ -350,8 +350,8 @@ export function toVEvent(event: CalendarEvent): string {
         ? event.exceptions.map((d, i) => (exdateUtc[i] ? formatICalDateTime(d) : formatTimed(d)))
         : undefined,
     exdateParams:
-      event.exceptions.length > 0 && tzid
-        ? { TZID: tzid }
+      event.exceptions.length > 0
+        ? event.allDay ? { VALUE: 'DATE' } : tzid ? { TZID: tzid } : undefined
         : undefined,
     exdateTzids: anyExdateUtc ? exdateUtc.map((utc) => (utc ? undefined : tzid)) : undefined,
     valarms: event.alarms.length > 0 ? event.alarms : undefined,
@@ -410,7 +410,12 @@ function readVEvent(veventStr: string): CalendarEvent {
     : null;
   const endParsed = vevent.dtend
     ? parseICalDateValue(vevent.dtend, endTzid)
-    : { date: endFromDuration ?? new Date(startParsed.date.getTime()), allDay: startParsed.allDay };
+    : {
+      date: endFromDuration
+        ?? (isAllDay && !vevent.duration ? addICalDuration(startParsed.date, 'P1D', true, undefined) : null)
+        ?? new Date(startParsed.date),
+      allDay: startParsed.allDay,
+    };
 
   const noZoneTzid = isAllDay ? undefined : startTzid;
   const exdateTzid = vevent.exdateParams?.['TZID'] ?? noZoneTzid;
@@ -467,6 +472,54 @@ export function occurrenceEnd(
     ? addICalDuration(start, duration, event.allDay, recurrenceTimeZone(event))
     : null;
   return nominal ?? new Date(start.getTime() + (event.endDate.getTime() - event.startDate.getTime()));
+}
+
+/** An instant read in the calendar's recurrence frame, using UTC fields for civil arithmetic. */
+function recurrenceCivil(date: Date, zone: string | undefined, allDay: boolean): number {
+  if (zone === 'UTC') return date.getTime();
+  if (zone) return wallTimeInZone(zone, date.getTime());
+  const y = date.getFullYear();
+  const m = date.getMonth();
+  const d = date.getDate();
+  return allDay ? Date.UTC(y, m, d) : Date.UTC(y, m, d, date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds());
+}
+
+/**
+ * Move the original exclusions with the new series' start. The source is the
+ * original recurrence slot, including when an override shows at another time.
+ */
+export function shiftRecurrenceExclusions(
+  master: CalendarEvent,
+  slot: CalendarEvent,
+  continuation: CalendarEvent,
+  exclusions: Date[],
+): Date[] {
+  if (exclusions.length === 0) return exclusions;
+  const sourceZone = recurrenceTimeZone(slot);
+  const targetZone = recurrenceTimeZone(continuation);
+  const startCivil = (event: CalendarEvent, zone: string | undefined) => {
+    const wall = validStartWallClock(event);
+    return (wall ? wallClockToCivil(wall) : null) ?? recurrenceCivil(event.startDate, zone, event.allDay);
+  };
+  const shift = startCivil(continuation, targetZone) - startCivil(slot, sourceZone);
+  if (shift === 0 && sourceZone === targetZone && startForm(slot) === startForm(continuation)) return exclusions;
+
+  return exclusions.map((date) => {
+    // A normalized gap instant can otherwise look like an hour later than its original slot.
+    const wall = sourceZone && sourceZone !== 'UTC' && !master.allDay
+      ? eventOccurrenceWallClock(master, date)
+      : master.floating && master.recurrenceRule
+        ? occurrenceWallClock(master.recurrenceRule, master.startDate, date)
+        : undefined;
+    const civil = ((wall ? wallClockToCivil(wall) : null) ?? recurrenceCivil(date, sourceZone, slot.allDay)) + shift;
+    if (targetZone === 'UTC') return new Date(civil);
+    if (targetZone) return new Date(wallTimeToInstant(targetZone, civil) ?? civil);
+    const local = new Date(civil);
+    return continuation.allDay
+      ? new Date(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate())
+      : new Date(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(),
+        local.getUTCHours(), local.getUTCMinutes(), local.getUTCSeconds(), local.getUTCMilliseconds());
+  });
 }
 
 /**

@@ -5,7 +5,9 @@ import { createPortal } from 'react-dom'
 import { Trash2, MapPin, Clock, AlignLeft, Repeat, Pencil, Bell, X, CalendarDays, Tag } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { LabelEditor } from '@/app/components/LabelEditor'
-import { useCalendarStore, type CalendarSaveError } from '@/app/stores/use-calendar-store'
+import { useCalendarStore, type CalendarSaveError, type StoredCalendarEvent } from '@/app/stores/use-calendar-store'
+import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
@@ -45,6 +47,7 @@ function makeFormatTime(hour12: boolean, tz: string) {
   }
 }
 import { useFocusTrap } from '@/app/lib/use-focus-trap'
+import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 
 type EventTimeFormat = '12h' | '24h'
 
@@ -62,7 +65,7 @@ interface EventDialogProps {
   /** Pre-filled all-day flag */
   allDay?: boolean
   /** Existing event for edit mode */
-  event?: CalendarEvent
+  event?: StoredCalendarEvent
   /** Instance date for recurring event operations */
   instanceDate?: Date
   /** Close handler */
@@ -277,11 +280,13 @@ function shiftWallInputs(series: WallInputs, from: WallInputs, to: WallInputs): 
   return { startDate, startTime, endDate, endTime }
 }
 
+const UNCONFIRMED_SAVE = "Couldn't confirm this event was saved. If it appears in your calendar after the next sync, don't add it again."
+
 /** The message shown beside a kept draft. Only a create that was never sent is called unsaved. */
 function createFailureMessage(err: unknown): string | null {
   if (!(err instanceof Error) || err.name !== 'CalendarSaveError') return null
   return (err as CalendarSaveError).unconfirmed
-    ? "Couldn't confirm this event was saved. If it appears in your calendar after the next sync, don't add it again."
+    ? UNCONFIRMED_SAVE
     : 'Event not saved. Please try again.'
 }
 
@@ -302,6 +307,7 @@ export function EventDialog({
   // open; the form and the changes it saves are read against what was opened, so a save sends only
   // what was edited here and keeps another device's changes to the other fields.
   const [event] = useState(openedEvent)
+  const [openedEpoch] = useState(getAccountEpoch)
   // Store actions
   const createEvent = useCalendarStore((s) => s.createEvent)
   const updateEvent = useCalendarStore((s) => s.updateEvent)
@@ -488,7 +494,8 @@ export function EventDialog({
 
   // Saving state to prevent double-submission
   const [saving, setSaving] = useState(false)
-  // Outcome of a create that was not saved; the dialog stays open with the input.
+  const savingScope = useRef(false)
+  // Keep the dialog and its input when a save needs the user to retry.
   const [saveError, setSaveError] = useState<string | null>(null)
 
   // Scope dialog state (recurring edit/delete)
@@ -501,6 +508,9 @@ export function EventDialog({
     /** The same changes applied to the series' own slot of the occurrence, for "this and future". */
     futurePatch?: Partial<CalendarEvent>
   } | null>(null)
+
+  useAndroidOverlayBack(true, onClose)
+  useAndroidOverlayBack(scopeDialog !== null, () => setScopeDialog(null))
 
   // Refs
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -791,8 +801,8 @@ export function EventDialog({
   // ---------------------------------------------------------------------------
 
   const handleScopeConfirm = useCallback(
-    (scope: RecurrenceScope) => {
-      if (!scopeDialog || !isEdit) return
+    async (scope: RecurrenceScope) => {
+      if (!scopeDialog || !isEdit || savingScope.current || !isCurrentAccountEpoch(openedEpoch)) return
       // The calendar may have turned read-only while the scope choice was open.
       if (!canWrite) {
         setScopeDialog(null)
@@ -812,14 +822,38 @@ export function EventDialog({
         // Nothing for the series to take (a time edit of an occurrence in its own form): only this
         // occurrence changes, rather than an empty series update or a split.
         const seriesUntouched = scope !== 'this' && Object.keys(patch).length === 0
-        void updateRecurringEvent(
-          event.id,
-          seriesUntouched ? scopeDialog.pendingPatch : patch,
-          seriesUntouched ? 'this' : scope,
-          effectiveInstanceDate,
-        )
+        const chosenScope = seriesUntouched ? 'this' : scope
         setScopeDialog(null)
-        onClose()
+        if (chosenScope === 'all') {
+          void updateRecurringEvent(event.id, patch, chosenScope, effectiveInstanceDate)
+          onClose()
+          return
+        }
+
+        savingScope.current = true
+        setSaving(true)
+        setSaveError(null)
+        try {
+          const result = await updateRecurringEvent(
+            event.id, seriesUntouched ? scopeDialog.pendingPatch : patch, chosenScope, effectiveInstanceDate, event,
+          )
+          if (!isCurrentAccountEpoch(openedEpoch)) return
+          if (result === 'saved' || result === 'move-unconfirmed') {
+            if (result === 'move-unconfirmed') {
+              showErrorToast('The edit was saved in the original calendar. The move could not be confirmed.')
+            }
+            onClose()
+          } else if (result === 'retry-online') {
+            setSaveError('Connect and let your calendar sync before saving this change.')
+          } else {
+            setSaveError(result === 'unconfirmed' ? UNCONFIRMED_SAVE : 'Event not saved. Please try again.')
+          }
+        } catch {
+          if (isCurrentAccountEpoch(openedEpoch)) setSaveError('Event not saved. Please try again.')
+        } finally {
+          savingScope.current = false
+          setSaving(false)
+        }
       }
     },
     [
@@ -827,6 +861,7 @@ export function EventDialog({
       isEdit,
       canWrite,
       event,
+      openedEpoch,
       effectiveInstanceDate,
       updateRecurringEvent,
       deleteRecurringEvent,

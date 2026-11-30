@@ -865,7 +865,7 @@ def _opted_in():
 
 
 def reconcile_after_sync(service):
-    """Called by local_cache.Etebase.sync() after a cycle with no unresolved DAV conflicts.
+    """Called by local_cache.Etebase.sync() after a cycle with no blocking unresolved DAV conflicts.
 
     Runs only for the service's current session, at most once at a time per account (a call
     made while that account's run is active is coalesced), and refreshes only the calendars it

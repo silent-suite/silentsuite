@@ -587,6 +587,34 @@ describe('C3a import-store contract: importContacts', () => {
     EtebaseRequest.default = originalRequest
   })
 
+  it.each([null, 'https://example.invalid/new.png'])('preserves the PHOTO in the save witness and permits replacing it with %s', async (replacement) => {
+    const { deserializeContact, savedRevisionOf } = await import('@silentsuite/core')
+    const { collection, serverItems } = await installReferenceAccount('etebase.vcard')
+    useContactListStore.setState({ lists: [{ id: collection.uid, name: 'Contacts', color: '#fff', visible: true, accessLevel: 2 }] })
+    const photo = 'item1.PHOTO;ENCODING=b;TYPE=PNG:' + 'AAAA'.repeat(250_001)
+    const source = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:large', 'FN:Ada', photo, 'END:VCARD'].join('\r\n')
+    const id = await useEtebaseStore.getState().createItem('contacts', source, undefined, collection.uid)
+    const revision = savedRevisionOf(useEtebaseStore.getState().itemCache.get(id!))
+    expect(revision).toBeTruthy()
+    useContactStore.getState().syncFromRemote([{ ...deserializeContact(source), id: id!, listId: collection.uid, revision }])
+    const update = vi.spyOn(useEtebaseStore.getState(), 'updateItem')
+    const photos = (content: string) => content.replace(/\r\n[ \t]/g, '').split('\r\n').filter((line) => /(?:^|\.)PHOTO[;:]/.test(line))
+
+    await expect(useContactStore.getState().updateContact(id!, { displayName: 'Ada Lovelace' })).resolves.toBe(true)
+    const witness = update.mock.calls[0]![3]!.contactBase!
+    expect(witness.revision).toBe(revision)
+    expect(photos(witness.witness)[0] === photo).toBe(true)
+    await expect(useContactStore.getState().setContactFavorite(id!, true)).resolves.toBe(true)
+    const readSaved = async () => new TextDecoder().decode(await (await serverItems())[0].getContent())
+    expect(photos(await readSaved())[0] === photo).toBe(true)
+
+    await expect(useContactStore.getState().updateContact(id!, { photoUrl: replacement })).resolves.toBe(true)
+    expect(photos(await readSaved())).toEqual(replacement ? ['PHOTO;VALUE=URI:' + replacement] : [])
+    const stored = useContactStore.getState().contacts[0]!
+    expect(stored.photoSourceLine).toBeUndefined()
+    expect(stored.photoIsUri).toBeUndefined()
+  })
+
   it.each(importContractCases)('$id contacts: $label reports only acknowledged contacts and keeps no unacknowledged temp', async (c) => {
     let reference: Awaited<ReturnType<typeof installReferenceAccount>> | null = null
     if (c.setup === 'reference') reference = await installReferenceAccount('etebase.vcard', c.fault)

@@ -15,6 +15,7 @@ import android.text.TextUtils
 import at.bitfire.ical4android.*
 import io.silentsuite.sync.log.Logger
 import org.dmfs.tasks.contract.TaskContract
+import org.dmfs.tasks.contract.TaskContract.Tasks
 import java.io.ByteArrayOutputStream
 import java.util.*
 
@@ -23,6 +24,7 @@ class LocalTask : AndroidTask, LocalResource<Task> {
         internal const val COLUMN_ETAG = TaskContract.Tasks.SYNC1
         internal const val COLUMN_UID = TaskContract.Tasks.SYNC2
         internal const val COLUMN_SEQUENCE = TaskContract.Tasks.SYNC3
+        internal const val COLUMN_UPLOAD = TaskContract.Tasks.SYNC4
     }
 
     private var saveAsDirty = false // When true, the resource will be saved as dirty
@@ -108,9 +110,27 @@ class LocalTask : AndroidTask, LocalResource<Task> {
         taskList.provider.client.update(taskSyncURI(), values, null, null)
     }
 
+    override fun captureUpload(itemUid: String): UploadSnapshot? {
+        val rowId = requireNotNull(id)
+        val guard = markerUpload(
+            taskList.provider.client, taskSyncURI(),
+            "${Tasks.LIST_ID}=? AND ${Tasks._DELETED}=0 AND ${Tasks._SYNC_ID}=?",
+            arrayOf(taskList.id.toString(), itemUid),
+            COLUMN_UPLOAD, Tasks._DIRTY, COLUMN_ETAG,
+        ) { CalendarStorageException("The task provider rejected the upload guard") }
+        val marker = guard.claim() ?: return null
+        val fresh = (taskList as LocalTaskList).findById(rowId)
+        val data = requireNotNull(fresh.task)
+        data.sequence = (data.sequence ?: -1) + 1
+        val content = fresh.content
+        val cleanValues = ContentValues(1).apply { put(COLUMN_SEQUENCE, data.sequence) }
+        return UploadSnapshot(content, { (taskList as LocalTaskList).hasPendingChange(rowId) }) { etag -> guard.acknowledge(marker, etag, cleanValues) }
+    }
+
     override fun clearDirty(eTag: String?) {
         val values = ContentValues(2)
         values.put(TaskContract.Tasks._DIRTY, 0)
+        values.putNull(COLUMN_UPLOAD)
         if (eTag != null) {
             values.put(COLUMN_ETAG, eTag)
         }

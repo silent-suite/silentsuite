@@ -1,10 +1,14 @@
+import { StrictMode, useState } from 'react'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, beforeEach, vi } from 'vitest'
+import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest'
 import type { CalendarEvent } from '@silentsuite/core'
 import { deserializeCalendarEvent, serializeCalendarEvent } from '@silentsuite/core'
 import { expandEventRecurrence, fromVEvent } from '@silentsuite/core'
 import { EventDialog, formatEventDateInput, formatEventTimeInput, parseEventDateInput, parseEventTimeInput } from '../EventDialog'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+
+const build = vi.hoisted(() => ({ android: false }))
+vi.mock('@/app/lib/android-bundle', () => ({ get isAndroidBundle() { return build.android } }))
 
 const mocks = vi.hoisted(() => ({
   createEvent: vi.fn(),
@@ -13,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   updateRecurringEvent: vi.fn(),
   deleteRecurringEvent: vi.fn(),
   onClose: vi.fn(),
+  showErrorToast: vi.fn(),
   requestPermission: vi.fn(),
   preferences: {
     defaultReminder: 'none',
@@ -71,6 +76,8 @@ vi.mock('@/app/providers/notification-provider', () => ({
   useNotifications: () => ({ permission: 'granted', requestPermission: mocks.requestPermission }),
 }))
 
+vi.mock('@/app/stores/use-toast-store', () => ({ showErrorToast: mocks.showErrorToast }))
+
 vi.mock('@/app/lib/use-focus-trap', () => ({
   useFocusTrap: vi.fn(),
 }))
@@ -96,12 +103,94 @@ function makeEvent(overrides?: Partial<CalendarEvent>): CalendarEvent {
   }
 }
 
+describe('Android event editor Back', () => {
+  const calendarState = { routerFixture: true }
+
+  function Calendar() {
+    const [open, setOpen] = useState(false)
+    return (
+      <main>
+        <h1>Calendar</h1>
+        <button onClick={() => setOpen(true)}>Open event</button>
+        {open && <EventDialog mode="edit" event={makeEvent({ recurrenceRule: 'FREQ=DAILY;COUNT=5' })} onClose={() => setOpen(false)} />}
+      </main>
+    )
+  }
+
+  beforeEach(() => {
+    build.android = true
+    window.history.pushState({}, '', '/login/')
+    window.history.pushState(calendarState, '', '/calendar/')
+  })
+
+  afterEach(() => { build.android = false })
+
+  it('adds one history entry and closes the editor on Back without leaving the calendar', async () => {
+    const length = window.history.length
+    renderWithIntl(<StrictMode><Calendar /></StrictMode>)
+    fireEvent.click(screen.getByRole('button', { name: 'Open event' }))
+    expect(screen.getByRole('dialog', { name: 'Edit event' })).toBeVisible()
+    await waitFor(() => expect(window.history.length).toBe(length + 1))
+
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit event' })).toBeNull())
+    expect(window.history.state).toEqual(calendarState)
+    expect(window.location.pathname).toBe('/calendar/')
+    expect(screen.getByRole('heading', { name: 'Calendar' })).toBeVisible()
+  })
+
+  it('backs out of the recurrence choice before closing the editor', async () => {
+    renderWithIntl(<Calendar />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open event' }))
+    await waitFor(() => expect(window.history.state).not.toEqual(calendarState))
+    const editorState = window.history.state
+    fireEvent.change(screen.getByPlaceholderText('Event title'), { target: { value: 'Unsaved event title' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(await screen.findByRole('dialog', { name: 'Edit recurring event' })).toBeVisible()
+    await waitFor(() => expect(window.history.state).not.toEqual(editorState))
+
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit recurring event' })).toBeNull())
+    expect(window.history.state).toEqual(editorState)
+    expect(screen.getByRole('dialog', { name: 'Edit event' })).toBeVisible()
+    expect(screen.getByPlaceholderText('Event title')).toHaveValue('Unsaved event title')
+    expect(window.location.pathname).toBe('/calendar/')
+
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit event' })).toBeNull())
+    expect(window.history.state).toEqual(calendarState)
+  })
+
+  it('rewinds the history entry when the editor is dismissed on screen', async () => {
+    renderWithIntl(<Calendar />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open event' }))
+    await waitFor(() => expect(window.history.state).not.toEqual(calendarState))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(window.history.state).toEqual(calendarState))
+    expect(screen.queryByRole('dialog', { name: 'Edit event' })).toBeNull()
+
+    window.history.back()
+    await waitFor(() => expect(window.location.pathname).toBe('/login/'))
+  })
+
+  it('leaves history alone in the hosted editor', async () => {
+    build.android = false
+    const length = window.history.length
+    renderWithIntl(<Calendar />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open event' }))
+    expect(screen.getByRole('dialog', { name: 'Edit event' })).toBeVisible()
+    await Promise.resolve()
+    expect(window.history.length).toBe(length)
+    expect(window.history.state).toEqual(calendarState)
+  })
+})
+
 describe('EventDialog edit calendar selection', () => {
   beforeEach(() => {
     mocks.createEvent.mockReset()
     mocks.updateEvent.mockReset().mockResolvedValue(undefined)
     mocks.deleteEvent.mockReset()
-    mocks.updateRecurringEvent.mockReset()
+    mocks.updateRecurringEvent.mockReset().mockResolvedValue('saved')
     mocks.deleteRecurringEvent.mockReset()
     mocks.onClose.mockReset()
     mocks.requestPermission.mockReset()
@@ -418,7 +507,7 @@ describe('EventDialog anchor transitions (#886)', () => {
   beforeEach(() => {
     mocks.createEvent.mockReset()
     mocks.updateEvent.mockReset().mockResolvedValue(undefined)
-    mocks.updateRecurringEvent.mockReset()
+    mocks.updateRecurringEvent.mockReset().mockResolvedValue('saved')
     mocks.onClose.mockReset()
     mocks.preferences.timeFormat = '24h'
     mocks.preferences.defaultTimezone = 'UTC'
@@ -544,7 +633,7 @@ describe('EventDialog gap-start DTSTART (#886 F1)', () => {
   beforeEach(() => {
     mocks.createEvent.mockReset()
     mocks.updateEvent.mockReset().mockResolvedValue(undefined)
-    mocks.updateRecurringEvent.mockReset()
+    mocks.updateRecurringEvent.mockReset().mockResolvedValue('saved')
     mocks.onClose.mockReset()
     mocks.preferences.timeFormat = '24h'
     mocks.preferences.defaultTimezone = 'UTC'
@@ -927,7 +1016,7 @@ describe('EventDialog saved after a sync refreshed the event', () => {
     'a search-opened "This event" %s acts on the occurrence another device moved and made recurring',
     async (action) => {
       mocks.deleteRecurringEvent.mockReset()
-      mocks.updateRecurringEvent.mockReset()
+      mocks.updateRecurringEvent.mockReset().mockResolvedValue('saved')
       // Calendar search opens the dialog without an occurrence date.
       const opened = makeEvent()
       const view = renderWithIntl(<EventDialog mode="edit" event={opened} onClose={mocks.onClose} />)
@@ -948,7 +1037,7 @@ describe('EventDialog saved after a sync refreshed the event', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Done' }))
         const scopeDialog = await screen.findByRole('dialog', { name: 'Edit recurring event' })
         fireEvent.click(within(scopeDialog).getByRole('button', { name: /This event/ }))
-        expect(mocks.updateRecurringEvent).toHaveBeenCalledWith(opened.id, { description: 'Agenda' }, 'this', movedStart)
+        expect(mocks.updateRecurringEvent).toHaveBeenCalledWith(opened.id, { description: 'Agenda' }, 'this', movedStart, opened)
       }
     },
   )
@@ -980,7 +1069,7 @@ describe('EventDialog saved after a sync refreshed the event', () => {
   it('deletes and saves an occurrence of a series another device made single as that single event', async () => {
     mocks.deleteEvent.mockReset()
     mocks.deleteRecurringEvent.mockReset()
-    mocks.updateRecurringEvent.mockReset()
+    mocks.updateRecurringEvent.mockReset().mockResolvedValue('saved')
     const opened = makeEvent({ recurrenceRule: 'FREQ=DAILY;COUNT=5' })
     const instanceDate = new Date('2026-06-03T09:00:00Z')
     const view = renderWithIntl(<EventDialog mode="edit" event={opened} instanceDate={instanceDate} onClose={mocks.onClose} />)
@@ -1001,7 +1090,7 @@ describe('EventDialog saved after a sync refreshed the event', () => {
 // WEB-01: an occurrence opened from the grid is edited at its own date and time.
 describe('EventDialog edits a later occurrence at its own date (WEB-01)', () => {
   beforeEach(() => {
-    mocks.updateRecurringEvent.mockReset()
+    mocks.updateRecurringEvent.mockReset().mockResolvedValue('saved')
     mocks.onClose.mockReset()
     mocks.preferences.timeFormat = '24h'
     mocks.preferences.defaultTimezone = 'UTC'
@@ -1102,7 +1191,7 @@ describe('EventDialog edits a later occurrence at its own date (WEB-01)', () => 
 
 describe('EventDialog opens a moved occurrence as it was moved', () => {
   beforeEach(() => {
-    mocks.updateRecurringEvent.mockReset()
+    mocks.updateRecurringEvent.mockReset().mockResolvedValue('saved')
     mocks.onClose.mockReset()
     mocks.preferences.timeFormat = '24h'
     mocks.preferences.defaultTimezone = 'UTC'
@@ -1186,7 +1275,7 @@ describe('EventDialog opens a moved occurrence as it was moved', () => {
 
 describe('EventDialog opens a moved occurrence in its own time form', () => {
   beforeEach(() => {
-    mocks.updateRecurringEvent.mockReset()
+    mocks.updateRecurringEvent.mockReset().mockResolvedValue('saved')
     mocks.onClose.mockReset()
     mocks.preferences.timeFormat = '24h'
     mocks.preferences.defaultTimezone = 'UTC'
@@ -1382,4 +1471,62 @@ describe.each(['UTC', 'Europe/Berlin'])('EventDialog floating times with the dev
     expect(merged.floating).toBe(true)
     expect(timedLines(serializeCalendarEvent(merged))).toEqual(['DTSTART:20261125T140000', 'DTEND:20261125T150000'])
   })
+})
+
+describe('saving a scoped recurring edit', () => {
+  const opened = { ...makeEvent({ recurrenceRule: 'FREQ=DAILY' }), revision: 'opened' }
+
+  beforeEach(() => {
+    mocks.updateRecurringEvent.mockReset().mockResolvedValue('saved')
+    mocks.onClose.mockReset()
+  })
+
+  async function chooseScope() {
+    fireEvent.change(screen.getByDisplayValue('Existing event'), { target: { value: 'Draft title' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit recurring event' })
+    const choice = within(dialog).getByRole('button', { name: /^This event/ })
+    fireEvent.click(choice)
+    return choice
+  }
+
+  it.each([
+    ['retry-online', 'Connect and let your calendar sync before saving this change.'],
+    ['failed', 'Event not saved. Please try again.'],
+  ])('keeps the opened revision and the draft on %s', async (outcome, message) => {
+    mocks.updateRecurringEvent.mockResolvedValue(outcome)
+    const view = renderWithIntl(<EventDialog mode="edit" event={opened} onClose={mocks.onClose} />)
+    view.rerender(<EventDialog mode="edit" event={{ ...opened, revision: 'newer' }} onClose={mocks.onClose} />)
+    await chooseScope()
+
+    expect(mocks.updateRecurringEvent).toHaveBeenCalledWith(opened.id, { title: 'Draft title' }, 'this', opened.startDate, withRevision('opened'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+    expect(screen.getByDisplayValue('Draft title')).toBeInTheDocument()
+    expect(mocks.onClose).not.toHaveBeenCalled()
+  })
+
+  it('awaits confirmation and submits once even if the scope choice is clicked twice', async () => {
+    let finish!: (value: string) => void
+    mocks.updateRecurringEvent.mockImplementation(() => new Promise<string>((resolve) => { finish = resolve }))
+    renderWithIntl(<EventDialog mode="edit" event={opened} onClose={mocks.onClose} />)
+    const choice = await chooseScope()
+    fireEvent.click(choice)
+    expect(mocks.updateRecurringEvent).toHaveBeenCalledTimes(1)
+    expect(mocks.onClose).not.toHaveBeenCalled()
+    finish('saved')
+    await waitFor(() => expect(mocks.onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('closes the saved edit and shows one message if its move was unconfirmed', async () => {
+    mocks.showErrorToast.mockClear()
+    mocks.updateRecurringEvent.mockResolvedValue('move-unconfirmed')
+    renderWithIntl(<EventDialog mode="edit" event={opened} onClose={mocks.onClose} />)
+    await chooseScope()
+    await waitFor(() => expect(mocks.onClose).toHaveBeenCalledTimes(1))
+    expect(mocks.showErrorToast).toHaveBeenCalledExactlyOnceWith('The edit was saved in the original calendar. The move could not be confirmed.')
+  })
+
+  function withRevision(revision: string) {
+    return expect.objectContaining({ revision })
+  }
 })

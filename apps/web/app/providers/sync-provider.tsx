@@ -1,7 +1,9 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import { recordActivity, recordSyncOutcome } from '@/app/lib/sync-activity'
 import * as Sentry from '@sentry/nextjs'
+import type { SyncStatus } from '@silentsuite/core'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
@@ -48,6 +50,15 @@ function safeLogSyncTiming(phase: SyncTimingPhase, startedAt: number, fields: Sy
     // Instrumentation must never affect sync behavior.
   }
 }
+
+type VisibleDomain = 'calendar' | 'tasks' | 'contacts' | 'notes'
+
+const visibleDomains = new Map<string, VisibleDomain>([
+  ['etebase.vevent', 'calendar'],
+  ['etebase.vtodo', 'tasks'],
+  ['etebase.vcard', 'contacts'],
+  ['etebase.md.note', 'notes'],
+])
 
 function countVisiblePartialDomains() {
   const state = useEtebaseStore.getState().domainLoadState
@@ -138,6 +149,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           },
         })
         assertCurrentAccountEpoch(accountEpoch)
+        recordActivity(accountEpoch) // Prune the previous session's entries after the cache owner is bound.
         safeLogSyncTiming('etebase-initialize', etebaseStartedAt)
 
         // Wire SyncEngine change events
@@ -177,14 +189,18 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         }
         assertCurrentAccountEpoch(accountEpoch)
 
-        setSyncStatus('synced')
-        setLastSynced(new Date())
+        const initialized = useEtebaseStore.getState()
+        if (initialized.accountFingerprint && !initialized.syncEngine) {
+          recordSyncOutcome(accountEpoch, 'sync_init_failed')
+        }
+        publishEngineStatus(initialized.syncEngine?.getStatus() ?? 'synced')
         safeLogSyncTiming('initial-sync-complete', initStartedAt)
         if (replayed > 0) useSyncStore.getState().simulateSyncCycle()
       } catch (err) {
         if (!isCurrentAccountEpoch(accountEpoch)) return
         if (err instanceof AccountBoundaryChangedError) return
         safeLogSyncTiming('initial-sync-failed', initStartedAt, { errorCategory: safeTimingErrorCategory('unknown') })
+        recordSyncOutcome(accountEpoch, 'sync_init_failed')
         reportSyncError('init', err)
         setSyncStatus('error')
         setError('Sync initialization failed')
@@ -204,7 +220,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
      * Only replaces the store when that domain is 'loaded' -- a failed/unknown
      * domain (Slice 4) keeps its existing store contents untouched.
      */
-    async function loadDomainIntoStore(type: 'calendar' | 'tasks' | 'contacts' | 'notes') {
+    async function loadDomainIntoStore(type: VisibleDomain) {
       const startedAt = nowMs()
       try {
         const items = await useEtebaseStore.getState().fetchAllItems(type, accountEpoch)
@@ -213,6 +229,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         if (useEtebaseStore.getState().domainLoadState[type] === 'loaded') {
           const core = await import('@silentsuite/core')
           assertCurrentAccountEpoch(accountEpoch)
+          if (useEtebaseStore.getState().domainLoadState[type] !== 'loaded') return
           if (type === 'tasks') {
             const tasks = parseRemoteItems('tasks', items, (item) => {
               // Use the Etebase item UID only as the local id so updates/deletes
@@ -243,7 +260,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           } else {
             const events = parseRemoteItems('calendar', items, (item) => {
               const event = core.deserializeCalendarEvent(item.content)
-              return { ...event, id: item.uid, calendarId: item.collectionUid }
+              return { ...event, id: item.uid, calendarId: item.collectionUid, ...(item.revision ? { revision: item.revision } : {}) }
             })
             domainItemCount = events.length
             useCalendarStore.getState().syncFromRemote(events)
@@ -270,86 +287,22 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         if (!isCurrentAccountEpoch(accountEpoch)) return
         logger.log('[sync-provider] Sync change:', event.changeType, event.collectionType, event.itemUids.length, 'items')
 
-        // Re-fetch ALL items from the Etebase server for the changed collection.
-        // refreshCollection() bypasses the stale local cache and goes to the server.
         const collectionType = event.collectionType
-        const refresher = useEtebaseStore.getState().refreshCollection
-        const core = await import('@silentsuite/core')
-        if (!isCurrentAccountEpoch(accountEpoch)) return
-
-        if (collectionType === 'etebase.vtodo') {
+        const etebase = useEtebaseStore.getState()
+        const domain = visibleDomains.get(collectionType)
+        if (domain) {
           try {
-            await refresher('tasks', event.collectionUid)
+            // A single collection read cannot certify a previously failed domain.
+            if (etebase.domainLoadState[domain] === 'failed') await etebase.refreshCollection(domain)
+            else await etebase.refreshCollection(domain, event.collectionUid)
             assertCurrentAccountEpoch(accountEpoch)
             updatePartialLoadFlag()
-            if (useEtebaseStore.getState().domainLoadState.tasks === 'loaded') {
-              const taskItems = await useEtebaseStore.getState().fetchAllItems('tasks', accountEpoch)
-              assertCurrentAccountEpoch(accountEpoch)
-              const tasks = parseRemoteItems('tasks', taskItems, (item) => {
-                const task = core.deserializeTask(item.content)
-                return { ...task, id: item.uid, listId: item.collectionUid }
-              })
-              assertCurrentAccountEpoch(accountEpoch)
-              useTaskStore.getState().syncFromRemote(tasks)
+            if (useEtebaseStore.getState().domainLoadState[domain] === 'loaded') {
+              await loadDomainIntoStore(domain)
             }
           } catch (err) {
-            if (err instanceof AccountBoundaryChangedError) return
-            reportSyncError('sync tasks', err)
-          }
-        } else if (collectionType === 'etebase.vcard') {
-          try {
-            await refresher('contacts', event.collectionUid)
-            assertCurrentAccountEpoch(accountEpoch)
-            updatePartialLoadFlag()
-            if (useEtebaseStore.getState().domainLoadState.contacts === 'loaded') {
-              const contactItems = await useEtebaseStore.getState().fetchAllItems('contacts', accountEpoch)
-              assertCurrentAccountEpoch(accountEpoch)
-              const contacts = contactItems.map((item) => {
-                const contact = core.deserializeContact(item.content)
-                return { ...contact, id: item.uid, listId: item.collectionUid, revision: item.revision }
-              })
-              assertCurrentAccountEpoch(accountEpoch)
-              useContactStore.getState().syncFromRemote(contacts)
-              requestBirthdayReconcile(accountEpoch)
-            }
-          } catch (err) {
-            if (err instanceof AccountBoundaryChangedError) return
-            reportSyncError('sync contacts', err)
-          }
-        } else if (collectionType === 'etebase.vevent') {
-          try {
-            await refresher('calendar', event.collectionUid)
-            assertCurrentAccountEpoch(accountEpoch)
-            updatePartialLoadFlag()
-            if (useEtebaseStore.getState().domainLoadState.calendar === 'loaded') {
-              const eventItems = await useEtebaseStore.getState().fetchAllItems('calendar', accountEpoch)
-              assertCurrentAccountEpoch(accountEpoch)
-              const events = parseRemoteItems('calendar', eventItems, (item) => {
-                const event = core.deserializeCalendarEvent(item.content)
-                return { ...event, id: item.uid, calendarId: item.collectionUid }
-              })
-              assertCurrentAccountEpoch(accountEpoch)
-              useCalendarStore.getState().syncFromRemote(events)
-            }
-          } catch (err) {
-            if (err instanceof AccountBoundaryChangedError) return
-            reportSyncError('sync calendar events', err)
-          }
-        } else if (collectionType === 'etebase.md.note') {
-          try {
-            await refresher('notes', event.collectionUid)
-            assertCurrentAccountEpoch(accountEpoch)
-            updatePartialLoadFlag()
-            if (useEtebaseStore.getState().domainLoadState.notes === 'loaded') {
-              const noteItems = await useEtebaseStore.getState().fetchAllItems('notes', accountEpoch)
-              assertCurrentAccountEpoch(accountEpoch)
-              const notes = noteItems.map((item) => ({ ...core.noteFromEtebaseItem(item.uid, item.content, item.meta, item.collectionUid), revision: item.revision }))
-              assertCurrentAccountEpoch(accountEpoch)
-              useNoteStore.getState().syncFromRemote(notes)
-            }
-          } catch (err) {
-            if (err instanceof AccountBoundaryChangedError) return
-            reportSyncError('sync notes', err)
+            if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) return
+            reportSyncError(`sync ${domain}`, err)
           }
         } else if (collectionType === 'silentsuite.labelindex') {
           try {
@@ -365,8 +318,14 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           const preferenceReadGeneration = preferenceStore.beginRemoteRead(accountEpoch, preferenceGeneration)
           if (preferenceReadGeneration === null) return
           try {
-            const preferenceItems = await refresher('preferences', event.collectionUid)
+            const preferenceItems = etebase.domainLoadState.preferences === 'failed'
+              ? await etebase.refreshCollection('preferences')
+              : await etebase.refreshCollection('preferences', event.collectionUid)
             assertCurrentAccountEpoch(accountEpoch)
+            if (useEtebaseStore.getState().domainLoadState.preferences === 'failed') {
+              preferenceStore.recordRemoteReadFailure(accountEpoch, preferenceGeneration, preferenceReadGeneration)
+              return
+            }
             await preferenceStore.loadFromRemote(preferenceItems, accountEpoch, preferenceGeneration, preferenceReadGeneration)
             assertCurrentAccountEpoch(accountEpoch)
           } catch (err) {
@@ -375,24 +334,22 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
             logger.warn('[sync-provider] Preferences refresh failed', getSafeErrorDetails(err))
           }
         }
-
-        assertCurrentAccountEpoch(accountEpoch)
-        setLastSynced(new Date())
       })
     }
 
+    function publishEngineStatus(status: SyncStatus) {
+      if (!isCurrentAccountEpoch(accountEpoch)) return
+      setSyncStatus(status)
+      if (status === 'synced') {
+        setLastSynced(new Date())
+        setError(null)
+      } else if (status === 'error') {
+        setError('Sync error occurred')
+      }
+    }
+
     function wireStatusHandler(): (() => void) | null {
-      const etebase = useEtebaseStore.getState()
-      return etebase.onStatusChange((status: string) => {
-        if (!isCurrentAccountEpoch(accountEpoch)) return
-        setSyncStatus(status as any)
-        if (status === 'synced') {
-          setLastSynced(new Date())
-          setError(null)
-        } else if (status === 'error') {
-          setError('Sync error occurred')
-        }
-      })
+      return useEtebaseStore.getState().onStatusChange((status) => publishEngineStatus(status as SyncStatus))
     }
 
     /**
@@ -407,6 +364,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         if (wiring.disposed || !isCurrentAccountEpoch(accountEpoch)) return
         if (!unsubChange) unsubChange = wireChangeHandler()
         if (!unsubStatus) unsubStatus = wireStatusHandler()
+        publishEngineStatus(state.syncEngine.getStatus())
       })
     }
 

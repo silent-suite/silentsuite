@@ -306,7 +306,7 @@ class LocalAddressBook(
             else
                 findDirtyContacts(limit)
 
-    fun findDirtyContacts(limit: Int? = null) = queryContacts("${RawContacts.DIRTY}!=0 AND ${RawContacts.DELETED}==0", null, if (limit != null) "${RawContacts._ID} ASC LIMIT $limit" else null)
+    fun findDirtyContacts(limit: Int? = null) = queryContacts("${pendingUpload(RawContacts.DIRTY, LocalContact.COLUMN_UPLOAD)} AND ${RawContacts.DELETED}=0", arrayOf(UPLOAD_MARKER_PATTERN), if (limit != null) "${RawContacts._ID} ASC LIMIT $limit" else null)
     fun findDirtyGroups(limit: Int? = null) = queryGroups("${Groups.DIRTY}!=0 AND ${Groups.DELETED}==0 AND $NOT_CATEGORY_GROUP", null, if (limit != null) "${Groups._ID} ASC LIMIT $limit" else null)
 
     /**
@@ -344,6 +344,37 @@ class LocalAddressBook(
     fun findGroupById(id: Long): LocalGroup =
             queryGroups("${Groups._ID}=?", arrayOf(id.toString())).firstOrNull()
                     ?: throw FileNotFoundException()
+
+    private val groupUploadCapability by lazy {
+        val authority = ContactsContract.AUTHORITY
+        val manager = context.packageManager
+        val providerPackage = manager.resolveContentProvider(authority, 0)?.packageName
+            ?: throw ContactsStorageException("The contacts provider is unavailable")
+        val build = listOf(android.os.Build.FINGERPRINT, context.packageName,
+            manager.getPackageInfo(context.packageName, 0).lastUpdateTime, providerPackage,
+            manager.getPackageInfo(providerPackage, 0).lastUpdateTime).joinToString("/")
+        val store = context.getSharedPreferences("upload-guard-capabilities", Context.MODE_PRIVATE)
+        val key = "$authority.group-version"
+        GroupUploadCapability(
+            held = { store.getString(key, null) == build },
+            saveHold = { held ->
+                val editor = store.edit()
+                if (held) editor.putString(key, build) else editor.remove(key)
+                if (!editor.commit()) throw ContactsStorageException("Couldn't save group upload capability state")
+            },
+        )
+    }
+
+    internal fun admitGroupUpload(guard: GroupUploadGuard): GroupUploadState? =
+        groupUploadCapability.admit(guard)
+
+    internal fun acknowledgeGroupUpload(guard: GroupUploadGuard, original: GroupUploadState, etag: String): Boolean =
+        groupUploadCapability.acknowledge(guard, original, etag)
+
+    internal fun isGroupDeleted(id: Long): Boolean =
+        requireProvider().query(groupsSyncUri(), arrayOf(Groups.DELETED), "${Groups._ID}=?",
+            arrayOf(id.toString()), null)?.use { it.moveToFirst() && it.getInt(0) != 0 }
+            ?: throw ContactsStorageException("Couldn't read a pending group deletion")
 
     override fun count(): Long {
         try {
@@ -480,8 +511,8 @@ class LocalAddressBook(
             // one uploads anyway.
             val settled = HashSet<Long>()
             provider.query(syncAdapterURI(RawContacts.CONTENT_URI), arrayOf(RawContacts._ID),
-                    "${RawContacts.DELETED}=0 AND ${RawContacts.DIRTY}=0 AND ${LocalContact.COLUMN_CATEGORIES}=?",
-                    arrayOf(LocalContact.CATEGORIES_CERTIFIED), null)?.use {
+                    "${RawContacts.DELETED}=0 AND ${cleanUpload(RawContacts.DIRTY, LocalContact.COLUMN_UPLOAD)} AND ${LocalContact.COLUMN_CATEGORIES}=?",
+                    arrayOf(UPLOAD_MARKER_PATTERN, LocalContact.CATEGORIES_CERTIFIED), null)?.use {
                 while (it.moveToNext())
                     settled += it.getLong(0)
             } ?: throw ContactsStorageException("Couldn't read contacts with certified labels")
@@ -551,13 +582,13 @@ class LocalAddressBook(
      * Currently set to all ones.  */
     fun fixEtags() {
         val newEtag = "1111111111111111111111111111111111111111111111111111111111111111"
-        val where = ContactsContract.RawContacts.DIRTY + "=0 AND " + AndroidContact.COLUMN_ETAG + " IS NULL"
+        val where = "${cleanUpload(RawContacts.DIRTY, LocalContact.COLUMN_UPLOAD)} AND ${AndroidContact.COLUMN_ETAG} IS NULL"
 
         val values = ContentValues(1)
         values.put(AndroidContact.COLUMN_ETAG, newEtag)
         try {
             val fixed = provider?.update(syncAdapterURI(RawContacts.CONTENT_URI),
-                    values, where, null)
+                    values, where, arrayOf(UPLOAD_MARKER_PATTERN))
             Logger.log.info("Fixed entries: " + fixed.toString())
         } catch (e: RemoteException) {
             throw ContactsStorageException("Couldn't query contacts", e)
