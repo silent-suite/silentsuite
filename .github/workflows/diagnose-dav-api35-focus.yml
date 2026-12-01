@@ -1,0 +1,120 @@
+name: Diagnose API 35 input focus
+
+on:
+  push:
+    branches: [diagnostic/dav-api35-focus-20261201]
+
+permissions:
+  contents: read
+
+jobs:
+  account-recreation-focus:
+    if: github.repository == 'silent-suite/silentsuite' && github.event_name == 'push' && github.ref == 'refs/heads/diagnostic/dav-api35-focus-20261201'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify the failed checkout tree and diagnostic paths
+        run: |
+          cd ..
+          test "$(git rev-parse HEAD^)" = 67087aceefb4363429b14bca3f4b2b5b072524ed
+          test "$(git rev-parse 'HEAD^^{tree}')" = beaeb35b6fc1594d5d448e2b1138508757867514
+          diff -u <(printf '%s\n' .github/workflows/diagnose-dav-api35-focus.yml android/scripts/observe-api35-input-focus.py) \
+            <(git diff --name-only HEAD^ HEAD)
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Restore Gradle cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Install Android NDK r28
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --install "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Admit the pinned native artifacts from the failed run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source_run=46671982238
+          source_checkout=d9c5090622b30b0d6b28918062d390c4d599ba4f
+          source_head=67087aceefb4363429b14bca3f4b2b5b072524ed
+
+          fetch_native() {
+            local id="$1" kind="$2" digest="$3"
+            local endpoint="repos/silent-suite/silentsuite/actions/artifacts/$id"
+            gh api "$endpoint" | jq -e --argjson id "$id" --argjson run "$source_run" \
+              --arg name "$kind-$source_checkout" --arg digest "sha256:$digest" --arg head "$source_head" \
+              '.id == $id and .name == $name and .expired == false and .digest == $digest and
+               .workflow_run.id == $run and .workflow_run.head_sha == $head' > /dev/null
+            gh api "$endpoint/zip" > "$RUNNER_TEMP/$kind.zip"
+            printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$kind.zip" | sha256sum -c
+          }
+          fetch_native 15500368905 conscrypt-r28 3209b65b77784155c00d5d3ef5a225fa94fb55d4a09f2f86c1faa0b2fdee3986
+          fetch_native 15501916317 etebase-16kb 8ff4ef8b907da063e4cef4c84dde01e42c9164adca920537cc17c83268fd4763
+          unzip -q "$RUNNER_TEMP/conscrypt-r28.zip" -d build/conscrypt-m2
+          unzip -q "$RUNNER_TEMP/etebase-16kb.zip" -d "$RUNNER_TEMP/etebase-16kb-artifact"
+          # Verify Etebase provenance against its original producer identity only.
+          GITHUB_SHA="$source_checkout" GITHUB_RUN_ID="$source_run" GITHUB_RUN_ATTEMPT=1 \
+            python3 scripts/etebase-run-artifact.py verify --staging "$RUNNER_TEMP/etebase-16kb-artifact"
+          python3 scripts/verify-native-16kb.py \
+            --require-lib libconscrypt_jni.so \
+            --require-android-ndk-major libconscrypt_jni.so=28 \
+            build/conscrypt-m2/org/conscrypt/conscrypt-android/2.9.0-r28/conscrypt-android-2.9.0-r28.aar
+          python3 scripts/verify-native-16kb.py \
+            --require-lib libetebase_android.so \
+            --require-android-ndk-major libetebase_android.so=28 \
+            app/libs/client-2.3.2-16kb.aar
+
+      - name: Enable KVM for the emulator
+        run: |
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+          fi
+
+      - name: Observe input focus during the full API 35 account-recreation lane
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -gpu swiftshader_indirect
+          disable-animations: true
+          script: python3 android/scripts/observe-api35-input-focus.py "$RUNNER_TEMP/api35-focus.json"
+
+      - name: Upload the filtered focus trace
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: api35-input-focus-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/api35-focus.json
+          if-no-files-found: warn
+          retention-days: 1
