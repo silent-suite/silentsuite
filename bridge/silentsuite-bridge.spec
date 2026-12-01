@@ -147,6 +147,9 @@ a = Analysis(
         "etebase",
         "etebase.etebase_python",
 
+        # HostStore imports its backend by name. Collect keyring so its native-backend hook runs.
+        "keyring",
+
         # Radicale core modules
         "radicale",
         "radicale.app",
