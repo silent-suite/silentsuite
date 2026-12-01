@@ -3,6 +3,7 @@ package io.silentsuite.sync.externalcaldav
 import android.content.ContentValues
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
+import at.bitfire.ical4android.InvalidCalendarException
 import at.bitfire.ical4android.Event
 import com.etebase.client.Collection
 import com.etebase.client.CollectionAccessLevel
@@ -118,10 +119,20 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
         return ProviderOutcome.SUCCESS
     }
 
+    // The wire checks the envelope. A single syntactically valid frame may still contain
+    // an invalid VEVENT (for example one without DTSTART). Keep its last good projection.
+    private fun parseEvent(record: ExternalCalDavWire.Record.Event): Event? = try {
+        Event.eventsFromReader(StringReader(ExternalCalDavWire.calendarText(record.body))).singleOrNull()
+    } catch (_: InvalidCalendarException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
     private fun project(item: Item, record: ExternalCalDavWire.Record.Event, row: LocalEvent?) {
         val version = record.meta["providerVersion"] as String
         if (row?.eTag == version && journal.base(item.uid)?.source?.etag == item.etag) return
-        val event = Event.eventsFromReader(StringReader(ExternalCalDavWire.calendarText(record.body))).singleOrNull() ?: return
+        val event = parseEvent(record) ?: return
         val replacement = LocalEvent(calendar, event, item.uid, version)
         calendar.replaceLinkedIfClean(row, replacement)
         val readback = calendar.findByFilename(item.uid) ?: return
@@ -343,7 +354,7 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
         val current = calendar.findById(edit.row)
         if (!proposalStillCurrent(edit)) { journal.status(uid, "conflict"); return }
         val replacement = if (event.meta["visibility"] == "live") {
-            val data = Event.eventsFromReader(StringReader(ExternalCalDavWire.calendarText(event.body))).singleOrNull() ?: return
+            val data = parseEvent(event) ?: return
             LocalEvent(calendar, data, event.uid, event.meta["providerVersion"] as String)
         } else null
         calendar.replaceLinkedIfClean(current, replacement, allowDeleted = true)
