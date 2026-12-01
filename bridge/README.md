@@ -38,6 +38,8 @@ Select your Bridge account by number and type `connect`. Enter the HTTPS CalDAV 
 
 Only this Bridge host exchanges changes with the provider. While it sleeps or is offline, edits already queued in the encrypted replica wait for it to reconnect. After a restart, Bridge needs access to its native credential store to sync. If the store is locked or unavailable, unlock it or restore access in the host user's session. Meetings with an organizer or attendees are view-only in Bridge. Use the provider’s calendar to edit them or RSVP.
 
+While offline, you can edit events the web calendar has already loaded, with one pending edit per event on this device. If you reload the page while offline, the queued edit survives and the calendar reappears when the browser reconnects.
+
 Run the same command again to manage the connection.
 
 - `list` shows this host's connections. `status` shows the last confirmed exchange and operation counts.
