@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import config
 from .local_cache import clear_cached_user, list_cached_users
@@ -117,6 +118,7 @@ class AccountOperationResult:
     sync_stopped: bool = True
     cache_cleared: bool = False
     cache_cleanup: str = "not_requested"
+    dav_password: str | None = field(default=None, repr=False)
 
 
 def _normalize_username(username: str) -> str:
@@ -141,7 +143,6 @@ def _reload_credentials(credentials: Credentials) -> None:
 
 def store_authenticated_account(
     username: str,
-    password: str,
     stored_session: str,
     server_url: str | None = None,
     *,
@@ -149,11 +150,11 @@ def store_authenticated_account(
 ) -> AccountOperationResult:
     """Add or update one authenticated account without touching others."""
     normalized = _normalize_username(username)
-    if not password:
-        raise ValueError("Account password is required")
     if server_url is None:
         server_url = config.ETEBASE_SERVER_URL
 
+    candidate = secrets.token_urlsafe(24)
+    salt_hex, password_hash = _password_hash(candidate)
     with _account_lock:
         creds = credentials or Credentials()
         with CREDENTIALS_LOCK:
@@ -165,21 +166,36 @@ def store_authenticated_account(
                     raise ValueError(
                         "An existing account cannot be moved to a different server"
                     )
-        salt_hex, password_hash = _password_hash(password)
         if existed:
             stop_sync_thread(normalized)
         with CREDENTIALS_LOCK:
             _reload_credentials(creds)
             creds.set_etebase(normalized, stored_session, server_url)
-            creds.set_password_salt(normalized, salt_hex)
-            creds.set_password_hash(normalized, password_hash)
+            dav_password = None
+            if not creds.has_dedicated_dav_password(normalized):
+                creds.set_dav_password(normalized, salt_hex, password_hash)
+                dav_password = candidate
             creds.clear_cache_cleanup(normalized)
             creds.save()
             if existed:
                 forget_etesync_user(normalized)
         _account_epochs[normalized] = _account_epochs.get(normalized, 0) + 1
 
-    return AccountOperationResult(username=normalized, existed=existed)
+    return AccountOperationResult(username=normalized, existed=existed, dav_password=dav_password)
+
+
+def rotate_dav_password(username: str) -> str | None:
+    """Replace one configured account's DAV password without changing its session."""
+    normalized = _normalize_username(username)
+    password = secrets.token_urlsafe(24)
+    salt_hex, password_hash = _password_hash(password)
+    with _account_lock, CREDENTIALS_LOCK:
+        creds = Credentials()
+        if not creds.get_etebase(normalized):
+            return None
+        creds.set_dav_password(normalized, salt_hex, password_hash)
+        creds.save()
+    return password
 
 
 def list_accounts(*, credentials: Credentials | None = None) -> list[str]:

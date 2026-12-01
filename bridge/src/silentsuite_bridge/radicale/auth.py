@@ -1,7 +1,7 @@
 """Radicale auth module for SilentSuite Bridge.
 
 Validates CalDAV/CardDAV client credentials against the locally
-stored password hash. No server round-trip for auth -- the browser
+stored DAV password hash. No server round-trip for auth -- the browser
 auth flow has already proven the user's identity.
 """
 

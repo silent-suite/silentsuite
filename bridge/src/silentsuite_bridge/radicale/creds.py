@@ -130,6 +130,16 @@ class Credentials:
             users[username] = {}
         users[username]["passwordSalt"] = salt_hex
 
+    def has_dedicated_dav_password(self, username):
+        """Recognize accounts that use a bridge-generated DAV password."""
+        return self.content.get("users", {}).get(username, {}).get("dedicatedDavPassword") is True
+
+    def set_dav_password(self, username, salt_hex, password_hash):
+        """Replace the local password verifier without retaining the old one."""
+        self.set_password_salt(username, salt_hex)
+        self.set_password_hash(username, password_hash)
+        self.content["users"][username]["dedicatedDavPassword"] = True
+
     def delete(self, username):
         """Remove a user's credentials."""
         users = self.content.get("users", {})

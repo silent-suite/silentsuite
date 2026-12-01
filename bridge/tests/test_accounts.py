@@ -15,7 +15,6 @@ from silentsuite_bridge.local_cache.models import (
 from silentsuite_bridge.radicale.auth import Auth
 from silentsuite_bridge.radicale.creds import Credentials
 
-PASSWORD = "correct horse battery staple"
 
 
 def _radicale_config_stub():
@@ -44,10 +43,10 @@ def test_store_authenticated_account_adds_second_account(tmp_path, monkeypatch):
     _configure_creds(tmp_path, monkeypatch)
 
     accounts.store_authenticated_account(
-        "alice@example.com", PASSWORD, "alice-session", "https://server-a.test",
+        "alice@example.com", "alice-session", "https://server-a.test",
     )
     accounts.store_authenticated_account(
-        "bob@example.com", PASSWORD, "bob-session", "https://server-b.test",
+        "bob@example.com", "bob-session", "https://server-b.test",
     )
 
     creds = Credentials()
@@ -65,12 +64,12 @@ def test_store_authenticated_account_reauth_updates_one_account(tmp_path, monkey
     monkeypatch.setattr(accounts, "forget_etesync_user", forgotten.append)
 
     accounts.store_authenticated_account(
-        "alice@example.com", PASSWORD, "old-session", "https://server.test",
+        "alice@example.com", "old-session", "https://server.test",
     )
     old_hash = Credentials().get_password_hash("alice@example.com")
 
     result = accounts.store_authenticated_account(
-        " alice@example.com ", "new password", "new-session", "https://server.test/",
+        " alice@example.com ", "new-session", "https://server.test/",
     )
 
     creds = Credentials()
@@ -78,7 +77,8 @@ def test_store_authenticated_account_reauth_updates_one_account(tmp_path, monkey
     assert creds.list_users() == ["alice@example.com"]
     assert creds.get_etebase("alice@example.com") == "new-session"
     assert creds.get_server_url("alice@example.com") == "https://server.test/"
-    assert creds.get_password_hash("alice@example.com") != old_hash
+    assert creds.get_password_hash("alice@example.com") == old_hash
+    assert result.dav_password is None
     assert stopped == ["alice@example.com"]
     assert forgotten == ["alice@example.com"]
 
@@ -86,7 +86,7 @@ def test_store_authenticated_account_reauth_updates_one_account(tmp_path, monkey
 def test_reauth_hashes_replacement_before_invalidating_old_session(tmp_path, monkeypatch):
     _configure_creds(tmp_path, monkeypatch)
     accounts.store_authenticated_account(
-        "alice@example.com", PASSWORD, "old-session", "https://server.test",
+        "alice@example.com", "old-session", "https://server.test",
     )
     invalidated = []
     monkeypatch.setattr(accounts, "stop_sync_thread", lambda _user: True)
@@ -100,7 +100,6 @@ def test_reauth_hashes_replacement_before_invalidating_old_session(tmp_path, mon
 
     accounts.store_authenticated_account(
         "alice@example.com",
-        "replacement-password",
         "new-session",
         "https://server.test",
     )
@@ -114,12 +113,12 @@ def test_reauth_rejects_server_change_without_touching_existing_account(
 ):
     _configure_creds(tmp_path, monkeypatch)
     accounts.store_authenticated_account(
-        "alice@example.com", PASSWORD, "old-session", "https://old.test",
+        "alice@example.com", "old-session", "https://old.test",
     )
 
     with pytest.raises(ValueError, match="different server"):
         accounts.store_authenticated_account(
-            "alice@example.com", "new password", "new-session", "https://new.test",
+            "alice@example.com", "new-session", "https://new.test",
         )
 
     creds = Credentials()
@@ -136,10 +135,10 @@ def test_logout_one_of_two_preserves_other_credentials_and_cache(
     monkeypatch.setattr(accounts, "forget_etesync_user", forgotten.append)
 
     accounts.store_authenticated_account(
-        "alice@example.com", PASSWORD, "alice-session", "https://server.test",
+        "alice@example.com", "alice-session", "https://server.test",
     )
     accounts.store_authenticated_account(
-        "bob@example.com", PASSWORD, "bob-session", "https://server.test",
+        "bob@example.com", "bob-session", "https://server.test",
     )
     _seed_cache("alice@example.com")
 
@@ -158,10 +157,10 @@ def test_remove_account_deletes_only_that_users_cache(tmp_path, monkeypatch, mem
     monkeypatch.setattr(accounts, "forget_etesync_user", lambda user: None)
 
     accounts.store_authenticated_account(
-        "alice@example.com", PASSWORD, "alice-session", "https://server.test",
+        "alice@example.com", "alice-session", "https://server.test",
     )
-    accounts.store_authenticated_account(
-        "bob@example.com", PASSWORD, "bob-session", "https://server.test",
+    bob = accounts.store_authenticated_account(
+        "bob@example.com", "bob-session", "https://server.test",
     )
     _seed_cache("alice@example.com")
     _seed_cache("bob@example.com")
@@ -174,7 +173,7 @@ def test_remove_account_deletes_only_that_users_cache(tmp_path, monkeypatch, mem
     assert creds.list_users() == ["bob@example.com"]
     assert User.get_or_none(User.username == "alice@example.com") is None
     assert User.get_or_none(User.username == "bob@example.com") is not None
-    assert Auth(_radicale_config_stub()).login("bob@example.com", PASSWORD) == "bob@example.com"
+    assert Auth(_radicale_config_stub()).login("bob@example.com", bob.dav_password) == "bob@example.com"
 
 
 def test_remove_account_reports_deferred_cache_cleanup(tmp_path, monkeypatch, mem_db):
@@ -188,7 +187,7 @@ def test_remove_account_reports_deferred_cache_cleanup(tmp_path, monkeypatch, me
 
     monkeypatch.setattr(accounts, "account_maintenance", unavailable_maintenance)
     accounts.store_authenticated_account(
-        "alice@example.com", PASSWORD, "alice-session", "https://server.test",
+        "alice@example.com", "alice-session", "https://server.test",
     )
     _seed_cache("alice@example.com")
 
@@ -220,7 +219,7 @@ def test_remove_account_persists_cleanup_after_immediate_failure(
         lambda *args, **kwargs: None,
     )
     accounts.store_authenticated_account(
-        "alice@example.com", PASSWORD, "alice-session", "https://server.test"
+        "alice@example.com", "alice-session", "https://server.test"
     )
     _seed_cache("alice@example.com")
 
@@ -402,7 +401,7 @@ def test_remove_missing_account_is_noop(tmp_path, monkeypatch, mem_db):
     monkeypatch.setattr(accounts, "stop_sync_thread", lambda user: True)
     monkeypatch.setattr(accounts, "forget_etesync_user", lambda user: None)
     accounts.store_authenticated_account(
-        "bob@example.com", PASSWORD, "bob-session", "https://server.test",
+        "bob@example.com", "bob-session", "https://server.test",
     )
     _seed_cache("bob@example.com")
 
@@ -418,7 +417,7 @@ def test_remove_last_account_leaves_no_configured_users(tmp_path, monkeypatch, m
     monkeypatch.setattr(accounts, "stop_sync_thread", lambda user: True)
     monkeypatch.setattr(accounts, "forget_etesync_user", lambda user: None)
     accounts.store_authenticated_account(
-        "alice@example.com", PASSWORD, "alice-session", "https://server.test",
+        "alice@example.com", "alice-session", "https://server.test",
     )
     _seed_cache("alice@example.com")
 
@@ -469,7 +468,6 @@ def test_remove_and_reauthentication_share_one_lock_order(tmp_path, monkeypatch)
         target=accounts.store_authenticated_account,
         args=(
             "race@example.com",
-            "new-password",
             "new-session",
             "https://example.test",
         ),
@@ -498,10 +496,10 @@ def test_logged_out_account_stays_listed_until_local_data_is_removed(
     monkeypatch.setattr(accounts, "stop_sync_thread", lambda user: True)
     monkeypatch.setattr(accounts, "forget_etesync_user", lambda user: None)
     accounts.store_authenticated_account(
-        "alice@example.com", PASSWORD, "alice-session", "https://server.test",
+        "alice@example.com", "alice-session", "https://server.test",
     )
     accounts.store_authenticated_account(
-        "bob@example.com", PASSWORD, "bob-session", "https://server.test",
+        "bob@example.com", "bob-session", "https://server.test",
     )
     _seed_cache("alice@example.com")
     _seed_cache("bob@example.com")

@@ -24,7 +24,7 @@ import sys
 import threading
 import urllib.parse
 import webbrowser
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from etebase import Account, Client
 from etebase import etebase_python as _etebase_sdk
@@ -42,6 +42,7 @@ class AuthenticatedAccount:
 
     username: str
     server_url: str
+    dav_password: str | None = field(default=None, repr=False)
 
 
 class AuthenticationError(Exception):
@@ -120,7 +121,6 @@ def authenticate_and_store_account(email, password, server_url=None):
 
     result = store_authenticated_account(
         email,
-        password,
         etebase.save(None),
         server_url,
     )
@@ -128,7 +128,7 @@ def authenticate_and_store_account(email, password, server_url=None):
     if server_url != config.ETEBASE_SERVER_URL:
         config.ETEBASE_SERVER_URL = server_url
     logger.info("Authentication successful")
-    return AuthenticatedAccount(username=result.username, server_url=server_url)
+    return AuthenticatedAccount(result.username, server_url, result.dav_password)
 
 # Simple HTML auth page
 AUTH_PAGE_HTML = """<!DOCTYPE html>
@@ -267,6 +267,12 @@ AUTH_PAGE_HTML = """<!DOCTYPE html>
             <button type="submit" id="submitBtn">Sign In</button>
         </form>
         <div class="spinner" id="spinner">Authenticating...</div>
+        <div id="davPasswordResult" hidden>
+            <h1>Save your DAV password</h1>
+            <p>Use this password in your calendar and contacts apps. Save it now. The bridge only shows it when it is generated.</p>
+            <p><code id="davPassword"></code></p>
+            <button type="button" id="finishLogin">Continue to app setup</button>
+        </div>
     </div>
     <script>
         const form = document.getElementById('loginForm');
@@ -288,7 +294,19 @@ AUTH_PAGE_HTML = """<!DOCTYPE html>
                 });
                 const result = await resp.json();
                 if (result.success) {
-                    window.location.href = result.redirect;
+                    form.reset();
+                    if (result.davPassword) {
+                        form.style.display = 'none';
+                        spinner.style.display = 'none';
+                        document.getElementById('davPassword').textContent = result.davPassword;
+                        document.getElementById('davPasswordResult').hidden = false;
+                        document.getElementById('finishLogin').addEventListener('click', () => {
+                            document.getElementById('davPassword').textContent = '';
+                            window.location.replace(result.redirect);
+                        }, { once: true });
+                    } else {
+                        window.location.href = result.redirect;
+                    }
                 } else {
                     errorDiv.textContent = result.error;
                     errorDiv.style.display = 'block';
@@ -517,7 +535,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                         <li>Click the <strong>+</strong> (Add) button to create a new profile.</li>
                         <li>Select <strong>Generic CalDAV/CardDAV</strong> as the profile type.</li>
                         <li>Set the <strong>DAV URL</strong> to: <code>BRIDGE_URL</code></li>
-                        <li>Enter your <strong>account email</strong> as the username and your <strong>account password</strong>.</li>
+                        <li>Enter your <strong>account email</strong> as the username and your <strong>Bridge DAV password</strong>.</li>
                         <li>Choose the Outlook folder to sync with (e.g. your default Calendar).</li>
                         <li>Click <strong>Test or discover settings</strong> to verify the connection.</li>
                         <li>Click <strong>OK</strong> to save. For contacts, create a second profile with the same URL and select your Contacts folder.</li>
@@ -534,7 +552,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                         <li>Right-click in the calendar list on the left and select <strong>New Calendar...</strong></li>
                         <li>Choose <strong>On the Network</strong> and click <strong>Next</strong>.</li>
                         <li>Select <strong>CalDAV</strong> format and enter the URL: <code>BRIDGE_URL</code></li>
-                        <li>When prompted, enter your <strong>account email</strong> and <strong>password</strong>.</li>
+                        <li>When prompted, enter your <strong>account email</strong> and your <strong>Bridge DAV password</strong>.</li>
                         <li>Thunderbird will discover your calendars. Select the ones you want and click <strong>Subscribe</strong>.</li>
                         <li>For contacts: open the <strong>Address Book</strong>, click <strong>New Address Book</strong> &gt; <strong>Add CardDAV Address Book</strong>.</li>
                         <li>Enter the same URL: <code>BRIDGE_URL</code> and your credentials.</li>
@@ -551,7 +569,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                         <li>Open <strong>System Settings</strong> (or System Preferences on older macOS) and go to <strong>Internet Accounts</strong>.</li>
                         <li>Click <strong>Add Other Account...</strong> then select <strong>CalDAV Account</strong>.</li>
                         <li>Set the Account Type to <strong>Manual</strong>.</li>
-                        <li>Enter your <strong>account email</strong> as the username, your <strong>password</strong>, and the server address: <code>BRIDGE_URL</code></li>
+                        <li>Enter your <strong>account email</strong> as the username, your <strong>Bridge DAV password</strong>, and the server address: <code>BRIDGE_URL</code></li>
                         <li>Click <strong>Sign In</strong>. macOS Calendar will discover your calendars automatically.</li>
                         <li>To add contacts: repeat steps 1-2 but choose <strong>CardDAV Account</strong> and enter the same server URL and credentials.</li>
                     </ol>
@@ -567,7 +585,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                         <li>Click <strong>Other</strong> (on GNOME 46+ you may see a dedicated <strong>CalDAV / CardDAV</strong> option).</li>
                         <li>Select <strong>CalDAV</strong> or <strong>GNOME Online Account (WebDAV)</strong>.</li>
                         <li>Enter the URL: <code>BRIDGE_URL</code></li>
-                        <li>Enter your <strong>account email</strong> as the username and your <strong>password</strong>.</li>
+                        <li>Enter your <strong>account email</strong> as the username and your <strong>Bridge DAV password</strong>.</li>
                         <li>Toggle on <strong>Calendar</strong> and <strong>Contacts</strong>.</li>
                         <li>GNOME Calendar and GNOME Contacts will both discover your data automatically.</li>
                     </ol>
@@ -583,7 +601,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                         <li>Open <strong>Evolution</strong> and go to <strong>Edit &gt; Accounts</strong> (or <strong>File &gt; New &gt; Calendar</strong>).</li>
                         <li>Click <strong>Add</strong> and choose <strong>CalDAV</strong> as the type.</li>
                         <li>Enter the URL: <code>BRIDGE_URL</code></li>
-                        <li>Enter your <strong>account email</strong> and <strong>password</strong>.</li>
+                        <li>Enter your <strong>account email</strong> and your <strong>Bridge DAV password</strong>.</li>
                         <li>Click <strong>Find Calendars</strong> to discover available collections, then select the ones you want.</li>
                         <li>For contacts: go to <strong>File &gt; New &gt; Address Book</strong>, choose <strong>CardDAV</strong>, and enter the same URL and credentials.</li>
                     </ol>
@@ -848,16 +866,20 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             self.server.authenticated_server_url = result.server_url
 
             redirect_url = "/success"
-            self._json_response(200, {
+            response = {
                 "success": True,
                 "redirect": redirect_url,
-            })
+            }
+            if result.dav_password is not None:
+                response["davPassword"] = result.dav_password
+            self._json_response(200, response)
         else:
             self.send_error(404)
 
     def _json_response(self, code, data):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(json.dumps(data).encode())
 

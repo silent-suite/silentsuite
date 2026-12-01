@@ -932,6 +932,33 @@ def test_dashboard_account_login_rejects_invalid_json():
     assert json.loads(response_body)["error"] == "Invalid JSON"
 
 
+def test_dashboard_dav_password_rotation_requires_csrf_and_returns_no_store(monkeypatch):
+    from silentsuite_bridge import accounts
+
+    updates = []
+
+    def rotate(username):
+        updates.append(username)
+        return "new-dav-password"
+
+    monkeypatch.setattr(accounts, "rotate_dav_password", rotate)
+    web = Web.__new__(Web)
+    path = "/.web/api/accounts/dav-password"
+    body = json.dumps({"username": "alice@example.com"}).encode()
+
+    denied, _, _ = web.post(_post_environ(body=body), "", path, None)
+    assert denied == 403
+    assert updates == []
+
+    status, headers, response = web.post(
+        _post_environ(body=body, csrf_token=_dashboard_csrf_token), "", path, None,
+    )
+    assert status == 200
+    assert headers["Cache-Control"] == "no-store"
+    assert json.loads(response) == {"davPassword": "new-dav-password"}
+    assert updates == ["alice@example.com"]
+
+
 @pytest.mark.parametrize("payload", [{"email": "", "password": "secret"}, {"email": "alice@example.com"}])
 def test_dashboard_account_login_requires_email_and_password(payload):
     web = Web.__new__(Web)
@@ -975,7 +1002,7 @@ def test_dashboard_account_login_authenticates_and_refreshes_sync(monkeypatch):
 
     def fake_auth(email, password, server_url=None):
         auth_calls.append((email, password, server_url))
-        return AuthenticatedAccount(username="bob@example.com", server_url="https://server.test")
+        return AuthenticatedAccount("bob@example.com", "https://server.test", "generated-dav-password")
 
     monkeypatch.setattr(auth_browser, "authenticate_and_store_account", fake_auth)
     monkeypatch.setattr(storage, "refresh_sync_thread", refresh_calls.append)
@@ -996,11 +1023,13 @@ def test_dashboard_account_login_authenticates_and_refreshes_sync(monkeypatch):
     payload = json.loads(response_body)
     assert status == 200
     assert headers["Content-Type"] == "application/json"
+    assert headers["Cache-Control"] == "no-store"
     assert payload["ok"] is True
     assert payload["username"] == "bob@example.com"
     assert payload["serverUrl"] == "https://server.test"
     assert payload["syncStarted"] is True
-    assert "password" not in payload
+    assert payload["davPassword"] == "generated-dav-password"
+    assert "secret" not in response_body.decode()
     assert auth_calls == [("bob@example.com", "secret", "https://server.test")]
     assert refresh_calls == ["bob@example.com"]
 

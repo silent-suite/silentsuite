@@ -391,8 +391,8 @@ def test_auth_success_redirect_does_not_include_email_query():
             patch("silentsuite_bridge.auth_browser.Account.login", return_value=etebase),
             patch(
                 "silentsuite_bridge.auth_browser.store_authenticated_account",
-                return_value=SimpleNamespace(username="alice@example.com"),
-            ),
+                return_value=SimpleNamespace(username="alice@example.com", dav_password="generated-dav-password"),
+            ) as store,
         ):
             status, payload = _post_auth(server, {
                 "email": "alice@example.com",
@@ -405,7 +405,8 @@ def test_auth_success_redirect_does_not_include_email_query():
         thread.join(timeout=5)
 
     assert status == 200
-    assert payload == {"success": True, "redirect": "/success"}
+    assert payload == {"success": True, "redirect": "/success", "davPassword": "generated-dav-password"}
+    store.assert_called_once_with("alice@example.com", "stored-session", "https://server.silentsuite.io")
 
 
 def test_auth_persistence_failure_does_not_retain_exception_values(

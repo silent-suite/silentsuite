@@ -20,7 +20,7 @@ def test_manual_login_does_not_print_account_or_server_values(monkeypatch, capsy
     monkeypatch.setattr(
         auth_cli,
         "store_authenticated_account",
-        lambda *_args: SimpleNamespace(username="alice@example.com"),
+        lambda *_args: SimpleNamespace(username="alice@example.com", dav_password=None),
     )
 
     auth_cli.manual_login()
@@ -29,6 +29,25 @@ def test_manual_login_does_not_print_account_or_server_values(monkeypatch, capsy
     assert "CalDAV/CardDAV account configured." in output
     assert "alice@example.com" not in output
     assert "stored-session" not in output
+
+
+def test_cli_resets_dav_password_only_with_interactive_output(monkeypatch, capsys):
+    accounts = []
+
+    def rotate(username):
+        accounts.append(username)
+        return "generated-dav-password"
+
+    monkeypatch.setattr(auth_cli, "rotate_dav_password", rotate)
+    monkeypatch.setattr(auth_cli.sys.stdout, "isatty", lambda: False)
+    assert auth_cli.reset_dav_password("alice@example.com") == 1
+    assert accounts == []
+    assert "generated-dav-password" not in capsys.readouterr().out
+
+    monkeypatch.setattr(auth_cli.sys.stdout, "isatty", lambda: True)
+    assert auth_cli.reset_dav_password("alice@example.com") == 0
+    assert accounts == ["alice@example.com"]
+    assert "generated-dav-password" in capsys.readouterr().out
 
 
 def test_manual_login_does_not_print_provider_exception(monkeypatch, capsys):
