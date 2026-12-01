@@ -86,6 +86,7 @@
     "removeFailed": "Impossibile rimuovere il collegamento. Riprova.",
     "loadFailed": "Impossibile caricare i collegamenti.",
     "reloadLinks": "Ricarica collegamenti",
+    "editedDate": "Modificata il {date}",
     "openNoteFailed": "Questa nota collegata non è disponibile.",
     "openContactFailed": "Questo contatto collegato non è disponibile."
   },

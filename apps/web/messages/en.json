@@ -86,6 +86,7 @@
     "removeFailed": "Could not remove the link. Try again.",
     "loadFailed": "Could not load links.",
     "reloadLinks": "Reload links",
+    "editedDate": "Edited {date}",
     "openNoteFailed": "This linked note is unavailable.",
     "openContactFailed": "This linked contact is unavailable."
   },

@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { X } from 'lucide-react'
@@ -16,13 +16,19 @@ import { showErrorToast } from '@/app/stores/use-toast-store'
 
 const FOCUS_CLASS = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[rgb(var(--primary-text))]'
 
-function OpenLinkedItem({ label, item, id }: { label: string; item: LinkedItemPage; id: string }) {
+type EditedDate = { iso: string; label: string }
+
+function OpenLinkedItem({ label, item, id, edited }: { label: string; item: LinkedItemPage; id: string; edited?: EditedDate }) {
+  const labelId = useId()
+  const dateId = useId()
   const router = useRouter()
   const fingerprint = useEtebaseStore((state) => state.accountFingerprint)
   return (
     <button
       type="button"
       translate="no"
+      aria-labelledby={labelId}
+      aria-describedby={edited ? dateId : undefined}
       disabled={!fingerprint}
       className={`touch-target min-w-0 justify-start rounded-lg px-2.5 text-left text-[rgb(var(--primary-text))] hover:underline ${FOCUS_CLASS}`}
       onClick={() => {
@@ -30,7 +36,12 @@ function OpenLinkedItem({ label, item, id }: { label: string; item: LinkedItemPa
         router.push(item === 'notes' ? '/notes' : '/contacts')
       }}
     >
-      <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">
+        <span id={labelId}>{label}</span>
+        {edited && (
+          <time id={dateId} dateTime={edited.iso} className="block text-xs text-[rgb(var(--muted))]">{edited.label}</time>
+        )}
+      </span>
     </button>
   )
 }
@@ -71,11 +82,12 @@ function RemoveLink({ label, remove }: { label: string; remove: () => Promise<'s
 
 const ROW_CLASS = 'flex min-h-11 min-w-0 max-w-full items-center gap-0.5 rounded-lg border border-[rgb(var(--border))] text-sm'
 
-export function NoteContactLinkRow({ noteId, contactId, item, label, mutationBlocked = false }: {
+export function NoteContactLinkRow({ noteId, contactId, item, label, edited, mutationBlocked = false }: {
   noteId: string
   contactId: string
   item: LinkedItemPage
   label: string
+  edited?: EditedDate
   mutationBlocked?: boolean
 }) {
   const t = useTranslations('NoteContactLinks')
@@ -83,7 +95,7 @@ export function NoteContactLinkRow({ noteId, contactId, item, label, mutationBlo
   const setLinked = useNoteContactLinkStore((state) => state.setLinked)
   return (
     <li className={ROW_CLASS}>
-      <OpenLinkedItem label={label} item={item} id={item === 'notes' ? noteId : contactId} />
+      <OpenLinkedItem label={label} item={item} id={item === 'notes' ? noteId : contactId} edited={edited} />
       {canRemove && !mutationBlocked && <RemoveLink label={t('removeNamed', { name: label })} remove={() => setLinked(noteId, contactId, false)} />}
     </li>
   )

@@ -11,6 +11,7 @@ import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 import { useNotebookStore } from '@/app/stores/use-notebook-store'
 import { useNoteStore, type StoredNote } from '@/app/stores/use-note-store'
+import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import NotesPage from '../page'
 import ContactsPage from '../../contacts/page'
 
@@ -109,6 +110,7 @@ afterEach(() => {
   useExperimentalStore.setState(useExperimentalStore.getInitialState(), true)
   useNotebookStore.setState(useNotebookStore.getInitialState(), true)
   useNoteStore.setState(useNoteStore.getInitialState(), true)
+  usePreferencesStore.setState(usePreferencesStore.getInitialState(), true)
 })
 
 describe('private Notes and Contacts links', () => {
@@ -203,6 +205,33 @@ describe('private Notes and Contacts links', () => {
     expect(mocks.push).not.toHaveBeenCalled()
     expect(mocks.setLinked).not.toHaveBeenCalled()
     expect(useNoteStore.getState().updateNote).not.toHaveBeenCalled()
+  })
+
+  it('shows dated linked notes newest first, ahead of unavailable links', () => {
+    const latest = new Date(2026, 1, 14, 12)
+    const oldest = new Date(2026, 0, 3, 12)
+    const snapshots = [
+      { id: 'old', title: 'Older note', updated_at: oldest },
+      { id: 'b-new', title: 'Second latest note', updated_at: latest },
+      { id: 'a-new', title: 'First latest note', updated_at: latest },
+      { id: 'undated', title: 'Undated note', updated_at: new Date(NaN) },
+    ]
+    usePreferencesStore.setState({ dateFormat: 'YYYY-MM-DD' })
+    useLinkFixture.setState({ notes: [
+      { id: 'removed', collectionId: notebook.id, item: null, linkKey: 'absent-note-exact-link' },
+      ...snapshots.map((item) => ({ id: item.id, collectionId: notebook.id, item: { ...linkedNote, ...item } })),
+    ] })
+    renderWithIntl(<ContactsPage />)
+    openContact()
+    const rows = within(screen.getByRole('list', { name: 'Linked notes' })).getAllByRole('listitem')
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'First latest noteEdited 2026-02-14',
+      'Second latest noteEdited 2026-02-14',
+      'Older noteEdited 2026-01-03',
+      'Undated note',
+      'Unavailable note',
+    ])
+    expect(within(rows[0]!).getByRole('button', { name: 'First latest note' })).toHaveAccessibleDescription('Edited 2026-02-14')
   })
 
   it('unlinks a resolved note from Contacts without editing the contact', async () => {

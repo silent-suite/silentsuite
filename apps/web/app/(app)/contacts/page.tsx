@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import {
   Search, ArrowLeft, Phone, Mail, MapPin, Building2, Cake,
   StickyNote, User, WifiOff, Plus, Trash2, X, Pencil, Camera, BookUser, List, Folder, Tag, Star,
@@ -24,6 +24,8 @@ import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useLinkedNotes, useNoteContactLinkStore } from '@/app/stores/use-note-contact-link-store'
 import { useNotebookStore } from '@/app/stores/use-notebook-store'
+import { usePreferencesStore } from '@/app/stores/use-preferences-store'
+import { formatDate } from '@/app/lib/date'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useDomainInitializing } from '@/app/hooks/use-domain-initializing'
 import { isSnapshotApplied, useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
@@ -649,29 +651,45 @@ function DetailSection({
 function ContactLinkedNotes({ contactId }: { contactId: string }) {
   const t = useTranslations('NoteContactLinks')
   const notesT = useTranslations('Notes')
+  const locale = useLocale()
+  const dateFormat = usePreferencesStore((state) => state.dateFormat)
   const rows = useLinkedNotes(contactId)
   const notebooks = useNotebookStore((state) => state.lists)
   const isError = useNoteContactLinkStore((state) => state.status === 'error')
   const refresh = useNoteContactLinkStore((state) => state.refresh)
   const visibleNotebookIds = useMemo(() => new Set(notebooks.filter((notebook) => notebook.visible).map((notebook) => notebook.id)), [notebooks])
-  const visibleRows = rows.filter((row) => visibleNotebookIds.has(row.collectionId))
+  const visibleRows = rows.filter((row) => visibleNotebookIds.has(row.collectionId)).sort((a, b) => {
+    if (!a.item || !b.item) return Number(!a.item) - Number(!b.item) || a.id.localeCompare(b.id)
+    const aTime = a.item.updated_at.getTime()
+    const bTime = b.item.updated_at.getTime()
+    const aDate = Number.isFinite(aTime) ? aTime : -Infinity
+    const bDate = Number.isFinite(bTime) ? bTime : -Infinity
+    return bDate - aDate || a.id.localeCompare(b.id)
+  })
   if (!visibleRows.length && !isError) return null
 
   return (
     <DetailSection icon={<StickyNote className="h-4 w-4" aria-hidden="true" />} title={t('linkedNotes')}>
       {visibleRows.length > 0 && (
         <ul className="flex flex-wrap gap-1.5" aria-label={t('linkedNotes')}>
-          {visibleRows.map((row) => row.item ? (
-            <NoteContactLinkRow
-              key={row.id}
-              noteId={row.id}
-              contactId={contactId}
-              item="notes"
-              label={row.item.title.trim() || notesT('untitled')}
-            />
-          ) : (
-            <UnavailableNoteContactLinkRow key={row.linkKey} item="notes" linkKey={row.linkKey} />
-          ))}
+          {visibleRows.map((row) => {
+            if (!row.item) return <UnavailableNoteContactLinkRow key={row.linkKey} item="notes" linkKey={row.linkKey} />
+            const date = row.item.updated_at
+            const edited = Number.isFinite(date.getTime()) ? {
+              iso: date.toISOString(),
+              label: t('editedDate', { date: formatDate(date, dateFormat, { year: 'numeric', month: 'short', day: 'numeric' }, locale) }),
+            } : undefined
+            return (
+              <NoteContactLinkRow
+                key={row.id}
+                noteId={row.id}
+                contactId={contactId}
+                item="notes"
+                label={row.item.title.trim() || notesT('untitled')}
+                edited={edited}
+              />
+            )
+          })}
         </ul>
       )}
       {isError && (
