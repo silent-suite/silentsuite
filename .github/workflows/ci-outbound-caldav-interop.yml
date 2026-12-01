@@ -1,6 +1,8 @@
 name: CI Outbound CalDAV Interop
 
 on:
+  push:
+    branches: [diagnostic/dav-outbound-20261201]
   pull_request:
     branches: [main]
     paths:
@@ -15,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-outbound-caldav-interop-${{ github.event.pull_request.number }}
+  group: ci-outbound-caldav-interop-${{ github.event.pull_request.number || format('diagnostic-{0}', github.ref_name) }}
   cancel-in-progress: true
 
 jobs:
@@ -24,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+      CANDIDATE_SHA: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
     steps:
       - name: Checkout exact candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
