@@ -1,0 +1,1225 @@
+{
+  "collection": {
+    "type": "silentsuite.external.vevent.v1",
+    "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"controlUid\":\"c3ludGhldGljLWN0cmwtaWQ\"}",
+    "decoded": {
+      "v": 1,
+      "connectionId": "11111111-1111-4111-8111-111111111111",
+      "controlUid": "c3ludGhldGljLWN0cmwtaWQ"
+    }
+  },
+  "invalidCollections": [
+    {
+      "type": "etebase.vevent",
+      "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"controlUid\":\"c3ludGhldGljLWN0cmwtaWQ\"}"
+    },
+    {
+      "type": "silentsuite.external.vevent.v1",
+      "text": "{\"v\":2,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"controlUid\":\"c3ludGhldGljLWN0cmwtaWQ\"}"
+    },
+    {
+      "type": "silentsuite.external.vevent.v1",
+      "text": "{\"v\":1,\"\\u0076\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"controlUid\":\"c3ludGhldGljLWN0cmwtaWQ\"}"
+    },
+    {
+      "type": "silentsuite.external.vevent.v1",
+      "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"controlUid\":\"c3ludGhldGljLWN0cmwtaWQ\",\"epoch\":1}"
+    }
+  ],
+  "records": [
+    {
+      "name": "control",
+      "uid": "c3ludGhldGljLWN0cmwtaWQ",
+      "metaHex": "84ac65787465726e616c4b696e64a7636f6e74726f6ca17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"ownerHostId\":\"22222222-2222-4222-8222-222222222222\",\"state\":\"active\",\"capabilities\":{\"read\":true,\"create\":true,\"update\":true,\"delete\":true},\"lastConfirmedExchange\":null,\"sourceKey\":\"9d546693e9b492e7a002809859cbf3797bcf147fd8ee2b9115b51f4105207826\"}"
+      },
+      "kind": "control",
+      "eventList": false,
+      "meta": {
+        "externalKind": "control",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "event",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": "event",
+      "eventList": true,
+      "meta": {
+        "externalKind": "event",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1,
+        "visibility": "live",
+        "providerVersion": "33333333-3333-4333-8333-333333333333",
+        "capabilities": {
+          "read": true,
+          "create": true,
+          "update": true,
+          "delete": true
+        }
+      }
+    },
+    {
+      "name": "placeholder",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a770656e64696e67af70726f766964657256657273696f6ec0ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "hex": ""
+      },
+      "kind": "event",
+      "eventList": false,
+      "meta": {
+        "externalKind": "event",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1,
+        "visibility": "pending",
+        "providerVersion": null,
+        "capabilities": {
+          "read": true,
+          "create": true,
+          "update": true,
+          "delete": true
+        }
+      }
+    },
+    {
+      "name": "pending",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "ack",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"applied\",\"resultProviderVersion\":\"44444444-4444-4444-8444-444444444444\",\"appliedAt\":\"2026-03-19T13:40:00Z\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "stale",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      },
+      "currentVersion": "44444444-4444-4444-8444-444444444444",
+      "result": "conflict"
+    },
+    {
+      "name": "denied",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      },
+      "capabilities": {
+        "read": true,
+        "create": true,
+        "update": false,
+        "delete": true
+      },
+      "result": "denied",
+      "currentVersion": "33333333-3333-4333-8333-333333333333"
+    },
+    {
+      "name": "wrong-generation",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      },
+      "controlEpoch": 2,
+      "result": "paused",
+      "currentVersion": "33333333-3333-4333-8333-333333333333"
+    },
+    {
+      "name": "unknown-kind",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a6667574757265a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "unknown-version",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a56576656e74a17602ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "hex": ""
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "missing-effective-capability",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      },
+      "capabilities": {
+        "read": true
+      },
+      "result": "denied"
+    },
+    {
+      "name": "missing-confirmed-event",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      },
+      "currentVersion": null,
+      "result": "conflict"
+    },
+    {
+      "name": "create",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":null,\"predecessorOpUid\":null,\"action\":\"create\",\"componentKey\":{\"uid\":\"new-event@example.invalid\",\"recurrenceId\":null},\"changes\":[],\"state\":\"queued\",\"createVevent\":\"QkVHSU46VkVWRU5UDQpVSUQ6bmV3LWV2ZW50QGV4YW1wbGUuaW52YWxpZA0KRFRTVEFNUDoyMDI2MDMxOVQxMzAwMDBaDQpEVFNUQVJUOjIwMjYwMzIwVDEwMzAwMFoNCkRURU5EOjIwMjYwMzIwVDExMzAwMFoNClNVTU1BUlk6TmV3IGV2ZW50DQpFTkQ6VkVWRU5UDQo=\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "delete",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"delete\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "delete-needs-confirmation",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"delete\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[],\"state\":\"needs-confirmation\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "deleted-event-with-retained-body",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a764656c65746564af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": "event",
+      "eventList": false,
+      "meta": {
+        "externalKind": "event",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1,
+        "visibility": "deleted",
+        "providerVersion": "33333333-3333-4333-8333-333333333333",
+        "capabilities": {
+          "read": true,
+          "create": true,
+          "update": true,
+          "delete": true
+        }
+      }
+    },
+    {
+      "name": "other-epoch-live-event",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": "event",
+      "eventList": false,
+      "meta": {
+        "externalKind": "event",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1,
+        "visibility": "live",
+        "providerVersion": "33333333-3333-4333-8333-333333333333",
+        "capabilities": {
+          "read": true,
+          "create": true,
+          "update": true,
+          "delete": true
+        }
+      },
+      "controlEpoch": 2
+    },
+    {
+      "name": "disposition-conflict",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"conflict\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "disposition-denied",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"denied\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "disposition-unsupported",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"unsupported\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "disposition-discarded",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"discarded\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "last-confirmed-exchange",
+      "uid": "c3ludGhldGljLWN0cmwtaWQ",
+      "metaHex": "84ac65787465726e616c4b696e64a7636f6e74726f6ca17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"ownerHostId\":\"22222222-2222-4222-8222-222222222222\",\"state\":\"active\",\"capabilities\":{\"read\":true,\"create\":true,\"update\":true,\"delete\":true},\"lastConfirmedExchange\":\"2026-03-19T13:40:00.123Z\",\"sourceKey\":\"9d546693e9b492e7a002809859cbf3797bcf147fd8ee2b9115b51f4105207826\"}"
+      },
+      "kind": "control",
+      "eventList": false,
+      "meta": {
+        "externalKind": "control",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "override-date",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"recurring-event@example.invalid\",\"recurrenceId\":{\"form\":\"date\",\"value\":\"20260329\"}},\"changes\":[{\"field\":\"DTSTART\",\"before\":{\"form\":\"date\",\"value\":\"20260329\"},\"after\":{\"form\":\"date\",\"value\":\"20260330\"}},{\"field\":\"DTEND\",\"before\":null,\"after\":{\"form\":\"date\",\"value\":\"20260330\"}}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "override-utc",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"recurring-event@example.invalid\",\"recurrenceId\":{\"form\":\"utc\",\"value\":\"20260329T090000Z\"}},\"changes\":[{\"field\":\"DTSTART\",\"before\":{\"form\":\"utc\",\"value\":\"20260329T090000Z\"},\"after\":{\"form\":\"utc\",\"value\":\"20260329T100000Z\"}},{\"field\":\"DTEND\",\"before\":null,\"after\":{\"form\":\"utc\",\"value\":\"20260329T100000Z\"}}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "override-floating",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"recurring-event@example.invalid\",\"recurrenceId\":{\"form\":\"floating\",\"value\":\"20260329T090000\"}},\"changes\":[{\"field\":\"DTSTART\",\"before\":{\"form\":\"floating\",\"value\":\"20260329T090000\"},\"after\":{\"form\":\"floating\",\"value\":\"20260329T100000\"}},{\"field\":\"DTEND\",\"before\":null,\"after\":{\"form\":\"floating\",\"value\":\"20260329T100000\"}}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "override-tzid",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"recurring-event@example.invalid\",\"recurrenceId\":{\"form\":\"tzid\",\"value\":\"20260329T090000\",\"tzid\":\"Europe/Vienna\"}},\"changes\":[{\"field\":\"DTSTART\",\"before\":{\"form\":\"tzid\",\"value\":\"20260329T090000\",\"tzid\":\"Europe/Vienna\"},\"after\":{\"form\":\"tzid\",\"value\":\"20260329T113000\",\"tzid\":\"Europe/Vienna\"}},{\"field\":\"DTEND\",\"before\":null,\"after\":{\"form\":\"tzid\",\"value\":\"20260329T113000\",\"tzid\":\"Europe/Vienna\"}}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "decoded-text",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"DESCRIPTION\",\"before\":null,\"after\":\"💬\\nRück­blick\"},{\"field\":\"LOCATION\",\"before\":\"Wien\",\"after\":null}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "event-recurring-event",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "recurring-event.ics",
+        "sha256": "14226c55e494eca1a1ec8076f632ebb429bfe0c7de2e1f8971aa1aa5f29c6054"
+      },
+      "kind": "event",
+      "eventList": true,
+      "meta": {
+        "externalKind": "event",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1,
+        "visibility": "live",
+        "providerVersion": "33333333-3333-4333-8333-333333333333",
+        "capabilities": {
+          "read": true,
+          "create": true,
+          "update": true,
+          "delete": true
+        }
+      }
+    },
+    {
+      "name": "event-scheduling-event",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "scheduling-event.ics",
+        "sha256": "5a7b95547bedec266c3ad63891139616d7a2ac7b424e499e11e69e656cceeabe"
+      },
+      "kind": "event",
+      "eventList": true,
+      "meta": {
+        "externalKind": "event",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1,
+        "visibility": "live",
+        "providerVersion": "33333333-3333-4333-8333-333333333333",
+        "capabilities": {
+          "read": true,
+          "create": true,
+          "update": true,
+          "delete": true
+        }
+      }
+    },
+    {
+      "name": "duplicate-msgpack-root",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "88ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3a17601",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "duplicate-msgpack-nested",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657385a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3a472656164c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "duplicate-msgpack-nonminimal-key",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "88ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3d9017601",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "msgpack-trailing",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3c0",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "msgpack-float-version",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a176ca3f800000ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "msgpack-nonminimal-widths",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "de0007ac65787465726e616c4b696e64a56576656e74d90176cc01ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": "event",
+      "eventList": true,
+      "meta": {
+        "externalKind": "event",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1,
+        "visibility": "live",
+        "providerVersion": "33333333-3333-4333-8333-333333333333",
+        "capabilities": {
+          "read": true,
+          "create": true,
+          "update": true,
+          "delete": true
+        }
+      }
+    },
+    {
+      "name": "msgpack-binary-key",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74c4017601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "msgpack-count-overflow",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "dfffffffff",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "msgpack-length-overflow",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "81dbffffffff",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "msgpack-incorrect-utf8",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656effa17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "msgpack-nesting",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657381a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a16181a161c2",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "header-boundary-zero",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false,
+      "headerLength": 0
+    },
+    {
+      "name": "header-boundary-truncated",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a770656e64696e67af70726f766964657256657273696f6ec0ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "hex": ""
+      },
+      "kind": null,
+      "eventList": false,
+      "headerLength": 162
+    },
+    {
+      "name": "header-boundary-oversize",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false,
+      "headerLength": 2049
+    },
+    {
+      "name": "event-oversize",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "repeat": {
+          "byte": 65,
+          "count": 1048577
+        }
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "operation-oversize",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "repeat": {
+          "byte": 32,
+          "count": 98305
+        }
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "event-wrong-content",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "text": "{}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "event-mixed-components",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "text": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nEND:VEVENT\nBEGIN:VTODO\nEND:VTODO\nEND:VCALENDAR"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "event-appended-calendar",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "text": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nEND:VEVENT\nEND:VCALENDAR\nBEGIN:VCALENDAR\nBEGIN:VEVENT\nEND:VEVENT\nEND:VCALENDAR\n"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "pending-with-content",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a770656e64696e67af70726f766964657256657273696f6ec0ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "text": "BEGIN:VEVENT\nEND:VEVENT"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "pending-with-version",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a770656e64696e67af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "hex": ""
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "confirmed-without-version",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ec0ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "capabilities-wrong-type",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a675706461746501a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "capabilities-extra",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657385a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3a7617070726f7665c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "event-using-control-uid",
+      "uid": "c3ludGhldGljLWN0cmwtaWQ",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "wrong-control-uid",
+      "uid": "unexpected",
+      "metaHex": "84ac65787465726e616c4b696e64a7636f6e74726f6ca17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"ownerHostId\":\"22222222-2222-4222-8222-222222222222\",\"state\":\"active\",\"capabilities\":{\"read\":true,\"create\":true,\"update\":true,\"delete\":true},\"lastConfirmedExchange\":null,\"sourceKey\":\"9d546693e9b492e7a002809859cbf3797bcf147fd8ee2b9115b51f4105207826\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "foreign-connection",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92437373737373737372d373737372d343737372d383737372d373737373737373737373737a565706f636801aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "epoch-wrong-type",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f6368c3aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "epoch-out-of-range",
+      "uid": "c3ludGhldGljLWV2ZW50LWlk",
+      "metaHex": "87ac65787465726e616c4b696e64a56576656e74a17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f6368ce80000000aa7669736962696c697479a46c697665af70726f766964657256657273696f6ed92433333333333333332d333333332d343333332d383333332d333333333333333333333333ac6361706162696c697469657384a472656164c3a6637265617465c3a6757064617465c3a664656c657465c3",
+      "body": {
+        "fixture": "editable-event.ics",
+        "sha256": "2f258163b3d74eb97e02681126ae22ce2f4b6f4a312f1a141b888cc4cf6a79d2"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "duplicate-json-escaped",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"st\\u0061te\":\"queued\",\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "duplicate-json-nested",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "json-trailing",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}{}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "json-exponent",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1e0,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "json-incorrect-utf8",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "hex": "7b2276223a22ff227d"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "json-unpaired-surrogate",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"\\ud800\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "json-valid-surrogate-pair",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"\\ud83d\\udcac\"}],\"state\":\"queued\"}"
+      },
+      "kind": "operation",
+      "eventList": false,
+      "meta": {
+        "externalKind": "operation",
+        "v": 1,
+        "connectionId": "11111111-1111-4111-8111-111111111111",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "json-nesting",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "body-epoch-mismatch",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":2,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "field-not-allowlisted",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"ATTENDEE\",\"before\":null,\"after\":\"someone@example.invalid\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "change-duplicate",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"},{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "change-noop-text",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Same title\",\"after\":\"Same title\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "change-noop-temporal",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"DTSTART\",\"before\":{\"form\":\"date\",\"value\":\"20260329\"},\"after\":{\"value\":\"20260329\",\"form\":\"date\"}}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "change-wrong-type",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":null,\"after\":[]}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "change-text-oversize",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":null,\"after\":\"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "missing-tzid",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"test@example.invalid\",\"recurrenceId\":{\"form\":\"tzid\",\"value\":\"20260329T090000\"}},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "unexpected-tzid",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"test@example.invalid\",\"recurrenceId\":{\"form\":\"utc\",\"value\":\"20260329T090000Z\",\"tzid\":\"UTC\"}},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "invalid-date",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"test@example.invalid\",\"recurrenceId\":{\"form\":\"date\",\"value\":\"20260229\"}},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "invalid-time",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"test@example.invalid\",\"recurrenceId\":{\"form\":\"floating\",\"value\":\"20260329T250000\"}},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "noncanonical-time",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"test@example.invalid\",\"recurrenceId\":{\"form\":\"utc\",\"value\":\"20260329T090000z\"}},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "typed-dtstart-wrong-value",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"DTSTART\",\"before\":\"20260329T090000Z\",\"after\":null}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "update-null-base",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":null,\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "delete-with-patch",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"delete\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "self-predecessor",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":\"c3ludGhldGljLW9wLWlk\",\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "create-wrong-base",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"create\",\"componentKey\":{\"uid\":\"new-event@example.invalid\",\"recurrenceId\":null},\"changes\":[],\"state\":\"queued\",\"createVevent\":\"QkVHSU46VkVWRU5UDQpVSUQ6bmV3LWV2ZW50QGV4YW1wbGUuaW52YWxpZA0KRFRTVEFNUDoyMDI2MDMxOVQxMzAwMDBaDQpEVFNUQVJUOjIwMjYwMzIwVDEwMzAwMFoNCkRURU5EOjIwMjYwMzIwVDExMzAwMFoNClNVTU1BUlk6TmV3IGV2ZW50DQpFTkQ6VkVWRU5UDQo=\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "create-uid-mismatch",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":null,\"predecessorOpUid\":null,\"action\":\"create\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[],\"state\":\"queued\",\"createVevent\":\"QkVHSU46VkVWRU5UDQpVSUQ6bmV3LWV2ZW50QGV4YW1wbGUuaW52YWxpZA0KRFRTVEFNUDoyMDI2MDMxOVQxMzAwMDBaDQpEVFNUQVJUOjIwMjYwMzIwVDEwMzAwMFoNCkRURU5EOjIwMjYwMzIwVDExMzAwMFoNClNVTU1BUlk6TmV3IGV2ZW50DQpFTkQ6VkVWRU5UDQo=\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "create-wrong-base64",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":null,\"predecessorOpUid\":null,\"action\":\"create\",\"componentKey\":{\"uid\":\"new-event@example.invalid\",\"recurrenceId\":null},\"changes\":[],\"state\":\"queued\",\"createVevent\":\"QkVHSU46VkVWRU5UDQpVSUQ6bmV3LWV2ZW50QGV4YW1wbGUuaW52YWxpZA0KRFRTVEFNUDoyMDI2MDMxOVQxMzAwMDBaDQpEVFNUQVJUOjIwMjYwMzIwVDEwMzAwMFoNCkRURU5EOjIwMjYwMzIwVDExMzAwMFoNClNVTU1BUlk6TmV3IGV2ZW50DQpFTkQ6VkVWRU5UDQo==\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "create-truncated-event",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":null,\"predecessorOpUid\":null,\"action\":\"create\",\"componentKey\":{\"uid\":\"new-event@example.invalid\",\"recurrenceId\":null},\"changes\":[],\"state\":\"queued\",\"createVevent\":\"QkVHSU46VkVWRU5UDQpVSUQ6bmV3LWV2ZW50QGV4YW1wbGUuaW52YWxpZA0KRFRTVEFNUDoyMDI2MDMxOVQxMzAwMDBaDQpEVFNUQVJUOjIwMjYwMzIwVDEwMzAwMFoNCkRURU5EOjIwMjYwMzIwVDExMzAwMFoNClNVTU1BUlk6TmV3IGV2ZW50\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "ack-invalid-timestamp",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"applied\",\"resultProviderVersion\":\"44444444-4444-4444-8444-444444444444\",\"appliedAt\":\"2026-02-29T13:40:00Z\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "ack-base-version-reused",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"applied\",\"resultProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"appliedAt\":\"2026-03-19T13:40:00Z\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "ack-fields-on-queued",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\",\"resultProviderVersion\":\"44444444-4444-4444-8444-444444444444\",\"appliedAt\":\"2026-03-19T13:40:00Z\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "unknown-operation-state",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"paused\"}"
+      },
+      "kind": null,
+      "eventList": false
+    },
+    {
+      "name": "unknown-operation-field",
+      "uid": "c3ludGhldGljLW9wLWlk",
+      "metaHex": "84ac65787465726e616c4b696e64a96f7065726174696f6ea17601ac636f6e6e656374696f6e4964d92431313131313131312d313131312d343131312d383131312d313131313131313131313131a565706f636801",
+      "body": {
+        "text": "{\"v\":1,\"connectionId\":\"11111111-1111-4111-8111-111111111111\",\"epoch\":1,\"eventUid\":\"c3ludGhldGljLWV2ZW50LWlk\",\"baseProviderVersion\":\"33333333-3333-4333-8333-333333333333\",\"predecessorOpUid\":null,\"action\":\"update\",\"componentKey\":{\"uid\":\"editable-event@example.invalid\",\"recurrenceId\":null},\"changes\":[{\"field\":\"SUMMARY\",\"before\":\"Review the workshop agenda\",\"after\":\"Revised workshop\"}],\"state\":\"queued\",\"providerHref\":\"https://example.invalid\"}"
+      },
+      "kind": null,
+      "eventList": false
+    }
+  ]
+}
