@@ -76,7 +76,8 @@ export interface CountryIndex {
   codes: Set<string>
 }
 
-/** Region-name languages always used, matching the city name fields, so a map does not depend on the browser. */
+/** Region-name languages always used, matching the city name fields. The UI and browser languages are added on top,
+ *  so a name in another language matches only in a browser set to it. */
 export const BASE_NAME_LOCALES = ['en', 'de', 'fr', 'es', 'it'] as const
 
 /** Country keys: ISO codes, Natural Earth names and region names in the base and given locales. */

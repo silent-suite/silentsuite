@@ -15,6 +15,8 @@ const PINS = {
 // Must match MAP_NORTH / MAP_SOUTH in app/lib/contacts-map/resolve.ts.
 const NORTH = 84
 const SOUTH = -58
+// ISO 3166-1 alpha-3 for the codes that have places but no admin-0 unit (Natural Earth codes them under FRA/NOR).
+const PLACE_ONLY_ALPHA3 = { GF: 'GUF', GP: 'GLP', MQ: 'MTQ', RE: 'REU', SJ: 'SJM', YT: 'MYT' }
 const CITY_NAME_FIELDS = ['NAME', 'NAMEASCII', 'NAME_EN', 'NAME_DE', 'NAME_FR', 'NAME_ES', 'NAME_IT']
 
 const sourceDir = process.argv[2]
@@ -84,7 +86,11 @@ function countries(adminFeatures, places) {
     const current = extra.get(p.ISO_A2)
     if (!current || p.SCALERANK < current.SCALERANK || (p.SCALERANK === current.SCALERANK && p.NAME < current.NAME)) extra.set(p.ISO_A2, p)
   }
-  for (const [code, p] of extra) entries.push({ code, names: [], lon: round1(p.LONGITUDE), lat: round1(p.LATITUDE) })
+  for (const [code, p] of extra) {
+    const a3 = PLACE_ONLY_ALPHA3[code]
+    if (!a3) throw new Error(`${code}: no alpha-3 for a place-only code`)
+    entries.push({ code, a3, names: [], lon: round1(p.LONGITUDE), lat: round1(p.LATITUDE) })
+  }
   return entries.sort((a, b) => (a.code < b.code ? -1 : 1))
 }
 

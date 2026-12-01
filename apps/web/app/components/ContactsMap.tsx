@@ -33,8 +33,10 @@ function useBundledData<T>(load: (() => Promise<T>) | null): Load<T> {
   return result
 }
 
-const loadCountries = () => import('@/app/lib/contacts-map/data/countries.json').then((m) => m.default as unknown as CountryData)
-const loadCities = () => import('@/app/lib/contacts-map/data/cities.json').then((m) => m.default.cities as unknown as CityRow[])
+// Named chunks: the service worker leaves them out of its install-time cache and keeps them after first use
+// (CONTACTS_MAP_DATA_CHUNK in pwa-runtime-caching.js).
+const loadCountries = () => import(/* webpackChunkName: "contacts-map-countries" */ '@/app/lib/contacts-map/data/countries.json').then((m) => m.default as unknown as CountryData)
+const loadCities = () => import(/* webpackChunkName: "contacts-map-cities" */ '@/app/lib/contacts-map/data/cities.json').then((m) => m.default.cities as unknown as CityRow[])
 
 // In map units (tenths of a degree); large enough to read at phone width, where 3600 units are about 340 px.
 function circleRadius(count: number): number {

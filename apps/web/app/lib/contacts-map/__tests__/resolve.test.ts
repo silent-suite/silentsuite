@@ -34,6 +34,7 @@ describe('resolveCountry', () => {
     ['DE', 'DE'], ['de', 'DE'], ['DEU', 'DE'], ['Germany', 'DE'], ['Deutschland', 'DE'], ['germania', 'DE'],
     ['Österreich', 'AT'], ['Osterreich', 'AT'], ['Italia', 'IT'], ['UK', 'GB'], ['United Kingdom', 'GB'],
     ['United States', 'US'], ['USA', 'US'], ['France', 'FR'], ['Réunion', 'RE'], ['RE', 'RE'], ['Singapore', 'SG'],
+    ['GUF', 'GF'], ['GLP', 'GP'], ['MTQ', 'MQ'], ['REU', 'RE'], ['SJM', 'SJ'], ['MYT', 'YT'], ['FRA', 'FR'], ['NOR', 'NO'],
   ])('matches %s exactly', (value, code) => {
     expect(resolveCountry(countryIndex, value)).toBe(code)
   })

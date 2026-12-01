@@ -133,6 +133,10 @@ export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
       planningDurations: readDurations(),
       contactsMapModes: readContactsMapModes(),
     })
+    // Another tab's contacts map change reaches this one, so a revoked city choice is not kept in an open view.
+    window.addEventListener('storage', (event) => {
+      if (event.key === CONTACTS_MAP_STORAGE_KEY || event.key === null) set({ contactsMapModes: readContactsMapModes() })
+    })
   },
   setNotesEnabled: (accountFingerprint, enabled) => {
     if (!accountFingerprint || !get().hydrated) return
@@ -167,7 +171,8 @@ export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
   },
   setContactsMapMode: (accountFingerprint, mode) => {
     if (!accountFingerprint || !get().hydrated || (mode !== 'off' && !STORED_CONTACTS_MAP_MODES.includes(mode))) return
-    const contactsMapModes = { ...get().contactsMapModes }
+    // Start from what is stored, not this tab's copy, so a stale tab never restores another account's revoked choice.
+    const contactsMapModes = readContactsMapModes()
     if (mode === 'off') delete contactsMapModes[accountFingerprint]
     else contactsMapModes[accountFingerprint] = mode
     // One write for both choices: a failure leaves the stored and in-memory modes as they were.

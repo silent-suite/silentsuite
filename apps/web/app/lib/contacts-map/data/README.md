@@ -24,8 +24,11 @@ What the generator does:
 - `land`: every 1:110m country outline except Antarctica, equirectangular, in whole tenths of a degree from the
   top-left corner, latitudes clamped to 84° N to 58° S.
 - `countries`: one entry per valid `ISO_A2_EH` code in the 1:10m countries file, at its `LABEL_X`/`LABEL_Y`. A code
-  the file repeats keeps its most populous record (France, not Clipperton; Kazakhstan, not Baikonur). Codes that only
-  appear in populated places (GF, GP, MQ, RE, SJ, YT) sit at their lowest-`SCALERANK` place. `-99` records get no
-  entry, though their outlines are still drawn.
+  the file repeats keeps its most populous record. Tests pin the result: France 2.6, 46.7 (not Clipperton);
+  Kazakhstan 68.7, 49.1 (not Baikonur); Brazil −49.6, −12.1 (not Brazilian I.); Australia 134, −24.1 (not its
+  dependencies). Codes that only appear in populated places (GF, GP, MQ, RE, SJ, YT) sit at their lowest-`SCALERANK`
+  place, with their ISO alpha-3 codes (GUF, GLP, MTQ, REU, SJM, MYT) from a fixed table in the generator, since Natural
+  Earth files them under FRA/NOR. `-99` records get no entry, though their outlines are still drawn. Antarctica keeps
+  its 1:10m entry; its marker sits on the map's southern edge.
 - `cities`: every populated place with a valid `ISO_A2`, with `NAME`, `NAMEASCII`, `NAME_EN`, `NAME_DE`, `NAME_FR`,
   `NAME_ES` and `NAME_IT`, coordinates rounded to 0.1°.

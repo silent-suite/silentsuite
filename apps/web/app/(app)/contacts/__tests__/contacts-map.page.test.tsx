@@ -164,18 +164,20 @@ describe('contacts map on the Contacts page', () => {
     vi.stubGlobal('EventSource', record('EventSource'))
     vi.spyOn(XMLHttpRequest.prototype, 'open').mockImplementation(record('xhr'))
     Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: record('beacon') })
-    const added: string[] = []
+    // Every attribute as it appears, with its element and name, so a resource added and removed again still counts.
+    const RESOURCE_ATTRIBUTES = new Set(['src', 'href', 'xlink:href', 'srcset', 'poster', 'data', 'action', 'formaction', 'background'])
+    const added: Array<{ tag: string; name: string; value: string }> = []
+    const styles: string[] = []
+    const note = (el: Element, name: string) => added.push({ tag: el.tagName.toLowerCase(), name, value: el.getAttribute(name) ?? '' })
     const observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
         for (const node of mutation.addedNodes) {
           if (node instanceof Element) for (const el of [node, ...node.querySelectorAll('*')]) {
-            if (el.tagName.toLowerCase() === 'style') added.push('<style>')
-            for (const attr of el.attributes) added.push(attr.value)
+            if (el.tagName.toLowerCase() === 'style') styles.push(el.outerHTML)
+            for (const attr of el.attributes) note(el, attr.name)
           }
         }
-        if (mutation.type === 'attributes' && mutation.target instanceof Element) {
-          added.push(mutation.target.getAttribute(mutation.attributeName!) ?? '')
-        }
+        if (mutation.type === 'attributes' && mutation.target instanceof Element) note(mutation.target, mutation.attributeName!)
       }
     })
     observer.observe(document, { subtree: true, childList: true, attributes: true })
@@ -189,11 +191,12 @@ describe('contacts map on the Contacts page', () => {
     observer.disconnect()
 
     expect(calls).toEqual([])
-    expect(added).not.toContain('<style>')
-    for (const value of added) {
+    expect(styles).toEqual([])
+    expect(added.filter(({ name }) => RESOURCE_ATTRIBUTES.has(name))).toEqual([])
+    for (const { tag, name, value } of added) {
       // Inline icons carry the SVG namespace; it is an identifier, not a request.
-      if (value === 'http://www.w3.org/2000/svg') continue
-      expect(value).not.toMatch(/https?:|\/\/|url\(|MARKER/i)
+      if (name === 'xmlns' && value === 'http://www.w3.org/2000/svg') continue
+      expect(value, `${tag}[${name}]`).not.toMatch(/https?:|\/\/|url\(|MARKER/i)
     }
     expect(document.querySelectorAll('img, script[src], link[href], image, use').length).toBe(0)
   })

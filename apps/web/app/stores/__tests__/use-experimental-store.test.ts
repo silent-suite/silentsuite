@@ -187,3 +187,35 @@ describe('contacts map preference', () => {
     expect(modeOf('account-a')).toBe('off')
   })
 })
+
+describe('contacts map preference across tabs', () => {
+  const mapKey = 'silentsuite-experimental-contacts-map-v1'
+  async function openTab() {
+    vi.resetModules()
+    const store = await import('../use-experimental-store')
+    store.useExperimentalStore.getState().hydrate()
+    return store
+  }
+
+  it('never writes back a choice another tab revoked', async () => {
+    localStorage.setItem(mapKey, JSON.stringify({ 'account-a': 'cities' }))
+    const tab1 = await openTab()
+    const tab2 = await openTab()
+    tab1.useExperimentalStore.getState().setContactsMapMode('account-a', 'off')
+    expect(JSON.parse(localStorage.getItem(mapKey)!)).toEqual({})
+    tab2.useExperimentalStore.getState().setContactsMapMode('account-b', 'countries')
+    expect(JSON.parse(localStorage.getItem(mapKey)!)).toEqual({ 'account-b': 'countries' })
+    expect(tab2.contactsMapModeFor(tab2.useExperimentalStore.getState(), 'account-a')).toBe('off')
+  })
+
+  it('takes in another tab’s change to the contacts map only', async () => {
+    localStorage.setItem(mapKey, JSON.stringify({ 'account-a': 'cities' }))
+    localStorage.setItem('silentsuite-experimental-v1', JSON.stringify(['account-a']))
+    const tab2 = await openTab()
+    localStorage.setItem(mapKey, JSON.stringify({}))
+    localStorage.setItem('silentsuite-experimental-v1', JSON.stringify([]))
+    window.dispatchEvent(new StorageEvent('storage', { key: mapKey }))
+    expect(tab2.contactsMapModeFor(tab2.useExperimentalStore.getState(), 'account-a')).toBe('off')
+    expect(tab2.useExperimentalStore.getState().notesAccounts).toEqual(['account-a'])
+  })
+})
