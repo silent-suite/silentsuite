@@ -22,12 +22,14 @@ logger = logging.getLogger("silentsuite-bridge.rights")
 class Rights(OwnerOnlyRights):
     """Owner-only rights with read-only shared collection write gating."""
 
-    def authorization(self, user: str, path: str) -> str:
+    def authorization(self, user: str, user_groups, path: str | None = None) -> str:
+        if path is None:
+            path, user_groups = user_groups, set()
         sane_path = pathutils.strip_path(path)
         if user and sane_path == "principals":
             return "R"
 
-        permissions = super().authorization(user, path)
+        permissions = super().authorization(user, user_groups, path)
         if "w" not in permissions:
             return permissions
 

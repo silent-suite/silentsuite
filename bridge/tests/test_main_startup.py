@@ -65,7 +65,7 @@ def test_initial_status_check_reports_partial_account_failure(monkeypatch):
 
 
 def test_radicale_runtime_is_pinned_to_the_server_adapter_contract():
-    assert version("Radicale") == "3.2.3"
+    assert version("Radicale") == "3.9.2"
 
 
 def test_debug_logging_does_not_enable_sensitive_dependency_diagnostics(monkeypatch):

@@ -218,7 +218,7 @@ def test_lock_matches_pyproject():
         ('"vobject>=0.9.6"', '"vobject[extra]>=0.9.6"'),
         ('requires = ["hatchling"]', 'requires = ["hatchling>=2"]'),
         ('"appdirs>=1.4.3",', '"appdirs>=1.4.3",\n    "click>=8",'),
-        ('"radicale==3.2.3"', '"radicale==3.2.4"'),
+        ('"radicale==3.9.2"', '"radicale==3.9.3"'),
         ('"etebase>=0.32.0,<0.33"', '"etebase>=0.32.1,<0.33"'),
         ('"ruff>=0.1.0",', ""),
         ('"pytest>=7.0"', "\"pytest>=7.0 ; sys_platform == 'linux'\""),

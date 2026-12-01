@@ -34,7 +34,12 @@ class Auth(BaseAuth):
             self._creds.get_password_salt(login),
         )
 
-    def login(self, login, password):
+    def login(self, login, password, context=None):
+        if context is None:
+            return self._login(login, password)
+        return super().login(login, password, context)
+
+    def _login(self, login, password):
         """Validate login credentials against stored password hash.
 
         Returns the username if valid, empty string if invalid.

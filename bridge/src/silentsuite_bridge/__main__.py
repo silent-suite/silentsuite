@@ -1015,7 +1015,7 @@ def run_server():
 def _serve_radicale_with_bridge_application(configuration, shutdown_socket=None) -> None:
     """Run Radicale once with the Bridge's adapted server stack.
 
-    Radicale 3.2.3 reads Application, RequestHandler, ParallelHTTPServer, and
+    Radicale reads Application, RequestHandler, ParallelHTTPServer, and
     ParallelHTTPSServer as module globals at call time (see serve() lines
     266-310).  This wrapper replaces all four with bridge-owned subclasses,
     resets the ListenerRegistry, and passes ``shutdown_socket`` through to

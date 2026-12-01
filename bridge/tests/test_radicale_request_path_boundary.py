@@ -1,4 +1,4 @@
-"""Radicale 3.2.3 request-target decoding and path-sanitization contract."""
+"""Radicale request-target decoding and path-sanitization contract."""
 
 import base64
 import hashlib
