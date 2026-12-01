@@ -46,6 +46,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * "Import from an account on this phone" (#48) against the real calendar and contacts providers.
@@ -99,8 +103,17 @@ class DeviceImportRuntimeTest {
         for (id in phoneOnlyRawContacts) runCatching {
             contactsProvider.delete(contactsSyncUri(ContentUris.withAppendedId(RawContacts.CONTENT_URI, id)), null, null)
         }.exceptionOrNull()?.let(problems::add)
-        for (account in registeredAccounts.reversed()) runCatching { manager.removeAccountExplicitly(account) }
-            .exceptionOrNull()?.let(problems::add)
+        // CalendarProvider drops a removed account's calendars on a background thread, using the account list
+        // from the change broadcast. Left running, that pass can delete a calendar the next test creates for its
+        // new account. A marker calendar per account shows when the provider has caught up; each removal gets
+        // its own pass, so wait for each one before removing the next account.
+        for (account in registeredAccounts) runCatching {
+            AndroidCalendar.create(account, calendarProvider, ContentValues().apply { put(Calendars.NAME, "removal-marker") })
+        }.exceptionOrNull()?.let(problems::add)
+        for (account in registeredAccounts.reversed()) runCatching {
+            manager.removeAccountExplicitly(account)
+            awaitNoCalendars(account)
+        }.exceptionOrNull()?.let(problems::add)
         @Suppress("DEPRECATION") calendarProvider.release()
         @Suppress("DEPRECATION") contactsProvider.release()
         problems.firstOrNull()?.let { throw it }
@@ -532,6 +545,23 @@ class DeviceImportRuntimeTest {
             put(Data.MIMETYPE, GroupMembership.CONTENT_ITEM_TYPE)
             put(GroupMembership.GROUP_ROW_ID, group)
         }))
+    }
+
+    /** Polls only the provider, on its own thread, so the deadline holds even if a query stalls. */
+    private fun awaitNoCalendars(account: Account, timeoutSeconds: Long = 10) {
+        val poll = Executors.newSingleThreadExecutor()
+        try {
+            poll.submit(Callable {
+                while (calendarProvider.query(calendarSyncUri(Calendars.CONTENT_URI, account), arrayOf(Calendars._ID),
+                        "${Calendars.ACCOUNT_NAME}=? AND ${Calendars.ACCOUNT_TYPE}=?", arrayOf(account.name, account.type), null)
+                        ?.use { it.count } != 0)
+                    Thread.sleep(25)
+            }).get(timeoutSeconds, TimeUnit.SECONDS)
+        } catch (e: TimeoutException) {
+            throw AssertionError("CalendarProvider kept the calendars of removed account ${account.name}", e)
+        } finally {
+            poll.shutdownNow()
+        }
     }
 
     private fun calendarSyncUri(uri: Uri, account: Account): Uri = uri.buildUpon()
