@@ -219,6 +219,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@msgpack/msgpack':
+        specifier: ^1.12.2
+        version: 1.12.2
       etebase:
         specifier: ^0.43.1
         version: 0.43.1(patch_hash=ed9318d4a1ed8315fbdae808f01f5af710a05dbe7de8dd571352a77a16119601)

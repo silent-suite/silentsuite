@@ -1,5 +1,5 @@
 import type { Account, Collection, Item } from 'etebase';
-import { msgpackEncode } from 'etebase/dist/lib-cjs/Helpers';
+import { encode } from '@msgpack/msgpack';
 import { fromVEvent, toVEvent, eventOccurrenceWallClock, parseICalDateValue, type CalendarEvent } from '../models/calendar-event.js';
 import { resolveTimeZone } from '../utils/zoned-time.js';
 import { parseProperty, escapeText, unescapeText, splitCalendarItem, topLevelProperty } from '../utils/ical-parser.js';
@@ -203,7 +203,7 @@ export function reviewReplicaOperation(record: ReplicaEvent, op: ReplicaOperatio
 }
 
 export function encodeReplicaFrame(meta: ReplicaRecord['meta'], body: Uint8Array): Uint8Array {
-  const header = msgpackEncode(meta);
+  const header = encode(meta, { ignoreUndefined: true });
   const bytes = new Uint8Array(4 + header.length + body.length);
   new DataView(bytes.buffer).setUint32(0, header.length);
   bytes.set(header, 4);
