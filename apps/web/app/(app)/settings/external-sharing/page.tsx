@@ -2,7 +2,6 @@
 
 import Link from 'next/link'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { nativeCalendar } from '@/app/lib/outbound-caldav/calendar'
 import { ControlError, type Grant, type GrantCredentials } from '@/app/lib/outbound-caldav/control'
 import { openOwnerScope, useCanShare, useExternalSharingEnabled, useOutboundSession, useOutboundStatus } from '@/app/lib/outbound-caldav/session'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
@@ -25,7 +24,7 @@ export default function ExternalSharingPage() {
   const session = useOutboundSession()
   const enabled = useExternalSharingEnabled(session)
   const status = useOutboundStatus(session)
-  const canShare = useCanShare()
+  const canShare = useCanShare(enabled)
   return (
     <section className="mx-auto max-w-2xl space-y-4">
       <h2 className="text-base font-semibold">External calendar sharing</h2>
@@ -70,10 +69,12 @@ function CreateShare({ session }: { session: Session }) {
 
   useEffect(() => {
     const scope = openOwnerScope(session, 'write')
-    const manager = session.account.getCollectionManager()
     void (async () => {
       const owned = new Set(await scope.control.sources())
       scope.assertCurrent()
+      const { nativeCalendar } = await import('@/app/lib/outbound-caldav/calendar')
+      scope.assertCurrent()
+      const manager = session.account.getCollectionManager()
       const ids = [...new Set<string>(calendarsInStore.map((item) => item.uid).filter((uid) => owned.has(uid)))]
       const eligible: Calendar[] = []
       for (let offset = 0; offset < ids.length; offset += 8) {
@@ -109,6 +110,8 @@ function CreateShare({ session }: { session: Session }) {
     setBusy(true)
     setError('')
     try {
+      const { nativeCalendar } = await import('@/app/lib/outbound-caldav/calendar')
+      scope.assertCurrent()
       const calendar = await nativeCalendar(session.account.getCollectionManager(), selected.uid, scope.assertCurrent)
       scope.assertCurrent()
       if (!calendar || (calendar.getMeta().name || 'Untitled calendar') !== selected.name) {

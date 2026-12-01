@@ -26,6 +26,13 @@ vi.mock('@/app/stores/use-sync-store', async () => {
   const { create } = await import('zustand')
   return { useSyncStore: create(() => ({ isOnline: true })) }
 })
+// The fake native account does not start the SDK. Keep using the real source
+// eligibility helpers without sending a WASM load through the owner API stub.
+vi.mock('@silentsuite/core', async () => {
+  const { COLLECTION_TYPE_CALENDAR } = await import('../../../../../../packages/core/src/etebase/constants')
+  const { parseBirthdayMarker } = await import('../../../../../../packages/core/src/birthdays/birthday-calendar')
+  return { COLLECTION_TYPE_CALENDAR, parseBirthdayMarker }
+})
 vi.mock('@/app/lib/outbound-caldav/projection', () => ({
   projectBusy: () => ({ available: true, busy: [] }), parseBookingInterval: () => null,
 }))

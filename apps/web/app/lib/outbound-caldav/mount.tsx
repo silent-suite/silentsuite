@@ -9,7 +9,7 @@ import { openOwnerScope, useCanShare, useExternalSharingEnabled, useOutboundSess
 export function ExternalSharingPublisher() {
   const session = useOutboundSession()
   const enabled = useExternalSharingEnabled(session)
-  const canShare = useCanShare()
+  const canShare = useCanShare(enabled)
   const online = useSyncStore((s) => s.isOnline)
 
   useEffect(() => {

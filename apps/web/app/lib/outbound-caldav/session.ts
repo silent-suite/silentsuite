@@ -66,8 +66,9 @@ export function useExternalSharingEnabled(session: Session | null) {
   return useSyncExternalStore(subscribePreference, () => !!session && optedIn(session.fingerprint), () => false)
 }
 
-export function useCanShare() {
-  const canWrite = useAuthStore((s) => s.isAuthenticated && s.canWrite())
+export function useCanShare(enabled: boolean) {
+  // The publisher must wait for the account-scoped opt-in before checking write access.
+  const canWrite = useAuthStore((s) => enabled && s.isAuthenticated && s.canWrite())
   const online = useSyncStore((s) => s.isOnline)
   return canWrite && online
 }
