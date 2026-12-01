@@ -6,13 +6,13 @@ Two scheduler grants use separate synthetic credentials. A full-detail grant als
 
 ## Running in CI
 
-Use the **CI Outbound CalDAV Interop** job on the exact PR head. On an equivalent CI runner with Docker and OpenSSL, run the same command from a clean checkout.
+Use the **CI Outbound CalDAV Interop** job on the exact PR head. On an equivalent Linux CI runner with Docker, Git, OpenSSL and Node 22.23.5, run the same command from a clean checkout.
 
 ```sh
 bash integrations/outbound-caldav-tests/run-ci.sh "$(git rev-parse HEAD)"
 ```
 
-The command archives the named tree, prepares dependencies, hash-checks the small upstream source set and its license, and starts a network-isolated container. The test uses an ephemeral TLS certificate trusted by the Node SDK and tsdav, an isolated SQLite database and loopback HTTP connections only. Ordinary server test discovery skips this fixture. The dedicated job requires it. PostgreSQL transaction and race checks are in the server suite.
+The command archives the named tree, installs the lockfile-pinned Node dependencies, applies and checks the SDK patch for its CommonJS entry, and verifies the hashes of the upstream source files and license. The scenario runs in a network-isolated container with an ephemeral TLS certificate, a disposable SQLite database and loopback connections. Ordinary server test discovery skips this fixture. The dedicated job requires it. PostgreSQL transaction and race checks are in the server suite.
 
 ## Coverage limits
 

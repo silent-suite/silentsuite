@@ -32,5 +32,11 @@ jobs:
           ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
 
+      - name: Set up Node for dependency preparation
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+
       - name: Prepare pinned dependencies and run the offline fixture
         run: bash integrations/outbound-caldav-tests/run-ci.sh "$CANDIDATE_SHA"
