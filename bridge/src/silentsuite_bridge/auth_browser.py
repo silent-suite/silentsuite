@@ -662,7 +662,16 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
 
     @staticmethod
     def _valid_csrf(provided, expected):
-        return bool(provided) and bool(expected) and hmac.compare_digest(provided, expected)
+        return bool(expected) and isinstance(provided, str) and provided.isascii() and hmac.compare_digest(provided, expected)
+
+    def _html_response(self, html):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(html.encode())
 
     def _expected_host(self):
         host, port = self.server.server_address[:2]
@@ -703,10 +712,7 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/" or self.path.startswith("/auth"):
             html = AUTH_PAGE_HTML.replace("SERVER_URL", html_mod.escape(config.ETEBASE_SERVER_URL))
             html = html.replace("CSRF_TOKEN", html_mod.escape(self.server.csrf_token))
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(html.encode())
+            self._html_response(html)
         elif self.path.startswith("/success"):
             email = getattr(self.server, "authenticated_email", "") or ""
             if not email:
@@ -775,10 +781,7 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             page = page.replace("DASHBOARD_URL", html_mod.escape(dashboard_url))
             page = page.replace("DASHBOARD_BOOKMARK", dashboard_bookmark)
 
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(page.encode())
+            self._html_response(page)
 
             # Signal auth complete after a short delay to ensure page renders
             threading.Timer(1.0, self._signal_complete).start()
@@ -790,9 +793,20 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(403)
             return
         if self.path == "/auth":
-            content_length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_length).decode()
-            params = urllib.parse.parse_qs(body)
+            try:
+                content_length = int(self.headers.get("Content-Length", 0))
+                if content_length < 0:
+                    raise ValueError("Negative request length")
+                if content_length > 64 * 1024:
+                    self._json_response(413, {"success": False, "error": "Sign-in request is too large."})
+                    return
+                body = self.rfile.read(content_length)
+                if len(body) != content_length:
+                    raise ValueError("Incomplete request")
+                params = urllib.parse.parse_qs(body.decode(), max_num_fields=16)
+            except ValueError:
+                self._json_response(400, {"success": False, "error": "Invalid authentication request."})
+                return
             email = params.get("email", [""])[0].strip()
             password = params.get("password", [""])[0]
             server_url = params.get("server_url", [config.ETEBASE_SERVER_URL])[0].strip()

@@ -932,6 +932,24 @@ def test_dashboard_account_login_rejects_invalid_json():
     assert json.loads(response_body)["error"] == "Invalid JSON"
 
 
+@pytest.mark.parametrize(("length", "status"), [("-1", 400), ("invalid", 400), ("65537", 413), ("9", 400)])
+def test_dashboard_account_login_validates_request_body_length(length, status):
+    environ = _post_environ(body=b"{}", csrf_token=_dashboard_csrf_token)
+    environ["CONTENT_LENGTH"] = length
+
+    response, _, _ = Web.__new__(Web).post(environ, "", "/.web/api/accounts/login", None)
+
+    assert response == status
+
+
+def test_dashboard_rejects_non_ascii_csrf_header():
+    environ = _post_environ(body=b"{}", csrf_token="café")
+
+    status, _, _ = Web.__new__(Web).post(environ, "", "/.web/api/accounts/login", None)
+
+    assert status == 403
+
+
 @pytest.mark.parametrize("payload", [{"email": "", "password": "secret"}, {"email": "alice@example.com"}])
 def test_dashboard_account_login_requires_email_and_password(payload):
     web = Web.__new__(Web)
