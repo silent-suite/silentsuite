@@ -846,9 +846,15 @@ function ContactDetail({
     [contact.listId, saveContact],
   )
   const photoInputRef = useRef<HTMLInputElement>(null)
+  const editViewRef = useRef<HTMLDivElement>(null)
   const [editing, setEditing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  useAndroidOverlayBack(editing && canWrite, () => setEditing(false))
+  useAndroidOverlayBack(editing && canWrite, () => {
+    // System Back does not move focus like a tap on Done. Save before removing the field.
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement && editViewRef.current?.contains(focused)) focused.blur()
+    setEditing(false)
+  })
   useAndroidOverlayBack(confirmDelete, () => setConfirmDelete(false))
   const t = useTranslations('Labels')
   // This detail owns its late results only while it is mounted for this contact.
@@ -1171,7 +1177,7 @@ function ContactDetail({
 
   // ── Edit view (auto-save on blur) ──
   return (
-    <div className="flex h-full flex-col overflow-y-auto" onChange={handleFieldTyping} onBlur={handleFieldSettled}>
+    <div ref={editViewRef} className="flex h-full flex-col overflow-y-auto" onChange={handleFieldTyping} onBlur={handleFieldSettled}>
       <div className="flex items-center justify-between md:justify-end">
         <button
           type="button"
