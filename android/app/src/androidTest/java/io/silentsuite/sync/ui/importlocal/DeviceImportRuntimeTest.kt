@@ -99,8 +99,23 @@ class DeviceImportRuntimeTest {
         for (id in phoneOnlyRawContacts) runCatching {
             contactsProvider.delete(contactsSyncUri(ContentUris.withAppendedId(RawContacts.CONTENT_URI, id)), null, null)
         }.exceptionOrNull()?.let(problems::add)
+        // CalendarProvider drops a removed account's calendars on a background thread, using the account list
+        // from the change broadcast. Left running, that pass can delete a calendar the next test creates for its
+        // new account. A marker calendar per account shows when the provider has caught up.
+        for (account in registeredAccounts) runCatching {
+            AndroidCalendar.create(account, calendarProvider, ContentValues().apply { put(Calendars.NAME, "removal-marker") })
+        }.exceptionOrNull()?.let(problems::add)
         for (account in registeredAccounts.reversed()) runCatching { manager.removeAccountExplicitly(account) }
             .exceptionOrNull()?.let(problems::add)
+        runCatching {
+            waitUntil("CalendarProvider dropped the removed accounts") {
+                registeredAccounts.none { account ->
+                    calendarProvider.query(calendarSyncUri(Calendars.CONTENT_URI, account), arrayOf(Calendars._ID),
+                        "${Calendars.ACCOUNT_NAME}=? AND ${Calendars.ACCOUNT_TYPE}=?", arrayOf(account.name, account.type), null)
+                        ?.use { it.count > 0 } ?: false
+                }
+            }
+        }.exceptionOrNull()?.let(problems::add)
         @Suppress("DEPRECATION") calendarProvider.release()
         @Suppress("DEPRECATION") contactsProvider.release()
         problems.firstOrNull()?.let { throw it }
