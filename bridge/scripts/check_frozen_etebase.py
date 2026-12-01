@@ -49,6 +49,17 @@ def fingerprint(data: bytes) -> str:
 
 def main(binary: str) -> None:
     archive = CArchiveReader(binary)
+    pyz = archive.open_embedded_archive("PYZ.pyz")
+    backend = {
+        "linux": "keyring.backends.SecretService",
+        "darwin": "keyring.backends.macOS",
+        "win32": "keyring.backends.Windows",
+    }[sys.platform]
+    for module in (backend, "silentsuite_bridge.external_host_store", "cryptography.hazmat.primitives.ciphers.aead"):
+        if module not in pyz.toc:
+            sys.exit(f"ERROR: frozen Bridge lacks {module}")
+    if not any(name.replace("\\", "/").startswith("cryptography/hazmat/bindings/_rust.") for name in archive.toc):
+        sys.exit("ERROR: frozen Bridge lacks the cryptography native binding")
     bundled = [name for name in archive.toc if Path(name).name.startswith("etebase_python.")]
     if len(bundled) != 1:
         sys.exit(f"ERROR: expected one bundled etebase extension, found {bundled}")
