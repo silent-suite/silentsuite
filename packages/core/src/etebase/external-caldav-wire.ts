@@ -137,10 +137,29 @@ function generation(data: WireMap, connectionId: string) {
     typeof epoch === 'number' && Number.isInteger(epoch) && epoch > 0 && epoch <= 0x7fff_ffff);
 }
 
+/** A fold can split a UTF-8 character, so remove folds at the byte boundary. */
+function decodeUnfoldedCalendar(bytes: Uint8Array): string {
+  let unfolded: Uint8Array | undefined;
+  let start = 0;
+  let length = 0;
+  for (let index = 0; index + 1 < bytes.length; index++) {
+    const next = bytes[index + 1];
+    if (bytes[index] !== 0x0a || (next !== 0x20 && next !== 0x09)) continue;
+    const end = index > start && bytes[index - 1] === 0x0d ? index - 1 : index;
+    unfolded ??= new Uint8Array(bytes.length);
+    unfolded.set(bytes.subarray(start, end), length);
+    length += end - start;
+    start = index + 2;
+  }
+  if (!unfolded) return utf8(bytes);
+  unfolded.set(bytes.subarray(start), length);
+  return utf8(unfolded.subarray(0, length + bytes.length - start));
+}
+
 /** Check component framing while keeping the original octets for the fidelity parser. */
 function calendarEnvelope(bytes: Uint8Array, createUid?: string) {
   const root = createUid === undefined ? 'VCALENDAR' : 'VEVENT';
-  const lines = utf8(bytes).replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
+  const lines = decodeUnfoldedCalendar(bytes).split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
 
   const stack: string[] = [];

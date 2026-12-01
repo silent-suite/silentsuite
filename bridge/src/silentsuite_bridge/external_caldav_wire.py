@@ -136,7 +136,9 @@ def _generation(data, connection_id):
 def _calendar_envelope(raw, create_uid=None):
     """Check component framing and leave content interpretation to the fidelity parser."""
     root = "VCALENDAR" if create_uid is None else "VEVENT"
-    lines = re.sub(r"\r?\n[ \t]", "", raw.decode("utf-8")).replace("\r\n", "\n").split("\n")
+    # A fold can split a UTF-8 character, so remove folds before decoding.
+    unfolded = re.sub(rb"\r?\n[ \t]", b"", raw)
+    lines = unfolded.decode("utf-8").replace("\r\n", "\n").split("\n")
     if lines[-1] == "":
         lines.pop()
     stack = []

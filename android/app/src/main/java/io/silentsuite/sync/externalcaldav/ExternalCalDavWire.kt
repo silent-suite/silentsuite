@@ -27,7 +27,6 @@ internal object ExternalCalDavWire {
     private val controls = Regex("[\\x00-\\x1f\\x7f]")
     private val multilineControls = Regex("[\\x00-\\x08\\x0b-\\x1f\\x7f]")
     private val calendarControls = Regex("[\\x00-\\x08\\x0a-\\x1f\\x7f]")
-    private val fold = Regex("\\r?\\n[ \\t]")
     private val marker = Regex("(?i)(BEGIN|END):([A-Z0-9-]+)")
     private val markerPrefix = Regex("(?i)^(?:BEGIN|END)[:;]")
     private val parameter = Regex("[;:]")
@@ -131,10 +130,29 @@ internal object ExternalCalDavWire {
             epoch is Long && epoch in 1L..Int.MAX_VALUE.toLong())
     }
 
+    /** A fold can split a UTF-8 character, so remove folds at the byte boundary. */
+    private fun decodeUnfoldedCalendar(bytes: ByteArray): String {
+        var unfolded: ByteArray? = null
+        var start = 0
+        var length = 0
+        for (index in 0 until bytes.lastIndex) {
+            val next = bytes[index + 1].toInt()
+            if (bytes[index].toInt() != 0x0a || (next != 0x20 && next != 0x09)) continue
+            val end = if (index > start && bytes[index - 1].toInt() == 0x0d) index - 1 else index
+            val output = unfolded ?: ByteArray(bytes.size).also { unfolded = it }
+            bytes.copyInto(output, length, start, end)
+            length += end - start
+            start = index + 2
+        }
+        val output = unfolded ?: return wireUtf8(bytes)
+        bytes.copyInto(output, length, start)
+        return wireUtf8(output, length = length + bytes.size - start)
+    }
+
     /** Check component framing while keeping the original octets for the fidelity parser. */
     private fun calendarEnvelope(bytes: ByteArray, createUid: String? = null) {
         val root = if (createUid == null) "VCALENDAR" else "VEVENT"
-        val lines = wireUtf8(bytes).replace(fold, "").replace("\r\n", "\n").removeSuffix("\n").splitToSequence('\n')
+        val lines = decodeUnfoldedCalendar(bytes).replace("\r\n", "\n").removeSuffix("\n").splitToSequence('\n')
         val stack = mutableListOf<String>()
         val createFields = mutableSetOf<String>()
         var events = 0
