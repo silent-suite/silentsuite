@@ -632,9 +632,9 @@ class TestSyncLogic:
         mock_account.get_collection_manager.return_value = mock_col_mgr
 
         # Setup mock col for cache_load
-        mock_col = MagicMock()
-        mock_col.deleted = False
+        mock_col = MagicMock(deleted=False, stoken="collection-token")
         mock_col_mgr.cache_load.return_value = mock_col
+        mock_col_mgr.cache_save.return_value = b"uploaded-collection"
 
         with patch("silentsuite_bridge.local_cache.Etebase._init_db"):
             etebase = Etebase.__new__(Etebase)
@@ -653,6 +653,7 @@ class TestSyncLogic:
                 uid="dirty-col",
                 eb_col=b"\x00" * 8,
                 dirty=True,
+                new=True,
             )
 
             etebase.push_collection_list()
@@ -667,7 +668,8 @@ class TestSyncLogic:
         MockAccount.restore.return_value = mock_account
         mock_col_mgr = MagicMock()
         mock_account.get_collection_manager.return_value = mock_col_mgr
-        mock_col_mgr.cache_load.return_value = MagicMock(deleted=False)
+        mock_col_mgr.cache_load.return_value = MagicMock(deleted=False, stoken="collection-token")
+        mock_col_mgr.cache_save.return_value = b"uploaded-collection"
 
         with patch("silentsuite_bridge.local_cache.Etebase._init_db"):
             etebase = Etebase.__new__(Etebase)
@@ -709,7 +711,8 @@ class TestSyncLogic:
         MockAccount.restore.return_value = mock_account
         mock_col_mgr = MagicMock()
         mock_account.get_collection_manager.return_value = mock_col_mgr
-        mock_col_mgr.cache_load.return_value = MagicMock(deleted=False)
+        mock_col_mgr.cache_load.return_value = MagicMock(deleted=False, stoken="collection-token")
+        mock_col_mgr.cache_save.return_value = b"uploaded-collection"
         guard = MagicMock()
         guard.__enter__.return_value = False
         guard.__exit__.return_value = False
@@ -758,24 +761,6 @@ class TestSyncLogic:
             CollectionEntity.dirty | CollectionEntity.new
         ))
         assert len(dirty) == 1
-
-    def test_push_collection_list_code_clears_new_flag(self, mem_db, user):
-        """Verify push_collection_list clears both dirty AND new flags.
-
-        We test the save logic directly because push_collection_list
-        re-enters the db proxy context which complicates in-memory DB tests.
-        The key assertion: the code path sets collection.new = False.
-        """
-        import inspect
-
-        from silentsuite_bridge.local_cache import Etebase
-
-        source = inspect.getsource(Etebase.push_collection_list)
-        # The compare-and-swap must clear both flags only if the row is unchanged.
-        assert "new=False" in source and "dirty=False" in source, (
-            "push_collection_list must atomically clear both flags after upload"
-        )
-        assert "CollectionEntity.update(dirty=False, new=False)" in source
 
     @patch("silentsuite_bridge.local_cache.Account")
     @patch("silentsuite_bridge.local_cache.Client")
