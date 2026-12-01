@@ -50,6 +50,10 @@ class ProviderError(Exception):
         self.retry_after = retry_after
 
 
+class WriteNotAppliedError(ProviderError):
+    """This invocation has direct evidence that the mutation could not have taken effect."""
+
+
 @dataclass(frozen=True, repr=False)
 class CalendarInfo:
     url: str
@@ -259,6 +263,9 @@ class CalDAVProvider:
             if write and (not callable(authorize) or authorize() is not True):
                 raise ProviderError("denied")
             if time.monotonic() >= deadline:
+                if write:
+                    # The callback may have journaled the request. No HTTP request has started.
+                    raise WriteNotAppliedError("unavailable")
                 raise ProviderError("unavailable")
             conn.request(method, path, body=body, headers={
                 "Authorization": self._auth, "Accept-Encoding": "identity", **(headers or {}),
@@ -268,6 +275,8 @@ class CalDAVProvider:
                 if 300 <= status < 400:
                     raise ProviderError("invalid")
                 if status in (401, 403) and not (method == "REPORT" and status == 403):
+                    if write and status == 401:
+                        raise WriteNotAppliedError("unauthorized")
                     raise ProviderError("unauthorized" if status == 401 else "denied")
                 if status in (404, 410):
                     raise ProviderError("missing")

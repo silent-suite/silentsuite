@@ -12,7 +12,7 @@ import msgpack
 from . import external_ical as ical
 from .external_caldav_wire import ReplicaRecord, _calendar_envelope, operation_wire_block
 from .external_caldav_write import source_key
-from .external_provider import ProviderError
+from .external_provider import ProviderError, WriteNotAppliedError
 
 _ITEM_ERRORS = {"missing", "unsupported", "denied", "precondition"}
 
@@ -46,6 +46,10 @@ class _Row:
     prepared: bytes | None = None  # stable SDK item identity for a first import
     attempt: dict | None = None  # persisted BEFORE the only permitted dispatch
     publish: dict | None = None  # exact event and optional acknowledgement to install
+
+    @property
+    def needs_drain(self):
+        return bool(self.publish or (self.attempt and not self.attempt.get("retired")))
 
 
 def _now():
@@ -171,6 +175,7 @@ class ExternalSync:
         if self.journal.get("sync", "binding") != _pack(self.binding):
             raise SyncPaused("journal_binding")
         self.rows = {uid: _Row(**_unpack(raw)) for uid, raw in self.journal.enumerate("resources")}
+        self.observed = {}
         if any(uid != row.uid for uid, row in self.rows.items()):
             raise SyncPaused("journal_binding")
         self.result = SyncResult()
@@ -196,6 +201,56 @@ class ExternalSync:
     def _save(self, row):
         self.journal.put("resources", row.uid, _pack(asdict(row)))
         self.rows[row.uid] = row
+
+    def recovery_states(self):
+        """Only attempts from this host's sealed ledger qualify for the retirement UI."""
+        self._open()
+        return {r.attempt["op"]: ("retired" if r.attempt.get("retired") else "outcome unknown")
+                for r in self.rows.values() if r.attempt and not r.publish}
+
+    def retire(self, viewed, op):
+        """Keep the proposal and permanently fence its resource on this connection."""
+        self._open()
+        snap = self._snapshot(draining=True)
+        row = self.rows.get(op.body["eventUid"])
+        if (not row or not row.attempt or row.publish or row.attempt["op"] != op.uid
+                or snap.records.get(op.uid) != op or op.meta["epoch"] != self.binding[1]
+                or op.body != dict(row.attempt["proposal"], state=op.body["state"])
+                or op.body["state"] not in ("queued", "conflict", "discarded")):
+            raise SyncPaused("proposal_changed")
+        event = snap.records.get(row.uid)
+        if not event or event.kind != "event" or event.meta["epoch"] != self.binding[1]:
+            raise SyncPaused("event_changed")
+        expected = {key: viewed.revisions[key] for key in (snap.control.uid, row.uid, op.uid)}
+        if any(snap.revisions.get(key) != rev for key, rev in expected.items()):
+            raise SyncPaused("review_again")
+        if row.attempt.get("retired"):
+            return
+        caps = dict(event.meta["capabilities"], update=False, delete=False)
+        protected = replace(event, meta=dict(event.meta, capabilities=caps))
+        proposal = replace(op, body=dict(op.body, state="conflict")) if op.body["state"] == "queued" else op
+        row.attempt["retiring"] = {
+            "expected": expected,
+            "changes": {item.uid: asdict(item) for item in (proposal, protected)},
+        }
+        self._save(row)
+        if not self._finish_retirement(row, snap):
+            raise SyncPaused("review_again")
+
+    def _finish_retirement(self, row, snap):
+        decision = row.attempt["retiring"]
+        targets = {key: ReplicaRecord(**record) for key, record in decision["changes"].items()}
+        changes = {key: record for key, record in targets.items() if snap.records.get(key) != record}
+        if changes:
+            if any(snap.revisions.get(key) != rev for key, rev in decision["expected"].items()):
+                return False
+            self.replica.commit(decision["expected"], changes)
+        # A lost SDK response is reconciled above by matching both records. Keep
+        # the attempt itself as evidence and a permanent fence, including its href.
+        del row.attempt["retiring"]
+        row.attempt["retired"] = True
+        self._save(row)
+        return True
 
     def _event(self, uid, version):
         connection, epoch, _ = self.binding
@@ -229,6 +284,8 @@ class ExternalSync:
                 return False
 
         with self.journal.transaction():
+            if op_uid:
+                self.journal.delete("retry-href", op_uid)
             if row.base and row.base["version"] != stage["next"]["version"]:
                 # An offline proposal can still reference this confirmed original.
                 self.journal.put("originals", row.base["version"], _pack(row.base))
@@ -313,10 +370,14 @@ class ExternalSync:
             if error.code != "missing" and not (refused and error.code in _ITEM_ERRORS):
                 raise
             resource = None
+            if error.code == "missing":
+                self.observed[row.href] = set()
         if (not op or any(snap.revisions.get(k) != v for k, v in attempt["expected"].items())
                 or op.kind != "operation" or op.body["state"] != "queued"):
             if resource:
-                self.journal.put("divergent", row.uid, _pack(self._read_version(resource, snap, info)))
+                version = self._read_version(resource, snap, info)
+                self.observed[row.href] = {version["identity"]}
+                self.journal.put("divergent", row.uid, _pack(version))
             self.result.held += 1
             return False
         if refused:
@@ -324,6 +385,9 @@ class ExternalSync:
             self._clear_refusal(row)
             return True
 
+        if resource is not None:
+            version = self._read_version(resource, snap, info)
+            self.observed[row.href] = {version["identity"]}
         if op.body["action"] == "delete":
             # A 404 alone could hide a resource. Require success or an explicit
             # tombstone since the recorded cursor as well as independent absence.
@@ -339,7 +403,6 @@ class ExternalSync:
             if resource is None:
                 self.result.held += 1
                 return False
-            version = self._read_version(resource, snap, info)
             if (not version["etag"] or version["identity"] != op.body["componentKey"]["uid"]
                     or not _postcondition(attempt["body"], version["body"])):
                 self.journal.put("divergent", row.uid, _pack(version))
@@ -365,6 +428,7 @@ class ExternalSync:
         self.replica.commit({**expected, snap.control.uid: snap.revisions[snap.control.uid]},
                             {op.uid: replace(op, body=dict(op.body, state=state))})
         self.result.changed += 1
+        self.journal.delete("retry-href", op.uid)
 
     def _dispatch(self, row, op, event, snap, info, identities, unknown):
         body = op.body
@@ -399,7 +463,8 @@ class ExternalSync:
             return
 
         if action == "create":
-            href = self.provider.new_href()
+            reserved = self.journal.get("retry-href", op.uid)
+            href = _unpack(reserved) if reserved else self.provider.new_href()
             if any(r.href == href for r in self.rows.values()) or not self.provider.confirm_absent(href):
                 self._disposition(op, "conflict", snap, expected)
                 return
@@ -440,6 +505,15 @@ class ExternalSync:
                 self.provider.update(row.href, payload, row.base["etag"], authorize=authorize)
             else:
                 self.provider.delete(row.href, row.base["etag"], authorize=authorize)
+        except WriteNotAppliedError:
+            if row.attempt is attempt:
+                # Only this live invocation can supply non-application evidence.
+                # A crash before this commit leaves the original attempt fenced.
+                with self.journal.transaction():
+                    if action == "create":
+                        self.journal.put("retry-href", op.uid, _pack(row.href))
+                    self._clear_refusal(row)
+            raise
         except ProviderError as error:
             disposition = {"precondition": "conflict", "denied": "denied", "unsupported": "unsupported"}.get(error.code)
             if disposition is None:
@@ -456,25 +530,43 @@ class ExternalSync:
         self._reconcile(row, self._snapshot(), info)
 
     def _identities(self):
-        return Counter(r.base["identity"] for r in self.rows.values() if r.base and r.base["visibility"] == "live")
+        result = Counter()
+        for row in self.rows.values():
+            identities = set()
+            if row.base and row.base["visibility"] == "live":
+                identities.add(row.base["identity"])
+            if row.attempt:
+                identities.add(row.attempt["proposal"]["componentKey"]["uid"])
+            if row.publish:
+                identities.add(row.publish["next"]["identity"])
+            identities.update(self.observed.get(row.href, ()))
+            result.update(identities)
+        return result
 
-    def _recover(self, snap, info):
+    def _recover(self, snap, info=None):
         for row in list(self.rows.values()):
-            if row.publish or row.attempt:
-                try:
-                    self._reconcile(row, snap, info)
-                except ProviderError as error:
-                    if error.code not in _ITEM_ERRORS:
-                        raise
+            if not row.needs_drain:
+                continue
+            if row.attempt and row.attempt.get("retiring"):
+                if not self._finish_retirement(row, snap):
                     self.result.held += 1
+                continue
+            if info is None:
+                info = self._discover(snap)
+            try:
+                self._reconcile(row, snap, info)
+            except ProviderError as error:
+                if error.code not in _ITEM_ERRORS:
+                    raise
+                self.observed[row.href] = {None}
+                self.result.held += 1
 
     def drain(self):
         """Read back dispatched writes. A False result keeps the host credential and journal intact."""
         self._open()
         snap = self._snapshot(draining=True)
-        if any(r.attempt or r.publish for r in self.rows.values()):
-            self._recover(snap, self._discover(snap))
-        return not any(r.attempt or r.publish for r in self.rows.values())
+        self._recover(snap)
+        return not any(r.needs_drain for r in self.rows.values())
 
     def cycle(self):
         self._open()
@@ -516,13 +608,16 @@ class ExternalSync:
                     raise
             held.add(href)
 
+        fences = {r.href for r in self.rows.values() if r.attempt or r.publish}
         removed = set(inventory.deleted)
         if inventory.full:
             omitted = {href for href, row in by_href.items() if row.base and row.base["visibility"] == "live"
                        and href not in inventory.members and href not in removed}
+            held.update(omitted & fences)
+            omitted -= fences
             # A principal's view can shrink suddenly. Do not tombstone a batch
             # of missing members, even when individual GETs start returning 404.
-            if len(omitted) > 1 or held:
+            if len(omitted) > 1 or held - fences:
                 held.update(omitted)
             elif omitted:
                 href = next(iter(omitted))
@@ -545,11 +640,26 @@ class ExternalSync:
             if not self._remove(row, snap):
                 held.add(href)
 
-        if not held and cursor != _pack(inventory.token):
+        # Revisit fenced hrefs even when an incremental listing omits them. The
+        # actual occupant and the proposal can have different UIDs after a move.
+        for href in fences:
+            if href in self.observed and (self.observed[href] or href not in inventory.members):
+                continue
+            try:
+                seen = self._read_version(self.provider.read(href), snap, info)
+                self.observed[href] = {seen["identity"]}
+            except ProviderError as error:
+                if error.code not in _ITEM_ERRORS:
+                    raise
+                absent = error.code == "missing" and href not in inventory.members
+                self.observed[href] = set() if absent else {None}
+        unknown_hrefs = held - fences
+        retired = {r.href for r in self.rows.values() if r.attempt and r.attempt.get("retired")}
+        if not (held - retired) and cursor != _pack(inventory.token):
             self.journal.put("sync", "cursor", _pack(inventory.token))
         self.result.held += len(held)
         identities = self._identities()
-        unknown = bool(held or None in identities or any(r.attempt or r.publish for r in self.rows.values()))
+        unknown = bool(unknown_hrefs or None in identities)
         snap = self._snapshot()
         operations = {uid: op for uid, op in snap.records.items()
                       if op.kind == "operation" and op.meta["epoch"] == self.binding[1]}
@@ -588,7 +698,7 @@ class ExternalSync:
                 self.result.held += 1
             # Even an uncertain create reserves its UID. Recompute for later ops.
             identities = self._identities()
-            unknown |= any(r.attempt for r in self.rows.values())
+            unknown |= None in identities
 
         snap = self._snapshot()
         self.result.pending = sum(

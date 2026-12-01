@@ -178,8 +178,6 @@ def run_scope(account, scope, store, *, current, action="sync", session_binding=
             if body["state"] == "active":
                 _control_state(replica, snap, "paused")
             return
-        if action == "resolve":
-            return resolve(replica, snap)
         if action == "sync":
             attempt = journal.get("host", "attempt")
             if attempt:
@@ -191,11 +189,15 @@ def run_scope(account, scope, store, *, current, action="sync", session_binding=
         # taken by the engine's authorize callback immediately before a mutation.
         def admitted():
             return current() is True and bool(journal.password())
-        replica.current = admitted
-        provider = CalDAVProvider(profile["url"], profile["username"], journal.password(),
-                                  expected_principal=profile["principal"])
+        provider = None
+        if action != "resolve":
+            replica.current = admitted
+            provider = CalDAVProvider(profile["url"], profile["username"], journal.password(),
+                                      expected_principal=profile["principal"])
         engine = ExternalSync(provider, replica, journal, connection_id=scope.connection_id,
                               epoch=profile["epoch"], host_id=profile["host"])
+        if action == "resolve":
+            return resolve(replica, snap, engine)
         if action == "disconnect":
             if body["state"] == "active":
                 _control_state(replica, snap, "paused")
@@ -296,15 +298,29 @@ def _choose(values, label, describe=str):
     return values[int(selected) - 1]
 
 
-def _resolve(replica, snap):
-    choices = [r for r in snap.records.values() if r.kind == "operation" and r.meta["epoch"] == snap.control.meta["epoch"]
-               and r.body["state"] in ("conflict", "denied", "unsupported", "needs-confirmation")]
-    op = _choose(choices, "proposal", lambda r: f"{r.body['action']} ({r.body['state']})")
+def _resolve(replica, snap, engine):
+    recovery = engine.recovery_states()
+    review_states = ("conflict", "denied", "unsupported", "needs-confirmation")
+    choices = [r for r in snap.records.values()
+               if r.kind == "operation" and r.meta["epoch"] == snap.control.meta["epoch"]
+               and (r.uid in recovery or r.body["state"] in review_states)]
+    op = _choose(choices, "proposal", lambda r: f"{r.body['action']} ({recovery.get(r.uid, r.body['state'])})")
     event = snap.records.get(op.body["eventUid"])
     print("Confirmed event:", ascii(event.body) if event and event.body else "unavailable")
     print("Proposed changes:", ascii(op.body["changes"]))
     if op.body["action"] == "create":
         print("Proposed event:", ascii(base64.b64decode(op.body["createVevent"])))
+    if op.uid in recovery:
+        if recovery[op.uid] == "retired":
+            print("This proposal is retained. Bridge has stopped writes for this event on this connection.")
+            return
+        print("A request already sent may still complete. Retiring it keeps the proposal and stops further writes "
+              "for this event on this connection. You can disconnect once all other writes are settled.")
+        choice = input("Type retire to stop tracking this write, or press Enter to leave it pending: ").strip()
+        if choice:
+            require(choice == "retire", "invalid_choice")
+            engine.retire(snap, op)
+        return
     choice = input("Type keep to discard the proposal, apply to request it, or Enter to cancel: ").strip()
     if not choice:
         return

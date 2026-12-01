@@ -4,13 +4,15 @@ import base64
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
+from silentsuite_bridge import external_host
 from silentsuite_bridge.external_caldav_wire import ReplicaRecord
 from silentsuite_bridge.external_caldav_write import source_key
-from silentsuite_bridge.external_provider import CalendarInfo, Inventory, ProviderError, Resource
+from silentsuite_bridge.external_provider import CalendarInfo, Inventory, ProviderError, Resource, WriteNotAppliedError
 from silentsuite_bridge.external_sync import ExternalSync, ReplicaSnapshot, SyncPaused
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "external-caldav"
@@ -92,6 +94,7 @@ class Provider:
         self.info = CalendarInfo(URL, PRINCIPAL, RIGHTS, False)
         self.after_dispatch = None
         self.before_authorize = None
+        self.after_authorize = None
         self.fail_inventory = False
 
     def discover(self):
@@ -121,6 +124,8 @@ class Provider:
             self.before_authorize()
         if authorize() is not True:
             raise ProviderError("denied")
+        if self.after_authorize:
+            self.after_authorize(href)
         rec = self.members.get(href)
         if (rec.etag if rec else None) != etag:
             raise ProviderError("precondition")
@@ -174,10 +179,10 @@ def _import(engine, provider, replica, **kwargs):
     return _events(replica)[0]
 
 
-def _pending(replica):
+def _pending(replica, uid="reserved"):
     meta = dict(COMMON, externalKind="event", visibility="pending", providerVersion=None,
                 capabilities=dict.fromkeys(RIGHTS, False))
-    pending = ReplicaRecord("reserved", "event", meta, b"")
+    pending = ReplicaRecord(uid, "event", meta, b"")
     replica.add(pending)
     return pending
 
@@ -220,7 +225,7 @@ def test_restart_after_create_keeps_one_href_and_publishes_one_canonical_version
     assert engine.drain()
 
 
-def test_timeout_without_observable_create_blocks_replay_and_disconnect(rig):
+def test_timeout_without_observable_create_awaits_explicit_retirement(rig):
     engine, provider, replica = rig
     _queue(replica, _pending(replica), "create")
 
@@ -427,3 +432,223 @@ def test_lost_delete_receipt_requires_a_named_tombstone(rig, supports_delta):
     assert engine.drain() is supports_delta
     assert replica.records["op"].body["state"] == ("applied" if supports_delta else "queued")
     assert replica.records[event.uid].body == event.body
+
+
+@pytest.mark.parametrize("reason", ["unavailable", "unauthorized"])
+def test_definitive_non_application_rechecks_rights_and_reuses_create_href(rig, reason):
+    engine, provider, replica = rig
+    event = _pending(replica)
+    _queue(replica, event, "create")
+    hrefs = []
+
+    def interrupted(href):
+        hrefs.append(href)
+        raise WriteNotAppliedError(reason)
+
+    provider.after_authorize = interrupted
+    with pytest.raises(WriteNotAppliedError, match=reason):
+        engine.cycle()
+    engine = _restart(engine)
+    assert engine.recovery_states() == {}
+    assert engine.drain()
+    assert replica.records["op"].body["state"] == "queued"
+    assert not provider.writes
+    provider.after_authorize = hrefs.append
+    engine.cycle()
+    assert len(hrefs) == 2 and hrefs[0] == hrefs[1]
+    assert provider.writes == [("create", hrefs[0])]
+    assert replica.records["op"].body["state"] == "applied"
+
+
+def test_definite_unsent_still_requires_fresh_permission(rig):
+    engine, provider, replica = rig
+    _queue(replica, _import(engine, provider, replica), "delete")
+
+    def expired(_href):
+        raise WriteNotAppliedError("unavailable")
+
+    provider.after_authorize = expired
+    with pytest.raises(WriteNotAppliedError):
+        engine.cycle()
+    provider.after_authorize = pytest.fail
+    provider.info = replace(provider.info, capabilities=dict(RIGHTS, delete=False))
+    _restart(engine).cycle()
+    assert replica.records["op"].body["state"] == "denied"
+    assert provider.read(HREF).body == EDITABLE
+    assert not provider.writes
+
+
+@pytest.mark.parametrize("action", ["create", "update", "delete"])
+def test_aba_or_disappearance_is_never_permission_to_replay(rig, action, monkeypatch):
+    engine, provider, replica = rig
+    event = _pending(replica) if action == "create" else _import(engine, provider, replica)
+    old = provider.members.get(HREF)
+    _queue(replica, event, action)
+    original = replica.records["op"]
+
+    def other_writer(href):
+        if action == "create":
+            del provider.members[href]
+        else:
+            # Revert an update, or recreate a deleted event with the same bytes AND validator.
+            provider.members[href] = old
+        raise ProviderError("uncertain")
+
+    provider.after_dispatch = other_writer
+    with pytest.raises(ProviderError, match="uncertain"):
+        engine.cycle()
+    provider.after_dispatch = None
+    engine = _restart(engine)
+    engine.cycle()
+    assert not engine.drain()
+    assert engine.recovery_states() == {"op": "outcome unknown"}
+    assert replica.records["op"] == original
+
+    # Cancel in the actual resolve UI, then explicitly retire the same proposal.
+    answers = iter(("1", "", "1", "retire"))
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    external_host._resolve(replica, replica.snapshot(), engine)
+    assert not engine.drain()
+    external_host._resolve(replica, replica.snapshot(), engine)
+    assert engine.recovery_states() == {"op": "retired"}
+    assert replica.records["op"].body == dict(original.body, state="conflict")
+    assert replica.records[event.uid].body == event.body
+    assert not replica.records[event.uid].meta["capabilities"]["delete"]
+    engine = _restart(engine)
+    engine.cycle()
+    assert engine.drain()
+    assert len(provider.writes) == 1
+    assert provider.members == ({} if action == "create" else {HREF: old})
+
+
+def test_unknown_create_reserves_just_its_identity_across_restart(rig):
+    engine, provider, replica = rig
+    other_uid = "other@example.invalid"
+    third_uid = "third@example.invalid"
+    other_href = "/dav/work/other.ics"
+    other_body = EDITABLE.replace(IDENTITY.encode(), other_uid.encode())
+    other = _import(engine, provider, replica, href=other_href, body=other_body)
+    _queue(replica, _pending(replica), "create")
+
+    def crash_before_send(_href):
+        raise SystemExit()
+
+    provider.after_authorize = crash_before_send
+    with pytest.raises(SystemExit):
+        engine.cycle()
+    engine = _restart(engine)
+    provider.after_authorize = None
+    _queue(replica, other, uid="edit", componentKey={"uid": other_uid, "recurrenceId": None})
+    component = EDITABLE[EDITABLE.index(b"BEGIN:VEVENT"):EDITABLE.index(b"END:VCALENDAR")]
+    _queue(replica, _pending(replica, "third"), "create", uid="independent",
+           componentKey={"uid": third_uid, "recurrenceId": None},
+           createVevent=base64.b64encode(component.replace(IDENTITY.encode(), third_uid.encode())).decode())
+    _queue(replica, _pending(replica, "duplicate"), "create", uid="collision")
+    engine.cycle()
+    assert replica.records["op"].body["state"] == "queued"
+    assert replica.records["collision"].body["state"] == "conflict"
+    assert replica.records["independent"].body["state"] == replica.records["edit"].body["state"] == "applied"
+    assert [action for action, _ in provider.writes] == ["update", "create"]
+    assert provider.read(other_href).body == other.body.replace(TITLE.encode(), b"Edited")
+    assert all(IDENTITY.encode() not in r.body for r in provider.members.values())
+
+
+def test_readback_401_and_lost_retirement_receipt_allow_offline_provider_drain(rig):
+    engine, provider, replica = rig
+    event = _import(engine, provider, replica)
+    _queue(replica, event)
+    original = replica.records["op"]
+
+    def revoked(*_):
+        raise ProviderError("unauthorized")
+
+    def lose_read_access(_href):
+        provider.read = revoked
+
+    provider.after_dispatch = lose_read_access
+    with pytest.raises(ProviderError, match="unauthorized"):
+        engine.cycle()
+    assert _restart(engine).recovery_states() == {"op": "outcome unknown"}
+    provider.discover = revoked
+
+    def lose_retire_response(_changes):
+        raise ConnectionError()
+
+    replica.after_commit = lose_retire_response
+    with pytest.raises(ConnectionError):
+        engine.retire(replica.snapshot(), original)
+    replica.after_commit = None
+    engine = _restart(engine)
+    assert engine.drain()
+    assert engine.recovery_states() == {"op": "retired"}
+    assert replica.records["op"].body == dict(original.body, state="conflict")
+    assert provider.writes == [("update", HREF)]
+
+
+def test_paused_host_can_retire_and_disconnect_after_provider_revokes_access(rig, monkeypatch):
+    engine, provider, replica = rig
+    event = _import(engine, provider, replica)
+    _queue(replica, event, "delete")
+    original = replica.records["op"]
+
+    def lost(_href):
+        raise ProviderError("uncertain")
+
+    provider.after_authorize = lost
+    with pytest.raises(ProviderError, match="uncertain"):
+        engine.cycle()
+    journal = engine.journal
+    scope = SimpleNamespace(connection_id=CONNECTION, account="synthetic", server="https://replica.example.invalid")
+    store = SimpleNamespace(account_lock=lambda *_: nullcontext(), open=lambda *_: nullcontext(journal))
+    profile = dict(epoch=1, host=HOST, session="test", url=URL, principal=PRINCIPAL, username="synthetic")
+    journal.put("host", "profile", external_host.json_bytes(profile))
+    monkeypatch.setattr(external_host, "_bound", lambda *_, **kw: (replica, replica.snapshot()))
+    monkeypatch.setattr(external_host, "CalDAVProvider", lambda *_, **kw: provider)
+    forgotten = []
+    journal.disconnect = lambda: forgotten.append(True)
+
+    def revoked(*_):
+        raise ProviderError("unauthorized")
+
+    provider.discover = revoked
+
+    def run(action):
+        return external_host.run_scope(None, scope, store, current=lambda: True, session_binding="test",
+                                       action=action, resolve=external_host._resolve)
+
+    with pytest.raises(ProviderError, match="unauthorized"):
+        run("disconnect")
+    assert replica.snapshot().control.body["state"] == "paused"
+    assert not forgotten
+    inputs = iter(("1", "retire"))
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    run("resolve")
+    run("disconnect")
+    assert forgotten == [True]
+    assert journal.get("host", "detached") == b"1"
+    assert replica.snapshot().control.body["state"] == "disconnected"
+    assert replica.records["op"].body == dict(original.body, state="conflict")
+    assert replica.records[event.uid].body == EDITABLE
+    assert provider.read(HREF).body == EDITABLE
+    assert not provider.writes
+
+
+def test_retirement_requires_the_viewed_proposal_event_and_control_revision(rig):
+    engine, provider, replica = rig
+    event = _import(engine, provider, replica)
+    _queue(replica, event)
+
+    def ambiguous(_href):
+        raise ProviderError("uncertain")
+
+    provider.after_authorize = ambiguous
+    with pytest.raises(ProviderError, match="uncertain"):
+        engine.cycle()
+    viewed = replica.snapshot()
+    replica.add(event)  # A newer SDK revision arrived while the operator inspected the proposal.
+    with pytest.raises(SyncPaused, match="review_again"):
+        engine.retire(viewed, viewed.records["op"])
+    assert replica.records["op"].body["state"] == "queued"
+    assert engine.recovery_states() == {"op": "outcome unknown"}
+    assert not engine.drain()
+    assert not provider.writes

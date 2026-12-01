@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from silentsuite_bridge.external_provider import CalDAVProvider, ProviderError
+from silentsuite_bridge.external_provider import CalDAVProvider, ProviderError, WriteNotAppliedError
 
 ORIGIN = "https://calendar.example.invalid"
 COL = "/work/"
@@ -402,3 +402,30 @@ def test_real_https_requires_trust_before_sending_credentials(tmp_path, monkeypa
         finally:
             server.shutdown()
             thread.join(5)
+
+
+def test_deadline_after_admission_proves_put_never_entered_request(endpoint):
+    provider, wire = endpoint
+    wire.replies.append(_calendar("all"))
+    now = 0
+
+    def authorize():
+        nonlocal now
+        now += 3600
+        return True
+
+    with patch("silentsuite_bridge.external_provider.time.monotonic", lambda: now):
+        with pytest.raises(WriteNotAppliedError, match="unavailable"):
+            provider.create(EVENT, _body(), authorize=authorize)
+    assert [call[0] for call in wire.calls] == ["PROPFIND"]
+
+
+def test_write_401_is_definitive_but_a_lost_http_response_is_ambiguous(endpoint):
+    provider, wire = endpoint
+    wire.replies.extend([_calendar("all"), Response(401), _calendar("all"), TimeoutError()])
+    with pytest.raises(WriteNotAppliedError, match="unauthorized"):
+        provider.create(EVENT, _body(), authorize=lambda: True)
+    with pytest.raises(ProviderError, match="uncertain") as lost:
+        provider.create(EVENT, _body(), authorize=lambda: True)
+    assert not isinstance(lost.value, WriteNotAppliedError)
+    assert [call[0] for call in wire.calls] == ["PROPFIND", "PUT"] * 2
