@@ -24,6 +24,10 @@ class CredentialsConflictError(OSError):
     """Another writer changed the same account."""
 
 
+class InvalidCredentialsError(OSError):
+    """The credentials file cannot be read as a credential document."""
+
+
 def credentials_locked(function):
     @wraps(function)
     def locked(*args, **kwargs):
@@ -55,7 +59,7 @@ class Credentials:
         except FileNotFoundError:
             return {"users": {}}, None
         except ValueError:
-            raise OSError("Invalid bridge credentials file") from None
+            raise InvalidCredentialsError("Invalid bridge credentials file") from None
 
         users = content.get("users", {}) if isinstance(content, dict) else None
         pending = content.get("pendingCacheCleanup", []) if isinstance(content, dict) else None
@@ -65,7 +69,7 @@ class Credentials:
             or not isinstance(pending, list)
             or not all(isinstance(user, str) for user in pending)
         ):
-            raise OSError("Invalid bridge credentials file")
+            raise InvalidCredentialsError("Invalid bridge credentials file")
         return content, identity
 
     def _set_snapshot(self, content, identity):
@@ -80,7 +84,11 @@ class Credentials:
         except FileNotFoundError:
             identity = None
         if identity != self._identity:
-            self._set_snapshot(*self._read())
+            try:
+                self._set_snapshot(*self._read())
+            except InvalidCredentialsError:
+                logger.warning("Invalid bridge credentials file; accounts are unavailable")
+                self._set_snapshot({"users": {}}, identity)
 
     def save(self):
         """Merge independent account changes and refuse stale same-account writes."""
