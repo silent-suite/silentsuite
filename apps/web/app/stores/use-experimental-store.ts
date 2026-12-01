@@ -9,6 +9,12 @@ const PLANNING_DISPOSITION_STORAGE_KEY = 'silentsuite-experimental-planning-disp
 export type PlanningDisposition = 'label' | 'complete' | 'delete'
 const PLANNING_DISPOSITIONS: readonly PlanningDisposition[] = ['label', 'complete', 'delete']
 const PLANNING_DURATION_STORAGE_KEY = 'silentsuite-experimental-planning-duration-v1'
+const CONTACTS_MAP_STORAGE_KEY = 'silentsuite-experimental-contacts-map-v1'
+
+/** Contacts map: off, countries only, or countries and cities (a second opt-in). */
+export type ContactsMapMode = 'off' | 'countries' | 'cities'
+type StoredContactsMapMode = Exclude<ContactsMapMode, 'off'>
+const STORED_CONTACTS_MAP_MODES: readonly StoredContactsMapMode[] = ['countries', 'cities']
 
 /** Length of the event a placed task becomes, in whole minutes. */
 export const PLANNING_DURATION_DEFAULT = 30
@@ -31,12 +37,15 @@ interface ExperimentalState {
   planningDispositions: Record<string, PlanningDisposition>
   /** Per account fingerprint, in minutes; a missing entry means PLANNING_DURATION_DEFAULT. */
   planningDurations: Record<string, number>
+  /** Per account fingerprint; a missing entry means off. One key, so turning the map off clears cities in the same write. */
+  contactsMapModes: Record<string, StoredContactsMapMode>
   hydrate: () => void
   setNotesEnabled: (accountFingerprint: string, enabled: boolean) => void
   setBirthdaysEnabled: (accountFingerprint: string, enabled: boolean) => void
   setPlanningEnabled: (accountFingerprint: string, enabled: boolean) => void
   setPlanningDisposition: (accountFingerprint: string, disposition: PlanningDisposition) => void
   setPlanningDuration: (accountFingerprint: string, minutes: number) => void
+  setContactsMapMode: (accountFingerprint: string, mode: ContactsMapMode) => void
 }
 
 function readAccounts(key: string): string[] {
@@ -82,6 +91,22 @@ function readDurations(): Record<string, number> {
   return result
 }
 
+function readContactsMapModes(): Record<string, StoredContactsMapMode> {
+  const result: Record<string, StoredContactsMapMode> = {}
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(CONTACTS_MAP_STORAGE_KEY) ?? 'null')
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+      for (const [account, value] of Object.entries(stored)) {
+        // Anything unrecognised reads as off, so it can never opt someone in to cities.
+        if (account && STORED_CONTACTS_MAP_MODES.includes(value as StoredContactsMapMode)) result[account] = value as StoredContactsMapMode
+      }
+    }
+  } catch {
+    // Unavailable or malformed storage keeps the map off.
+  }
+  return result
+}
+
 function updateAccounts(current: string[], accountFingerprint: string, enabled: boolean): string[] {
   const accounts = new Set(current)
   if (enabled) accounts.add(accountFingerprint)
@@ -96,6 +121,7 @@ export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
   planningAccounts: [],
   planningDispositions: {},
   planningDurations: {},
+  contactsMapModes: {},
   hydrate: () => {
     if (get().hydrated || typeof window === 'undefined') return
     set({
@@ -105,6 +131,7 @@ export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
       planningAccounts: readAccounts(PLANNING_STORAGE_KEY),
       planningDispositions: readDispositions(),
       planningDurations: readDurations(),
+      contactsMapModes: readContactsMapModes(),
     })
   },
   setNotesEnabled: (accountFingerprint, enabled) => {
@@ -138,7 +165,20 @@ export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
     localStorage.setItem(PLANNING_DURATION_STORAGE_KEY, JSON.stringify(planningDurations))
     set({ planningDurations })
   },
+  setContactsMapMode: (accountFingerprint, mode) => {
+    if (!accountFingerprint || !get().hydrated || (mode !== 'off' && !STORED_CONTACTS_MAP_MODES.includes(mode))) return
+    const contactsMapModes = { ...get().contactsMapModes }
+    if (mode === 'off') delete contactsMapModes[accountFingerprint]
+    else contactsMapModes[accountFingerprint] = mode
+    // One write for both choices: a failure leaves the stored and in-memory modes as they were.
+    localStorage.setItem(CONTACTS_MAP_STORAGE_KEY, JSON.stringify(contactsMapModes))
+    set({ contactsMapModes })
+  },
 }))
+
+export function contactsMapModeFor(state: Pick<ExperimentalState, 'hydrated' | 'contactsMapModes'>, accountFingerprint: string | null | undefined): ContactsMapMode {
+  return (state.hydrated && accountFingerprint && state.contactsMapModes[accountFingerprint]) || 'off'
+}
 
 export function planningDurationFor(state: Pick<ExperimentalState, 'planningDurations'>, accountFingerprint: string | null | undefined): number {
   const minutes = accountFingerprint ? state.planningDurations[accountFingerprint] : undefined

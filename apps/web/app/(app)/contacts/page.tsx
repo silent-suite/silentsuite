@@ -29,6 +29,9 @@ import { useFocusTrap } from '@/app/lib/use-focus-trap'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { canWriteCollection, defaultWritableListId } from '@/app/lib/collection-access'
+import { ContactsMap } from '@/app/components/ContactsMap'
+import { useContactsMapMode } from '@/app/hooks/use-contacts-map-mode'
+import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import type { Contact } from '@silentsuite/core'
 
 // ── Helpers ──
@@ -1357,6 +1360,18 @@ export default function ContactsPage() {
   const [showNewForm, setShowNewForm] = useState(false)
   const [collectionSheetOpen, setCollectionSheetOpen] = useState(false)
   const [contactView, setContactView] = useState<'all' | 'favorites'>('all')
+  // Experimental map (#50). An open map belongs to the account and setting it was opened under:
+  // any change of either closes it during render, so a stale map is never painted.
+  const fingerprint = useEtebaseStore((s) => s.accountFingerprint)
+  const mapMode = useContactsMapMode()
+  const mapViewKey = `${fingerprint ?? ''}:${mapMode !== 'off'}`
+  const [mapOpen, setMapOpen] = useState(false)
+  const [mapOpenedUnder, setMapOpenedUnder] = useState(mapViewKey)
+  if (mapOpenedUnder !== mapViewKey) {
+    setMapOpenedUnder(mapViewKey)
+    setMapOpen(false)
+  }
+  const showMap = mapOpen && mapMode !== 'off' && mapOpenedUnder === mapViewKey
 
   // Filter contacts by visible lists
   const visibleListIds = useMemo(() => new Set(contactLists.filter(l => l.visible).map(l => l.id)), [contactLists])
@@ -1442,6 +1457,21 @@ export default function ContactsPage() {
           </button>
         ))}
       </div>
+      {mapMode !== 'off' && (
+        <div className="inline-flex w-fit rounded-lg bg-[rgb(var(--surface))] p-1" role="group" aria-label="Contact display">
+          {([false, true] as const).map((map) => (
+            <button
+              key={map ? 'map' : 'list'}
+              type="button"
+              aria-pressed={showMap === map}
+              onClick={() => setMapOpen(map)}
+              className={`min-h-11 rounded-md px-3 text-sm ${showMap === map ? 'bg-emerald-700 text-white' : 'text-[rgb(var(--muted))]'}`}
+            >
+              {map ? 'Map' : 'List'}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* New Contact Form */}
       {showNewForm && (
@@ -1469,8 +1499,20 @@ export default function ContactsPage() {
         <SearchEmptyState query={searchQuery} />
       ) : (
         <div className="flex flex-1 gap-4 overflow-hidden">
-          {/* Contact list */}
+          {showMap ? (
+            // The map takes the list's place only; an open contact detail beside it stays mounted.
+            <div
+              key="map"
+              className={selectedContact
+                ? 'hidden flex-1 overflow-y-auto md:block md:max-w-xs md:flex-none md:border-r md:border-[rgb(var(--border))] md:pr-4 xl:max-w-sm'
+                : 'flex-1 overflow-y-auto'}
+            >
+              <ContactsMap key={`${fingerprint ?? ''}:${mapMode}`} contacts={filtered} showCities={mapMode === 'cities'} />
+            </div>
+          ) : (
+          /* Contact list */
           <div
+            key="list"
             className={`flex-1 overflow-y-auto space-y-0.5 md:max-w-xs xl:max-w-sm md:flex-none md:border-r md:border-[rgb(var(--border))] md:pr-4 ${
               selectedContact ? 'hidden md:block' : ''
             }`}
@@ -1486,6 +1528,7 @@ export default function ContactsPage() {
               />
             ))}
           </div>
+          )}
 
           {/* Detail panel */}
           {selectedContact ? (
@@ -1498,7 +1541,7 @@ export default function ContactsPage() {
                 onDeleted={(id) => setSelectedId((current) => (current === id ? null : current))}
               />
             </div>
-          ) : (
+          ) : showMap ? null : (
             <div className="hidden flex-1 md:flex">
               <ContactDetailEmptyState />
             </div>

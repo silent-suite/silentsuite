@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { isBirthdaysEnabledFor, planningDispositionFor, planningDurationFor, useExperimentalStore } from '../use-experimental-store'
+import { contactsMapModeFor, isBirthdaysEnabledFor, planningDispositionFor, planningDurationFor, useExperimentalStore } from '../use-experimental-store'
 
 const key = 'silentsuite-experimental-v1'
 const birthdaysKey = 'silentsuite-experimental-birthdays-v1'
@@ -121,5 +121,69 @@ describe('experimental preferences', () => {
     localStorage.setItem('silentsuite-experimental-planning-duration-v1', value)
     useExperimentalStore.getState().hydrate()
     expect(planningDurationFor(useExperimentalStore.getState(), 'account-a')).toBe(30)
+  })
+})
+
+describe('contacts map preference', () => {
+  const mapKey = 'silentsuite-experimental-contacts-map-v1'
+  const reload = () => {
+    useExperimentalStore.setState({ hydrated: false, contactsMapModes: {} })
+    useExperimentalStore.getState().hydrate()
+  }
+  const modeOf = (account: string) => contactsMapModeFor(useExperimentalStore.getState(), account)
+
+  beforeEach(() => useExperimentalStore.setState({ hydrated: false, contactsMapModes: {} }))
+
+  it('is off by default and keeps each account separate across a reload', () => {
+    useExperimentalStore.getState().hydrate()
+    expect(modeOf('account-a')).toBe('off')
+    useExperimentalStore.getState().setContactsMapMode('account-a', 'cities')
+    useExperimentalStore.getState().setContactsMapMode('account-b', 'countries')
+    reload()
+    expect(modeOf('account-a')).toBe('cities')
+    expect(modeOf('account-b')).toBe('countries')
+    expect(contactsMapModeFor(useExperimentalStore.getState(), null)).toBe('off')
+  })
+
+  it('clears cities in the same write that turns the map off', () => {
+    useExperimentalStore.getState().hydrate()
+    useExperimentalStore.getState().setContactsMapMode('account-a', 'cities')
+    useExperimentalStore.getState().setContactsMapMode('account-b', 'cities')
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    useExperimentalStore.getState().setContactsMapMode('account-a', 'off')
+    expect(write).toHaveBeenCalledTimes(1)
+    reload()
+    useExperimentalStore.getState().setContactsMapMode('account-a', 'countries')
+    expect(modeOf('account-a')).toBe('countries')
+    expect(modeOf('account-b')).toBe('cities')
+  })
+
+  it('keeps the previous choice when the write fails', () => {
+    useExperimentalStore.getState().hydrate()
+    useExperimentalStore.getState().setContactsMapMode('account-a', 'cities')
+    useExperimentalStore.getState().setContactsMapMode('account-b', 'countries')
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    expect(() => useExperimentalStore.getState().setContactsMapMode('account-a', 'off')).toThrow('quota')
+    expect(modeOf('account-a')).toBe('cities')
+    vi.restoreAllMocks()
+    reload()
+    expect(modeOf('account-a')).toBe('cities')
+    expect(modeOf('account-b')).toBe('countries')
+  })
+
+  it.each(['not-json', '[]', '"cities"', '{"account-a":"all"}', '{"account-a":true}', '{"":"cities"}'])('reads %s as off', (value) => {
+    localStorage.setItem(mapKey, value)
+    useExperimentalStore.getState().hydrate()
+    expect(modeOf('account-a')).toBe('off')
+    expect(modeOf('')).toBe('off')
+  })
+
+  it('ignores writes before hydration and unknown modes', () => {
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    useExperimentalStore.getState().setContactsMapMode('account-a', 'cities')
+    useExperimentalStore.getState().hydrate()
+    useExperimentalStore.getState().setContactsMapMode('account-a', 'everything' as never)
+    expect(write).not.toHaveBeenCalled()
+    expect(modeOf('account-a')).toBe('off')
   })
 })
