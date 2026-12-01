@@ -30,6 +30,33 @@ This project is based on the [Etebase server](https://github.com/etesync/server)
 
 The server implements the Etebase protocol. All data is encrypted client-side before transmission. The server stores and syncs encrypted data without the ability to decrypt it.
 
+## Session renewal
+
+Apply the server migrations and update all server workers before clients begin
+requesting renewable sessions.
+
+Clients can opt in by adding `?refreshable=true` to the existing signed
+MessagePack `POST /api/v1/authentication/login/` request. The response adds
+`refreshToken` alongside the existing `token` and `user` fields. A missing
+`refreshToken` means the client should use standard Etebase sign-in on expiry.
+
+To replace an access token, send a bodyless
+`POST /api/v1/authentication/refresh_session/` with
+`Authorization: Refresh <refreshToken>`. The MessagePack response returns
+`token` and `refreshToken`. Each successful renewal replaces both credentials
+and invalidates WebSocket tickets issued under the previous access token.
+Clients should serialize renewal for each session and save both replacement
+credentials together. An invalid or already-used refresh credential returns
+HTTP 401.
+
+The refresh credential can be used while the access token is valid and for up
+to 30 days after its current expiry. Normal authenticated requests continue to
+extend the access token's idle expiry. Clients can use either credential with
+`POST /api/v1/authentication/logout/` while that credential is valid. Deleting
+the server session revokes both credentials, and inactive accounts cannot renew.
+A password change also revokes refresh credentials, including the one held by
+the caller if its access token is retained.
+
 ## Requirements
 
 - Python 3.10+

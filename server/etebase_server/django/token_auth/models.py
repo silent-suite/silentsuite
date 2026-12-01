@@ -5,6 +5,7 @@ from django.utils.crypto import get_random_string
 from etebase_server.myauth.models import get_typed_user_model
 
 User = get_typed_user_model()
+REFRESH_GRACE_PERIOD = timezone.timedelta(days=30)
 
 
 def generate_key():
@@ -20,6 +21,8 @@ class AuthToken(models.Model):
     user = models.ForeignKey(User, null=False, blank=False, related_name="auth_token_set", on_delete=models.CASCADE)
     created = models.DateTimeField(auto_now_add=True)
     expiry = models.DateTimeField(null=True, blank=True, default=get_default_expiry)
+    refresh_digest = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    generation = models.PositiveIntegerField(default=0, db_default=0)
 
     def __str__(self):
         return "{}: {}".format(self.key, self.user)

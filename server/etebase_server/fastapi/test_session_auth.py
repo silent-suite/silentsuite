@@ -8,10 +8,16 @@ tokens are handled.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
+from django.utils import timezone
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
+from etebase_server.django.models import sha256_hex
+from etebase_server.django.token_auth.models import REFRESH_GRACE_PERIOD, AuthToken
 from etebase_server.fastapi.conftest import (
     AUTH_PREFIX,
     build_signed_response,
@@ -60,18 +66,141 @@ def _login_and_get_token(client, signing_key, username="test_user_alice"):
     return decode_response(response)["token"]
 
 
+def _refresh(client, token):
+    return msgpack_post(client, f"{AUTH_PREFIX}/refresh_session/", None, headers={"Authorization": f"Refresh {token}"})
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSessionRefresh:
+    def test_old_server_worker_can_create_a_token_after_migration(self, user_factory):
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+
+        user = user_factory()
+        old_apps = MigrationExecutor(connection).loader.project_state([("token_auth", "0001_initial")]).apps
+        previous_model = old_apps.get_model("token_auth", "AuthToken")
+        previous = previous_model.objects.create(user_id=user.pk)
+
+        token = AuthToken.objects.get(pk=previous.pk)
+        assert token.generation == 0
+        assert token.refresh_digest is None
+
+    def test_legacy_login_keeps_its_response_shape(self, session_client, user_factory, signing_key):
+        user = user_factory()
+        response = perform_login(session_client, username=user.username, signing_key=signing_key)
+
+        assert response.status_code == 200
+        session = decode_response(response)
+        assert set(session) == {"token", "user"}
+        assert AuthToken.objects.get(key=session["token"]).refresh_digest is None
+        assert _refresh(session_client, session["token"]).status_code == 401
+
+    def test_expired_access_can_be_replaced_with_its_refresh_token(self, session_client, user_factory, signing_key):
+        user = user_factory()
+        response = perform_login(session_client, username=user.username, signing_key=signing_key, refreshable=True)
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        session = decode_response(response)
+        token = AuthToken.objects.get(key=session["token"])
+        assert token.refresh_digest == sha256_hex(session["refreshToken"])
+        AuthToken.objects.filter(pk=token.pk).update(expiry=timezone.now() - timezone.timedelta(seconds=10))
+
+        assert session_client.get("/whoami", headers={"Authorization": f"Token {session['token']}"}).status_code == 401
+        assert AuthToken.objects.filter(pk=token.pk).exists()
+        assert session_client.get("/whoami", headers={"Authorization": f"Refresh {session['refreshToken']}"}).status_code == 401
+
+        refreshed = _refresh(session_client, session["refreshToken"])
+        assert refreshed.status_code == 200
+        assert refreshed.headers["Cache-Control"] == "no-store"
+        replacement = decode_response(refreshed)
+        assert set(replacement) == {"token", "refreshToken"}
+        assert replacement["token"] != session["token"]
+        assert replacement["refreshToken"] != session["refreshToken"]
+        token.refresh_from_db()
+        assert token.key == replacement["token"]
+        assert token.refresh_digest == sha256_hex(replacement["refreshToken"])
+        assert token.generation == 1
+        assert token.expiry > timezone.now()
+
+        replay = _refresh(session_client, session["refreshToken"])
+        assert replay.status_code == 401
+        assert decode_response(replay)["detail"] == "Invalid refresh token."
+        assert session_client.get("/whoami", headers={"Authorization": f"Token {replacement['token']}"}).status_code == 200
+        assert session_client.get("/whoami", headers={"Authorization": f"Token {session['token']}"}).status_code == 401
+
+    @pytest.mark.parametrize("action", ["logout", "expired_logout", "administrative_revocation", "deactivation", "expiry"])
+    def test_refresh_requires_an_active_session_within_the_grace_period(
+        self, session_client, user_factory, signing_key, action,
+    ):
+        user = user_factory()
+        response = perform_login(session_client, username=user.username, signing_key=signing_key, refreshable=True)
+        assert response.status_code == 200
+        session = decode_response(response)
+        token = AuthToken.objects.get(key=session["token"])
+        if action == "logout":
+            assert msgpack_post(session_client, f"{AUTH_PREFIX}/logout/", None,
+                                headers={"Authorization": f"Token {token.key}"}).status_code == 204
+        elif action == "expired_logout":
+            AuthToken.objects.filter(pk=token.pk).update(expiry=timezone.now() - timezone.timedelta(seconds=1))
+            assert msgpack_post(session_client, f"{AUTH_PREFIX}/logout/", None,
+                                headers={"Authorization": f"Refresh {session['refreshToken']}"}).status_code == 204
+        elif action == "administrative_revocation":
+            AuthToken.objects.filter(pk=token.pk).delete()
+        elif action == "deactivation":
+            type(user).objects.filter(pk=user.pk).update(is_active=False)
+        else:
+            AuthToken.objects.filter(pk=token.pk).update(expiry=timezone.now() - REFRESH_GRACE_PERIOD)
+
+        rejected = _refresh(session_client, session["refreshToken"])
+        assert rejected.status_code == 401
+        assert decode_response(rejected)["detail"] == "Invalid refresh token."
+        assert not AuthToken.objects.filter(user=user, generation__gt=0).exists()
+        if action == "expiry":
+            assert session_client.get("/whoami", headers={"Authorization": f"Token {token.key}"}).status_code == 401
+            assert not AuthToken.objects.filter(pk=token.pk).exists()
+
+    @pytest.mark.postgres_only
+    def test_concurrent_refresh_only_rotates_one_time(self, session_app, session_client, user_factory, signing_key):
+        user = user_factory()
+        response = perform_login(session_client, username=user.username, signing_key=signing_key, refreshable=True)
+        assert response.status_code == 200
+        session = decode_response(response)
+        barrier = Barrier(2, timeout=5)
+
+        def refresh():
+            with TestClient(session_app) as client:
+                barrier.wait()
+                return _refresh(client, session["refreshToken"])
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: refresh(), range(2)))
+
+        assert sorted(result.status_code for result in responses) == [200, 401]
+        token = AuthToken.objects.get(user=user)
+        assert token.generation == 1
+        assert token.key == decode_response(next(result for result in responses if result.status_code == 200))["token"]
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("valid_proof", [True, False])
-def test_password_change_preserves_caller_and_other_user_sessions(session_client, user_factory, signing_key, valid_proof):
+@pytest.mark.parametrize("refreshable", [False, True])
+def test_password_change_preserves_caller_and_other_user_sessions(
+    session_client, user_factory, signing_key, valid_proof, refreshable,
+):
     from nacl.signing import SigningKey
 
     from etebase_server.django.models import UserInfo
 
     owner = user_factory(username="test_user_password_sessions")
     other = user_factory(username="test_user_password_other")
-    caller = _login_and_get_token(session_client, signing_key, owner.username)
-    second = _login_and_get_token(session_client, signing_key, owner.username)
-    unrelated = _login_and_get_token(session_client, signing_key, other.username)
+    def login(user):
+        reply = perform_login(session_client, username=user.username, signing_key=signing_key, refreshable=refreshable)
+        assert reply.status_code == 200
+        return decode_response(reply)
+
+    caller = login(owner)
+    second = login(owner)
+    unrelated = login(other)
     replacement = SigningKey.generate()
     _, challenge = login_challenge(session_client, owner.username)
     body = build_signed_response(
@@ -80,12 +209,17 @@ def test_password_change_preserves_caller_and_other_user_sessions(session_client
         extra={"loginPubkey": bytes(replacement.verify_key), "encryptedContent": b"synthetic-new-content"},
     )
     response = msgpack_post(session_client, f"{AUTH_PREFIX}/change_password/", body,
-                            headers={"Authorization": f"Token {caller}"})
+                            headers={"Authorization": f"Token {caller['token']}"})
     assert response.status_code == (204 if valid_proof else 401)
     info = UserInfo.objects.get(owner=owner)
     assert bytes(info.loginPubkey) == bytes((replacement if valid_proof else signing_key).verify_key)
-    for token, expected in [(caller, 200), (second, 401 if valid_proof else 200), (unrelated, 200)]:
-        assert session_client.get("/whoami", headers={"Authorization": f"Token {token}"}).status_code == expected
+    for session, expected in [(caller, 200), (second, 401 if valid_proof else 200), (unrelated, 200)]:
+        assert session_client.get("/whoami", headers={"Authorization": f"Token {session['token']}"}).status_code == expected
+
+    if refreshable:
+        assert _refresh(session_client, caller["refreshToken"]).status_code == (401 if valid_proof else 200)
+        assert _refresh(session_client, second["refreshToken"]).status_code == (401 if valid_proof else 200)
+        assert _refresh(session_client, unrelated["refreshToken"]).status_code == 200
 
 
 @pytest.mark.django_db(transaction=True)
