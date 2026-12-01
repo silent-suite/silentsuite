@@ -1,334 +1,308 @@
 #!/usr/bin/env python3
-"""Observe one fresh API 35 CI emulator without changing its input or tests."""
+"""Run the canonical API 35 suite and retain allowlisted drawer/termination evidence."""
 
-import collections
+from collections import Counter
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import threading
-import time
 import xml.etree.ElementTree as ET
 
 
 ANDROID = Path(__file__).resolve().parents[1]
-PACKAGE = r"(?:io\.silentsuite\.android(?:\.test)?|android|com\.(?:android|google\.android)(?:\.[\w]+)*)"
-COMPONENT = re.compile(rf"(?<![.\w])({PACKAGE}/\.?[A-Za-z_$][\w.$]{{0,150}})(?![.\w$])", re.ASCII)
-WINDOW_LABELS = {
+RESULTS = ANDROID / "app/build/outputs/androidTest-results/connected"
+DRAWER = ("io.silentsuite.sync.ui.AccountDrawerSignOutRuntimeTest", "systemBackClosesDrawerWithoutFinishing")
+MARKER = "API35_DRAWER_FOCUS_V1="
+CAPTURE_ERROR = "API35_DRAWER_FOCUS_CAPTURE_ERROR"
+PACKAGE = r"(?:io\.silentsuite\.android(?:\.test)?|android|com\.(?:android|google\.android)(?:\.[A-Za-z0-9_]+)*)"
+COMPONENT = re.compile(rf"{PACKAGE}/\.?[A-Za-z_$][\w.$]{{0,150}}", re.ASCII)
+LABELS = {
     "Application Not Responding", "BiometricPrompt", "Dream", "InputMethod", "Keyguard",
     "NavigationBar", "NotificationShade", "PermissionDialog", "ScreenDecorOverlay",
     "Splash Screen", "StatusBar", "Toast", "VolumeDialog", "Wallpaper",
+    "none", "unavailable", "unclassified",
 }
-TEST_MARKER = re.compile(r"(started|finished|failed): ([\w$]+)\(([\w.$]+)\)", re.ASCII)
-# Android liblog prints epoch seconds in a 19-column field before the fraction.
-LOG_ROW = re.compile(r"^[ \t]*(\d+\.\d+)\s+\d+\s+\d+\s+\w\s+(\w+)\s*:\s+(.*)$")
-DRAWER_BACK = ("io.silentsuite.sync.ui.AccountDrawerSignOutRuntimeTest", "systemBackClosesDrawerWithoutFinishing")
-WINDOW_BLOCK = re.compile(r"(?m)^  Window #\d+ Window\{[^ }]+ u\d+ ([^\r\n}]+)\}:")
-SNAPSHOT = """date +%s.%N
-dumpsys -t 1 input
-echo ---window---
-dumpsys -t 1 window
-echo ---power---
-dumpsys -t 1 power"""
+STATES = {"activityFocus", "decorFocus", "decorVisible", "drawerOpen", "finishing"}
+READS = {"input", "window", "power", "activity", "events"}
+TIME_KEYS = {
+    "failedMs", "injectionStartedMs", "injectionReturnedMs", "snapshotStartedMs",
+    "snapshotFinishedMs", "focusHistoryStartMs",
+}
+GRADLE_SIGNALS = {
+    "DEPENDENCY_RESOLUTION": r"Could not resolve all|Could not resolve (?:com|org|io|androidx)\.",
+    "BUILD_ERROR": r"^> Task :[^ ]+(?:compile|assemble)[^ ]* FAILED\b|^e: .*\.(?:kt|java):",
+    "DEVICE_UNAVAILABLE": r"No connected devices|Device (?:not found|offline|disconnected)|Connection to the device.*lost",
+    "INSTALL_ERROR": r"INSTALL_FAILED_|Failed to install APK",
+    "INSTRUMENTATION_PROCESS_CRASH": r"Process crashed while executing|Process crashed before executing|"
+                                     r"Instrumentation run failed due to ['\"]Process crashed",
+    "INSTRUMENTATION_ABORTED": r"INSTRUMENTATION_FAILED|Instrumentation run failed|"
+                               r"Test run failed to complete|Test run aborted",
+    "GRADLE_DAEMON_LOST": r"Gradle build daemon disappeared|Gradle build daemon has disappeared",
+    "GRADLE_JVM_OOM": r"Gradle build daemon.*(?:out of memory|JVM heap space)",
+    "UNATTRIBUTED_JAVA_OOM": r"OutOfMemoryError: (?:Java heap space|GC overhead limit exceeded)",
+}
+ANDROID_RUNTIME = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(\d+)\s+\d+\s+E AndroidRuntime\s*:\s+(.*)$")
+CRASH_PROCESS = re.compile(r"Process: (io\.silentsuite\.android(?:\.test)?|system_server), PID: (\d+)$")
+OOM = re.compile(r"(?:Caused by: )?java\.lang\.OutOfMemoryError(?::|$)")
 
 
-def window_class(value):
-    match = COMPONENT.search(value)
-    if match:
-        return match[1]
-    window = re.fullmatch(r"Window\{[^ }]+ u\d+ ([^}]+)\}", value)
-    normalized = window[1] if window else re.sub(r"^(?:[0-9a-f]+ )?(?:u\d+ )?", "", value)
-    for label in sorted(WINDOW_LABELS):
-        if re.fullmatch(rf"{re.escape(label)}(?:\d+|[- ].*)?", normalized):
-            return label
-    if normalized in {"null", "<none>"}:
-        return "none"
-    return "unclassified"
+def identity():
+    return {"run": os.environ.get("GITHUB_RUN_ID"), "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+            "checkout": os.environ.get("GITHUB_SHA")}
 
 
-def field(pattern, text):
-    match = re.search(pattern, text, re.MULTILINE)
-    return match[1] if match else None
+def known_class(value):
+    return isinstance(value, str) and len(value) <= 232 and (value in LABELS or COMPONENT.fullmatch(value))
 
 
-def parse_snapshot(raw):
-    input_dump, sep, remainder = raw.partition("---window---")
-    window_dump, sep2, power_dump = remainder.partition("---power---")
-    if not sep or not sep2:
-        return {"available": False}
-    focus_block = re.search(r"^\s*FocusedWindows:[ \t]*(<none>)?\n((?: +displayId=.*\n)*)", input_dump, re.MULTILINE)
-    focused_display = field(r"^\s*FocusedDisplayId: (\d+)$", input_dump)
-    input_focus = None
-    if focus_block:
-        name = field(rf"^\s*displayId={focused_display or '0'}, name='(.*)'$", focus_block[2])
-        input_focus = window_class(name) if name is not None else "none"
-    wm_focus = field(r"^\s*mCurrentFocus=(.+)$", window_dump)
-    focused_app = field(r"^\s*mFocusedApp=(.+)$", window_dump)
-    windows = []
-    blocks = WINDOW_BLOCK.split(window_dump.partition("WINDOW MANAGER WINDOWS")[2])
-    for title, body in zip(blocks[1::2], blocks[2::2]):
-        if len(windows) == 24:
-            break
-        if not re.search(r"^\s*isOnScreen=true$", body, re.MULTILINE):
-            continue
-        label = window_class(title)
-        owner = field(rf"\bpackage=({PACKAGE})\s", body)
-        kind = field(r"\bty=([A-Z][A-Z_]{1,39}|\d{1,5})(?=\s|})", body)
-        windows.append({
-            "class": label,
-            "package": owner,
-            "type": kind,
-            "visible": field(r"^\s*isVisible=(true|false)$", body),
-        })
-    keyguard = window_dump.partition("KeyguardServiceDelegate\n")[2]
-    device_epoch = field(r"^(\d{10}\.\d{9})$", input_dump)
-    state = {
-        "deviceEpoch": float(device_epoch) if device_epoch else None,
-        "inputDisplay": focused_display,
-        "inputFocus": input_focus,
-        "wmFocus": window_class(wm_focus) if wm_focus else None,
-        "focusedApp": window_class(focused_app) if focused_app else None,
-        "onScreenWindows": windows,
-        "wakefulness": field(r"^\s*mWakefulness=(Awake|Asleep|Dreaming|Dozing)$", power_dump),
-        "screenOnEarly": field(r"\bmScreenOnEarly=(true|false)\b", window_dump),
-        "screenOnFully": field(r"\bmScreenOnFully=(true|false)\b", window_dump),
-    }
-    for name in ("showing", "occluded", "inputRestricted", "dreaming"):
-        state[f"keyguard_{name}"] = field(rf"^\s*{name}=(true|false)$", keyguard)
-    state["keyguard_screenState"] = field(r"^\s*screenState=(SCREEN_STATE_[A-Z_]+)$", keyguard)
-    return state
+def milliseconds(value):
+    return type(value) is int and (value == 0 or 10**12 <= value < 10**13)
 
 
-def read_snapshot():
-    try:
-        result = subprocess.run(
-            ["adb", "shell", SNAPSHOT], capture_output=True, text=True, errors="replace", timeout=5,
+def valid_probe(probe, expected):
+    if not isinstance(probe, dict) or set(probe) != (
+        set(expected) | TIME_KEYS | {"before", "lastPoll", "snapshot", "reads", "focusHistory", "focusHistoryOmitted"}
+    ):
+        return False
+    if not all(probe[key] == expected[key] for key in expected):
+        return False
+    if not all(milliseconds(probe[key]) for key in TIME_KEYS):
+        return False
+    for key in ("before", "lastPoll"):
+        state = probe[key]
+        if state is not None and not (
+            isinstance(state, dict) and set(state) == STATES | {"epochMs"}
+            and milliseconds(state["epochMs"]) and all(type(state[item]) is bool for item in STATES)
+        ):
+            return False
+    if not isinstance(probe["reads"], dict) or set(probe["reads"]) != READS or not all(
+        value in ("READ", "EMPTY", "LIMIT", "UNAVAILABLE") for value in probe["reads"].values()
+    ):
+        return False
+    snapshot = probe["snapshot"]
+    window_classes = {"inputFocus", "wmFocus", "resumed"}
+    booleans = {"screenOnFully", "keyguardShowing", "keyguardOccluded", "keyguardInputRestricted"}
+    if not isinstance(snapshot, dict) or set(snapshot) != window_classes | booleans | {
+        "wakefulness", "keyguardScreen", "visibleWindows"
+    }:
+        return False
+    if not all(known_class(snapshot[key]) for key in window_classes):
+        return False
+    if not all(snapshot[key] in ("", "true", "false") for key in booleans):
+        return False
+    if snapshot["wakefulness"] not in ("", "Awake", "Asleep", "Dreaming", "Dozing"):
+        return False
+    if snapshot["keyguardScreen"] not in (
+        "", "SCREEN_STATE_OFF", "SCREEN_STATE_TURNING_ON", "SCREEN_STATE_ON", "SCREEN_STATE_TURNING_OFF"
+    ):
+        return False
+    windows = snapshot["visibleWindows"]
+    if not isinstance(windows, list) or len(windows) > 8:
+        return False
+    for window in windows:
+        if not isinstance(window, dict) or set(window) != {"class", "package", "type", "visible"}:
+            return False
+        if not (
+            known_class(window["class"]) and isinstance(window["package"], str)
+            and len(window["package"]) <= 90 and re.fullmatch(rf"(?:{PACKAGE})?", window["package"])
+            and isinstance(window["type"], str) and re.fullmatch(r"(?:[A-Z][A-Z_]{1,39}|\d{1,5})?", window["type"])
+            and window["visible"] in ("", "true", "false")
+        ):
+            return False
+    history = probe["focusHistory"]
+    omitted = probe["focusHistoryOmitted"]
+    return (
+        type(omitted) is int and 0 <= omitted < 65_536 and isinstance(history, list) and len(history) <= 15
+        and all(
+            isinstance(event, dict) and set(event) == {"class", "change", "epochMs"}
+            and known_class(event["class"]) and event["change"] in ("entering", "leaving")
+            and milliseconds(event["epochMs"])
+            and probe["focusHistoryStartMs"] <= event["epochMs"] <= probe["failedMs"]
+            for event in history
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return {"available": False}
-    return parse_snapshot(result.stdout) if result.returncode == 0 else {"available": False}
+    )
 
 
-class Observation:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.stop = threading.Event()
-        self.poll_now = threading.Event()
-        self.recent = collections.deque(maxlen=240)
-        self.boot = []
-        self.drawer_back = []
-        self.in_drawer_back = False
-        self.first_failure_context = []
-        self.first_failure = None
-        self.counts = collections.Counter()
-        self.markers = {kind: collections.Counter() for kind in ("started", "finished", "failed")}
-
-    def record(self, entry):
-        with self.lock:
-            kind = entry["kind"]
-            self.counts[kind] += 1
-            method = entry.get("class"), entry.get("method")
-            if kind in self.markers:
-                self.markers[kind][method] += 1
-            if method == DRAWER_BACK and kind == "started" and not self.drawer_back:
-                self.drawer_back.extend(list(self.recent)[-24:])
-                self.in_drawer_back = True
-                self.poll_now.set()
-            if self.in_drawer_back and len(self.drawer_back) < 120:
-                self.drawer_back.append(entry)
-            if method == DRAWER_BACK and kind == "finished":
-                self.in_drawer_back = False
-            if len(self.boot) < 30:
-                self.boot.append(entry)
-            if kind == "failed" and self.first_failure is None:
-                self.first_failure = entry
-                self.first_failure_context.extend(self.recent)
-            if self.first_failure and len(self.first_failure_context) < 300:
-                self.first_failure_context.append(entry)
-            self.recent.append(entry)
-
-    def poll(self):
-        previous = None
-        while not self.stop.is_set():
-            self.poll_now.clear()
-            state = read_snapshot()
-            device_epoch = state.pop("deviceEpoch", None)
-            if state != previous or self.in_drawer_back:
-                self.record({"kind": "snapshot", "hostEpoch": time.time(), "deviceEpoch": device_epoch, **state})
-                previous = state
-            self.poll_now.wait(2)
-
-    def read_log(self, stream, methods):
-        for line in stream:
-            match = LOG_ROW.match(line)
-            if not match:
+def collect_junit(methods, marker_lines):
+    counts, failed, skipped = Counter(), set(), set()
+    parsed = True
+    for path in RESULTS.rglob("*.xml"):
+        try:
+            root = ET.parse(path).getroot()
+        except (OSError, ET.ParseError):
+            parsed = False
+            continue
+        for case in root.iter("testcase"):
+            pair = case.get("classname"), case.get("name")
+            counts[pair] += 1
+            if pair not in methods:
                 continue
-            stamp, tag, body = match.groups()
-            context = {"deviceEpoch": float(stamp)}
-            if tag == "TestRunner":
-                marker = TEST_MARKER.fullmatch(body.strip())
-                if marker and (marker[3], marker[2]) in methods:
-                    self.record({"kind": marker[1], "class": marker[3], "method": marker[2], **context})
-            elif tag == "input_focus":
-                focus = re.match(r"^\[?Focus (entering|leaving) (.*?)(?:,\s*reason=|\]?$)", body)
-                if focus:
-                    self.record({"kind": "inputFocus", "change": focus[1], "class": window_class(focus[2]), **context})
-            elif tag == "wm_set_resumed_activity":
-                self.record({"kind": "resumed", "class": window_class(body), **context})
-
-    def marker_coverage(self, methods, failures):
-        expected = {"started": methods, "finished": methods, "failed": failures}
-        return {
-            kind: {
-                "expected": len(expected[kind]),
-                "missing": len(expected[kind] - seen.keys()),
-                "unexpected": len(seen.keys() - expected[kind]),
-                "duplicates": sum(count > 1 for count in seen.values()),
-            }
-            for kind, seen in self.markers.items()
-        }
-
-
-def summarize_junit(methods):
-    counts = collections.Counter()
-    failed = set()
-    unsuccessful = set()
-    for path in (ANDROID / "app/build/outputs/androidTest-results/connected").rglob("*.xml"):
-        for case in ET.parse(path).getroot().iter("testcase"):
-            method = case.get("classname"), case.get("name")
-            counts[method] += 1
-            if len(case) and method in methods:
-                unsuccessful.add(method)
-                if case.find("failure") is not None or case.find("error") is not None:
-                    failed.add(method)
+            for result in case:
+                if result.tag in ("failure", "error"):
+                    failed.add(pair)
+                    if pair == DRAWER:
+                        marker_lines.extend(
+                            line for line in (result.text or "").splitlines()
+                            if MARKER in line or CAPTURE_ERROR in line
+                        )
+                else:
+                    skipped.add(pair)
     return {
+        "xmlParsed": parsed,
         "expected": len(methods),
         "executed": sum(counts.values()),
         "missing": len(methods - counts.keys()),
         "unexpected": len(counts.keys() - methods),
         "duplicates": sum(count > 1 for count in counts.values()),
         "failed": sorted(failed),
-        "failedOrSkipped": sorted(unsuccessful),
+        "skipped": sorted(skipped),
+        "drawerExecuted": counts[DRAWER] == 1,
     }
 
 
+def scan_retained_logs(marker_lines):
+    signals = set()
+    for path in RESULTS.rglob("logcat-*.txt"):
+        drawer = path.name == f"logcat-{DRAWER[0]}-{DRAWER[1]}.txt"
+        crash_report = path.name in {
+            "logcat-io.silentsuite.android-crash-report.txt",
+            "logcat-io.silentsuite.android.test-crash-report.txt",
+        }
+        fatal, process, oom = set(), {}, set()
+        crash_report_oom = False
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if drawer and (MARKER in line or CAPTURE_ERROR in line):
+                    marker_lines.append(line)
+                if crash_report and OOM.match(line.strip()):
+                    crash_report_oom = True
+                row = ANDROID_RUNTIME.match(line)
+                if not row:
+                    continue
+                pid, text = row.groups()
+                if text.startswith("FATAL EXCEPTION:"):
+                    fatal.add(pid)
+                named = CRASH_PROCESS.fullmatch(text)
+                if named and named[2] == pid:
+                    process[pid] = "SYSTEM_SERVER" if named[1] == "system_server" else "APP_OR_INSTRUMENTATION"
+                if OOM.match(text):
+                    oom.add(pid)
+        for pid in fatal & process.keys():
+            signals.add(f"{process[pid]}_{'OOM' if pid in oom else 'FATAL'}")
+        # This file is emitted by UTP only after it recognizes a crash in the target test process.
+        if crash_report and path.stat().st_size:
+            signals.add("APP_OR_INSTRUMENTATION_OOM" if crash_report_oom else "APP_OR_INSTRUMENTATION_FATAL")
+    return signals
+
+
+def capture_status(marker_lines, expected, junit):
+    records, invalid = {}, False
+    capture_error = False
+    for line in marker_lines:
+        if MARKER not in line:
+            capture_error = True
+            continue
+        raw = line.split(MARKER, 1)[1][:8192]
+        try:
+            probe, _ = json.JSONDecoder().raw_decode(raw)
+            if not valid_probe(probe, expected):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            invalid = True
+            continue
+        records[json.dumps(probe, sort_keys=True)] = probe
+    if invalid or len(records) > 1 or ((records or capture_error) and DRAWER not in junit["failed"]):
+        return "INVALID", None
+    if records:
+        return "RECORDED", next(iter(records.values()))
+    if DRAWER in junit["failed"]:
+        return ("CAPTURE_ERROR" if capture_error else "MISSING_ON_FAILURE"), None
+    return ("NOT_TRIGGERED" if junit["drawerExecuted"] else "NOT_REACHED"), None
+
+
 def run_baseline():
-    milestones = set()
+    milestones, signals = set(), set()
     with subprocess.Popen(
         ["bash", "scripts/run-focused-runtime-with-navigation.sh", "35", "all", "2"],
         cwd=ANDROID, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
     ) as runtime:
-        for line in runtime.stdout:
+        for raw in runtime.stdout:
+            line = re.sub(r"\x1b\[[0-9;]*m", "", raw)
             task = re.match(r"^> Task :app:(assembleDebug|assembleDebugAndroidTest|connectedDebugAndroidTest)\b", line)
             if task:
                 milestones.add(task[1])
-            if "Could not resolve all" in line:
-                milestones.add("dependencyResolutionFailed")
-            if "No connected devices" in line:
-                milestones.add("noConnectedDevices")
-        return runtime.wait(), sorted(milestones)
+            for signal, pattern in GRADLE_SIGNALS.items():
+                if re.search(pattern, line, re.IGNORECASE):
+                    signals.add(signal)
+        return runtime.wait(), sorted(milestones), signals
 
 
-def main(output):
+def run(output):
+    expected = identity()
+    write_trace(output, {
+        **expected, "api": 35, "shard": "35:all", "testOutcome": "INCOMPLETE",
+        "termination": "RUNTIME_OR_COLLECTOR_INTERRUPTED",
+    })
     ledger = json.loads((ANDROID / "scripts/focused-runtime-ledger-v1.json").read_bytes())
     methods = {(owner, method) for owner, names in ledger["classes"].items() for method in names}
-    observation = Observation()
-    logcat = subprocess.Popen(
-        ["adb", "logcat", "-T", "1", "-v", "threadtime", "-v", "epoch", "-b", "events", "-b", "main",
-         "-s", "input_focus:I", "wm_set_resumed_activity:I", "TestRunner:I"],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace",
+    runtime_exit, milestones, signals = run_baseline()
+    if runtime_exit in (124, 137):
+        signals.add("RUNTIME_DEADLINE_OR_KILL")
+    marker_lines = []
+    junit = collect_junit(methods, marker_lines)
+    signals |= scan_retained_logs(marker_lines)
+    probe_status, probe = capture_status(marker_lines, expected, junit)
+    timeline_valid = bool(probe and 0 < probe["injectionStartedMs"] <= probe["injectionReturnedMs"]
+                          <= probe["failedMs"] <= probe["snapshotStartedMs"] <= probe["snapshotFinishedMs"])
+    full = (
+        junit["xmlParsed"] and junit["expected"] == junit["executed"] == 293
+        and not any(junit[key] for key in ("missing", "unexpected", "duplicates", "skipped"))
     )
-    reader = threading.Thread(target=observation.read_log, args=(logcat.stdout, methods), daemon=True)
-    poller = threading.Thread(target=observation.poll, daemon=True)
-    reader.start()
-    observation.record({"kind": "beforeNavigation", "hostEpoch": time.time(), **read_snapshot()})
-    poller.start()
-    try:
-        # Run the production command and keep its exit code. The underlying reports can
-        # contain assertion text, so only the ledger summary and filtered trace leave CI.
-        runtime_exit, milestones = run_baseline()
-    finally:
-        observation.stop.set()
-        observation.poll_now.set()
-        poller.join(timeout=6)
-        logcat_alive_at_exit = logcat.poll() is None
-        logcat.terminate()
-        try:
-            logcat.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            logcat.kill()
-            logcat.wait()
-        reader.join(timeout=1)
-    try:
-        junit = summarize_junit(methods)
-    except (OSError, ET.ParseError):
-        junit = {"available": False}
-    complete_junit = (
-        len(methods) == junit.get("executed") == 293
-        and not any(junit[key] for key in ("missing", "unexpected", "duplicates"))
-        and junit["failed"] == junit["failedOrSkipped"]
-    )
-    test_outcome = "INCOMPLETE"
-    if complete_junit:
-        if not runtime_exit and not junit["failed"]:
-            test_outcome = "PASS"
-        elif runtime_exit and junit["failed"]:
-            test_outcome = "FAIL"
-    with observation.lock:
-        coverage = observation.marker_coverage(methods, {tuple(pair) for pair in junit.get("failed", [])})
-        drawer_times = {
-            entry["kind"]: entry["deviceEpoch"] for entry in observation.drawer_back
-            if (entry.get("class"), entry.get("method")) == DRAWER_BACK
-        }
-        drawer_start = drawer_times.get("started")
-        drawer_finish = drawer_times.get("finished")
-        drawer_snapshot = any(
-            row["kind"] == "snapshot"
-            and row.get("deviceEpoch") is not None
-            and row.get("inputFocus") is not None
-            and drawer_start is not None
-            and drawer_finish is not None
-            and drawer_start <= row["deviceEpoch"] <= drawer_finish
-            for row in observation.drawer_back
-        )
-        observer_complete = (
-            logcat_alive_at_exit
-            and bool(observation.counts["inputFocus"])
-            and drawer_snapshot
-            and not any(
-                item[key] for item in coverage.values() for key in ("missing", "unexpected", "duplicates")
-            )
-        )
-        trace = {
-            "api": 35,
-            "shard": "35:all",
-            "checkout": os.environ.get("GITHUB_SHA"),
-            "run": os.environ.get("GITHUB_RUN_ID"),
-            "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
-            "runtimeExit": runtime_exit,
-            "runtimeMilestones": milestones,
-            "logcatAliveAtExit": logcat_alive_at_exit,
-            "testOutcome": test_outcome,
-            "observerComplete": observer_complete,
-            "testMarkerCoverage": coverage,
-            "counts": observation.counts,
-            "junit": junit,
-            "boot": observation.boot,
-            "drawerBackContext": observation.drawer_back,
-            "firstFailure": observation.first_failure,
-            "firstFailureContext": observation.first_failure_context,
-            "tail": list(observation.recent),
-        }
-    output.write_text(json.dumps(trace, indent=2) + "\n", encoding="utf-8")
-    print(f"API 35 tests={test_outcome}, observerComplete={observer_complete}, "
-          f"runtime exit={runtime_exit}, methods={junit.get('executed', 'unavailable')}, "
-          f"focus events={observation.counts['inputFocus']}")
-    if runtime_exit:
-        return runtime_exit
-    return int(test_outcome != "PASS" or not observer_complete)
+    if full and junit["failed"] and runtime_exit:
+        outcome, termination = "FAIL", "COMPLETE_ASSERTIONS"
+    elif full and not junit["failed"] and not runtime_exit:
+        outcome, termination = "PASS", "COMPLETE_ASSERTIONS"
+    else:
+        outcome = "INCOMPLETE"
+        if junit["executed"]:
+            termination = "PARTIAL_INSTRUMENTATION"
+        elif "connectedDebugAndroidTest" in milestones:
+            termination = "DEVICE_OR_INSTRUMENTATION_SETUP"
+        else:
+            termination = "BUILD_OR_RUNNER_SETUP"
+    trace = {
+        **expected, "api": 35, "shard": "35:all", "runtimeExit": runtime_exit,
+        "runtimeMilestones": milestones, "testOutcome": outcome, "termination": termination,
+        "reasonSignals": sorted(signals), "junit": junit, "probeStatus": probe_status,
+        "injectionTimelineValid": timeline_valid, "drawerProbe": probe,
+    }
+    write_trace(output, trace)
+    print(f"API 35 tests={outcome}, executed={junit['executed']}, probe={probe_status}, termination={termination}")
+    return runtime_exit or int(outcome != "PASS" or probe_status != "NOT_TRIGGERED")
+
+
+def finalize(output):
+    if output.is_file():
+        return
+    emulator_admitted = os.environ.get("NATIVE_ADMISSION") == "success" and os.environ.get("KVM_SETUP") == "success"
+    outcome = "EMULATOR_OR_COLLECTOR_SETUP" if emulator_admitted else "RUNNER_OR_NATIVE_SETUP"
+    trace = {
+        **identity(), "api": 35, "shard": "35:all", "testOutcome": "NOT_RUN",
+        "termination": outcome, "probeStatus": "NOT_REACHED",
+    }
+    write_trace(output, trace)
+
+
+def write_trace(output, trace):
+    temporary = output.with_suffix(".tmp")
+    temporary.write_text(json.dumps(trace, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(output)
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1])))
+    if len(sys.argv) == 3 and sys.argv[1] == "--finalize":
+        finalize(Path(sys.argv[2]))
+    else:
+        sys.exit(run(Path(sys.argv[1])))

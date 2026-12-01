@@ -22,7 +22,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
 
       - name: Verify the failed checkout tree and diagnostic paths
@@ -31,7 +31,11 @@ jobs:
           source=67087aceefb4363429b14bca3f4b2b5b072524ed
           git merge-base --is-ancestor "$source" HEAD
           test "$(git rev-parse "${source}^{tree}")" = beaeb35b6fc1594d5d448e2b1138508757867514
-          diff -u <(printf '%s\n' .github/workflows/diagnose-dav-api35-focus.yml android/scripts/observe-api35-input-focus.py) \
+          diff -u <(printf '%s\n' \
+            .github/workflows/diagnose-dav-api35-focus.yml \
+            android/app/src/androidTest/java/io/silentsuite/sync/ui/AccountDrawerSignOutRuntimeTest.kt \
+            android/app/src/androidTest/java/io/silentsuite/sync/ui/Api35DrawerFocusProbe.java \
+            android/scripts/observe-api35-input-focus.py) \
             <(git diff --name-only "$source" HEAD)
 
       - name: Set up JDK 17
@@ -62,6 +66,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Admit the pinned native artifacts from the failed run
+        id: native-admission
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -97,12 +102,13 @@ jobs:
             app/libs/client-2.3.2-16kb.aar
 
       - name: Enable KVM for the emulator
+        id: kvm-setup
         run: |
           if [ -e /dev/kvm ]; then
             sudo chmod 666 /dev/kvm
           fi
 
-      - name: Observe input focus during the full API 35 account-recreation lane
+      - name: Run the full API 35 lane with the failure-only drawer probe
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
@@ -111,6 +117,13 @@ jobs:
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -gpu swiftshader_indirect
           disable-animations: true
           script: python3 android/scripts/observe-api35-input-focus.py "$RUNNER_TEMP/api35-focus.json"
+
+      - name: Record early setup failure if the runtime produced no trace
+        if: always()
+        env:
+          NATIVE_ADMISSION: ${{ steps.native-admission.outcome }}
+          KVM_SETUP: ${{ steps.kvm-setup.outcome }}
+        run: python3 scripts/observe-api35-input-focus.py --finalize "$RUNNER_TEMP/api35-focus.json"
 
       - name: Upload the filtered focus trace
         if: always()

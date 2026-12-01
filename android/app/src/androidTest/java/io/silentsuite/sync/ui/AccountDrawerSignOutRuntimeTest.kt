@@ -184,22 +184,33 @@ class AccountDrawerSignOutRuntimeTest {
         val fixture = Fixture("system-back-drawer")
         fixture.use { account ->
             ActivityScenario.launch<AccountActivity>(AccountActivity.newIntent(fixture.context, account)).use { scenario ->
-                scenario.onActivity { activity ->
-                    activity.findViewById<DrawerLayout>(R.id.drawer_layout)
-                        .openDrawer(GravityCompat.START, false)
-                    assertTrue(activity.findViewById<DrawerLayout>(R.id.drawer_layout)
-                        .isDrawerOpen(GravityCompat.START))
-                }
-                UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
-                waitUntil("drawer to close after system Back") {
-                    var closed = false
+                val focusProbe = Api35DrawerFocusProbe.create()
+                try {
                     scenario.onActivity { activity ->
-                        closed = !activity.isFinishing && !activity.findViewById<DrawerLayout>(R.id.drawer_layout)
-                            .isDrawerOpen(GravityCompat.START)
+                        activity.findViewById<DrawerLayout>(R.id.drawer_layout)
+                            .openDrawer(GravityCompat.START, false)
+                        assertTrue(activity.findViewById<DrawerLayout>(R.id.drawer_layout)
+                            .isDrawerOpen(GravityCompat.START))
+                        focusProbe?.beforeBack(activity)
                     }
-                    closed
+                    val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+                    focusProbe?.injectionStarted()
+                    device.pressBack()
+                    focusProbe?.injectionReturned()
+                    waitUntil("drawer to close after system Back") {
+                        var closed = false
+                        scenario.onActivity { activity ->
+                            closed = !activity.isFinishing && !activity.findViewById<DrawerLayout>(R.id.drawer_layout)
+                                .isDrawerOpen(GravityCompat.START)
+                            focusProbe?.lastPoll(activity)
+                        }
+                        closed
+                    }
+                    assertEquals(Lifecycle.State.RESUMED, scenario.state)
+                } catch (failure: AssertionError) {
+                    focusProbe?.captureFailure(failure)
+                    throw failure
                 }
-                assertEquals(Lifecycle.State.RESUMED, scenario.state)
             }
         }
     }
