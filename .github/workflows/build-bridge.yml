@@ -77,8 +77,9 @@ jobs:
             qemu-arch: aarch64
 
           # macOS x86_64 (Intel)
-          # PyPI etebase 0.32.0 has no macOS x86_64 wheel, so this lane builds
-          # the hash-pinned PyPI sdist with Rust (see the install step).
+          # PyPI etebase 0.32.0 and current cryptography have no macOS x86_64
+          # wheel, so this lane builds their hash-pinned PyPI sdists with Rust
+          # (see the install step).
           - runner: macos-15-intel
             os-label: macos-x86_64
             etebase-version: "0.32.0"
@@ -139,9 +140,9 @@ jobs:
           python-version: "3.12"
 
       # -----------------------------------------------------------------------
-      # 4. Rust (macOS x86_64 only, to build etebase from its sdist)
+      # 4. Rust (macOS x86_64 only, to build etebase and cryptography from sdists)
       # -----------------------------------------------------------------------
-      # Every other lane installs the etebase 0.32.0 abi3 wheel from the lock.
+      # Every other lane installs the etebase and cryptography wheels from the lock.
       - name: Install Rust toolchain
         if: matrix.rust-toolchain
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
@@ -177,12 +178,47 @@ jobs:
             "$ETEBASE_BUILD/venv/bin/python" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-etebase-build.txt
             PATH="$ETEBASE_BUILD/venv/bin:$PATH" MACOSX_DEPLOYMENT_TARGET=10.13 MATURIN_PEP517_ARGS="--locked" "$ETEBASE_BUILD/venv/bin/python" -m pip wheel --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies --require-hashes --no-binary=etebase -w "$ETEBASE_BUILD/wheel" -r requirements-etebase-sdist.txt
             python -m pip install --disable-pip-version-check --no-deps --no-index "$ETEBASE_BUILD"/wheel/etebase-*.whl
+            # The external host store (marker: its source module) adds
+            # cryptography, which has no Intel wheel either, so the lock leaves it
+            # out here. The helper builds its hash-pinned sdist the same way (own
+            # throwaway venv, --locked, the pinned Rust above, static Homebrew
+            # OpenSSL) and installs only that wheel. cffi, keyring and defusedxml
+            # come from the lock; pip check below proves nothing is missing.
+            # Without the store module this lane installs exactly as before.
+            if [[ -f src/silentsuite_bridge/external_host_store.py ]]; then
+              if [[ ! -f scripts/build_intel_cryptography.sh ]]; then
+                echo "ERROR: external host store present but scripts/build_intel_cryptography.sh is missing" >&2
+                exit 1
+              fi
+              bash scripts/build_intel_cryptography.sh
+            fi
           fi
           python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
           python -m pip check
           # The binary embeds etebase, the crypto core, so the release must use the
           # reviewed version, never whatever PyPI resolves on the day.
           python -c "import importlib.metadata as m, sys; v = m.version('etebase'); print('etebase', v); sys.exit(0 if v == '${{ matrix.etebase-version }}' else 'ERROR: etebase ' + v + ' is not the reviewed ${{ matrix.etebase-version }}')"
+
+      # -----------------------------------------------------------------------
+      # 5b. External host store tests (macOS native lanes)
+      # -----------------------------------------------------------------------
+      # Runs the store tests against the exact environment PyInstaller bundles,
+      # so the Intel lane exercises the cryptography wheel built from source
+      # above. The tests use a fake keyring and never touch the real Keychain.
+      # Runs only once the store's source module exists; then a missing test
+      # file fails the step (pytest exits 4).
+      - name: External host store tests (macOS)
+        if: runner.os == 'macOS' && hashFiles('bridge/src/silentsuite_bridge/external_host_store.py') != ''
+        timeout-minutes: 10
+        working-directory: bridge
+        shell: bash
+        run: |
+          # The dev extra provides pytest; fail closed rather than skip.
+          if ! python -m pytest --version >/dev/null 2>&1; then
+            echo "ERROR: pytest is not available in this build environment; store tests cannot run." >&2
+            exit 1
+          fi
+          python -m pytest tests/test_external_host_store.py -v --tb=short
 
       # -----------------------------------------------------------------------
       # 6. Run PyInstaller (native builds)
