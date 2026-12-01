@@ -43,9 +43,11 @@ Run the same command again to manage the connection.
 - `list` shows this host's connections. `status` shows the last confirmed exchange and operation counts.
 - `pause` stops exchange. `resume` rechecks provider access and restores syncing.
 - `resolve` lets you review a conflict by showing the last confirmed event and the proposed change. Type `keep` to discard the proposal, `apply` to request a supported change, or press Enter to decide later.
-- `disconnect` leaves the original provider calendar and its events in place. Bridge checks any in-flight writes before it forgets the stored provider password. If it cannot confirm the outcome, the connection stays paused.
+- `disconnect` leaves the original provider calendar and its events in place. Bridge checks in-flight writes before it forgets the stored provider password. If Bridge reports `unresolved_dispatch`, the connection stays paused while you review the pending write.
 
 ### Retire a host with a connected calendar
+
+If an uncertain write blocks disconnection, choose `resolve` and select the operation labeled `outcome unknown`. Press Enter to leave it pending, or type `retire` to stop further provider writes to that event on this connection. Bridge keeps the proposed change as a conflict and preserves the record of the attempted write in the encrypted local journal. The provider outcome remains unknown. Retiring the write neither repeats nor undoes it. Run `disconnect` again once all other in-flight attempts have settled or you have retired them individually.
 
 1. While still signed in on the original host, run `silentsuite-bridge --external-calendar` and choose `list`. For each connection, run the command again, choose `disconnect`, select the calendar, and type `disconnect` to confirm. Wait for it to finish successfully, then use `status` to check for `disconnected`. If you already signed out or removed the account, sign back in to the same SilentSuite account on the same server and host to disconnect it.
 2. After disconnecting every calendar for that account, run `silentsuite-bridge --remove-account user@example.com` with your account email. If you lose access to the host or need to invalidate its app password, revoke that password in the calendar provider’s account settings. Successful disconnect removes the password from the host. Only the provider can revoke it.
