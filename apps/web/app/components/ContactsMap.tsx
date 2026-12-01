@@ -36,8 +36,9 @@ function useBundledData<T>(load: (() => Promise<T>) | null): Load<T> {
 const loadCountries = () => import('@/app/lib/contacts-map/data/countries.json').then((m) => m.default as unknown as CountryData)
 const loadCities = () => import('@/app/lib/contacts-map/data/cities.json').then((m) => m.default.cities as unknown as CityRow[])
 
+// In map units (tenths of a degree); large enough to read at phone width, where 3600 units are about 340 px.
 function circleRadius(count: number): number {
-  return Math.min(160, 30 + 20 * Math.sqrt(count))
+  return Math.min(200, 45 + 25 * Math.sqrt(count))
 }
 
 function plural(count: number): string {
@@ -90,13 +91,14 @@ export function ContactsMap({ contacts, showCities }: { contacts: readonly Conta
         viewBox={`0 0 ${width} ${height}`}
         role="img"
         aria-label={`Map of your contacts: ${plural(placed)} in ${countryRows.length === 1 ? '1 country' : `${countryRows.length} countries`}.`}
-        className="h-auto w-full rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))]"
+        className="h-auto w-full rounded-lg border border-[rgb(var(--border))] bg-sky-100 dark:bg-slate-950"
       >
-        <path d={land} className="fill-[rgb(var(--surface))] stroke-[rgb(var(--border))]" strokeWidth={2} />
+        {/* Fixed map colours: the theme's surface and background are too close to tell land from sea. */}
+        <path d={land} className="fill-slate-300 stroke-white dark:fill-slate-600 dark:stroke-slate-900" strokeWidth={0.75} vectorEffect="non-scaling-stroke" />
         {countryRows.map(({ entry, label, count }) => {
           const { x, y } = project(entry.lon, entry.lat)
           return (
-            <circle key={entry.code} cx={x} cy={y} r={circleRadius(count)} className="fill-emerald-600 stroke-emerald-800" fillOpacity={0.55} strokeWidth={4}>
+            <circle key={entry.code} cx={x} cy={y} r={circleRadius(count)} className="fill-emerald-600 stroke-emerald-900 dark:fill-emerald-400 dark:stroke-emerald-950" fillOpacity={0.75} strokeWidth={1.5} vectorEffect="non-scaling-stroke">
               <title>{`${label}: ${plural(count)}`}</title>
             </circle>
           )
@@ -104,7 +106,7 @@ export function ContactsMap({ contacts, showCities }: { contacts: readonly Conta
         {cityTableRows.map(({ id, name, country, lon, lat, count }) => {
           const { x, y } = project(lon, lat)
           return (
-            <circle key={id} cx={x} cy={y} r={12} className="fill-sky-900 stroke-white dark:fill-sky-300 dark:stroke-slate-900" strokeWidth={3}>
+            <circle key={id} cx={x} cy={y} r={18} className="fill-slate-900 stroke-white dark:fill-white dark:stroke-slate-900" strokeWidth={1.5} vectorEffect="non-scaling-stroke">
               <title>{`${name}, ${country}: ${plural(count)}`}</title>
             </circle>
           )
