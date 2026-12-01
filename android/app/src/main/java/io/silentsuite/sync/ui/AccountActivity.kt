@@ -1609,7 +1609,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
                         val color = LocalCalendar.parseColorOrNull(meta.color)
                         // Notebooks created by other clients may carry no name; the row falls back to the uid.
-                        val displayName = meta.name.orEmpty()
+                        val displayName = if (type == CollectionInfo.Type.NOTES ||
+                            it.collectionType == io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE)
+                            meta.name.orEmpty() else requireNotNull(meta.name)
                         CollectionListItemInfo(it.col.uid, type, displayName, meta.description
                                 ?: "", color, isReadOnly, isAdmin)
                     }
