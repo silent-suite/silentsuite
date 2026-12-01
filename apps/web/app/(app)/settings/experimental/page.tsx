@@ -3,13 +3,14 @@
 import Link from 'next/link'
 import { useRef, useState } from 'react'
 import { useBirthdaysEnabled } from '@/app/hooks/use-birthdays-enabled'
+import { useContactsMapMode } from '@/app/hooks/use-contacts-map-mode'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { usePlanningDisposition, usePlanningDuration, usePlanningEnabled } from '@/app/hooks/use-planning-enabled'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
-import { isValidPlanningDuration, PLANNING_DURATION_MAX, PLANNING_DURATION_MIN, useExperimentalStore, type PlanningDisposition } from '@/app/stores/use-experimental-store'
+import { isValidPlanningDuration, PLANNING_DURATION_MAX, PLANNING_DURATION_MIN, useExperimentalStore, type ContactsMapMode, type PlanningDisposition } from '@/app/stores/use-experimental-store'
 import { LanguageSetting } from './language-setting'
 
 export default function ExperimentalSettingsPage() {
@@ -87,6 +88,7 @@ function ExperimentalSettings() {
       </div>
       <BirthdaysSetting />
       <PlanningSetting />
+      <ContactsMapSetting />
       <LanguageSetting />
     </section>
   )
@@ -135,6 +137,68 @@ function BirthdaysSetting() {
   )
 }
 
+
+function ContactsMapSetting() {
+  const mode = useContactsMapMode()
+  const fingerprint = useEtebaseStore((state) => state.accountFingerprint)
+  const hydrated = useExperimentalStore((state) => state.hydrated)
+  const [error, setError] = useState('')
+  const disabled = !fingerprint || !hydrated
+
+  const save = (next: ContactsMapMode) => {
+    if (disabled) return
+    setError('')
+    try {
+      useExperimentalStore.getState().setContactsMapMode(fingerprint!, next)
+    } catch {
+      setError('Could not save this setting. Check that browser storage is available and try again.')
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4">
+      <div className="flex items-center justify-between gap-4">
+        <label htmlFor="enable-contacts-map" className="font-medium text-[rgb(var(--foreground))]">Contacts map</label>
+        <input
+          id="enable-contacts-map"
+          type="checkbox"
+          role="switch"
+          checked={mode !== 'off'}
+          disabled={disabled}
+          onChange={() => save(mode === 'off' ? 'countries' : 'off')}
+          aria-describedby="contacts-map-experiment-description"
+          className="h-5 w-5 shrink-0 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500"
+        />
+      </div>
+      <p id="contacts-map-experiment-description" className="text-sm text-[rgb(var(--muted))]">
+        Adds a map to Contacts showing how many of your contacts have an address in each country. Only the country and
+        city of an address are used, and they are matched in your browser against map data that comes with the app, so
+        nothing is sent anywhere. This choice is saved for this account in this browser, not synced to other devices.
+      </p>
+      {mode !== 'off' && (
+        <div className="space-y-1 border-t border-[rgb(var(--border))] pt-3">
+          <div className="flex items-center justify-between gap-4">
+            <label htmlFor="enable-contacts-map-cities" className="text-sm font-medium text-[rgb(var(--foreground))]">Show cities</label>
+            <input
+              id="enable-contacts-map-cities"
+              type="checkbox"
+              role="switch"
+              checked={mode === 'cities'}
+              disabled={disabled}
+              onChange={() => save(mode === 'cities' ? 'countries' : 'cities')}
+              aria-describedby="contacts-map-cities-description"
+              className="h-5 w-5 shrink-0 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500"
+            />
+          </div>
+          <p id="contacts-map-cities-description" className="text-sm text-[rgb(var(--muted))]">
+            Also marks each city that matches a place in the map data exactly. Turning the map off turns this off too.
+          </p>
+        </div>
+      )}
+      {error && <p role="alert" className="text-sm text-[rgb(var(--foreground))]">{error}</p>}
+    </div>
+  )
+}
 
 const PLANNING_CHOICES: Array<{ value: PlanningDisposition; label: string }> = [
   { value: 'label', label: 'Keep it open and add the label \u201cScheduled\u201d' },
