@@ -226,6 +226,23 @@ class FakeEtebaseServer(val baseUrl: String = "https://etebase-fake.invalid/") :
         store(collectionIn, hiddenFromIncremental)
     }
 
+    /** The three encrypted bodies accepted by the existing-install fixture, in original write order. */
+    fun snapshotDiscoveryFixture(personalUid: String, linkedUid: String): ByteArray = synchronized(lock) {
+        val personal = collections.getValue(personalUid)
+        TestMsgPack.encode(listOf(personal.body, personal.items.values.single().body, collections.getValue(linkedUid).body))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun restoreDiscoveryFixture(bytes: ByteArray) = synchronized(lock) {
+        check(collections.isEmpty() && counter == 0L)
+        val bodies = TestMsgPack.decode(bytes) as List<Map<String, Any?>>
+        check(bodies.size == 3)
+        val (personal, event, linked) = bodies
+        store(personal, hiddenFromIncremental = false)
+        check(upload(collections.values.single(), mapOf("items" to listOf(event)), validateEtag = false).first == 200)
+        store(linked, hiddenFromIncremental = false)
+    }
+
     /**
      * As if an invitation to [uid] was just accepted: the collection changes now, but a listing that
      * starts from an earlier cursor does not show it, only one from scratch does. This is the case

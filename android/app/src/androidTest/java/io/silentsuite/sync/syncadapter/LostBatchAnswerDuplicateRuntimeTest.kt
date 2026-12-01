@@ -133,30 +133,41 @@ class LostBatchAnswerDuplicateRuntimeTest {
         val phase = InstrumentationRegistry.getArguments().getString("linkedDiscoveryPhase")
         val proof = context.getSharedPreferences("linked-discovery-fixture", Context.MODE_PRIVATE)
         val type = io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE
+        val oldTypes = "etebase.vcard,etebase.vevent,etebase.vtodo,etebase.md.note"
+        @Suppress("DEPRECATION")
+        val install = context.packageManager.getPackageInfo(context.packageName, 0)
         if (phase == "read") {
             val name = requireNotNull(proof.getString("account", null))
             val account = Account(name, App.accountType)
             names += name
             assertTrue(account in manager.getAccountsByType(account.type))
+            assertEquals(proof.getLong("firstInstallTime", -1), install.firstInstallTime)
+            val previousUpdate = proof.getLong("lastUpdateTime", -1)
+            assertTrue("The target APK must be reinstalled in place before discovery", previousUpdate > 0 && install.lastUpdateTime > previousUpdate)
             val settings = AccountSettings(context, account)
             fixtureSession = requireNotNull(settings.etebaseSession)
             val colMgr = server.collectionManager
             // Restore only the synthetic remote side. The account, SDK cache, cursor and native
             // rows must all come from the writer process's on-device stores.
-            fun remote(key: String) = colMgr.cacheLoad(java.util.Base64.getDecoder().decode(proof.getString(key, null)))
-            val personal = remote("personal")
-            val linked = remote("linked")
-            colMgr.upload(personal)
-            colMgr.upload(linked)
+            val personalUid = requireNotNull(proof.getString("personal", null))
+            val linkedUid = requireNotNull(proof.getString("linked", null))
+            val oldCursor = requireNotNull(proof.getString("cursor", null))
+            fake.restoreDiscoveryFixture(java.util.Base64.getDecoder().decode(requireNotNull(proof.getString("remote", null))))
+            assertEquals(setOf(requireNotNull(proof.getString("item", null))), fake.itemUids(personalUid))
+            val delta = colMgr.list(Constants.SYNCED_COLLECTION_TYPES, com.etebase.client.FetchOptions().stoken(oldCursor))
+            assertTrue(delta.isDone && delta.data.isEmpty())
+            assertEquals(oldCursor, delta.stoken)
             val cache = EtebaseLocalCache.getInstance(context, name)
-            assertEquals(proof.getString("cursor", null), cache.loadStoken())
+            assertEquals(oldCursor, cache.loadStoken())
+            assertEquals(oldTypes, AccountSettings.collectionListTypes(manager, account))
+            assertEquals(personalUid, cache.collections(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR).single().uid)
             assertTrue(cache.collections(colMgr, type = type).isEmpty())
             HttpClient.Builder(context, settings).setForeground(false).build().use {
                 CollectionListRefresh.run(context, account, settings, it.okHttpClient, false, generation)
             }
             updateLocalCalendars(context, checkNotNull(provider), account, settings)
-            assertEquals(linked.uid, cache.collections(colMgr, type = type).single().uid)
-            val kept = requireNotNull(LocalCalendar.findByName(account, checkNotNull(provider), LocalCalendar.Factory, personal.uid))
+            assertEquals(linkedUid, cache.collections(colMgr, type = type).single().uid)
+            val kept = requireNotNull(LocalCalendar.findByName(account, checkNotNull(provider), LocalCalendar.Factory, personalUid))
             assertEquals(proof.getLong("calendar", -1), kept.id)
             assertEquals(Row(proof.getLong("row", -1), proof.getString("item", null), "Existing event", 0), localRows(kept).single())
             assertEquals(CollectionListRefresh.discoveryTypesKey, AccountSettings.collectionListTypes(manager, account))
@@ -168,7 +179,6 @@ class LostBatchAnswerDuplicateRuntimeTest {
         assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(account, local))
         val before = localRows(local).single()
         val cache = EtebaseLocalCache.getInstance(context, account.name)
-        val oldTypes = "etebase.vcard,etebase.vevent,etebase.vtodo,etebase.md.note"
         check(AccountSettings.writeCollectionListTypes(manager, account, oldTypes))
         val remote = server.collectionManager.create(type, ItemMetadata().apply { name = "Work" }, "")
         server.collectionManager.upload(remote)
@@ -181,10 +191,11 @@ class LostBatchAnswerDuplicateRuntimeTest {
         cache.saveStoken(oldCursor)
         if (phase == "write") {
             val encoder = java.util.Base64.getEncoder()
-            val colMgr = server.collectionManager
+            val remoteBodies = fake.snapshotDiscoveryFixture(personal.uid, remote.uid)
             check(proof.edit().putString("account", account.name).putString("cursor", oldCursor)
-                .putString("personal", encoder.encodeToString(colMgr.cacheSaveWithContent(personal)))
-                .putString("linked", encoder.encodeToString(colMgr.cacheSaveWithContent(remote)))
+                .putString("remote", encoder.encodeToString(remoteBodies))
+                .putString("personal", personal.uid).putString("linked", remote.uid)
+                .putLong("firstInstallTime", install.firstInstallTime).putLong("lastUpdateTime", install.lastUpdateTime)
                 .putLong("calendar", local.id).putLong("row", before.id).putString("item", before.syncId).commit())
             names.remove(account.name) // the separate reader owns cleanup
             return

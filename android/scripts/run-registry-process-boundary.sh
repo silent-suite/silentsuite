@@ -146,11 +146,6 @@ run_checked_step "${web_calendar_class}" recordsAnOpenChoiceAndAConfirmedDeletio
 run_checked_step "${web_calendar_class}" nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile
 run_checked_step "${web_calendar_class}" laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord
 
-linked_class="io.silentsuite.sync.syncadapter.LostBatchAnswerDuplicateRuntimeTest"
-linked_method="anExistingInstallDiscoversLinkedCalendarsFromAnOldCursorAndKeepsNativeRows"
-run_checked_step "${linked_class}" "${linked_method}" -e linkedDiscoveryPhase write
-run_checked_step "${linked_class}" "${linked_method}" -e linkedDiscoveryPhase read
-
 # Notes runs before the registry's last pair leaves an unreadable registry behind.
 run_notes_step control controlRemovesTheRowWithASlotMintedInTheSameProcess
 run_notes_step write writerMintsAnAllowanceAndStopsBeforeTheAnswer
@@ -189,6 +184,16 @@ printf '%s\n' "${reinstall_status}" > "${output}/reinstall-install.exit"
 install_times > "${output}/reinstall-after.txt"
 
 run_step reinstall-read readerRecoversLegacyPaddedEveryPhaseInFreshProcess
+
+# The linked-calendar reader checks the package's original install and update times and the
+# writer's persisted account, discovery cursor and CalendarProvider event across this reinstall.
+linked_class="io.silentsuite.sync.syncadapter.LostBatchAnswerDuplicateRuntimeTest"
+linked_method="anExistingInstallDiscoversLinkedCalendarsFromAnOldCursorAndKeepsNativeRows"
+run_checked_step "${linked_class}" "${linked_method}" -e linkedDiscoveryPhase write
+terminate_app_process
+sleep 2
+timeout --signal=TERM --kill-after=10s 300s adb install -r "${apk}" | tr -d '\r' | grep -Fx Success
+run_checked_step "${linked_class}" "${linked_method}" -e linkedDiscoveryPhase read
 
 # Last: a value no decoder accepts is seeded and must still be unreadable and unchanged after a
 # restart. It runs after every other step so no later writer can inherit that state.
