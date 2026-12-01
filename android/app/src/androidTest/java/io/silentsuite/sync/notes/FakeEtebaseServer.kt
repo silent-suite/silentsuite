@@ -349,7 +349,8 @@ class FakeEtebaseServer(val baseUrl: String = "https://etebase-fake.invalid/") :
         }
         method == "POST" && path == "collection/list_multi/" -> {
             val stoken = url.queryParameter("stoken")
-            val page = listCollections(stoken)
+            val types = (TestMsgPack.decode(body!!) as Map<*, *>)["collectionTypes"] as List<*>
+            val page = listCollections(stoken, types)
             stalledCollectionList?.let { stalled("collections", it, page, stoken ?: "f0") } ?: (200 to TestMsgPack.encode(page))
         }
         method == "POST" && ITEM_UPLOAD.matches(path) -> {
@@ -524,10 +525,14 @@ class FakeEtebaseServer(val baseUrl: String = "https://etebase-fake.invalid/") :
      * listing from an earlier "s" cursor leaves out.
      */
     @Suppress("UNCHECKED_CAST")
-    private fun listCollections(stoken: String?): Map<String, Any?> {
+    private fun listCollections(stoken: String?, types: List<*>): Map<String, Any?> {
         val fromScratch = stoken == null || stoken.startsWith("f")
         val since = stoken?.drop(1)?.toLongOrNull()
         val changed = collections.values
+            .filter { stored ->
+                val type = stored.body["collectionType"] as? ByteArray
+                type == null || types.any { it is ByteArray && it.contentEquals(type) }
+            }
             .filter { it.removedAt == null && (since == null || it.changedAt > since) && (fromScratch || !it.hiddenFromIncremental) }
             .sortedBy { it.changedAt }
         val page = changed.take(collectionPageSize)

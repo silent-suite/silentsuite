@@ -79,6 +79,7 @@ object Constants {
         ETEBASE_TYPE_ADDRESS_BOOK,
         ETEBASE_TYPE_CALENDAR,
         ETEBASE_TYPE_TASKS,
-        ETEBASE_TYPE_NOTES
+        ETEBASE_TYPE_NOTES,
+        io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE
     )
 }
