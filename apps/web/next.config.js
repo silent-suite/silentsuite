@@ -109,6 +109,9 @@ const pwaConfig = withPWA({
   extendDefaultRuntimeCaching: true,
   workboxOptions: {
     importScripts: ['/sw-cache-cleanup.js', '/notification-worker.js'],
+    // next-pwa's own defaults (an explicit list replaces them), plus the contacts map data,
+    // which is cached when first used instead of on install.
+    exclude: [/\/_next\/static\/.*(?<!\.p)\.woff2/, /\.map$/, /^manifest.*\.js$/, /contacts-map-(?:countries|cities)\./],
     runtimeCaching: runtimeCachingBeforeDefaults,
   },
 })(withNextIntl(nextConfig))
