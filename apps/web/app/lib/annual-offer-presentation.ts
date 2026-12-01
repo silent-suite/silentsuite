@@ -1,4 +1,4 @@
-import type { AnnualDisclosure, AnnualOffer, AnnualProvider } from './billing-v2'
+import type { AnnualDisclosure, AnnualOffer, AnnualProvider, ReferralBenefit } from './billing-v2'
 
 /**
  * Presentation-only helpers for the signed annual offer.  The public client
@@ -37,6 +37,14 @@ export function annualOfferMonthlyLabel(offer: AnnualOffer): string {
 
 export function annualOfferRenewalCopy(offer: AnnualOffer): string {
   return `${annualOfferAnnualLabel(offer)}, billed annually (${annualOfferMonthlyLabel(offer)})`
+}
+
+export function referralBenefitCopy(benefit?: ReferralBenefit | null): string | null {
+  if (benefit?.referralDays !== 30) return null
+  const terms = 'Your invitation adds 30 days of paid access after your first annual payment.'
+  if (!benefit.referralEntitlementEndsAt) return terms
+  const date = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(benefit.referralEntitlementEndsAt))
+  return `${terms} With that payment, your paid term ends on ${date}.`
 }
 
 /** Amount charged now under a signed disclosure; never today's offer. */
