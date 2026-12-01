@@ -120,7 +120,57 @@ def test_snapshot_refuses_unverified_inventory(sdk, change):
         sdk.manager.list.side_effect = lambda kinds, opts: sdk.page([sdk.root, second])
     with pytest.raises(ReplicaUnavailable):
         sdk.replica.snapshot()
+    if change != "unknown":
+        with pytest.raises(ReplicaUnavailable):
+            sdk.replica.snapshot_for_display()
     sdk.items.transaction.assert_not_called()
+
+
+def test_display_keeps_supported_sibling_and_reserves_unknown_revision(sdk):
+    opened = sdk.replica.snapshot()
+    _, example = _record("create")
+    prepared = sdk.replica.prepare_operation(opened, action="create", changes=[],
+                                             component_key=example.body["componentKey"],
+                                             create_vevent=base64.b64decode(example.body["createVevent"]))
+    future = next(v for v in VECTORS["records"] if v["name"] == "unknown-version")
+    item = SdkItem("future", {}, _frame(future, _body_bytes(future["body"])))
+    sdk.records[item.uid] = item
+    expected_revisions = {uid: record.etag for uid, record in sdk.records.items()}
+    view = sdk.replica.snapshot_for_display()
+    assert view.records == {sdk.event.uid: sdk.event}
+    assert view.control == sdk.control
+    assert view.revisions == expected_revisions
+    with pytest.raises(ReplicaUnavailable, match="unreadable_item"):
+        sdk.replica.prepare_event()
+    with pytest.raises(ReplicaUnavailable, match="unreadable_item"):
+        sdk.replica.submit_operation(prepared.payload)
+    with pytest.raises(ReplicaUnavailable, match="unreadable_item"):
+        sdk.replica.commit(view.revisions, {sdk.event.uid: sdk.event})
+    sdk.items.transaction.assert_not_called()
+
+
+def test_previously_visible_uid_remains_observed_when_opaque(sdk):
+    before = sdk.replica.snapshot_for_display()
+    item = sdk.records[sdk.event.uid]
+    item.content = b"unrecognized"
+    after = sdk.replica.snapshot_for_display()
+    assert item.uid in before.records and item.uid not in after.records
+    assert after.revisions.keys() == before.revisions.keys()
+    assert before.revisions[item.uid] != after.revisions[item.uid] == item.etag
+    assert after.revisions.keys() - after.records.keys() - {after.control.uid} == {item.uid}
+    sdk.items.transaction.assert_not_called()
+
+
+def test_display_refuses_invalid_control_and_incomplete_item_listing(sdk):
+    valid_control = sdk.records[sdk.control.uid]
+    sdk.records[sdk.control.uid] = SdkItem(sdk.control.uid, {}, b"invalid")
+    with pytest.raises(ReplicaUnavailable, match="invalid_control"):
+        sdk.replica.snapshot_for_display()
+    sdk.records[sdk.control.uid] = valid_control
+    # A decoded event from a partial page cannot establish an authoritative view.
+    sdk.items.list.side_effect = lambda _: SimpleNamespace(data=[sdk.records[sdk.event.uid]], done=False, stoken=None)
+    with pytest.raises(ReplicaUnavailable, match="incomplete_listing"):
+        sdk.replica.snapshot_for_display()
 
 
 def test_stale_event_or_control_revision_cannot_publish(sdk):

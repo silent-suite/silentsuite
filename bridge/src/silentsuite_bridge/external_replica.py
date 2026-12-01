@@ -98,7 +98,7 @@ class LinkedReplica:
         return [cls(account, username, current, collection, header, control.body["sourceKey"])
                 for collection, header, control in _inventory(account, username, current).values()]
 
-    def _read(self):
+    def _read(self, *, for_display=False):
         entries = _inventory(self.account, self.username, self.current)
         require(self.uid in entries, "missing_collection")
         collection, header, control = entries[self.uid]
@@ -109,27 +109,33 @@ class LinkedReplica:
         manager = self.account.get_collection_manager().get_item_manager(collection)
         items = {}
         records = {}
+        revisions = {}
         for item in _pages(manager.list):
+            require(item.uid not in revisions and item.etag, "invalid_revision")
+            revisions[item.uid] = item.etag
             if item.uid == self.uid:
                 continue  # Some SDK listing modes include the collection root.
-            require(item.uid not in items and item.etag, "invalid_revision")
             items[item.uid] = item
             if not item.deleted and item.missing_content:
                 manager.download_content(item)
             record = read_replica_record(header, item)
-            # V1 deletes retain the previous content in a framed event. A raw tombstone or
-            # unreadable operation cannot prove absence or be safely reused as a new UID.
-            require(record is not None, "unreadable_item")
-            if item.uid != header.control_uid:
+            if item.uid == header.control_uid:
+                require(record == control, "control_changed")
+            elif record is not None:
                 records[item.uid] = record
             else:
-                require(record == control, "control_changed")
+                # Its revision reserves this UID even when we cannot interpret its content.
+                # Writers need the entire operation graph, including possible predecessors.
+                require(for_display, "unreadable_item")
         require(header.control_uid in items and self.current() is True, "control_changed")
-        revisions = {uid: item.etag for uid, item in items.items()}
         return ReplicaSnapshot(control, revisions, records), collection, manager, items
 
     def snapshot(self):
         return self._read()[0]
+
+    def snapshot_for_display(self):
+        """Decoded records for readers. An observed UID with only a revision is opaque."""
+        return self._read(for_display=True)[0]
 
     def prepare_event(self):
         _, _, manager, _ = self._read()
@@ -139,8 +145,8 @@ class LinkedReplica:
     def commit(self, expected, changes, *, prepared=None):
         """CAS every changed item plus the current collection, control and unchanged dependencies."""
         snap, collection, manager, items = self._read()
-        require(snap.control.uid in expected and changes and changes.keys() <= expected.keys(),
-                "missing_dependency")
+        require(snap.control.uid in expected and self.uid not in expected and changes
+                and changes.keys() <= expected.keys(), "missing_dependency")
         require(all(snap.revisions.get(uid) == revision for uid, revision in expected.items()), "stale_revision")
         writes = []
         for uid, record in changes.items():
