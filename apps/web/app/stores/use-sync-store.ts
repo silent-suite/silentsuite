@@ -274,6 +274,10 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
         }
       }
 
+      const { refreshConnectedCalendars } = await import('./connected-calendars')
+      await refreshConnectedCalendars()
+      assertCurrentAccountEpoch(accountEpoch)
+
       // Then refresh every collection of each type from the server
       const [taskItems, contactItems, eventItems, noteItems] = await Promise.all([
         reconciledEtebase.refreshCollection('tasks'),

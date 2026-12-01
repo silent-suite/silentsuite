@@ -7,6 +7,8 @@ export type RecurrenceScope = 'this' | 'this_and_future' | 'all'
 
 interface RecurrenceScopeDialogProps {
   /** 'edit' or 'delete' — affects wording and styling */
+  allowSingle?: boolean
+  allowSplit?: boolean
   mode: 'edit' | 'delete'
   /** Called with the chosen scope */
   onConfirm: (scope: RecurrenceScope) => void
@@ -38,6 +40,8 @@ const SCOPE_DESCRIPTIONS: Record<RecurrenceScope, Record<'edit' | 'delete', stri
 export function RecurrenceScopeDialog({
   mode,
   onConfirm,
+  allowSingle = true,
+  allowSplit = true,
   onCancel,
 }: RecurrenceScopeDialogProps) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -89,7 +93,7 @@ export function RecurrenceScopeDialog({
           </div>
 
           <div className="space-y-2 px-5 py-4">
-            {(['this', 'this_and_future', 'all'] as RecurrenceScope[]).map((scope) => (
+            {(['this', 'this_and_future', 'all'] as RecurrenceScope[]).filter(scope => (allowSingle || scope !== 'this') && (allowSplit || scope !== 'this_and_future')).map((scope) => (
               <button
                 key={scope}
                 onClick={() => handleScopeClick(scope)}

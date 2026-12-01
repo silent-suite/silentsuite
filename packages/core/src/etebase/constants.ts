@@ -11,4 +11,5 @@ export type CollectionType =
   | typeof COLLECTION_TYPE_CONTACTS
   | typeof COLLECTION_TYPE_NOTES
   | typeof COLLECTION_TYPE_PREFERENCES
-  | typeof COLLECTION_TYPE_LABEL_INDEX;
+  | typeof COLLECTION_TYPE_LABEL_INDEX
+  | typeof import('./external-caldav-wire.js').EXTERNAL_CALDAV_TYPE;

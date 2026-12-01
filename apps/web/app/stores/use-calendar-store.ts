@@ -1,5 +1,7 @@
 'use client'
 
+import { isConnectedId } from '@/app/lib/connected-calendar-id'
+import { saveConnectedEvent } from './connected-calendars'
 import { create } from 'zustand'
 
 import type { CalendarEvent, SyncStatus, VAlarm } from '@silentsuite/core'
@@ -89,8 +91,8 @@ interface CalendarActions {
    * queue; otherwise removes the temporary event and rejects with CalendarSaveError.
    */
   createEvent: (event: NewCalendarEvent) => Promise<StoredCalendarEvent>
-  updateEvent: (id: string, patch: Partial<CalendarEvent>) => Promise<void>
-  deleteEvent: (id: string) => Promise<void>
+  updateEvent: (id: string, patch: Partial<CalendarEvent>, opened?: StoredCalendarEvent) => Promise<void>
+  deleteEvent: (id: string, opened?: StoredCalendarEvent) => Promise<void>
   updateRecurringEvent: (
     id: string,
     patch: Partial<CalendarEvent>,
@@ -102,6 +104,7 @@ interface CalendarActions {
     id: string,
     scope: RecurrenceScope,
     instanceDate: Date,
+    opened?: StoredCalendarEvent,
   ) => Promise<void>
   setCurrentView: (view: CalendarView) => void
   setCurrentDate: (date: Date) => void
@@ -335,6 +338,7 @@ function managedCalendarIds(): readonly string[] {
 }
 
 function assertUserWritableCalendar(calendarId: string | null | undefined): void {
+  if (isConnectedId(calendarId)) throw new Error('Moving or importing events into a connected calendar is unavailable.')
   if (calendarId && managedCalendarIds().includes(calendarId)) throw new Error(MANAGED_CALENDAR_MESSAGE)
 }
 
@@ -361,6 +365,7 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
 
   createEvent: async (newEvent: NewCalendarEvent) => {
     if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
+    if (isConnectedId((newEvent as CalendarEvent).id)) throw new Error('Copying a connected event is unavailable.')
     const tempId = crypto.randomUUID()
     const now = new Date()
     const event: CalendarEvent = {
@@ -382,6 +387,12 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
       ...(newEvent.startWallClock ? { startWallClock: newEvent.startWallClock } : {}),
       created: now,
       updated: now,
+    }
+    if (isConnectedId(event.calendarId)) {
+      if (newEvent.uid || newEvent.unknownProperties || newEvent.overrides) {
+        throw new Error('Copying an existing event into a connected calendar is unavailable.')
+      }
+      return saveConnectedEvent('create', event)
     }
     assertUserWritableCalendar(event.calendarId)
 
@@ -438,8 +449,13 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
     return withdraw(true)
   },
 
-  updateEvent: async (id: string, patch: Partial<CalendarEvent>) => {
+  updateEvent: async (id: string, patch: Partial<CalendarEvent>, opened) => {
     if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
+    if (isConnectedId(id)) {
+      if (!opened || opened.id !== id) throw new Error('Reopen the event before editing.')
+      await saveConnectedEvent('update', opened, patch)
+      return
+    }
     const { events } = get()
     const index = events.findIndex((e) => e.id === id)
     if (index === -1) return
@@ -460,8 +476,13 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
     await persistEventUpdate(updated, targetId, events[index].calendarId)
   },
 
-  deleteEvent: async (id: string) => {
+  deleteEvent: async (id: string, opened) => {
     if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
+    if (isConnectedId(id)) {
+      if (!opened || opened.id !== id) throw new Error('Reopen the event before deleting.')
+      await saveConnectedEvent('delete', opened)
+      return
+    }
     const eventToDelete = get().events.find((e) => e.id === id)
     assertUserWritableCalendar(eventToDelete?.calendarId)
     // Optimistic update
@@ -522,6 +543,12 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
     openedMaster?: StoredCalendarEvent,
   ) => {
     if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
+    if (isConnectedId(id)) {
+      if (scope === 'this_and_future') throw new Error('A connected series cannot be split across provider resources.')
+      if (!openedMaster || openedMaster.id !== id) throw new Error('Reopen the series before editing.')
+      await saveConnectedEvent('update', openedMaster, patch, scope === 'this' ? instanceDate : undefined)
+      return 'saved'
+    }
     const { events } = get()
     const current = events.find((e) => e.id === id)
     const master = scope === 'all' ? current : openedMaster ?? current
@@ -716,8 +743,15 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
     id: string,
     scope: RecurrenceScope,
     instanceDate: Date,
+    openedMaster?: StoredCalendarEvent,
   ) => {
     if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
+    if (isConnectedId(id)) {
+      if (scope === 'this_and_future') throw new Error('A connected series cannot be split across provider resources.')
+      if (!openedMaster || openedMaster.id !== id) throw new Error('Reopen the series before editing.')
+      await saveConnectedEvent('delete', openedMaster, {}, scope === 'this' ? instanceDate : undefined)
+      return
+    }
     const { events } = get()
     const master = events.find((e) => e.id === id)
     if (!master) return
@@ -864,7 +898,10 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
   importEvents: async (newEvents: NewCalendarEvent[]) => {
     if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
     if (newEvents.length === 0) return 0
-    for (const newEvent of newEvents) assertUserWritableCalendar(newEvent.calendarId ?? defaultCalendarId())
+    for (const newEvent of newEvents) {
+      if (isConnectedId((newEvent as CalendarEvent).id)) throw new Error('Copying a connected event is unavailable.')
+      assertUserWritableCalendar(newEvent.calendarId ?? defaultCalendarId())
+    }
 
     const now = new Date()
     const events: CalendarEvent[] = newEvents.map((ne) => {

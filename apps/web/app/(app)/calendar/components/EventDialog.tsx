@@ -9,6 +9,8 @@ import { useCalendarStore, type CalendarSaveError, type StoredCalendarEvent } fr
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
+import { isConnectedId } from '@/app/lib/connected-calendar-id'
+import { useConnectedCalendars } from '@/app/stores/connected-calendars'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
 import { RecurrencePicker } from './RecurrencePicker'
@@ -459,9 +461,16 @@ export function EventDialog({
   // Calendar selection
   const listedCalendars = useCalendarListStore((s) => s.calendars)
   // Only ordinary calendars can be chosen (or defaulted to) for a user event.
+  const connectedCalendars = useConnectedCalendars(s => s.calendars)
+  const linked = useConnectedCalendars(s => s.events.find(e => e.id === event?.id)?.linked)
+  const proposal = useConnectedCalendars(s => s.proposals.find(p => p.calendarId + ':' + p.body.eventUid === event?.id))
+  const isConnected = isEdit && isConnectedId(event.calendarId)
   const calendarLists = useMemo(
-    () => listedCalendars.filter((calendar) => !managedCalendarIds.includes(calendar.id)),
-    [listedCalendars, managedCalendarIds],
+    () => [
+      ...listedCalendars.filter((calendar) => !managedCalendarIds.includes(calendar.id)),
+      ...connectedCalendars.filter(calendar => !isEdit || calendar.id === event?.calendarId),
+    ],
+    [listedCalendars, managedCalendarIds, connectedCalendars, isEdit, event?.calendarId],
   )
   const managedCalendar = isManagedEvent
     ? listedCalendars.find((calendar) => calendar.id === event?.calendarId)
@@ -475,20 +484,26 @@ export function EventDialog({
   // event's own calendar stays listed so it always shows.
   const writableCalendars = useMemo(() => calendarLists.filter(canWriteCollection), [calendarLists])
   const eventCalendar = isEdit ? findItemCollection(calendarLists, event.calendarId) : undefined
-  const pickerCalendars = eventCalendar && !writableCalendars.includes(eventCalendar)
+  const pickerCalendars = isConnected ? (eventCalendar ? [eventCalendar] : []) : eventCalendar && !writableCalendars.includes(eventCalendar)
     ? [eventCalendar, ...writableCalendars]
     : writableCalendars
   // An event in a calendar shared read-only opens read-only, as when the subscription has ended.
-  const calendarWritable = canWriteCollection(isEdit ? eventCalendar : findItemCollection(calendarLists, selectedCalendarId))
+  const target = isConnectedId(selectedCalendarId) ? connectedCalendars.find(c => c.id === selectedCalendarId)
+    : findItemCollection(listedCalendars.filter(c => !managedCalendarIds.includes(c.id)), selectedCalendarId)
+  const calendarWritable = isConnected ? !!linked?.update : canWriteCollection(isEdit ? eventCalendar : target)
   const canWrite = canWriteAccount && calendarWritable && !isManagedEvent
 
+  const canDelete = isConnected ? canWriteAccount && !!linked?.delete : canWrite
+
   useEffect(() => {
-    if (isEdit || writableCalendars.length === 0) return
+    if (isEdit || isConnectedId(selectedCalendarId) || writableCalendars.length === 0) return
     if (writableCalendars.some((calendar) => calendar.id === selectedCalendarId)) return
+    const nativeTargets = writableCalendars.filter(calendar => !isConnectedId(calendar.id))
+    if (!nativeTargets.length) return
     setSelectedCalendarId(
-      writableCalendars.some((calendar) => calendar.id === defaultCalendarId)
+      nativeTargets.some((calendar) => calendar.id === defaultCalendarId)
         ? defaultCalendarId
-        : writableCalendars[0]!.id,
+        : nativeTargets[0]!.id,
     )
   }, [writableCalendars, defaultCalendarId, isEdit, selectedCalendarId])
 
@@ -597,7 +612,7 @@ export function EventDialog({
 
   const handleSave = useCallback(async () => {
     // A generated birthday is read-only; its shown dates are the clicked occurrence, not edits.
-    if (isManagedEvent) return
+    if (isManagedEvent || !isCurrentAccountEpoch(openedEpoch)) return
     if (!canWrite || !title.trim() || saving) return
     if (startDateError || endDateError) return
 
@@ -711,7 +726,8 @@ export function EventDialog({
           return
         }
 
-        await updateEvent(event.id, formPatch)
+        if (isConnected) await updateEvent(event.id, formPatch, event)
+        else await updateEvent(event.id, formPatch)
       } else {
         const { start, effectiveEnd } = resolveTimes(undefined, initialInputs, typed)
         try {
@@ -739,12 +755,17 @@ export function EventDialog({
         }
       }
 
-      onClose()
+      if (isCurrentAccountEpoch(openedEpoch)) onClose()
+    } catch (error) {
+      if (!isConnected && !isConnectedId(selectedCalendarId)) throw error
+      if (isCurrentAccountEpoch(openedEpoch)) setSaveError(error instanceof Error ? error.message : 'Event could not be saved.')
     } finally {
       setSaving(false)
     }
   }, [
     isManagedEvent,
+    openedEpoch,
+    isConnected,
     title,
     description,
     location,
@@ -785,16 +806,21 @@ export function EventDialog({
   // Delete handler
   // ---------------------------------------------------------------------------
 
-  const handleDelete = useCallback(() => {
-    if (!isEdit || !canWrite) return
+  const handleDelete = useCallback(async () => {
+    if (!isEdit || !canDelete || !isCurrentAccountEpoch(openedEpoch)) return
 
     if (isRecurringNow) {
       setScopeDialog({ mode: 'delete' })
     } else {
-      void deleteEvent(event.id)
-      onClose()
+      try {
+        if (isConnected) await deleteEvent(event.id, event)
+        else void deleteEvent(event.id)
+        if (isCurrentAccountEpoch(openedEpoch)) onClose()
+      } catch {
+        if (isCurrentAccountEpoch(openedEpoch)) setSaveError('Deletion could not be saved. Reopen the event to check its current version.')
+      }
     }
-  }, [isEdit, canWrite, isRecurringNow, event, deleteEvent, onClose])
+  }, [isEdit, canDelete, isConnected, openedEpoch, isRecurringNow, event, deleteEvent, onClose])
 
   // ---------------------------------------------------------------------------
   // Scope dialog confirm / cancel
@@ -804,15 +830,20 @@ export function EventDialog({
     async (scope: RecurrenceScope) => {
       if (!scopeDialog || !isEdit || savingScope.current || !isCurrentAccountEpoch(openedEpoch)) return
       // The calendar may have turned read-only while the scope choice was open.
-      if (!canWrite) {
+      if (scopeDialog.mode === 'delete' ? !canDelete : !canWrite) {
         setScopeDialog(null)
         return
       }
 
       if (scopeDialog.mode === 'delete') {
-        void deleteRecurringEvent(event.id, scope, effectiveInstanceDate)
         setScopeDialog(null)
-        onClose()
+        try {
+          if (isConnected) await deleteRecurringEvent(event.id, scope, effectiveInstanceDate, event)
+          else void deleteRecurringEvent(event.id, scope, effectiveInstanceDate)
+          if (isCurrentAccountEpoch(openedEpoch)) onClose()
+        } catch {
+          if (isCurrentAccountEpoch(openedEpoch)) setSaveError('Could not save this deletion. Check the current series.')
+        }
       } else if (scopeDialog.mode === 'edit' && scopeDialog.pendingPatch) {
         const patch = scope === 'all'
           ? (scopeDialog.seriesPatch ?? scopeDialog.pendingPatch)
@@ -824,7 +855,7 @@ export function EventDialog({
         const seriesUntouched = scope !== 'this' && Object.keys(patch).length === 0
         const chosenScope = seriesUntouched ? 'this' : scope
         setScopeDialog(null)
-        if (chosenScope === 'all') {
+        if (chosenScope === 'all' && !isConnected) {
           void updateRecurringEvent(event.id, patch, chosenScope, effectiveInstanceDate)
           onClose()
           return
@@ -860,6 +891,8 @@ export function EventDialog({
       scopeDialog,
       isEdit,
       canWrite,
+      canDelete,
+      isConnected,
       event,
       openedEpoch,
       effectiveInstanceDate,
@@ -1078,6 +1111,13 @@ export function EventDialog({
           {/* Body — scrollable */}
           <div className="flex-1 overflow-y-auto overscroll-contain">
             <div className="flex flex-col gap-4 px-4 py-5 sm:px-6 sm:py-6">
+              {isConnected && (
+                <div className="text-sm text-[rgb(var(--muted))]">
+                  {!proposal && linked && <span>Confirmed by provider · </span>}
+                  {linked?.scheduled ? 'Scheduled meeting · View only' : !linked?.update && !linked?.delete ? 'Connected event · View only' : 'Connected event'}
+                  {linked?.participants.map((participant, i) => <p key={i}>{participant}</p>)}
+                </div>
+              )}
               {isManagedEvent && (
                 <p className="rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-2 text-sm text-[rgb(var(--muted))]">
                   This birthday comes from your contacts. Edit the contact to change it.
@@ -1123,7 +1163,7 @@ export function EventDialog({
                       <LabelEditor
                         labels={categories}
                         onChange={setCategories}
-                        disabled={!canWrite}
+                        disabled={!canWrite || isConnected}
                         source="calendar"
                         aria-label={t('eventLabels')}
                       />
@@ -1193,7 +1233,7 @@ export function EventDialog({
                       type="checkbox"
                       checked={allDay}
                       onChange={handleAllDayToggle}
-                      disabled={!canWrite}
+                      disabled={!canWrite || isConnected}
                       className={`h-4 w-4 rounded border-[rgb(var(--border))] accent-emerald-500 ${disabledClass}`}
                     />
                     All day
@@ -1288,7 +1328,7 @@ export function EventDialog({
                     <RecurrencePicker
                       value={recurrenceRule}
                       onChange={setRecurrenceRule}
-                      disabled={!canWrite}
+                      disabled={!canWrite || isConnected}
                       allDay={allDay}
                       // The zone the saved series expands in: the event's own (a floating or UTC
                       // anchor included) unless the zone is changed or an all-day event turns timed.
@@ -1306,7 +1346,7 @@ export function EventDialog({
                       <select
                         value={timezone}
                         onChange={(e) => setTimezone(e.target.value)}
-                        disabled={!canWrite}
+                        disabled={!canWrite || isConnected}
                         aria-label="Event timezone"
                         className={`min-w-0 flex-1 ${compactFieldClass} ${disabledClass}`}
                       >
@@ -1332,7 +1372,7 @@ export function EventDialog({
                     <Bell className={iconClass} />
                     <span className={sectionTitleClass}>Reminders</span>
                   </div>
-                  {canWrite && (
+                  {canWrite && !isConnected && (
                     <button
                       type="button"
                       onClick={() => setAlarms((prev) => [...prev, { value: '15', initial: '15' }])}
@@ -1362,7 +1402,7 @@ export function EventDialog({
                         next[i] = { ...next[i]!, value: e.target.value === 'custom' ? '10' : e.target.value }
                         setAlarms(next)
                       }}
-                      disabled={!canWrite}
+                      disabled={!canWrite || isConnected}
                       aria-label={`Reminder ${i + 1}`}
                       className={`min-w-0 flex-1 ${compactFieldClass} ${disabledClass}`}
                     >
@@ -1393,7 +1433,7 @@ export function EventDialog({
                             setAlarms(next)
                           }}
                           aria-label={`Custom reminder ${i + 1} minutes before`}
-                          readOnly={!canWrite}
+                          readOnly={!canWrite || isConnected}
                           className={`w-24 ${compactFieldClass} ${disabledClass}`}
                         />
                         minutes before
@@ -1405,7 +1445,7 @@ export function EventDialog({
                     <button
                       type="button"
                       onClick={() => setAlarms((prev) => prev.filter((_, j) => j !== i))}
-                      disabled={!canWrite}
+                      disabled={!canWrite || isConnected}
                       className={`self-start rounded-full p-2 text-[rgb(var(--muted))] transition-colors hover:bg-red-500/10 hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
                       aria-label="Remove reminder"
                     >
@@ -1448,7 +1488,7 @@ export function EventDialog({
                 />
               </section>
 
-              {isEdit && canWrite && (
+              {isEdit && canDelete && (
                 <section className="rounded-2xl border border-red-500/20 bg-red-500/5 p-4">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div>
@@ -1473,6 +1513,8 @@ export function EventDialog({
       {/* RecurrenceScopeDialog for recurring events */}
       {scopeDialog && (
         <RecurrenceScopeDialog
+          allowSingle={!isConnected || (scopeDialog.mode === 'edit' && !!overridden)}
+          allowSplit={!isConnected}
           mode={scopeDialog.mode}
           onConfirm={handleScopeConfirm}
           onCancel={handleScopeCancel}
