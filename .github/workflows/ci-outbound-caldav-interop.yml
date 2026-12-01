@@ -1,0 +1,36 @@
+name: CI Outbound CalDAV Interop
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/ci-outbound-caldav-interop.yml
+      - integrations/outbound-caldav-tests/**
+      - server/**
+      - apps/web/app/lib/outbound-caldav/**
+      - packages/core/**
+      - patches/etebase@0.43.1.patch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-outbound-caldav-interop-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  adapter:
+    name: Pinned Cal.diy Adapter and Native SDK
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Prepare pinned dependencies and run the offline fixture
+        run: bash integrations/outbound-caldav-tests/run-ci.sh "$CANDIDATE_SHA"

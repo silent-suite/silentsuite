@@ -11,6 +11,7 @@ import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { isValidPlanningDuration, PLANNING_DURATION_MAX, PLANNING_DURATION_MIN, useExperimentalStore, type PlanningDisposition } from '@/app/stores/use-experimental-store'
 import { LanguageSetting } from './language-setting'
+import { ExternalSharingSetting } from '@/app/lib/outbound-caldav/settings-entry'
 
 export default function ExperimentalSettingsPage() {
   const fingerprint = useEtebaseStore((state) => state.accountFingerprint)
@@ -88,6 +89,7 @@ function ExperimentalSettings() {
       <BirthdaysSetting />
       <PlanningSetting />
       <LanguageSetting />
+      <ExternalSharingSetting />
     </section>
   )
 }
