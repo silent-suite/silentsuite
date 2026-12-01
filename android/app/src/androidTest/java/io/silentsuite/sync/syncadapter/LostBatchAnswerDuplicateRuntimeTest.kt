@@ -389,6 +389,16 @@ class LostBatchAnswerDuplicateRuntimeTest {
             assertEquals("Sibling", rows.single { it.syncId == sibling.uid }.title)
             assertTrue(linkedOps(f).isEmpty())
         }
+        val damaged = items.fetch(f.item.uid)
+        // Keep the validated live-event header and truncate the calendar's closing line.
+        damaged.setContent(damaged.content.copyOf(damaged.content.size - "END:VCALENDAR\r\n".length))
+        val changedSibling = items.fetch(sibling.uid)
+        revise(f, changedSibling, original.replace("event@example.invalid", "sibling@example.invalid")
+            .replace("SUMMARY:Workshop", "SUMMARY:Updated sibling"))
+        items.transaction(arrayOf(damaged, changedSibling))
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        assertEquals(before, localRows(f.calendar).single { it.syncId == f.item.uid })
+        assertEquals("Updated sibling", localRows(f.calendar).single { it.syncId == sibling.uid }.title)
         linkedJournal(f, gen).use {
             val uid = it.keys("drafts").single()
             val draft = requireNotNull(it.draft(uid))

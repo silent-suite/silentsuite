@@ -92,7 +92,13 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
         // Unknown/hidden revisions, epoch changes and SDK tombstones remove clean projections only.
         for (row in local) {
             val uid = row.fileName ?: continue
-            val record = journal.record(uid)?.let { ExternalCalDavWire.readReplicaRecord(header, it) }
+            var damagedLiveEvent = false
+            val record = journal.record(uid)?.let { item ->
+                ExternalCalDavWire.readReplicaRecord(header, item) { meta ->
+                    damagedLiveEvent = meta["epoch"] == epoch && meta["visibility"] == "live" && allowed(meta, "read")
+                }
+            }
+            if (damagedLiveEvent) continue
             if (!ExternalCalDavWire.isListedEvent(record, epoch.toInt()) ||
                 !allowed(requireNotNull(record).meta, "read")) {
                 guard.write(cache) {
