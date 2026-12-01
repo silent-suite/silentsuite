@@ -26,6 +26,25 @@ The dashboard exposes the same account-management flow without terminal commands
 - **Log out** removes local bridge credentials/session material for one account and keeps that account's local cache.
 - **Remove account** removes local bridge credentials/session material and deletes that account's local cache rows.
 
+## Connect a work calendar through CalDAV
+
+On the computer that will sync the work calendar, sign in to your SilentSuite account in Bridge. Run the following command on its own in a terminal on that computer.
+
+```bash
+silentsuite-bridge --external-calendar
+```
+
+Select your Bridge account by number and type `connect`. Enter the HTTPS CalDAV URL for the specific calendar, your provider username, and the name to show in SilentSuite. Enter your provider app password at the hidden prompt. Check the verified URL and permissions, then type `y` to connect.
+
+Only this Bridge host exchanges changes with the provider. While it sleeps or is offline, edits already queued in the encrypted replica wait for it to reconnect. After a restart, Bridge needs access to its native credential store to sync. If the store is locked or unavailable, unlock it or restore access in the host user's session. Meetings with an organizer or attendees are view-only in Bridge. Use the provider’s calendar to edit them or RSVP.
+
+Run the same command again to manage the connection.
+
+- `list` shows this host's connections. `status` shows the last confirmed exchange and operation counts.
+- `pause` stops exchange. `resume` rechecks provider access and restores syncing.
+- `resolve` lets you review a conflict by showing the last confirmed event and the proposed change. Type `keep` to discard the proposal, `apply` to request a supported change, or press Enter to decide later.
+- `disconnect` leaves the original provider calendar and its events in place. Bridge checks any in-flight writes before it forgets the stored provider password. If it cannot confirm the outcome, the connection stays paused.
+
 ## Lock indicator in your apps
 
 By default, the Bridge adds `🔒 ` to event and task titles and contact display names
