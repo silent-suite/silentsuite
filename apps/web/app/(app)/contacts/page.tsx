@@ -40,7 +40,6 @@ import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { canWriteCollection, defaultWritableListId } from '@/app/lib/collection-access'
 import { ContactsMap } from '@/app/components/ContactsMap'
 import { useContactsMapMode } from '@/app/hooks/use-contacts-map-mode'
-import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import type { Contact } from '@silentsuite/core'
 
 // ── Helpers ──
@@ -1433,7 +1432,6 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
   const [contactView, setContactView] = useState<'all' | 'favorites'>('all')
   // Experimental map (#50). An open map belongs to the account and setting it was opened under:
   // any change of either closes it during render, so a stale map is never painted.
-  const fingerprint = useEtebaseStore((s) => s.accountFingerprint)
   const mapMode = useContactsMapMode()
   const mapViewKey = `${fingerprint ?? ''}:${mapMode !== 'off'}`
   const [mapOpen, setMapOpen] = useState(false)
