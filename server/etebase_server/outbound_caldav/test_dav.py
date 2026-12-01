@@ -270,6 +270,94 @@ def test_tsdav_busy_query_two_pass_expand_and_multiget(wire):
     assert store.calls == []
 
 
+# Captured from tsdav 2.0.3 fetchCalendarObjects with the UID href supplied
+# by Cal.diy getEventsByUID. The href is the only substituted value.
+TSDAV_UID_MULTIGET = """<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop>
+    <d:getetag/>
+    <c:calendar-data/>
+  </d:prop>
+  <d:href>{href}</d:href>
+  <c:filter/>
+  <c:timezone/>
+</c:calendar-multiget>"""
+
+
+def test_tsdav_uid_lookup_before_update_and_delete(wire):
+    client, store = wire
+    busy_href = BUSY + "booking.ics"
+    booking_href = BOOKINGS + "booking.ics"
+    original = store.snapshots[SCHEDULER_ID]["resources"][0]
+    changed = ical("scheduler-booking", dtstart="20261208T130000Z")
+
+    for method, expected_ics in (("PUT", original["ics"]), ("DELETE", changed)):
+        miss = request(client, "REPORT", BUSY, depth="1", body=TSDAV_UID_MULTIGET.format(href=busy_href))
+        miss_row = rows(miss)[busy_href]
+        assert miss_row.findtext(D + "status") == "HTTP/1.1 404 Not Found"
+        assert miss_row.find(D + "propstat") is None
+
+        hit = request(client, "REPORT", BOOKINGS, depth="1", body=TSDAV_UID_MULTIGET.format(href=booking_href))
+        booking = property_values(rows(hit)[booking_href])
+        assert booking[C + "calendar-data"].text == expected_ics
+        etag = booking[D + "getetag"].text
+        assert etag == f'"{hashlib.sha256(expected_ics.encode()).hexdigest()}"'
+        commit = write(
+            client, method, booking_href, account="scheduler", headers={"If-Match": etag},
+            body=changed if method == "PUT" else None,
+        )
+        assert commit.status_code == 204
+        assert store.calls[-1][6] == etag.strip('"')
+
+    assert request(client, "GET", booking_href).status_code == 404
+
+
+def test_tsdav_multiget_placeholders_preserve_scope_and_property_validation(wire, monkeypatch):
+    client, store = wire
+    booking_href = BOOKINGS + "booking.ics"
+    private_href = FULL + "detail.ics"
+    private_body = TSDAV_UID_MULTIGET.format(href=private_href)
+    scoped = rows(request(client, "REPORT", BOOKINGS, depth="1", body=private_body))
+    assert scoped[private_href].findtext(D + "status") == "HTTP/1.1 404 Not Found"
+    assert scoped[private_href].find(D + "propstat") is None
+    assert request(client, "REPORT", FULL, depth="1", body=private_body).status_code == 404
+
+    cross_origin = TSDAV_UID_MULTIGET.format(href="https://another.example.test" + booking_href)
+    assert request(client, "REPORT", BOOKINGS, depth="1", body=cross_origin).status_code == 400
+    body = TSDAV_UID_MULTIGET.format(href=booking_href)
+    unknown_prop = body.replace("<d:getetag/>", "<d:unknown/>")
+    response = rows(request(client, "REPORT", BOOKINGS, depth="1", body=unknown_prop))[booking_href]
+    assert response.find(f".//{D}unknown") is not None
+    assert "HTTP/1.1 404 Not Found" in [node.text for node in response.iter(D + "status")]
+    invalid_prop = body.replace("<d:getetag/>", "<d:getetag bad='1'/>")
+    assert request(client, "REPORT", BOOKINGS, depth="1", body=invalid_prop).status_code == 400
+
+    href_element = f"<d:href>{booking_href}</d:href>"
+    assert request(client, "REPORT", BOOKINGS, depth="1", body=body.replace(href_element, "")).status_code == 400
+    monkeypatch.setattr("etebase_server.outbound_caldav.dav_xml.MAX_MULTIGET", 1)
+    repeated = body.replace(href_element, 2 * href_element)
+    assert request(client, "REPORT", BOOKINGS, depth="1", body=repeated).status_code == 400
+
+    store.snapshots[SCHEDULER_ID]["fresh"] = False
+    busy_body = TSDAV_UID_MULTIGET.format(href=BUSY + "booking.ics")
+    assert request(client, "REPORT", BUSY, depth="1", body=busy_body).status_code == 503
+
+
+@pytest.mark.parametrize(("element", "replacement"), (
+    ("<c:filter/>", "<c:filter><c:comp-filter name='VCALENDAR'/></c:filter>"),
+    ("<c:timezone/>", "<c:timezone>BEGIN:VCALENDAR</c:timezone>"),
+    ("<c:timezone/>", "<c:timezone bad='1'/>"),
+    ("<c:timezone/>", ""),
+    ("<c:filter/>", "<c:filter/><c:filter/>"),
+))
+def test_multiget_still_rejects_other_filters_and_timezones(wire, element, replacement):
+    client, _ = wire
+    body = TSDAV_UID_MULTIGET.format(href=BOOKINGS + "booking.ics").replace(element, replacement)
+    response = request(client, "REPORT", BOOKINGS, depth="1", body=body)
+    assert response.status_code == 403
+    assert ET.fromstring(response.content)[0].tag == C + "supported-filter"
+
+
 def test_raw_full_object_crud_and_exact_retry(wire):
     client, store = wire
     detail = FULL + "detail.ics"

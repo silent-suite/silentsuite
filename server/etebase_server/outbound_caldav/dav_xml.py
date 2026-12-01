@@ -180,7 +180,16 @@ def parse_report(body: bytes) -> Report:
     props = None
     hrefs = []
     query_filter = None
-    for child in root:
+    children = list(root)
+    if root.tag == REPORTS[1]:
+        # tsdav 2.0.3 serializes both unset multiget arguments as empty
+        # elements after the hrefs. A real filter or timezone is unsupported.
+        placeholders = children[-2:]
+        if [node.tag for node in placeholders] == [C + "filter", C + "timezone"] and all(
+            not len(node) and _simple(node) for node in placeholders
+        ):
+            children = children[:-2]
+    for child in children:
         if child.tag in (D + "allprop", D + "propname", D + "prop") and props is None:
             props = _select_props(child, report=True)
         elif root.tag == REPORTS[1] and child.tag == D + "href":
