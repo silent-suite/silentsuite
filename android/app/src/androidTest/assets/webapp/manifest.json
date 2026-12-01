@@ -33,15 +33,20 @@
       "sha256": "b4481e8a3397a6695f35ab0d6d7856cec9d1f92ae22fd0925eb62abd785c4267",
       "contentSecurityPolicy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-8R2OruAU0dzq3+qPHHU0vyG2N9jKl2+Jhcyjrmj8FGY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: https://server.silentsuite.io wss://server.silentsuite.io https://api.silentsuite.io; worker-src 'self' blob:; manifest-src 'self'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
     },
+    "/overlay-back.js": {
+      "asset": "files/dd2905b40f42d8cf4efb3d7edfee3359f66513446c3abfaf378843cd3930c024.js",
+      "contentType": "text/javascript",
+      "sha256": "dd2905b40f42d8cf4efb3d7edfee3359f66513446c3abfaf378843cd3930c024"
+    },
     "/probe.js": {
       "asset": "files/438d6c70ef88ee24981e0ba693c7defda653f9ac08376d2d4a68c4ce67786186.js",
       "contentType": "text/javascript",
       "sha256": "438d6c70ef88ee24981e0ba693c7defda653f9ac08376d2d4a68c4ce67786186"
     },
     "/tasks/": {
-      "asset": "files/5c7dfd87a279e6e7d877b816ea4b10312f1444a8afc26e2317e0fdee0e455618.html",
+      "asset": "files/386b56e7e4afda1a0e50d725cb35b905ea012416b1a351f5b22662431a5eb579.html",
       "contentType": "text/html",
-      "sha256": "5c7dfd87a279e6e7d877b816ea4b10312f1444a8afc26e2317e0fdee0e455618",
+      "sha256": "386b56e7e4afda1a0e50d725cb35b905ea012416b1a351f5b22662431a5eb579",
       "contentSecurityPolicy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-8R2OruAU0dzq3+qPHHU0vyG2N9jKl2+Jhcyjrmj8FGY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: https://server.silentsuite.io wss://server.silentsuite.io https://api.silentsuite.io; worker-src 'self' blob:; manifest-src 'self'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
     }
   }

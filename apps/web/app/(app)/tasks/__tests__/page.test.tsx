@@ -725,14 +725,22 @@ describe('TasksPage overlays mount above the bottom nav', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     expect(storeMock.taskState.updateTask).toHaveBeenCalledWith('alpha', { title: 'New title' })
 
-    const popped = vi.fn()
-    window.addEventListener('popstate', popped, { once: true })
-    window.history.back()
-    await waitFor(() => {
-      expect(popped).toHaveBeenCalledOnce()
-      expect(window.history.state.silentsuiteAndroidOverlays).toHaveLength(1)
-    })
-    expect(dialog).toBeVisible()
+    const overlayState = window.history.state
+    const go = vi.spyOn(window.history, 'go')
+    const push = vi.spyOn(window.history, 'pushState')
+    onTestFinished(() => { go.mockRestore(); push.mockRestore() })
+    for (const press of [1, 2]) {
+      window.history.back()
+      await waitFor(() => {
+        expect(go).toHaveBeenCalledTimes(press)
+        expect(go).toHaveBeenLastCalledWith(1)
+        expect(window.history.state).toEqual(overlayState)
+      })
+      expect(push).not.toHaveBeenCalled()
+      expect(dialog).toBeVisible()
+      expect(within(dialog).getByPlaceholderText('Task title')).toHaveValue('New title')
+      expect(window.location.pathname).toBe('/tasks/')
+    }
 
     await act(async () => { refuse(false) })
     expect(within(dialog).getByRole('alert')).toHaveTextContent('Failed to save task. Please try again.')

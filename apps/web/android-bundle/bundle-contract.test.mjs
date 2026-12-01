@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { contentSecurityPolicy, hasStaticJavaScriptAttribution, inlineScriptHashes, isBundledPath, NEXT_NOMODULE_SHA256, urlPathFor } from './bundle-contract.mjs'
+
+test('the Android runtime Back fixture is built from the current production hook', () => {
+  const assets = new URL('../../../android/app/src/androidTest/assets/webapp/', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('manifest.json', assets), 'utf8'))
+  const entry = manifest.files['/overlay-back.js']
+  const script = readFileSync(new URL(entry.asset, assets))
+  const hook = readFileSync(new URL('../app/lib/use-android-overlay-back.ts', import.meta.url))
+  const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
+  assert.equal(digest(script), entry.sha256)
+  assert.ok(script.toString('utf8').startsWith(`/*! Generated overlay-back fixture. Hook SHA-256: ${digest(hook)}\n`),
+    'Regenerate with node android/app/src/androidTest/webapp-fixture/generate.mjs')
+})
 
 test('bundled scripts need module sources or a matching explicit attribution', () => {
   const chunk = '/_next/static/chunks/1-123abc.js'

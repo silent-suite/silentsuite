@@ -14,9 +14,21 @@ function onPopState(event: PopStateEvent) {
   const previous = entries
   entries = event.state?.[HISTORY_KEY] ?? []
   restoringHistory = false
+  const oneOverlayBack = previous.length === entries.length + 1 &&
+    entries.every((id, index) => id === previous[index])
   for (const id of [...previous].reverse()) {
     if (entries.includes(id)) continue
-    if (openOverlays.get(id)?.()) openOverlays.delete(id)
+    const close = openOverlays.get(id)
+    if (!close) continue
+    if (close()) {
+      openOverlays.delete(id)
+    } else if (oneOverlayBack) {
+      // Reuse the forward entry. Pushing after system Back can make the
+      // underlying entry skippable in Chromium until the next tap.
+      restoringHistory = true
+      window.history.go(1)
+      return
+    }
   }
   scheduleHistoryUpdate()
 }

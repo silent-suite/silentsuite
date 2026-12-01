@@ -764,6 +764,73 @@ class WebAppActivityRuntimeTest {
         }
     }
 
+    @Test
+    fun realSystemBackTwiceKeepsTheEditorAndDraftWhileSaving() {
+        if (refusedByAWebViewWithoutProfiles()) return
+        val account = addHostedAccount("busy-back")
+        val device = UiDevice.getInstance(instrumentation)
+        launch(account).use { page ->
+            awaitPage(page, START_TITLE)
+            evaluate(page, "location.replace('/tasks/'); 'asked'")
+            awaitPage(page, "fixture tasks")
+            await("the React fixture and production Back hook to load") {
+                true.takeIf { evaluateOrNull(page, "typeof window.overlayBackFixture?.mount === 'function'") == true }
+            }
+            evaluate(page, "window.overlayBackFixture.mount(); 'mounted'")
+            await("the editor button to render") {
+                true.takeIf { evaluateOrNull(page, "!!document.getElementById('fixture-open')") == true }
+            }
+            tapFixtureElement(page, device, "fixture-open")
+            val overlay = await("the editor to register its history entry") {
+                evaluateOrNull(page, "history.state?.silentsuiteAndroidOverlays?.[0]") as? String
+            }
+            evaluate(page, """
+                window.originalEditor = document.getElementById('fixture-editor');
+                document.getElementById('fixture-draft').value = 'Pending draft';
+                window.fixtureBacks = 0;
+                window.addEventListener('popstate', (event) => {
+                    if (!event.state?.silentsuiteAndroidOverlays?.length) window.fixtureBacks++;
+                });
+                'ready';
+            """.trimIndent())
+            tapFixtureElement(page, device, "fixture-save")
+            await("the save to start") {
+                true.takeIf { evaluateOrNull(page, "window.originalEditor.getAttribute('aria-busy')") == "true" }
+            }
+            for (press in 1..2) {
+                device.pressBack()
+                await("Back $press to return to the editor entry") {
+                    assertNotEquals("Back $press closed the activity during save", Lifecycle.State.DESTROYED, page.state)
+                    true.takeIf {
+                        evaluateOrNull(page, """
+                            window.fixtureBacks === $press &&
+                                history.state?.silentsuiteAndroidOverlays?.[0] === '$overlay'
+                        """.trimIndent()) == true
+                    }
+                }
+                assertEquals(true, evaluate(page, "document.getElementById('fixture-editor') === window.originalEditor"))
+                assertEquals("Pending draft", evaluate(page, "document.getElementById('fixture-draft').value"))
+                assertEquals("true", evaluate(page, "window.originalEditor.getAttribute('aria-busy')"))
+                assertEquals("$ORIGIN/tasks/", url(page))
+                assertEquals(Lifecycle.State.RESUMED, page.state)
+            }
+            evaluate(page, "window.overlayBackFixture.finishSave(); 'finished'")
+            await("the save to finish") {
+                true.takeIf { evaluateOrNull(page, "window.originalEditor.getAttribute('aria-busy')") == "false" }
+            }
+            device.pressBack()
+            await("Back to dismiss the editor after the save") {
+                assertNotEquals("Back closed the activity before dismissing the editor", Lifecycle.State.DESTROYED, page.state)
+                true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor') === null") == true }
+            }
+            assertEquals("$ORIGIN/tasks/", url(page))
+            device.pressBack()
+            await("Back from Tasks to close the activity") {
+                true.takeIf { page.state == Lifecycle.State.DESTROYED }
+            }
+        }
+    }
+
     private fun tapFixtureElement(page: ActivityScenario<WebAppActivity>, device: UiDevice, id: String) {
         val bounds = JSONObject(evaluate(page, """
             (() => {
