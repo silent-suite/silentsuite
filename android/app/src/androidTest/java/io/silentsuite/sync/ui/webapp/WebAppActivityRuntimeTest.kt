@@ -685,9 +685,22 @@ class WebAppActivityRuntimeTest {
         val device = UiDevice.getInstance(instrumentation)
         launch(account).use { page ->
             awaitPage(page, START_TITLE)
-            for ((path, title) in listOf("calendar" to SECOND_TITLE, "tasks" to "fixture tasks", "contacts" to "fixture contacts")) {
-                evaluate(page, "location.href = '/$path/'; 'asked'")
+            // Login replaces its history entry when it opens Calendar.
+            evaluate(page, "location.replace('/calendar/'); 'asked'")
+            awaitPage(page, SECOND_TITLE)
+            for ((path, title) in listOf("tasks" to "fixture tasks", "contacts" to "fixture contacts")) {
+                // Chromium can skip entries made by pages that navigate without a user gesture.
+                evaluate(page, """
+                    const link = document.createElement('a');
+                    link.id = 'fixture-tab';
+                    link.href = '/$path/';
+                    link.textContent = '$title';
+                    document.body.prepend(link);
+                    'ready';
+                """.trimIndent())
+                tapFixtureElement(page, device, "fixture-tab")
                 awaitPage(page, title)
+                assertEquals("$ORIGIN/$path/", url(page))
             }
             evaluate(page, """
                 const editor = document.createElement('dialog');
@@ -715,20 +728,26 @@ class WebAppActivityRuntimeTest {
                 });
                 'ready';
             """.trimIndent())
-            tapFixtureButton(page, device, "open-editor")
+            tapFixtureElement(page, device, "open-editor")
             await("the fixture editor to open") {
-                true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor')?.open") == true }
+                true.takeIf {
+                    evaluateOrNull(page, "document.getElementById('fixture-editor')?.open && history.state?.depth === 1") == true
+                }
             }
-            tapFixtureButton(page, device, "open-confirm")
+            tapFixtureElement(page, device, "open-confirm")
             await("the fixture confirmation to open") {
-                true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-confirm')?.open") == true }
+                true.takeIf {
+                    evaluateOrNull(page, "document.getElementById('fixture-confirm')?.open && history.state?.depth === 2") == true
+                }
             }
             device.pressBack()
             await("Back to close only the confirmation") {
+                assertNotEquals("Back from the confirmation closed the activity", Lifecycle.State.DESTROYED, page.state)
                 true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor')?.open === true && document.getElementById('fixture-confirm')?.open === false") == true }
             }
             device.pressBack()
             await("Back to close the editor") {
+                assertNotEquals("Back from the editor closed the activity", Lifecycle.State.DESTROYED, page.state)
                 true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor')?.open === false") == true }
             }
             assertEquals("$ORIGIN/contacts/", url(page))
@@ -737,10 +756,15 @@ class WebAppActivityRuntimeTest {
             assertEquals("$ORIGIN/tasks/", url(page))
             device.pressBack()
             awaitPage(page, SECOND_TITLE)
+            assertEquals("$ORIGIN/calendar/", url(page))
+            device.pressBack()
+            await("Back from Calendar to close the activity") {
+                true.takeIf { page.state == Lifecycle.State.DESTROYED }
+            }
         }
     }
 
-    private fun tapFixtureButton(page: ActivityScenario<WebAppActivity>, device: UiDevice, id: String) {
+    private fun tapFixtureElement(page: ActivityScenario<WebAppActivity>, device: UiDevice, id: String) {
         val bounds = JSONObject(evaluate(page, """
             (() => {
                 const rect = document.getElementById('$id').getBoundingClientRect();
