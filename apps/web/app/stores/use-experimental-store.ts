@@ -152,7 +152,14 @@ export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
       if (event.key === null) set({ contactsMapModes: readContactsMapModes() })
       else if (event.key.startsWith(CONTACTS_MAP_KEY_PREFIX) && event.key.length > CONTACTS_MAP_KEY_PREFIX.length) {
         const account = event.key.slice(CONTACTS_MAP_KEY_PREFIX.length)
-        set({ contactsMapModes: withContactsMapMode(get().contactsMapModes, account, asContactsMapMode(event.newValue)) })
+        // The stored value now, not the event's: a queued event must not undo a later change. Unreadable means off.
+        let stored: string | null = null
+        try {
+          stored = localStorage.getItem(event.key)
+        } catch {
+          // Keep off.
+        }
+        set({ contactsMapModes: withContactsMapMode(get().contactsMapModes, account, asContactsMapMode(stored)) })
       }
     })
   },

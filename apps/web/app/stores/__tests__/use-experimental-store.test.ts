@@ -239,4 +239,23 @@ describe('contacts map preference across tabs', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: keyFor('account-c'), newValue: 'everything' }))
     expect(tab2.contactsMapModeFor(tab2.useExperimentalStore.getState(), 'account-c')).toBe('off')
   })
+
+  it('does not let a queued event from another tab undo this tab’s later change', async () => {
+    localStorage.setItem(keyFor('account-a'), 'countries')
+    const tab = await openTab()
+    // Another tab turned cities on; before its event arrives, this tab turns the map off.
+    localStorage.setItem(keyFor('account-a'), 'cities')
+    tab.useExperimentalStore.getState().setContactsMapMode('account-a', 'off')
+    window.dispatchEvent(new StorageEvent('storage', { key: keyFor('account-a'), oldValue: 'countries', newValue: 'cities' }))
+    expect(localStorage.getItem(keyFor('account-a'))).toBeNull()
+    expect(tab.contactsMapModeFor(tab.useExperimentalStore.getState(), 'account-a')).toBe('off')
+  })
+
+  it('reads an account as off when its key cannot be read during an event', async () => {
+    localStorage.setItem(keyFor('account-a'), 'cities')
+    const tab = await openTab()
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('denied') })
+    window.dispatchEvent(new StorageEvent('storage', { key: keyFor('account-a'), newValue: 'cities' }))
+    expect(tab.contactsMapModeFor(tab.useExperimentalStore.getState(), 'account-a')).toBe('off')
+  })
 })
