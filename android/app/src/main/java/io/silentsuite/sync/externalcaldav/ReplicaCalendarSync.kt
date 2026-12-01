@@ -80,6 +80,7 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
             cursor = page.stoken
         } while (!page.isDone)
 
+        for (uid in journal.attachedDrafts()) guard.write(cache) { restoreDraftRow(uid) }
         // The CalendarProvider may have unreported changes even when the SDK cursor didn't move.
         val local = calendar.queryEvents("${Events.ORIGINAL_ID} IS NULL")
         for (row in local) {
@@ -148,12 +149,9 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
         val base = uid?.let(journal::base)
         val original = base?.source?.let { ExternalCalDavWire.readReplicaRecord(header, it) } as? ExternalCalDavWire.Record.Event
         val raw = original?.let { ExternalCalDavWire.calendarText(it.body) }
-        if (uid != null && (original == null || original.meta["providerVersion"] != row.eTag || original.meta["epoch"] != epoch)) {
-            journal.mark("row-$id", "conflict")
-            return
-        }
-        val deleted = calendar.queryEvents("${Events._ID}=? AND ${Events.DELETED}!=0", arrayOf(id.toString())).isNotEmpty()
         val removedInstances = calendar.queryEvents("${Events.ORIGINAL_ID}=? AND ${Events.DELETED}!=0", arrayOf(id.toString()))
+        val deleted = calendar.queryEvents("${Events._ID}=? AND ${Events.DELETED}!=0", arrayOf(id.toString())).isNotEmpty()
+        val deletions = if (deleted) "master" else removedInstances.mapNotNull { it.id }.sorted().joinToString(",")
         val placeholder = if (uid == null && !deleted) newItem() else null
         // A newly inserted local event may have no iCalendar UID yet. Allocate it once in the proposal.
         if (placeholder != null && row.event?.uid.isNullOrBlank()) {
@@ -163,7 +161,17 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
                     arrayOf(id.toString(), calendar.id.toString())) != 1) return
             row.event?.uid = stable
         }
-        val proposal = if (deleted) "" else row.content
+        val device = row.content
+        fun hold(reason: String) = restoreDraftRow(journal.hold(id, uid, device, deletions, reason))
+        if (uid != null && (original == null || original.meta["providerVersion"] != row.eTag || original.meta["epoch"] != epoch)) {
+            hold("conflict")
+            return
+        }
+        if (raw?.let(ReplicaChanges::scheduling) == true || ReplicaChanges.scheduling(device)) {
+            hold("unsupported")
+            return
+        }
+        val proposal = if (deleted) "" else device
         try {
             val action: String
             val component: ReplicaChanges.Part
@@ -200,9 +208,10 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
                     action = "update"
                     val edit = ReplicaChanges.edit(requireNotNull(raw), requireNotNull(base).projection, proposal)
                     if (edit == null) {
+                        require(ReplicaChanges.sameDeviceSnapshot(base.projection, proposal))
                         calendar.claimLinkedChanges(id)
                         val current = calendar.findById(id)
-                        if (!calendar.hasPendingUpload(id) && !ReplicaChanges.sameProjection(base.projection, current.content))
+                        if (!calendar.hasPendingUpload(id) && !ReplicaChanges.sameDeviceSnapshot(base.projection, current.content))
                             calendar.provider.update(calendar.eventsSyncURI(), ContentValues().apply { put(Events.DIRTY, 1) },
                                 "${Events._ID}=? AND ${Events.CALENDAR_ID}=?", arrayOf(id.toString(), calendar.id.toString()))
                         journal.mark("row-$id", "no-change")
@@ -217,7 +226,6 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
                 (allowed(original.meta, "read") && allowed(original.meta, action)))
             val state = when {
                 !permitted -> "denied"
-                raw?.let(ReplicaChanges::scheduling) == true || ReplicaChanges.scheduling(proposal) -> "unsupported"
                 action in setOf("create", "delete") -> "needs-confirmation"
                 else -> "queued"
             }
@@ -229,13 +237,50 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
             val op = newItem()
             op.setContent(ReplicaWriter.operation(header, op.uid, body))
             placeholder?.setContent(ReplicaWriter.placeholder(header, target, epoch))
-            journal.stage(id, op, placeholder, proposal, if (deleted) "master" else removedInstances.mapNotNull { it.id }.sorted().joinToString(","))
+            journal.stage(id, op, placeholder, proposal, deletions)
             journal.mark("row-$id", "device-pending")
         } catch (_: IllegalArgumentException) {
-            journal.mark("row-$id", "unsupported")
+            hold("unsupported")
         } catch (_: NoSuchElementException) {
-            journal.mark("row-$id", "unsupported")
+            hold("unsupported")
         }
+    }
+
+    private fun deletionSnapshot(id: Long): String {
+        if (calendar.queryEvents("${Events._ID}=? AND ${Events.DELETED}!=0", arrayOf(id.toString())).isNotEmpty())
+            return "master"
+        return calendar.queryEvents("${Events.ORIGINAL_ID}=? AND ${Events.DELETED}!=0", arrayOf(id.toString()))
+            .mapNotNull { it.id }.sorted().joinToString(",")
+    }
+
+    private fun markDirty(id: Long) {
+        calendar.provider.update(calendar.eventsSyncURI(), ContentValues().apply { put(Events.DIRTY, 1) },
+            "${Events._ID}=? AND ${Events.CALENDAR_ID}=?", arrayOf(id.toString(), calendar.id.toString()))
+    }
+
+    private fun restoreDraftRow(uid: String) {
+        val draft = journal.draft(uid) ?: return
+        val id = draft.row ?: return
+        val row = calendar.queryEvents("${Events._ID}=?", arrayOf(id.toString())).singleOrNull()
+        if (row != null) {
+            fun matches(): Boolean {
+                val fresh = calendar.queryEvents("${Events._ID}=?", arrayOf(id.toString())).singleOrNull() ?: return false
+                return fresh.fileName == draft.target && draft.deletions == deletionSnapshot(id) &&
+                    ReplicaChanges.sameDeviceSnapshot(draft.proposal, fresh.content)
+            }
+            if (matches()) {
+                calendar.claimLinkedChanges(id)
+                if (matches()) {
+                    val prior = draft.target?.let(journal::base)?.source
+                    val original = prior?.let { ExternalCalDavWire.readReplicaRecord(header, it) } as? ExternalCalDavWire.Record.Event
+                    val restored = original?.let { record -> parseEvent(record)?.let {
+                        LocalEvent(calendar, it, record.uid, record.meta["providerVersion"] as String)
+                    } }
+                    calendar.replaceLinkedIfClean(row, restored, allowDeleted = true)
+                } else markDirty(id)
+            } else markDirty(id)
+        }
+        journal.detachDraft(uid)
     }
 
     private fun reconcile(uid: String, active: Boolean) {

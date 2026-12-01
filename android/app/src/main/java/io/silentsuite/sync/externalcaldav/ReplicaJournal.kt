@@ -18,6 +18,8 @@ internal class ReplicaJournal(file: File, private val manager: ItemManager) : Cl
         db.execSQL("CREATE TABLE IF NOT EXISTS records (uid TEXT PRIMARY KEY, blob BLOB NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS markers (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS bases (uid TEXT PRIMARY KEY, source BLOB NOT NULL, projection BLOB NOT NULL)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS drafts (uid TEXT PRIMARY KEY, rowId INTEGER UNIQUE,
+            eventUid TEXT, proposal BLOB NOT NULL, deletions TEXT NOT NULL, reason TEXT NOT NULL, base BLOB)""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS edits (uid TEXT PRIMARY KEY, rowId INTEGER NOT NULL,
             op BLOB NOT NULL, placeholder BLOB, proposal BLOB NOT NULL, status TEXT NOT NULL, deletions TEXT NOT NULL)""")
     }
@@ -44,7 +46,7 @@ internal class ReplicaJournal(file: File, private val manager: ItemManager) : Cl
     }
 
     fun keys(table: String): List<String> {
-        require(table in setOf("records", "edits"))
+        require(table in setOf("records", "edits", "drafts"))
         return db.rawQuery("SELECT uid FROM $table ORDER BY uid", null).use { rows ->
             buildList { while (rows.moveToNext()) add(rows.getString(0)) }
         }
@@ -69,6 +71,28 @@ internal class ReplicaJournal(file: File, private val manager: ItemManager) : Cl
 
     fun saveBase(item: Item, projection: String) = db.execSQL("INSERT OR REPLACE INTO bases VALUES(?,?,?)",
         arrayOf(item.uid, blob(item), seal(projection)))
+
+    // Keep the row binding until the matching native projection has been restored.
+    data class Draft(val row: Long?, val target: String?, val proposal: String, val deletions: String, val reason: String)
+
+    fun hold(row: Long, target: String?, proposal: String, deletions: String, reason: String): String {
+        val uid = java.util.UUID.randomUUID().toString()
+        db.execSQL("INSERT INTO drafts VALUES(?,?,?,?,?,?,(SELECT source FROM bases WHERE uid=?))",
+            arrayOf(uid, row, target, seal(proposal), deletions, reason, target))
+        return uid
+    }
+
+    fun draft(uid: String): Draft? = db.rawQuery(
+        "SELECT rowId,eventUid,proposal,deletions,reason FROM drafts WHERE uid=?", arrayOf(uid)).use {
+        if (it.moveToFirst()) Draft(if (it.isNull(0)) null else it.getLong(0), it.getString(1),
+            unseal(it.getBlob(2)), it.getString(3), it.getString(4)) else null
+    }
+
+    fun detachDraft(uid: String) = db.execSQL("UPDATE drafts SET rowId=NULL WHERE uid=?", arrayOf(uid))
+    fun attachedDrafts() = db.rawQuery("SELECT uid FROM drafts WHERE rowId IS NOT NULL", null).use {
+        buildList { while (it.moveToNext()) add(it.getString(0)) }
+    }
+    fun discardDraft(uid: String) = db.delete("drafts", "uid=? AND rowId IS NULL", arrayOf(uid)) == 1
 
     data class Edit(val row: Long, val op: Item, val placeholder: Item?, val proposal: String, val status: String, val deletions: String)
     fun edit(uid: String) = db.rawQuery("SELECT rowId,op,placeholder,proposal,status,deletions FROM edits WHERE uid=?", arrayOf(uid)).use {

@@ -101,6 +101,20 @@ internal object ReplicaChanges {
         return edits.singleOrNull()
     }
 
+    // CalendarProvider serializes a fresh VEVENT DTSTAMP on every read. Compare the rest
+    // of the device snapshot, including parameters the operation writer cannot represent.
+    fun sameDeviceSnapshot(a: String, b: String): Boolean {
+        fun stable(text: String): List<String> {
+            var component = ""
+            return unfold(text).lineSequence().filter { line ->
+                if (line.startsWith("BEGIN:")) component = line.substringAfter(':')
+                if (line.startsWith("END:")) component = ""
+                component != "VEVENT" || !line.startsWith("DTSTAMP:")
+            }.toList()
+        }
+        return stable(a) == stable(b)
+    }
+
     fun sameProjection(a: String, b: String): Boolean {
         fun comparable(text: String) = parts(text).associate { it.key to (it.values to it.other) }
         return comparable(a) == comparable(b)

@@ -51,7 +51,8 @@ class ReplicaStatusActivity : BaseActivity() {
     }
 
     private fun current() = ExactAccountRouting.validate(account, generation, App.accountType, AccountManager.get(this)) != null
-    private data class Line(val state: String, val detail: String, val uid: String? = null, val revision: String? = null, val update: Boolean = false)
+    private data class Line(val state: String, val detail: String, val uid: String? = null, val revision: String? = null,
+        val update: Boolean = false, val draftAction: Int? = null)
     private data class Screen(val title: String, val state: String, val changes: List<Line>)
 
     private fun <T : Any> readJournal(read: (ReplicaJournal) -> T): T {
@@ -79,6 +80,19 @@ class ReplicaStatusActivity : BaseActivity() {
                     ExternalCalDavWire.ReplicaHeader(connection, it)
                 } }
                 val lines = mutableListOf<Line>()
+                if (info != null) for (uid in journal.keys("drafts")) {
+                    val draft = journal.draft(uid) ?: continue
+                    val provider = draft.target?.let(journal::record)?.let { ExternalCalDavWire.readReplicaRecord(info, it) }
+                        as? ExternalCalDavWire.Record.Event
+                    val detail = listOfNotNull(
+                        if (draft.deletions.isNotEmpty()) getString(R.string.linked_delete) else null,
+                        provider?.takeIf { it.meta["visibility"] == "live" }?.let {
+                            getString(R.string.linked_provider_version, ExternalCalDavWire.calendarText(it.body))
+                        }, getString(R.string.linked_device_version, draft.proposal)
+                    ).joinToString("\n")
+                    val action = if (draft.target == null) R.string.linked_discard_draft else R.string.linked_keep_provider
+                    lines += Line(draft.reason, detail, uid, draftAction = action.takeIf { draft.row == null })
+                }
                 if (info != null) for (uid in journal.keys("edits")) {
                     val edit = journal.edit(uid) ?: continue
                     val op = ExternalCalDavWire.readReplicaRecord(info, edit.op) as? ExternalCalDavWire.Record.Operation ?: continue
@@ -154,7 +168,9 @@ class ReplicaStatusActivity : BaseActivity() {
                         isEnabled = false
                         lifecycleScope.launch {
                             val changed = withContext(Dispatchers.IO) {
-                                runCatching { readJournal { it.statusIf(uid, line.state, next) } }.getOrDefault(false)
+                                runCatching { readJournal {
+                                    if (line.draftAction != null) it.discardDraft(uid) else it.statusIf(uid, line.state, next)
+                                } }.getOrDefault(false)
                             }
                             if (changed && current()) ContentResolver.requestSync(account, CalendarContract.AUTHORITY,
                                 Bundle().apply { putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true) })
@@ -163,6 +179,7 @@ class ReplicaStatusActivity : BaseActivity() {
                     }
                 })
             }
+            line.draftAction?.let { decision(it, "discarded") }
             if (line.state == "needs-confirmation") decision(R.string.linked_confirm, "confirm-requested")
             if (line.state in setOf("conflict", "denied", "unsupported") && line.revision != null) {
                 decision(R.string.linked_keep_provider, "keep-provider@${line.revision}")
