@@ -273,6 +273,170 @@ class LostBatchAnswerDuplicateRuntimeTest {
             items.fetch(it)) as? ExternalCalDavWire.Record.Operation }
     }
 
+    private fun linkedJournal(f: LinkedFixture, generation: String): ReplicaJournal {
+        val cache = EtebaseLocalCache.getInstance(context, f.account.name)
+        return ReplicaJournal(cache.replicaJournalFile(fake.baseUrl.toHttpUrl().toString(), generation, f.remote.uid),
+            server.collectionManager.getItemManager(f.remote))
+    }
+
+    private fun providerEvent(f: LinkedFixture) =
+        ExternalCalDavWire.readReplicaRecord(f.header, f.item) as ExternalCalDavWire.Record.Event
+
+    private fun revise(f: LinkedFixture, item: com.etebase.client.Item, body: String): String {
+        val version = java.util.UUID.randomUUID().toString()
+        item.setContent(ReplicaWriter.frame(f.header, item.uid, providerEvent(f).meta + ("providerVersion" to version),
+            body.toByteArray()))
+        return version
+    }
+
+    private fun applyReceipt(f: LinkedFixture, op: ExternalCalDavWire.Record.Operation, body: String) {
+        val items = server.collectionManager.getItemManager(f.remote)
+        val event = items.fetch(op.body["eventUid"] as String)
+        val version = revise(f, event, body)
+        val receipt = items.fetch(op.uid)
+        receipt.setContent(ReplicaWriter.operation(f.header, receipt.uid, op.body + mapOf(
+            "state" to "applied", "appliedAt" to "2030-03-01T10:00:00Z", "resultProviderVersion" to version)))
+        items.transaction(arrayOf(event, receipt))
+    }
+
+    @Test fun anAppliedLinkedEditProjectsOnceAndLaterProviderRefreshesStayClean() {
+        val gen = "linked-applied"
+        val f = linkedCalendar(gen)
+        val original = ExternalCalDavWire.calendarText(providerEvent(f).body)
+        assertEquals(1, editAsCalendarApp(localRows(f.calendar).single().id, "Revised"))
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        val op = linkedOps(f).single()
+        applyReceipt(f, op, original.replace("SUMMARY:Workshop", "SUMMARY:Revised"))
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        val accepted = localRows(f.calendar).single()
+        assertEquals("Revised", accepted.title)
+        assertEquals(0L, accepted.dirty)
+        assertEquals(f.item.uid, accepted.syncId)
+        linkedJournal(f, gen).use {
+            assertNull(it.edit(op.uid))
+            assertTrue(it.keys("drafts").isEmpty())
+        }
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        assertEquals(accepted, localRows(f.calendar).single())
+        val items = server.collectionManager.getItemManager(f.remote)
+        val refreshed = items.fetch(f.item.uid)
+        revise(f, refreshed, original.replace("SUMMARY:Workshop", "SUMMARY:Provider revision"))
+        items.transaction(arrayOf(refreshed))
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        val next = localRows(f.calendar).single()
+        assertEquals("Provider revision", next.title)
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        assertEquals(next, localRows(f.calendar).single())
+        assertEquals(op.uid, linkedOps(f).single().uid)
+    }
+
+    @Test fun aCreateReceiptPreservesANewerDeviceEditWithoutDuplicatingTheNativeEvent() {
+        val gen = "linked-create-receipt"
+        val f = linkedCalendar(gen)
+        val id = insertAsCalendarApp(f.calendar, "First proposal")
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        val op = linkedOps(f).single()
+        val target = op.body["eventUid"] as String
+        assertEquals(target, localRows(f.calendar).single { it.id == id }.syncId)
+        linkedJournal(f, gen).use { assertTrue(it.statusIf(op.uid, "needs-confirmation", "confirm-requested")) }
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        val queued = linkedOps(f).single()
+        assertEquals("queued", queued.body["state"])
+        val component = String(java.util.Base64.getDecoder().decode(queued.body["createVevent"] as String), Charsets.UTF_8)
+        assertEquals(1, editAsCalendarApp(id, "Newer device edit"))
+        applyReceipt(f, queued, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:synthetic\r\n${component}END:VCALENDAR\r\n")
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        val accepted = localRows(f.calendar).single { it.syncId == target }
+        assertEquals("First proposal", accepted.title)
+        assertEquals(0L, accepted.dirty)
+        linkedJournal(f, gen).use {
+            assertNull(it.edit(op.uid))
+            val draft = requireNotNull(it.draft(it.keys("drafts").single()))
+            assertEquals(target, draft.target)
+            assertEquals("conflict", draft.reason)
+            assertTrue(draft.proposal.contains("SUMMARY:Newer device edit"))
+        }
+        repeat(2) {
+            assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+            assertEquals(accepted, localRows(f.calendar).single { it.syncId == target })
+            assertEquals(2, localRows(f.calendar).size)
+            assertEquals(op.uid, linkedOps(f).single().uid)
+        }
+    }
+
+    @Test fun aMeetingDraftSurvivesRefreshAndAMalformedEventCannotBlockItsSibling() {
+        val gen = "linked-held-meeting"
+        val f = linkedCalendar(gen, meeting = true)
+        assertEquals(1, editAsCalendarApp(localRows(f.calendar).single().id, "Device meeting"))
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        val original = ExternalCalDavWire.calendarText(providerEvent(f).body)
+        val items = server.collectionManager.getItemManager(f.remote)
+        val meeting = items.fetch(f.item.uid)
+        revise(f, meeting, original.replace("SUMMARY:Workshop", "SUMMARY:Provider meeting"))
+        items.transaction(arrayOf(meeting))
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        val before = localRows(f.calendar).single()
+        assertEquals("Provider meeting", before.title)
+        val broken = items.fetch(f.item.uid)
+        revise(f, broken, original.replace("DTSTART:20300301T120000Z\r\n", ""))
+        val sibling = items.create(ItemMetadata(), "")
+        revise(f, sibling, original.replace("event@example.invalid", "sibling@example.invalid").replace("SUMMARY:Workshop", "SUMMARY:Sibling"))
+        items.transaction(arrayOf(broken, sibling))
+        repeat(2) {
+            assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+            val rows = localRows(f.calendar)
+            assertEquals(before, rows.single { it.syncId == f.item.uid })
+            assertEquals("Sibling", rows.single { it.syncId == sibling.uid }.title)
+            assertTrue(linkedOps(f).isEmpty())
+        }
+        linkedJournal(f, gen).use {
+            val uid = it.keys("drafts").single()
+            val draft = requireNotNull(it.draft(uid))
+            assertEquals("unsupported", draft.reason)
+            assertTrue(draft.proposal.contains("SUMMARY:Device meeting"))
+            assertTrue(it.discardDraft(uid))
+            assertFalse(it.discardDraft(uid))
+        }
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        assertEquals(before, localRows(f.calendar).single { it.syncId == f.item.uid })
+    }
+
+    @Test fun aMovedNativeProjectionKeepsTheOriginalAndCannotUploadFromItsDestination() {
+        val gen = "linked-moved"
+        val f = linkedCalendar(gen)
+        val manager = server.collectionManager
+        val remote = manager.create(Constants.ETEBASE_TYPE_CALENDAR, ItemMetadata().apply { name = "Personal" }, "")
+        manager.upload(remote)
+        val client = requireNotNull(provider)
+        val settings = AccountSettings(context, f.account)
+        HttpClient.Builder(context, settings).setForeground(false).build().use {
+            CollectionListRefresh.run(context, f.account, settings, it.okHttpClient, true, gen)
+        }
+        updateLocalCalendars(context, client, f.account, settings)
+        val destination = requireNotNull(LocalCalendar.findByName(f.account, client, LocalCalendar.Factory, remote.uid))
+        // Seed the result of an in-place move. Providers differ on whether clients can
+        // directly UPDATE CALENDAR_ID. Only the surviving source marker proves origin.
+        val old = localRows(f.calendar).single()
+        val moved = insertAsCalendarApp(destination, "Moved on device")
+        assertEquals(1, client.update(asSyncAdapter(ContentUris.withAppendedId(Events.CONTENT_URI, moved), f.account),
+            ContentValues().apply {
+                put(Events._SYNC_ID, f.item.uid)
+                put(io.silentsuite.sync.resource.LocalEvent.COLUMN_LINKED_ORIGIN, "linked-v1:" + f.remote.uid)
+            }, null, null))
+        assertEquals(1, client.delete(asSyncAdapter(ContentUris.withAppendedId(Events.CONTENT_URI, old.id), f.account), null, null))
+        repeat(2) {
+            assertTrue(f.calendar.hasMovedLinkedRows())
+            assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, destination))
+            assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+            assertTrue(liveServerItems(remote).isEmpty())
+            assertTrue(linkedOps(f).isEmpty())
+            assertEquals("Workshop", localRows(f.calendar).single().title)
+            assertEquals("Moved on device", localRows(destination).single().title)
+        }
+        assertEquals(1, context.contentResolver.delete(ContentUris.withAppendedId(Events.CONTENT_URI, moved), null, null))
+        assertFalse(f.calendar.hasMovedLinkedRows())
+    }
+
     @Test fun aLinkedEditWhoseTransactionAnswerIsLostKeepsItsOperationAndProviderBytes() {
         val f = linkedCalendar("linked-retry")
         val id = localRows(f.calendar).single().id

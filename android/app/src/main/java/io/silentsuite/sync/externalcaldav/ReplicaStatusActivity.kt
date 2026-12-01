@@ -82,8 +82,9 @@ class ReplicaStatusActivity : BaseActivity() {
                 val lines = mutableListOf<Line>()
                 if (info != null) for (uid in journal.keys("drafts")) {
                     val draft = journal.draft(uid) ?: continue
-                    val provider = draft.target?.let(journal::record)?.let { ExternalCalDavWire.readReplicaRecord(info, it) }
-                        as? ExternalCalDavWire.Record.Event
+                    val provider = draft.target?.let(journal::record)?.let {
+                        ExternalCalDavWire.readReplicaRecord(info, it) as? ExternalCalDavWire.Record.Event
+                    }
                     val detail = listOfNotNull(
                         if (draft.deletions.isNotEmpty()) getString(R.string.linked_delete) else null,
                         provider?.takeIf { it.meta["visibility"] == "live" }?.let {
