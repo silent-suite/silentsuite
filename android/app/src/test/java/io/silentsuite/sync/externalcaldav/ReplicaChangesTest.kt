@@ -17,6 +17,21 @@ class ReplicaChangesTest {
         assertTrue(runCatching { ReplicaChanges.edit(provider, rendered, rendered.replace("COUNT=3", "COUNT=2")) }.isFailure)
     }
 
+    @Test fun clearingTheNativeDirtyFlagKeepsTheDeviceSnapshotEquivalentUntilEventDataChanges() {
+        val dirty = listOf("BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:client (calendar.app,",
+            " another.app)", "BEGIN:VEVENT", "UID:example", "DTSTAMP:20300301T100000Z",
+            "DTSTART:20300301T120000Z", "SUMMARY:First proposal", "BEGIN:VALARM",
+            "ACTION:DISPLAY", "TRIGGER:-PT15M", "DESCRIPTION:Reminder", "END:VALARM",
+            "END:VEVENT", "END:VCALENDAR").joinToString("\r\n", postfix = "\r\n")
+        val clean = dirty.replace("client (calendar.app,\r\n another.app)", "client")
+            .replace("DTSTAMP:20300301T100000Z", "DTSTAMP:20300301T100001Z")
+
+        assertTrue(ReplicaChanges.sameDeviceSnapshot(dirty, clean))
+        assertFalse(ReplicaChanges.sameDeviceSnapshot(dirty, clean.replace("First proposal", "Newer device edit")))
+        assertFalse(ReplicaChanges.sameDeviceSnapshot(dirty, clean.replace("-PT15M", "-PT30M")))
+        assertFalse(ReplicaChanges.sameDeviceSnapshot(dirty, clean.replace("DTSTART:", "DTSTART;VALUE=DATE-TIME:")))
+    }
+
     @Test fun schedulingAndChangesToTwoComponentsAreHeld() {
         val meeting = fixture("scheduling-event.ics")
         assertTrue(ReplicaChanges.scheduling(meeting))

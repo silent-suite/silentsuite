@@ -101,15 +101,19 @@ internal object ReplicaChanges {
         return edits.singleOrNull()
     }
 
-    // CalendarProvider serializes a fresh VEVENT DTSTAMP on every read. Compare the rest
-    // of the device snapshot, including parameters the operation writer cannot represent.
+    // Event.write generates a VEVENT timestamp and a calendar PRODID containing the
+    // CalendarProvider mutator packages. The provider clears those packages with DIRTY.
     fun sameDeviceSnapshot(a: String, b: String): Boolean {
         fun stable(text: String): List<String> {
-            var component = ""
-            return unfold(text).lineSequence().filter { line ->
-                if (line.startsWith("BEGIN:")) component = line.substringAfter(':')
-                if (line.startsWith("END:")) component = ""
-                component != "VEVENT" || !line.startsWith("DTSTAMP:")
+            val components = ArrayDeque<String>()
+            return unfold(text).lineSequence().map { line ->
+                if (line.startsWith("BEGIN:")) components.addLast(line.substringAfter(':'))
+                if (line.startsWith("END:")) components.removeLastOrNull()
+                when {
+                    components.size == 1 && components.last() == "VCALENDAR" && line.startsWith("PRODID:") -> "PRODID:"
+                    components.lastOrNull() == "VEVENT" && line.startsWith("DTSTAMP:") -> "DTSTAMP:"
+                    else -> line
+                }
             }.toList()
         }
         return stable(a) == stable(b)
