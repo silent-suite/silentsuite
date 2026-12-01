@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from ipaddress import ip_address
+from urllib.parse import quote
 
 from appdirs import user_data_dir
 
@@ -771,6 +772,11 @@ def local_base_url(host: str | None = None) -> str:
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     return f"{dav_scheme()}://{host}:{LISTEN_PORT}"
+
+
+def account_dav_url(base_url: str, username: str) -> str:
+    """Append the account identifier as one DAV URL path segment."""
+    return f"{base_url.rstrip('/')}/{quote(username, safe='@+')}/"
 
 
 def validate_ssl_config() -> None:
