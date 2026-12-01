@@ -229,6 +229,16 @@ class LocalCalendar private constructor(
     // survives that move. An ordinary calendar must never serialize it into an unrelated item.
     private val nativeOrigin get() = "(${LocalEvent.COLUMN_LINKED_ORIGIN} IS NULL OR ${LocalEvent.COLUMN_LINKED_ORIGIN} NOT LIKE 'linked-v1:%')"
 
+    // A row moved in place still carries its source collection's marker. Its new
+    // calendar does not own it, even when the destination is another linked calendar.
+    internal fun linkedMasters() = queryEvents(
+        "${Events.ORIGINAL_ID} IS NULL AND ($nativeOrigin OR ${LocalEvent.COLUMN_LINKED_ORIGIN}=?)",
+        arrayOf("linked-v1:$name"))
+
+    internal fun hasMovedLinkedRows(): Boolean = provider.query(eventsSyncURI(), arrayOf(Events._ID),
+        "${LocalEvent.COLUMN_LINKED_ORIGIN}=? AND ${Events.CALENDAR_ID}!=? AND ${Events.DELETED}=0 AND ${Events.ORIGINAL_ID} IS NULL",
+        arrayOf("linked-v1:$name", id.toString()), null)?.use { it.moveToFirst() } == true
+
     override fun findDeleted() =
             queryEvents("$nativeOrigin AND ${Events.DELETED}!=0 AND ${Events.ORIGINAL_ID} IS NULL", null)
 
@@ -256,8 +266,11 @@ class LocalCalendar private constructor(
     override fun findByUid(uid: String): LocalEvent?
         = queryEvents(COLUMN_UID + " =? ", arrayOf(uid)).firstOrNull()
 
-    override fun findByFilename(filename: String): LocalEvent?
-        = queryEvents(Events._SYNC_ID + " =? ", arrayOf(filename)).firstOrNull()
+    override fun findByFilename(filename: String): LocalEvent? {
+        val own = if (linked) "($nativeOrigin OR ${LocalEvent.COLUMN_LINKED_ORIGIN}=?)" else nativeOrigin
+        val args = if (linked) arrayOf(filename, "linked-v1:$name") else arrayOf(filename)
+        return queryEvents("${Events._SYNC_ID}=? AND $own", args).firstOrNull()
+    }
 
     fun processDirtyExceptions() {
         // process deleted exceptions

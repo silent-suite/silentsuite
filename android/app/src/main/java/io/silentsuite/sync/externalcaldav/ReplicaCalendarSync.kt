@@ -82,7 +82,7 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
 
         for (uid in journal.attachedDrafts()) guard.write(cache) { restoreDraftRow(uid) }
         // The CalendarProvider may have unreported changes even when the SDK cursor didn't move.
-        val local = calendar.queryEvents("${Events.ORIGINAL_ID} IS NULL")
+        val local = calendar.linkedMasters()
         for (row in local) {
             val id = requireNotNull(row.id)
             if (calendar.hasPendingUpload(id) && journal.editAt(id) == null)

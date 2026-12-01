@@ -139,7 +139,9 @@ class ReplicaStatusActivity : BaseActivity() {
                     try {
                         LocalCalendar.findByName(account, client, LocalCalendar.Factory, collection)?.let { calendar ->
                             name = calendar.displayName ?: name
-                            for (row in calendar.queryEvents("${CalendarContract.Events.ORIGINAL_ID} IS NULL")) {
+                            if (calendar.hasMovedLinkedRows())
+                                lines += Line("moved", getString(R.string.linked_move_detail))
+                            for (row in calendar.linkedMasters()) {
                                 val id = requireNotNull(row.id)
                                 if (calendar.hasPendingUpload(id) && journal.editAt(id) == null)
                                     lines += Line(journal.marker("row-$id") ?: "device-pending", row.event?.summary.orEmpty())
@@ -201,6 +203,7 @@ class ReplicaStatusActivity : BaseActivity() {
         "denied" -> R.string.linked_denied
         "needs-confirmation" -> R.string.linked_needs_confirmation
         "unsupported" -> R.string.linked_unsupported
+        "moved" -> R.string.linked_move
         "confirmed", "no-change" -> R.string.linked_confirmed
         else -> R.string.linked_paused
     })
