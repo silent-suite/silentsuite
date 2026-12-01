@@ -13,6 +13,7 @@ import {
   reconcileAnonymousPaymentSessionRecovery,
 } from '@/app/lib/billing-v2'
 import StripePaymentForm from '@/app/components/stripe-payment-form'
+import { referralBenefitCopy } from '@/app/lib/annual-offer-presentation'
 import { AnnualTermsSummary, annualCardSubmitLabel } from '../components/annual-confirmation-summary'
 import { retireSignupPaymentCheckpoints } from '../use-signup-navigation'
 import { PaymentBackModal } from '../components/payment-back-modal'
@@ -396,6 +397,7 @@ export default function PendingPaymentRecovery({ onReleased }: { onReleased?: ()
     return <div className="space-y-3">
       {payable && <div className="space-y-4">
         <AnnualTermsSummary disclosure={payable.disclosure} />
+        {payable.referralDays === 30 && <p className="text-sm">{referralBenefitCopy(payable)}</p>}
         {payable.provider === 'stripe' && payable.clientSecret
           ? <StripePaymentForm key={payable.providerObjectId} clientSecret={payable.clientSecret} mode={payable.disclosure.kind === 'card_trial' ? 'setup' : 'payment'} submitLabel={annualCardSubmitLabel(payable.disclosure)} selectedInterval="annual" onSuccess={() => { setPayable(undefined); void loadCurrentFlow() }} />
           : payable.checkoutUrl && <a href={payable.checkoutUrl} onClick={() => saveSignupStateForRedirect('annual')} className="block rounded-md border p-3 text-center">Continue this cryptocurrency payment</a>}
