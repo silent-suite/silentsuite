@@ -58,7 +58,9 @@ def assert_files_sealed(root, keyring):
     files = [p for p in root.rglob("*") if p.is_file()]
     assert files
     for p in files:
-        artifact = str(p.relative_to(root)).encode() + p.read_bytes()
+        # Windows can refuse a read on the locked byte beyond EOF in an empty lock file.
+        contents = p.read_bytes() if p.stat().st_size else b""
+        artifact = str(p.relative_to(root)).encode() + contents
         assert all(needle not in artifact for needle in needles)
 
 
@@ -116,10 +118,13 @@ def test_wal_and_sqlite_backup_only_contain_sealed_rows(tmp_path, keyring):
             journal.put(NAMESPACE, HREF + "2", BODY)
             journal.delete(NAMESPACE, HREF)
             assert journal.enumerate(NAMESPACE) == ((HREF + "2", BODY),)
-        assert list(tmp_path.rglob("*-wal"))
+            # Closing the writer can checkpoint and unlink the WAL. Keep its actual frames for inspection.
+            wal = db.with_name(db.name + "-wal")
+            assert wal.stat().st_size > 32  # SQLite WAL header, followed by at least one frame.
+            shutil.copyfile(wal, tmp_path / "synthetic.wal")
         with closing(sqlite3.connect(tmp_path / "synthetic.backup")) as backup:
             observer.backup(backup)
-        assert_files_sealed(tmp_path, keyring)
+    assert_files_sealed(tmp_path, keyring)
 
 
 def test_account_setup_lock_scopes_duplicate_admission(tmp_path):

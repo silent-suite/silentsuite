@@ -21,7 +21,7 @@ from uuid import UUID
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .config import SettingsLockError, exclusive_settings_lock
+from . import config
 
 _VERSION = b"SilentSuite.external-host.v1\0"
 _VALUE_LIMIT = 8 * 1024 * 1024
@@ -142,8 +142,8 @@ def _lock(path: Path):
         with _storage_errors():
             path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
             try:
-                stack.enter_context(exclusive_settings_lock(str(path), timeout=0))
-            except SettingsLockError:
+                stack.enter_context(config.exclusive_settings_lock(str(path), timeout=0))
+            except config.SettingsLockError:
                 raise StoreBusy("Local host journal is busy") from None
         yield
 
