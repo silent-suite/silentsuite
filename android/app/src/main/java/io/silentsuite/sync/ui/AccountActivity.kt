@@ -1594,9 +1594,12 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             // Display only: a collection another client wrote with metadata this client cannot
             // decode is left off the card instead of failing the whole dashboard load.
             synchronized(etebaseLocalCache) {
-                return etebaseLocalCache.decodableCollectionList(colMgr, strType) { _, error ->
-                    // The binding's message can quote a decrypted value; log only the exception class.
-                    Logger.log.warning("Skipping a collection that could not be decoded: ${error.javaClass.name}")
+                val types = if (type == CollectionInfo.Type.CALENDAR)
+                    listOf(strType, io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE) else listOf(strType)
+                return types.flatMap { collectionType ->
+                    etebaseLocalCache.decodableCollectionList(colMgr, collectionType) { _, error ->
+                        Logger.log.warning("Skipping a collection that could not be decoded: ${error.javaClass.name}")
+                    }
                 }
                     .map {
                         val meta = it.meta
@@ -1606,7 +1609,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
                         val color = LocalCalendar.parseColorOrNull(meta.color)
                         // Notebooks created by other clients may carry no name; the row falls back to the uid.
-                        val displayName = if (type == CollectionInfo.Type.NOTES) meta.name.orEmpty() else meta.name!!
+                        val displayName = meta.name.orEmpty()
                         CollectionListItemInfo(it.col.uid, type, displayName, meta.description
                                 ?: "", color, isReadOnly, isAdmin)
                     }

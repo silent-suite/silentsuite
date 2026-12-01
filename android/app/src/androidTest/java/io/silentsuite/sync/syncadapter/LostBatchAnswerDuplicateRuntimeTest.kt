@@ -29,6 +29,9 @@ import io.silentsuite.sync.App
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.EtebaseLocalCache
 import io.silentsuite.sync.HttpClient
+import io.silentsuite.sync.externalcaldav.ExternalCalDavWire
+import io.silentsuite.sync.externalcaldav.ReplicaJournal
+import io.silentsuite.sync.externalcaldav.ReplicaWriter
 import io.silentsuite.sync.notes.FakeEtebaseServer
 import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.ui.ExactAccountIdentity
@@ -208,6 +211,123 @@ class LostBatchAnswerDuplicateRuntimeTest {
             assertEquals(before, localRows(restored).single())
         }
         assertFalse(type in Constants.COLLECTION_TYPES)
+    }
+
+    private data class LinkedFixture(val account: Account, val calendar: LocalCalendar, val remote: Collection,
+        val header: ExternalCalDavWire.ReplicaHeader, val item: com.etebase.client.Item, val frame: ByteArray)
+
+    private fun linkedCalendar(generation: String, meeting: Boolean = false): LinkedFixture {
+        val account = newAccount(generation)
+        val manager = server.collectionManager
+        val remote = manager.create(ExternalCalDavWire.COLLECTION_TYPE, ItemMetadata().apply { name = "Work" }, "")
+        val items = manager.getItemManager(remote)
+        val control = items.create(ItemMetadata(), "")
+        val connection = java.util.UUID.randomUUID().toString()
+        val header = ExternalCalDavWire.ReplicaHeader(connection, control.uid)
+        remote.setContent(ReplicaWriter.json(mapOf("v" to 1, "connectionId" to connection, "controlUid" to control.uid)))
+        manager.upload(remote)
+        fake.setMembers(remote.uid, listOf(AccountSettings(context, account).username() to 1L))
+        val shared = mapOf("v" to 1, "connectionId" to connection, "epoch" to 1)
+        val caps = listOf("read", "create", "update", "delete").associateWith { true }
+        val ctl = shared + mapOf("capabilities" to caps, "ownerHostId" to java.util.UUID.randomUUID().toString(),
+            "sourceKey" to "a".repeat(64), "state" to "active", "lastConfirmedExchange" to null)
+        control.setContent(ReplicaWriter.frame(header, control.uid, shared + ("externalKind" to "control"),
+            ReplicaWriter.json(ctl).toByteArray()))
+        val item = items.create(ItemMetadata(), "")
+        val raw = listOf("BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:synthetic", "X-PROVIDER:preserve",
+            "BEGIN:VEVENT", "UID:event@example.invalid", "DTSTART:20300301T120000Z", "DTEND:20300301T130000Z",
+            "DTSTAMP:20300301T100000Z", "SUMMARY:Workshop") +
+            (if (meeting) listOf("ORGANIZER:mailto:owner@example.invalid", "ATTENDEE:mailto:guest@example.invalid") else emptyList()) +
+            listOf("END:VEVENT", "END:VCALENDAR")
+        val frame = ReplicaWriter.frame(header, item.uid, shared + mapOf("externalKind" to "event",
+            "capabilities" to caps, "visibility" to "live", "providerVersion" to java.util.UUID.randomUUID().toString()),
+            raw.joinToString("\r\n", postfix = "\r\n").toByteArray())
+        item.setContent(frame)
+        items.transaction(arrayOf(control, item))
+        val settings = AccountSettings(context, account)
+        HttpClient.Builder(context, settings).setForeground(false).build().use {
+            CollectionListRefresh.run(context, account, settings, it.okHttpClient, true, generation)
+        }
+        updateLocalCalendars(context, checkNotNull(provider), account, settings)
+        val local = requireNotNull(LocalCalendar.findByName(account, checkNotNull(provider), LocalCalendar.Factory, remote.uid))
+        assertTrue(local.linked)
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(account, local))
+        assertEquals(listOf("Workshop"), localRows(local).map { it.title })
+        return LinkedFixture(account, local, remote, header, item, frame)
+    }
+
+    private fun linkedOps(f: LinkedFixture): List<ExternalCalDavWire.Record.Operation> {
+        val items = server.collectionManager.getItemManager(f.remote)
+        return fake.itemUids(f.remote.uid).mapNotNull { ExternalCalDavWire.readReplicaRecord(f.header,
+            items.fetch(it)) as? ExternalCalDavWire.Record.Operation }
+    }
+
+    @Test fun aLinkedEditWhoseTransactionAnswerIsLostKeepsItsOperationAndProviderBytes() {
+        val f = linkedCalendar("linked-retry")
+        val id = localRows(f.calendar).single().id
+        assertEquals(1, editAsCalendarApp(id, "New title"))
+        fake.loseAnswer("POST", Regex("collection/${f.remote.uid}/item/transaction/"))
+        assertEquals(SyncManager.ProviderOutcome.FAILURE, sync(f.account, f.calendar))
+        val op = linkedOps(f).single()
+        assertEquals("queued", op.body["state"])
+        assertEquals(listOf(mapOf("field" to "SUMMARY", "before" to "Workshop", "after" to "New title")), op.body["changes"])
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        assertEquals(op.uid, linkedOps(f).single().uid)
+        val items = server.collectionManager.getItemManager(f.remote)
+        org.junit.Assert.assertArrayEquals(f.frame, items.fetch(f.item.uid).content)
+        assertEquals("New title", localRows(f.calendar).single().title)
+    }
+
+    @Test fun aLinkedDeleteWaitsForConfirmationAndASchedulingObjectCannotQueueADelete() {
+        for (meeting in listOf(false, true)) {
+            val gen = "linked-delete-$meeting"
+            val f = linkedCalendar(gen, meeting)
+            val row = localRows(f.calendar).single()
+            assertEquals(1, context.contentResolver.delete(ContentUris.withAppendedId(Events.CONTENT_URI, row.id), null, null))
+            assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+            val items = server.collectionManager.getItemManager(f.remote)
+            if (meeting) assertTrue(linkedOps(f).isEmpty())
+            else {
+                val op = linkedOps(f).single()
+                assertEquals("needs-confirmation", op.body["state"])
+                val cache = EtebaseLocalCache.getInstance(context, f.account.name)
+                ReplicaJournal(cache.replicaJournalFile(fake.baseUrl.toHttpUrl().toString(), gen, f.remote.uid), items).use {
+                    assertTrue(it.statusIf(op.uid, "needs-confirmation", "confirm-requested"))
+                }
+                assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+                assertEquals("queued", linkedOps(f).single().body["state"])
+            }
+            org.junit.Assert.assertArrayEquals(f.frame, items.fetch(f.item.uid).content)
+        }
+    }
+
+    @Test fun aNativeInsertNeedsConfirmationAndARevokedCreatePermissionKeepsItsDraft() {
+        val gen = "linked-native-insert"
+        val f = linkedCalendar(gen)
+        val row = insertAsCalendarApp(f.calendar, "Local proposal")
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        val op = linkedOps(f).single()
+        assertEquals("create", op.body["action"])
+        assertEquals("needs-confirmation", op.body["state"])
+        val items = server.collectionManager.getItemManager(f.remote)
+        val target = op.body["eventUid"] as String
+        val placeholder = ExternalCalDavWire.readReplicaRecord(f.header, items.fetch(target)) as ExternalCalDavWire.Record.Event
+        assertEquals("pending", placeholder.meta["visibility"])
+        assertTrue(placeholder.body.isEmpty())
+        val ctl = items.fetch(f.header.controlUid)
+        val control = ExternalCalDavWire.readReplicaRecord(f.header, ctl) as ExternalCalDavWire.Record.Control
+        val reduced = mapOf("read" to true, "create" to false, "update" to false, "delete" to false)
+        ctl.setContent(ReplicaWriter.frame(f.header, ctl.uid, control.meta,
+            ReplicaWriter.json(control.body + ("capabilities" to reduced)).toByteArray()))
+        items.transaction(arrayOf(ctl))
+        val cache = EtebaseLocalCache.getInstance(context, f.account.name)
+        val file = cache.replicaJournalFile(fake.baseUrl.toHttpUrl().toString(), gen, f.remote.uid)
+        ReplicaJournal(file, items).use { assertTrue(it.statusIf(op.uid, "needs-confirmation", "confirm-requested")) }
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        assertEquals("needs-confirmation", linkedOps(f).single().body["state"])
+        ReplicaJournal(file, items).use { assertEquals("denied", it.edit(op.uid)?.status) }
+        assertEquals("Local proposal", localRows(f.calendar).single { it.id == row }.title)
+        org.junit.Assert.assertArrayEquals(f.frame, items.fetch(f.item.uid).content)
     }
 
     /** CONTROL: a creation whose answer arrives makes one server item and one local event, stable on resync. */

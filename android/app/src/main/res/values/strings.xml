@@ -1053,4 +1053,24 @@
     <string name="widget_month_preview_thu" translatable="false">T</string>
     <string name="widget_month_preview_fri" translatable="false">F</string>
     <string name="widget_month_preview_sat" translatable="false">S</string>
+    <string name="linked_calendar">Linked calendar</string>
+    <string name="linked_active">Connected work calendar</string>
+    <string name="linked_device_pending">Saved on this device</string>
+    <string name="linked_provider_pending">Waiting for the calendar provider</string>
+    <string name="linked_paused">Calendar connection paused</string>
+    <string name="linked_conflict">The provider and device versions differ</string>
+    <string name="linked_denied">The calendar provider does not allow this change</string>
+    <string name="linked_needs_confirmation">Review this change before sending it to the provider</string>
+    <string name="linked_unsupported">This change cannot be sent safely. Your edit is on this device.</string>
+    <string name="linked_confirmed">Confirmed</string>
+    <string name="linked_previous_proposal">Previous proposal</string>
+    <string name="linked_keep_provider">Keep provider version</string>
+    <string name="linked_apply_mine">Apply my changes to this version</string>
+    <string name="linked_confirm">Confirm this change</string>
+    <string name="linked_create">Create event</string>
+    <string name="linked_update">Update event</string>
+    <string name="linked_delete">Delete event</string>
+    <string name="linked_refresh">Refresh status</string>
+    <string name="linked_provider_version">Provider version\n%1$s</string>
+    <string name="linked_device_version">Device proposal\n%1$s</string>
 </resources>

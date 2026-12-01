@@ -131,7 +131,7 @@ internal object ExternalCalDavWire {
     }
 
     /** A fold can split a UTF-8 character, so remove folds at the byte boundary. */
-    private fun decodeUnfoldedCalendar(bytes: ByteArray): String {
+    internal fun calendarText(bytes: ByteArray): String {
         var unfolded: ByteArray? = null
         var start = 0
         var length = 0
@@ -152,7 +152,7 @@ internal object ExternalCalDavWire {
     /** Check component framing while keeping the original octets for the fidelity parser. */
     private fun calendarEnvelope(bytes: ByteArray, createUid: String? = null) {
         val root = if (createUid == null) "VCALENDAR" else "VEVENT"
-        val lines = decodeUnfoldedCalendar(bytes).replace("\r\n", "\n").removeSuffix("\n").splitToSequence('\n')
+        val lines = calendarText(bytes).replace("\r\n", "\n").removeSuffix("\n").splitToSequence('\n')
         val stack = mutableListOf<String>()
         val createFields = mutableSetOf<String>()
         var events = 0

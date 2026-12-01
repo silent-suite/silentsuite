@@ -31,6 +31,13 @@ class EtebaseLocalCache private constructor(context: Context, username: String) 
      */
     private val pendingCreatesDir: File = File(File(context.noBackupFilesDir, PENDING_CREATES), sha256Hex(username))
 
+    internal fun replicaJournalFile(server: String, generation: String?, collection: String): File {
+        require(isUid(collection))
+        val directory = File(pendingCreatesDir, "linked/" + sha256Hex(server + "\u0000" + generation.orEmpty()))
+        check(directory.mkdirs() || directory.isDirectory)
+        return File(directory, "$collection.db")
+    }
+
     private fun getCollectionItemsDir(colUid: String): File {
         val colsDir = File(filesDir, "cols")
         val colDir = File(colsDir, colUid)

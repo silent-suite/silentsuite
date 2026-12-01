@@ -52,6 +52,18 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         return Constants.NOTIFICATION_CALENDAR_SYNC
     }
 
+    override fun specializedSync(): ProviderOutcome? {
+        val type = io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE
+        if (!localCalendar().linked && cachedCollection.collectionType == Constants.ETEBASE_TYPE_CALENDAR) return null
+        if (!localCalendar().linked || cachedCollection.collectionType != type) return ProviderOutcome.SKIPPED
+        val guard = SyncRunGuard(context, account, accountCreationId) { !Thread.currentThread().isInterrupted }
+        val file = etebaseLocalCache.replicaJournalFile(remote.toString(), accountCreationId, cachedCollection.col.uid)
+        return io.silentsuite.sync.externalcaldav.ReplicaJournal(file, itemMgr).use { journal ->
+            io.silentsuite.sync.externalcaldav.ReplicaCalendarSync(localCalendar(), colMgr, itemMgr,
+                journal, settings.username(), etebase.invitationManager, guard, etebaseLocalCache).run()
+        }
+    }
+
     /** Whether this calendar is the active Birthdays calendar, as read afresh in [prepare]. */
     private var birthdaysActive = false
 
