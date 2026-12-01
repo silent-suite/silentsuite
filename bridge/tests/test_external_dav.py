@@ -82,12 +82,15 @@ def test_previously_advertised_uid_becoming_opaque_never_reports_a_delete(linked
     report = world.request("REPORT", COL, SYNC_REPORT.replace(b"{token}", b""))
     assert report.status == 207
     token = ET.fromstring(report.body).findtext(DAV + "sync-token").encode()
+    ledger = models.ExternalDavToken.select().order_by(models.ExternalDavToken.id).dicts()
+    advertised = list(ledger)
+    assert [row["token"].encode() for row in advertised] == [token]
     assert world.request("GET", COL + opaque_dav_href("future-record", ".ics")).status == 404
     snap.records.pop("event")
     assert world.request("GET", HREF).status == 503
     for previous in (b"", token):
         assert world.request("REPORT", COL, SYNC_REPORT.replace(b"{token}", previous)).status == 503
-    assert models.ExternalDavToken.select().count() == 1
+        assert list(ledger.clone()) == advertised
     replica.prepare_operation.assert_not_called()
 
 
