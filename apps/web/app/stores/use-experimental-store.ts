@@ -9,7 +9,8 @@ const PLANNING_DISPOSITION_STORAGE_KEY = 'silentsuite-experimental-planning-disp
 export type PlanningDisposition = 'label' | 'complete' | 'delete'
 const PLANNING_DISPOSITIONS: readonly PlanningDisposition[] = ['label', 'complete', 'delete']
 const PLANNING_DURATION_STORAGE_KEY = 'silentsuite-experimental-planning-duration-v1'
-const CONTACTS_MAP_STORAGE_KEY = 'silentsuite-experimental-contacts-map-v1'
+/** One key per account fingerprint, so a change for one account never rewrites another's. Absent means off. */
+const CONTACTS_MAP_KEY_PREFIX = 'silentsuite-experimental-contacts-map-v1:'
 
 /** Contacts map: off, countries only, or countries and cities (a second opt-in). */
 export type ContactsMapMode = 'off' | 'countries' | 'cities'
@@ -91,20 +92,32 @@ function readDurations(): Record<string, number> {
   return result
 }
 
+function asContactsMapMode(value: string | null): StoredContactsMapMode | null {
+  // Anything unrecognised reads as off, so it can never opt someone in to cities.
+  return STORED_CONTACTS_MAP_MODES.includes(value as StoredContactsMapMode) ? value as StoredContactsMapMode : null
+}
+
 function readContactsMapModes(): Record<string, StoredContactsMapMode> {
   const result: Record<string, StoredContactsMapMode> = {}
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(CONTACTS_MAP_STORAGE_KEY) ?? 'null')
-    if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
-      for (const [account, value] of Object.entries(stored)) {
-        // Anything unrecognised reads as off, so it can never opt someone in to cities.
-        if (account && STORED_CONTACTS_MAP_MODES.includes(value as StoredContactsMapMode)) result[account] = value as StoredContactsMapMode
-      }
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (!key?.startsWith(CONTACTS_MAP_KEY_PREFIX)) continue
+      const account = key.slice(CONTACTS_MAP_KEY_PREFIX.length)
+      const mode = asContactsMapMode(localStorage.getItem(key))
+      if (account && mode) result[account] = mode
     }
   } catch {
-    // Unavailable or malformed storage keeps the map off.
+    // Unavailable storage keeps the map off.
   }
   return result
+}
+
+function withContactsMapMode(modes: Record<string, StoredContactsMapMode>, account: string, mode: StoredContactsMapMode | null) {
+  const next = { ...modes }
+  if (mode) next[account] = mode
+  else delete next[account]
+  return next
 }
 
 function updateAccounts(current: string[], accountFingerprint: string, enabled: boolean): string[] {
@@ -133,9 +146,14 @@ export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
       planningDurations: readDurations(),
       contactsMapModes: readContactsMapModes(),
     })
-    // Another tab's contacts map change reaches this one, so a revoked city choice is not kept in an open view.
+    // Another tab's contacts map change reaches this one for that account only, so a revoked city choice
+    // is not kept in an open view.
     window.addEventListener('storage', (event) => {
-      if (event.key === CONTACTS_MAP_STORAGE_KEY || event.key === null) set({ contactsMapModes: readContactsMapModes() })
+      if (event.key === null) set({ contactsMapModes: readContactsMapModes() })
+      else if (event.key.startsWith(CONTACTS_MAP_KEY_PREFIX) && event.key.length > CONTACTS_MAP_KEY_PREFIX.length) {
+        const account = event.key.slice(CONTACTS_MAP_KEY_PREFIX.length)
+        set({ contactsMapModes: withContactsMapMode(get().contactsMapModes, account, asContactsMapMode(event.newValue)) })
+      }
     })
   },
   setNotesEnabled: (accountFingerprint, enabled) => {
@@ -171,13 +189,11 @@ export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
   },
   setContactsMapMode: (accountFingerprint, mode) => {
     if (!accountFingerprint || !get().hydrated || (mode !== 'off' && !STORED_CONTACTS_MAP_MODES.includes(mode))) return
-    // Start from what is stored, not this tab's copy, so a stale tab never restores another account's revoked choice.
-    const contactsMapModes = readContactsMapModes()
-    if (mode === 'off') delete contactsMapModes[accountFingerprint]
-    else contactsMapModes[accountFingerprint] = mode
-    // One write for both choices: a failure leaves the stored and in-memory modes as they were.
-    localStorage.setItem(CONTACTS_MAP_STORAGE_KEY, JSON.stringify(contactsMapModes))
-    set({ contactsMapModes })
+    // One write to this account's own key covers both choices; a failure leaves the stored and in-memory modes as they were.
+    const key = CONTACTS_MAP_KEY_PREFIX + accountFingerprint
+    if (mode === 'off') localStorage.removeItem(key)
+    else localStorage.setItem(key, mode)
+    set({ contactsMapModes: withContactsMapMode(get().contactsMapModes, accountFingerprint, mode === 'off' ? null : mode) })
   },
 }))
 

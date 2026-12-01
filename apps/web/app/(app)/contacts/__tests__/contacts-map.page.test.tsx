@@ -89,6 +89,54 @@ const listButton = () => screen.getByRole('button', { name: 'List' })
 const countryTable = () => screen.getByRole('table', { name: 'Contacts by country' })
 const rowsOf = (table: HTMLElement) => within(table).getAllByRole('row').slice(1).map((row) => row.textContent)
 
+const RESOURCE_ATTRIBUTES = new Set(['src', 'href', 'xlink:href', 'srcset', 'poster', 'data', 'action', 'formaction', 'background'])
+type Seen = { tag: string; name: string; value: string }
+
+/**
+ * Records every element and attribute value that appears in the document while it runs: added and removed
+ * subtrees (as they were when the change happened) and attribute values before and after each change, so
+ * something added and removed again in one turn still shows up.
+ */
+function watchDom() {
+  const values: Seen[] = []
+  const styles: string[] = []
+  const elementsOf = (node: Node) => (node instanceof Element ? [node, ...node.querySelectorAll('*')] : [])
+  const scan = (node: Node) => {
+    for (const el of elementsOf(node)) {
+      if (el.tagName.toLowerCase() === 'style') styles.push(el.outerHTML)
+      for (const attr of el.attributes) values.push({ tag: el.tagName.toLowerCase(), name: attr.name, value: attr.value })
+    }
+  }
+  const handle = (mutations: MutationRecord[]) => {
+    for (const mutation of mutations) {
+      mutation.addedNodes.forEach(scan)
+      mutation.removedNodes.forEach(scan)
+      if (mutation.type === 'attributes' && mutation.target instanceof Element) {
+        const tag = mutation.target.tagName.toLowerCase()
+        const name = mutation.attributeName!
+        if (mutation.oldValue !== null) values.push({ tag, name, value: mutation.oldValue })
+        values.push({ tag, name, value: mutation.target.getAttribute(name) ?? '' })
+      }
+    }
+  }
+  const observer = new MutationObserver(handle)
+  observer.observe(document, { subtree: true, childList: true, attributes: true, attributeOldValue: true })
+  return {
+    async stop() {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      handle(observer.takeRecords())
+      observer.disconnect()
+      return {
+        styles,
+        resources: values.filter(({ name }) => RESOURCE_ATTRIBUTES.has(name)),
+        // Inline icons carry the SVG namespace; it is an identifier, not a request.
+        suspicious: values.filter(({ name, value }) => !(name === 'xmlns' && value === 'http://www.w3.org/2000/svg')
+          && /https?:|\/\/|url\(|MARKER/i.test(value)),
+      }
+    },
+  }
+}
+
 async function openMap() {
   fireEvent.click(mapButton())
   await screen.findByRole('table', { name: 'Contacts by country' })
@@ -164,41 +212,38 @@ describe('contacts map on the Contacts page', () => {
     vi.stubGlobal('EventSource', record('EventSource'))
     vi.spyOn(XMLHttpRequest.prototype, 'open').mockImplementation(record('xhr'))
     Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: record('beacon') })
-    // Every attribute as it appears, with its element and name, so a resource added and removed again still counts.
-    const RESOURCE_ATTRIBUTES = new Set(['src', 'href', 'xlink:href', 'srcset', 'poster', 'data', 'action', 'formaction', 'background'])
-    const added: Array<{ tag: string; name: string; value: string }> = []
-    const styles: string[] = []
-    const note = (el: Element, name: string) => added.push({ tag: el.tagName.toLowerCase(), name, value: el.getAttribute(name) ?? '' })
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        for (const node of mutation.addedNodes) {
-          if (node instanceof Element) for (const el of [node, ...node.querySelectorAll('*')]) {
-            if (el.tagName.toLowerCase() === 'style') styles.push(el.outerHTML)
-            for (const attr of el.attributes) note(el, attr.name)
-          }
-        }
-        if (mutation.type === 'attributes' && mutation.target instanceof Element) note(mutation.target, mutation.attributeName!)
-      }
-    })
-    observer.observe(document, { subtree: true, childList: true, attributes: true })
+    const dom = watchDom()
 
     setMode('account-a', 'countries')
     renderWithIntl(<ContactsPage />)
     await openMap()
     setMode('account-a', 'cities')
     await screen.findByRole('table', { name: 'Contacts by city' })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    observer.disconnect()
+    const seen = await dom.stop()
 
     expect(calls).toEqual([])
-    expect(styles).toEqual([])
-    expect(added.filter(({ name }) => RESOURCE_ATTRIBUTES.has(name))).toEqual([])
-    for (const { tag, name, value } of added) {
-      // Inline icons carry the SVG namespace; it is an identifier, not a request.
-      if (name === 'xmlns' && value === 'http://www.w3.org/2000/svg') continue
-      expect(value, `${tag}[${name}]`).not.toMatch(/https?:|\/\/|url\(|MARKER/i)
-    }
+    expect(seen.styles).toEqual([])
+    expect(seen.resources).toEqual([])
+    expect(seen.suspicious).toEqual([])
     expect(document.querySelectorAll('img, script[src], link[href], image, use').length).toBe(0)
+  })
+
+  it('has a DOM watcher that also sees transient resources, removed subtrees and old attribute values', async () => {
+    const dom = watchDom()
+    const wrapper = document.createElement('div')
+    wrapper.innerHTML = '<span><img src="/unexpected.png"></span>'
+    document.body.appendChild(wrapper)
+    wrapper.querySelector('img')!.remove()
+    document.body.setAttribute('title', 'MARKER-TRANSIENT')
+    document.body.removeAttribute('title')
+    const style = document.createElement('style')
+    document.head.appendChild(style)
+    style.remove()
+    wrapper.remove()
+    const seen = await dom.stop()
+    expect(seen.resources).toContainEqual({ tag: 'img', name: 'src', value: '/unexpected.png' })
+    expect(seen.suspicious).toContainEqual({ tag: 'body', name: 'title', value: 'MARKER-TRANSIENT' })
+    expect(seen.styles).toEqual(['<style></style>', '<style></style>'])
   })
 
   it('opens each account on the list and never carries an open map across accounts', async () => {

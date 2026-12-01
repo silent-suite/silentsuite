@@ -125,7 +125,7 @@ describe('experimental preferences', () => {
 })
 
 describe('contacts map preference', () => {
-  const mapKey = 'silentsuite-experimental-contacts-map-v1'
+  const keyFor = (account: string) => `silentsuite-experimental-contacts-map-v1:${account}`
   const reload = () => {
     useExperimentalStore.setState({ hydrated: false, contactsMapModes: {} })
     useExperimentalStore.getState().hydrate()
@@ -134,24 +134,28 @@ describe('contacts map preference', () => {
 
   beforeEach(() => useExperimentalStore.setState({ hydrated: false, contactsMapModes: {} }))
 
-  it('is off by default and keeps each account separate across a reload', () => {
+  it('is off by default and keeps each account under its own key across a reload', () => {
     useExperimentalStore.getState().hydrate()
     expect(modeOf('account-a')).toBe('off')
     useExperimentalStore.getState().setContactsMapMode('account-a', 'cities')
     useExperimentalStore.getState().setContactsMapMode('account-b', 'countries')
+    expect(localStorage.getItem(keyFor('account-a'))).toBe('cities')
+    expect(localStorage.getItem(keyFor('account-b'))).toBe('countries')
     reload()
     expect(modeOf('account-a')).toBe('cities')
     expect(modeOf('account-b')).toBe('countries')
     expect(contactsMapModeFor(useExperimentalStore.getState(), null)).toBe('off')
   })
 
-  it('clears cities in the same write that turns the map off', () => {
+  it('turns cities off with the map in one write to that account’s key only', () => {
     useExperimentalStore.getState().hydrate()
     useExperimentalStore.getState().setContactsMapMode('account-a', 'cities')
     useExperimentalStore.getState().setContactsMapMode('account-b', 'cities')
     const write = vi.spyOn(Storage.prototype, 'setItem')
+    const remove = vi.spyOn(Storage.prototype, 'removeItem')
     useExperimentalStore.getState().setContactsMapMode('account-a', 'off')
-    expect(write).toHaveBeenCalledTimes(1)
+    expect(write).not.toHaveBeenCalled()
+    expect(remove).toHaveBeenCalledExactlyOnceWith(keyFor('account-a'))
     reload()
     useExperimentalStore.getState().setContactsMapMode('account-a', 'countries')
     expect(modeOf('account-a')).toBe('countries')
@@ -162,20 +166,24 @@ describe('contacts map preference', () => {
     useExperimentalStore.getState().hydrate()
     useExperimentalStore.getState().setContactsMapMode('account-a', 'cities')
     useExperimentalStore.getState().setContactsMapMode('account-b', 'countries')
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('quota') })
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
     expect(() => useExperimentalStore.getState().setContactsMapMode('account-a', 'off')).toThrow('quota')
+    expect(() => useExperimentalStore.getState().setContactsMapMode('account-b', 'cities')).toThrow('quota')
     expect(modeOf('account-a')).toBe('cities')
+    expect(modeOf('account-b')).toBe('countries')
     vi.restoreAllMocks()
     reload()
     expect(modeOf('account-a')).toBe('cities')
     expect(modeOf('account-b')).toBe('countries')
   })
 
-  it.each(['not-json', '[]', '"cities"', '{"account-a":"all"}', '{"account-a":true}', '{"":"cities"}'])('reads %s as off', (value) => {
-    localStorage.setItem(mapKey, value)
+  it.each(['', 'all', 'true', '"cities"', 'Cities', 'off'])('reads the stored value %j as off', (value) => {
+    localStorage.setItem(keyFor('account-a'), value)
+    localStorage.setItem('silentsuite-experimental-contacts-map-v1:', 'cities')
+    localStorage.setItem('silentsuite-experimental-contacts-map-v1', 'cities')
     useExperimentalStore.getState().hydrate()
-    expect(modeOf('account-a')).toBe('off')
-    expect(modeOf('')).toBe('off')
+    expect(useExperimentalStore.getState().contactsMapModes).toEqual({})
   })
 
   it('ignores writes before hydration and unknown modes', () => {
@@ -189,7 +197,7 @@ describe('contacts map preference', () => {
 })
 
 describe('contacts map preference across tabs', () => {
-  const mapKey = 'silentsuite-experimental-contacts-map-v1'
+  const keyFor = (account: string) => `silentsuite-experimental-contacts-map-v1:${account}`
   async function openTab() {
     vi.resetModules()
     const store = await import('../use-experimental-store')
@@ -197,25 +205,38 @@ describe('contacts map preference across tabs', () => {
     return store
   }
 
-  it('never writes back a choice another tab revoked', async () => {
-    localStorage.setItem(mapKey, JSON.stringify({ 'account-a': 'cities' }))
+  it('never writes back a choice another tab revoked, whatever the order of the two changes', async () => {
+    localStorage.setItem(keyFor('account-a'), 'cities')
     const tab1 = await openTab()
     const tab2 = await openTab()
+    // tab2 still holds A=cities in memory when tab1 revokes it and tab2 then changes B.
     tab1.useExperimentalStore.getState().setContactsMapMode('account-a', 'off')
-    expect(JSON.parse(localStorage.getItem(mapKey)!)).toEqual({})
     tab2.useExperimentalStore.getState().setContactsMapMode('account-b', 'countries')
-    expect(JSON.parse(localStorage.getItem(mapKey)!)).toEqual({ 'account-b': 'countries' })
-    expect(tab2.contactsMapModeFor(tab2.useExperimentalStore.getState(), 'account-a')).toBe('off')
+    expect(localStorage.getItem(keyFor('account-a'))).toBeNull()
+    expect(localStorage.getItem(keyFor('account-b'))).toBe('countries')
+    // The other order: tab2 changes B first, then tab1 revokes A.
+    localStorage.setItem(keyFor('account-a'), 'cities')
+    const tab3 = await openTab()
+    const tab4 = await openTab()
+    tab4.useExperimentalStore.getState().setContactsMapMode('account-b', 'cities')
+    tab3.useExperimentalStore.getState().setContactsMapMode('account-a', 'off')
+    expect(localStorage.getItem(keyFor('account-a'))).toBeNull()
+    expect(localStorage.getItem(keyFor('account-b'))).toBe('cities')
   })
 
-  it('takes in another tab’s change to the contacts map only', async () => {
-    localStorage.setItem(mapKey, JSON.stringify({ 'account-a': 'cities' }))
+  it('takes in another tab’s change for that account only', async () => {
+    localStorage.setItem(keyFor('account-a'), 'cities')
+    localStorage.setItem(keyFor('account-b'), 'cities')
     localStorage.setItem('silentsuite-experimental-v1', JSON.stringify(['account-a']))
     const tab2 = await openTab()
-    localStorage.setItem(mapKey, JSON.stringify({}))
+    localStorage.removeItem(keyFor('account-a'))
     localStorage.setItem('silentsuite-experimental-v1', JSON.stringify([]))
-    window.dispatchEvent(new StorageEvent('storage', { key: mapKey }))
-    expect(tab2.contactsMapModeFor(tab2.useExperimentalStore.getState(), 'account-a')).toBe('off')
-    expect(tab2.useExperimentalStore.getState().notesAccounts).toEqual(['account-a'])
+    window.dispatchEvent(new StorageEvent('storage', { key: keyFor('account-a'), oldValue: 'cities', newValue: null }))
+    const state = tab2.useExperimentalStore.getState()
+    expect(tab2.contactsMapModeFor(state, 'account-a')).toBe('off')
+    expect(tab2.contactsMapModeFor(state, 'account-b')).toBe('cities')
+    expect(state.notesAccounts).toEqual(['account-a'])
+    window.dispatchEvent(new StorageEvent('storage', { key: keyFor('account-c'), newValue: 'everything' }))
+    expect(tab2.contactsMapModeFor(tab2.useExperimentalStore.getState(), 'account-c')).toBe('off')
   })
 })
