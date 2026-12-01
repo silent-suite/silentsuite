@@ -26,6 +26,14 @@ The dashboard exposes the same account-management flow without terminal commands
 - **Log out** removes local bridge credentials/session material for one account and keeps that account's local cache.
 - **Remove account** removes local bridge credentials/session material and deletes that account's local cache rows.
 
+If the dashboard asks you to sign in again, use **Add / Re-authenticate
+Account**. An expired token, a token removed by server logout, and a token
+revoked by an administrator can receive the same response on SilentSuite and
+compatible self-hosted servers. The Etebase SDK obtains a fresh token by signing
+a login challenge with the key in the saved session. It does not prove that the
+server still authorizes the old session. Bridge therefore requires explicit
+sign-in when the server rejects a session.
+
 ## Lock indicator in your apps
 
 By default, the Bridge adds `🔒 ` to event and task titles and contact display names
