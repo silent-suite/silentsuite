@@ -55,6 +55,10 @@ class SystemTimeZoneRuntimeTest {
     fun prepare() {
         Ical4Android.checkThreadContextClassLoader()
         calendar = TestCalendar.findOrCreate(testAccount, provider)
+        // Synced like the app's calendars (LocalCalendar). CalendarProvider only expands instances
+        // for a queried range of calendars with SYNC_EVENTS != 0; for others it keeps just the
+        // instances from its cached window around "now", so past ranges would come back empty.
+        calendar.update(android.content.ContentValues().apply { put(CalendarContract.Calendars.SYNC_EVENTS, 1) })
     }
 
     @After
