@@ -278,6 +278,26 @@ def test_authenticated_propname_exposes_only_static_property_names(tmp_path, mon
     assert _response_hrefs(body) == ["/principals/"]
 
 
+def test_principal_discovery_rejects_explicit_server_metadata(tmp_path, monkeypatch):
+    app = _application(tmp_path, monkeypatch)
+    requested = (
+        b'<D:propfind xmlns:D="DAV:" xmlns:R="http://radicale.org/ns/"'
+        b' xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><R:version/>'
+        b'<C:max-resource-size/></D:prop></D:propfind>'
+    )
+
+    status, _headers, body = _request(app, "/principals/", body=requested, auth=_basic_auth())
+
+    assert status == "207 Multi-Status"
+    propstats = ET.fromstring(body).findall(f".//{DAV}propstat")
+    assert len(propstats) == 1
+    assert propstats[0].findtext(f"{DAV}status") == "HTTP/1.1 404 Not Found"
+    assert set(_prop_names(body)) == {
+        "{http://radicale.org/ns/}version",
+        "{urn:ietf:params:xml:ns:caldav}max-resource-size",
+    }
+
+
 def test_authenticated_depth_forms_never_enumerate_principals(tmp_path, monkeypatch):
     app = _application(tmp_path, monkeypatch)
     for depth in ("0", "1", "infinity", None, "", "2", "unknown"):

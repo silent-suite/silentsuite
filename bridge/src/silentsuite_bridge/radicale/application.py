@@ -5,6 +5,7 @@ import re
 import sqlite3
 from functools import wraps
 from http import HTTPStatus
+from xml.etree import ElementTree as ET
 
 import peewee as pw
 
@@ -19,6 +20,10 @@ from .storage import CollectionDeleteNotAllowed
 _MAX_DIAGNOSTIC_LENGTH = 320
 _BUSY_MESSAGE = "Local cache is busy; retry the request.\n"
 _request_logger = logging.getLogger("silentsuite-bridge.dav")
+_HIDDEN_DISCOVERY_PROPERTIES = frozenset({
+    "{http://radicale.org/ns/}version",
+    "{urn:ietf:params:xml:ns:caldav}max-resource-size",
+})
 
 
 def _sqlite_busy(error):
@@ -510,6 +515,42 @@ class Application(RadicaleApplication):
         else:
             _request_logger.info(f"{kind} request completed (method={method} status={status})")
         return response
+
+    def _read_xml_request_body(self, environ, request_info):
+        document = super()._read_xml_request_body(environ, request_info)
+        if (
+            request_info.get("method") == "PROPFIND"
+            and request_info.get("path", "").rstrip("/") == "/principals"
+        ):
+            request_info["bridge_principal_propfind"] = True
+            request_info["bridge_explicit_properties"] = (
+                document is not None and document.find("{DAV:}prop") is not None
+            )
+        return document
+
+    def _xml_response(self, document, request_info):
+        if request_info.get("bridge_principal_propfind"):
+            # Keep the static principal-discovery contract when Radicale
+            # adds server metadata to PROPFIND responses.
+            for response in document.findall("{DAV:}response"):
+                hidden = []
+                for propstat in response.findall("{DAV:}propstat"):
+                    properties = propstat.find("{DAV:}prop")
+                    if properties is None:
+                        continue
+                    removed = [prop for prop in properties if prop.tag in _HIDDEN_DISCOVERY_PROPERTIES]
+                    for prop in removed:
+                        hidden.append(prop.tag)
+                        properties.remove(prop)
+                    if removed and len(properties) == 0:
+                        response.remove(propstat)
+                if hidden and request_info["bridge_explicit_properties"]:
+                    propstat = ET.SubElement(response, "{DAV:}propstat")
+                    properties = ET.SubElement(propstat, "{DAV:}prop")
+                    for tag in hidden:
+                        ET.SubElement(properties, tag)
+                    ET.SubElement(propstat, "{DAV:}status").text = "HTTP/1.1 404 Not Found"
+        return super()._xml_response(document, request_info)
 
     def do_PUT(self, environ, base_prefix, path, user, *context):  # noqa: N802
         with self._storage.write_scope("PUT", path):
