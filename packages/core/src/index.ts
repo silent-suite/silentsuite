@@ -43,6 +43,7 @@ export {
   updateCollectionMeta,
   deleteCollection,
   createItem,
+  prepareItem,
   listItems,
   updateItem,
   deleteItem,

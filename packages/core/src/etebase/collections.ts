@@ -181,7 +181,8 @@ export async function createItem(
   return item;
 }
 
-async function prepareItem(itemManager: Etebase.ItemManager, content: string, meta?: ItemMeta): Promise<Etebase.Item> {
+/** Prepare an encrypted item locally so a caller can reuse its identity and revision. */
+export async function prepareItem(itemManager: Etebase.ItemManager, content: string, meta?: ItemMeta): Promise<Etebase.Item> {
   const item = await itemManager.create(toEtebaseItemMeta(meta ?? {}), content);
   // Ensure meta.name is set for bridge/EteSync compatibility.
   const itemMeta = item.getMeta();
