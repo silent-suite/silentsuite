@@ -5,3 +5,7 @@
 # therefore leaves PyPI etebase out on that platform only. Keep this range equal
 # to the etebase range in pyproject.toml; tests/test_requirements_lock.py checks that.
 etebase>=0.32.0,<0.33 ; sys_platform != 'darwin' or platform_machine != 'x86_64'
+#
+# Current cryptography wheels also omit Intel macOS. On this lane run
+# scripts/build_intel_cryptography.sh against its hash-pinned sdist.
+cryptography>=46 ; sys_platform != 'darwin' or platform_machine != 'x86_64'
