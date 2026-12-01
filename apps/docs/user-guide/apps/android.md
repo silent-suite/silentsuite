@@ -110,6 +110,19 @@ The SilentSuite Android app is a fork of the [EteSync Android app](https://githu
 
 The app will sync your collections. Your calendars, contacts, and tasks now appear in your Android apps.
 
+## Calendar, Tasks & Contacts (experimental)
+
+On builds with the switch, turn on **Calendar, Tasks & Contacts in the app
+(experimental)** under your account’s **Experimental** settings. Open
+**Calendar, Tasks & Contacts** from the drawer and sign in once for all three.
+These screens require a hosted SilentSuite account.
+
+Opening the web app offline shows no items until you reconnect. Creating and
+editing items and changing Favorites need a connection. Deletions saved
+offline are sent when you’re back online with the web app open. You can view
+existing contact photos in these screens. To add or change a photo, use the
+web app in your browser.
+
 ## Choosing a Calendar App
 
 The SilentSuite app is a sync adapter -- it syncs data in the background but doesn't have a built-in calendar UI. Use any Android calendar app. They all sync both ways: events you create, edit, or delete in the calendar app reach SilentSuite on the next sync.

@@ -26,6 +26,8 @@ import { ContactsEmptyState, SearchEmptyState, ContactDetailEmptyState } from '@
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
 import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { useFocusTrap } from '@/app/lib/use-focus-trap'
+import { androidOfflineMessage, isAndroidBundle } from '@/app/lib/android-bundle'
+import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { canWriteCollection, defaultWritableListId } from '@/app/lib/collection-access'
@@ -291,6 +293,11 @@ function ContactForm({
   const photoInputRef = useRef<HTMLInputElement>(null)
   const modalRef = useRef<HTMLDivElement>(null)
   const [nameError, setNameError] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const close = useCallback(() => {
+    if (!submitting) onClose()
+  }, [submitting, onClose])
+  useAndroidOverlayBack(true, close, !submitting)
   const t = useTranslations('Labels')
 
   // Focus trap: keep Tab cycling within the modal
@@ -299,11 +306,11 @@ function ContactForm({
   // Close on Escape key
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') close()
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [onClose])
+  }, [close])
 
   // Only address books the account may write to are offered, and the default is one of them.
   const writableLists = useMemo(() => contactLists.filter(canWriteCollection), [contactLists])
@@ -351,7 +358,8 @@ function ContactForm({
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault()
-      if (!canWrite) return
+      if (!canWrite || submitting) return
+      if (isAndroidBundle) setSubmitting(true)
       const displayName = [given, family].filter(Boolean).join(' ') || 'Unnamed Contact'
       let contact
       try {
@@ -373,10 +381,12 @@ function ContactForm({
       } catch {
         // Nothing was published; the store already reported the failure.
         return
+      } finally {
+        if (isAndroidBundle) setSubmitting(false)
       }
       onSaved(contact.id)
     },
-    [canWrite, given, family, prefix, suffix, phones, emails, addresses, organization, title, birthday, notes, photoUrl, categories, selectedListId, createContact, onSaved],
+    [canWrite, submitting, given, family, prefix, suffix, phones, emails, addresses, organization, title, birthday, notes, photoUrl, categories, selectedListId, createContact, onSaved],
   )
 
   // Validate name on blur — show error if both given and family are empty
@@ -398,44 +408,47 @@ function ContactForm({
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-start md:p-4 md:pt-16">
       {/* Backdrop */}
-      <div className="fixed inset-0" aria-hidden="true" onClick={onClose} />
+      <div className="fixed inset-0" aria-hidden="true" onClick={close} />
       <div ref={modalRef} role="dialog" aria-modal="true" aria-label="New Contact" className="relative w-full max-h-[92vh] overflow-y-auto rounded-t-2xl border-t border-[rgb(var(--border))] bg-[rgb(var(--background))] px-4 pb-8 pt-3 shadow-2xl md:max-w-lg md:rounded-xl md:border md:p-6">
         {/* Drag indicator (mobile) */}
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[rgb(var(--border))] md:hidden" />
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-lg font-semibold text-[rgb(var(--foreground))]">New Contact</h3>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors" aria-label="Close">
+          <button type="button" onClick={close} disabled={submitting} className="rounded-lg p-2 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors" aria-label="Close">
             <X className="h-5 w-5" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Avatar / Photo */}
-          <input type="file" ref={photoInputRef} accept="image/*" onChange={handlePhotoChange} className="hidden" />
-          <div className="flex justify-center pb-2">
-            <button
-              type="button"
-              onClick={() => photoInputRef.current?.click()}
-              className="group relative flex h-20 w-20 items-center justify-center rounded-full bg-emerald-700 text-2xl font-semibold text-white transition-opacity"
-              aria-label="Add photo"
-            >
-              {photoUrl ? (
-                <img src={photoUrl} alt="Contact photo" className="h-20 w-20 rounded-full object-cover" />
-              ) : given || family ? (
-                <span>
-                  {(given?.[0] ?? '').toUpperCase()}
-                  {(family?.[0] ?? '').toUpperCase()}
-                </span>
-              ) : (
-                <User className="h-8 w-8" />
-              )}
-              {/* Hover overlay */}
-              <div className="absolute inset-0 flex flex-col items-center justify-center rounded-full bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
-                <Camera className="h-4 w-4 text-white" />
-                <span className="mt-0.5 text-[10px] font-medium text-white">{photoUrl ? 'Change' : 'Add photo'}</span>
+          {!isAndroidBundle && (
+            <>
+              <input type="file" ref={photoInputRef} accept="image/*" onChange={handlePhotoChange} className="hidden" />
+              <div className="flex justify-center pb-2">
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  className="group relative flex h-20 w-20 items-center justify-center rounded-full bg-emerald-700 text-2xl font-semibold text-white transition-opacity"
+                  aria-label="Add photo"
+                >
+                  {photoUrl ? (
+                    <img src={photoUrl} alt="Contact photo" className="h-20 w-20 rounded-full object-cover" />
+                  ) : given || family ? (
+                    <span>
+                      {(given?.[0] ?? '').toUpperCase()}
+                      {(family?.[0] ?? '').toUpperCase()}
+                    </span>
+                  ) : (
+                    <User className="h-8 w-8" />
+                  )}
+                  {/* Hover overlay */}
+                  <div className="absolute inset-0 flex flex-col items-center justify-center rounded-full bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
+                    <Camera className="h-4 w-4 text-white" />
+                    <span className="mt-0.5 text-[10px] font-medium text-white">{photoUrl ? 'Change' : 'Add photo'}</span>
+                  </div>
+                </button>
               </div>
-            </button>
-          </div>
+            </>
+          )}
 
           {/* Name */}
           <fieldset className="space-y-2">
@@ -598,12 +611,12 @@ function ContactForm({
 
           {/* Actions */}
           <div className="flex gap-3 pt-4">
-            <button type="button" onClick={onClose} className="flex-1 rounded-lg border border-[rgb(var(--border))] px-4 py-2.5 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors md:flex-initial">
+            <button type="button" onClick={close} disabled={submitting} className="flex-1 rounded-lg border border-[rgb(var(--border))] px-4 py-2.5 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors md:flex-initial">
               Cancel
             </button>
             <button
               type="submit"
-              disabled={(!given.trim() && !family.trim()) || !canWrite}
+              disabled={submitting || (!given.trim() && !family.trim()) || !canWrite}
               className="flex-1 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors md:flex-initial"
               title={!canWriteAccount ? 'Subscription required' : !listWritable ? 'This address book is read-only' : undefined}
             >
@@ -835,6 +848,8 @@ function ContactDetail({
   const photoInputRef = useRef<HTMLInputElement>(null)
   const [editing, setEditing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  useAndroidOverlayBack(editing && canWrite, () => setEditing(false))
+  useAndroidOverlayBack(confirmDelete, () => setConfirmDelete(false))
   const t = useTranslations('Labels')
   // This detail owns its late results only while it is mounted for this contact.
   const mountedRef = useRef(true)
@@ -1040,23 +1055,27 @@ function ContactDetail({
         </div>
 
         {/* Header */}
-        <input type="file" ref={photoInputRef} accept="image/*" onChange={handlePhotoChange} className="hidden" />
+        {!isAndroidBundle && <input type="file" ref={photoInputRef} accept="image/*" onChange={handlePhotoChange} className="hidden" />}
         <div className="flex flex-col items-center gap-3 pb-6 pt-2">
-          <button
-            type="button"
-            onClick={() => canWrite && photoInputRef.current?.click()}
-            className="group relative flex h-16 w-16 items-center justify-center rounded-full text-2xl font-semibold text-white"
-            aria-label={contact.photoUrl ? 'Change photo' : 'Add photo'}
-          >
+          {isAndroidBundle ? (
             <ContactAvatar contact={contact} size="md" />
-            {/* Hover overlay */}
-            {canWrite && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center rounded-full bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
-                <Camera className="h-4 w-4 text-white" />
-                <span className="mt-0.5 text-[10px] font-medium text-white">{contact.photoUrl ? 'Change' : 'Add photo'}</span>
-              </div>
-            )}
-          </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => canWrite && photoInputRef.current?.click()}
+              className="group relative flex h-16 w-16 items-center justify-center rounded-full text-2xl font-semibold text-white"
+              aria-label={contact.photoUrl ? 'Change photo' : 'Add photo'}
+            >
+              <ContactAvatar contact={contact} size="md" />
+              {/* Hover overlay */}
+              {canWrite && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center rounded-full bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
+                  <Camera className="h-4 w-4 text-white" />
+                  <span className="mt-0.5 text-[10px] font-medium text-white">{contact.photoUrl ? 'Change' : 'Add photo'}</span>
+                </div>
+              )}
+            </button>
+          )}
           <div className="text-center">
             <h3 className="text-lg font-semibold text-[rgb(var(--foreground))]">{contact.displayName}</h3>
             {(contact.organization || contact.title) && (
@@ -1186,19 +1205,23 @@ function ContactDetail({
 
         {/* Header (avatar) */}
       <div className="flex flex-col items-center gap-3 pb-4 pt-2">
-        <button
-          type="button"
-          onClick={() => photoInputRef.current?.click()}
-          className="group relative flex h-16 w-16 items-center justify-center rounded-full text-2xl font-semibold text-white"
-          aria-label={contact.photoUrl ? 'Change photo' : 'Add photo'}
-        >
+        {isAndroidBundle ? (
           <ContactAvatar contact={contact} size="md" />
-          {/* Hover overlay */}
-          <div className="absolute inset-0 flex flex-col items-center justify-center rounded-full bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
-            <Camera className="h-4 w-4 text-white" />
-            <span className="mt-0.5 text-[10px] font-medium text-white">{contact.photoUrl ? 'Change' : 'Add photo'}</span>
-          </div>
-        </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => photoInputRef.current?.click()}
+            className="group relative flex h-16 w-16 items-center justify-center rounded-full text-2xl font-semibold text-white"
+            aria-label={contact.photoUrl ? 'Change photo' : 'Add photo'}
+          >
+            <ContactAvatar contact={contact} size="md" />
+            {/* Hover overlay */}
+            <div className="absolute inset-0 flex flex-col items-center justify-center rounded-full bg-black/50 opacity-0 transition-opacity group-hover:opacity-100">
+              <Camera className="h-4 w-4 text-white" />
+              <span className="mt-0.5 text-[10px] font-medium text-white">{contact.photoUrl ? 'Change' : 'Add photo'}</span>
+            </div>
+          </button>
+        )}
       </div>
 
       <div className="space-y-5">
@@ -1379,6 +1402,8 @@ export default function ContactsPage() {
     [contacts, selectedId],
   )
 
+  useAndroidOverlayBack(selectedContact != null, () => setSelectedId(null))
+
   // An empty list never replaces the selected detail: its draft and save state stay visible (#744).
   const isEmpty = contactView === 'all' && listFilteredContacts.length === 0 && !isLoading && !selectedContact
   const isEmptySearch = filtered.length === 0 && searchQuery.trim() !== '' && !isLoading && !selectedContact
@@ -1390,7 +1415,7 @@ export default function ContactsPage() {
       {!isOnline && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-400">
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
-          You are offline. Changes will sync when reconnected.
+          {isAndroidBundle ? androidOfflineMessage : 'You are offline. Changes will sync when reconnected.'}
         </div>
       )}
 

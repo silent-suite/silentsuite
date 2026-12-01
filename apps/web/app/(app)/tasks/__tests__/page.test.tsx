@@ -17,6 +17,11 @@ import { formatDate } from '@/app/lib/date'
 // message catalog so the tests do not couple to English copy.
 
 const manageTaskLists = messages.Collections.manageTaskLists
+const build = vi.hoisted(() => ({ android: false }))
+vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return build.android },
+}))
 
 const storeMock = vi.hoisted(() => ({
   taskState: {
@@ -701,6 +706,40 @@ describe('TasksPage overlays mount above the bottom nav', () => {
     expect(within(dialog).getByPlaceholderText('Task title')).toHaveValue('Alpha task')
 
     expectPortaledOverlay(dialog, container)
+  })
+
+  it('keeps a refused Android edit open and handles Back during and after the save', async () => {
+    build.android = true
+    onTestFinished(() => { build.android = false })
+    window.history.pushState({ page: 'tasks' }, '', '/tasks/')
+    visibleLists()
+    storeMock.taskState.tasks = [taskFixture({ id: 'alpha', title: 'Alpha task' })]
+    let refuse!: (result: false) => void
+    storeMock.taskState.updateTask.mockReturnValue(new Promise<false>((resolve) => { refuse = resolve }))
+    renderWithIntl(<TasksPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit task' }))
+    const dialog = screen.getByRole('dialog', { name: 'Edit Task' })
+    await waitFor(() => expect(window.history.state.silentsuiteAndroidOverlays).toHaveLength(1))
+    fireEvent.change(within(dialog).getByPlaceholderText('Task title'), { target: { value: 'New title' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(storeMock.taskState.updateTask).toHaveBeenCalledWith('alpha', { title: 'New title' })
+
+    const popped = vi.fn()
+    window.addEventListener('popstate', popped, { once: true })
+    window.history.back()
+    await waitFor(() => {
+      expect(popped).toHaveBeenCalledOnce()
+      expect(window.history.state.silentsuiteAndroidOverlays).toHaveLength(1)
+    })
+    expect(dialog).toBeVisible()
+
+    await act(async () => { refuse(false) })
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Failed to save task. Please try again.')
+    expect(within(dialog).getByPlaceholderText('Task title')).toHaveValue('New title')
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit Task' })).toBeNull())
+    expect(window.location.pathname).toBe('/tasks/')
   })
 
   it('portals the task delete confirmation at its call site; cancel keeps the task and confirm still deletes', () => {

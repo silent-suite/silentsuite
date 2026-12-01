@@ -33,6 +33,8 @@ function page(title) {
 const sources = [
   { urlPath: '/login/', extension: '.html', contentType: 'text/html', ...page('fixture start') },
   { urlPath: '/calendar/', extension: '.html', contentType: 'text/html', ...page('fixture second') },
+  { urlPath: '/tasks/', extension: '.html', contentType: 'text/html', ...page('fixture tasks') },
+  { urlPath: '/contacts/', extension: '.html', contentType: 'text/html', ...page('fixture contacts') },
   { urlPath: '/404.html', extension: '.html', contentType: 'text/html', ...page('fixture not found') },
   { urlPath: '/probe.js', extension: '.js', contentType: 'text/javascript', content: readFileSync(path.join(here, 'probe.js')) },
 ]
