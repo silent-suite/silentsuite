@@ -22,6 +22,11 @@ function check(condition, message) {
   if (!condition) throw new FixtureError(message);
 }
 
+function errorClass(error) {
+  const known = ['AbortError', 'ControlError', 'NetworkError', 'ParserError', 'RangeError', 'TimeoutError', 'TypeError'];
+  return known.includes(error?.name) ? error.name : 'other-error';
+}
+
 async function caseRun(name, action) {
   try {
     const result = await action();
@@ -29,8 +34,7 @@ async function caseRun(name, action) {
     return result;
   } catch (error) {
     // Drop error bodies, adapter logs and SDK response fields from CI output.
-    console.error(`FAIL ${name}`, error instanceof FixtureError ? error.message : error.name,
-      error.stack?.split('\n').filter((line) => /^\s+at /.test(line)).slice(0, 3).join('\n'));
+    console.error(`FAIL ${name}`, error instanceof FixtureError ? error.message : errorClass(error));
     throw new Error(`Fixture case failed: ${name}`);
   }
 }
@@ -91,7 +95,7 @@ function outcome(promise) {
   const operation = { settled: false };
   operation.result = promise.then(
     (value) => ({ ok: true, value }),
-    () => ({ ok: false }),
+    (error) => ({ ok: false, errorClass: errorClass(error) }),
   ).finally(() => { operation.settled = true; });
   return operation;
 }
@@ -230,6 +234,65 @@ export async function run(origin, key) {
   const bookingUid = () => `booking-${randomUUID()}`;
   const uid = bookingUid();
   const grantId = grant.grant.id;
+  const bookingUrl = new URL(`${uid}.ics`, bookings.externalId).href;
+
+  async function reportUpdate(operation) {
+    let resultClass = 'pending';
+    if (operation.settled) {
+      const { ok, value, errorClass } = await operation.result;
+      if (!ok) resultClass = `rejected-${errorClass}`;
+      else if (!Array.isArray(value)) resultClass = 'resolved-object';
+      else if (!value.length) resultClass = 'resolved-empty';
+      else resultClass = value.every((item) => item?.url === bookingUrl)
+        ? 'resolved-booking-reference' : 'resolved-fallback';
+    }
+    console.log('DIAGNOSTIC reschedule adapter', resultClass);
+  }
+
+  async function diagnosticRead(label, read) {
+    try {
+      const value = await Promise.race([read(), delay(2_000, 'timeout', { ref: false })]);
+      console.log(`DIAGNOSTIC ${label}`, JSON.stringify(value));
+    } catch (error) {
+      console.log(`DIAGNOSTIC ${label}`, errorClass(error));
+    }
+  }
+
+  async function diagnoseReschedule() {
+    await diagnosticRead('bookings GET', async () => {
+      const response = await fetch(bookingUrl, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(1_800),
+        headers: getBasicAuthHeaders({ username: grant.username, password: grant.password }),
+      });
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        return { status: response.status };
+      }
+      const ics = await response.text();
+      const etag = response.headers.get('etag') ?? '';
+      return {
+        status: response.status,
+        uidMatches: eventComponent(ics).getFirstPropertyValue('uid') === uid,
+        strongEtag: /^"[^"]+"$/.test(etag),
+        validBookingInterval: parseBookingInterval(ics, 'UTC') !== null,
+      };
+    });
+    await diagnosticRead('adapter lookup', async () => {
+      // The pinned service's update and cancellation both use this read-only lookup.
+      const events = await adapter.getEventsByUID(uid);
+      return {
+        rows: events.length,
+        uidMatches: events.filter((item) => item.uid === uid).length,
+        bookingUrlMatches: events.filter((item) => item.url === bookingUrl).length,
+        strongEtags: events.filter((item) => /^"[^"]+"$/.test(item.etag)).length,
+      };
+    });
+    await diagnosticRead('owner state', async () => {
+      const state = await control.state(grantId);
+      return { fresh: state.grant.phase === 'fresh', pending: state.work.length };
+    });
+  }
 
   async function waitForWork(operation, kind) {
     const deadline = Date.now() + 5_000;
@@ -296,13 +359,21 @@ export async function run(origin, key) {
 
   const updated = await caseRun('conditional reschedule updates the same native item', async () => {
     const operation = outcome(adapter.updateEvent(uid, event(uid, 12, bookings)));
-    const state = await waitForWork(operation, 'replace');
+    let state;
+    try {
+      state = await waitForWork(operation, 'replace');
+    } catch (error) {
+      await reportUpdate(operation);
+      await diagnoseReschedule();
+      throw error;
+    }
     await readBack([{ uid, ics: created.ics }]);
     const { ics, nativeUid } = state.work[0];
     check(nativeUid === created.nativeUid, 'Replace targeted another native item');
     assertBooking(ics, uid, 12);
     await commit(state);
     check((await operation.result).ok, 'Cal.diy reschedule did not resolve');
+    await reportUpdate(operation);
     const native = await readBack([{ uid, ics }]);
     check(native.bookings[0].uid === created.nativeUid, 'Reschedule duplicated the native item');
     await publish(grant);

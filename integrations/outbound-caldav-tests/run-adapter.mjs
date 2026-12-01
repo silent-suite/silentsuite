@@ -60,7 +60,12 @@ try {
   const key = randomBytes(16).toString('hex');
   process.env.CALENDSO_ENCRYPTION_KEY = key;
   const { run } = modules(compiled);
-  await run(origin, key);
+  try {
+    await run(origin, key);
+  } catch {
+    console.error('Adapter scenario failed');
+    process.exitCode = 1;
+  }
 } finally {
   await rm(directory, { recursive: true, force: true });
 }
