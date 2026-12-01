@@ -106,16 +106,31 @@ def test_native_writer_waits_and_stale_guard_preserves_native_winner(enabled):
         return control.commit(owner.pk, grant["id"], staged["intentId"], request)
 
     def ordinary_commit():
-        return native_routes.item_bulk_common(
-            native_routes.ItemBatchIn(items=[written]), owner, None, source.uid, True, BackgroundTasks()
-        )
+        db = connections["default"]
+
+        def observe_lock(execute, sql, params, many, context):
+            if sql == "SELECT pg_advisory_xact_lock(%s, %s)":
+                # The native queryset dependency closes old connections before
+                # the transaction. Observe the session issuing the lock query.
+                with db.cursor() as cursor:
+                    cursor.execute("SET LOCAL statement_timeout = '30s'")
+                second_ready.put((db.connection.info.backend_pid, db.connection))
+            return execute(sql, params, many, context)
+
+        try:
+            with db.execute_wrapper(observe_lock):
+                return native_routes.item_bulk_common(
+                    native_routes.ItemBatchIn(items=[written]), owner, None, source.uid, True, BackgroundTasks()
+                )
+        finally:
+            db.close()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(_write, owner_commit, first_ready, release=release)
         try:
             first_pid = first_ready.get(timeout=5)
-            second = pool.submit(_write, ordinary_commit, second_ready)
-            second_pid = second_ready.get(timeout=5)
+            second = pool.submit(ordinary_commit)
+            second_pid, second_connection = second_ready.get(timeout=5)
             assert first_pid != second_pid
             assert _wait_for_second_writer(first_pid, second_pid, second)
             assert not native.CollectionItem.objects.filter(collection=source, uid=target).exists()
@@ -123,6 +138,7 @@ def test_native_writer_waits_and_stale_guard_preserves_native_winner(enabled):
             release.set()
         assert first.result(timeout=5)[0] == {"committed": True}
         second.result(timeout=5)
+    assert second_connection.closed
     first_revision = source.items.get(uid=target).content
     other_revision = source.items.get(uid=written.uid).content
     assert first_revision.stoken_id < other_revision.stoken_id
