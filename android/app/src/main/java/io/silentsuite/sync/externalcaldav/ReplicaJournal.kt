@@ -12,7 +12,7 @@ import java.io.File
  * One account generation, server and collection. All event content, projections and proposed
  * operations are SDK ciphertext. The scan cursor advances in the same transaction as its page.
  */
-internal class ReplicaJournal(file: File, private val manager: ItemManager) : Closeable {
+internal class ReplicaJournal(file: File, private val manager: ItemManager, private val localKey: Boolean = false) : Closeable {
     private val db = SQLiteDatabase.openOrCreateDatabase(file, null)
     init {
         db.execSQL("CREATE TABLE IF NOT EXISTS records (uid TEXT PRIMARY KEY, blob BLOB NOT NULL)")
@@ -85,13 +85,63 @@ internal class ReplicaJournal(file: File, private val manager: ItemManager) : Cl
     fun draft(uid: String): Draft? = db.rawQuery(
         "SELECT rowId,eventUid,proposal,deletions,reason FROM drafts WHERE uid=?", arrayOf(uid)).use {
         if (it.moveToFirst()) Draft(if (it.isNull(0)) null else it.getLong(0), it.getString(1),
-            unseal(it.getBlob(2)), it.getString(3), it.getString(4)) else null
+            if (localKey && it.getString(4) != LOCAL_DRAFT) "" else unseal(it.getBlob(2)),
+            it.getString(3), it.getString(4)) else null
     }
 
     fun detachDraft(uid: String) = db.execSQL("UPDATE drafts SET rowId=NULL WHERE uid=?", arrayOf(uid))
     fun attachedDrafts() = db.rawQuery("SELECT uid FROM drafts WHERE rowId IS NOT NULL", null).use {
         buildList { while (it.moveToNext()) add(it.getString(0)) }
     }
+    fun attachedDraftAt(row: Long): String? = db.rawQuery("SELECT uid FROM drafts WHERE rowId=?", arrayOf(row.toString())).use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+
+    fun holdRemoved(row: Long, target: String?, proposal: String, deletions: String) {
+        val existing = attachedDraftAt(row)
+        val previous = existing?.let(::draft)
+        if (previous != null && previous.deletions == deletions && ReplicaChanges.sameDeviceSnapshot(previous.proposal, proposal)) return
+        db.beginTransaction()
+        try {
+            existing?.let(::detachDraft)
+            hold(row, target, proposal, deletions, if (localKey) LOCAL_DRAFT else "removed")
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun retire() {
+        if (marker("state") == "removed" && keys("edits").isEmpty() && attachedDrafts().isEmpty()) return
+        db.beginTransaction()
+        try {
+            // Copy encrypted device proposals directly, including ones no longer bound to native rows.
+            db.execSQL("""INSERT INTO drafts(uid,proposal,deletions,reason)
+                SELECT uid,proposal,deletions,'removed' FROM edits""")
+            db.execSQL("UPDATE drafts SET rowId=NULL,base=NULL,reason=CASE WHEN reason=? THEN reason ELSE 'removed' END", arrayOf(LOCAL_DRAFT))
+            for (table in listOf("edits", "records", "bases", "markers")) db.delete(table, null, null)
+            mark("state", "removed")
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    // Only drafts sealed with the temporary local key move to the returned collection key.
+    // The transaction can be retried if the membership index still says removal is pending.
+    fun restoreCollectionKey(restored: ItemManager) {
+        db.beginTransaction()
+        try {
+            val ids = db.rawQuery("SELECT uid FROM drafts WHERE reason=?", arrayOf(LOCAL_DRAFT)).use {
+                buildList { while (it.moveToNext()) add(it.getString(0)) }
+            }
+            for (uid in ids) {
+                val text = requireNotNull(draft(uid)).proposal
+                val encrypted = restored.cacheSaveWithContent(restored.create(ItemMetadata(), text))
+                db.execSQL("UPDATE drafts SET proposal=?,reason='removed' WHERE uid=?", arrayOf(encrypted, uid))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    private companion object { const val LOCAL_DRAFT = "removed-local-key" }
+
     fun discardDraft(uid: String) = db.delete("drafts", "uid=? AND rowId IS NULL", arrayOf(uid)) == 1
 
     fun holdAfterReceipt(op: String, row: Long, target: String, proposal: String, deletions: String): String {

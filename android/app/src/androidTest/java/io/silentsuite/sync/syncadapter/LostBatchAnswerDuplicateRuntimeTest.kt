@@ -30,6 +30,7 @@ import io.silentsuite.sync.Constants
 import io.silentsuite.sync.EtebaseLocalCache
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.externalcaldav.ExternalCalDavWire
+import io.silentsuite.sync.externalcaldav.ReplicaMembership
 import io.silentsuite.sync.externalcaldav.ReplicaJournal
 import io.silentsuite.sync.externalcaldav.ReplicaWriter
 import io.silentsuite.sync.notes.FakeEtebaseServer
@@ -513,6 +514,133 @@ class LostBatchAnswerDuplicateRuntimeTest {
         ReplicaJournal(file, items).use { assertEquals("denied", it.edit(op.uid)?.status) }
         assertEquals("Local proposal", localRows(f.calendar).single { it.id == row }.title)
         org.junit.Assert.assertArrayEquals(f.frame, items.fetch(f.item.uid).content)
+        verifyLocalMembershipRetirement(f, gen, row)
+    }
+
+    private fun verifyLocalMembershipRetirement(f: LinkedFixture, gen: String, pendingRow: Long) {
+        val manager = server.collectionManager
+        val cache = EtebaseLocalCache.getInstance(context, f.account.name)
+        val settings = AccountSettings(context, f.account)
+        val directory = cache.replicaDirectory(fake.baseUrl.toHttpUrl().toString(), gen)
+        val client = requireNotNull(provider)
+        fun refresh() = HttpClient.Builder(context, settings).setForeground(false).build().use {
+            CollectionListRefresh.run(context, f.account, settings, it.okHttpClient, true, gen)
+        }
+        // An explicitly disconnected host still has a membership and retains its local replica.
+        val items = manager.getItemManager(f.remote)
+        val ctl = items.fetch(f.header.controlUid)
+        val control = ExternalCalDavWire.readReplicaRecord(f.header, ctl) as ExternalCalDavWire.Record.Control
+        ctl.setContent(ReplicaWriter.frame(f.header, ctl.uid, control.meta,
+            ReplicaWriter.json(control.body + ("state" to "disconnected")).toByteArray()))
+        items.transaction(arrayOf(ctl))
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(f.account, f.calendar))
+        val before = localRows(f.calendar)
+        assertEquals(2, before.size)
+        ReplicaMembership(directory).use { assertFalse(it.removed(f.remote.uid)) }
+        fake.answer("POST", Regex("collection/list_multi/"), null)
+        assertTrue(runCatching { refresh() }.isFailure)
+        fake.clearAnswers()
+        assertEquals(before, localRows(f.calendar))
+        ReplicaMembership(directory).use { assertFalse(it.removed(f.remote.uid)) }
+
+        fake.stalledCollectionList = FakeEtebaseServer.Stall.SAME_CURSOR
+        try {
+            assertTrue(runCatching { refresh() }.isFailure)
+            assertEquals(before, localRows(f.calendar))
+            ReplicaMembership(directory).use { assertFalse(it.removed(f.remote.uid)) }
+        } finally { fake.stalledCollectionList = null }
+
+        // Two Android accounts can legitimately project the same SDK UID on this device.
+        val other = newAccount("separate-membership")
+        LocalCalendar.create(other, client, cache.collectionGet(manager, f.remote.uid))
+        val otherCalendar = requireNotNull(LocalCalendar.findByName(other, client, LocalCalendar.Factory, f.remote.uid))
+        insertAsCalendarApp(otherCalendar, "Other account draft")
+        val unrelated = localRows(otherCalendar)
+
+        val pendingUri = asSyncAdapter(ContentUris.withAppendedId(Events.CONTENT_URI, pendingRow), f.account)
+        assertEquals(1, client.update(pendingUri, ContentValues().apply {
+            put(Events.TITLE, "Later local proposal")
+            put(Events.DIRTY, 1)
+        }, null, null))
+        fake.removeMembership(f.remote.uid)
+        val firstRequest = fake.requests.size
+        refresh()
+        val exchange = fake.requests.drop(firstRequest)
+        assertTrue(exchange.isNotEmpty())
+        assertTrue(exchange.all { it.startsWith("POST collection/list_multi/") })
+        assertTrue(localRows(f.calendar).isEmpty())
+        assertEquals(unrelated, localRows(otherCalendar))
+        val file = cache.replicaJournalFile(fake.baseUrl.toHttpUrl().toString(), gen, f.remote.uid)
+        assertTrue(cache.collections(manager).none { it.uid == f.remote.uid })
+        // Re-open both stores as after process death. Recovery needs no collection fetch.
+        val requests = fake.requests.size
+        ReplicaMembership(directory).use { links ->
+            assertTrue(links.removed(f.remote.uid))
+            links.retire(f.account, client, manager)
+            val archived = requireNotNull(links.recoveryCollection(manager, f.remote.uid))
+            ReplicaJournal(file, manager.getItemManager(archived)).use { journal ->
+                assertTrue(journal.keys("edits").isEmpty())
+                assertTrue(journal.keys("records").isEmpty())
+                val drafts = journal.keys("drafts").associateWith { requireNotNull(journal.draft(it)) }
+                assertTrue(drafts.values.any { it.proposal.contains("SUMMARY:Local proposal") })
+                assertTrue(drafts.values.any { it.proposal.contains("SUMMARY:Later local proposal") })
+                for (id in drafts.keys) assertTrue(journal.discardDraft(id))
+            }
+        }
+        assertEquals(requests, fake.requests.size)
+        assertEquals(unrelated, localRows(otherCalendar))
+
+        // A restart with an unfinished native cleanup must drain it before the next
+        // network request. Seed an unsent local row after the first cleanup to stand
+        // for the remaining work, then run with the authenticated inventory offline.
+        val local = requireNotNull(client.insert(f.calendar.eventsSyncURI(), ContentValues().apply {
+            put(Events.CALENDAR_ID, f.calendar.id)
+            put(Events.DTSTART, EVENT_START)
+            put(Events.DTEND, EVENT_START + 3_600_000L)
+            put(Events.EVENT_TIMEZONE, "UTC")
+            put(Events.TITLE, "Remaining draft")
+            put(Events.DIRTY, 1)
+        }))
+        assertTrue(ContentUris.parseId(local) > 0L)
+        fake.answer("POST", Regex("collection/list_multi/"), 500)
+        try { assertTrue(runCatching { refresh() }.isFailure) } finally { fake.clearAnswers() }
+        assertTrue(localRows(f.calendar).isEmpty())
+        ReplicaMembership(directory).use { links ->
+            assertTrue(links.removed(f.remote.uid))
+            val archived = requireNotNull(links.recoveryCollection(manager, f.remote.uid))
+            ReplicaJournal(file, manager.getItemManager(archived)).use { journal ->
+                val key = journal.keys("drafts").single()
+                assertTrue(requireNotNull(journal.draft(key)).proposal.contains("Remaining draft"))
+                assertTrue(journal.discardDraft(key))
+            }
+        }
+        assertEquals(unrelated, localRows(otherCalendar))
+        // A pre-index journal may be all that remains of the original collection.
+        val legacy = File(directory, "legacy-test").apply { check(mkdirs() || isDirectory) }
+        val legacyFile = File(legacy, f.remote.uid + ".db")
+        val oldDraft = ReplicaJournal(legacyFile, items).use {
+            it.hold(12L, null, "original device snapshot", "", "unsupported").also(it::detachDraft)
+        }
+        ReplicaMembership(legacy).use { links ->
+            links.confirmRemoval(cache, manager, f.remote.uid)
+            val key = requireNotNull(links.recoveryCollection(manager, f.remote.uid))
+            assertTrue(key.uid != f.remote.uid)
+            ReplicaJournal(legacyFile, manager.getItemManager(key), localKey = true).use { journal ->
+                assertEquals("", requireNotNull(journal.draft(oldDraft)).proposal)
+                journal.holdRemoved(13L, null, "later device snapshot", "")
+                journal.retire()
+            }
+            // A positive listing permits a fresh sync. A pending pre-removal edit
+            // never returns to the dispatch queue when the collection key returns.
+            links.listed(manager, f.remote)
+            links.retire(f.account, client, manager)
+            assertFalse(links.removed(f.remote.uid))
+            ReplicaJournal(legacyFile, items).use { journal ->
+                val drafts = journal.keys("drafts").map { requireNotNull(journal.draft(it)).proposal }.toSet()
+                assertEquals(setOf("original device snapshot", "later device snapshot"), drafts)
+                assertTrue(journal.keys("edits").isEmpty())
+            }
+        }
     }
 
     /** CONTROL: a creation whose answer arrives makes one server item and one local event, stable on resync. */

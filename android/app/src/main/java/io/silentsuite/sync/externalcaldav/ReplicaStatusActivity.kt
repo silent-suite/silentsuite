@@ -55,19 +55,27 @@ class ReplicaStatusActivity : BaseActivity() {
         val update: Boolean = false, val draftAction: Int? = null)
     private data class Screen(val title: String, val state: String, val changes: List<Line>)
 
-    private fun <T : Any> readJournal(read: (ReplicaJournal) -> T): T {
+    private fun <T : Any> readJournal(read: (ReplicaJournal, Boolean) -> T): T {
         check(current())
         val settings = AccountSettings(this, account)
         val cache = EtebaseLocalCache.getInstance(this, account.name)
         val server = requireNotNull(settings.uri?.toHttpUrlOrNull()).toString()
         HttpClient.Builder(this, settings).build().use { http ->
             val manager = EtebaseLocalCache.getEtebase(this, http.okHttpClient, settings).collectionManager
-            val cached = synchronized(cache) { cache.collectionGet(manager, collection) }
-            require(cached.collectionType == ExternalCalDavWire.COLLECTION_TYPE)
             val file = cache.replicaJournalFile(server, generation, collection)
-            return ReplicaJournal(file, manager.getItemManager(cached.col)).use { journal ->
+            return synchronized(cache) {
                 var result: T? = null
-                check(cache.writeIfCurrent(::current) { result = read(journal) })
+                check(cache.writeIfCurrent(::current) {
+                    ReplicaMembership(requireNotNull(file.parentFile)).use { links ->
+                        links.retireIfPermitted(this, account) { manager }
+                        val recovery = links.recoveryCollection(manager, collection)
+                        val col = recovery ?: cache.collectionGet(manager, collection).col
+                        check(col.collectionType == ExternalCalDavWire.COLLECTION_TYPE)
+                        ReplicaJournal(file, manager.getItemManager(col), col.uid != collection).use { journal ->
+                            result = read(journal, recovery != null)
+                        }
+                    }
+                })
                 requireNotNull(result)
             }
         }
@@ -75,7 +83,17 @@ class ReplicaStatusActivity : BaseActivity() {
 
     private fun load(): kotlinx.coroutines.Job = lifecycleScope.launch {
         val screen = withContext(Dispatchers.IO) {
-            runCatching { readJournal { journal ->
+            runCatching { readJournal { journal, removed ->
+                if (removed) {
+                    val drafts = journal.keys("drafts").mapNotNull { uid -> journal.draft(uid)?.let { draft ->
+                        val detail = listOfNotNull(getString(R.string.linked_delete).takeIf { draft.deletions.isNotEmpty() },
+                            if (draft.proposal.isEmpty()) getString(R.string.linked_archived_draft)
+                            else getString(R.string.linked_device_version, draft.proposal)).joinToString("\n")
+                        Line("device-pending", detail, uid,
+                            draftAction = R.string.linked_discard_draft.takeIf { draft.row == null })
+                    } }
+                    return@readJournal Screen(getString(R.string.linked_calendar), "removed", drafts)
+                }
                 val info = journal.marker("connection")?.let { connection -> journal.marker("control")?.let {
                     ExternalCalDavWire.ReplicaHeader(connection, it)
                 } }
@@ -91,7 +109,7 @@ class ReplicaStatusActivity : BaseActivity() {
                             getString(R.string.linked_provider_version, ExternalCalDavWire.calendarText(it.body))
                         }, getString(R.string.linked_device_version, draft.proposal)
                     ).joinToString("\n")
-                    val action = if (draft.target == null) R.string.linked_discard_draft else R.string.linked_keep_provider
+                    val action = if (draft.reason == "removed" || draft.target == null) R.string.linked_discard_draft else R.string.linked_keep_provider
                     lines += Line(draft.reason, detail, uid, draftAction = action.takeIf { draft.row == null })
                 }
                 if (info != null) for (uid in journal.keys("edits")) {
@@ -171,11 +189,12 @@ class ReplicaStatusActivity : BaseActivity() {
                         isEnabled = false
                         lifecycleScope.launch {
                             val changed = withContext(Dispatchers.IO) {
-                                runCatching { readJournal {
-                                    if (line.draftAction != null) it.discardDraft(uid) else it.statusIf(uid, line.state, next)
+                                runCatching { readJournal { journal, removed ->
+                                    if (line.draftAction != null) journal.discardDraft(uid)
+                                    else !removed && journal.statusIf(uid, line.state, next)
                                 } }.getOrDefault(false)
                             }
-                            if (changed && current()) ContentResolver.requestSync(account, CalendarContract.AUTHORITY,
+                            if (changed && line.draftAction == null && current()) ContentResolver.requestSync(account, CalendarContract.AUTHORITY,
                                 Bundle().apply { putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true) })
                             load()
                         }
@@ -204,6 +223,7 @@ class ReplicaStatusActivity : BaseActivity() {
         "denied" -> R.string.linked_denied
         "needs-confirmation" -> R.string.linked_needs_confirmation
         "unsupported" -> R.string.linked_unsupported
+        "removed" -> R.string.linked_membership_removed
         "moved" -> R.string.linked_move
         "confirmed", "no-change" -> R.string.linked_confirmed
         else -> R.string.linked_paused

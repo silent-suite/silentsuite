@@ -41,6 +41,8 @@ class LocalEvent : AndroidEvent, LocalResource<Event> {
 
     override var fileName: String? = null
     var eTag: String? = null
+    internal var linkedOrigin: String? = null
+        private set
 
     var weAreOrganizer = true
 
@@ -67,6 +69,7 @@ class LocalEvent : AndroidEvent, LocalResource<Event> {
     }
 
     protected constructor(calendar: AndroidCalendar<*>, baseInfo: ContentValues) : super(calendar, baseInfo) {
+        linkedOrigin = baseInfo.getAsString(COLUMN_LINKED_ORIGIN)
         fileName = baseInfo.getAsString(Events._SYNC_ID)
         eTag = baseInfo.getAsString(COLUMN_ETAG)
     }

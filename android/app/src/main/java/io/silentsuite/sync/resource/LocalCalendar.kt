@@ -196,8 +196,9 @@ class LocalCalendar private constructor(
     }
 
     /** Replacing a complete series is one provider transaction. A concurrent edit aborts it. */
-    internal fun replaceLinkedIfClean(row: LocalEvent?, replacement: LocalEvent?, allowDeleted: Boolean = false) {
-        require(linked)
+    internal fun replaceLinkedIfClean(row: LocalEvent?, replacement: LocalEvent?, allowDeleted: Boolean = false,
+        retiredSource: String? = null, retiredDeleted: List<Long> = emptyList()) {
+        require(linked || (retiredSource != null && row != null && replacement == null))
         val batch = BatchOperation(provider, atomic = true)
         val events = eventsSyncURI()
         if (row != null) {
@@ -208,6 +209,14 @@ class LocalCalendar private constructor(
             batch.enqueue(BatchOperation.CpoBuilder.newAssert(events, 0).withSelection("$series AND $changed", args))
             batch.enqueue(BatchOperation.CpoBuilder.newAssert(events, 1).withSelection(
                 "${Events.CALENDAR_ID}=? AND ${Events._ID}=?", arrayOf(id.toString(), rowId)))
+            if (retiredSource != null) {
+                assertRetiringMaster(batch, rowId, retiredSource)
+                batch.enqueue(BatchOperation.CpoBuilder.newAssert(events, retiredDeleted.size)
+                    .withSelection("$series AND ${Events.DELETED}!=0", args))
+                if (retiredDeleted.isNotEmpty())
+                    batch.enqueue(BatchOperation.CpoBuilder.newAssert(events, retiredDeleted.size).withSelection(
+                        "$series AND ${Events.DELETED}!=0 AND ${Events._ID} IN (${retiredDeleted.joinToString(",")})", args))
+            }
             batch.enqueue(BatchOperation.CpoBuilder.newDelete(events).withSelection(series, args))
         }
         replacement?.let {
@@ -218,11 +227,25 @@ class LocalCalendar private constructor(
         batch.commit()
     }
 
-    internal fun claimLinkedChanges(master: Long) {
-        require(linked)
-        provider.update(eventsSyncURI(), ContentValues().apply { put(Events.DIRTY, 0) },
-            "${Events.CALENDAR_ID}=? AND (${Events._ID}=? OR ${Events.ORIGINAL_ID}=?) AND ${Events.DIRTY}!=0",
-            arrayOf(id.toString(), master.toString(), master.toString()))
+    internal fun claimLinkedChanges(master: Long, retiredSource: String? = null) {
+        require(linked || retiredSource != null)
+        val series = "${Events.CALENDAR_ID}=? AND (${Events._ID}=? OR ${Events.ORIGINAL_ID}=?) AND ${Events.DIRTY}!=0"
+        val args = arrayOf(id.toString(), master.toString(), master.toString())
+        if (retiredSource == null) {
+            provider.update(eventsSyncURI(), ContentValues().apply { put(Events.DIRTY, 0) }, series, args)
+        } else {
+            val batch = BatchOperation(provider, atomic = true)
+            assertRetiringMaster(batch, master.toString(), retiredSource)
+            batch.enqueue(BatchOperation.CpoBuilder.newUpdate(eventsSyncURI()).withValue(Events.DIRTY, 0).withSelection(series, args))
+            batch.commit()
+        }
+    }
+
+    private fun assertRetiringMaster(batch: BatchOperation, row: String, source: String) {
+        val origin = if (linked && name == source) "($nativeOrigin OR ${LocalEvent.COLUMN_LINKED_ORIGIN}=?)"
+            else "${LocalEvent.COLUMN_LINKED_ORIGIN}=?"
+        batch.enqueue(BatchOperation.CpoBuilder.newAssert(eventsSyncURI(), 1).withSelection(
+            "${Events._ID}=? AND ${Events.CALENDAR_ID}=? AND $origin", arrayOf(row, id.toString(), "linked-v1:$source")))
     }
 
     // Some calendar apps move an existing row across calendars in place. Its replica marker

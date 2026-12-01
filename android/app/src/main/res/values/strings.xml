@@ -1053,6 +1053,8 @@
     <string name="widget_month_preview_thu" translatable="false">T</string>
     <string name="widget_month_preview_fri" translatable="false">F</string>
     <string name="widget_month_preview_sat" translatable="false">S</string>
+    <string name="linked_archived_draft">Saved device proposal</string>
+    <string name="linked_membership_removed">Access to this linked calendar ended</string>
     <string name="linked_calendar">Linked calendar</string>
     <string name="linked_active">Connected work calendar</string>
     <string name="linked_device_pending">Saved on this device</string>

@@ -56,11 +56,17 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         val type = io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE
         if (!localCalendar().linked && cachedCollection.collectionType == Constants.ETEBASE_TYPE_CALENDAR) return null
         if (!localCalendar().linked || cachedCollection.collectionType != type) return ProviderOutcome.SKIPPED
-        val guard = SyncRunGuard(context, account, accountCreationId) { !Thread.currentThread().isInterrupted }
         val file = etebaseLocalCache.replicaJournalFile(remote.toString(), accountCreationId, cachedCollection.col.uid)
-        return io.silentsuite.sync.externalcaldav.ReplicaJournal(file, itemMgr).use { journal ->
-            io.silentsuite.sync.externalcaldav.ReplicaCalendarSync(localCalendar(), colMgr, itemMgr,
-                journal, settings.username(), etebase.invitationManager, guard, etebaseLocalCache).run()
+        return io.silentsuite.sync.externalcaldav.ReplicaMembership(requireNotNull(file.parentFile)).use { links ->
+            val revision = links.revision(cachedCollection.col.uid)
+            val guard = SyncRunGuard(context, account, accountCreationId) {
+                !Thread.currentThread().isInterrupted && !links.removed(cachedCollection.col.uid) &&
+                    links.revision(cachedCollection.col.uid) == revision
+            }
+            io.silentsuite.sync.externalcaldav.ReplicaJournal(file, itemMgr).use { journal ->
+                io.silentsuite.sync.externalcaldav.ReplicaCalendarSync(localCalendar(), colMgr, itemMgr,
+                    journal, settings.username(), etebase.invitationManager, guard, etebaseLocalCache).run()
+            }
         }
     }
 
