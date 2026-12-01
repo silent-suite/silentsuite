@@ -237,7 +237,7 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
             val op = newItem()
             op.setContent(ReplicaWriter.operation(header, op.uid, body))
             placeholder?.setContent(ReplicaWriter.placeholder(header, target, epoch))
-            journal.stage(id, op, placeholder, proposal, deletions)
+            journal.stage(id, op, placeholder, device, deletions)
             journal.mark("row-$id", "device-pending")
         } catch (_: IllegalArgumentException) {
             hold("unsupported")
@@ -265,7 +265,7 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
         if (row != null) {
             fun matches(): Boolean {
                 val fresh = calendar.queryEvents("${Events._ID}=?", arrayOf(id.toString())).singleOrNull() ?: return false
-                return fresh.fileName == draft.target && draft.deletions == deletionSnapshot(id) &&
+                return (fresh.fileName == draft.target || fresh.fileName == null) && draft.deletions == deletionSnapshot(id) &&
                     ReplicaChanges.sameDeviceSnapshot(draft.proposal, fresh.content)
             }
             if (matches()) {
@@ -273,7 +273,7 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
                 if (matches()) {
                     val prior = draft.target?.let(journal::base)?.source
                     val original = prior?.let { ExternalCalDavWire.readReplicaRecord(header, it) } as? ExternalCalDavWire.Record.Event
-                    val restored = original?.let { record -> parseEvent(record)?.let {
+                    val restored = original?.takeIf { calendar.findByFilename(it.uid)?.id == id }?.let { record -> parseEvent(record)?.let {
                         LocalEvent(calendar, it, record.uid, record.meta["providerVersion"] as String)
                     } }
                     calendar.replaceLinkedIfClean(row, restored, allowDeleted = true)
@@ -291,6 +291,16 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
         val remote = journal.record(uid)
         val seen = remote?.let { ExternalCalDavWire.readReplicaRecord(header, it) } as? ExternalCalDavWire.Record.Operation
         val target = pending.body["eventUid"] as String
+        // The journal reserves this SDK identity before dispatch. Repair the native binding on
+        // replay too, so projecting the eventual provider event cannot insert a second master.
+        if (edit.placeholder != null) guard.write(cache) {
+            if (calendar.findByFilename(target) == null)
+                calendar.provider.update(calendar.eventsSyncURI(), ContentValues().apply {
+                    put(Events._SYNC_ID, target)
+                    put(LocalEvent.COLUMN_LINKED_ORIGIN, "linked-v1:" + calendar.name)
+                }, "${Events._ID}=? AND ${Events.CALENDAR_ID}=? AND ${Events._SYNC_ID} IS NULL",
+                    arrayOf(edit.row.toString(), calendar.id.toString()))
+        }
         val latest = journal.record(target)
         val event = latest?.let { ExternalCalDavWire.readReplicaRecord(header, it) } as? ExternalCalDavWire.Record.Event
         val state = seen?.body?.get("state") as? String
@@ -380,29 +390,38 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
     }
 
     private fun proposalStillCurrent(edit: ReplicaJournal.Edit): Boolean {
-        val id = edit.row.toString()
-        val deleted = calendar.queryEvents("${Events._ID}=? AND ${Events.DELETED}!=0", arrayOf(id)).isNotEmpty()
-        if (deleted || edit.deletions == "master") return deleted && edit.deletions == "master"
-        val removed = calendar.queryEvents("${Events.ORIGINAL_ID}=? AND ${Events.DELETED}!=0", arrayOf(id))
-        if (removed.mapNotNull { it.id }.sorted().joinToString(",") != edit.deletions) return false
-        val current = calendar.queryEvents("${Events._ID}=?", arrayOf(id)).singleOrNull() ?: return false
-        return runCatching { ReplicaChanges.sameProjection(edit.proposal, current.content) }.getOrDefault(false)
+        if (deletionSnapshot(edit.row) != edit.deletions) return false
+        val current = calendar.queryEvents("${Events._ID}=?", arrayOf(edit.row.toString())).singleOrNull() ?: return false
+        return (edit.deletions == "master" && edit.proposal.isEmpty()) ||
+            ReplicaChanges.sameDeviceSnapshot(edit.proposal, current.content)
     }
 
     private fun acknowledge(uid: String, edit: ReplicaJournal.Edit, event: ExternalCalDavWire.Record.Event?, item: Item?, discard: Boolean) {
         val row = calendar.queryEvents("${Events._ID}=?", arrayOf(edit.row.toString())).singleOrNull()
         if (row == null) { journal.finish(uid); return }
         if (event == null || item == null || event.meta["epoch"] != epoch) { journal.status(uid, "conflict"); return }
-        // Claim dirty bits before comparing. A calendar app writing afterwards dirties the row again
-        // and the provider transaction refuses the replacement. Retain the proposal on either race.
-        calendar.claimLinkedChanges(edit.row)
-        val current = calendar.findById(edit.row)
-        if (!proposalStillCurrent(edit)) { journal.status(uid, "conflict"); return }
         val replacement = if (event.meta["visibility"] == "live") {
             val data = parseEvent(event) ?: return
             LocalEvent(calendar, data, event.uid, event.meta["providerVersion"] as String)
         } else null
-        calendar.replaceLinkedIfClean(current, replacement, allowDeleted = true)
+        // Only the staged proposal has a receipt. Keep a later edit as a separate draft,
+        // including after a crash between clearing dirty bits and replacing the series.
+        fun holdNewer() {
+            val fresh = calendar.findById(edit.row)
+            val draft = journal.holdAfterReceipt(uid, edit.row, event.uid, fresh.content, deletionSnapshot(edit.row))
+            restoreDraftRow(draft)
+        }
+        if (!proposalStillCurrent(edit)) { holdNewer(); return }
+        calendar.claimLinkedChanges(edit.row)
+        if (!proposalStillCurrent(edit)) { holdNewer(); return }
+        val existing = calendar.findByFilename(event.uid)
+        // Older builds may already have projected a pending create into a different row.
+        if (existing != null && existing.id != edit.row) {
+            calendar.replaceLinkedIfClean(row, null, allowDeleted = true)
+            journal.finish(uid)
+            return
+        }
+        calendar.replaceLinkedIfClean(row, replacement, allowDeleted = true)
         if (replacement != null) {
             val stored = calendar.findByFilename(event.uid) ?: return
             val projection = stored.content

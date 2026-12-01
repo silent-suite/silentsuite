@@ -94,6 +94,16 @@ internal class ReplicaJournal(file: File, private val manager: ItemManager) : Cl
     }
     fun discardDraft(uid: String) = db.delete("drafts", "uid=? AND rowId IS NULL", arrayOf(uid)) == 1
 
+    fun holdAfterReceipt(op: String, row: Long, target: String, proposal: String, deletions: String): String {
+        db.beginTransaction()
+        try {
+            val draft = hold(row, target, proposal, deletions, "conflict")
+            finish(op)
+            db.setTransactionSuccessful()
+            return draft
+        } finally { db.endTransaction() }
+    }
+
     data class Edit(val row: Long, val op: Item, val placeholder: Item?, val proposal: String, val status: String, val deletions: String)
     fun edit(uid: String) = db.rawQuery("SELECT rowId,op,placeholder,proposal,status,deletions FROM edits WHERE uid=?", arrayOf(uid)).use {
         if (it.moveToFirst()) Edit(it.getLong(0), manager.cacheLoad(it.getBlob(1)),
