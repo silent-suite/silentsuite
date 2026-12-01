@@ -932,24 +932,6 @@ def test_dashboard_account_login_rejects_invalid_json():
     assert json.loads(response_body)["error"] == "Invalid JSON"
 
 
-@pytest.mark.parametrize(("length", "status"), [("-1", 400), ("invalid", 400), ("65537", 413), ("9", 400)])
-def test_dashboard_account_login_validates_request_body_length(length, status):
-    environ = _post_environ(body=b"{}", csrf_token=_dashboard_csrf_token)
-    environ["CONTENT_LENGTH"] = length
-
-    response, _, _ = Web.__new__(Web).post(environ, "", "/.web/api/accounts/login", None)
-
-    assert response == status
-
-
-def test_dashboard_rejects_non_ascii_csrf_header():
-    environ = _post_environ(body=b"{}", csrf_token="café")
-
-    status, _, _ = Web.__new__(Web).post(environ, "", "/.web/api/accounts/login", None)
-
-    assert status == 403
-
-
 @pytest.mark.parametrize("payload", [{"email": "", "password": "secret"}, {"email": "alice@example.com"}])
 def test_dashboard_account_login_requires_email_and_password(payload):
     web = Web.__new__(Web)
@@ -2633,3 +2615,21 @@ def test_report_and_sign_in_pages_use_the_dashboard_secondary_grey(page):
     text_colours = re.findall(r"(?<![-\w])color:\s*(#[0-9a-fA-F]{3,6})", page)
     assert "#888" in text_colours
     assert not {"#555", "#666", "#777"} & set(text_colours)
+
+
+@pytest.mark.parametrize(("length", "status"), [("-1", 400), ("invalid", 400), ("65537", 413), ("9", 400)])
+def test_dashboard_account_login_validates_request_body_length(length, status):
+    environ = _post_environ(body=b"{}", csrf_token=_dashboard_csrf_token)
+    environ["CONTENT_LENGTH"] = length
+
+    response, _, _ = Web.__new__(Web).post(environ, "", "/.web/api/accounts/login", None)
+
+    assert response == status
+
+
+def test_dashboard_rejects_non_ascii_csrf_header():
+    environ = _post_environ(body=b"{}", csrf_token="café")
+
+    status, _, _ = Web.__new__(Web).post(environ, "", "/.web/api/accounts/login", None)
+
+    assert status == 403
