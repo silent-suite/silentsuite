@@ -86,6 +86,9 @@ def mem_db():
             models.DavSyncToken,
             models.DavUnresolvedItem,
             models.SchemaMigration,
+            models.ExternalDavAlias,
+            models.ExternalDavSubmission,
+            models.ExternalDavToken,
         ],
         safe=True,
     )
