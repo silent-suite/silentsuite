@@ -21,18 +21,34 @@ const hashedInline = '<script>window.fixtureHashedInline = true</script>'
 // The policy does not list this one, so it must not run.
 const unhashedInline = '<script>window.fixtureUnhashedInline = true</script>'
 
-function page(title) {
+function page(title, extra = '') {
   const head = `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>${title}</title>\n${hashedInline}\n`
-  const rest = `<script src="/probe.js"></script>\n</head>\n<body>\n<p>${title}</p>\n</body>\n</html>\n`
+  const rest = `<script src="/probe.js"></script>\n${extra}</head>\n<body>\n<p>${title}</p>\n</body>\n</html>\n`
   return {
     html: `${head}${unhashedInline}\n${rest}`,
     scriptHashes: inlineScriptHashes(`${head}${rest}`),
   }
 }
 
+const frameScript = `<script>
+window.addEventListener('message', function (event) {
+  if (event.source !== parent || event.origin !== location.origin) return
+  const port = window.silentSuiteAndroidSettings
+  if (port) {
+    port.onmessage = function (reply) { window.fixtureFrameReply = reply.data }
+    port.postMessage(event.data)
+  }
+  parent.postMessage(port ? 'posted from frame' : 'no frame port', location.origin)
+})
+</script>\n`
+
 const sources = [
   { urlPath: '/login/', extension: '.html', contentType: 'text/html', ...page('fixture start') },
   { urlPath: '/calendar/', extension: '.html', contentType: 'text/html', ...page('fixture second') },
+  { urlPath: '/settings/android/', extension: '.html', contentType: 'text/html', ...page('fixture settings'),
+    cspOverride: ["frame-src 'none'", "frame-src 'self'"] },
+  { urlPath: '/settings/channel-test-frame.html', extension: '.html', contentType: 'text/html', ...page('fixture frame', frameScript),
+    cspOverride: ["frame-ancestors 'none'", "frame-ancestors 'self'"] },
   { urlPath: '/404.html', extension: '.html', contentType: 'text/html', ...page('fixture not found') },
   { urlPath: '/probe.js', extension: '.js', contentType: 'text/javascript', content: readFileSync(path.join(here, 'probe.js')) },
 ]
@@ -52,6 +68,8 @@ for (const source of sources) {
       // As in the real bundle: the sync server also over WebSocket.
       connectSources: [connectOrigins[0], connectOrigins[0].replace('https://', 'wss://'), connectOrigins[1]],
     })
+    // Test the listener's own frame check even if a fixture is allowed to embed a same-origin frame.
+    if (source.cspOverride) entry.contentSecurityPolicy = entry.contentSecurityPolicy.replace(...source.cspOverride)
   }
   writeFileSync(path.join(outDir, asset), content)
   files[source.urlPath] = entry

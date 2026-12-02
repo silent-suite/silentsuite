@@ -213,6 +213,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             return
         }
         accountCreationId = creationId
+        val selectedRow = ExactAccountIdentity(account.type, account.name, creationId)
+        val webDestination = takeWebSettingsDestination(intent, selectedRow)
 
         // Dashboard/startup permissions are only valid after the exact row has been explicitly
         // completed. READY is intentionally resumable and must show the setup surface instead.
@@ -278,6 +280,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         }
 
         // Setup nav header with account switcher
+        if (webDestination == WebSettingsDestination.PICKER) accountListExpanded = true
         setupNavHeader(navigationView)
         // Notes is an experimental per-account opt-in; its route only exists while enabled.
         navigationView.menu.findItem(R.id.nav_notes)?.isVisible = AccountSettings.notesEnabled(accountManager, account)
@@ -352,7 +355,11 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             model.loadAccount()
         }
 
-        requestStartupPermissions()
+        when (webDestination) {
+            WebSettingsDestination.PICKER -> findViewById<DrawerLayout>(R.id.drawer_layout).openDrawer(GravityCompat.START)
+            WebSettingsDestination.REMOVAL -> confirmLogout()
+            null -> requestStartupPermissions()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -2105,6 +2112,15 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         }
     }
 
+    internal enum class WebSettingsDestination { PICKER, REMOVAL }
+
+    private data class WebSettingsLaunch(
+        val token: String,
+        val row: ExactAccountIdentity,
+        val destination: WebSettingsDestination,
+        val expires: Long,
+    )
+
     companion object {
         val EXTRA_ACCOUNT = "account"
         internal const val EXTRA_CREATION_ID = AppSettingsActivity.EXTRA_CREATION_ID
@@ -2115,6 +2131,29 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         private const val KEY_TASK_APP_REMINDER_DISMISSED = "task_app_reminder_dismissed"
         private const val ACCOUNT_ROW_ID_MIN = 0x02000000
         private const val ACCOUNT_ROW_ID_MAX = 0x02ffffff
+        private const val EXTRA_WEB_SETTINGS_TOKEN = "web_settings_token"
+        // This launcher activity is exported. An intent extra alone cannot request either entry.
+        // Issued and consumed on the UI thread, once, for one exact row.
+        private var webSettingsLaunch: WebSettingsLaunch? = null
+
+        internal fun webSettingsIntent(context: Context, row: ExactAccountIdentity, destination: WebSettingsDestination): Intent {
+            val token = java.util.UUID.randomUUID().toString()
+            webSettingsLaunch = WebSettingsLaunch(token, row, destination, android.os.SystemClock.elapsedRealtime() + 30_000)
+            return newIntent(context, Account(row.name, row.type), row.creationId)
+                .putExtra(EXTRA_WEB_SETTINGS_TOKEN, token)
+        }
+
+        private fun takeWebSettingsDestination(intent: Intent, row: ExactAccountIdentity): WebSettingsDestination? {
+            val token = intent.getStringExtra(EXTRA_WEB_SETTINGS_TOKEN) ?: return null
+            intent.removeExtra(EXTRA_WEB_SETTINGS_TOKEN)
+            val launch = webSettingsLaunch ?: return null
+            if (launch.token != token) return null
+            webSettingsLaunch = null
+            return launch.destination.takeIf {
+                launch.row == row && android.os.SystemClock.elapsedRealtime() <= launch.expires &&
+                    WebCalendar.get().enabledProfile(row) != null
+            }
+        }
         internal fun accountRowViewId(identity: ExactAccountIdentity) =
             ACCOUNT_ROW_ID_MIN or (identity.hashCode() and 0x00ffffff)
 

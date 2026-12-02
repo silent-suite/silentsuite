@@ -10,15 +10,29 @@ package io.silentsuite.sync.ui.webapp
 
 import android.accounts.Account
 import android.accounts.AccountManager
+import android.annotation.SuppressLint
 import android.content.ContentResolver
 import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslCertificate
+import android.net.http.SslError
 import android.os.Bundle
 import android.os.SystemClock
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.SslErrorHandler
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.TextView
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.preference.PreferenceCategory
@@ -48,8 +62,10 @@ import io.silentsuite.sync.ui.AppSettingsActivity
 import io.silentsuite.sync.ui.CurrentAccountSignOutCoordinator
 import io.silentsuite.sync.ui.CurrentAccountSignOutViewModel
 import io.silentsuite.sync.ui.ExactAccountIdentity
+import io.silentsuite.sync.ui.RecoveryAddressBook
 import io.silentsuite.sync.ui.UnsyncedNotesDialogFragment
 import io.silentsuite.sync.ui.UnsyncedNotesSignOutPolicy
+import io.silentsuite.sync.ui.settings.AppPreferences
 import io.silentsuite.sync.ui.settings.SettingsCategory
 import io.silentsuite.sync.ui.setup.AccountCreationRegistry
 import io.silentsuite.sync.ui.setup.GuardedRecoveryRemoval
@@ -57,6 +73,8 @@ import io.silentsuite.sync.ui.setup.PostLoginSetupActivity
 import io.silentsuite.sync.ui.setup.PostLoginSetupState
 import io.silentsuite.sync.utils.AndroidCompat
 import io.silentsuite.sync.utils.NotificationUtils
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.json.JSONTokener
 import org.junit.After
@@ -68,10 +86,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.net.InetAddress
+import java.net.Socket
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.Principal
+import java.security.PrivateKey
+import java.security.cert.X509Certificate
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509KeyManager
+import javax.security.auth.x500.X500Principal
 
 /**
  * The debug web screen on the device's real WebView, showing a small fixture
@@ -99,6 +129,9 @@ class WebAppActivityRuntimeTest {
     @After
     fun tearDown() {
         WebHomeGateOverride.forceOff = false
+        WebAppActivity.requestObserverForTesting = null
+        WebSettingsActions.beforeAccountReadForTesting = null
+        WebSettingsChannel.replyObserverForTesting = null
         var failure: Throwable? = null
         try { markFixtureProfilesForDeletion() } catch (t: Throwable) { failure = t }
         WebAppActivity.assetsOverride = null
@@ -185,6 +218,317 @@ class WebAppActivityRuntimeTest {
             evaluate(scenario, "location.href = '/calendar/'; 'asked'")
             awaitPage(scenario, SECOND_TITLE)
             assertEquals("$ORIGIN/calendar/", url(scenario))
+        }
+    }
+
+    @Test
+    fun settingsChannelWaitsForLocalCommitAndRejectsAnOpenSchema() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("channel-schema")
+        val sibling = addHostedAccount("channel-sibling")
+        launch(account).use { scenario ->
+            awaitPage(scenario, START_TITLE)
+            val commitUrl = AtomicReference<String?>()
+            val holding = AtomicBoolean(true)
+            scenario.onActivity { activity ->
+                val view = checkNotNull(activity.webViewForTesting)
+                val fixture = SettingsClientFixture(view.webViewClient)
+                fixture.onCommit = { webView, url ->
+                    if (holding.get() && url == "$ORIGIN/settings/android/") commitUrl.set(url)
+                    else fixture.delegate.onPageCommitVisible(webView, url)
+                }
+                view.webViewClient = fixture
+                view.loadUrl("$ORIGIN/settings/android/")
+            }
+            awaitPage(scenario, SETTINGS_TITLE)
+            val url = await("the real commit callback held by the test") { commitUrl.get() }
+            assertEquals("unavailable", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getString("error"))
+            assertFalse(AccountSettings.birthdaysEnabled(manager, account))
+            scenario.onActivity { activity ->
+                val view = checkNotNull(activity.webViewForTesting)
+                holding.set(false)
+                (view.webViewClient as SettingsClientFixture).delegate.onPageCommitVisible(view, url)
+            }
+            awaitSettings(scenario)
+            val id = UUID.randomUUID().toString()
+            val duplicate = settingsMessage(id, "setBirthdaysEnabled", """{"enabled":true,"enabled":false}""")
+            assertNull(WebSettingsProtocol.decode(duplicate))
+            assertNull(WebSettingsProtocol.decode(settingsMessage(id, "readDeviceSettings", "{}") + " ".repeat(4096)))
+            assertNull(WebSettingsProtocol.decode(settingsMessage(id, "setBirthdaysEnabled", """{"enabled":TRUE}""")))
+            assertEquals("invalid", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":"true"}""").getString("error"))
+            assertEquals("invalid", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true,"account":"sibling"}""").getString("error"))
+            assertEquals("invalid", settingsCommand(scenario, "openArbitraryIntent").getString("error"))
+            assertEquals("unavailable", settingsCommand(scenario, "setSystemSync", """{"type":"calendar","mode":"webOnly"}""").getString("error"))
+            assertFalse(AccountSettings.birthdaysEnabled(manager, account))
+            assertTrue(settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getBoolean("ok"))
+            assertTrue(settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getBoolean("birthdaysEnabled"))
+            assertTrue(AccountSettings.birthdaysEnabled(manager, account))
+            assertFalse(AccountSettings.birthdaysEnabled(manager, sibling))
+            evaluate(scenario, "history.pushState(null, '', '/calendar/'); true")
+            await("the WebView reports the new same-document route") {
+                url(scenario)?.takeIf { it == "$ORIGIN/calendar/" }
+            }
+            assertTrue(settingsCommand(scenario, "readPresentation").getJSONObject("result").getBoolean("calendar"))
+            assertEquals("unavailable", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":false}""").getString("error"))
+            assertTrue(AccountSettings.birthdaysEnabled(manager, account))
+        }
+    }
+
+    @Test
+    fun settingsChannelRefusesUnverifiedMainDocumentsRedirectsAndLocalErrors() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("channel-main")
+        launch(account).use { scenario ->
+            loadSettings(scenario)
+            val settingsUrl = "$ORIGIN/settings/android/"
+            scenario.onActivity {
+                checkNotNull(it.webViewForTesting).loadDataWithBaseURL(settingsUrl,
+                    "<!doctype html><title>unverified document</title>", "text/html", "UTF-8", settingsUrl)
+            }
+            await("a same-origin document that did not come from APK interception") {
+                true.takeIf { evaluateOrNull(scenario, "document.title") == "unverified document" }
+            }
+            assertSettingsWriteRefused(scenario)
+            loadSettings(scenario)
+
+            withLoopbackTls { tls, certificate ->
+                MockWebServer().use { server ->
+                    server.useHttps(tls.socketFactory, false)
+                    server.start(InetAddress.getByName("127.0.0.1"), 0)
+                    server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", settingsUrl))
+                    val loopback = "https://127.0.0.1:${server.port}/redirect"
+                    val refused = AtomicReference<Boolean?>()
+                    scenario.onActivity { activity ->
+                        val view = checkNotNull(activity.webViewForTesting)
+                        view.webViewClient = SettingsClientFixture(view.webViewClient).apply {
+                            redirectFrom = loopback
+                            redirectTo = settingsUrl
+                            redirectCertificate = certificate
+                            redirectRefused = { refused.set(it) }
+                        }
+                        view.loadUrl(loopback)
+                    }
+                    assertTrue("the real main-frame redirect was refused", await("the loopback redirect decision") { refused.get() })
+                    assertEquals(1, server.requestCount)
+                }
+            }
+
+            scenario.onActivity { checkNotNull(it.webViewForTesting).loadUrl("$ORIGIN/never-bundled/") }
+            awaitPage(scenario, NOT_FOUND_TITLE)
+            assertSettingsWriteRefused(scenario)
+            assertFalse(AccountSettings.birthdaysEnabled(manager, account))
+            loadSettings(scenario)
+            assertTrue(settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getBoolean("ok"))
+        }
+    }
+
+    @Test
+    fun settingsChannelRefusesTheDebugAliasSubframesAndWorkersWithAppRequestsHandledLocally() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("channel-frames")
+        val seen = CopyOnWriteArrayList<Pair<String, Boolean>>()
+        WebAppActivity.requestObserverForTesting = { uri, network ->
+            if (uri.host == "app.silentsuite.io") seen.add(uri.path.orEmpty() to network)
+        }
+        val alias = WebAppActivity.newIntent(context, account, identity(account).creationId)
+            .setClassName(context, "io.silentsuite.sync.ui.webapp.DebugWebAppActivity")
+        ActivityScenario.launch<WebAppActivity>(alias).use { scenario ->
+            awaitPage(scenario, START_TITLE)
+            navigateToSettings(scenario)
+            assertEquals("undefined", evaluate(scenario, "typeof window.silentSuiteAndroidSettings"))
+        }
+        launch(account).use { scenario ->
+            loadSettings(scenario)
+            scenario.onActivity { activity ->
+                val view = checkNotNull(activity.webViewForTesting)
+                view.webViewClient = SettingsClientFixture(view.webViewClient).apply { allowFixtureFrame = true }
+            }
+            val raw = settingsMessage(UUID.randomUUID().toString(), "setBirthdaysEnabled", """{"enabled":true}""")
+            evaluate(scenario, """
+                (() => {
+                    window.addEventListener('message', e => { window.fixtureFrameStatus = e.data })
+                    const frame = document.createElement('iframe')
+                    frame.id = 'channel-test-frame'
+                    frame.onload = () => frame.contentWindow.postMessage(${JSONObject.quote(raw)}, location.origin)
+                    frame.src = '/settings/channel-test-frame.html'
+                    document.body.appendChild(frame)
+                    const workerUrl = URL.createObjectURL(new Blob(
+                        ['postMessage(typeof self.silentSuiteAndroidSettings)'], {type: 'text/javascript'}))
+                    const worker = new Worker(workerUrl)
+                    worker.onmessage = e => { window.fixtureWorkerStatus = e.data; worker.terminate(); URL.revokeObjectURL(workerUrl) }
+                    fetch('/not-in-the-bundle').then(r => { window.fixtureMissingStatus = r.status })
+                    return true
+                })()
+            """.trimIndent())
+            val frameStatus = await("same-origin subframe attempts its own channel call") {
+                evaluateOrNull(scenario, "window.fixtureFrameStatus") as? String
+            }
+            assertTrue(frameStatus in setOf("posted from frame", "no frame port"))
+            assertEquals("undefined", await("worker has no port") {
+                evaluateOrNull(scenario, "window.fixtureWorkerStatus") as? String
+            })
+            assertEquals(404, await("unknown app-origin resource returned locally") {
+                evaluateOrNull(scenario, "window.fixtureMissingStatus") as? Int
+            })
+            assertFalse(settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getBoolean("birthdaysEnabled"))
+            assertNull(evaluate(scenario, "document.getElementById('channel-test-frame').contentWindow.fixtureFrameReply"))
+        }
+        assertTrue(seen.any { it.first == "/settings/android/" })
+        assertTrue(seen.any { it.first == "/settings/channel-test-frame.html" })
+        assertTrue(seen.any { it.first == "/not-in-the-bundle" })
+        assertFalse("normal app-origin page, resource and frame loads must be handled locally", seen.any { it.second })
+    }
+
+    @Test
+    fun settingsChannelConfirmsTheExactProxyEndpointBeforeSaving() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("channel-proxy")
+        val prefs = AppPreferences(context)
+        val previous = Triple(prefs.overrideProxy, prefs.proxyHost, prefs.proxyPort)
+        val args = """{"enabled":true,"endpoint":{"host":"proxy-settings.invalid","port":4429}}"""
+        try {
+            launch(account).use { scenario ->
+                loadSettings(scenario)
+                assertEquals("invalid", settingsCommand(scenario, "setNativeProxy",
+                    """{"enabled":true,"endpoint":{"host":"https://proxy-settings.invalid","port":4429}}""").getString("error"))
+                val cancelled = postSettings(scenario, "setNativeProxy", args)
+                val message = context.getString(R.string.web_settings_device_scope) + "\n\n" +
+                    context.getString(R.string.web_settings_proxy_endpoint, "proxy-settings.invalid", 4429)
+                onView(withText(message)).inRoot(isDialog()).check { view, missing ->
+                    if (missing != null) throw missing
+                    assertTrue(view.isShown)
+                }
+                onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click())
+                assertEquals("cancelled", awaitSettingsReply(scenario, cancelled).getString("error"))
+                assertEquals(previous, Triple(prefs.overrideProxy, prefs.proxyHost, prefs.proxyPort))
+
+                val accepted = postSettings(scenario, "setNativeProxy", args)
+                onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
+                assertTrue(awaitSettingsReply(scenario, accepted).getBoolean("ok"))
+                assertEquals(Triple(true, "proxy-settings.invalid", 4429), Triple(prefs.overrideProxy, prefs.proxyHost, prefs.proxyPort))
+                val snapshot = settingsCommand(scenario, "readDeviceSettings").getJSONObject("result")
+                assertTrue(snapshot.getBoolean("proxyConfigured"))
+                assertFalse(snapshot.has("proxyHost"))
+                assertFalse(snapshot.has("proxyPort"))
+            }
+        } finally {
+            onMain {
+                check(prefs.sharedPreferences.edit().putBoolean(AppPreferences.KEY_OVERRIDE_PROXY, previous.first)
+                    .putString(AppPreferences.KEY_PROXY_HOST, previous.second)
+                    .putInt(AppPreferences.KEY_PROXY_PORT, previous.third).commit())
+            }
+        }
+    }
+
+    @Test
+    fun settingsChannelDoesNotReplyFromDestroyedThemeViewAndRefreshesOnResume() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("channel-theme")
+        val prefs = AppPreferences(context)
+        val previous = prefs.themeMode
+        val previousDelegate = AppCompatDelegate.getDefaultNightMode()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val replies = CopyOnWriteArrayList<String>()
+        try {
+            launch(account).use { scenario ->
+                loadSettings(scenario)
+                val oldView = AtomicReference<WebView>()
+                val opposite = AtomicReference<String>()
+                scenario.onActivity {
+                    oldView.set(checkNotNull(it.webViewForTesting))
+                    val night = it.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                    opposite.set(if (night == Configuration.UI_MODE_NIGHT_YES) "light" else "dark")
+                }
+                assertTrue(settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getBoolean("ok"))
+                WebSettingsChannel.replyObserverForTesting = { replies.add(it) }
+                WebSettingsActions.beforeAccountReadForTesting = {
+                    entered.countDown()
+                    try { release.await(30, TimeUnit.SECONDS) } finally { finished.countDown() }
+                }
+                val heldId = postSettings(scenario, "readAccountSettings")
+                assertTrue(entered.await(15, TimeUnit.SECONDS))
+                postSettings(scenario, "setTheme", """{"mode":"${opposite.get()}"}""")
+                await("theme recreation destroys the previous WebView") {
+                    var replaced = false
+                    scenario.onActivity { replaced = it.webViewForTesting?.let { view -> view !== oldView.get() } == true }
+                    true.takeIf { replaced }
+                }
+                WebSettingsActions.beforeAccountReadForTesting = null
+                release.countDown()
+                assertTrue(finished.await(15, TimeUnit.SECONDS))
+                awaitPage(scenario, SETTINGS_TITLE)
+                val snapshot = awaitSettings(scenario)
+                assertEquals(opposite.get(), snapshot.getString("theme"))
+                assertTrue(settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getBoolean("birthdaysEnabled"))
+                assertFalse("the old document receives no reply", heldId in replies)
+                evaluate(scenario, "window.addEventListener('focus', e => { if (!e.isTrusted) window.fixtureRefresh = true }); true")
+                scenario.moveToState(Lifecycle.State.STARTED)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                await("resume asks the web Settings client for a fresh read") {
+                    true.takeIf { evaluateOrNull(scenario, "window.fixtureRefresh") == true }
+                }
+            }
+        } finally {
+            WebSettingsActions.beforeAccountReadForTesting = null
+            release.countDown()
+            onMain { prefs.themeMode = previous; AppCompatDelegate.setDefaultNightMode(previousDelegate) }
+        }
+    }
+
+    @Test
+    fun settingsChannelRemovalUsesTheExactNativeProfileChoice() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("channel-removal")
+        val sibling = addHostedAccount("channel-removal-sibling")
+        val activeBefore = ActiveAccountManager.getActiveIdentity(context)
+        val recoveryRows = CopyOnWriteArrayList<ExactAccountIdentity>()
+        AppSettingsActivity.recoveryAddressBooksOverride = { _, row, creationId ->
+            recoveryRows.add(ExactAccountIdentity(row.type, row.name, creationId))
+            listOf(RecoveryAddressBook("test-book", "Fixture address book"))
+        }
+        try {
+            launch(account).use { scenario ->
+                loadSettings(scenario)
+                postSettings(scenario, "recoverDeletedContacts")
+                val recovery = await("the native recovery picker") {
+                    onMain {
+                        ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                            .filterIsInstance<AppSettingsActivity>().singleOrNull()
+                    }
+                }
+                try {
+                    await("the recovery picker loads its exact account") { recoveryRows.firstOrNull() }
+                    assertEquals(listOf(identity(account)), recoveryRows.toList())
+                } finally {
+                    onMain { recovery.finish() }
+                }
+                await("the WebView resumes after recovery") {
+                    true.takeIf { scenario.state == Lifecycle.State.RESUMED }
+                }
+                awaitSettings(scenario)
+                postSettings(scenario, "reviewRemoveAccount")
+                val dashboard = await("the exact native removal screen") {
+                    onMain {
+                        ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                            .filterIsInstance<AccountActivity>().singleOrNull()
+                    }
+                }
+                try {
+                    assertEquals(account, dashboard.intent.getParcelableExtra<Account>(AccountActivity.EXTRA_ACCOUNT))
+                    assertCalendarChoiceActions()
+                    assertTrue(onMain { WebCalendar.get().enabledProfile(identity(sibling)) != null })
+                    onView(withId(R.id.web_calendar_choice_keep)).inRoot(isDialog()).perform(click())
+                    assertTrue(onMain { WebCalendar.get().enabledProfile(identity(account)) != null })
+                    assertTrue(account in manager.getAccountsByType(App.accountType))
+                } finally {
+                    onMain { dashboard.finish() }
+                }
+            }
+        } finally {
+            AppSettingsActivity.recoveryAddressBooksOverride = null
+            if (activeBefore != null) onMain { ActiveAccountManager.setActiveAccount(context, activeBefore) }
         }
     }
 
@@ -800,6 +1144,18 @@ class WebAppActivityRuntimeTest {
         return true
     }
 
+    private fun refusedByAWebViewWithoutSettingsChannel(): Boolean {
+        if (refusedByAWebViewWithoutProfiles()) return true
+        if (onMain { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) }) return false
+        val account = addHostedAccount("no-settings-listener")
+        launch(account).use { scenario ->
+            awaitPage(scenario, START_TITLE)
+            navigateToSettings(scenario)
+            assertEquals("undefined", evaluate(scenario, "typeof window.silentSuiteAndroidSettings"))
+        }
+        return true
+    }
+
     // --- accounts ---
 
     private fun uniqueName(prefix: String) = "webapp-$prefix-${System.nanoTime()}@example.invalid"
@@ -956,6 +1312,138 @@ class WebAppActivityRuntimeTest {
 
     // --- the page ---
 
+    private fun navigateToSettings(scenario: ActivityScenario<WebAppActivity>) {
+        scenario.onActivity { checkNotNull(it.webViewForTesting).loadUrl("$ORIGIN/settings/android/") }
+        awaitPage(scenario, SETTINGS_TITLE)
+    }
+
+    private fun loadSettings(scenario: ActivityScenario<WebAppActivity>) {
+        navigateToSettings(scenario)
+        awaitSettings(scenario)
+    }
+
+    private fun awaitSettings(scenario: ActivityScenario<WebAppActivity>): JSONObject =
+        await("a committed APK Settings document can read the device snapshot") {
+            val reply = settingsCommand(scenario, "readDeviceSettings")
+            if (reply.optBoolean("ok")) reply.getJSONObject("result") else null
+        }
+
+    private fun settingsMessage(id: String, operation: String, args: String) =
+        """{"version":1,"id":"$id","operation":"$operation","args":$args}"""
+
+    private fun postSettings(scenario: ActivityScenario<WebAppActivity>, operation: String, args: String = "{}"): String {
+        val id = UUID.randomUUID().toString()
+        val raw = settingsMessage(id, operation, args)
+        assertEquals(true, evaluate(scenario, """
+            (() => {
+                const port = window.silentSuiteAndroidSettings
+                if (!port) return false
+                window.fixtureSettingsReplies ||= {}
+                port.onmessage = event => {
+                    window.fixtureSettingsReplies[JSON.parse(event.data).id] = event.data
+                }
+                port.postMessage(${JSONObject.quote(raw)})
+                return true
+            })()
+        """.trimIndent()))
+        return id
+    }
+
+    private fun awaitSettingsReply(scenario: ActivityScenario<WebAppActivity>, id: String): JSONObject =
+        JSONObject(await("the Settings channel reply") {
+            evaluateOrNull(scenario, "window.fixtureSettingsReplies?.[${JSONObject.quote(id)}]") as? String
+        })
+
+    private fun settingsCommand(scenario: ActivityScenario<WebAppActivity>, operation: String, args: String = "{}"): JSONObject =
+        awaitSettingsReply(scenario, postSettings(scenario, operation, args))
+
+    private fun assertSettingsWriteRefused(scenario: ActivityScenario<WebAppActivity>) {
+        if (evaluate(scenario, "typeof window.silentSuiteAndroidSettings") != "undefined")
+            assertEquals("unavailable", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getString("error"))
+    }
+
+    private fun withLoopbackTls(block: (SSLContext, ByteArray) -> Unit) {
+        val alias = "web-settings-loopback-${UUID.randomUUID()}"
+        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        try {
+            val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
+            generator.initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                .setCertificateSubject(X500Principal("CN=127.0.0.1"))
+                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
+                .build())
+            val pair = generator.generateKeyPair()
+            val certificate = keys.getCertificate(alias) as X509Certificate
+            val manager = object : X509KeyManager {
+                override fun getClientAliases(type: String?, issuers: Array<out Principal>?): Array<String>? = null
+                override fun chooseClientAlias(types: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?): String? = null
+                override fun getServerAliases(type: String?, issuers: Array<out Principal>?): Array<String>? =
+                    if (type == "RSA") arrayOf(alias) else null
+                override fun chooseServerAlias(type: String?, issuers: Array<out Principal>?, socket: Socket?): String? =
+                    getServerAliases(type, issuers)?.firstOrNull()
+                override fun getCertificateChain(requested: String?): Array<X509Certificate>? =
+                    if (requested == alias) arrayOf(certificate) else null
+                override fun getPrivateKey(requested: String?): PrivateKey? = pair.private.takeIf { requested == alias }
+            }
+            val tls = SSLContext.getInstance("TLS").apply { init(arrayOf(manager), null, null) }
+            block(tls, certificate.encoded)
+        } finally {
+            keys.deleteEntry(alias)
+        }
+    }
+
+    /** Allows only test fixture traffic, then delegates the actual admission and navigation callbacks. */
+    private class SettingsClientFixture(val delegate: WebViewClient) : WebViewClient() {
+        var onCommit: ((WebView, String) -> Unit)? = null
+        var allowFixtureFrame = false
+        var redirectFrom: String? = null
+        var redirectTo: String? = null
+        var redirectCertificate: ByteArray? = null
+        var redirectRefused: ((Boolean) -> Unit)? = null
+
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+            if (request.isForMainFrame && request.url.toString() == redirectFrom) null
+            else delegate.shouldInterceptRequest(view, request)
+
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            val url = request.url.toString()
+            if (!request.isForMainFrame && allowFixtureFrame && url == "$ORIGIN/settings/channel-test-frame.html") return false
+            if (request.isForMainFrame && request.isRedirect && url == redirectTo) {
+                redirectRefused?.invoke(delegate.shouldOverrideUrlLoading(view, request))
+                // Keep the fixture offline even when the production assertion above fails.
+                return true
+            }
+            return delegate.shouldOverrideUrlLoading(view, request)
+        }
+
+        @SuppressLint("WebViewClientOnReceivedSslError")
+        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+            val encoded = SslCertificate.saveState(error.certificate)?.getByteArray("x509-certificate")
+            val expected = redirectCertificate
+            if (expected != null && encoded != null && encoded.contentEquals(expected) && error.url == redirectFrom)
+                handler.proceed()
+            else handler.cancel()
+        }
+
+        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) =
+            delegate.onPageStarted(view, url, favicon)
+
+        override fun onPageCommitVisible(view: WebView, url: String) {
+            onCommit?.invoke(view, url) ?: delegate.onPageCommitVisible(view, url)
+        }
+
+        override fun onPageFinished(view: WebView, url: String) = delegate.onPageFinished(view, url)
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) =
+            delegate.onReceivedError(view, request, error)
+
+        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) =
+            delegate.onReceivedHttpError(view, request, errorResponse)
+
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail) =
+            delegate.onRenderProcessGone(view, detail)
+    }
+
     /** Waits until the fixture page with this title has loaded and its script file has run. */
     private fun awaitPage(scenario: ActivityScenario<WebAppActivity>, title: String) {
         val script = "document.readyState === 'complete' && window.fixture ? document.title : null"
@@ -1057,6 +1545,7 @@ class WebAppActivityRuntimeTest {
         const val HOSTED_SERVER = "https://server.silentsuite.io/"
         const val START_TITLE = "fixture start"
         const val SECOND_TITLE = "fixture second"
+        const val SETTINGS_TITLE = "fixture settings"
         const val NOT_FOUND_TITLE = "fixture not found"
         const val NEEDS_ACCOUNT = "The web calendar is available for hosted SilentSuite accounts."
         const val NEEDS_NEWER_WEBVIEW = "This screen needs a newer Android System WebView."

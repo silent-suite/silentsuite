@@ -104,6 +104,7 @@ class AppSettingsActivity : BaseActivity() {
 
         /** Opens Unsynced Notes as the root of Settings, with no hub ([newUnsyncedNotesIntent]). */
         internal const val EXTRA_UNSYNCED_NOTES = "unsynced_notes"
+        private const val EXTRA_RECOVER_CONTACTS = "recover_contacts"
 
         /**
          * Settings, Unsynced Notes, for the sign-in and setup screens: no account extra, as global Settings, and the
@@ -112,6 +113,36 @@ class AppSettingsActivity : BaseActivity() {
          */
         internal fun newUnsyncedNotesIntent(context: Context): Intent =
             newIntent(context).putExtra(EXTRA_UNSYNCED_NOTES, true)
+
+        internal fun newRecoverContactsIntent(context: Context, account: Account, creationId: String): Intent =
+            newIntent(context, account, creationId).putExtra(EXTRA_RECOVER_CONTACTS, true)
+
+        internal fun setNativeBirthdaysEnabled(context: Context, account: Account, creationId: String, enabled: Boolean): Boolean {
+            val manager = AccountManager.get(context)
+            if (ExactAccountRouting.validate(account, creationId, App.accountType, manager) == null) return false
+            return AccountSettings.writeBirthdaysEnabled(manager, account, enabled)
+        }
+
+        internal fun setNativeNotesEnabled(context: Context, account: Account, creationId: String, enabled: Boolean): Boolean {
+            val appContext = context.applicationContext
+            val manager = AccountManager.get(appContext)
+            fun current() = ExactAccountRouting.validate(account, creationId, App.accountType, manager) != null
+            if (!current()) return false
+            if (AccountSettings.notesEnabled(manager, account) == enabled) return true
+            if (!AccountSettings.writeNotesEnabled(manager, account, enabled) || !current()) return false
+            notesToggleEffectOverride?.invoke(appContext, account, creationId, enabled) ?: run {
+                if (enabled) {
+                    // The initial run uses the account's Sync now network policy.
+                    val requestId = UUID.randomUUID().toString()
+                    SyncStatusStore(appContext).recordRequested(account, setOf(SyncStatusStore.Service.NOTES),
+                        requestId, System.currentTimeMillis())
+                    NotesSyncCoordinator.request(appContext, account, creationId, NotesSyncPolicy.Trigger.TOGGLE, requestId)
+                } else {
+                    NotesSyncCoordinator.cancel(ExactAccountIdentity(account.type, account.name, creationId))
+                }
+            }
+            return true
+        }
 
         internal fun newIntent(context: Context, category: SettingsCategory): Intent =
             newIntent(context).putExtra(EXTRA_CATEGORY, category.route)
@@ -153,7 +184,15 @@ class AppSettingsActivity : BaseActivity() {
         }
         if (savedInstanceState == null) {
             if (intent.getBooleanExtra(EXTRA_UNSYNCED_NOTES, false)) showUnsyncedNotesAsRoot()
-            else showCategory(currentCategory, addToBackStack = false)
+            else if (intent.getBooleanExtra(EXTRA_RECOVER_CONTACTS, false)) {
+                if (!hasExplicitAccountRoute || exactSelectedAccount() == null) {
+                    finish()
+                    return
+                }
+                supportFragmentManager.beginTransaction()
+                    .replace(android.R.id.content, RecoverContactsFragment()).commitNow()
+                updateTitle()
+            } else showCategory(currentCategory, addToBackStack = false)
         } else
             updateTitle()
     }
@@ -497,25 +536,7 @@ class AppSettingsActivity : BaseActivity() {
                     // Revalidate the retained generation immediately before the account-scoped write.
                     val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
                     val creationId = host.selectedCreationId ?: return@setOnPreferenceChangeListener false
-                    val enabled = value as Boolean
-                    val appContext = requireContext().applicationContext
-                    if (!AccountSettings.writeNotesEnabled(AccountManager.get(appContext), exact, enabled))
-                        return@setOnPreferenceChangeListener false
-                    notesToggleEffectOverride?.invoke(appContext, exact, creationId, enabled) ?: run {
-                        if (enabled) {
-                            // A service that never synced would pull the dashboard to "First sync
-                            // pending", so enabling asks for a Notes sync right away. The account's
-                            // Sync now network setting decides whether that run starts; a run it
-                            // refuses closes this request and records nothing.
-                            val requestId = UUID.randomUUID().toString()
-                            SyncStatusStore(appContext).recordRequested(exact, setOf(SyncStatusStore.Service.NOTES),
-                                requestId, System.currentTimeMillis())
-                            NotesSyncCoordinator.request(appContext, exact, creationId, NotesSyncPolicy.Trigger.TOGGLE, requestId)
-                        } else {
-                            NotesSyncCoordinator.cancel(ExactAccountIdentity(exact.type, exact.name, creationId))
-                        }
-                    }
-                    true
+                    setNativeNotesEnabled(requireContext(), exact, creationId, value as Boolean)
                 }
             }
             notesNetworkPreference("notes_automatic_network", account, { it.automatic },
@@ -533,7 +554,8 @@ class AppSettingsActivity : BaseActivity() {
                     // Revalidate the retained generation immediately before the account-scoped write. Only the
                     // opt-in is stored; turning it off leaves any Birthdays calendar on the server as it is.
                     val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
-                    AccountSettings.writeBirthdaysEnabled(AccountManager.get(requireContext().applicationContext), exact, value as Boolean)
+                    val creationId = host.selectedCreationId ?: return@setOnPreferenceChangeListener false
+                    setNativeBirthdaysEnabled(requireContext(), exact, creationId, value as Boolean)
                 }
             }
             requirePreference<SwitchPreferenceCompat>("widgets_enabled").apply {

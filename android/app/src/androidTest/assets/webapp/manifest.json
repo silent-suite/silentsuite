@@ -31,6 +31,18 @@
       "asset": "files/438d6c70ef88ee24981e0ba693c7defda653f9ac08376d2d4a68c4ce67786186.js",
       "contentType": "text/javascript",
       "sha256": "438d6c70ef88ee24981e0ba693c7defda653f9ac08376d2d4a68c4ce67786186"
+    },
+    "/settings/android/": {
+      "asset": "files/bd7e5a4e015f76396d1362cecfda4eca9873cb76603eb4cd8f365832db902d97.html",
+      "contentType": "text/html",
+      "sha256": "bd7e5a4e015f76396d1362cecfda4eca9873cb76603eb4cd8f365832db902d97",
+      "contentSecurityPolicy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-8R2OruAU0dzq3+qPHHU0vyG2N9jKl2+Jhcyjrmj8FGY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: https://server.silentsuite.io wss://server.silentsuite.io https://api.silentsuite.io; worker-src 'self' blob:; manifest-src 'self'; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+    },
+    "/settings/channel-test-frame.html": {
+      "asset": "files/4bb2b667213527e635fac25a20e868d59c15b2ba2f223d54f8531822f5ffd351.html",
+      "contentType": "text/html",
+      "sha256": "4bb2b667213527e635fac25a20e868d59c15b2ba2f223d54f8531822f5ffd351",
+      "contentSecurityPolicy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-8R2OruAU0dzq3+qPHHU0vyG2N9jKl2+Jhcyjrmj8FGY=' 'sha256-mGqg9KB9+kHt9KiQz2Z7pNWhaEDm5eTuhACZ5djm7JE='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: https://server.silentsuite.io wss://server.silentsuite.io https://api.silentsuite.io; worker-src 'self' blob:; manifest-src 'self'; frame-src 'none'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'; form-action 'self'"
     }
   }
 }

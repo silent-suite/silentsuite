@@ -16,6 +16,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.res.AssetManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
@@ -23,6 +24,7 @@ import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ServiceWorkerClient
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -36,20 +38,25 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.R
 import io.silentsuite.sync.ui.BaseActivity
 import io.silentsuite.sync.ui.ExactAccountIdentity
+import io.silentsuite.sync.ui.setup.PostLoginSetupMigration
+import io.silentsuite.sync.ui.setup.PostLoginSetupState
 import java.io.ByteArrayInputStream
+import java.io.InputStream
 
 /**
  * Shows the web app's login and calendar pages from files packaged into the app.
  *
  * The pages are answered locally under the hosted web app's address, because
- * the sync server accepts browser requests from that address only; nothing is
- * ever fetched from that address. The view has no bridge to the app: it signs
- * in separately, and native sync, reminders and widgets do not depend on it.
+ * the sync server accepts browser requests from that address only; direct
+ * requests to that origin are handled locally. The Settings channel requires a local
+ * document and an exact account row. The view signs in separately, and native
+ * sync, reminders and widgets do not depend on it.
  * Its stored data lives in a web storage profile of its own, one per Android
  * account (see [WebAppAccountBinding]). Hosted accounts only.
  *
@@ -60,6 +67,7 @@ class WebAppActivity : BaseActivity() {
     private var boundRow: ExactAccountIdentity? = null
     private var boundProfile: String? = null
     private var listeningForAccounts = false
+    private var settingsChannel: WebSettingsChannel? = null
     private val accountsListener = OnAccountsUpdateListener { closeUnlessStillBound() }
 
     /** The web view on screen, or null while a message is shown instead. Read by tests only. */
@@ -95,7 +103,7 @@ class WebAppActivity : BaseActivity() {
         val history = savedInstanceState?.takeIf {
             it.getString(STATE_PROFILE) == profile.name && it.getString(EXTRA_CREATION_ID) == row.creationId
         }
-        showWebView(bundle, name, profile.name, history)
+        showWebView(bundle, row, profile.name, history)
         AccountManager.get(this).addOnAccountsUpdatedListener(accountsListener, null, false, arrayOf(App.accountType))
         listeningForAccounts = true
     }
@@ -103,6 +111,7 @@ class WebAppActivity : BaseActivity() {
     override fun onResume() {
         super.onResume()
         closeUnlessStillBound()
+        settingsChannel?.resume()
     }
 
     /**
@@ -115,6 +124,7 @@ class WebAppActivity : BaseActivity() {
     }
 
     override fun onPause() {
+        settingsChannel?.pause()
         // The web view writes cookies to disk only now and then. Without this, a
         // sign-in refreshed just before the app is killed is lost and the next
         // start cannot restore the session.
@@ -140,7 +150,7 @@ class WebAppActivity : BaseActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun showWebView(bundle: WebAppBundle, accountName: String, profile: String, savedInstanceState: Bundle?) {
+    private fun showWebView(bundle: WebAppBundle, row: ExactAccountIdentity, profile: String, savedInstanceState: Bundle?) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
             return showMessage(R.string.web_calendar_unsupported_webview)
         val policy = WebAppRequestPolicy(bundle.origin, bundle.connectOrigins, bundle.paths)
@@ -169,24 +179,66 @@ class WebAppActivity : BaseActivity() {
             // The person signs in with the web app's own form; the view offers to save nothing.
             saveFormData = false
         }
+        val internalEntry = intent.component?.className == WebAppActivity::class.java.name
+        val channel = if (internalEntry && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebSettingsChannel(view, bundle, row, currentRow = {
+                resultIsStillBound(view, bundle, row, profile)
+            }, actions = WebSettingsActions(this)).also { it.register() }
+        } else null
+        settingsChannel = channel
+
         view.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                when (val decision = policy.request(request.url.toString(), request.method, request.isForMainFrame)) {
-                    is WebAppRequestPolicy.Request.Bundled -> bundled(bundle, decision.path, 200, "OK")
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val load = if (request.isForMainFrame) channel?.startMainRequest() else null
+                val decision = policy.request(request.url.toString(), request.method, request.isForMainFrame)
+                if (BuildConfig.DEBUG)
+                    requestObserverForTesting?.invoke(request.url, decision == WebAppRequestPolicy.Request.Network)
+                return when (decision) {
+                    is WebAppRequestPolicy.Request.Bundled -> bundled(bundle, decision.path, 200, "OK") { stream ->
+                        if (channel != null && load != null && !request.isRedirect &&
+                            bundle.file(decision.path)?.contentType == "text/html")
+                            channel.markAssetResponse(load, decision.path, stream)
+                        else stream
+                    }
                     WebAppRequestPolicy.Request.NotFound -> bundled(bundle, bundle.notFoundPath, 404, "Not Found")
                     WebAppRequestPolicy.Request.MethodNotAllowed -> empty(405, "Method Not Allowed")
                     WebAppRequestPolicy.Request.Network -> null
                     WebAppRequestPolicy.Request.Blocked -> blocked()
                 }
+            }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return true
+                if (request.isRedirect) {
+                    channel?.navigationRefused()
+                    return true
+                }
                 when (policy.navigation(request.url.toString(), request.hasGesture(), request.isRedirect)) {
                     WebAppRequestPolicy.Navigation.IN_APP -> return false
                     WebAppRequestPolicy.Navigation.EXTERNAL_BROWSER -> openInBrowser(request.url)
                     WebAppRequestPolicy.Navigation.BLOCKED -> Unit
                 }
                 return true
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                channel?.navigationStarted()
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                channel?.pageCommitted(url)
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                channel?.pageFinished(url)
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) channel?.navigationRefused()
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                if (request.isForMainFrame) channel?.navigationRefused()
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -225,11 +277,22 @@ class WebAppActivity : BaseActivity() {
 
         if (savedInstanceState == null || view.restoreState(savedInstanceState) == null) {
             // The fragment tells the login page which account this view belongs to.
-            view.loadUrl(bundle.originUrl + bundle.startPath + "#android-account=" + Uri.encode(accountName))
+            view.loadUrl(bundle.originUrl + bundle.startPath + "#android-account=" + Uri.encode(row.name))
         }
     }
 
-    private fun bundled(bundle: WebAppBundle, path: String, status: Int, reason: String): WebResourceResponse {
+    private fun resultIsStillBound(view: WebView, bundle: WebAppBundle, row: ExactAccountIdentity, profile: String): Boolean =
+        runCatching {
+            webView === view && !isFinishing && !isDestroyed && App.postLoginBootstrapSucceeded &&
+                WebCalendar.get().enabledProfile(row, bundle)?.name == profile &&
+                AccountSettings.setupState(AccountManager.get(this), Account(row.name, row.type),
+                    PostLoginSetupMigration.isBootstrapped(this)) == PostLoginSetupState.COMPLETE
+        }.getOrDefault(false)
+
+    private fun bundled(
+        bundle: WebAppBundle, path: String, status: Int, reason: String,
+        decorate: (InputStream) -> InputStream = { it },
+    ): WebResourceResponse {
         val file = bundle.file(path) ?: return empty(404, "Not Found")
         val headers = HashMap<String, String>()
         headers["X-Content-Type-Options"] = "nosniff"
@@ -237,7 +300,7 @@ class WebAppActivity : BaseActivity() {
         headers["Cache-Control"] = "no-store"
         file.contentSecurityPolicy?.let { headers["Content-Security-Policy"] = it }
         val stream = try { bundle.open(file) } catch (_: Exception) { return empty(404, "Not Found") }
-        return WebResourceResponse(file.contentType, if (isText(file.contentType)) "utf-8" else null, status, reason, headers, stream)
+        return WebResourceResponse(file.contentType, if (isText(file.contentType)) "utf-8" else null, status, reason, headers, decorate(stream))
     }
 
     private fun isText(contentType: String) =
@@ -262,6 +325,8 @@ class WebAppActivity : BaseActivity() {
     private fun destroyWebView() {
         val view = webView ?: return
         webView = null
+        settingsChannel?.close()
+        settingsChannel = null
         boundProfile?.let { WebCalendar.get().detachView(it, this) }
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
@@ -298,6 +363,14 @@ class WebAppActivity : BaseActivity() {
         @VisibleForTesting
         @Volatile
         internal var assetsOverride: AssetManager? = null
+            set(value) {
+                check(BuildConfig.DEBUG)
+                field = value
+            }
+
+        @VisibleForTesting
+        @Volatile
+        internal var requestObserverForTesting: ((Uri, Boolean) -> Unit)? = null
             set(value) {
                 check(BuildConfig.DEBUG)
                 field = value
