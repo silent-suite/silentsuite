@@ -39,7 +39,7 @@ class CalendarsSyncAdapterService : SyncAdapterService() {
                 extras.getBoolean(EXTRA_FORCE_COLLECTION_REFRESH, false),
             ).run()
 
-            updateLocalCalendars(provider, account, settings)
+            updateLocalCalendars(context, provider, account, settings)
 
             val principal = settings.uri?.toHttpUrlOrNull() ?: run {
                 Logger.log.warning("Calendar sync skipped: no valid URI")
@@ -65,50 +65,50 @@ class CalendarsSyncAdapterService : SyncAdapterService() {
             }
         }
 
-        private fun updateLocalCalendars(provider: ContentProviderClient, account: Account, settings: AccountSettings) {
-            val remote = HashMap<String, CachedCollection>()
-            val etebaseLocalCache = EtebaseLocalCache.getInstance(context, account.name)
-            val collections: List<CachedCollection>
-            synchronized(etebaseLocalCache) {
-                HttpClient.Builder(context, settings).setForeground(false).build().use { httpClient ->
-                    val etebase = EtebaseLocalCache.getEtebase(context, httpClient.okHttpClient, settings)
-                    val colMgr = etebase.collectionManager
+    }
+}
 
-                    collections = etebaseLocalCache.collectionList(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR)
-                }
-            }
+internal fun updateLocalCalendars(context: Context, provider: ContentProviderClient, account: Account, settings: AccountSettings) {
+    val remote = HashMap<String, CachedCollection>()
+    val etebaseLocalCache = EtebaseLocalCache.getInstance(context, account.name)
+    val collections: List<CachedCollection>
+    synchronized(etebaseLocalCache) {
+        HttpClient.Builder(context, settings).setForeground(false).build().use { httpClient ->
+            val etebase = EtebaseLocalCache.getEtebase(context, httpClient.okHttpClient, settings)
+            val colMgr = etebase.collectionManager
 
-            for (collection in collections) {
-                remote[collection.col.uid] = collection
-            }
-
-            val local = AndroidCalendar.find(account, provider, LocalCalendar.Factory, null, null)
-
-            val updateColors = settings.manageCalendarColors
-
-            // delete obsolete local calendar
-            for (calendar in local) {
-                val url = calendar.name
-                val collection = remote[url]
-                if (collection == null) {
-                    Logger.log.fine("Deleting obsolete local calendar")
-                    calendar.delete()
-                } else {
-                    // remote CollectionInfo found for this local collection, update data
-                    Logger.log.fine("Updating local calendar")
-                    calendar.update(collection, updateColors)
-                    // we already have a local calendar for this remote collection, don't take into consideration anymore
-                    remote.remove(url)
-                }
-            }
-
-            // create new local calendars
-            for (url in remote.keys) {
-                val cachedCollection = remote[url]!!
-                Logger.log.info("Adding local calendar")
-                LocalCalendar.create(account, provider, cachedCollection)
-            }
+            collections = etebaseLocalCache.collectionList(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR)
         }
     }
 
+    for (collection in collections) {
+        remote[collection.col.uid] = collection
+    }
+
+    val local = AndroidCalendar.find(account, provider, LocalCalendar.Factory, null, null)
+
+    val updateColors = settings.manageCalendarColors
+
+    // delete obsolete local calendar
+    for (calendar in local) {
+        val url = calendar.name
+        val collection = remote[url]
+        if (collection == null) {
+            Logger.log.fine("Deleting obsolete local calendar")
+            calendar.delete()
+        } else {
+            // remote CollectionInfo found for this local collection, update data
+            Logger.log.fine("Updating local calendar")
+            calendar.update(collection, updateColors)
+            // we already have a local calendar for this remote collection, don't take into consideration anymore
+            remote.remove(url)
+        }
+    }
+
+    // create new local calendars
+    for (url in remote.keys) {
+        val cachedCollection = remote[url]!!
+        Logger.log.info("Adding local calendar")
+        LocalCalendar.create(account, provider, cachedCollection)
+    }
 }
