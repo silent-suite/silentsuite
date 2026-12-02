@@ -438,6 +438,19 @@ class Application(RadicaleApplication):
     """Radicale application with macOS's same-account principal alias support."""
 
     def _handle_request(self, environ):
+        # The built-in server parses Content-Length before dispatch to the dashboard.
+        length = environ.get("CONTENT_LENGTH") or "0"
+        try:
+            if not length.isascii() or not length.isdecimal():
+                raise ValueError
+            int(length)
+        except ValueError:
+            body = b"Invalid Content-Length.\n"
+            return (
+                "400 Bad Request",
+                [("Content-Type", "text/plain"), ("Content-Length", str(len(body)))],
+                [] if environ.get("REQUEST_METHOD") == "HEAD" else [body],
+            )
         body = None
         if environ.get("wsgi.input") is not None:
             body = _TrackedRequestBody(environ["wsgi.input"])
