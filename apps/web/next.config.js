@@ -89,11 +89,14 @@ const nextConfig = {
         '@sentry/nextjs$': path.join(__dirname, 'android-bundle', 'sentry-stub.js'),
         // Next resolves tsconfig paths before webpack applies these aliases.
         ...Object.fromEntries([
-          'account/change-login-email',
-          'experimental/browser-experiments',
-          'security/delete-account-section',
-        ].map(setting => [
-          path.join(__dirname, 'app', '(app)', 'settings', setting) + '$',
+          'app/(app)/settings/account/change-login-email',
+          'app/(app)/settings/experimental/browser-experiments',
+          'app/(app)/settings/security/delete-account-section',
+          'app/lib/outbound-caldav/mount',
+          'app/lib/outbound-caldav/settings-entry',
+          'app/lib/outbound-caldav/sharing-page',
+        ].map(modulePath => [
+          path.join(__dirname, modulePath) + '$',
           path.join(__dirname, 'android-bundle', 'hidden-settings.tsx'),
         ])),
       } : {}),

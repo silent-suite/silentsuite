@@ -1,12 +1,13 @@
 'use client'
 
-import { appPageHref } from '@/app/lib/android-bundle'
+import { appPageHref, isAndroidBundle } from '@/app/lib/android-bundle'
 import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import Link from 'next/link'
 import { MailPlus, RefreshCcw, ShieldCheck, Users } from 'lucide-react'
 import type { CollectionAccessLevel } from '@silentsuite/core'
+import { ExternalSharingLink } from '@/app/lib/outbound-caldav/settings-entry'
 import { isManagedBirthdayCalendar, useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
 import {
   useEtebaseStore,
@@ -470,6 +471,8 @@ export default function SharingSettingsPage() {
           <Link href={appPageHref('/settings/security')} className="underline text-[rgb(var(--primary-text))]">Settings → Security</Link>.
         </p>
       </div>
+
+      {!isAndroidBundle && <ExternalSharingLink />}
 
       {message && (
         <div className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 text-sm text-[rgb(var(--foreground))]">

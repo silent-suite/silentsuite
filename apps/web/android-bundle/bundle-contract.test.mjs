@@ -52,6 +52,8 @@ test('only the exact login, data and Settings routes and payloads are bundled', 
   for (const left of [
     'signup/index.html', 'signup/plan/index.html', 'verify-email/index.html', 'confirm-login-email/index.html',
     'admin/index.html', 'settings/subscription/index.html', 'settings/subscription/index.txt',
+    'settings/external-sharing/index.html', 'settings/external-sharing/index.txt',
+    'settings/report/index.html', 'settings/report/index.txt',
     'settings/security/unknown/index.html', 'settings/unknown/index.txt', 'tasks/other/index.html',
     'notes/index.html', 'offline/index.html', 'offline.html', 'oauth/callback/index.html',
     'channel-icons/x.png',
@@ -71,7 +73,11 @@ test('route code of left-out pages stays out, shared code stays in', () => {
   ]) {
     assert.equal(isBundledPath(chunk(kept)), true, kept)
   }
-  for (const left of ['(app)/settings/subscription/page-1.js', '(app)/settings/security/unknown/page-1.js', '(app)/notes/page-1.js', '(auth)/signup/page-1.js', '(app)/admin/page-1.js', 'offline/page-1.js']) {
+  for (const left of [
+    '(app)/settings/subscription/page-1.js', '(app)/settings/security/unknown/page-1.js',
+    '(app)/settings/external-sharing/page-1.js', '(app)/settings/report/page-1.js',
+    '(app)/notes/page-1.js', '(auth)/signup/page-1.js', '(app)/admin/page-1.js', 'offline/page-1.js',
+  ]) {
     assert.equal(isBundledPath(chunk(left)), false, left)
   }
   assert.equal(isBundledPath('_next/static/chunks/123-abc.js'), true)
@@ -110,8 +116,14 @@ test('the Android webpack resolver replaces browser-only Settings imports', asyn
   const resolveImport = promisify(resolver.resolve.bind(resolver))
   const stub = join(webDir, 'android-bundle', 'hidden-settings.tsx')
 
-  for (const setting of ['account/change-login-email', 'experimental/browser-experiments', 'security/delete-account-section']) {
-    const modulePath = `app/(app)/settings/${setting}`
+  for (const modulePath of [
+    'app/(app)/settings/account/change-login-email',
+    'app/(app)/settings/experimental/browser-experiments',
+    'app/(app)/settings/security/delete-account-section',
+    'app/lib/outbound-caldav/mount',
+    'app/lib/outbound-caldav/settings-entry',
+    'app/lib/outbound-caldav/sharing-page',
+  ]) {
     const importer = join(webDir, dirname(modulePath))
     for (const request of [`@/${modulePath}`, `./${basename(modulePath)}`]) {
       assert.equal(await resolveImport({}, importer, request, {}), stub, request)

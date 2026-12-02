@@ -7,7 +7,8 @@ import { hasStaticJavaScriptAttribution, NEXT_GENERATED_MANIFEST, NEXT_NOMODULE,
 const PACKAGE_PATH = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//
 const NEXT_VENDOR_PATH = /^dist\/compiled\/([^/]+)\//
 const NOTICE_FILE = /^(licen[cs]e|copying|notice|copyright)(?:[._-]|$)/i
-const EXCLUDED_SETTINGS = /^app\/\(app\)\/settings\/(account\/change-login-email|experimental\/(browser-experiments|language-setting)|security\/delete-account-section)\.tsx$/
+const BROWSER_ONLY_SETTINGS = /^app\/\(app\)\/settings\/(account\/change-login-email|experimental\/(browser-experiments|language-setting)|security\/delete-account-section)\.tsx$/
+const OUTBOUND_CALDAV = 'app/lib/outbound-caldav/'
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 // These files contain code already bundled by their publishers. Bind the
 // extra notices to the exact files they cover so an update needs review.
@@ -72,8 +73,9 @@ export function thirdPartyNotices(webRoot, files) {
       javaScriptAttribution.set(urlPath, attribution)
     }
     for (const resource of resources) {
-      if (EXCLUDED_SETTINGS.test(path.relative(webRoot, resource))) {
-        throw new Error(`Browser-only Settings code found in ${urlPath}`)
+      const relativeResource = path.relative(webRoot, resource)
+      if (BROWSER_ONLY_SETTINGS.test(relativeResource) || relativeResource.startsWith(OUTBOUND_CALDAV)) {
+        throw new Error(`Browser-only Settings code found in ${urlPath}: ${relativeResource}`)
       }
       const resolved = realpathSync(resource)
       const root = PACKAGE_PATH.exec(resolved)?.[1]

@@ -8,6 +8,7 @@ import { AndroidSettingsControls } from '../android/settings-controls'
 import { usePlanningDisposition, usePlanningDuration, usePlanningEnabled } from '@/app/hooks/use-planning-enabled'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { isValidPlanningDuration, PLANNING_DURATION_MAX, PLANNING_DURATION_MIN, useExperimentalStore, type ContactsMapMode, type PlanningDisposition } from '@/app/stores/use-experimental-store'
+import { ExternalSharingSetting } from '@/app/lib/outbound-caldav/settings-entry'
 
 export default function ExperimentalSettingsPage() {
   const fingerprint = useEtebaseStore((state) => state.accountFingerprint)
@@ -24,7 +25,12 @@ function ExperimentalSettings() {
       {isAndroidBundle ? <AndroidSettingsControls experimental /> : <BrowserExperiments />}
       <PlanningSetting />
       <ContactsMapSetting />
-      {!isAndroidBundle && <LanguageSetting />}
+      {!isAndroidBundle && (
+        <>
+          <LanguageSetting />
+          <ExternalSharingSetting />
+        </>
+      )}
     </section>
   )
 }
