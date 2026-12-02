@@ -64,6 +64,15 @@ jobs:
         run: |
           python -m pytest tests/test_creds_replace.py -v --tb=short
 
+      # Runs once the store's source module exists; a missing test file then
+      # fails the step (pytest exits 4).
+      - name: Run external host store tests natively
+        if: hashFiles('bridge/src/silentsuite_bridge/external_host_store.py') != ''
+        working-directory: bridge
+        shell: pwsh
+        run: |
+          python -m pytest tests/test_external_host_store.py -v --tb=short
+
       - name: Run network profile / autostart tests natively (#658)
         working-directory: bridge
         shell: pwsh

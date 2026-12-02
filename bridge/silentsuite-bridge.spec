@@ -147,6 +147,9 @@ a = Analysis(
         "etebase",
         "etebase.etebase_python",
 
+        # HostStore imports its backend by name. Collect keyring so its native-backend hook runs.
+        "keyring",
+
         # Radicale core modules
         "radicale",
         "radicale.app",
@@ -206,6 +209,7 @@ a = Analysis(
         "silentsuite_bridge.auth_cli",
         "silentsuite_bridge.autostart",
         "silentsuite_bridge.config",
+        "silentsuite_bridge.external_host_store",
         "silentsuite_bridge.tray",
         "silentsuite_bridge.windows_background",
         "silentsuite_bridge.local_cache",
@@ -257,7 +261,7 @@ a = Analysis(
         "wsgiref.handlers",
         "wsgiref.util",
     ],
-    hookspath=[],
+    hookspath=["packaging/hooks"],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[

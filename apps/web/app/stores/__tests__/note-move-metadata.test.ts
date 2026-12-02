@@ -3,6 +3,8 @@ import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { _resetForTests as resetOfflineQueue } from '@/app/lib/offline-queue'
 import { _resetForTests as resetDataCache } from '@/app/lib/data-cache'
+import { getAccountEpoch } from '@/app/lib/account-epoch'
+import { bindNoteContactLinkSync } from '@/app/lib/note-contact-links/trigger'
 
 const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn() }))
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
@@ -11,7 +13,7 @@ vi.mock('@/app/stores/use-label-suggestions-store', () => ({
 }))
 
 import { useEtebaseStore } from '../use-etebase-store'
-import { markNoteObligation, resetNoteLifecycle, useNoteStore } from '../use-note-store'
+import { markNoteObligation, registerNoteEditor, resetNoteLifecycle, useNoteStore } from '../use-note-store'
 import { useNotebookStore } from '../use-notebook-store'
 import { useAuthStore } from '../use-auth-store'
 import { EtebaseRequest, ReferenceServer, deleteDatabase, installNoteAccount, makeSavedNote } from './web744-sdk-fixture'
@@ -146,6 +148,47 @@ describe('moving a note keeps the metadata other clients wrote', () => {
     expect(copy.getMeta()).toEqual({ name: 'Saved title', mtime: shown.updated_at.getTime(), ...PEER_FIELDS })
     expect(new TextDecoder().decode(await copy.getContent())).toBe('SAVED BODY')
     expect((await serverItems(account, collection)).find((candidate) => candidate.uid === item.uid)?.isDeleted).toBe(true)
+  })
+
+  it('passes the acknowledged destination to private link remapping even while typing keeps the old note open', async () => {
+    const { account, collection, item, target } = await shownNoteWithMeta({ name: TITLE, mtime: 1 })
+    const moved = vi.fn()
+    onTestFinished(bindNoteContactLinkSync({ refresh: vi.fn(), reset: vi.fn(), moved }))
+    let period = 0
+    onTestFinished(registerNoteEditor(item.uid, {
+      periodGen: () => period,
+      isClean: () => period === 0,
+      chainIdle: () => true,
+      base: () => ({ title: TITLE, content: BODY, revision: item.etag }),
+      flushAndWait: async () => {},
+    }))
+    const targetWrite = server.holdNext((method, path) => method === 'post' && path.includes(target.uid))
+    const move = useNoteStore.getState().moveNote(item.uid, target.uid)
+    await targetWrite.arrived
+    period += 1
+    targetWrite.release(false)
+    expect(await move).toBe(item.uid)
+
+    const [copy] = await serverItems(account, target)
+    expect(copy.uid).not.toBe(item.uid)
+    expect(moved).toHaveBeenCalledExactlyOnceWith({
+      epoch: getAccountEpoch(),
+      source: { collectionUid: collection.uid, itemUid: item.uid },
+      destination: { collectionUid: target.uid, itemUid: copy.uid },
+    })
+  })
+
+  it('leaves private links at the source while its deletion is queued', async () => {
+    const { account, collection, item, target } = await shownNoteWithMeta({ name: TITLE, mtime: 1 })
+    const moved = vi.fn()
+    onTestFinished(bindNoteContactLinkSync({ refresh: vi.fn(), reset: vi.fn(), moved }))
+    const sourceDelete = server.holdNext((method, path) => method === 'post' && path.includes(collection.uid))
+    const move = useNoteStore.getState().moveNote(item.uid, target.uid)
+    await sourceDelete.arrived
+    sourceDelete.release(true)
+    const [copy] = await serverItems(account, target)
+    expect(await move).toBe(copy.uid)
+    expect(moved).not.toHaveBeenCalled()
   })
 
   it('keeps a constructor key as a plain field of the copy', async () => {
