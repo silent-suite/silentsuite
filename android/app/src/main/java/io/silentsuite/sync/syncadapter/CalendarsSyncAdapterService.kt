@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.provider.CalendarContract
 import at.bitfire.ical4android.AndroidCalendar
 import io.silentsuite.sync.*
+import io.silentsuite.sync.birthdays.BirthdayCollections
 import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.model.CollectionInfo
 import io.silentsuite.sync.resource.LocalCalendar
@@ -39,7 +40,7 @@ class CalendarsSyncAdapterService : SyncAdapterService() {
                 extras.getBoolean(EXTRA_FORCE_COLLECTION_REFRESH, false),
             ).run()
 
-            updateLocalCalendars(provider, account, settings)
+            val retired = updateLocalCalendars(provider, account, settings)
 
             val principal = settings.uri?.toHttpUrlOrNull() ?: run {
                 Logger.log.warning("Calendar sync skipped: no valid URI")
@@ -47,7 +48,7 @@ class CalendarsSyncAdapterService : SyncAdapterService() {
             }
 
             var providerOutcome = DirectProviderAggregate.NONE
-            for (calendar in AndroidCalendar.find(account, provider, LocalCalendar.Factory, CalendarContract.Calendars.SYNC_EVENTS + "!=0", null)) {
+            for (calendar in calendarsToSync(account, provider, retired)) {
                 Logger.log.info("Synchronizing calendar #" + calendar.id)
                 CalendarSyncManager(context, account, settings, extras, authority, syncResult, calendar, principal).use {
                     val outcome = it.performSync()
@@ -65,50 +66,73 @@ class CalendarsSyncAdapterService : SyncAdapterService() {
             }
         }
 
-        private fun updateLocalCalendars(provider: ContentProviderClient, account: Account, settings: AccountSettings) {
-            val remote = HashMap<String, CachedCollection>()
-            val etebaseLocalCache = EtebaseLocalCache.getInstance(context, account.name)
-            val collections: List<CachedCollection>
-            synchronized(etebaseLocalCache) {
-                HttpClient.Builder(context, settings).setForeground(false).build().use { httpClient ->
-                    val etebase = EtebaseLocalCache.getEtebase(context, httpClient.okHttpClient, settings)
-                    val colMgr = etebase.collectionManager
-
-                    collections = etebaseLocalCache.collectionList(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR)
-                }
-            }
-
-            for (collection in collections) {
-                remote[collection.col.uid] = collection
-            }
-
-            val local = AndroidCalendar.find(account, provider, LocalCalendar.Factory, null, null)
-
-            val updateColors = settings.manageCalendarColors
-
-            // delete obsolete local calendar
-            for (calendar in local) {
-                val url = calendar.name
-                val collection = remote[url]
-                if (collection == null) {
-                    Logger.log.fine("Deleting obsolete local calendar")
-                    calendar.delete()
-                } else {
-                    // remote CollectionInfo found for this local collection, update data
-                    Logger.log.fine("Updating local calendar")
-                    calendar.update(collection, updateColors)
-                    // we already have a local calendar for this remote collection, don't take into consideration anymore
-                    remote.remove(url)
-                }
-            }
-
-            // create new local calendars
-            for (url in remote.keys) {
-                val cachedCollection = remote[url]!!
-                Logger.log.info("Adding local calendar")
-                LocalCalendar.create(account, provider, cachedCollection)
-            }
-        }
+        private fun updateLocalCalendars(provider: ContentProviderClient, account: Account, settings: AccountSettings): Set<String> =
+            reconcileLocalCalendars(context, provider, account, settings)
     }
 
 }
+
+/**
+ * Brings the provider's calendars in line with the cached calendar collections and returns the UIDs of
+ * the retired Birthdays calendars among them. A retired Birthdays calendar is kept read-only and hidden
+ * ([LocalCalendar.update]); on a device without a provider row for it, none is made. No provider row or
+ * event is removed for it.
+ */
+internal fun reconcileLocalCalendars(context: Context, provider: ContentProviderClient, account: Account, settings: AccountSettings): Set<String> {
+    val remote = HashMap<String, CachedCollection>()
+    val etebaseLocalCache = EtebaseLocalCache.getInstance(context, account.name)
+    val collections: List<CachedCollection>
+    synchronized(etebaseLocalCache) {
+        HttpClient.Builder(context, settings).setForeground(false).build().use { httpClient ->
+            val etebase = EtebaseLocalCache.getEtebase(context, httpClient.okHttpClient, settings)
+            val colMgr = etebase.collectionManager
+
+            collections = etebaseLocalCache.collectionList(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR)
+        }
+    }
+
+    for (collection in collections) {
+        remote[collection.col.uid] = collection
+    }
+    val retired = collections.filter { BirthdayCollections.isRetired(it.col) }.mapTo(HashSet<String>()) { it.col.uid }
+
+    val local = AndroidCalendar.find(account, provider, LocalCalendar.Factory, null, null)
+
+    val updateColors = settings.manageCalendarColors
+
+    // delete obsolete local calendar
+    for (calendar in local) {
+        val url = calendar.name
+        val collection = remote[url]
+        if (collection == null) {
+            Logger.log.fine("Deleting obsolete local calendar")
+            calendar.delete()
+        } else {
+            // remote CollectionInfo found for this local collection, update data
+            Logger.log.fine("Updating local calendar")
+            calendar.update(collection, updateColors)
+            // we already have a local calendar for this remote collection, don't take into consideration anymore
+            remote.remove(url)
+        }
+    }
+
+    // create new local calendars; a retired Birthdays calendar gets none
+    for (url in remote.keys) {
+        if (url in retired)
+            continue
+        val cachedCollection = remote[url]!!
+        Logger.log.info("Adding local calendar")
+        LocalCalendar.create(account, provider, cachedCollection)
+    }
+    return retired
+}
+
+/**
+ * The provider calendars the calendar sync runs on: those with SYNC_EVENTS set, except a retired
+ * Birthdays calendar ([retired]), which is not synced at all. Its SYNC_EVENTS is left as it is.
+ */
+internal fun calendarsToSync(account: Account, provider: ContentProviderClient, retired: Set<String>): List<LocalCalendar> =
+    AndroidCalendar.find(account, provider, LocalCalendar.Factory, CalendarContract.Calendars.SYNC_EVENTS + "!=0", null)
+        .filter { calendar ->
+            (calendar.name !in retired).also { if (!it) Logger.log.info("Skipping a retired Birthdays calendar") }
+        }

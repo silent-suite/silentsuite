@@ -34,6 +34,8 @@ import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.syncadapter.CalendarSyncManager
 import io.silentsuite.sync.syncadapter.CollectionListRefresh
 import io.silentsuite.sync.syncadapter.SyncManager
+import io.silentsuite.sync.syncadapter.calendarsToSync
+import io.silentsuite.sync.syncadapter.reconcileLocalCalendars
 import io.silentsuite.sync.syncadapter.requestSyncDispatchOverride
 import io.silentsuite.sync.utils.AndroidCompat
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -157,12 +159,15 @@ class BirthdayCalendarBoundaryRuntimeTest {
         val account = newAccount("gen-bday-access")
         val retired = uploadCalendar("Birthdays (old)", MARKER_RETIRED)
         val active = uploadCalendar("Birthdays", MARKER_ACTIVE)
+        val ordinary = uploadCalendar("Birthdays", "")
         refresh(account, "gen-bday-access")
         val retiredLocal = createLocal(account, retired.uid)
         val activeLocal = createLocal(account, active.uid)
-        assertEquals("a retired Birthdays calendar stays an ordinary owned calendar", Calendars.CAL_ACCESS_OWNER, accessLevel(retiredLocal))
+        val ordinaryLocal = createLocal(account, ordinary.uid)
+        assertEquals("FEATURE: a retired Birthdays calendar is read-only too", Calendars.CAL_ACCESS_READ, accessLevel(retiredLocal))
         assertEquals("FEATURE: the active Birthdays calendar is read-only in the calendar provider",
             Calendars.CAL_ACCESS_READ, accessLevel(activeLocal))
+        assertEquals("an ordinary calendar named Birthdays is an ordinary owned calendar", Calendars.CAL_ACCESS_OWNER, accessLevel(ordinaryLocal))
     }
 
     @Test fun anEditOfABirthdayEventInTheCalendarProviderIsRestoredFromTheServerWithoutAnUpload() {
@@ -317,9 +322,211 @@ class BirthdayCalendarBoundaryRuntimeTest {
         assertEquals(listOf(username to CollectionAccessLevel.Admin), members.data.map { it.username to it.accessLevel })
     }
 
+
+    // ---- (e) a retired Birthdays calendar on the phone: never synced, read-only and hidden, nothing removed ----
+
+    /**
+     * Local changes of every kind are pending when the calendar is retired, more follow afterwards, and the server
+     * changes the edited series and removes the deleted event: the calendar is left out of the sync, so the local
+     * rows, their content and flags stay exactly as they were, nothing is sent and the server keeps its own state.
+     */
+    @Test fun aRetiredBirthdaysCalendarIsNotSyncedAndKeepsEveryLocalRowAndFlag() {
+        val account = newAccount("gen-bday-retired")
+        val calendar = uploadCalendar("Birthdays", MARKER_ACTIVE)
+        val series = uploadEvent(calendar, EVENT_UID, SUMMARY)
+        val other = uploadEvent(calendar, OTHER_EVENT_UID, OTHER_SUMMARY)
+        val local = syncedLocal(account, "gen-bday-retired", calendar)
+        val seriesRow = checkNotNull(eventRow(account, local, series)) { "the series reached the provider" }
+        val otherRow = checkNotNull(eventRow(account, local, other)) { "the other event reached the provider" }
+
+        // Pending at retirement: an edit, a delete, an insert, and a changed and a deleted exception of the series.
+        assertEquals(1, editAsCalendarApp(seriesRow.id, EDITED))
+        assertEquals(1, context.contentResolver.delete(ContentUris.withAppendedId(Events.CONTENT_URI, otherRow.id), null, null))
+        insertAsCalendarApp(local, "Added on the phone")
+        insertException(account, local, seriesRow.id, series, FIRST_INSTANCE, "Changed exception", dirty = 1, deleted = 0)
+        insertException(account, local, seriesRow.id, series, SECOND_INSTANCE, SUMMARY, dirty = 1, deleted = 1)
+
+        retireElsewhere(calendar.uid)
+        changeOnServer(calendar, series, EVENT_UID, "Changed on the server")
+        deleteOnServer(calendar, other)
+        val serverItems = fake.itemUids(calendar.uid)
+        refresh(account, "gen-bday-retired")
+
+        val since = fake.requests.size
+        val before = allRows(account, local)
+        assertTrue("PREREQUISITE: the local changes are pending", before.count { it.dirty != 0L || it.deleted != 0L } >= 4)
+        assertFalse("FEATURE: a retired Birthdays calendar is not synced", syncList(account).any { it.id == local.id })
+        assertEquals("FEATURE: its rows, content and flags stay as they were", before, allRows(account, local))
+
+        // Changes made after the retirement stay on the phone too.
+        assertEquals(1, editAsCalendarApp(seriesRow.id, "Edited after the retirement"))
+        insertAsCalendarApp(local, "Added after the retirement")
+        val later = allRows(account, local)
+        assertFalse("FEATURE: still not synced", syncList(account).any { it.id == local.id })
+        assertEquals("FEATURE: later changes stay as they were", later, allRows(account, local))
+
+        assertEquals("FEATURE: nothing about its items reaches the server", emptyList<String>(), itemRequests(calendar.uid, since))
+        assertEquals("the server keeps its items", serverItems, fake.itemUids(calendar.uid))
+        assertTrue("the server keeps its own update", serverEvent(calendar, series).contains("SUMMARY:Changed on the server"))
+        assertTrue("the server keeps its tombstone", server.collectionManager.getItemManager(calendar).fetch(other).isDeleted)
+        val row = calendarRow(local)
+        assertEquals("FEATURE: hidden", 0, row.visible)
+        assertEquals("FEATURE: the shown state is kept to restore", "1", row.hiddenVisible)
+        assertEquals("FEATURE: read-only", Calendars.CAL_ACCESS_READ, row.access)
+        assertEquals("SYNC_EVENTS is left as it is", 1, row.syncEvents)
+    }
+
+    /**
+     * The phone's calendar list still reads the calendar as active when the server already has it retired, and a
+     * local edit is pending: the calendar sync stops at its fresh marker read, before anything about the items.
+     */
+    @Test fun aCalendarRetiredOnlyOnTheServerStopsAtTheFreshMarkerReadWithItsPendingEditKept() {
+        val account = newAccount("gen-bday-stale")
+        val calendar = uploadCalendar("Birthdays", MARKER_ACTIVE)
+        val itemUid = uploadEvent(calendar, EVENT_UID, SUMMARY)
+        val local = syncedLocal(account, "gen-bday-stale", calendar)
+        val row = checkNotNull(eventRow(account, local, itemUid)) { "the server's event reached the provider" }
+        assertEquals(1, editAsCalendarApp(row.id, EDITED))
+        retireElsewhere(calendar.uid)
+        assertTrue("PREREQUISITE: the phone's listing still offers it to the sync", syncList(account).any { it.id == local.id })
+        assertEquals("PREREQUISITE: and shows it", 1, calendarRow(local).visible)
+
+        val before = allRows(account, local)
+        val since = fake.requests.size
+        assertEquals("FEATURE: the sync of a calendar retired on the server is skipped",
+            SyncManager.ProviderOutcome.SKIPPED, sync(account, local))
+        assertEquals("FEATURE: nothing about its items is read or sent", emptyList<String>(), itemRequests(calendar.uid, since))
+        assertEquals("FEATURE: the pending edit, content and flags are kept", before, allRows(account, local))
+        assertEquals(EDITED, eventRow(account, local, itemUid)?.title)
+        assertEquals(1L, eventRow(account, local, itemUid)?.dirty)
+        val calendarAfter = calendarRow(local)
+        assertEquals("FEATURE: read-only", Calendars.CAL_ACCESS_READ, calendarAfter.access)
+        assertEquals("FEATURE: hidden", 0, calendarAfter.visible)
+        assertTrue("the server copy is unchanged", serverEvent(calendar, itemUid).contains("SUMMARY:$SUMMARY"))
+    }
+
+    /**
+     * An ordinary calendar's sync processes only its own exception rows: a retired Birthdays calendar's dirty and
+     * deleted exceptions stay exactly as they are. The ordinary calendar, named "Birthdays" without a marker, syncs
+     * both ways and stays shown and writable.
+     */
+    @Test fun anOrdinaryCalendarSyncLeavesARetiredCalendarsExceptionRowsAndSyncsBothWays() {
+        val account = newAccount("gen-bday-scoped")
+        val birthdays = uploadCalendar("Birthdays", MARKER_ACTIVE)
+        val birthdaySeries = uploadEvent(birthdays, EVENT_UID, SUMMARY)
+        val ordinary = uploadCalendar("Birthdays", "")
+        val ordinarySeries = uploadEvent(ordinary, "ordinary-series-1", "Book club")
+        val ordinaryOther = uploadEvent(ordinary, "ordinary-event-2", "Dentist")
+        val birthdaysLocal = syncedLocal(account, "gen-bday-scoped", birthdays)
+        val ordinaryLocal = createLocal(account, ordinary.uid)
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(account, ordinaryLocal))
+
+        val birthdayRow = checkNotNull(eventRow(account, birthdaysLocal, birthdaySeries))
+        insertException(account, birthdaysLocal, birthdayRow.id, birthdaySeries, FIRST_INSTANCE, "Changed exception", dirty = 1, deleted = 0)
+        insertException(account, birthdaysLocal, birthdayRow.id, birthdaySeries, SECOND_INSTANCE, SUMMARY, dirty = 1, deleted = 1)
+        retireElsewhere(birthdays.uid)
+
+        val seriesRow = checkNotNull(eventRow(account, ordinaryLocal, ordinarySeries))
+        assertEquals(1, editAsCalendarApp(seriesRow.id, EDITED))
+        val exception = insertException(account, ordinaryLocal, seriesRow.id, ordinarySeries, FIRST_INSTANCE, "Moved once", dirty = 1, deleted = 0)
+        changeOnServer(ordinary, ordinaryOther, "ordinary-event-2", "Dentist, moved")
+        refresh(account, "gen-bday-scoped")
+
+        val birthdaysBefore = allRows(account, birthdaysLocal)
+        val toSync = syncList(account)
+        assertFalse("PREREQUISITE: the retired calendar is not synced", toSync.any { it.id == birthdaysLocal.id })
+        assertTrue("PREREQUISITE: the ordinary calendar is", toSync.any { it.id == ordinaryLocal.id })
+        val since = fake.requests.size
+        for (calendar in toSync) assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(account, calendar))
+
+        assertEquals("FEATURE: the retired calendar's exception rows and flags are untouched", birthdaysBefore, allRows(account, birthdaysLocal))
+        assertEquals("nothing about the retired calendar's items is sent", emptyList<String>(), itemRequests(birthdays.uid, since))
+        assertTrue("the ordinary edit was uploaded", serverEvent(ordinary, ordinarySeries).contains("SUMMARY:$EDITED"))
+        assertEquals("the ordinary exception was processed", 0L, allRows(account, ordinaryLocal).single { it.id == exception }.dirty)
+        assertEquals("the server's change reached the ordinary calendar", "Dentist, moved", eventRow(account, ordinaryLocal, ordinaryOther)?.title)
+        val ordinaryRow = calendarRow(ordinaryLocal)
+        assertEquals("an ordinary calendar named Birthdays stays shown", 1, ordinaryRow.visible)
+        assertNull(ordinaryRow.hiddenVisible)
+        assertEquals("and writable", Calendars.CAL_ACCESS_OWNER, ordinaryRow.access)
+    }
+
+    /**
+     * The shown state a retired calendar had comes back once it no longer reads as retired, but only while the row
+     * still has the 0 written for it: a calendar shown again in a calendar app in the meantime stays shown.
+     */
+    @Test fun theShownStateOfARetiredCalendarComesBackOnlyWhileItIsStillTheHiddenStateWritten() {
+        val account = newAccount("gen-bday-visible")
+        val untouched = uploadCalendar("Birthdays", MARKER_ACTIVE)
+        val reshown = uploadCalendar("Birthdays", MARKER_ACTIVE)
+        refresh(account, "gen-bday-visible")
+        syncList(account)
+        val untouchedLocal = checkNotNull(LocalCalendar.findByName(account, checkNotNull(provider), LocalCalendar.Factory, untouched.uid))
+        val reshownLocal = checkNotNull(LocalCalendar.findByName(account, checkNotNull(provider), LocalCalendar.Factory, reshown.uid))
+        // The user had hidden this one in a calendar app before it was retired.
+        setVisibleAsCalendarApp(reshownLocal, 0)
+
+        retireElsewhere(untouched.uid)
+        retireElsewhere(reshown.uid)
+        refresh(account, "gen-bday-visible")
+        syncList(account)
+        assertEquals("FEATURE: hidden", 0, calendarRow(untouchedLocal).visible)
+        assertEquals("FEATURE: its shown state is kept", "1", calendarRow(untouchedLocal).hiddenVisible)
+        assertEquals("FEATURE: hidden", 0, calendarRow(reshownLocal).visible)
+        assertEquals("FEATURE: its hidden state is kept", "0", calendarRow(reshownLocal).hiddenVisible)
+        // Shown again in a calendar app while retired.
+        setVisibleAsCalendarApp(reshownLocal, 1)
+
+        // Another client leaves both without the marker; they are ordinary calendars again.
+        for (uid in listOf(untouched.uid, reshown.uid)) markElsewhere(uid, "")
+        refresh(account, "gen-bday-visible")
+        syncList(account)
+        assertEquals("FEATURE: the kept shown state comes back", 1, calendarRow(untouchedLocal).visible)
+        assertEquals("FEATURE: the choice made since is kept", 1, calendarRow(reshownLocal).visible)
+        assertNull(calendarRow(untouchedLocal).hiddenVisible)
+        assertNull(calendarRow(reshownLocal).hiddenVisible)
+    }
+
+    /**
+     * Existing install (G1): an earlier build treated a retired Birthdays calendar as ordinary, so the phone has its
+     * provider row (owned, shown) with a downloaded event and a pending edit. After the upgrade the calendar is
+     * hidden and read-only with every row kept, nothing is sent, and a retired calendar without a row gets none.
+     */
+    @Test fun anExistingInstallWithARetiredBirthdaysCalendarHidesItAndKeepsItsRows() {
+        val account = newAccount("gen-bday-upgrade")
+        val withRow = uploadCalendar("Birthdays", MARKER_RETIRED)
+        val itemUid = uploadEvent(withRow, EVENT_UID, SUMMARY)
+        val withoutRow = uploadCalendar("Birthdays", MARKER_RETIRED)
+        refresh(account, "gen-bday-upgrade")
+        val legacy = legacyCalendarRow(account, withRow.uid)
+        val eventId = legacyEventRow(account, legacy, itemUid)
+        assertEquals(1, editAsCalendarApp(eventId, EDITED))
+        assertEquals("PREREQUISITE: the earlier build's row is shown", 1, calendarRow(legacy).visible)
+        assertEquals("PREREQUISITE: and owned", Calendars.CAL_ACCESS_OWNER, calendarRow(legacy).access)
+
+        val before = allRows(account, legacy)
+        val since = fake.requests.size
+        assertFalse("FEATURE: the retired calendar is not synced after the upgrade", syncList(account).any { it.id == legacy.id })
+        assertEquals("FEATURE: its rows, content and flags are kept", before, allRows(account, legacy))
+        val row = calendarRow(legacy)
+        assertEquals("FEATURE: hidden", 0, row.visible)
+        assertEquals("FEATURE: read-only", Calendars.CAL_ACCESS_READ, row.access)
+        assertEquals("1", row.hiddenVisible)
+        assertEquals("SYNC_EVENTS is left as it is", 1, row.syncEvents)
+        assertNull("FEATURE: no row is made for a retired calendar the phone does not have",
+            LocalCalendar.findByName(account, checkNotNull(provider), LocalCalendar.Factory, withoutRow.uid))
+        assertEquals("nothing about its items reaches the server", emptyList<String>(), itemRequests(withRow.uid, since))
+        assertTrue("the server copy is unchanged", serverEvent(withRow, itemUid).contains("SUMMARY:$SUMMARY"))
+    }
+
     // ---- fixture ----
 
     private class Row(val id: Long, val title: String?, val dirty: Long, val deleted: Long)
+
+    /** One provider event row with the columns the sync reads or writes. */
+    private data class FullRow(val id: Long, val title: String?, val dirty: Long, val deleted: Long, val syncId: String?,
+        val originalId: Long?, val sequence: String?, val etag: String?)
+
+    private data class CalendarRow(val visible: Int, val access: Int, val hiddenVisible: String?, val syncEvents: Int)
 
     private fun uploadCalendar(name: String, content: String): Collection {
         val colMgr = server.collectionManager
@@ -341,11 +548,37 @@ class BirthdayCalendarBoundaryRuntimeTest {
     }
 
     /** Another client switches the marker to retired with a collection update, which moves the root revision. */
-    private fun retireElsewhere(calendarUid: String) {
+    private fun retireElsewhere(calendarUid: String) = markElsewhere(calendarUid, MARKER_RETIRED)
+
+    private fun markElsewhere(calendarUid: String, content: String) {
         val colMgr = server.collectionManager
         val other = colMgr.fetch(calendarUid)
-        other.setContent(MARKER_RETIRED)
+        other.setContent(content)
         colMgr.upload(other)
+    }
+
+    private fun changeOnServer(calendar: Collection, itemUid: String, eventUid: String, summary: String) {
+        val itemMgr = server.collectionManager.getItemManager(calendar)
+        val item = itemMgr.fetch(itemUid)
+        item.setContent(ics(eventUid, summary))
+        itemMgr.batch(arrayOf(item))
+    }
+
+    private fun deleteOnServer(calendar: Collection, itemUid: String) {
+        val itemMgr = server.collectionManager.getItemManager(calendar)
+        val item = itemMgr.fetch(itemUid)
+        item.delete()
+        itemMgr.batch(arrayOf(item))
+    }
+
+    /** Every request about the items of [calendarUid] since [since]: reads and writes. */
+    private fun itemRequests(calendarUid: String, since: Int) = fake.requests.drop(since).filter { it.contains("collection/$calendarUid/item") }
+
+    /** The calendar sync service's own steps before its per-calendar loop: reconcile the provider, pick the calendars. */
+    private fun syncList(account: Account): List<LocalCalendar> {
+        val provider = checkNotNull(provider)
+        val retired = reconcileLocalCalendars(context, provider, account, AccountSettings(context, account))
+        return calendarsToSync(account, provider, retired)
     }
 
     private fun freshListing(): Map<String, Collection> {
@@ -414,6 +647,88 @@ class BirthdayCalendarBoundaryRuntimeTest {
         CalendarSyncManager(context, account, AccountSettings(context, account), Bundle(), CalendarContract.AUTHORITY, SyncResult(),
             calendar, fake.baseUrl.toHttpUrl()).use { it.performSync() }
 
+    private fun insertAsCalendarApp(calendar: LocalCalendar, title: String): Long =
+        ContentUris.parseId(checkNotNull(context.contentResolver.insert(Events.CONTENT_URI, ContentValues().apply {
+            put(Events.CALENDAR_ID, calendar.id)
+            put(Events.TITLE, title)
+            put(Events.DTSTART, FIRST_INSTANCE)
+            put(Events.DTEND, FIRST_INSTANCE + DAY)
+            put(Events.ALL_DAY, 1)
+            put(Events.EVENT_TIMEZONE, "UTC")
+        })))
+
+    /** An exception row of the series [seriesId], written with the given flags as they stand in the provider. */
+    private fun insertException(account: Account, calendar: LocalCalendar, seriesId: Long, seriesFileName: String, instance: Long,
+        title: String, dirty: Int, deleted: Int): Long =
+        ContentUris.parseId(checkNotNull(checkNotNull(provider).insert(asSyncAdapter(Events.CONTENT_URI, account), ContentValues().apply {
+            put(Events.CALENDAR_ID, calendar.id)
+            put(Events.ORIGINAL_ID, seriesId)
+            put(Events.ORIGINAL_SYNC_ID, seriesFileName)
+            put(Events.ORIGINAL_INSTANCE_TIME, instance)
+            put(Events.ORIGINAL_ALL_DAY, 1)
+            put(Events.TITLE, title)
+            put(Events.DTSTART, instance)
+            put(Events.DTEND, instance + DAY)
+            put(Events.ALL_DAY, 1)
+            put(Events.EVENT_TIMEZONE, "UTC")
+            put(Events.DIRTY, dirty)
+            put(Events.DELETED, deleted)
+        })))
+
+    /** The calendar row an earlier build wrote for a collection: owned, shown and synced. */
+    private fun legacyCalendarRow(account: Account, calendarUid: String): LocalCalendar {
+        val provider = checkNotNull(provider)
+        provider.insert(asSyncAdapter(Calendars.CONTENT_URI, account), ContentValues().apply {
+            put(Calendars.NAME, calendarUid)
+            put(Calendars.CALENDAR_DISPLAY_NAME, "Birthdays")
+            put(Calendars.ACCOUNT_NAME, account.name)
+            put(Calendars.ACCOUNT_TYPE, account.type)
+            put(Calendars.OWNER_ACCOUNT, account.name)
+            put(Calendars.CALENDAR_COLOR, LocalCalendar.defaultColor)
+            put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_OWNER)
+            put(Calendars.VISIBLE, 1)
+            put(Calendars.SYNC_EVENTS, 1)
+        })
+        return checkNotNull(LocalCalendar.findByName(account, provider, LocalCalendar.Factory, calendarUid))
+    }
+
+    /** A downloaded event as an earlier build's sync stored it. */
+    private fun legacyEventRow(account: Account, calendar: LocalCalendar, fileName: String): Long =
+        ContentUris.parseId(checkNotNull(checkNotNull(provider).insert(asSyncAdapter(Events.CONTENT_URI, account), ContentValues().apply {
+            put(Events.CALENDAR_ID, calendar.id)
+            put(Events._SYNC_ID, fileName)
+            put(Events.UID_2445, EVENT_UID)
+            put(Events.TITLE, SUMMARY)
+            put(Events.DTSTART, FIRST_INSTANCE)
+            put(Events.DTEND, FIRST_INSTANCE + DAY)
+            put(Events.ALL_DAY, 1)
+            put(Events.EVENT_TIMEZONE, "UTC")
+            put(Events.DIRTY, 0)
+        })))
+
+    private fun setVisibleAsCalendarApp(calendar: LocalCalendar, visible: Int) = assertEquals(1, context.contentResolver.update(
+        ContentUris.withAppendedId(Calendars.CONTENT_URI, calendar.id), ContentValues().apply { put(Calendars.VISIBLE, visible) }, null, null))
+
+    private fun calendarRow(calendar: LocalCalendar): CalendarRow =
+        checkNotNull(checkNotNull(provider).query(ContentUris.withAppendedId(Calendars.CONTENT_URI, calendar.id),
+            arrayOf(Calendars.VISIBLE, Calendars.CALENDAR_ACCESS_LEVEL, LocalCalendar.COLUMN_HIDDEN_VISIBLE, Calendars.SYNC_EVENTS),
+            null, null, null)).use {
+            check(it.moveToFirst()) { "the calendar row exists" }
+            CalendarRow(it.getInt(0), it.getInt(1), it.getString(2), it.getInt(3))
+        }
+
+    /** Every event row of [calendar], exceptions and deleted rows included, read as the sync adapter. */
+    private fun allRows(account: Account, calendar: LocalCalendar): List<FullRow> =
+        checkNotNull(checkNotNull(provider).query(asSyncAdapter(Events.CONTENT_URI, account),
+            arrayOf(Events._ID, Events.TITLE, Events.DIRTY, Events.DELETED, Events._SYNC_ID, Events.ORIGINAL_ID, Events.SYNC_DATA3, Events.SYNC_DATA1),
+            "${Events.CALENDAR_ID}=?", arrayOf(calendar.id.toString()), "${Events._ID} ASC")).use {
+            val rows = mutableListOf<FullRow>()
+            while (it.moveToNext())
+                rows += FullRow(it.getLong(0), it.getString(1), it.getLong(2), it.getLong(3), it.getString(4),
+                    if (it.isNull(5)) null else it.getLong(5), it.getString(6), it.getString(7))
+            rows
+        }
+
     /** An edit through the plain provider URI, as a calendar app makes it (not as the sync adapter). */
     private fun editAsCalendarApp(eventId: Long, title: String) = context.contentResolver.update(
         ContentUris.withAppendedId(Events.CONTENT_URI, eventId), ContentValues().apply { put(Events.TITLE, title) }, null, null)
@@ -451,6 +766,11 @@ class BirthdayCalendarBoundaryRuntimeTest {
         private const val SUMMARY = "🎂 Ada Lovelace"
         private const val OTHER_SUMMARY = "🎂 Lee"
         private const val EDITED = "Edited by a calendar app"
+
+        /** Two yearly instances of the fixture series (10 December 1973 and 1974, UTC midnight). */
+        private const val FIRST_INSTANCE = 124_329_600_000L
+        private const val DAY = 86_400_000L
+        private const val SECOND_INSTANCE = FIRST_INSTANCE + 365 * DAY
 
         private fun ics(uid: String, summary: String) =
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//SilentSuite//Birthdays v1//EN\r\nBEGIN:VEVENT\r\nUID:$uid\r\n" +

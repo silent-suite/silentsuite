@@ -53,6 +53,7 @@ import io.silentsuite.sync.Constants.ETEBASE_TYPE_TASKS
 import io.silentsuite.sync.Constants.ETEBASE_TYPE_NOTES
 import io.silentsuite.sync.Constants.KEY_ACCOUNT
 import io.silentsuite.sync.billing.BillingManager
+import io.silentsuite.sync.birthdays.BirthdayCollections
 import io.silentsuite.sync.dataexport.AndroidDataExporter
 import io.silentsuite.sync.dataexport.AndroidExportKind
 import io.silentsuite.sync.log.Logger
@@ -1589,6 +1590,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                     // The binding's message can quote a decrypted value; log only the exception class.
                     Logger.log.warning("Skipping a collection that could not be decoded: ${error.javaClass.name}")
                 }
+                    // A retired (turned-off) Birthdays calendar is not listed; it is kept, never shown.
+                    .filterNot { type == CollectionInfo.Type.CALENDAR && BirthdayCollections.isRetired(it.col) }
                     .map {
                         val meta = it.meta
                         val accessLevel = it.col.accessLevel

@@ -8,6 +8,8 @@ import android.content.Context
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.CalendarContract
+import android.view.Menu
+import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.view.menu.MenuBuilder
 import androidx.fragment.app.Fragment
@@ -44,6 +46,8 @@ import io.silentsuite.sync.ui.etebase.AddMemberFragment
 import io.silentsuite.sync.ui.etebase.CollectionActivity
 import io.silentsuite.sync.ui.etebase.CollectionLifecycleIdentity
 import io.silentsuite.sync.ui.etebase.CollectionViewModel
+import io.silentsuite.sync.ui.etebase.EditCollectionFragment
+import io.silentsuite.sync.ui.etebase.LoadingViewModel
 import io.silentsuite.sync.ui.etebase.MemberActionViewModel
 import io.silentsuite.sync.ui.etebase.ViewCollectionFragment
 import io.silentsuite.sync.ui.etebase.runtimeFixtureOverride
@@ -456,15 +460,19 @@ class BirthdayActivationRuntimeTest {
             assertEquals("PREREQUISITE: the account's settings hold the SDK principal", username, AccountSettings(context, account).username())
             assertEquals("PREREQUISITE: the row holds this generation", generation, manager.getUserData(account, AccountSettings.KEY_CREATION_ID))
 
-            // Positive controls first: an ordinary and a retired Admin calendar keep both actions present, visible
-            // and enabled (plan3 §3: a retired calendar is ordinary).
-            for ((calendar, name, content) in listOf(Triple(ordinary, "Family", ""), Triple(retired, "Old birthdays", MARKER_RETIRED))) {
-                withCollectionScreen(account, generation, calendar.uid, name, content) { sample ->
-                    assertTrue("PREREQUISITE: the $name screen offers Import",
-                        sample.getValue(R.id.on_import).let { (visible, enabled) -> visible && enabled })
-                    assertTrue("PREREQUISITE: the $name screen offers Manage members",
-                        sample.getValue(R.id.on_manage_members).let { (visible, enabled) -> visible && enabled })
-                }
+            // Positive controls first: an ordinary Admin calendar keeps both actions present, visible and enabled; a
+            // retired one keeps Manage members, but like any Birthdays calendar it takes no import.
+            withCollectionScreen(account, generation, ordinary.uid, "Family", "") { sample ->
+                assertTrue("PREREQUISITE: the Family screen offers Import",
+                    sample.getValue(R.id.on_import).let { (visible, enabled) -> visible && enabled })
+                assertTrue("PREREQUISITE: the Family screen offers Manage members",
+                    sample.getValue(R.id.on_manage_members).let { (visible, enabled) -> visible && enabled })
+            }
+            withCollectionScreen(account, generation, retired.uid, "Old birthdays", MARKER_RETIRED) { sample ->
+                assertTrue("PREREQUISITE: the retired calendar's screen offers Manage members",
+                    sample.getValue(R.id.on_manage_members).let { (visible, enabled) -> visible && enabled })
+                assertFalse("FEATURE_BIRTHDAY_COLLECTION_ACTIONS: a retired Birthdays calendar does not offer Import",
+                    sample.getValue(R.id.on_import).first)
             }
 
             withCollectionScreen(account, generation, active.uid, "Birthdays", MARKER_ACTIVE) { sample ->
@@ -478,6 +486,76 @@ class BirthdayActivationRuntimeTest {
                 assertFalse("FEATURE_BIRTHDAY_MENU_PRIVACY: active Birthdays calendar does not offer Manage members",
                     sample.getValue(R.id.on_manage_members).first)
             }
+        }
+    }
+
+    /**
+     * Whole-calendar actions refuse a Birthdays calendar, active or retired: the collection screen offers no Edit, and
+     * an Edit screen opened anyway (as Android restores one) offers neither Save nor Delete and changes nothing when
+     * they are invoked. A Save from a screen that loaded the calendar while it was ordinary is refused once the
+     * server's copy is a Birthdays calendar. An ordinary calendar's Edit and Save still work.
+     */
+    @Test fun aBirthdaysCalendarIsNeverEditedOrDeletedAndAnOrdinaryOneStillIs() {
+        val colMgr = server.collectionManager
+        val active = collection(colMgr, Constants.ETEBASE_TYPE_CALENDAR, "Birthdays", MARKER_ACTIVE)
+        val retired = collection(colMgr, Constants.ETEBASE_TYPE_CALENDAR, "Old birthdays", MARKER_RETIRED)
+        val ordinary = collection(colMgr, Constants.ETEBASE_TYPE_CALENDAR, "Family", "")
+        val markedLater = collection(colMgr, Constants.ETEBASE_TYPE_CALENDAR, "Later", "")
+        for (calendar in listOf(active, retired, ordinary, markedLater)) fake.setMembers(calendar.uid, listOf(username to ADMIN))
+        val seeded = fake.collectionUids()
+        assertNull("PREREQUISITE: no runtime collection fixture replaces the loaded collection", runtimeFixtureOverride)
+        val previousDispatch = requestSyncDispatchOverride
+        requestSyncDispatchOverride = { _, _, _ -> }
+        try {
+            withActivationDashboard(seeded) { _ ->
+                val (account, generation) = checkNotNull(activationIdentity)
+                withCollectionScreen(account, generation, ordinary.uid, "Family", "") { sample ->
+                    assertTrue("PREREQUISITE: an ordinary calendar offers Edit", sample.getValue(R.id.on_edit).first)
+                }
+                for ((calendar, name, content) in listOf(Triple(active, "Birthdays", MARKER_ACTIVE), Triple(retired, "Old birthdays", MARKER_RETIRED))) {
+                    withCollectionScreen(account, generation, calendar.uid, name, content) { sample ->
+                        assertFalse("FEATURE_BIRTHDAY_COLLECTION_ACTIONS: the $name calendar does not offer Edit", sample.getValue(R.id.on_edit).first)
+                    }
+                    val before = state(colMgr, calendar.uid)
+                    withEditScreen(account, generation, calendar.uid, name) { scenario, edit, menu ->
+                        assertFalse("FEATURE_BIRTHDAY_COLLECTION_ACTIONS: the $name Edit screen does not offer Save", menu.findItem(R.id.on_save).isVisible)
+                        assertFalse("FEATURE_BIRTHDAY_COLLECTION_ACTIONS: the $name Edit screen does not offer Delete", menu.findItem(R.id.on_delete).isVisible)
+                        scenario.onActivity {
+                            edit.requireView().findViewById<EditText>(R.id.display_name).setText("Renamed")
+                            edit.onOptionsItemSelected(menu.findItem(R.id.on_save))
+                            edit.onOptionsItemSelected(menu.findItem(R.id.on_delete))
+                        }
+                        assertFalse("FEATURE_BIRTHDAY_COLLECTION_ACTIONS: nothing is saving", loading(scenario))
+                    }
+                    assertEquals("FEATURE_BIRTHDAY_COLLECTION_ACTIONS: the $name calendar is unchanged", before, state(colMgr, calendar.uid))
+                }
+
+                withEditScreen(account, generation, markedLater.uid, "Later") { scenario, edit, menu ->
+                    assertTrue("PREREQUISITE: the screen loaded an ordinary calendar and offers Save", menu.findItem(R.id.on_save).isVisible)
+                    val marked = colMgr.fetch(markedLater.uid).also { it.setContent(MARKER_ACTIVE) }
+                    colMgr.upload(marked)
+                    val before = state(colMgr, markedLater.uid)
+                    scenario.onActivity {
+                        edit.requireView().findViewById<EditText>(R.id.display_name).setText("Renamed")
+                        edit.onOptionsItemSelected(menu.findItem(R.id.on_save))
+                    }
+                    waitUntil("the refused Save to end") { !loading(scenario) }
+                    assertEquals("FEATURE_BIRTHDAY_COLLECTION_ACTIONS: a Save is refused once the server's copy is a Birthdays calendar",
+                        before, state(colMgr, markedLater.uid))
+                }
+
+                withEditScreen(account, generation, ordinary.uid, "Family") { scenario, edit, menu ->
+                    assertTrue("an ordinary calendar's Edit screen offers Save", menu.findItem(R.id.on_save).isVisible)
+                    assertTrue("and Delete", menu.findItem(R.id.on_delete).isVisible)
+                    scenario.onActivity {
+                        edit.requireView().findViewById<EditText>(R.id.display_name).setText("Family renamed")
+                        edit.onOptionsItemSelected(menu.findItem(R.id.on_save))
+                    }
+                    waitUntil("an ordinary calendar's Save to reach the server") { colMgr.fetch(ordinary.uid).meta.name == "Family renamed" }
+                }
+            }
+        } finally {
+            requestSyncDispatchOverride = previousDispatch
         }
     }
 
@@ -757,12 +835,63 @@ class BirthdayActivationRuntimeTest {
                 screen.onCreateOptionsMenu(menu, activity.menuInflater)
                 screen.onPrepareOptionsMenu(menu)
                 assertNotNull("PREREQUISITE: the screen's own menu is inflated", menu.findItem(R.id.on_export))
-                sample = listOf(R.id.on_import, R.id.on_manage_members).associateWith { id ->
+                sample = listOf(R.id.on_import, R.id.on_manage_members, R.id.on_edit).associateWith { id ->
                     menu.findItem(id)?.let { it.isVisible to it.isEnabled } ?: (false to false)
                 }
             }
             inspect(sample)
         }
+    }
+
+    /**
+     * Opens the real collection screen for exactly [uid], then its [EditCollectionFragment] on top, as the Edit action
+     * or a restored screen shows it, waits until it shows the loaded calendar [name], and hands [inspect] the scenario,
+     * the screen and its prepared menu.
+     */
+    private fun withEditScreen(account: Account, generation: String, uid: String, name: String,
+        inspect: (ActivityScenario<CollectionActivity>, EditCollectionFragment, Menu) -> Unit) {
+        ActivityScenario.launch<CollectionActivity>(CollectionActivity.newIntent(context, account, generation, uid)).use { scenario ->
+            waitUntil("PREREQUISITE: the collection screen to load \"$name\"") {
+                var loaded = false
+                scenario.onActivity { activity ->
+                    loaded = ViewModelProvider(activity).get(CollectionViewModel::class.java).value?.col?.uid == uid
+                }
+                loaded
+            }
+            scenario.onActivity { activity ->
+                val identity = CollectionLifecycleIdentity.existing(account, generation, uid, Constants.ETEBASE_TYPE_CALENDAR)
+                activity.supportFragmentManager.beginTransaction()
+                    .replace(R.id.fragment_container, EditCollectionFragment.newInstance(identity, false))
+                    .addToBackStack(EditCollectionFragment::class.java.name)
+                    .commit()
+                activity.supportFragmentManager.executePendingTransactions()
+            }
+            waitUntil("PREREQUISITE: the Edit screen to show \"$name\"") {
+                var shown = false
+                scenario.onActivity { activity ->
+                    val edit = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as? EditCollectionFragment
+                    shown = edit != null && edit.isResumed &&
+                        edit.view?.findViewById<EditText>(R.id.display_name)?.text?.toString() == name
+                }
+                shown
+            }
+            lateinit var edit: EditCollectionFragment
+            lateinit var menu: Menu
+            scenario.onActivity { activity ->
+                edit = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as EditCollectionFragment
+                menu = MenuBuilder(activity).also {
+                    edit.onCreateOptionsMenu(it, activity.menuInflater)
+                    edit.onPrepareOptionsMenu(it)
+                }
+            }
+            inspect(scenario, edit, menu)
+        }
+    }
+
+    private fun loading(scenario: ActivityScenario<CollectionActivity>): Boolean {
+        var loading = false
+        scenario.onActivity { loading = ViewModelProvider(it).get(LoadingViewModel::class.java).isLoading }
+        return loading
     }
 
     /**
