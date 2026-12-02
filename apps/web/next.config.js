@@ -89,7 +89,19 @@ const nextConfig = {
     }
     // The Notes preview's worker has no `document`; see the file.
     config.plugins.push(plainDecodeEntityPlugin(webpack))
-    if (androidBundle && !isServer) config.plugins.push(require('./android-bundle/webpack-inventory.cjs'))
+    if (androidBundle && !isServer) {
+      // Next can discover route entries in either order. Webpack breaks numeric
+      // module ID collisions by graph traversal order, so visit entries by name.
+      config.plugins.push(function orderAndroidEntries(compiler) {
+        compiler.hooks.thisCompilation.tap('OrderAndroidEntries', (compilation) => {
+          compilation.hooks.beforeChunks.tap('OrderAndroidEntries', () => {
+            const entries = compilation.entries
+            compilation.entries = new Map([...entries.keys()].sort().map((name) => [name, entries.get(name)]))
+          })
+        })
+      })
+      config.plugins.push(require('./android-bundle/webpack-inventory.cjs'))
+    }
     return config
   },
 }
