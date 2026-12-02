@@ -18,6 +18,8 @@ Choose an empty output directory when rebuilding. Set `SS_DESKTOP_BUNDLE` to an 
 
 Electron 45.5.0 is pinned because it was the newest 45.x stable version with several days of release history when the desktop tests were prepared. [Electron release history](https://releases.electronjs.org/release/v45.5.0)
 
+On Linux, the system HTTPS proxy carried both sync and Billing traffic in the fixture suite. PAC is a known gap on Electron 45.5.0. Chromium logged a Mojo deserialization error after loading the PAC file, and renderer API requests fell back to a direct connection. A separate session-level PAC test failed the API requests outright after the same resolver error. The PAC test checks that API traffic actually reaches the proxy.
+
 ## Run the fixture tests
 
 The [desktop workflow](../.github/workflows/desktop.yml) runs the same fixture suite on Linux, Windows and macOS. It builds with local sync and Billing endpoints, starts two TLS sync fixtures and a Billing fixture, and runs an HTTPS baseline in Chromium. It publishes only pass/fail JSON and a screenshot of a synthetic calendar.
