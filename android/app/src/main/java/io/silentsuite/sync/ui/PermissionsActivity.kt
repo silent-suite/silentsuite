@@ -9,6 +9,7 @@
 package io.silentsuite.sync.ui
 
 import android.Manifest
+import android.accounts.Account
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -24,7 +25,10 @@ import at.bitfire.ical4android.TaskProvider.ProviderName
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.R
 import io.silentsuite.sync.resource.LocalTaskList
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.ui.importlocal.DeviceImport
+import io.silentsuite.sync.ui.setup.ContextualPermissionPlan
+import io.silentsuite.sync.utils.TaskProviderHandling
 
 class PermissionsActivity : BaseActivity() {
 
@@ -142,6 +146,21 @@ class PermissionsActivity : BaseActivity() {
                 ) + taskPermissions,
                 REQUEST_CODE_ASK_MULTIPLE_PERMISSIONS
             )
+        }
+
+        internal fun requestForAccount(activity: Activity, account: Account, creationId: String) {
+            val policy = SystemSyncPolicy(activity)
+            val types = policy.read(account, creationId)?.types ?: return
+            val missing = types.filterValues { it.mode.allowsAndroid && it.providerAvailable }.keys.flatMap { type ->
+                when (type) {
+                    SystemSyncPolicy.Type.CALENDAR -> ContextualPermissionPlan.CALENDAR
+                    SystemSyncPolicy.Type.CONTACTS -> ContextualPermissionPlan.CONTACTS
+                    SystemSyncPolicy.Type.TASKS ->
+                        TaskProviderHandling.getWantedTaskSyncProvider(activity)?.permissions?.toList().orEmpty()
+                }
+            }.distinct().filter { ActivityCompat.checkSelfPermission(activity, it) != PackageManager.PERMISSION_GRANTED }
+            if (missing.isNotEmpty())
+                ActivityCompat.requestPermissions(activity, missing.toTypedArray(), REQUEST_CODE_ASK_MULTIPLE_PERMISSIONS)
         }
     }
 }

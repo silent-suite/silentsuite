@@ -66,6 +66,7 @@ import io.silentsuite.sync.notes.edit.UnsyncedNotes
 import io.silentsuite.sync.ui.notes.NotesActivity
 import io.silentsuite.sync.ui.webapp.WebCalendar
 import io.silentsuite.sync.ui.webapp.WebCalendarPrompts
+import io.silentsuite.sync.ui.webapp.WebHome
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.syncadapter.requestSync
@@ -234,6 +235,12 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             return
         }
 
+        if (savedInstanceState == null && webDestination == null &&
+            (explicit == null || intent.getBooleanExtra(EXTRA_OPEN_HOME, false)) && WebHome.open(this, selectedRow)) {
+            finish()
+            return
+        }
+
         title = account.name
         signOutModel.initialize(account, creationId)
         if (!exactAccountStillCurrent()) { finish(); return }
@@ -395,7 +402,10 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 if (!exactAccountStillCurrent()) return
                 val limitedIntegrations = AccountSettings.limitedIntegrations(AccountManager.get(this), account)
                 if (!limitedIntegrations && exactAccountStillCurrent())
-                    permissionRequestOverride?.invoke(this) ?: PermissionsActivity.requestAllPermissions(this)
+                    permissionRequestOverride?.invoke(this) ?: if (
+                        io.silentsuite.sync.syncadapter.SystemSyncPolicy(this).hasManagedModes(account)
+                    ) PermissionsActivity.requestForAccount(this, account, accountCreationId)
+                    else PermissionsActivity.requestAllPermissions(this)
             }
             NotificationPermissionFlow.Action.WAIT_FOR_NOTIFICATION_RESULT,
             NotificationPermissionFlow.Action.NONE -> Unit
@@ -481,7 +491,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 if (!isCurrent) {
                     if (!ActiveAccountManager.setActiveAccount(this, identity)) return@setOnClickListener
                     // Recreate activity with new account
-                    val intent = newIntent(this, acc, identity.creationId)
+                    val intent = newHomeIntent(this, acc, identity.creationId)
                     intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(intent)
                     finish()
@@ -1284,29 +1294,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         }
     }
 
-    private fun dashboardStatusText(presentation: AccountDashboardPresentation): String = when (presentation.label) {
-        AccountDashboardLabel.CHECKING -> getString(R.string.dashboard_status_checking)
-        AccountDashboardLabel.SYNCING -> getString(R.string.dashboard_status_syncing)
-        AccountDashboardLabel.SETTLING -> getString(R.string.dashboard_status_settling)
-        AccountDashboardLabel.QUEUED -> getString(R.string.dashboard_status_queued)
-        AccountDashboardLabel.REQUESTED -> getString(R.string.dashboard_status_requested)
-        AccountDashboardLabel.NEVER_SYNCED -> getString(R.string.dashboard_status_never_synced)
-        AccountDashboardLabel.SYNCED -> getString(R.string.dashboard_status_synced)
-        AccountDashboardLabel.INTERRUPTED -> getString(R.string.dashboard_status_interrupted)
-        AccountDashboardLabel.NETWORK -> getString(R.string.dashboard_status_network)
-        AccountDashboardLabel.AUTHENTICATION -> getString(R.string.dashboard_status_authentication)
-        AccountDashboardLabel.CONFIGURATION -> getString(R.string.dashboard_status_configuration)
-        AccountDashboardLabel.PROVIDER -> getString(R.string.dashboard_status_provider)
-        AccountDashboardLabel.STORAGE -> getString(R.string.dashboard_status_storage)
-        AccountDashboardLabel.PARENT_REFRESH -> getString(R.string.dashboard_status_parent_refresh)
-        AccountDashboardLabel.CHILD_REMOVED -> getString(R.string.dashboard_status_child_removed)
-        AccountDashboardLabel.UNKNOWN, AccountDashboardLabel.NEEDS_ATTENTION -> getString(R.string.dashboard_status_unknown)
-        AccountDashboardLabel.MIXED_FAILURE -> getString(R.string.dashboard_status_mixed)
-        AccountDashboardLabel.SYNC_PAUSED -> getString(R.string.dashboard_status_paused)
-        AccountDashboardLabel.PERMISSION_NEEDED -> getString(R.string.dashboard_status_permission_needed)
-        AccountDashboardLabel.TASK_APP_NEEDED -> getString(R.string.dashboard_status_task_app_needed)
-        AccountDashboardLabel.SETUP_NEEDED -> getString(R.string.dashboard_status_setup_needed)
-    }
+    private fun dashboardStatusText(presentation: AccountDashboardPresentation): String =
+        getString(dashboardStatusLabel(presentation.label))
 
     private fun dashboardDetailText(
         presentation: AccountDashboardPresentation,
@@ -2122,6 +2111,30 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     )
 
     companion object {
+        internal fun dashboardStatusLabel(label: AccountDashboardLabel): Int = when (label) {
+            AccountDashboardLabel.CHECKING -> R.string.dashboard_status_checking
+            AccountDashboardLabel.SYNCING -> R.string.dashboard_status_syncing
+            AccountDashboardLabel.SETTLING -> R.string.dashboard_status_settling
+            AccountDashboardLabel.QUEUED -> R.string.dashboard_status_queued
+            AccountDashboardLabel.REQUESTED -> R.string.dashboard_status_requested
+            AccountDashboardLabel.NEVER_SYNCED -> R.string.dashboard_status_never_synced
+            AccountDashboardLabel.SYNCED -> R.string.dashboard_status_synced
+            AccountDashboardLabel.INTERRUPTED -> R.string.dashboard_status_interrupted
+            AccountDashboardLabel.NETWORK -> R.string.dashboard_status_network
+            AccountDashboardLabel.AUTHENTICATION -> R.string.dashboard_status_authentication
+            AccountDashboardLabel.CONFIGURATION -> R.string.dashboard_status_configuration
+            AccountDashboardLabel.PROVIDER -> R.string.dashboard_status_provider
+            AccountDashboardLabel.STORAGE -> R.string.dashboard_status_storage
+            AccountDashboardLabel.PARENT_REFRESH -> R.string.dashboard_status_parent_refresh
+            AccountDashboardLabel.CHILD_REMOVED -> R.string.dashboard_status_child_removed
+            AccountDashboardLabel.UNKNOWN, AccountDashboardLabel.NEEDS_ATTENTION -> R.string.dashboard_status_unknown
+            AccountDashboardLabel.MIXED_FAILURE -> R.string.dashboard_status_mixed
+            AccountDashboardLabel.SYNC_PAUSED -> R.string.dashboard_status_paused
+            AccountDashboardLabel.PERMISSION_NEEDED -> R.string.dashboard_status_permission_needed
+            AccountDashboardLabel.TASK_APP_NEEDED -> R.string.dashboard_status_task_app_needed
+            AccountDashboardLabel.SETUP_NEEDED -> R.string.dashboard_status_setup_needed
+        }
+
         val EXTRA_ACCOUNT = "account"
         internal const val EXTRA_CREATION_ID = AppSettingsActivity.EXTRA_CREATION_ID
         private const val REQUEST_CREATE_EXPORT_DOCUMENT = 7501
@@ -2132,6 +2145,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         private const val ACCOUNT_ROW_ID_MIN = 0x02000000
         private const val ACCOUNT_ROW_ID_MAX = 0x02ffffff
         private const val EXTRA_WEB_SETTINGS_TOKEN = "web_settings_token"
+        private const val EXTRA_OPEN_HOME = "open_account_home"
         // This launcher activity is exported. An intent extra alone cannot request either entry.
         // Issued and consumed on the UI thread, once, for one exact row.
         private var webSettingsLaunch: WebSettingsLaunch? = null
@@ -2176,6 +2190,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 .putExtra(EXTRA_ACCOUNT, account)
                 .putExtra(EXTRA_CREATION_ID, creationId)
         }
+
+        internal fun newHomeIntent(context: Context, account: Account, creationId: String): Intent =
+            newIntent(context, account, creationId).putExtra(EXTRA_OPEN_HOME, true)
 
         /** No-network instrumentation seams; production leaves all three null. */
         @VisibleForTesting

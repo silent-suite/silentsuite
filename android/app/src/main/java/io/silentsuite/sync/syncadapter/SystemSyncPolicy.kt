@@ -184,6 +184,13 @@ internal class SystemSyncPolicy(context: Context) {
             apply(row, next, Type.entries.toSet())
         }
 
+    /** Restore legacy behavior for corrupt metadata without changing any provider settings or copies. */
+    fun resetUnreadable(account: Account, creationId: String): Result = mutate(account, creationId) { row ->
+        val raw = manager.getUserData(account, KEY) ?: return@mutate Result.APPLIED
+        if (runCatching { decode(row, raw) }.isSuccess) return@mutate Result.UNAVAILABLE
+        if (AccountSettings.writeVerified(manager, account, KEY, null)) Result.APPLIED else Result.UNAVAILABLE
+    }
+
     /** The setup decision is durable before the existing configurator can touch any authority. */
     fun saveSetupModes(account: Account, creationId: String, modes: Map<Type, Mode>): Result =
         mutate(account, creationId) { row ->
@@ -431,6 +438,13 @@ internal class SystemSyncPolicy(context: Context) {
             return work()
         } finally {
             end()
+            // Birthdays has no Android adapter callback to wake the observer when its lease ends.
+            mutate(account, creationId) { row ->
+                val record = load(row) ?: return@mutate Result.APPLIED
+                if (record.settings.getValue(Type.CONTACTS).change == Change.PAUSE)
+                    apply(row, record, setOf(Type.CONTACTS))
+                else Result.APPLIED
+            }
         }
     }
 

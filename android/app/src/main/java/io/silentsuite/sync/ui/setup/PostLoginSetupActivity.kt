@@ -44,6 +44,7 @@ import java.util.UUID
 
 /** Resumes a durable setup row. It deliberately accepts no credentials or session extra. */
 class PostLoginSetupActivity : BaseActivity() {
+    private val webHomeSetupChoice by lazy { WebHomeSetupChoice(this) }
     private val model: PostLoginSetupViewModel by viewModels()
     private lateinit var account: Account
     private lateinit var accountManager: AccountManager
@@ -261,6 +262,11 @@ class PostLoginSetupActivity : BaseActivity() {
             return
         }
         model.resumeSafeWork {
+            if (state() == PostLoginSetupState.ACCOUNT_CREATED && ownership() == PostLoginSetupOrchestrator.Ownership.EXACT) {
+                val generation = accountCreationId ?: return@resumeSafeWork
+                val row = io.silentsuite.sync.ui.ExactAccountIdentity(account.type, account.name, generation)
+                if (!webHomeSetupChoice.ready(row, ::resumeSetupWork)) return@resumeSafeWork
+            }
             var keepDraining = true
             var decisions = 0
             while (keepDraining && decisions++ < MAX_SAFE_DECISIONS_PER_DRAIN) {
@@ -270,6 +276,11 @@ class PostLoginSetupActivity : BaseActivity() {
             }
             render()
         }
+    }
+
+    override fun onDestroy() {
+        webHomeSetupChoice.close()
+        super.onDestroy()
     }
 
     private fun orchestrationInput(): PostLoginSetupOrchestrator.Input {
@@ -400,7 +411,7 @@ class PostLoginSetupActivity : BaseActivity() {
                 if (isFinishing) return false
                 val exact = exactAccount() ?: return true
                 val creationId = accountCreationId ?: return false
-                startActivity(AccountActivity.newIntent(this, exact, creationId))
+                startActivity(AccountActivity.newHomeIntent(this, exact, creationId))
                 if (exactAccount() == null) return false
                 finish()
                 false

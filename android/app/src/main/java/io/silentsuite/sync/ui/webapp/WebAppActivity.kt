@@ -11,6 +11,7 @@ package io.silentsuite.sync.ui.webapp
 import android.accounts.Account
 import android.accounts.AccountManager
 import android.accounts.OnAccountsUpdateListener
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -31,8 +32,11 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -42,10 +46,14 @@ import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.R
+import io.silentsuite.sync.ui.AccountActivity
 import io.silentsuite.sync.ui.BaseActivity
 import io.silentsuite.sync.ui.ExactAccountIdentity
+import io.silentsuite.sync.ui.NotificationPermissionFlow
+import io.silentsuite.sync.ui.PermissionsActivity
 import io.silentsuite.sync.ui.setup.PostLoginSetupMigration
 import io.silentsuite.sync.ui.setup.PostLoginSetupState
+import io.silentsuite.sync.utils.NotificationUtils
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 
@@ -68,6 +76,13 @@ class WebAppActivity : BaseActivity() {
     private var boundProfile: String? = null
     private var listeningForAccounts = false
     private var settingsChannel: WebSettingsChannel? = null
+    private var permissionFlow: NotificationPermissionFlow? = null
+    private var homeStatus: WebHomeStatus? = null
+    private val isInternalEntry get() = intent.component?.className == WebAppActivity::class.java.name
+    private val isHome get() = isInternalEntry && intent.getBooleanExtra(EXTRA_HOME, false)
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        permissionFlow?.onNotificationResult()?.let(::dispatchPermission)
+    }
     private val accountsListener = OnAccountsUpdateListener { closeUnlessStillBound() }
 
     /** The web view on screen, or null while a message is shown instead. Read by tests only. */
@@ -78,8 +93,7 @@ class WebAppActivity : BaseActivity() {
         super.onCreate(savedInstanceState)
 
         val calendar = WebCalendar.get()
-        if (!calendar.canOpenInBuild()) return showMessage(R.string.web_calendar_missing_bundle)
-        val bundle = calendar.bundle() ?: return showMessage(R.string.web_calendar_missing_bundle)
+        if (!isHome && !calendar.canOpenInBuild()) return showMessage(R.string.web_calendar_missing_bundle)
         val name = intent.getStringExtra(EXTRA_ACCOUNT)
         val type = intent.getStringExtra(EXTRA_ACCOUNT_TYPE)
         val creationId = intent.getStringExtra(EXTRA_CREATION_ID)
@@ -88,6 +102,9 @@ class WebAppActivity : BaseActivity() {
             return
         }
         val row = ExactAccountIdentity(type, name, creationId)
+        if (isHome && !WebHome.canOpen(this, row)) return openNativeDashboard(row, leaveWeb = true)
+        val bundle = calendar.bundle() ?: return if (isHome) openNativeDashboard(row, leaveWeb = true)
+            else showMessage(R.string.web_calendar_missing_bundle)
         when (calendar.availability(row, bundle)) {
             WebCalendar.Availability.AVAILABLE -> Unit
             WebCalendar.Availability.BUILD_DISABLED, WebCalendar.Availability.MISSING_BUNDLE ->
@@ -96,7 +113,8 @@ class WebAppActivity : BaseActivity() {
             WebCalendar.Availability.HOSTED_ACCOUNT_REQUIRED -> return showMessage(R.string.web_calendar_needs_hosted_account)
             WebCalendar.Availability.UNAVAILABLE -> return finish()
         }
-        val profile = calendar.enabledProfile(row, bundle) ?: return finish()
+        val profile = calendar.enabledProfile(row, bundle) ?: return if (isHome)
+            openNativeDashboard(row, leaveWeb = true) else finish()
         boundRow = row
         boundProfile = profile.name
         // Saved history belongs to this profile and to the exact row that saved it.
@@ -104,14 +122,22 @@ class WebAppActivity : BaseActivity() {
             it.getString(STATE_PROFILE) == profile.name && it.getString(EXTRA_CREATION_ID) == row.creationId
         }
         showWebView(bundle, row, profile.name, history)
+        if (webView == null || isFinishing) return
         AccountManager.get(this).addOnAccountsUpdatedListener(accountsListener, null, false, arrayOf(App.accountType))
         listeningForAccounts = true
+        if (isHome) {
+            permissionFlow = NotificationPermissionFlow(
+                savedInstanceState?.getBoolean(STATE_NOTIFICATION_PENDING) == true,
+                savedInstanceState?.getBoolean(STATE_RUNTIME_STARTED) == true,
+            ).also { dispatchPermission(it.start(NotificationUtils.shouldRequestPermission(this))) }
+        }
     }
 
     override fun onResume() {
         super.onResume()
         closeUnlessStillBound()
         settingsChannel?.resume()
+        homeStatus?.refresh()
     }
 
     /**
@@ -120,7 +146,9 @@ class WebAppActivity : BaseActivity() {
      */
     private fun closeUnlessStillBound() {
         val row = boundRow ?: return
-        if (WebCalendar.get().enabledProfile(row)?.name != boundProfile) closeProfile()
+        if (WebCalendar.get().enabledProfile(row)?.name != boundProfile || (isHome && !WebHome.canOpen(this, row))) {
+            if (isHome) openNativeDashboard(row, leaveWeb = true) else closeProfile()
+        }
     }
 
     override fun onPause() {
@@ -137,6 +165,8 @@ class WebAppActivity : BaseActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_NOTIFICATION_PENDING, permissionFlow?.notificationRequestPending == true)
+        outState.putBoolean(STATE_RUNTIME_STARTED, permissionFlow?.runtimePermissionFlowStarted == true)
         val view = webView ?: return
         view.saveState(outState)
         outState.putString(STATE_PROFILE, boundProfile)
@@ -160,6 +190,7 @@ class WebAppActivity : BaseActivity() {
             WebViewCompat.setProfile(view, profile)
         } catch (_: RuntimeException) {
             view.destroy()
+            if (isHome) return openNativeDashboard(row, leaveWeb = true)
             return showMessage(R.string.web_calendar_unsupported_webview)
         }
         WebViewCompat.getProfile(view).serviceWorkerController.setServiceWorkerClient(object : ServiceWorkerClient() {
@@ -179,8 +210,7 @@ class WebAppActivity : BaseActivity() {
             // The person signs in with the web app's own form; the view offers to save nothing.
             saveFormData = false
         }
-        val internalEntry = intent.component?.className == WebAppActivity::class.java.name
-        val channel = if (internalEntry && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+        val channel = if (isInternalEntry && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebSettingsChannel(view, bundle, row, currentRow = {
                 resultIsStillBound(view, bundle, row, profile)
             }, actions = WebSettingsActions(this)).also { it.register() }
@@ -243,16 +273,25 @@ class WebAppActivity : BaseActivity() {
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 // The view cannot be used again; close the screen instead of crashing the app.
-                destroyWebView()
-                finish()
+                if (isInternalEntry) openNativeDashboard(row, leaveWeb = true) else closeProfile()
                 return true
             }
         }
         // The default client denies every permission request, file chooser and new window.
         view.webChromeClient = WebChromeClient()
 
-        val container = FrameLayout(this)
-        container.addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            if (isInternalEntry) {
+                val fallback = Button(this@WebAppActivity).apply {
+                    setText(R.string.web_home_dashboard)
+                    setOnClickListener { openNativeDashboard(row, leaveWeb = false) }
+                }
+                addView(fallback)
+                if (isHome) homeStatus = WebHomeStatus(this@WebAppActivity, row, this)
+            }
+            addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
         ViewCompat.setOnApplyWindowInsetsListener(container) { v, insets ->
             // BaseActivity pads the content for the system bars; the keyboard is left to this view.
             val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
@@ -332,6 +371,27 @@ class WebAppActivity : BaseActivity() {
         view.destroy()
     }
 
+    internal fun openNativeDashboard(row: ExactAccountIdentity, leaveWeb: Boolean) {
+        startActivity(AccountActivity.newIntent(this, Account(row.name, row.type), row.creationId))
+        if (leaveWeb) closeProfile()
+    }
+
+    private fun dispatchPermission(action: NotificationPermissionFlow.Action) {
+        val row = boundRow ?: return
+        val account = Account(row.name, row.type)
+        if (!WebHome.canOpen(this, row)) return
+        when (action) {
+            NotificationPermissionFlow.Action.LAUNCH_NOTIFICATION_REQUEST -> {
+                NotificationUtils.markPermissionRequested(this)
+                if (WebHome.canOpen(this, row)) notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            NotificationPermissionFlow.Action.CONTINUE_RUNTIME_PERMISSIONS ->
+                if (!AccountSettings.limitedIntegrations(AccountManager.get(this), account))
+                    PermissionsActivity.requestForAccount(this, account, row.creationId)
+            NotificationPermissionFlow.Action.NONE, NotificationPermissionFlow.Action.WAIT_FOR_NOTIFICATION_RESULT -> Unit
+        }
+    }
+
     internal fun closeProfile() {
         boundRow = null
         destroyWebView()
@@ -352,12 +412,18 @@ class WebAppActivity : BaseActivity() {
         private const val EXTRA_ACCOUNT_TYPE = "accountType"
         private const val EXTRA_CREATION_ID = "creationId"
         private const val STATE_PROFILE = "webapp.profile"
+        private const val EXTRA_HOME = "webapp.home"
+        private const val STATE_NOTIFICATION_PENDING = "webapp.notification_pending"
+        private const val STATE_RUNTIME_STARTED = "webapp.runtime_started"
 
         internal fun newIntent(context: Context, account: Account, creationId: String?): Intent =
             Intent(context, WebAppActivity::class.java)
                 .putExtra(EXTRA_ACCOUNT, account.name)
                 .putExtra(EXTRA_ACCOUNT_TYPE, account.type)
                 .putExtra(EXTRA_CREATION_ID, creationId)
+
+        internal fun homeIntent(context: Context, account: Account, creationId: String): Intent =
+            newIntent(context, account, creationId).putExtra(EXTRA_HOME, true)
 
         /** Instrumentation seam: tests load a small fixture bundle from their own APK. Null everywhere else. */
         @VisibleForTesting
