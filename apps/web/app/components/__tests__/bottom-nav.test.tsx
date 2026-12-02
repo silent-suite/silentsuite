@@ -90,6 +90,7 @@ describe('BottomNav', () => {
     expect(within(mobileNav).getByRole('link', { name: 'Contacts' })).toHaveAttribute('aria-current', 'page')
     expect(mobileNav).toHaveClass('md:hidden')
   })
+
   it('hides Android-only tabs and redirects blocked direct routes without mounting their data', () => {
     nav.android = true
     nav.pathname = '/calendar/'
@@ -103,5 +104,4 @@ describe('BottomNav', () => {
     expect(screen.queryByRole('heading', { name: 'Calendar data' })).toBeNull()
     expect(nav.replace).toHaveBeenLastCalledWith('/tasks/')
   })
-
 })

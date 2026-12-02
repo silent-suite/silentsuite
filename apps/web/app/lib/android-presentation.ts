@@ -1,7 +1,7 @@
 'use client'
 
 import { useSyncExternalStore } from 'react'
-import { isAndroidBundle, appPageHref } from './android-bundle'
+import { isAndroidBundle } from './android-bundle'
 import type { AndroidAccountSettings, AndroidSettingsResult } from './android-settings-channel'
 import { getAccountEpoch, isCurrentAccountEpoch } from './account-epoch'
 
@@ -53,7 +53,7 @@ export function androidPageDomain(pathname: string): WebDomain | undefined {
 
 export function firstAndroidPage(visible: Presentation) {
   const first = domains.find(domain => visible[domain])
-  return appPageHref(first ? '/' + first : '/settings')
+  return first ? `/${first}/` : '/settings/'
 }
 
 export function androidDomainVisible(type: string): boolean {
