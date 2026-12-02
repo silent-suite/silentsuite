@@ -1,6 +1,6 @@
 # Android web bundle
 
-Android packages a static copy of the login, Calendar, Tasks and Contacts pages
+Android packages a static copy of the login, Calendar, Tasks, Contacts and Settings pages
 and serves it from a WebView. The experimental screens are off by default for
 each hosted account. The Android code is under
 `android/app/src/main/java/io/silentsuite/sync/ui/webapp/`.
@@ -48,10 +48,15 @@ that variable the hosted and self-hosted builds are unchanged.
 
 - Static export, no server: `app/api/**` route handlers and `middleware.ts`
   are left out, and the language is always the default (no cookie to read).
-- The packaged app routes are `/login/`, `/calendar/`, `/tasks/` and
-  `/contacts/` (`bundle-contract.mjs`). The bundle excludes signup,
-  subscription, payment, admin, settings and Notes routes and links.
-- One web sign-in covers Calendar, Tasks and Contacts. Existing contact photos
+- The packaged app routes are `/login/` and the exact paths in
+  `app/lib/android-pages.json`. Settings includes Account, Security, Sharing,
+  Experimental and Android settings. The Android controls need the native
+  channel defined in `app/lib/android-settings-channel.ts`.
+- The Notes tab opens the Experimental Notes row while the editor is unavailable.
+  Signup, checkout, admin, file transfer and hosted account deletion are outside
+  the bundled settings.
+- One web sign-in covers the bundled pages and defaults to remembering the
+  session in the account's private WebView profile. Existing contact photos
   are visible. Adding or changing photos, file import and export are unavailable
   in the bundled app.
 - No error reporter (`@sentry/nextjs` resolves to `sentry-stub.js`), no

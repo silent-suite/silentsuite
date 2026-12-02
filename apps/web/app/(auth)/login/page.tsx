@@ -27,7 +27,7 @@ export default function LoginPage() {
   const { login, unlockEtebaseSession, restoreSession, fetchSubscription, isLoading, error, clearError, isAuthenticated, signupUnfinished } = useAuthStore()
   const [serverUrl, setServerUrl] = useState('')
   const [isRetryingRestore, setIsRetryingRestore] = useState(false)
-  const [rememberDevice, setRememberDevice] = useState(false)
+  const [rememberDevice, setRememberDevice] = useState(isAndroidBundle)
   const isUnlock = searchParams.get('reason') === 'unlock'
   const isBillingReauth = searchParams.get('reason') === 'billing'
 

@@ -6,7 +6,7 @@ const { glitchtipSourceMapUpload } = require('./sentry-build-options')
 const { runtimeCachingBeforeDefaults } = require('./pwa-runtime-caching')
 const { plainDecodeEntityPlugin } = require('./note-markdown-worker-webpack')
 
-// The Android app bundles a static copy of the login and calendar pages (see
+// The Android app bundles a static copy of the login and app pages (see
 // android-bundle/README.md). That build has no server: no route handlers, no
 // middleware, no cookie-read locale, no service worker and no error reporter.
 // Without this variable nothing below changes for the hosted or self-hosted app.
@@ -85,7 +85,17 @@ const nextConfig = {
     config.resolve.alias = {
       ...config.resolve.alias,
       etebase: resolveEtebase(),
-      ...(androidBundle ? { '@sentry/nextjs$': path.join(__dirname, 'android-bundle', 'sentry-stub.js') } : {}),
+      ...(androidBundle ? {
+        '@sentry/nextjs$': path.join(__dirname, 'android-bundle', 'sentry-stub.js'),
+        ...Object.fromEntries([
+          'account/change-login-email',
+          'experimental/browser-experiments',
+          'security/delete-account-section',
+        ].map(setting => [
+          `@/app/(app)/settings/${setting}$`,
+          path.join(__dirname, 'android-bundle', 'hidden-settings.tsx'),
+        ])),
+      } : {}),
     }
     // The Notes preview's worker has no `document`; see the file.
     config.plugins.push(plainDecodeEntityPlugin(webpack))

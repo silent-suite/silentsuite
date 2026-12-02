@@ -33,17 +33,22 @@ test('bundled scripts need module sources or a matching explicit attribution', (
   assert.equal(hasStaticJavaScriptAttribution(manifest, { attribution: { source: 'next-generated-manifest' } }), true)
 })
 
-test('only login, calendar, tasks and contacts are bundled as app pages', () => {
+test('only the exact login, data and Settings routes and payloads are bundled', () => {
   for (const kept of [
     'index.html', 'index.txt', '404.html', '404/index.html', 'login/index.html', 'login/index.txt',
     'calendar/index.html', 'tasks/index.html', 'tasks/index.txt', 'contacts/index.html', 'contacts/index.txt',
+    'settings/index.html', 'settings/index.txt',
+    ...['account', 'security', 'sharing', 'experimental', 'android'].flatMap(page => [
+      `settings/${page}/index.html`, `settings/${page}/index.txt`,
+    ]),
     'favicon.ico', 'logo-shield.svg', 'manifest.json',
   ]) {
     assert.equal(isBundledPath(kept), true, kept)
   }
   for (const left of [
     'signup/index.html', 'signup/plan/index.html', 'verify-email/index.html', 'confirm-login-email/index.html',
-    'admin/index.html', 'settings/index.html', 'settings/subscription/index.html',
+    'admin/index.html', 'settings/subscription/index.html', 'settings/subscription/index.txt',
+    'settings/security/unknown/index.html', 'settings/unknown/index.txt', 'tasks/other/index.html',
     'notes/index.html', 'offline/index.html', 'offline.html', 'oauth/callback/index.html',
     'channel-icons/x.png',
   ]) {
@@ -57,10 +62,12 @@ test('route code of left-out pages stays out, shared code stays in', () => {
     'layout-1.js', 'error-1.js', '(app)/layout-1.js', '_not-found/page-1.js',
     '(auth)/login/page-1.js', '(app)/calendar/page-1.js', '(app)/tasks/page-1.js',
     '(app)/tasks/error-1.js', '(app)/contacts/page-1.js', '(app)/contacts/error-1.js',
+    '(app)/settings/layout-1.js', '(app)/settings/page-1.js',
+    ...['account', 'security', 'sharing', 'experimental', 'android'].map(page => `(app)/settings/${page}/page-1.js`),
   ]) {
     assert.equal(isBundledPath(chunk(kept)), true, kept)
   }
-  for (const left of ['(app)/settings/subscription/page-1.js', '(app)/notes/page-1.js', '(auth)/signup/page-1.js', '(app)/admin/page-1.js', 'offline/page-1.js']) {
+  for (const left of ['(app)/settings/subscription/page-1.js', '(app)/settings/security/unknown/page-1.js', '(app)/notes/page-1.js', '(auth)/signup/page-1.js', '(app)/admin/page-1.js', 'offline/page-1.js']) {
     assert.equal(isBundledPath(chunk(left)), false, left)
   }
   assert.equal(isBundledPath('_next/static/chunks/123-abc.js'), true)
