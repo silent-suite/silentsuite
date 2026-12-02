@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import Link from 'next/link'
+import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import { usePathname } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import {
@@ -113,7 +114,7 @@ export function Sidebar() {
       {/* Bottom section */}
       <div className="flex flex-col gap-1 border-t border-[rgb(var(--border))] px-2 py-2">
         {isAdmin && !isAndroidBundle && (
-          <Link
+          <DesktopBrowserLink
             href="/admin"
             className={`group relative flex items-center gap-3 rounded-md px-2 py-2 text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 ${
               pathname.startsWith('/admin')
@@ -131,7 +132,7 @@ export function Sidebar() {
                 {t('admin')}
               </span>
             )}
-          </Link>
+          </DesktopBrowserLink>
         )}
         {!isAndroidBundle && <TrialStatusLink expanded={isExpanded} />}
         {!isAndroidBundle && <Link

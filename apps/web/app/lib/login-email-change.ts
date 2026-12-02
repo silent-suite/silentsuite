@@ -10,7 +10,8 @@ import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { isCustomServer, isSelfHosted } from '@/app/lib/self-hosted'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { secureGetSessionWithIdentity, secureRemoveIfEqual, secureSet } from '@/app/lib/secure-storage'
-import { isSessionIdentity, type SessionIdentity } from '@/app/lib/session-scope'
+import type { SessionIdentity } from '@/app/lib/session-scope'
+import { fetchWhoami, serverBase } from '@/app/lib/sync-session-identity'
 import { useAuthStore, type User } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 
@@ -34,24 +35,6 @@ export function isHostedAccount(user: User | null | undefined): user is User {
   if (isSelfHosted || !user || user.id === 'self-hosted') return false
   const stored = storedServerUrl()
   return stored !== undefined && !isCustomServer(stored ?? undefined)
-}
-
-function serverBase(serverUrl: string | null | undefined): string {
-  return (serverUrl || ETEBASE_SERVER_URL).replace(/\/+$/, '')
-}
-
-/** The server's current identity for `token`, or null (older server, dead token, network). */
-async function fetchWhoami(serverUrl: string, token: string): Promise<SessionIdentity | null> {
-  try {
-    const res = await fetch(`${serverBase(serverUrl)}/api/v1/authentication/whoami/`, {
-      headers: { Authorization: 'Token ' + token },
-    })
-    if (!res.ok) return null
-    const body: unknown = await res.json()
-    return isSessionIdentity(body) ? { id: body.id, loginVersion: body.loginVersion, username: body.username } : null
-  } catch {
-    return null
-  }
 }
 
 /**

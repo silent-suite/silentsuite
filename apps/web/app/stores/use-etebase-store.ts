@@ -3,6 +3,7 @@
 import { recordSyncOutcome } from '@/app/lib/sync-activity'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { normalizeServerUrl } from '@/app/lib/server-url'
 import { canDeleteCollection, canWriteCollection } from '@/app/lib/collection-access'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
@@ -214,11 +215,12 @@ async function ensureCollectionsForAccount(
     collections[key] = existing
   }
 
+  const desktopAuth = isDesktopBundle ? (await import('@/app/stores/use-auth-store')).useAuthStore : null
   for (const [key, colType, defaultName] of COLLECTION_DEFINITIONS) {
     const existing = collections[key]
     if (existing.length > 0) {
       logger.debug(`[etebase-store] Found ${existing.length} existing ${key} collection(s)`)
-    } else if (key !== 'notes') {
+    } else if (key !== 'notes' && (!desktopAuth || desktopAuth.getState().canWrite())) {
       if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
       const created = await core.createCollection(account, colType, { name: defaultName, mtime: Date.now() })
       if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
@@ -259,7 +261,7 @@ async function startSyncEngine(
   diagnostics?: RestoreDiagnosticsRecorder,
 ): Promise<any | null> {
   const engine = new core.SyncEngine({
-    serverUrl,
+    serverUrl: isDesktopBundle ? account.serverUrl : serverUrl,
     pollIntervalMs: 30_000,
   }, success => {
     recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed')
@@ -2693,7 +2695,9 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
     try {
       diagnostics.startPhase('sessionRead')
-      const savedSession = await secureGet('etebase_session')
+      const desktopAuth = isDesktopBundle ? await import('@/app/stores/use-auth-store') : null
+      const admission = desktopAuth?.getAdmittedDesktopSession()
+      const savedSession = isDesktopBundle ? admission?.savedSession : await secureGet('etebase_session')
       diagnostics.completePhase('sessionRead', {
         session: classifySessionPersistence(savedSession),
       })
@@ -2714,15 +2718,18 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       // 1. Restore the Account
       logger.debug('[etebase-store] Restoring Etebase session...')
       diagnostics.startPhase('restoreSession')
-      const account = await core.restoreSession(serverUrl, savedSession)
+      const account = await core.restoreSession(admission?.server ?? serverUrl, savedSession)
       const accountFingerprint = core.getAccountFingerprint(account)
+      if (admission && (desktopAuth?.getAdmittedDesktopSession() !== admission || accountFingerprint !== admission.fingerprint)) {
+        throw new AccountBoundaryChangedError()
+      }
       diagnostics.completePhase('restoreSession')
       assertCurrentAccountEpoch(accountEpoch)
       set({ account, accountFingerprint })
       establishLogoutGeneration(logoutGenerationAtStart)
       logger.debug('[etebase-store] Session restored')
       // Learn a login name changed elsewhere (hosted only; never blocks the restore).
-      void import('@/app/lib/login-email-change').then((m) => m.syncLoginIdentity()).catch(() => undefined)
+      if (!isDesktopBundle) void import('@/app/lib/login-email-change').then((m) => m.syncLoginIdentity()).catch(() => undefined)
 
       // Local-cache fingerprint check: if a different account previously
       // hydrated this browser, wipe before reseeding. Belt-and-braces against

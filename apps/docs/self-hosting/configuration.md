@@ -52,6 +52,8 @@ These have sensible defaults and rarely need changing:
 | `DATABASE_USER` | `silentsuite` | PostgreSQL username. Must match `user` in the `[database]` section of `etebase-server.ini`. |
 | `PROXY_NETWORK` | unset | Recorded by the installer when you name a Docker reverse-proxy network. The network itself is wired by the generated `docker-compose.override.yml`. |
 
+To allow the SilentSuite desktop app to connect when you set your own `CORS_ALLOWED_ORIGINS`, add `silentsuite-desktop://app` to the sync server’s comma-separated list.
+
 ## Host Settings: `etebase-server.ini`
 
 The domain the server accepts and the database connection are read from `etebase-server.ini`, mounted read-only at `/etc/etebase-server/etebase-server.ini` inside the container. The installer writes the domain you entered into `[allowed_hosts]`. There is no `ALLOWED_HOSTS` or `DOMAIN` variable in `.env`; setting one has no effect.

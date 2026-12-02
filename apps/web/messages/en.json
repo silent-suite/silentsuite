@@ -1,4 +1,15 @@
 {
+  "DesktopLogin": {
+    "unfinished": "Your account isn't finished",
+    "billingUnavailable": "Can't check your subscription right now",
+    "serverUnreachable": "Can't reach this server",
+    "accountMismatch": "This device is signed in to a different account. Log out to switch accounts.",
+    "unlockRequired": "Sign in again to unlock your account on this device.",
+    "connectionHelp": "Check your connection and server address. If you run your own server, it may need to allow the desktop app.",
+    "checkAgain": "Check again",
+    "finishInBrowser": "Finish in browser",
+    "logOut": "Log out"
+  },
   "Navigation": {
     "mainNavigation": "Main navigation",
     "mobileNavigation": "Mobile navigation",
