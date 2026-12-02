@@ -208,7 +208,8 @@ describe('SyncProvider network initialization with a queued offline change (#748
     }
   })
 
-  it('replays the queued change once the transport recovers after a failed initial collection discovery', async () => {
+  it.each([false, true])('replays the queued change after discovery recovers (real engine %s)', async (real) => {
+    engineControl.real = real
     const server = fakeServer()
     server.transport.reachable = false
     const onLine = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
@@ -250,8 +251,11 @@ describe('SyncProvider network initialization with a queued offline change (#748
       expect(useSyncStore.getState().isOnline).toBe(true)
       expect(useEtebaseStore.getState().collections.tasks.map((entry: any) => entry.uid)).toEqual(['tasks-1'])
       expect(useEtebaseStore.getState().itemCache.has('task-1')).toBe(true)
-      expect(engineControl.instances).toHaveLength(1)
-      expect(engineControl.instances[0].start).toHaveBeenCalledTimes(1)
+      if (real) expect(useEtebaseStore.getState().syncEngine?.appliesSnapshots).toBe(true)
+      else {
+        expect(engineControl.instances).toHaveLength(1)
+        expect(engineControl.instances[0].start).toHaveBeenCalledTimes(1)
+      }
       expect(server.create).not.toHaveBeenCalled()
       expect(sentryMock.captureException).not.toHaveBeenCalled()
 
@@ -262,6 +266,7 @@ describe('SyncProvider network initialization with a queued offline change (#748
       }, { timeout: 3_000 })
       expect(useSyncStore.getState().pendingQueueCount).toBe(0)
     } finally {
+      useEtebaseStore.getState().syncEngine?.stop()
       unmount()
       onLine.mockRestore()
     }

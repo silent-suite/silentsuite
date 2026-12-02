@@ -208,6 +208,7 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
           }
         }
         const publish = () => {
+          guard()
           const live = useEtebaseStore.getState()
           const itemCache = new Map(live.itemCache)
           const itemTypeMap = new Map(live.itemTypeMap)
