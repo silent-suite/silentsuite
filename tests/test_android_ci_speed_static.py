@@ -408,7 +408,8 @@ def test_build_pr_uses_the_preinstalled_python_strategy(candidate):
     assert [line for line in operative if any(marker in line for marker in STATIC_PROVISIONING_MARKERS)] == []
     invocations = _python_invocations(job)
     bundle_verifier = "python3 ../scripts/verify-android-build-reproducibility.py \\"
-    assert invocations.count(bundle_verifier) == 1, invocations
+    # Debug checks web assets. Release also checks the compiled web-home gate.
+    assert invocations.count(bundle_verifier) == 2, invocations
     assert all(line.startswith("python3 scripts/") or line == bundle_verifier for line in invocations), invocations
 
 

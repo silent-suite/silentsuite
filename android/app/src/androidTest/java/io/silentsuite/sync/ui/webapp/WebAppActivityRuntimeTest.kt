@@ -425,7 +425,7 @@ class WebAppActivityRuntimeTest {
             assertEquals(row, identity(account))
             onView(withText(R.string.navigation_drawer_logout)).inRoot(isDialog()).perform(click())
             await("the exact account to be removed") {
-                true.takeIf { account !in manager.getAccountsByType(account.type) }
+                Unit.takeIf { account !in manager.getAccountsByType(account.type) }
             }
         }
     }
