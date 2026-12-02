@@ -11,6 +11,7 @@ import logging
 import os
 
 from radicale.auth import BaseAuth
+from silentsuite_bridge.config import dav_principal
 
 from .creds import CREDENTIALS_LOCK, Credentials, CredentialsConflictError
 
@@ -103,4 +104,4 @@ class Auth(BaseAuth):
                     self._creds = Credentials(self._creds.filename)
                     return ""
 
-        return login
+        return dav_principal(login)
