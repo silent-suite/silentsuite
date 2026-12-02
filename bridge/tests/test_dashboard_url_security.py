@@ -54,3 +54,16 @@ def test_dashboard_urls_never_embed_credentials(tmp_path, monkeypatch):
         "Username: your SilentSuite email &middot; Password: your Bridge DAV password"
         in html
     )
+
+
+def test_dashboard_encodes_reserved_account_path_characters(tmp_path, monkeypatch):
+    _reset_status()
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    monkeypatch.setattr(config, "LISTEN_ADDRESS", "127.0.0.1")
+    monkeypatch.setattr(config, "LISTEN_PORT", 37358)
+    monkeypatch.setattr("silentsuite_bridge.web._account_fingerprint", lambda _c, _u: None)
+    creds = Credentials()
+    creds.set_etebase("alice#tag@example.com", "alice-session", "https://server.test")
+    creds.save()
+
+    assert "http://127.0.0.1:37358/alice%23tag@example.com/" in _render_dashboard()
