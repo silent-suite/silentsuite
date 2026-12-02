@@ -72,7 +72,7 @@ _dashboard_csrf_token = secrets.token_urlsafe(32)
 def _json_response(status, payload):
     return (
         status,
-        {"Content-Type": "application/json"},
+        {"Content-Type": "application/json", "Cache-Control": "no-store"},
         json.dumps(payload).encode(),
     )
 
@@ -678,13 +678,35 @@ def _handle_account_login(environ):
 
     log_sync_event("info", "Account added or re-authenticated")
     logger.info("Account added or re-authenticated")
-    return _json_response(200, {
+    response = {
         "ok": True,
         "username": result.username,
         "serverUrl": result.server_url,
         "syncStarted": sync_started,
         "message": message,
-    })
+    }
+    if result.dav_password is not None:
+        response["davPassword"] = result.dav_password
+    return _json_response(200, response)
+
+
+def _handle_dav_password_rotation(environ):
+    from ..accounts import rotate_dav_password
+
+    data, error_response = _read_json_body(environ)
+    if error_response:
+        return error_response
+    username = data.get("username") if isinstance(data, dict) else None
+    if not isinstance(username, str) or not username.strip():
+        return _json_response(400, {"error": "Account username is required"})
+    try:
+        password = rotate_dav_password(username)
+    except OSError:
+        logger.warning("Could not save the new DAV password")
+        return _json_response(500, {"error": "Could not save the new DAV password"})
+    if password is None:
+        return _json_response(404, {"error": "Account is not configured"})
+    return _json_response(200, {"davPassword": password})
 
 
 def log_sync_event(event_type, message):
@@ -1115,6 +1137,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     <button id="addAccountBtn" class="account-action-btn primary">Add / Re-authenticate Account</button>
                 </div>
                 <div id="accountActionStatus" class="account-action-status" role="status"></div>
+                <div id="davPasswordResult" class="login-panel" hidden>
+                    <h4>Save your DAV password</h4>
+                    <p>Save this password now and use it in your calendar and contacts apps. The bridge only shows it when it is generated.</p>
+                    <div class="fingerprint-row">
+                        <code id="davPassword"></code>
+                        <button type="button" class="copy-btn" onclick="copy(event, 'davPassword')">Copy</button>
+                        <button type="button" class="account-action-btn" onclick="finishDavPassword()">Done</button>
+                    </div>
+                </div>
                 <div id="dashboardLoginPanel" class="login-panel {{LOGIN_PANEL_CLASS}}" data-required="{{LOGIN_REQUIRED}}">
                     <h4>{{LOGIN_TITLE}}</h4>
                     <p>{{LOGIN_COPY}}</p>
@@ -1207,6 +1238,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     panel.classList.add('hidden');
                 }
             }
+            function showDavPassword(password) {
+                document.getElementById('dashboardLoginPanel').classList.add('hidden');
+                var panel = document.getElementById('davPasswordResult');
+                document.getElementById('davPassword').textContent = password;
+                panel.hidden = false;
+                panel.scrollIntoView({block: 'nearest'});
+            }
+            function finishDavPassword() {
+                document.getElementById('davPassword').textContent = '';
+                window.location.replace('/');
+            }
             function submitDashboardLogin(event) {
                 event.preventDefault();
                 var form = document.getElementById('dashboardLoginForm');
@@ -1228,7 +1270,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                         setAccountStatus(data.message || 'Account added. Reloading dashboard...', false);
                         var password = document.getElementById('dashboardPassword');
                         if (password) password.value = '';
-                        setTimeout(function() { window.location.href = '/'; }, 900);
+                        if (data.davPassword) {
+                            showDavPassword(data.davPassword);
+                        } else {
+                            setTimeout(function() { window.location.href = '/'; }, 900);
+                        }
                     })
                     .catch(function(error) {
                         setAccountStatus(error.message || 'Account sign-in failed.', true);
@@ -1248,18 +1294,27 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     .then(handleJsonResponse)
                     .then(function(data) {
                         setAccountStatus(data.message || 'Account updated.', false);
-                        setTimeout(function() { location.reload(); }, 900);
+                        if (data.davPassword) {
+                            showDavPassword(data.davPassword);
+                        } else {
+                            setTimeout(function() { location.reload(); }, 900);
+                        }
                     })
                     .catch(function(error) {
                         setAccountStatus(error.message || 'Account update failed.', true);
                         button.disabled = false;
                     });
             }
+            function changeDavPassword(button) {
+                accountAction('/.web/api/accounts/dav-password', button,
+                    'Generate a DAV password for {account}? Update all calendar and contacts apps using this account.');
+            }
             function logoutAccount(button) {
                 accountAction(
                     '/.web/api/accounts/logout',
                     button,
-                    'Log out {account}? Local bridge credentials will be removed, but the local cache is kept so re-login can reuse it.'
+                    'Log out {account} on this computer? Bridge credentials are removed and the local cache is kept. ' +
+                    'Server-session revocation is separate.'
                 );
             }
             function removeAccount(button) {
@@ -1786,6 +1841,9 @@ def _render_dashboard():
         login_copy = "Sign in with your SilentSuite account. Existing accounts stay configured; signing in again refreshes credentials for that account."
         account_html = ""
         for index, user in enumerate(users):
+            dedicated_dav_password = creds.has_dedicated_dav_password(user)
+            dav_password_label = "your Bridge DAV password" if dedicated_dav_password else "your current DAV password"
+            dav_password_action = "Reset DAV password" if dedicated_dav_password else "Generate DAV password"
             # url_id is assigned for EVERY account before any branch so the
             # successful-bind branch (which uses it in the copy button) cannot
             # raise UnboundLocalError when base_url is not None.
@@ -1798,7 +1856,7 @@ def _render_dashboard():
                     '<label>CalDAV/CardDAV URL</label>'
                     f'<code id="{url_id}">{esc(dav_url)}</code>'
                     '<div class="fingerprint-help">Username: your SilentSuite email &middot; '
-                    'Password: your SilentSuite password</div>'
+                    f'Password: {dav_password_label}</div>'
                     '</div>'
                     f'<button class="copy-btn" onclick="copy(event, \'{url_id}\')">Copy</button>'
                     '</div>'
@@ -1883,7 +1941,9 @@ def _render_dashboard():
                 f'{ssl_note}'
                 '<div class="account-actions">'
                 f'<button class="account-action-btn" data-account="{account_attr}" '
-                'onclick="logoutAccount(this)">Log out</button>'
+                f'onclick="changeDavPassword(this)">{dav_password_action}</button>'
+                f'<button class="account-action-btn" data-account="{account_attr}" '
+                'onclick="logoutAccount(this)">Log out locally</button>'
                 f'<button class="account-action-btn danger" data-account="{account_attr}" '
                 'onclick="removeAccount(this)">Remove account</button>'
                 f'{birthdays_buttons}'
@@ -2555,6 +2615,11 @@ class Web(BaseWeb):
             if not _has_valid_csrf(environ):
                 return _csrf_error()
             return _handle_account_login(environ)
+
+        if path == "/.web/api/accounts/dav-password":
+            if not _has_valid_csrf(environ):
+                return _csrf_error()
+            return _handle_dav_password_rotation(environ)
 
         # Local account actions
         if path == "/.web/api/accounts/logout":

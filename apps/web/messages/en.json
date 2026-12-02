@@ -223,7 +223,7 @@
     "kindProblem": "Problem",
     "kindFeature": "Feature request",
     "summaryLabel": "Summary",
-    "descriptionLabel": "Description",
+    "descriptionLabel": "Description (optional)",
     "counter": "{count} / {max}",
     "emailLabel": "Reply email (optional)",
     "emailHint": "Only if you want an answer.",
