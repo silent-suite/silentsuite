@@ -37,7 +37,6 @@ internal class WebSettingsChannel(
     private val loads = AtomicLong()
     private val served = AtomicReference<Proof?>()
     private var navigation = 0L
-    private var candidate: Proof? = null
     private var committed: Proof? = null
     private var resumed = false
     private var closed = false
@@ -64,7 +63,6 @@ internal class WebSettingsChannel(
 
     fun navigationStarted() {
         navigation++
-        candidate = null
         committed = null
         actions.dismissConfirmation()
     }
@@ -76,33 +74,38 @@ internal class WebSettingsChannel(
     }
 
     fun pageCommitted(url: String) {
-        if (closed) return
-        navigationStarted()
-        val proof = served.getAndSet(null) ?: return
-        if (proof.load != loads.get() || path(url) != proof.path) return
-        candidate = proof
-        verifyDocument(proof)
+        proofFor(url)?.let(::verifyDocument)
     }
 
     fun pageFinished(url: String) {
-        // A commit can precede parsing the leading comment on some WebViews.
-        val proof = candidate ?: return
-        if (committed == null && path(url) == proof.path) verifyDocument(proof)
+        val proof = proofFor(url) ?: return
+        val expectedNavigation = navigation
+        // Some WebViews miss the earlier visible-commit callback on a fast local load.
+        // Wait for this finished main-frame document to be ready to draw.
+        view.postVisualStateCallback(proof.load, object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                if (navigation == expectedNavigation) verifyDocument(proof)
+            }
+        })
+    }
+
+    private fun proofFor(url: String): Proof? {
+        if (closed) return null
+        return served.get()?.takeIf { it.load == loads.get() && path(url) == it.path }
     }
 
     private fun verifyDocument(proof: Proof) {
-        if (closed || proof.load != loads.get()) return
+        if (closed || served.get() !== proof || proof.load != loads.get()) return
         val expectedNavigation = navigation
         // The script confirms that the current document contains the marker from this response.
         // Unlike a URL-only check, an error page or network document at the same path cannot pass.
         view.evaluateJavascript(
             "(Array.from(document.childNodes).find(n => n.nodeType === 8 && n.data.startsWith('android-settings-')) || {}).data"
         ) { result ->
-            if (!closed && candidate === proof && committed == null &&
-                result == JSONObject.quote(proof.marker) && navigation == expectedNavigation &&
-                proof.load == loads.get() && isShippedPage(view.url, protectedPaths) && currentRow()) {
+            if (!closed && result == JSONObject.quote(proof.marker) && navigation == expectedNavigation &&
+                proof.load == loads.get() && isShippedPage(view.url, protectedPaths) && currentRow() &&
+                served.compareAndSet(proof, null)) {
                 committed = proof
-                candidate = null
                 refresh()
             }
         }
