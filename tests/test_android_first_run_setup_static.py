@@ -38,10 +38,40 @@ def test_drawer_uses_modern_local_icons_and_exact_generation_row_routing():
     assert (RES / "drawable/ic_chevron_down.xml").exists()
     assert '@color/semantic_on_surface' in source(RES / "drawable/ic_chevron_down.xml")
     assert (RES / "drawable/ic_check.xml").exists()
-    assert "ActiveAccountManager.setActiveAccount(this, identity)" in activity
-    assert "newIntent(this, acc, identity.creationId)" in activity
-    assert "ExactAccountIdentity(account.type, account.name, creationId)" in activity
-    assert "identity.creationId == accountCreationId" in activity
+    drawer = activity.split("private fun buildAccountList(", 1)[1].split("override fun onResume(", 1)[0]
+    assert "identity.creationId == accountCreationId" in drawer
+    click = drawer.split("row.setOnClickListener", 1)[1].split("container.addView(row", 1)[0]
+    assert re.search(
+        r"if \(!ActiveAccountManager\.setActiveAccount\(this, identity\)\)\s*return@setOnClickListener\b"
+        r".*?val (\w+) = newHomeIntent\(this, acc, identity\.creationId\).*?startActivity\(\1\)",
+        click,
+        re.S,
+    )
+
+    # The home hint keeps the original row's creation ID and can fall back to its Android overview.
+    exact_intent = activity.split("fun newIntent(context: Context, account: Account, creationId: String)", 1)[1]
+    exact_intent, home_intent = exact_intent.split("internal fun newHomeIntent", 1)
+    assert ".putExtra(EXTRA_ACCOUNT, account)" in exact_intent
+    assert ".putExtra(EXTRA_CREATION_ID, creationId)" in exact_intent
+    assert "newIntent(context, account, creationId).putExtra(EXTRA_OPEN_HOME, true)" in home_intent.split(
+        "@VisibleForTesting", 1
+    )[0]
+
+    launch = activity.split("override fun onCreate(", 1)[1].split("setContentView(R.layout.activity_account)", 1)[0]
+    assert re.search(
+        r"ExactAccountRouting\.validate\(\s*account, creationId, App\.accountType, accountManager\) == null\)"
+        r"\s*\{\s*finish\(\)\s*return",
+        launch,
+    )
+    assert "val selectedRow = ExactAccountIdentity(account.type, account.name, creationId)" in launch
+    assert re.search(
+        r"\(explicit == null \|\| intent\.getBooleanExtra\(EXTRA_OPEN_HOME, false\)\) && WebHome\.open\(this, selectedRow\)\)"
+        r"\s*\{\s*finish\(\)\s*return\s*\}",
+        launch,
+    )
+    web = source(JAVA / "ui/webapp/WebAppActivity.kt")
+    fallback = web.split("internal fun openNativeDashboard(", 1)[1].split("internal fun matchesBoundRow", 1)[0]
+    assert "AccountActivity.newIntent(this, Account(row.name, row.type), row.creationId)" in fallback
     assert "fun setActiveAccount(context: Context, identity: ExactAccountIdentity)" in active
     assert "afterExactSetCommitForTest?.invoke()" in active
     assert "clearIfActive(context, identity.name, identity.creationId)" in active

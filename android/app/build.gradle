@@ -257,6 +257,7 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:${androidX.testExtJunit}"
     androidTestImplementation 'junit:junit:4.13.2'
     androidTestImplementation "com.squareup.okhttp3:mockwebserver:$okhttp3Version"
+    androidTestImplementation "com.squareup.okhttp3:okhttp-tls:$okhttp3Version"
     // UIAutomator for store screenshot capture instrumentation tests
     androidTestImplementation "androidx.test.uiautomator:uiautomator:${androidX.uiAutomator}"
     androidTestImplementation "androidx.test.espresso:espresso-core:${androidX.espresso}"

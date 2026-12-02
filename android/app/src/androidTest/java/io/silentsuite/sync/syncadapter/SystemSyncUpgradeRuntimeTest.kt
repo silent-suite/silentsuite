@@ -69,10 +69,23 @@ class SystemSyncUpgradeRuntimeTest {
 
         val pause = policy.setMode(account, generation, Type.CALENDAR, Mode.WEB_ONLY)
         assertTrue(pause in setOf(Result.APPLIED, Result.WAITING))
-        awaitSystemSync("Android to remove the calendar's periodic job") {
-            val result = policy.reconcile(account, generation)
-            assertTrue(result in setOf(Result.APPLIED, Result.WAITING))
-            result == Result.APPLIED
+        try {
+            awaitSystemSync("the upgraded calendar pause to settle") {
+                val result = policy.reconcile(account, generation)
+                assertTrue(result.toString(), result in setOf(Result.APPLIED, Result.WAITING))
+                result == Result.APPLIED
+            }
+        } catch (failure: AssertionError) {
+            val authority = CalendarContract.AUTHORITY
+            val waiting = policy.read(account, generation)?.types?.mapValues { it.value.waiting }
+            throw AssertionError(
+                "Calendar pause failed: syncable=${ContentResolver.getIsSyncable(account, authority)}, " +
+                    "automatic=${ContentResolver.getSyncAutomatically(account, authority)}, " +
+                    "pending=${ContentResolver.isSyncPending(account, authority)}, " +
+                    "active=${ContentResolver.isSyncActive(account, authority)}, " +
+                    "periodic=${ContentResolver.getPeriodicSyncs(account, authority).size}, waiting=$waiting",
+                failure,
+            )
         }
         assertCalendarStillPresent()
 

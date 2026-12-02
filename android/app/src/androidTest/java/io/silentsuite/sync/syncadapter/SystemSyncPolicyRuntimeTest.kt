@@ -171,7 +171,7 @@ class SystemSyncPolicyRuntimeTest {
             assertNull(store.status(account, SyncStatusStore.Service.CONTACTS).activeRequestId)
             ContentResolver.setSyncAutomatically(account, parentAuthority, true)
             assertFalse(policy.begin(child, ContactsContract.AUTHORITY, manual))
-            assertEquals(Result.APPLIED, policy.reconcile(account, generation))
+            awaitReconciled(account, "the attempted Contacts re-enable to settle")
             assertFalse(ContentResolver.getSyncAutomatically(account, parentAuthority))
 
             assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CONTACTS, Mode.BOTH))
@@ -188,7 +188,9 @@ class SystemSyncPolicyRuntimeTest {
         val providers = TaskProvider.TASK_PROVIDERS
         val oldResolver = TaskProviderHandling.wantedProviderResolver
         try {
-            assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.TASKS, Mode.WEB_ONLY))
+            val pause = policy.setMode(account, generation, Type.TASKS, Mode.WEB_ONLY)
+            assertTrue(pause in setOf(Result.APPLIED, Result.WAITING))
+            awaitReconciled(account, "the Tasks pause to settle")
             for (provider in providers) {
                 TaskProviderHandling.wantedProviderResolver = { provider }
                 PackageChangedReceiver().onReceive(context, Intent(Intent.ACTION_PACKAGE_ADDED))
@@ -286,6 +288,14 @@ class SystemSyncPolicyRuntimeTest {
         } finally {
             finish.countDown()
             if (!writer.isDone) writer.get(10, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun awaitReconciled(account: Account, description: String) {
+        awaitSystemSync(description) {
+            val result = policy.reconcile(account, generation)
+            assertTrue(result.toString(), result in setOf(Result.APPLIED, Result.WAITING))
+            result == Result.APPLIED
         }
     }
 

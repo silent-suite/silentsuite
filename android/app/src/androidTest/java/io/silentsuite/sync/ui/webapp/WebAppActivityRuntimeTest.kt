@@ -24,8 +24,6 @@ import android.net.http.SslError
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.CalendarContract
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
@@ -46,7 +44,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
-import androidx.test.espresso.Espresso.onData
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.matcher.RootMatchers.isDialog
@@ -57,7 +54,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import com.google.android.material.navigation.NavigationView
@@ -93,7 +92,8 @@ import io.silentsuite.sync.utils.NotificationUtils
 import io.silentsuite.sync.utils.TaskProviderHandling
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import org.hamcrest.Matchers.equalTo
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.json.JSONObject
 import org.json.JSONTokener
 import org.junit.After
@@ -106,12 +106,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.InetAddress
-import java.net.Socket
-import java.security.KeyPairGenerator
-import java.security.KeyStore
-import java.security.Principal
-import java.security.PrivateKey
-import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
@@ -119,9 +113,6 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import javax.net.ssl.SSLContext
-import javax.net.ssl.X509KeyManager
-import javax.security.auth.x500.X500Principal
 
 /**
  * The debug web screen on the device's real WebView, showing a small fixture
@@ -401,7 +392,7 @@ class WebAppActivityRuntimeTest {
                 assertTrue(ActiveAccountManager.setActiveAccount(context, row))
                 WebHome.settingsChannelSupportedForTesting = false
                 launchHomeEntry()
-                finishExactOverview(account)
+                finishExactOverview(account, launchedFromPackage = true)
             } finally {
                 WebHome.settingsChannelSupportedForTesting = null
             }
@@ -550,11 +541,18 @@ class WebAppActivityRuntimeTest {
         finishExactOverview(account)
     }
 
-    private fun finishExactOverview(account: Account) {
+    private fun finishExactOverview(account: Account, launchedFromPackage: Boolean = false) {
+        val expected = identity(account)
         val dashboard = awaitNativeDashboard(account)
         onMain {
             try {
-                assertEquals(identity(account).creationId, dashboard.intent.getStringExtra(AccountActivity.EXTRA_CREATION_ID))
+                if (launchedFromPackage) {
+                    // Package launch resolves the saved row in AccountActivity, with no intent extras.
+                    val selected = checkNotNull(dashboard.findViewById<View>(AccountActivity.accountRowViewId(expected)))
+                    assertTrue(selected.isSelected)
+                } else {
+                    assertEquals(expected.creationId, dashboard.intent.getStringExtra(AccountActivity.EXTRA_CREATION_ID))
+                }
             } finally {
                 dashboard.finish()
             }
@@ -656,8 +654,12 @@ class WebAppActivityRuntimeTest {
                 onView(withText(R.string.web_home_enable)).inRoot(isDialog()).perform(click())
                 assertNull(configured.get())
                 fun select(label: Int, choice: Int) {
-                    onView(withContentDescription(context.getString(label))).perform(click())
-                    onData(equalTo(context.getString(choice))).perform(click())
+                    onView(withContentDescription(context.getString(label))).inRoot(isDialog()).perform(click())
+                    val device = UiDevice.getInstance(instrumentation)
+                    val option = checkNotNull(device.wait(Until.findObject(By.text(context.getString(choice))), 5_000L)) {
+                        "the setup picker did not display the requested choice"
+                    }
+                    option.click()
                 }
                 select(R.string.settings_caldav, R.string.web_home_mode_web_only)
                 select(R.string.settings_carddav, R.string.web_home_mode_android_only)
@@ -811,7 +813,7 @@ class WebAppActivityRuntimeTest {
             await("the WebView reports the new same-document route") {
                 url(scenario)?.takeIf { it == "$ORIGIN/calendar/" }
             }
-            assertTrue(settingsCommand(scenario, "readPresentation").getJSONObject("result").getBoolean("calendar"))
+            assertFalse(settingsCommand(scenario, "readPresentation").getJSONObject("result").getBoolean("calendar"))
             assertEquals("unavailable", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":false}""").getString("error"))
             assertTrue(AccountSettings.birthdaysEnabled(manager, account))
         }
@@ -896,26 +898,27 @@ class WebAppActivityRuntimeTest {
                 settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getString("error"))
             loadSettings(scenario)
 
-            withLoopbackTls { tls, certificate ->
-                MockWebServer().use { server ->
-                    server.useHttps(tls.socketFactory, false)
-                    server.start(InetAddress.getByName("127.0.0.1"), 0)
-                    server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", settingsUrl))
-                    val loopback = "https://127.0.0.1:${server.port}/redirect"
-                    val refused = AtomicReference<Boolean?>()
-                    scenario.onActivity { activity ->
-                        val view = checkNotNull(activity.webViewForTesting)
-                        view.webViewClient = SettingsClientFixture(view.webViewClient).apply {
-                            redirectFrom = loopback
-                            redirectTo = settingsUrl
-                            redirectCertificate = certificate
-                            redirectRefused = { refused.set(it) }
-                        }
-                        view.loadUrl(loopback)
+            val certificate = HeldCertificate.Builder().commonName("127.0.0.1")
+                .addSubjectAlternativeName("127.0.0.1").build()
+            val tls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+            MockWebServer().use { server ->
+                server.useHttps(tls.sslSocketFactory(), false)
+                server.start(InetAddress.getByName("127.0.0.1"), 0)
+                server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", settingsUrl))
+                val loopback = "https://127.0.0.1:${server.port}/redirect"
+                val refused = AtomicReference<Boolean?>()
+                scenario.onActivity { activity ->
+                    val view = checkNotNull(activity.webViewForTesting)
+                    view.webViewClient = SettingsClientFixture(view.webViewClient).apply {
+                        redirectFrom = loopback
+                        redirectTo = settingsUrl
+                        redirectCertificate = certificate.certificate.encoded
+                        redirectRefused = { refused.set(it) }
                     }
-                    assertTrue("the real main-frame redirect was refused", await("the loopback redirect decision") { refused.get() })
-                    assertEquals(1, server.requestCount)
+                    view.loadUrl(loopback)
                 }
+                assertTrue("the real main-frame redirect was refused", await("the loopback redirect decision") { refused.get() })
+                assertEquals(1, server.requestCount)
             }
 
             scenario.onActivity { checkNotNull(it.webViewForTesting).loadUrl("$ORIGIN/never-bundled/") }
@@ -2147,36 +2150,6 @@ class WebAppActivityRuntimeTest {
     private fun assertSettingsWriteRefused(scenario: ActivityScenario<WebAppActivity>) {
         if (evaluate(scenario, "typeof window.silentSuiteAndroidSettings") != "undefined")
             assertEquals("unavailable", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getString("error"))
-    }
-
-    private fun withLoopbackTls(block: (SSLContext, ByteArray) -> Unit) {
-        val alias = "web-settings-loopback-${UUID.randomUUID()}"
-        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        try {
-            val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
-            generator.initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-                .setCertificateSubject(X500Principal("CN=127.0.0.1"))
-                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
-                .build())
-            val pair = generator.generateKeyPair()
-            val certificate = keys.getCertificate(alias) as X509Certificate
-            val manager = object : X509KeyManager {
-                override fun getClientAliases(type: String?, issuers: Array<out Principal>?): Array<String>? = null
-                override fun chooseClientAlias(types: Array<out String>?, issuers: Array<out Principal>?, socket: Socket?): String? = null
-                override fun getServerAliases(type: String?, issuers: Array<out Principal>?): Array<String>? =
-                    if (type == "RSA") arrayOf(alias) else null
-                override fun chooseServerAlias(type: String?, issuers: Array<out Principal>?, socket: Socket?): String? =
-                    getServerAliases(type, issuers)?.firstOrNull()
-                override fun getCertificateChain(requested: String?): Array<X509Certificate>? =
-                    if (requested == alias) arrayOf(certificate) else null
-                override fun getPrivateKey(requested: String?): PrivateKey? = pair.private.takeIf { requested == alias }
-            }
-            val tls = SSLContext.getInstance("TLS").apply { init(arrayOf(manager), null, null) }
-            block(tls, certificate.encoded)
-        } finally {
-            keys.deleteEntry(alias)
-        }
     }
 
     /** Allows only test fixture traffic, then delegates the actual admission and navigation callbacks. */

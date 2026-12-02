@@ -293,8 +293,10 @@ internal class SystemSyncPolicy(context: Context) {
         if (!keepAutomatic && target.automatic()) ContentResolver.setSyncAutomatically(account, authority, false)
         if (target.syncableValue() != 0)
             ContentResolver.setIsSyncable(account, authority, 0)
-        periodic(target).forEach { ContentResolver.removePeriodicSync(account, authority, it.extras) }
+        // Android can remove a periodic job's pending one-offs without clearing its pending flag.
+        // Cancel pending and active work before enqueueing periodic removal.
         if (target.busy()) ContentResolver.cancelSync(account, authority)
+        periodic(target).forEach { ContentResolver.removePeriodicSync(account, authority, it.extras) }
     }
 
     private fun enable(row: Row, type: Type, seconds: Long, change: Change?, previousTaskAuthority: String?): Boolean {
