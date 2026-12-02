@@ -8,6 +8,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import config
 from .local_cache import clear_cached_user, list_cached_users
@@ -139,6 +140,20 @@ def _reload_credentials(credentials: Credentials) -> None:
         credentials.load()
 
 
+def _external_calendar_idle(server, username):
+    """After sign-out, report a cycle still holding the admission lock as shutting down."""
+    from .external_host_store import HostStore, StoreError
+
+    store = HostStore(Path(config.DATA_DIR))
+    try:
+        if store.scopes(server, username):
+            with store.account_lock(server, username):
+                pass
+    except StoreError:
+        return False
+    return True
+
+
 def store_authenticated_account(
     username: str,
     password: str,
@@ -214,6 +229,7 @@ def logout_account(
         with CREDENTIALS_LOCK:
             _reload_credentials(creds)
             existed = normalized in creds.list_users()
+            server = creds.get_server_url(normalized)
 
         sync_stopped = stop_sync_thread(normalized)
         from .web import forget_account_status
@@ -234,7 +250,7 @@ def logout_account(
     return AccountOperationResult(
         username=normalized,
         existed=existed,
-        sync_stopped=sync_stopped,
+        sync_stopped=sync_stopped and _external_calendar_idle(server, normalized),
     )
 
 

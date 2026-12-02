@@ -26,7 +26,7 @@ function renderSettings() {
 beforeEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
-  useExperimentalStore.setState({ hydrated: false, notesAccounts: [], birthdayAccounts: [], planningAccounts: [], planningDispositions: {}, planningDurations: {} })
+  useExperimentalStore.setState({ hydrated: false, notesAccounts: [], birthdayAccounts: [], planningAccounts: [], planningDispositions: {}, planningDurations: {}, contactsMapModes: {} })
   calls.reconcile.mockReset()
   useEtebaseStore.setState({ accountFingerprint: 'account-a', isInitialized: true, restoreBlocked: false, collections: { calendar: [], tasks: [], contacts: [], notes: [], preferences: [] }, domainLoadState: { calendar: 'loaded', tasks: 'loaded', contacts: 'loaded', notes: 'loaded', preferences: 'unknown' } })
   calls.canWrite.mockReturnValue(true)
@@ -205,5 +205,44 @@ describe('Experimental planning view', () => {
     renderSettings()
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Custom' })).toBeChecked())
     expect(screen.getByRole('spinbutton', { name: 'Custom event length in minutes' })).toHaveValue(90)
+  })
+})
+
+describe('Experimental contacts map', () => {
+  it('is off by default, shows Show cities only while on, and turning it off clears cities', async () => {
+    renderSettings()
+    const map = screen.getByRole('switch', { name: 'Contacts map' })
+    expect(map).not.toBeChecked()
+    expect(screen.queryByRole('switch', { name: 'Show cities' })).not.toBeInTheDocument()
+    await waitFor(() => expect(map).toBeEnabled())
+    fireEvent.click(map)
+    expect(useExperimentalStore.getState().contactsMapModes).toEqual({ 'account-a': 'countries' })
+    const cities = screen.getByRole('switch', { name: 'Show cities' })
+    expect(cities).not.toBeChecked()
+    fireEvent.click(cities)
+    expect(useExperimentalStore.getState().contactsMapModes).toEqual({ 'account-a': 'cities' })
+    fireEvent.click(map)
+    expect(useExperimentalStore.getState().contactsMapModes).toEqual({})
+    expect(screen.queryByRole('switch', { name: 'Show cities' })).not.toBeInTheDocument()
+    fireEvent.click(map)
+    expect(screen.getByRole('switch', { name: 'Show cities' })).not.toBeChecked()
+  })
+
+  it('reports a failed save and keeps the previous choice', async () => {
+    renderSettings()
+    const map = screen.getByRole('switch', { name: 'Contacts map' })
+    await waitFor(() => expect(map).toBeEnabled())
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    fireEvent.click(map)
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not save this setting')
+    expect(map).not.toBeChecked()
+  })
+
+  it('shows only the current account choice', async () => {
+    useExperimentalStore.setState({ hydrated: true, contactsMapModes: { 'account-b': 'cities' } })
+    renderSettings()
+    expect(screen.getByRole('switch', { name: 'Contacts map' })).not.toBeChecked()
+    act(() => { useEtebaseStore.setState({ accountFingerprint: 'account-b' }) })
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Show cities' })).toBeChecked())
   })
 })

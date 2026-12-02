@@ -8,12 +8,14 @@ import { useSyncStore } from '@/app/stores/use-sync-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { useTaskStore } from '@/app/stores/use-task-store'
 import { useContactStore } from '@/app/stores/use-contact-store'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 import { useNoteStore } from '@/app/stores/use-note-store'
+import { startNoteContactLinkSession } from '@/app/stores/use-note-contact-link-store'
 import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-store'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import {
@@ -90,6 +92,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const etebaseOnStatusChange = useEtebaseStore((s) => s.onStatusChange)
   const etebaseIsInitialized = useEtebaseStore((s) => s.isInitialized)
 
+  const notesEnabled = useNotesEnabled()
   const didInit = useRef(false)
   const engineWiring = useRef<{ disposed: boolean; dispose: () => void } | null>(null)
 
@@ -98,6 +101,10 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     const cleanup = initializeSync()
     return cleanup
   }, [initializeSync])
+
+  useEffect(() => {
+    if (notesEnabled) return startNoteContactLinkSession()
+  }, [notesEnabled])
 
   // 2. Initialize Etebase + load data + wire sync
   useEffect(() => {

@@ -170,6 +170,49 @@ def _assert_private(caplog):
     assert all(record.exc_info is None for record in caplog.records)
 
 
+def test_collection_acknowledges_uploaded_envelope_and_preserves_item_cursor(tmp_path):
+    world = _World(tmp_path)
+    row = world.collection(HEALTHY)
+    row.dirty = row.new = row.deleted = True
+    row.stoken = "old-collection-token"
+    row.local_stoken = "item-pull-token"
+    row.save()
+    uploaded_collection = world.store.load(row.eb_col)
+    uploaded_envelope = b"after-upload"
+    world.col_mgr.cache_save.side_effect = lambda _: uploaded_envelope
+
+    world.service.push_collection_list()
+
+    updated = world.collection(HEALTHY)
+    world.col_mgr.upload.assert_called_once_with(uploaded_collection, None)
+    uploaded_collection.delete.assert_called_once_with()
+    assert updated.eb_col == uploaded_envelope
+    assert updated.stoken == uploaded_collection.stoken
+    assert updated.local_stoken == "item-pull-token"
+    assert (updated.dirty, updated.new, updated.deleted) == (False, False, True)
+
+
+def test_collection_acknowledgement_preserves_concurrent_edit(tmp_path):
+    world = _World(tmp_path)
+    row = world.collection(HEALTHY)
+    row.dirty = True
+    row.save()
+    newer_envelope = b"edited-during-upload"
+
+    def edit_during_upload(_col, _options):
+        models.CollectionEntity.update(eb_col=newer_envelope).where(
+            models.CollectionEntity.id == row.id
+        ).execute()
+
+    world.col_mgr.upload.side_effect = edit_during_upload
+
+    world.service.push_collection_list()
+
+    updated = world.collection(HEALTHY)
+    assert updated.dirty
+    assert updated.eb_col == newer_envelope
+
+
 def test_read_only_collection_with_pending_edit_does_not_stop_others(
     tmp_path, caplog
 ):
