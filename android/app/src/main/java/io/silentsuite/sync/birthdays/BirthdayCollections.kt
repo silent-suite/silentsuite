@@ -32,4 +32,13 @@ internal object BirthdayCollections {
     }
 
     fun allowsCollectionActions(col: Collection): Boolean = allowsCollectionActions { col.content }
+
+    /**
+     * The items a calendar with [marker] presents in the app: for the active Birthdays calendar only
+     * generated birthdays (event UID of the generated form), for any other calendar every item. The
+     * cache and the server keep every item's bytes; this only decides what is shown or exported.
+     */
+    fun <T> presentedItems(marker: BirthdayCalendar.MarkerState?, items: List<T>, content: (T) -> String): List<T> =
+        if (marker != BirthdayCalendar.MarkerState.ACTIVE) items
+        else items.filter { BirthdayCalendar.isGeneratedUid(BirthdayCalendar.eventFields(content(it))?.uid) }
 }

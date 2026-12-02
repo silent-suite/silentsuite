@@ -378,7 +378,10 @@ class ViewCollectionFragment : Fragment() {
                         check(collection.col.uid == uid && !collection.col.isDeleted &&
                             collection.collectionType == identity.collectionType)
                         val itemMgr = holder.colMgr.getItemManager(collection.col)
-                        cache.itemList(itemMgr, uid, withDeleted = false).map { it.content }
+                        val contents = cache.itemList(itemMgr, uid, withDeleted = false).map { it.content }
+                        // The active Birthdays calendar exports generated birthdays only, as it shows them.
+                        if (collection.collectionType != Constants.ETEBASE_TYPE_CALENDAR) contents
+                        else BirthdayCollections.presentedItems(BirthdayCollections.marker(collection.col), contents) { it }
                     }
                     ensureActive()
                     if (!identity.validate(applicationContext)) return@withContext false

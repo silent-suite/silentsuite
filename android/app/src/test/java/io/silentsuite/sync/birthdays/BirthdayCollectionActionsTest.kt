@@ -47,6 +47,30 @@ class BirthdayCollectionActionsTest {
         assertFalse("nothing around it", BirthdayCalendar.isGeneratedUid(" ss-bday1-c8970a5b3457981540f4ee428f84a1f4"))
     }
 
+    @Test fun theAppListsAndExportsOnlyGeneratedBirthdaysOfTheActiveCalendar() {
+        val generated = ics("ss-bday1-c8970a5b3457981540f4ee428f84a1f4", "🎂 Ada Lovelace")
+        val legacy = ics("legacy-dentist-1", "Dentist")
+        val cached = listOf(generated, legacy)
+        assertEquals("the active Birthdays calendar presents its generated birthday only",
+            listOf(generated), BirthdayCollections.presentedItems(BirthdayCalendar.MarkerState.ACTIVE, cached) { it })
+        assertEquals("an ordinary calendar, also one named Birthdays, presents both",
+            cached, BirthdayCollections.presentedItems(null, cached) { it })
+        assertEquals(cached, BirthdayCollections.presentedItems(BirthdayCalendar.MarkerState.RETIRED, cached) { it })
+        assertEquals("content without an event UID is not a generated birthday", emptyList<String>(),
+            BirthdayCollections.presentedItems(BirthdayCalendar.MarkerState.ACTIVE, listOf("")) { it })
+
+        val list = source("ui/etebase/CollectionActivity.kt").substringAfter("internal fun loadItems(").substringBefore("fun observe(")
+        assertTrue("the collection screen's item list is filtered before it is published",
+            list.indexOf("presentedItems(BirthdayCollections.marker(col), selected)") in 0 until list.indexOf("cachedItems.value = items"))
+        val export = source("ui/etebase/ViewCollectionFragment.kt")
+        assertTrue("the collection export is filtered the same way",
+            export.contains("BirthdayCollections.presentedItems(BirthdayCollections.marker(collection.col), contents) { it }"))
+    }
+
+    private fun ics(uid: String, summary: String) =
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:$uid\r\nDTSTART;VALUE=DATE:19721210\r\n" +
+            "SUMMARY:$summary\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+
     @Test fun theActiveCalendarSyncKeepsOnlyGeneratedBirthdaysLocally() {
         val manager = source("syncadapter/CalendarSyncManager.kt")
         val prepare = manager.substringAfter("override fun prepare()").substringBefore("override fun discardsLocalChanges")

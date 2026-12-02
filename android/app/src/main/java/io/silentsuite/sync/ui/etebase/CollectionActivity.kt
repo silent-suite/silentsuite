@@ -16,6 +16,7 @@ import androidx.lifecycle.viewModelScope
 import com.etebase.client.CollectionManager
 import com.etebase.client.ItemMetadata
 import io.silentsuite.sync.*
+import io.silentsuite.sync.birthdays.BirthdayCollections
 import io.silentsuite.sync.ui.BaseActivity
 import io.silentsuite.sync.ui.setup.ExactAccountRouting
 import kotlinx.coroutines.Dispatchers
@@ -370,7 +371,10 @@ class ItemsViewModel : ViewModel() {
                     // The binding's message can quote a decrypted value; log only the exception class.
                     io.silentsuite.sync.log.Logger.log.warning("Skipping an item that could not be decoded: ${error.javaClass.name}")
                 }
-                val value = presentation.select(cachedCollection.collectionType, decoded) { it.item.isDeleted }
+                val selected = presentation.select(cachedCollection.collectionType, decoded) { it.item.isDeleted }
+                // The active Birthdays calendar shows generated birthdays only; anything else it stores stays cached.
+                val value = if (cachedCollection.collectionType != Constants.ETEBASE_TYPE_CALENDAR) selected
+                    else BirthdayCollections.presentedItems(BirthdayCollections.marker(col), selected) { it.content }
                 if (ExactAccountRouting.validate(account, creationId, App.accountType, AccountManager.get(context)) == null ||
                     accountCollectionHolder.account != account || cachedCollection.col.uid != collectionUid) null else value
             }
