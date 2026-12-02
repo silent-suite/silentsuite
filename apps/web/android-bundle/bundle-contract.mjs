@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 
 /** Pages the bundle carries. Everything else the web app has stays out. */
-export const ALLOWED_PAGE_PREFIXES = ['/login/', '/calendar/']
+export const ALLOWED_PAGE_PREFIXES = ['/login/', '/calendar/', '/tasks/', '/contacts/']
 
 export const BUNDLE_NOTICES = {
   'LICENSE-AGPL-3.0.txt': '../../LICENSE',
@@ -27,7 +27,7 @@ export function hasStaticJavaScriptAttribution(urlPath, { sha256, attribution })
     Number.isSafeInteger(attribution.resources) && attribution.resources > 0
 }
 
-const ALLOWED_ROUTE_SEGMENTS = new Set(['login', 'calendar', '_not-found'])
+const ALLOWED_ROUTE_SEGMENTS = new Set(['login', 'calendar', 'tasks', 'contacts', '_not-found'])
 
 export const CONTENT_TYPES = {
   '.css': 'text/css',
@@ -63,7 +63,7 @@ export function isBundledPath(relative) {
     if (SERVICE_WORKER_FILE.test(relative)) return false
     return relative !== 'offline.html'
   }
-  // Pages: the two allowed ones and the not-found page.
+  // Only the allowed pages and the not-found page.
   if (segments[0] === '404') return true
   return ALLOWED_PAGE_PREFIXES.includes(`/${segments[0]}/`)
 }

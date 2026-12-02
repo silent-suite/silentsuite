@@ -16,8 +16,8 @@ class WebCalendarChoiceContractTest {
             val string = resources.item(it) as Element
             string.getAttribute("name") to string.textContent
         }
-        assertEquals("Open the calendar to sync first", strings["web_calendar_open_to_sync"])
-        assertEquals("Delete web calendar data", strings["web_calendar_delete_data"])
+        assertEquals("Open to sync first", strings["web_calendar_open_to_sync"])
+        assertEquals("Delete web app data", strings["web_calendar_delete_data"])
         assertEquals("Open it to sync", strings["web_calendar_open_kept"])
         assertEquals("Keep for now", strings["web_calendar_keep"])
         assertEquals("Delete earlier data", strings["web_calendar_delete_kept"])

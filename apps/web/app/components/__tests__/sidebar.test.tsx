@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Sidebar } from '../sidebar'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 
@@ -7,7 +7,12 @@ vi.mock('@/app/stores/use-etebase-store', () => ({
   useEtebaseStore: (selector: (state: { accountFingerprint: string }) => unknown) => selector({ accountFingerprint: 'sidebar-account' }),
 }))
 
-const state = vi.hoisted(() => ({ preferenceStatus: 'loading', miniCalendar: vi.fn() }))
+const state = vi.hoisted(() => ({ preferenceStatus: 'loading', miniCalendar: vi.fn(), android: false }))
+
+vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return state.android },
+}))
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/calendar' }))
 vi.mock('next-intl', () => ({ useTranslations: () => (key: string) => key }))
@@ -36,6 +41,7 @@ describe('Sidebar preference readiness', () => {
   beforeEach(() => {
     state.preferenceStatus = 'loading'
     state.miniCalendar.mockClear()
+    state.android = false
     useExperimentalStore.setState({ hydrated: true, notesAccounts: [] })
   })
 
@@ -51,6 +57,18 @@ describe('Sidebar preference readiness', () => {
     useExperimentalStore.setState({ notesAccounts: ['sidebar-account'] })
     render(<Sidebar />)
     expect(screen.getByRole('link', { name: 'notes' })).toHaveAttribute('href', '/notes')
+  })
+
+  it('keeps wide Android navigation and collection panels with only the bundled routes', () => {
+    state.android = true
+    vi.stubEnv('__NEXT_TRAILING_SLASH', 'true')
+    onTestFinished(() => { vi.unstubAllEnvs() })
+    useExperimentalStore.setState({ notesAccounts: ['sidebar-account'] })
+    render(<Sidebar />)
+    expect(screen.getByRole('navigation')).toHaveClass('hidden', 'md:flex')
+    expect(screen.getAllByRole('link').map((link) => link.getAttribute('href')))
+      .toEqual(['/calendar/', '/tasks/', '/contacts/'])
+    expect(screen.getByText('calendar lists')).toBeInTheDocument()
   })
 
   it('keeps navigation and calendar lists visible without mounting MiniCalendar while pending', () => {

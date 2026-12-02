@@ -34,6 +34,7 @@ import {
 } from '@/app/lib/offline-queue'
 import { secureGet } from '@/app/lib/secure-storage'
 import { showErrorToast } from '@/app/stores/use-toast-store'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { logger } from '@/app/lib/logger'
 import { parseVCard, splitVCardFile } from '@silentsuite/core/utils/vcard-parser'
 import {
@@ -1651,13 +1652,17 @@ async function updateContactAtCapturedBase(
   const { account, collections, itemCollectionMap, accountFingerprint } = get()
   const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
   if (!guard) return false
-  const refuse = (): false => {
-    if (isCurrentAccountEpoch(accountEpoch)) options.onRefused?.()
+  const refuse = (offlineFavorite = false): false => {
+    if (isCurrentAccountEpoch(accountEpoch)) {
+      if (offlineFavorite) options.onOfflineFavoriteRefused?.()
+      options.onRefused?.()
+    }
     return false
   }
   const base = options.contactBase
   if (!base) return refuse()
   const favorite = options.sealIntent === 'favorite'
+  if (isAndroidBundle && favorite && !navigator.onLine) return refuse(true)
   const knownCollectionUid = itemCollectionMap.get(itemUid) ?? options.collectionUid
   if (!knownCollectionUid) return refuse()
   const collection = resolveCollection(collections, 'contacts', knownCollectionUid)
@@ -1672,7 +1677,7 @@ async function updateContactAtCapturedBase(
     return refuse()
   }
   if (outstanding.length > 0) {
-    if (!favorite) return refuse()
+    if (!favorite || isAndroidBundle) return refuse()
     try {
       return await replaceFavoriteStubWithDescendant(outstanding, itemUid, content, base, guard, accountEpoch, get) ? 'queued' : refuse()
     } catch (err) {
@@ -1719,6 +1724,7 @@ async function updateContactAtCapturedBase(
   } catch (err) {
     if (isBoundary(err)) return false
     if (isOfflineError(err) && favorite && !sawConflict) {
+      if (isAndroidBundle) return refuse(true)
       try {
         return await queueSealedFavoriteUpdate(itemUid, collection.uid, content, base, guard, accountEpoch, get) ? 'queued' : refuse()
       } catch (queueErr) {
@@ -2585,6 +2591,8 @@ interface EtebaseActions {
        * save passes 'changed' when the note proved to have moved on (#1113 D1).
        */
       onRefused?: (reason?: 'changed') => void
+      /** A bundled contact favorite could not be saved because the connection was unavailable. */
+      onOfflineFavoriteRefused?: () => void
       /** The note owes a reconciliation proof: write only through a proved fresh copy, never offline (#744 §7). */
       obligated?: boolean
       /** Called when the save gate observes outstanding custody for this note (#744 T1). */
@@ -4242,7 +4250,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
-      const updated = await core.updateItem(account, collection, item, content, options?.meta)
+      // The SDK changes its argument before dispatch. Keep the saved cache
+      // behind a bundled task edit intact if that edit is refused.
+      const source = isAndroidBundle && type === 'tasks' ? item._clone() : item
+      const updated = await core.updateItem(account, collection, source, content, options?.meta)
       assertCurrentAccountEpoch(accountEpoch)
       const newCache = new Map(get().itemCache)
       newCache.set(itemUid, updated)

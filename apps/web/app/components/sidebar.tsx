@@ -26,7 +26,7 @@ import { OnboardingChecklistAt } from '@/app/components/OnboardingChecklist'
 import { TrialStatusLink } from '@/app/components/trial-status-link'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
-import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { isAndroidAppPage, isAndroidBundle } from '@/app/lib/android-bundle'
 
 const navItems = [
   { href: '/calendar', labelKey: 'calendar', icon: CalendarDays },
@@ -79,13 +79,13 @@ export function Sidebar() {
 
       {/* Nav items */}
       <div className="mt-2 flex flex-1 flex-col gap-1 px-2">
-        {navItems.filter(({ href }) => (isAndroidBundle ? href === '/calendar' : href !== '/notes' || notesEnabled)).map(({ href, labelKey, icon: Icon }) => {
+        {navItems.filter(({ href }) => (isAndroidBundle ? isAndroidAppPage(href) : href !== '/notes' || notesEnabled)).map(({ href, labelKey, icon: Icon }) => {
           const isActive = pathname.startsWith(href)
           const label = t(labelKey)
           return (
             <Link
               key={href}
-              href={href}
+              href={isAndroidBundle ? `${href}/` : href}
               className={`group relative flex items-center gap-3 rounded-md px-2 py-2 text-sm transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 ${
                 isActive
                   ? 'bg-[rgb(var(--primary))]/10 text-[rgb(var(--primary-text))] font-medium'

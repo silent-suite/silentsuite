@@ -594,6 +594,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
         const persist = async (): Promise<boolean> => {
           let savedEtag: string | null = null
           let refused = false
+          let offlineFavorite = false
           let outcome: 'remote' | 'queued' | false = false
           try {
             const { serializeContact } = await import('@silentsuite/core')
@@ -608,6 +609,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
               suppressErrorToast: true,
               onSaved: (etag) => { savedEtag = etag },
               onRefused: () => { refused = true },
+              onOfflineFavoriteRefused: () => { offlineFavorite = true },
             })
           } catch (err) {
             if (!isCurrentAccountEpoch(accountEpoch)) return false
@@ -624,7 +626,8 @@ export const useContactStore = create<ContactState & ContactActions>()(
           else if (refused) settleGeneration(id, generation, { kind: 'refused' }, star)
           else settleGeneration(id, generation, { kind: 'failed', base }, star)
           if (outcome === false) {
-            showErrorToast(sealIntent === 'favorite' ? 'Failed to update favorite. Please try again.' : 'Failed to save contact. Please try again.')
+            if (offlineFavorite) showErrorToast('Connect to the internet to change Favorites.')
+            else showErrorToast(sealIntent === 'favorite' ? 'Failed to update favorite. Please try again.' : 'Failed to save contact. Please try again.')
             return false
           }
           // Only a server-confirmed save; queued or failed saves are not remote confirmation.

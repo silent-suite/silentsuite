@@ -11,7 +11,12 @@ class WebAppRequestPolicyTest {
     private val policy = WebAppRequestPolicy(
         appOrigin = Origin("https", "app.silentsuite.io", 443),
         connectOrigins = setOf(Origin("https", "server.silentsuite.io", 443), Origin("https", "api.silentsuite.io", 443)),
-        bundledPaths = setOf("/login/", "/calendar/", "/calendar/index.txt", "/_next/static/chunks/app/(app)/calendar/page-1.js"),
+        bundledPaths = setOf(
+            "/login/",
+            "/calendar/", "/calendar/index.txt", "/_next/static/chunks/app/(app)/calendar/page-1.js",
+            "/tasks/", "/tasks/index.txt", "/_next/static/chunks/app/(app)/tasks/page-1.js",
+            "/contacts/", "/contacts/index.txt", "/_next/static/chunks/app/(app)/contacts/page-1.js",
+        ),
     )
 
     private fun get(url: String, mainFrame: Boolean = false) = policy.request(url, "GET", mainFrame)
@@ -26,12 +31,22 @@ class WebAppRequestPolicyTest {
         )
         assertEquals(Request.Bundled("/login/"), get("HTTPS://APP.SilentSuite.io:443/login/#android-account=a%40b.example"))
         assertEquals(Request.Bundled("/login/"), policy.request("https://app.silentsuite.io/login/", "HEAD", false))
+        for (page in listOf("tasks", "contacts")) {
+            assertEquals(Request.Bundled("/$page/"), get("https://app.silentsuite.io/$page/", mainFrame = true))
+            assertEquals(Request.Bundled("/$page/index.txt"), get("https://app.silentsuite.io/$page/index.txt?_rsc=abc"))
+            val chunk = "/_next/static/chunks/app/(app)/$page/page-1.js"
+            assertEquals(Request.Bundled(chunk), get("https://app.silentsuite.io$chunk"))
+        }
     }
 
     @Test
     fun theAppAddressIsNeverFetchedFromTheNetwork() {
         // Pages the web app has but the bundle leaves out, and its server routes.
-        for (path in listOf("/settings/", "/signup/", "/api/event", "/sw.js", "/calendar", "/login/index.html", "/calendar/../settings/", "/%2e%2e/")) {
+        for (path in listOf(
+            "/settings/", "/settings/subscription/", "/notes/", "/admin/", "/signup/",
+            "/api/event", "/sw.js", "/calendar", "/tasks", "/contacts", "/login/index.html",
+            "/calendar/../settings/", "/%2e%2e/",
+        )) {
             assertEquals(path, Request.NotFound, get("https://app.silentsuite.io$path"))
             assertEquals(path, Request.NotFound, get("https://app.silentsuite.io$path", mainFrame = true))
         }

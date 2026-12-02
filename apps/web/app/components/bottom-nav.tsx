@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { CalendarDays, CheckSquare, StickyNote, Users, Settings } from 'lucide-react'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
-import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { isAndroidAppPage, isAndroidBundle } from '@/app/lib/android-bundle'
 
 const items = [
   { href: '/calendar', labelKey: 'calendar', icon: CalendarDays },
@@ -20,21 +20,22 @@ export function BottomNav() {
   const t = useTranslations('Navigation')
   const pathname = usePathname()
 
-  // The Android bundle has the calendar only, so there is nothing to switch between.
-  if (isAndroidBundle) return null
+  const visibleItems = items.filter(({ href }) =>
+    isAndroidBundle ? isAndroidAppPage(href) : href !== '/notes' || notesEnabled,
+  )
 
   return (
     <nav
       aria-label={t('mobileNavigation')}
       className="fixed inset-x-0 bottom-0 z-50 flex border-t border-[rgb(var(--border))] bg-[rgb(var(--background))]/95 backdrop-blur-sm bottom-nav-safe md:hidden"
     >
-      {items.filter(({ href }) => href !== '/notes' || notesEnabled).map(({ href, labelKey, icon: Icon }) => {
+      {visibleItems.map(({ href, labelKey, icon: Icon }) => {
         const isActive = pathname.startsWith(href)
         const label = t(labelKey)
         return (
           <Link
             key={href}
-            href={href}
+            href={isAndroidBundle ? `${href}/` : href}
             className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-[10px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${
               isActive
                 ? 'text-[rgb(var(--primary-text))]'

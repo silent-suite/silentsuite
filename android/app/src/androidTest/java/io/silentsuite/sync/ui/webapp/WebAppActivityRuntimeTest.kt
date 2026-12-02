@@ -285,10 +285,15 @@ class WebAppActivityRuntimeTest {
             evaluate(scenario, "location.href = '/calendar/'; 'asked'")
             awaitPage(scenario, SECOND_TITLE)
 
-            scenario.recreate()
-
-            awaitPage(scenario, SECOND_TITLE)
-            assertEquals("$ORIGIN/calendar/", url(scenario))
+            for ((path, title) in listOf("calendar" to SECOND_TITLE, "tasks" to "fixture tasks", "contacts" to "fixture contacts")) {
+                if (path != "calendar") {
+                    evaluate(scenario, "location.href = '/$path/'; 'asked'")
+                    awaitPage(scenario, title)
+                }
+                scenario.recreate()
+                awaitPage(scenario, title)
+                assertEquals("$ORIGIN/$path/", url(scenario))
+            }
             var canGoBack = false
             scenario.onActivity { activity -> canGoBack = activity.webViewForTesting?.canGoBack() == true }
             assertTrue("The restored history still has the start page behind the current one", canGoBack)
@@ -760,6 +765,178 @@ class WebAppActivityRuntimeTest {
         }
     }
 
+    @Test
+    fun realSystemBackClosesNestedDialogsThenTraversesTasksAndContacts() {
+        if (refusedByAWebViewWithoutProfiles()) return
+        val account = addHostedAccount("tabs-back")
+        val device = UiDevice.getInstance(instrumentation)
+        launch(account).use { page ->
+            awaitPage(page, START_TITLE)
+            // Login replaces its history entry when it opens Calendar.
+            evaluate(page, "location.replace('/calendar/'); 'asked'")
+            awaitPage(page, SECOND_TITLE)
+            for ((path, title) in listOf("tasks" to "fixture tasks", "contacts" to "fixture contacts")) {
+                // Chromium can skip entries made by pages that navigate without a user gesture.
+                evaluate(page, """
+                    const link = document.createElement('a');
+                    link.id = 'fixture-tab';
+                    link.href = '/$path/';
+                    link.textContent = '$title';
+                    document.body.prepend(link);
+                    'ready';
+                """.trimIndent())
+                tapFixtureElement(page, device, "fixture-tab")
+                awaitPage(page, title)
+                assertEquals("$ORIGIN/$path/", url(page))
+            }
+            evaluate(page, """
+                const editor = document.createElement('dialog');
+                const confirm = document.createElement('dialog');
+                editor.id = 'fixture-editor';
+                confirm.id = 'fixture-confirm';
+                document.body.append(editor, confirm);
+                function addOpenButton(parent, id, dialog, depth) {
+                    const button = document.createElement('button');
+                    button.id = id;
+                    button.textContent = id;
+                    parent.prepend(button);
+                    button.addEventListener('click', () => {
+                        history.pushState({depth}, '');
+                        dialog.showModal();
+                    });
+                }
+                addOpenButton(document.body, 'open-editor', editor, 1);
+                addOpenButton(editor, 'open-confirm', confirm, 2);
+                confirm.textContent = 'Confirm';
+                window.addEventListener('popstate', (event) => {
+                    const depth = event.state?.depth ?? 0;
+                    if (depth < 2) confirm.close();
+                    if (depth < 1) editor.close();
+                });
+                'ready';
+            """.trimIndent())
+            tapFixtureElement(page, device, "open-editor")
+            await("the fixture editor to open") {
+                true.takeIf {
+                    evaluateOrNull(page, "document.getElementById('fixture-editor')?.open && history.state?.depth === 1") == true
+                }
+            }
+            tapFixtureElement(page, device, "open-confirm")
+            await("the fixture confirmation to open") {
+                true.takeIf {
+                    evaluateOrNull(page, "document.getElementById('fixture-confirm')?.open && history.state?.depth === 2") == true
+                }
+            }
+            device.pressBack()
+            await("Back to close only the confirmation") {
+                assertNotEquals("Back from the confirmation closed the activity", Lifecycle.State.DESTROYED, page.state)
+                true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor')?.open === true && document.getElementById('fixture-confirm')?.open === false") == true }
+            }
+            device.pressBack()
+            await("Back to close the editor") {
+                assertNotEquals("Back from the editor closed the activity", Lifecycle.State.DESTROYED, page.state)
+                true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor')?.open === false") == true }
+            }
+            assertEquals("$ORIGIN/contacts/", url(page))
+            device.pressBack()
+            awaitPage(page, "fixture tasks")
+            assertEquals("$ORIGIN/tasks/", url(page))
+            device.pressBack()
+            awaitPage(page, SECOND_TITLE)
+            assertEquals("$ORIGIN/calendar/", url(page))
+            device.pressBack()
+            await("Back from Calendar to close the activity") {
+                true.takeIf { page.state == Lifecycle.State.DESTROYED }
+            }
+        }
+    }
+
+    @Test
+    fun realSystemBackTwiceKeepsTheEditorAndDraftWhileSaving() {
+        if (refusedByAWebViewWithoutProfiles()) return
+        val account = addHostedAccount("busy-back")
+        val device = UiDevice.getInstance(instrumentation)
+        launch(account).use { page ->
+            awaitPage(page, START_TITLE)
+            evaluate(page, "location.replace('/tasks/'); 'asked'")
+            awaitPage(page, "fixture tasks")
+            await("the React fixture and production Back hook to load") {
+                true.takeIf { evaluateOrNull(page, "typeof window.overlayBackFixture?.mount === 'function'") == true }
+            }
+            evaluate(page, "window.overlayBackFixture.mount(); 'mounted'")
+            await("the editor button to render") {
+                true.takeIf { evaluateOrNull(page, "!!document.getElementById('fixture-open')") == true }
+            }
+            tapFixtureElement(page, device, "fixture-open")
+            val overlay = await("the editor to register its history entry") {
+                evaluateOrNull(page, "history.state?.silentsuiteAndroidOverlays?.[0]") as? String
+            }
+            evaluate(page, """
+                window.originalEditor = document.getElementById('fixture-editor');
+                document.getElementById('fixture-draft').value = 'Pending draft';
+                window.fixtureBacks = 0;
+                window.addEventListener('popstate', (event) => {
+                    if (!event.state?.silentsuiteAndroidOverlays?.length) window.fixtureBacks++;
+                });
+                'ready';
+            """.trimIndent())
+            tapFixtureElement(page, device, "fixture-save")
+            await("the save to start") {
+                true.takeIf { evaluateOrNull(page, "window.originalEditor.getAttribute('aria-busy')") == "true" }
+            }
+            for (press in 1..2) {
+                device.pressBack()
+                await("Back $press to return to the editor entry") {
+                    assertNotEquals("Back $press closed the activity during save", Lifecycle.State.DESTROYED, page.state)
+                    true.takeIf {
+                        evaluateOrNull(page, """
+                            window.fixtureBacks === $press &&
+                                history.state?.silentsuiteAndroidOverlays?.[0] === '$overlay'
+                        """.trimIndent()) == true
+                    }
+                }
+                assertEquals(true, evaluate(page, "document.getElementById('fixture-editor') === window.originalEditor"))
+                assertEquals("Pending draft", evaluate(page, "document.getElementById('fixture-draft').value"))
+                assertEquals("true", evaluate(page, "window.originalEditor.getAttribute('aria-busy')"))
+                assertEquals("$ORIGIN/tasks/", url(page))
+                assertEquals(Lifecycle.State.RESUMED, page.state)
+            }
+            evaluate(page, "window.overlayBackFixture.finishSave(); 'finished'")
+            await("the save to finish") {
+                true.takeIf { evaluateOrNull(page, "window.originalEditor.getAttribute('aria-busy')") == "false" }
+            }
+            device.pressBack()
+            await("Back to dismiss the editor after the save") {
+                assertNotEquals("Back closed the activity before dismissing the editor", Lifecycle.State.DESTROYED, page.state)
+                true.takeIf { evaluateOrNull(page, "document.getElementById('fixture-editor') === null") == true }
+            }
+            assertEquals("$ORIGIN/tasks/", url(page))
+            device.pressBack()
+            await("Back from Tasks to close the activity") {
+                true.takeIf { page.state == Lifecycle.State.DESTROYED }
+            }
+        }
+    }
+
+    private fun tapFixtureElement(page: ActivityScenario<WebAppActivity>, device: UiDevice, id: String) {
+        val bounds = JSONObject(evaluate(page, """
+            (() => {
+                const rect = document.getElementById('$id').getBoundingClientRect();
+                return JSON.stringify({x: rect.x + rect.width / 2, y: rect.y + rect.height / 2,
+                    viewportWidth: window.innerWidth});
+            })();
+        """.trimIndent()) as String)
+        val point = IntArray(2)
+        page.onActivity { activity ->
+            val view = checkNotNull(activity.webViewForTesting)
+            view.getLocationOnScreen(point)
+            val scale = view.width / bounds.getDouble("viewportWidth")
+            point[0] += (bounds.getDouble("x") * scale).toInt()
+            point[1] += (bounds.getDouble("y") * scale).toInt()
+        }
+        assertTrue(device.click(point[0], point[1]))
+    }
+
     private fun assertCalendarChoiceActions(kept: Boolean = false) {
         val actions = listOf(
             R.id.web_calendar_choice_open to if (kept) R.string.web_calendar_open_kept else R.string.web_calendar_open_to_sync,
@@ -1058,7 +1235,7 @@ class WebAppActivityRuntimeTest {
         const val START_TITLE = "fixture start"
         const val SECOND_TITLE = "fixture second"
         const val NOT_FOUND_TITLE = "fixture not found"
-        const val NEEDS_ACCOUNT = "The web calendar is available for hosted SilentSuite accounts."
+        const val NEEDS_ACCOUNT = "These screens require a hosted SilentSuite account."
         const val NEEDS_NEWER_WEBVIEW = "This screen needs a newer Android System WebView."
         const val SHA256_OF_ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     }

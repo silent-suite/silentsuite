@@ -1,8 +1,8 @@
 # Android web bundle
 
-Android packages a static copy of the login and calendar pages and serves it
-from a WebView. The experimental calendar is off until someone turns it on
-for their hosted account. The Android code is under
+Android packages a static copy of the login, Calendar, Tasks and Contacts pages
+and serves it from a WebView. The experimental screens are off by default for
+each hosted account. The Android code is under
 `android/app/src/main/java/io/silentsuite/sync/ui/webapp/`.
 
 ## Build
@@ -31,7 +31,7 @@ node apps/web/android-bundle/verify.mjs   # check the packaged result
 The generated result lands in `android-bundle/dist/webapp/`. Android packages
 that folder as `assets/webapp/` in the APK and `base/assets/webapp/` in the AAB.
 Release assembly requires a bundle with a matching input stamp. Debug builds
-can omit it and show that the calendar is unavailable in that build.
+can omit it and show that these screens are unavailable in that build.
 
 - `manifest.json` lists every URL path the app answers, the stored file, its
   content type and SHA-256, and for each page its Content-Security-Policy.
@@ -48,9 +48,12 @@ that variable the hosted and self-hosted builds are unchanged.
 
 - Static export, no server: `app/api/**` route handlers and `middleware.ts`
   are left out, and the language is always the default (no cookie to read).
-- Only `/login/` and `/calendar/` are packaged (`bundle-contract.mjs`). Sign-up,
-  subscription and payment, admin, settings, tasks, contacts and notes are not,
-  and `NEXT_PUBLIC_ANDROID_BUNDLE` hides the links to them.
+- The packaged app routes are `/login/`, `/calendar/`, `/tasks/` and
+  `/contacts/` (`bundle-contract.mjs`). The bundle excludes signup,
+  subscription, payment, admin, settings and Notes routes and links.
+- One web sign-in covers Calendar, Tasks and Contacts. Existing contact photos
+  are visible. Adding or changing photos, file import and export are unavailable
+  in the bundled app.
 - No error reporter (`@sentry/nextjs` resolves to `sentry-stub.js`), no
   analytics, no speed reporting and no service worker.
 - It talks to the hosted service only: `server.silentsuite.io` and
@@ -75,7 +78,6 @@ page policy alone decides whether the redirect target is fetched.
   build tools such as SWC. F-Droid has yet to review those downloads. The font
   files are checked into `app/fonts/inter/`.
 - Reminders do not come from this view; Android's calendar sync provides them.
-- Without a connection the calendar cannot save new or changed events and says
-  so. Deleting an event without a connection is remembered on this device and
-  sent when the connection returns. Opening the calendar without a connection
-  shows no events until it is back.
+- Opening the web app offline shows no items until you reconnect. Creating and
+  editing items and changing Favorites need a connection. Deletions saved
+  offline are sent when you’re back online with the web app open.

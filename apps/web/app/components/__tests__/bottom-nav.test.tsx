@@ -1,5 +1,5 @@
 import { screen, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { BottomNav } from '../bottom-nav'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
@@ -8,9 +8,13 @@ vi.mock('@/app/stores/use-etebase-store', () => ({
   useEtebaseStore: (selector: (state: { accountFingerprint: string }) => unknown) => selector({ accountFingerprint: 'nav-account' }),
 }))
 
-const nav = vi.hoisted(() => ({ pathname: '/calendar' }))
+const nav = vi.hoisted(() => ({ pathname: '/calendar', android: false }))
 
 vi.mock('next/navigation', () => ({ usePathname: () => nav.pathname }))
+vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return nav.android },
+}))
 
 // Real en.json messages are used on purpose so a missing `Navigation.notes`
 // key (or any other tab label) fails here instead of rendering a raw key.
@@ -24,6 +28,7 @@ describe('BottomNav', () => {
   beforeEach(() => {
     useExperimentalStore.setState({ hydrated: true, notesAccounts: ['nav-account'] })
     nav.pathname = '/calendar'
+    nav.android = false
   })
 
   it('exposes Notes as a top-level tab, in the same order as the desktop sidebar', () => {
@@ -71,5 +76,16 @@ describe('BottomNav', () => {
     // (app)/layout.tsx `pb-20 md:pb-4` main padding is paired with.
     const mobileNav = renderNav('/notes')
     expect(mobileNav).toHaveClass('fixed', 'bottom-0', 'md:hidden', 'bottom-nav-safe')
+  })
+
+  it('uses only the three canonical bundled routes on Android', () => {
+    nav.android = true
+    vi.stubEnv('__NEXT_TRAILING_SLASH', 'true')
+    onTestFinished(() => { vi.unstubAllEnvs() })
+    const mobileNav = renderNav('/contacts/')
+    expect(within(mobileNav).getAllByRole('link').map((link) => link.getAttribute('href')))
+      .toEqual(['/calendar/', '/tasks/', '/contacts/'])
+    expect(within(mobileNav).getByRole('link', { name: 'Contacts' })).toHaveAttribute('aria-current', 'page')
+    expect(mobileNav).toHaveClass('md:hidden')
   })
 })
