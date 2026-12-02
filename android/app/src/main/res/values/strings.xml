@@ -445,8 +445,6 @@
     <string name="create_addressbook">Create address book</string>
     <string name="create_addressbook_display_name_hint">My address book</string>
     <string name="create_calendar">Create calendar</string>
-    <string name="birthdays_turn_on">Turn on Birthdays calendar</string>
-    <string name="birthdays_turn_off">Turn off Birthdays calendar</string>
     <string name="create_calendar_display_name_hint">My calendar</string>
     <string name="create_tasklist">Create task list</string>
     <string name="create_tasklist_display_name_hint">My task list</string>
@@ -711,8 +709,8 @@
         <item>WIFI_ONLY</item>
         <item>ANY_NETWORK</item>
     </string-array>
-    <string name="settings_birthdays_enabled">Birthdays calendar (experimental)</string>
-    <string name="settings_birthdays_enabled_summary">After switching this on, open the menu on the dashboard’s Calendar card and tap Turn on Birthdays calendar to make it from your contacts.</string>
+    <string name="settings_birthdays_enabled">Birthdays calendar</string>
+    <string name="settings_birthdays_failed">Couldn’t change this. Try again later.</string>
     <string name="create_notebook">Create notebook</string>
     <string name="create_notebook_display_name_hint">Notebook name</string>
     <string name="web_calendar_title">Web calendar</string>
