@@ -62,7 +62,7 @@ If the native resource is not available, use the [DAV bridge](./dav-bridge.md):
 1. Set up the [SilentSuite Bridge](./dav-bridge.md).
 2. In KOrganizer, add a new CalDAV/CardDAV resource.
 3. Server URL: `http://localhost:37358/`.
-4. Use your account credentials.
+4. Use your SilentSuite email address and Bridge DAV password.
 
 ## Troubleshooting
 
