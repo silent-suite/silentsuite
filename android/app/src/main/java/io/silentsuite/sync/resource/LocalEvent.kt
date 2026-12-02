@@ -31,6 +31,7 @@ class LocalEvent : AndroidEvent, LocalResource<Event> {
         }
 
         internal const val COLUMN_ETAG = CalendarContract.Events.SYNC_DATA1
+        internal const val COLUMN_LINKED_ORIGIN = Events.SYNC_DATA8
         internal const val COLUMN_UPLOAD = Events.SYNC_DATA2
         internal const val COLUMN_UID = Events.UID_2445
         internal const val COLUMN_SEQUENCE = CalendarContract.Events.SYNC_DATA3
@@ -40,6 +41,8 @@ class LocalEvent : AndroidEvent, LocalResource<Event> {
 
     override var fileName: String? = null
     var eTag: String? = null
+    internal var linkedOrigin: String? = null
+        private set
 
     var weAreOrganizer = true
 
@@ -66,6 +69,7 @@ class LocalEvent : AndroidEvent, LocalResource<Event> {
     }
 
     protected constructor(calendar: AndroidCalendar<*>, baseInfo: ContentValues) : super(calendar, baseInfo) {
+        linkedOrigin = baseInfo.getAsString(COLUMN_LINKED_ORIGIN)
         fileName = baseInfo.getAsString(Events._SYNC_ID)
         eTag = baseInfo.getAsString(COLUMN_ETAG)
     }
@@ -86,6 +90,7 @@ class LocalEvent : AndroidEvent, LocalResource<Event> {
     override fun buildEvent(recurrence: Event?, builder: BatchOperation.CpoBuilder) {
         super.buildEvent(recurrence, builder)
 
+        if ((calendar as? LocalCalendar)?.linked == true) builder.withValue(COLUMN_LINKED_ORIGIN, "linked-v1:" + calendar.name)
         val buildException = recurrence != null
         val eventToBuild = if (buildException) recurrence else event
 

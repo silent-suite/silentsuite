@@ -32,7 +32,7 @@ from silentsuite_bridge.local_cache.models import (
     User,
 )
 from silentsuite_bridge.radicale.auth import Auth
-from silentsuite_bridge.radicale.creds import Credentials
+from silentsuite_bridge.radicale.creds import Credentials, CredentialsConflictError
 
 PASSWORD = "synthetic correct horse battery staple"
 ALICE = "alice@example.com"
@@ -61,6 +61,62 @@ def _seed_cache(username):
 
 def _temporary_leftovers(directory):
     return sorted(path.name for path in directory.iterdir() if path.name.endswith(".tmp"))
+
+
+def test_stale_writers_merge_independent_accounts_without_restoring_logout(creds_path):
+    original = Credentials(creds_path)
+    original.set_etebase(ALICE, "alice-session", SERVER)
+    original.save()
+    other = Credentials(creds_path)
+
+    original.delete(ALICE)
+    original.mark_cache_cleanup(ALICE)
+    original.save()
+    other.set_etebase(BOB, "bob-session", SERVER)
+    other.save()
+
+    reloaded = Credentials(creds_path)
+    assert reloaded.list_users() == [BOB]
+    assert reloaded.list_cache_cleanups() == [ALICE]
+    assert reloaded.get_etebase(BOB) == "bob-session"
+
+
+def test_stale_same_account_write_fails_after_logout(creds_path):
+    original = Credentials(creds_path)
+    original.set_etebase(ALICE, "alice-session", SERVER)
+    original.save()
+    other = Credentials(creds_path)
+    other.set_etebase(ALICE, "stale-session", SERVER)
+
+    original.delete(ALICE)
+    original.save()
+
+    with pytest.raises(CredentialsConflictError, match="Bridge account changed"):
+        other.save()
+    assert Credentials(creds_path).get_etebase(ALICE) is None
+
+
+def test_credentials_file_removal_invalidates_cached_snapshot(creds_path):
+    creds = Credentials(creds_path)
+    creds.set_etebase(ALICE, "alice-session", SERVER)
+    creds.save()
+
+    creds_path.unlink()
+    creds.load()
+
+    assert creds.list_users() == []
+
+
+def test_save_does_not_replace_malformed_credentials(creds_path):
+    creds = Credentials(creds_path)
+    creds.set_etebase(ALICE, "alice-session", SERVER)
+    malformed = b'{"users": 1}'
+    creds_path.write_bytes(malformed)
+
+    with pytest.raises(OSError, match="Invalid bridge credentials"):
+        creds.save()
+
+    assert creds_path.read_bytes() == malformed
 
 
 @pytest.fixture()
@@ -113,8 +169,8 @@ def _apply_mode(mode, monkeypatch, destination):
 
 
 def _store_two_accounts():
-    accounts.store_authenticated_account(ALICE, PASSWORD, "alice-session", SERVER)
-    accounts.store_authenticated_account(BOB, PASSWORD, "bob-session", SERVER)
+    accounts.store_authenticated_account(ALICE, "alice-session", SERVER)
+    accounts.store_authenticated_account(BOB, "bob-session", SERVER)
 
 
 def _seed_two_accounts_with_one_first_save(destination):

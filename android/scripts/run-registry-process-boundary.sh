@@ -118,13 +118,14 @@ install_times() {
 
 # The profile writer leaves an unanswered choice and a separate confirmed deletion on disk.
 # The reader runs the actual Application startup sweeper in a different process.
-run_web_calendar_step() {
-  local method="$1" transcript
+run_checked_step() {
+  local class="$1" method="$2" transcript
+  shift 2
   terminate_app_process
   transcript="$(timeout --signal=TERM --kill-after=10s 300s adb shell am instrument -w -r \
-    -e class "${web_calendar_class}#${method}" "${component}")"
+    "$@" -e class "${class}#${method}" "${component}")"
   printf '%s\n' "${transcript}" | tr -d '\r'
-  if ! python3 - "${web_calendar_class}" "${method}" "${transcript}" <<'PY'
+  if ! python3 - "${class}" "${method}" "${transcript}" <<'PY'
 import sys
 class_name, method, transcript = sys.argv[1:]
 lines = [line.strip() for line in transcript.replace("\r", "").splitlines()]
@@ -141,9 +142,9 @@ PY
   fi
 }
 
-run_web_calendar_step recordsAnOpenChoiceAndAConfirmedDeletionBeforeProcessDeath
-run_web_calendar_step nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile
-run_web_calendar_step laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord
+run_checked_step "${web_calendar_class}" recordsAnOpenChoiceAndAConfirmedDeletionBeforeProcessDeath
+run_checked_step "${web_calendar_class}" nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile
+run_checked_step "${web_calendar_class}" laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord
 
 # Notes runs before the registry's last pair leaves an unreadable registry behind.
 run_notes_step control controlRemovesTheRowWithASlotMintedInTheSameProcess
@@ -183,6 +184,16 @@ printf '%s\n' "${reinstall_status}" > "${output}/reinstall-install.exit"
 install_times > "${output}/reinstall-after.txt"
 
 run_step reinstall-read readerRecoversLegacyPaddedEveryPhaseInFreshProcess
+
+# The linked-calendar reader checks the package's original install and update times and the
+# writer's persisted account, discovery cursor and CalendarProvider event across this reinstall.
+linked_class="io.silentsuite.sync.syncadapter.LostBatchAnswerDuplicateRuntimeTest"
+linked_method="anExistingInstallDiscoversLinkedCalendarsFromAnOldCursorAndKeepsNativeRows"
+run_checked_step "${linked_class}" "${linked_method}" -e linkedDiscoveryPhase write
+terminate_app_process
+sleep 2
+timeout --signal=TERM --kill-after=10s 300s adb install -r "${apk}" | tr -d '\r' | grep -Fx Success
+run_checked_step "${linked_class}" "${linked_method}" -e linkedDiscoveryPhase read
 
 # Last: a value no decoder accepts is seeded and must still be unreadable and unchanged after a
 # restart. It runs after every other step so no later writer can inherit that state.

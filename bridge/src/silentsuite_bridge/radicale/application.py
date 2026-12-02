@@ -3,8 +3,10 @@
 import logging
 import re
 import sqlite3
+from functools import wraps
 from http import HTTPStatus
 from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree as ET
 
 import peewee as pw
 
@@ -18,6 +20,12 @@ from .etesync_cache import etesync_for_user
 from .storage import CollectionDeleteNotAllowed
 
 _MAX_DIAGNOSTIC_LENGTH = 320
+_BUSY_MESSAGE = "Local cache is busy; retry the request.\n"
+_request_logger = logging.getLogger("silentsuite-bridge.dav")
+_HIDDEN_DISCOVERY_PROPERTIES = frozenset({
+    "{http://radicale.org/ns/}version",
+    "{urn:ietf:params:xml:ns:caldav}max-resource-size",
+})
 
 
 def _sqlite_busy(error):
@@ -32,13 +40,34 @@ def _sqlite_busy(error):
 
 
 def _busy_response(environ):
-    body = b"Local cache is busy; retry the request.\n"
+    body = _BUSY_MESSAGE.encode()
     return (
         "503 Service Unavailable",
         [("Content-Type", "text/plain; charset=utf-8"),
          ("Content-Length", str(len(body))), ("Retry-After", "1")],
         [] if environ.get("REQUEST_METHOD") == "HEAD" else [body],
     )
+
+
+def _with_dav_error_response(handler):
+    # Radicale catches exceptions from DAV method handlers before returning
+    # to the WSGI adapter. Translate contention inside that dispatch boundary.
+    @wraps(handler)
+    def handle(*args, **kwargs):
+        try:
+            return handler(*args, **kwargs)
+        except external_dav.DavResult as result:
+            return HTTPStatus(result.status), {}, None, None
+        except (pw.OperationalError, sqlite3.OperationalError) as exc:
+            if not _sqlite_busy(exc):
+                raise
+            return (
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"Content-Type": "text/plain; charset=utf-8", "Retry-After": "1"},
+                _BUSY_MESSAGE,
+                None,
+            )
+    return handle
 
 
 def _safe_exception_diagnostic(exc_info):
@@ -103,8 +132,7 @@ def _safe_put_diagnostic(template, exc_info):
     return f"Radicale PUT rejected during {stage}"
 
 
-# Templates and argument shapes of radicale/app/__init__.py in the pinned
-# Radicale 3.2.3. Anything that does not match exactly stays suppressed.
+# Only recognized Radicale request templates can produce diagnostic events.
 _REQUEST_LOG_ORIGIN = "/radicale/app/__init__.py"
 _REQUEST_ARRIVAL = "%s request for %r%s received from %s%s"
 _REQUEST_OUTCOME = "%s response status for %r%s in %.3f seconds: %s"
@@ -112,6 +140,9 @@ _REQUEST_FAILURE = "An exception occurred during %s request on %r: %s"
 _LOGIN_SUCCEEDED = "Successful login: %r"
 _LOGIN_SUCCEEDED_MAPPED = "Successful login: %r -> %r"
 _LOGIN_FAILED = "Failed login attempt from %s: %r"
+_LOGIN_SUCCEEDED_WITH_TYPE = "Successful login: %r (%s)"
+_LOGIN_SUCCEEDED_MAPPED_WITH_TYPE = "Successful login: %r -> %r (%s)"
+_LOGIN_FAILED_WITH_TYPE = "Failed login attempt from %s: %r (%s)"
 _LOGIN_REFUSED = "Refused unsafe username: %r"
 _DAV_METHODS = frozenset(
     {
@@ -206,6 +237,15 @@ def _request_diagnostic(record):
             return "Local authentication succeeded"
     elif template == _LOGIN_FAILED:
         if level == logging.WARNING and count == 2 and _all_text(args):
+            return "Local authentication failed"
+    elif template == _LOGIN_SUCCEEDED_WITH_TYPE:
+        if level == logging.INFO and count == 2 and _all_text(args):
+            return "Local authentication succeeded"
+    elif template == _LOGIN_SUCCEEDED_MAPPED_WITH_TYPE:
+        if level == logging.INFO and count == 3 and _all_text(args):
+            return "Local authentication succeeded"
+    elif template == _LOGIN_FAILED_WITH_TYPE:
+        if level == logging.WARNING and count == 3 and _all_text(args):
             return "Local authentication failed"
     elif template == _LOGIN_REFUSED:
         if level == logging.INFO and count == 1 and _all_text(args):
@@ -351,6 +391,17 @@ for _logger_name in (
     logging.getLogger(_logger_name).addFilter(_DavDiagnosticRedactionFilter())
 
 
+class _RadicaleRootLogFilter(logging.Filter):
+    def filter(self, record):
+        # Radicale 3.9 logs a preformatted traceback to the root logger when a
+        # DAV handler fails. The bounded request outcome covers this diagnostic.
+        path = "/" + str(record.pathname).replace("\\", "/").lstrip("/")
+        return not path.endswith(_REQUEST_LOG_ORIGIN)
+
+
+logging.getLogger().addFilter(_RadicaleRootLogFilter())
+
+
 def canonical_principal_alias_path(path: str, user: str) -> str:
     """Map an exact authenticated principal alias to its canonical DAV path."""
     if user and path == f"/principals/{user}/":
@@ -462,6 +513,9 @@ class Application(RadicaleApplication):
         return super().__call__(environ, start_response)
 
     def _handle_request(self, environ):
+        method = _method_category(environ.get("REQUEST_METHOD"))
+        kind = _request_kind(method, environ.get("PATH_INFO", ""))
+        _request_logger.info(f"{kind} request received (method={method})")
         body = None
         if environ.get("wsgi.input") is not None:
             body = _TrackedRequestBody(environ["wsgi.input"])
@@ -474,26 +528,74 @@ class Application(RadicaleApplication):
         except (pw.OperationalError, sqlite3.OperationalError) as exc:
             if not _sqlite_busy(exc):
                 raise
-            return _busy_response(environ)
+            response = _busy_response(environ)
         if body is not None and response[0].startswith("401 "):
             _drain_unread_body(environ, body)
+        status = _status_category(response[0])
+        if status == "500":
+            _request_logger.error(f"{kind} request failed (method={method})")
+        else:
+            _request_logger.info(f"{kind} request completed (method={method} status={status})")
         return response
 
-    def do_PUT(self, environ, base_prefix, path, user):  # noqa: N802
-        try:
-            with external_dav.write_request("PUT", path, environ), self._storage.write_scope("PUT", path):
-                return super().do_PUT(environ, base_prefix, path, user)
-        except external_dav.DavResult as result:
-            return result.status, {}, None
+    def __getattribute__(self, name):
+        handler = super().__getattribute__(name)
+        if name.startswith("do_") and name[3:] in _DAV_METHODS:
+            return _with_dav_error_response(handler)
+        return handler
 
-    def do_DELETE(self, environ, base_prefix, path, user):  # noqa: N802
+    def _read_xml_request_body(self, environ, request_info):
+        document = super()._read_xml_request_body(environ, request_info)
+        if (
+            request_info.get("method") == "PROPFIND"
+            and request_info.get("path", "").rstrip("/") == "/principals"
+        ):
+            request_info["bridge_principal_propfind"] = True
+            request_info["bridge_explicit_properties"] = (
+                document is not None and document.find("{DAV:}prop") is not None
+            )
+        return document
+
+    def _xml_response(self, document, request_info):
+        if request_info.get("bridge_principal_propfind"):
+            # Keep the static principal-discovery contract when Radicale
+            # adds server metadata to PROPFIND responses.
+            for response in document.findall("{DAV:}response"):
+                hidden = []
+                for propstat in response.findall("{DAV:}propstat"):
+                    properties = propstat.find("{DAV:}prop")
+                    if properties is None:
+                        continue
+                    removed = [prop for prop in properties if prop.tag in _HIDDEN_DISCOVERY_PROPERTIES]
+                    for prop in removed:
+                        hidden.append(prop.tag)
+                        properties.remove(prop)
+                    if removed and len(properties) == 0:
+                        response.remove(propstat)
+                if hidden and request_info["bridge_explicit_properties"]:
+                    propstat = ET.SubElement(response, "{DAV:}propstat")
+                    properties = ET.SubElement(propstat, "{DAV:}prop")
+                    for tag in hidden:
+                        ET.SubElement(properties, tag)
+                    ET.SubElement(propstat, "{DAV:}status").text = "HTTP/1.1 404 Not Found"
+        return super()._xml_response(document, request_info)
+
+    def do_PUT(self, environ, base_prefix, path, user, *context):  # noqa: N802
+        with external_dav.write_request("PUT", path, environ), self._storage.write_scope("PUT", path) as collection_headers:
+            response = super().do_PUT(environ, base_prefix, path, user, *context)
+        if collection_headers and response[0] == HTTPStatus.CREATED:
+            # Radicale 3.9 otherwise echoes If-Match as the whole-collection ETag.
+            return response[0], {**response[1], **collection_headers}, *response[2:]
+        if response[0] == HTTPStatus.NO_CONTENT:
+            return HTTPStatus.CREATED, *response[1:]
+        return response
+
+    def do_DELETE(self, environ, base_prefix, path, user, *context):  # noqa: N802
         if _collection_delete_denied(user, path):
             return httputils.NOT_ALLOWED
         try:
             with external_dav.write_request("DELETE", path, environ), self._storage.write_scope("DELETE", path):
-                response = super().do_DELETE(environ, base_prefix, path, user)
-        except external_dav.DavResult as result:
-            return result.status, {}, None
+                response = super().do_DELETE(environ, base_prefix, path, user, *context)
         except CollectionDeleteNotAllowed:
             # The role changed to non-admin during this request's own sync.
             return httputils.NOT_ALLOWED
@@ -501,7 +603,7 @@ class Application(RadicaleApplication):
             return httputils.PRECONDITION_FAILED
         return response
 
-    def do_MOVE(self, environ, base_prefix, path, user):  # noqa: N802
+    def do_MOVE(self, environ, base_prefix, path, user, *context):  # noqa: N802
         destination = pathutils.sanitize_path(unquote(urlsplit(environ.get("HTTP_DESTINATION", "")).path))
         if (destination + "/").startswith(base_prefix + "/"):
             destination = destination[len(base_prefix):]
@@ -516,9 +618,9 @@ class Application(RadicaleApplication):
                         continue
                     if collection.col_type == config.EXTERNAL_CALENDAR_TYPE:
                         return httputils.METHOD_NOT_ALLOWED
-        return super().do_MOVE(environ, base_prefix, path, user)
+        return super().do_MOVE(environ, base_prefix, path, user, *context)
 
-    def _collect_allowed_items(self, items, user):
+    def _collect_allowed_items(self, items, user, user_groups):
         # Radicale asks about the same parent rights once per child. A linked
         # rights check fetches the complete SDK inventory, so reuse that answer
         # only within this PROPFIND and narrow it with each resource's rights.
@@ -527,21 +629,23 @@ class Application(RadicaleApplication):
             collection = getattr(item, "collection", None)
             view = getattr(collection, "external", None)
             if not isinstance(view, external_dav.ExternalDavView):
-                yield from super()._collect_allowed_items((item,), user)
+                yield from super()._collect_allowed_items((item,), user, user_groups)
                 continue
             if collection.path not in permissions:
-                allowed = next(super()._collect_allowed_items((item,), user), None)
-                permissions[collection.path] = allowed[1] if allowed else ""
-            permission = permissions[collection.path]
+                allowed = next(super()._collect_allowed_items((item,), user, user_groups), None)
+                permissions[collection.path] = allowed[1:] if allowed else ("", "")
+            permission, raw_permissions = permissions[collection.path]
             if permission:
                 if permission == "w" and not (view.can_write(item.href, "PUT") or view.can_write(item.href, "DELETE")):
                     permission = "r"
-                yield item, permission
+                    raw_permissions = raw_permissions.replace("w", "")
+                yield item, permission, raw_permissions
 
-    def do_PROPFIND(self, environ, base_prefix, path, user):  # noqa: N802
+    def do_PROPFIND(self, environ, base_prefix, path, user, *context):  # noqa: N802
         return super().do_PROPFIND(
             environ,
             base_prefix,
             canonical_principal_alias_path(path, user),
             user,
+            *context,
         )
