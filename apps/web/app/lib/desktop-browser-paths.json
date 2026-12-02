@@ -1,0 +1,14 @@
+{
+  "origin": "https://app.silentsuite.io",
+  "docsOrigin": "https://docs.silentsuite.io",
+  "paths": [
+    "/signup/",
+    "/settings/subscription/",
+    "/settings/account/",
+    "/settings/security/",
+    "/settings/import/",
+    "/admin/",
+    "/verify-email/",
+    "/confirm-login-email/"
+  ]
+}
