@@ -2870,7 +2870,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           collectionCount: typedCollections.length,
         })
         assertCurrentAccountEpoch(accountEpoch)
-        if (applied && key !== 'notes' && seeds && syncSession?.epoch === accountEpoch) {
+        if (applied && seeds && syncSession?.epoch === accountEpoch) {
           for (const [uid, token] of seeds) syncSession.seeds.set(uid, token)
         }
       }

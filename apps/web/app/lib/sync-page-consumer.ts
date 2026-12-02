@@ -3,6 +3,7 @@ import type * as Core from '@silentsuite/core'
 import { assertCurrentAccountEpoch } from './account-epoch'
 import { useEtebaseStore } from '../stores/use-etebase-store'
 import { useContactStore } from '../stores/use-contact-store'
+import { useNoteStore } from '../stores/use-note-store'
 import { useTaskStore } from '../stores/use-task-store'
 import { useCalendarStore } from '../stores/use-calendar-store'
 import { requestBirthdayReconcile } from './birthday-calendar/trigger'
@@ -22,7 +23,10 @@ function patchRows<T extends { id: string }>(shown: T[], changed: ReadonlyMap<st
   return result.concat(Array.from(pending.values()))
 }
 
-type Domain = 'contacts' | 'calendar' | 'tasks'
+const domains = new Map<string, 'contacts' | 'calendar' | 'tasks' | 'notes'>([
+  ['etebase.vevent', 'calendar'], ['etebase.vcard', 'contacts'], ['etebase.vtodo', 'tasks'], ['etebase.md.note', 'notes'],
+])
+type Domain = NonNullable<ReturnType<typeof domains.get>>
 type Item = Parameters<NonNullable<ReturnType<SyncPageConsumer['begin']>>>[0][number]
 
 function projection<T extends { id: string }>(
@@ -38,6 +42,13 @@ function projection<T extends { id: string }>(
 }
 
 function domainProjection(core: typeof Core, domain: Domain, collectionUid: string, epoch: number) {
+  if (domain === 'notes') {
+    return projection((item, text) => ({
+      ...core.noteFromEtebaseItem(item.uid, text, item.getMeta(), collectionUid), revision: core.savedRevisionOf(item),
+    }), (changed, removed) => {
+      useNoteStore.getState().syncFromRemote(Array.from(changed.values()), new Set([...removed, ...changed.keys()]))
+    })
+  }
   if (domain === 'tasks') {
     return projection((item, text) => ({
       ...core.deserializeTask(text), id: item.uid, listId: collectionUid,
@@ -67,7 +78,7 @@ function domainProjection(core: typeof Core, domain: Domain, collectionUid: stri
 export function createWebPageConsumer(core: typeof Core, account: unknown, epoch: number): SyncPageConsumer {
   return {
     begin(type, collectionUid) {
-      const domain = ({ 'etebase.vcard': 'contacts', 'etebase.vevent': 'calendar', 'etebase.vtodo': 'tasks' } as const)[type as 'etebase.vcard' | 'etebase.vevent' | 'etebase.vtodo']
+      const domain = domains.get(type)
       if (!domain) return
       const initial = useEtebaseStore.getState()
       const before = new Map<string, { item: any; revision: string | null }>()
@@ -95,6 +106,7 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
           removed.add(uid)
           if (item.isDeleted) continue
           try {
+            if (domain === 'notes' && !core.isMarkdownNoteItem(item.getMeta())) continue
             const content = await item.getContent()
             guard()
             const text = typeof content === 'string' ? content : new TextDecoder().decode(content)
@@ -135,7 +147,7 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
         useEtebaseStore.setState({ itemCache, itemTypeMap, itemCollectionMap })
         guard()
         projection.publish(removed)
-        if (live.domainLoadState[domain] === 'loaded') useDomainSnapshotStore.getState().markApplied(domain, epoch)
+        if (domain !== 'notes' && live.domainLoadState[domain] === 'loaded') useDomainSnapshotStore.getState().markApplied(domain, epoch)
       }
     },
   }
