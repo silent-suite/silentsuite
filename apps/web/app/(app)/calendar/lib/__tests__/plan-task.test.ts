@@ -188,3 +188,24 @@ describe('planTask', () => {
     expect(createEvent).toHaveBeenCalledWith(expect.objectContaining({ endDate: new Date('2026-11-16T09:30:00Z') }))
   })
 })
+
+describe('plannableCalendars and Birthdays calendars', () => {
+  it('offers neither the active nor a retired Birthdays calendar, but an ordinary "Birthdays" calendar', async () => {
+    const { plannableCalendars } = await import('../plan-task')
+    const { getAccountEpoch } = await import('@/app/lib/account-epoch')
+    const { useBirthdayMarkerStore } = await import('@/app/lib/birthday-calendar/markers')
+    const { useEtebaseStore } = await import('@/app/stores/use-etebase-store')
+    useEtebaseStore.setState({ accountFingerprint: 'fp-a' } as never)
+    useCalendarListStore.setState({
+      calendars: [
+        { id: 'cal-a', name: 'Personal', color: '#10b981', visible: true, accessLevel: 2 },
+        { id: 'bday-1', name: 'Birthdays', color: '#f59e0b', visible: true, accessLevel: 1 },
+        { id: 'bday-old', name: 'Birthdays', color: '#f59e0b', visible: true, accessLevel: 1 },
+        { id: 'cal-named', name: 'Birthdays', color: '#ef4444', visible: true, accessLevel: 1 },
+      ],
+    })
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: ['bday-1'], retiredIds: ['bday-old'] } })
+    expect(plannableCalendars().map((calendar) => calendar.id)).toEqual(['cal-a', 'cal-named'])
+    useBirthdayMarkerStore.setState({ snapshot: null })
+  })
+})

@@ -14,6 +14,8 @@ export interface BirthdayMarkerSnapshot {
   fingerprint: string
   /** Sorted uids of calendars whose content marker is active. */
   activeIds: readonly string[]
+  /** Sorted uids of calendars whose content marker reads as retired. Hidden everywhere; unreadable is never here. */
+  retiredIds?: readonly string[]
   /**
    * Active calendars that are this account's current generation consent: verified
    * Admin with a complete member list of exactly this user. Absent until verified.
@@ -111,6 +113,7 @@ export async function projectBirthdayMarkers(scope: BirthdayMarkerScope, calenda
     const prior = useBirthdayMarkerStore.getState().snapshot
     const known = new Set(sameScope(prior, scope.epoch, scope.fingerprint) ? prior.activeIds : [])
     const active: string[] = []
+    const retired: string[] = []
     for (const calendar of calendars) {
       let content: string | null
       try {
@@ -120,19 +123,27 @@ export async function projectBirthdayMarkers(scope: BirthdayMarkerScope, calenda
         content = null
       }
       if (content === null ? known.has(calendar.uid) : parseBirthdayMarker(content) === 'active') active.push(calendar.uid)
+      else if (content !== null && parseBirthdayMarker(content) === 'retired') retired.push(calendar.uid)
     }
     if (!scope.isCurrent()) return
     active.sort()
+    retired.sort()
     const current = useBirthdayMarkerStore.getState().snapshot
     if (sameScope(current, scope.epoch, scope.fingerprint)
-      && current.activeIds.length === active.length
-      && current.activeIds.every((uid, index) => uid === active[index])) return
+      && sameIds(current.activeIds, active)
+      && sameIds(current.retiredIds, retired)) return
     // Verified consent carries over for calendars that are still active.
     const qualifyingIds = sameScope(current, scope.epoch, scope.fingerprint) && current.qualifyingIds
       ? Object.freeze(current.qualifyingIds.filter((uid) => active.includes(uid)))
       : undefined
     useBirthdayMarkerStore.setState({
-      snapshot: { epoch: scope.epoch, fingerprint: scope.fingerprint, activeIds: Object.freeze(active), ...(qualifyingIds ? { qualifyingIds } : {}) },
+      snapshot: {
+        epoch: scope.epoch,
+        fingerprint: scope.fingerprint,
+        activeIds: Object.freeze(active),
+        retiredIds: Object.freeze(retired),
+        ...(qualifyingIds ? { qualifyingIds } : {}),
+      },
     })
   } catch {
     // A projection failure leaves the previous protection in place.
@@ -146,6 +157,15 @@ export function selectManagedBirthdayCalendarIds(
   fingerprint: string | null,
 ): readonly string[] {
   return sameScope(snapshot, epoch, fingerprint) ? snapshot.activeIds : NO_BIRTHDAY_CALENDARS
+}
+
+/** Retired Birthdays calendar uids for this account (hidden everywhere), or a shared empty list. */
+export function selectRetiredBirthdayCalendarIds(
+  snapshot: BirthdayMarkerSnapshot | null,
+  epoch: number,
+  fingerprint: string | null,
+): readonly string[] {
+  return sameScope(snapshot, epoch, fingerprint) ? snapshot.retiredIds ?? NO_BIRTHDAY_CALENDARS : NO_BIRTHDAY_CALENDARS
 }
 
 /** Drop the leaving account's projection; a newer account's is left alone. */

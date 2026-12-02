@@ -5,11 +5,13 @@ import { Plus } from 'lucide-react'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
+import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
 import { CollectionListItem } from '@/app/components/CollectionListItem'
 import { canDeleteCollection } from '@/app/lib/collection-access'
 
 export function CalendarListPanel() {
-  const { calendars, defaultCalendarId, toggleVisibility, setDefaultCalendar, getNextColor } = useCalendarListStore()
+  const { defaultCalendarId, toggleVisibility, setDefaultCalendar, getNextColor } = useCalendarListStore()
+  const calendars = useShownCalendars()
   const createCollection = useEtebaseStore((s) => s.createCollection)
   const deleteCollection = useEtebaseStore((s) => s.deleteCollection)
   const updateCollectionMeta = useEtebaseStore((s) => s.updateCollectionMeta)

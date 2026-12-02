@@ -7,7 +7,13 @@ import { normalizeServerUrl } from '@/app/lib/server-url'
 import { canDeleteCollection, canWriteCollection } from '@/app/lib/collection-access'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
 import { noteContactLinkMoveCommitted, requestNoteContactLinkRefresh, resetNoteContactLinks } from '@/app/lib/note-contact-links/trigger'
-import { projectBirthdayMarkers, resetBirthdayMarkers } from '@/app/lib/birthday-calendar/markers'
+import {
+  projectBirthdayMarkers,
+  resetBirthdayMarkers,
+  selectManagedBirthdayCalendarIds,
+  selectRetiredBirthdayCalendarIds,
+  useBirthdayMarkerStore,
+} from '@/app/lib/birthday-calendar/markers'
 import type {
   CollectionAccessLevel,
   CollectionType,
@@ -1992,6 +1998,15 @@ function getCollectionColor(collection: any): string | undefined {
   }
 }
 
+const BIRTHDAY_COLLECTION_MESSAGE = 'The Birthdays calendar is managed in Settings and can\u2019t be cleared or deleted here.'
+
+/** A calendar with a readable Birthdays marker (active or retired). Only the explicit Birthdays setting writes to it. */
+function isMarkedBirthdayCalendar(collectionUid: string, accountEpoch: number, accountFingerprint: string | null): boolean {
+  const snapshot = useBirthdayMarkerStore.getState().snapshot
+  return selectManagedBirthdayCalendarIds(snapshot, accountEpoch, accountFingerprint).includes(collectionUid)
+    || selectRetiredBirthdayCalendarIds(snapshot, accountEpoch, accountFingerprint).includes(collectionUid)
+}
+
 function getCollectionAccessLevel(collection: any): number | undefined {
   return typeof collection?.accessLevel === 'number' ? collection.accessLevel : undefined
 }
@@ -2943,6 +2958,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       showErrorToast(`Only an admin of this shared ${collectionDisplayName(type)} can delete it.`)
       return false
     }
+    if (type === 'calendar' && isMarkedBirthdayCalendar(collectionUid, accountEpoch, accountFingerprint)) {
+      showErrorToast(BIRTHDAY_COLLECTION_MESSAGE)
+      return false
+    }
 
     try {
       const core = await import('@silentsuite/core')
@@ -3458,6 +3477,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     if (!isDomainLoadedForBulkMutation(domainLoadState, type)) {
       showErrorToast(incompleteLoadMessage())
       logger.warn(`[etebase-store] Refusing to clear ${type} collection before domain load completes`)
+      return 0
+    }
+    if (type === 'calendar' && isMarkedBirthdayCalendar(collectionUid, accountEpoch, accountFingerprint)) {
+      showErrorToast(BIRTHDAY_COLLECTION_MESSAGE)
       return 0
     }
     // Notes and contacts clear only proved, unprotected snapshot members (#744 §9).

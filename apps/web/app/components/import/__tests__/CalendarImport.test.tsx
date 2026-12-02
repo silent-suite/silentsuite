@@ -132,6 +132,24 @@ describe('C3a CalendarImport reports only acknowledged events and retries only t
       expect(account.batchCalls).toEqual([{ collectionUid: 'cal-work', summaries: ['Event one', 'Event two'], outcome: 'ok' }])
     })
 
+    it('does not offer or default to a retired Birthdays calendar either', async () => {
+      useCalendarListStore.setState({
+        calendars: [
+          { id: 'bday-old', name: 'Old Birthdays', color: '#f59e0b', visible: true },
+          { id: 'cal-work', name: 'Work', color: '#123456', visible: true },
+        ],
+        defaultCalendarId: 'bday-old',
+      })
+      const account = installCalendarAccount({ existing: [{ uid: 'bday-old', name: 'Old Birthdays' }, { uid: 'cal-work', name: 'Work' }] })
+      useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'c3a-calendar-import', activeIds: [], retiredIds: ['bday-old'] } })
+      await dropFiles([ics('Work', ['Event one', 'Event two'])])
+
+      expect(screen.queryByText('Old Birthdays')).toBeNull()
+      fireEvent.click(await screen.findByRole('button', { name: 'Import 2 events' }))
+      await waitFor(() => expect(onImportComplete).toHaveBeenCalledWith(2))
+      expect(account.batchCalls).toEqual([{ collectionUid: 'cal-work', summaries: ['Event one', 'Event two'], outcome: 'ok' }])
+    })
+
     it('with only a managed calendar, offers none, keeps “Create new”, and writes nothing into it', async () => {
       useCalendarListStore.setState({ calendars: [{ id: 'bday-1', name: 'Birthdays', color: '#f59e0b', visible: true }], defaultCalendarId: 'bday-1' })
       const account = installCalendarAccount({ existing: [{ uid: 'bday-1', name: 'Birthdays' }] })

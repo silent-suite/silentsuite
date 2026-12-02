@@ -11,7 +11,7 @@ import { createEventsServicePlugin } from '@schedule-x/events-service'
 import { createCurrentTimePlugin } from '@schedule-x/current-time'
 import { useTheme } from 'next-themes'
 import { useCalendarStore, type CalendarView } from '@/app/stores/use-calendar-store'
-import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
+import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
 import { isManagedBirthdayCalendar } from '@/app/lib/birthday-calendar/session'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
@@ -271,7 +271,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
   // Ref to prevent feedback loops between store↔Schedule-X sync
   const isSyncingToSxRef = useRef(false)
 
-  const calendars = useCalendarListStore((s) => s.calendars)
+  const calendars = useShownCalendars()
   const calendarColors = useMemo(() => {
     const map = new Map<string, string>()
     for (const cal of calendars) map.set(cal.id, cal.color)

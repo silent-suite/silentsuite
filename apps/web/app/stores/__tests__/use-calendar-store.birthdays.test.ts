@@ -67,3 +67,68 @@ describe('calendar store refuses user writes to a managed Birthdays calendar (#7
     expect(useCalendarStore.getState().events.find((event) => event.id === 'ev-1')?.title).toBe('Dinner')
   })
 })
+
+describe('read-only Birthdays calendars: legacy records, recurring scopes, retired calendars', () => {
+  const legacy = { ...ordinary, id: 'legacy-1', uid: 'hand-added', title: 'Hand-added', calendarId: 'bday-1' }
+  const retiredItem = { ...ordinary, id: 'old-1', uid: 'old-hand-added', title: 'Old', calendarId: 'bday-old' }
+  let createItem: ReturnType<typeof vi.fn>
+  let updateItem: ReturnType<typeof vi.fn>
+  let deleteItem: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    createItem = vi.fn(async () => 'remote-1')
+    updateItem = vi.fn(async () => 'remote')
+    deleteItem = vi.fn(async () => 'remote')
+    useEtebaseStore.setState({ account: {}, accountFingerprint: 'fp-a', createItem, updateItem, deleteItem } as never)
+    useAuthStore.setState({ canWrite: () => true } as never)
+    useCalendarListStore.setState({
+      calendars: [
+        { id: 'bday-old', name: 'Birthdays', color: '#f59e0b', visible: true },
+        { id: 'bday-1', name: 'Birthdays', color: '#f59e0b', visible: true },
+        // An ordinary calendar that happens to be named "Birthdays": no marker, so it is ordinary.
+        { id: 'cal-named', name: 'Birthdays', color: '#ef4444', visible: true },
+        { id: 'cal-1', name: 'Personal', color: '#10b981', visible: true },
+      ],
+      defaultCalendarId: 'bday-old',
+    })
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: ['bday-1'], retiredIds: ['bday-old'] } as never })
+    useCalendarStore.setState({ events: [ordinary, generated, legacy, retiredItem] as never })
+  })
+
+  it('refuses deleting a generated item and a hand-added record in the active calendar', async () => {
+    await expect(useCalendarStore.getState().deleteEvent('gen-1')).rejects.toThrow(/birthdays/i)
+    await expect(useCalendarStore.getState().deleteEvent('legacy-1')).rejects.toThrow(/birthdays/i)
+    await expect(useCalendarStore.getState().updateEvent('legacy-1', { title: 'Edited' })).rejects.toThrow(/birthdays/i)
+    await expect(useCalendarStore.getState().updateEvent('legacy-1', { calendarId: 'cal-1' })).rejects.toThrow(/birthdays/i)
+    expect(deleteItem).not.toHaveBeenCalled()
+    expect(updateItem).not.toHaveBeenCalled()
+  })
+
+  it('refuses recurring edits and deletes (a drag or resize goes through these) on a generated birthday', async () => {
+    const when = new Date(2027, 2, 15)
+    await expect(useCalendarStore.getState().updateRecurringEvent('gen-1', { startDate: new Date(2027, 2, 16) }, 'this', when)).rejects.toThrow(/birthdays/i)
+    await expect(useCalendarStore.getState().deleteRecurringEvent('gen-1', 'all', when)).rejects.toThrow(/birthdays/i)
+    expect(updateItem).not.toHaveBeenCalled()
+    expect(deleteItem).not.toHaveBeenCalled()
+  })
+
+  it('refuses every write to a retired Birthdays calendar, including moving an event into it', async () => {
+    const { id: _id, uid: _uid, created_at: _c, updated_at: _u, ...input } = ordinary
+    await expect(useCalendarStore.getState().createEvent({ ...input, calendarId: 'bday-old' } as never)).rejects.toThrow(/birthdays/i)
+    await expect(useCalendarStore.getState().updateEvent('old-1', { title: 'Edited' })).rejects.toThrow(/birthdays/i)
+    await expect(useCalendarStore.getState().updateEvent('ev-1', { calendarId: 'bday-old' })).rejects.toThrow(/birthdays/i)
+    await expect(useCalendarStore.getState().deleteEvent('old-1')).rejects.toThrow(/birthdays/i)
+    await expect(useCalendarStore.getState().importEvents([{ ...input, calendarId: 'bday-old' }] as never)).rejects.toThrow(/birthdays/i)
+    expect(createItem).not.toHaveBeenCalled()
+    expect(updateItem).not.toHaveBeenCalled()
+    expect(deleteItem).not.toHaveBeenCalled()
+  })
+
+  it('a hidden saved default falls back to the first shown ordinary calendar; an ordinary "Birthdays" calendar is writable', async () => {
+    const { id: _id, uid: _uid, created_at: _c, updated_at: _u, calendarId: _cal, ...input } = ordinary
+    const created = await useCalendarStore.getState().createEvent(input as never)
+    expect(created.calendarId).toBe('cal-named')
+    await useCalendarStore.getState().updateEvent('ev-1', { calendarId: 'cal-named' })
+    expect(useCalendarStore.getState().events.find((event) => event.id === 'ev-1')?.calendarId).toBe('cal-named')
+  })
+})

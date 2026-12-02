@@ -57,6 +57,25 @@ describe('CalendarListPanel Birthdays control (#738)', () => {
     expect(Object.values(toastMock).every((mock) => mock.mock.calls.length === 0)).toBe(true)
   })
 
+  it('does not list a retired Birthdays calendar; an ordinary calendar named "Birthdays" stays', () => {
+    setup({ active: [], own: [] })
+    useCalendarListStore.setState({
+      calendars: [
+        { id: 'cal-1', name: 'Personal', color: '#10b981', visible: true },
+        { id: 'bday-old', name: 'Old Birthdays', color: '#f59e0b', visible: true },
+        { id: 'cal-named', name: 'Birthdays', color: '#ef4444', visible: true },
+      ],
+    })
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: [], retiredIds: ['bday-old'] } })
+    render(<CalendarListPanel />)
+    expect(screen.queryByText('Old Birthdays')).toBeNull()
+    expect(screen.getByText('Birthdays')).toBeTruthy()
+    expect(screen.getByText('Personal')).toBeTruthy()
+    // The calendar is only hidden: nothing was written.
+    expect(useEtebaseStore.getState().deleteCollection).not.toHaveBeenCalled()
+    expect(useEtebaseStore.getState().updateCollectionMeta).not.toHaveBeenCalled()
+  })
+
   it('hiding the Birthdays calendar only changes visibility', () => {
     setup({ active: ['bday-1'], own: ['bday-1'] })
     render(<CalendarListPanel />)

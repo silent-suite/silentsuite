@@ -15,7 +15,7 @@ import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-store'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
-import { selectManagedBirthdayCalendarIds, useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
+import { selectManagedBirthdayCalendarIds, selectRetiredBirthdayCalendarIds, useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
 import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard, isOfflineQueueBoundaryCancellation } from '@/app/lib/offline-queue-account'
 
 type CalendarView = 'week' | 'month'
@@ -334,14 +334,24 @@ function managedCalendarIds(): readonly string[] {
     useBirthdayMarkerStore.getState().snapshot, getAccountEpoch(), useEtebaseStore.getState().accountFingerprint)
 }
 
+/** The current account's retired Birthdays calendars: hidden everywhere and never user-written. */
+function retiredCalendarIds(): readonly string[] {
+  return selectRetiredBirthdayCalendarIds(
+    useBirthdayMarkerStore.getState().snapshot, getAccountEpoch(), useEtebaseStore.getState().accountFingerprint)
+}
+
 function assertUserWritableCalendar(calendarId: string | null | undefined): void {
-  if (calendarId && managedCalendarIds().includes(calendarId)) throw new Error(MANAGED_CALENDAR_MESSAGE)
+  if (calendarId && (managedCalendarIds().includes(calendarId) || retiredCalendarIds().includes(calendarId))) {
+    throw new Error(MANAGED_CALENDAR_MESSAGE)
+  }
 }
 
 function defaultCalendarId(): string {
   const { calendars, defaultCalendarId } = useCalendarListStore.getState()
   const managed = managedCalendarIds()
-  const writable = calendars.filter((calendar) => !managed.includes(calendar.id))
+  const hidden = retiredCalendarIds()
+  // A hidden or managed saved default falls back to the first shown ordinary calendar.
+  const writable = calendars.filter((calendar) => !managed.includes(calendar.id) && !hidden.includes(calendar.id))
   if (writable.some((calendar) => calendar.id === defaultCalendarId)) return defaultCalendarId
   // Calendars exist but every one is managed: there is no ordinary target, so refuse rather
   // than fall back to a phantom id.

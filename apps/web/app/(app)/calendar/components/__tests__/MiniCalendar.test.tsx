@@ -1,6 +1,9 @@
 import { render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MiniCalendar } from '../MiniCalendar'
+import { getAccountEpoch } from '@/app/lib/account-epoch'
+import { useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
+import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 
 const storeMock = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -152,6 +155,21 @@ describe('MiniCalendar event dots', () => {
     render(<MiniCalendar />)
 
     expect(dotsFor('Thursday, May 7, 2026')).toHaveLength(0)
+  })
+
+  it('does not show dots for a retired Birthdays calendar', () => {
+    useEtebaseStore.setState({ accountFingerprint: 'fp-a' } as never)
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: [], retiredIds: ['red-cal'] } })
+    storeMock.calendarState.events = [
+      makeEvent({ id: 'old-birthday', calendarId: 'red-cal', startDate: new Date(2026, 4, 7, 9), endDate: new Date(2026, 4, 7, 10) }),
+      makeEvent({ id: 'green', calendarId: 'green-cal', startDate: new Date(2026, 4, 8, 9), endDate: new Date(2026, 4, 8, 10) }),
+    ]
+
+    render(<MiniCalendar />)
+
+    expect(dotsFor('Thursday, May 7, 2026')).toHaveLength(0)
+    expect(dotsFor('Friday, May 8, 2026')).toHaveLength(1)
+    useBirthdayMarkerStore.setState({ snapshot: null })
   })
 
   it('shows dots for unassigned default-calendar events when real calendars exist', () => {

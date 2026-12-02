@@ -15,6 +15,7 @@ import type { GoogleCalendarImport } from '@/app/lib/google-import/importer'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { DEFAULT_CALENDAR_COLORS, useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
+import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import type { ImportIncompleteError } from '@/app/lib/import-outcome'
 
@@ -166,7 +167,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
   const [importedCount, setImportedCount] = useState<number | null>(null)
   const [openAccordion, setOpenAccordion] = useState<string | null>(null)
   const importEvents = useCalendarStore((s) => s.importEvents)
-  const listedCalendars = useCalendarListStore((s) => s.calendars)
+  const listedCalendars = useShownCalendars()
   const managedCalendarIds = useManagedBirthdayCalendarIds()
   // A managed Birthdays calendar is generated from contacts and is never an import target.
   const calendars = useMemo(

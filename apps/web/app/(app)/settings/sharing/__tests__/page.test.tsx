@@ -305,6 +305,22 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
       expect(screen.getByText(/birthdays calendar is generated from your contacts and can’t be shared/i)).toBeInTheDocument()
     })
 
+    it('lists no card for a retired Birthdays calendar; an ordinary calendar named "Birthdays" stays shareable', () => {
+      const sdk = createSdkAccount('account-1')
+      const collections = emptyCollections()
+      collections.calendar = [
+        { uid: 'cal-named', accessLevel: 1, getMeta: () => ({ name: 'Birthdays' }) },
+        { uid: 'bday-old', accessLevel: 1, getMeta: () => ({ name: 'Old Birthdays' }) },
+      ]
+      useEtebaseStore.setState({ account: sdk.account as any, collections: collections as any, accountFingerprint: 'account-1-fp', reconcileCollections: vi.fn(async () => {}) })
+      useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: [], retiredIds: ['bday-old'] } })
+      renderWithIntl(<SharingSettingsPage />)
+
+      expect(screen.queryByText('Old Birthdays')).toBeNull()
+      expect(screen.getByText('Birthdays')).toBeInTheDocument()
+      expect(screen.getAllByLabelText('Invite by username or email')).toHaveLength(1)
+    })
+
     it('sends nothing when the selected calendar becomes managed while its recipient key is fetched', async () => {
       let release!: (value: unknown) => void
       const { invitationManager } = setupPage()
