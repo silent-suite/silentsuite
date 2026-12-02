@@ -31,6 +31,8 @@ describe('AppearanceSetting', () => {
     expect(radios.map((radio) => radio.getAttribute('value'))).toEqual(['emerald', 'cyan', 'blue', 'violet', 'pink', 'graphite'])
     expect(screen.getByRole('radio', { name: 'Emerald (original)' })).toBeChecked()
     expect(screen.getByRole('radiogroup', { name: 'Accent colour' })).toHaveAccessibleDescription(/in this browser only/)
+    // Keyboard focus uses the focus-ring role (3:1 or more on the card in every appearance).
+    for (const control of [contrast, ...radios]) expect(control.className).toContain('focus-visible:outline-[rgb(var(--focus-ring))]')
   })
 
   it('saves and applies each choice without changing the other', () => {

@@ -62,7 +62,7 @@ export function AppearanceSetting() {
             disabled={!loaded}
             onChange={() => choose({ increaseContrast: !appearance.increaseContrast })}
             aria-describedby="increase-contrast-description"
-            className="h-5 w-5 shrink-0 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500"
+            className="h-5 w-5 shrink-0 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[rgb(var(--focus-ring))]"
           />
         </div>
         <p id="increase-contrast-description" className="text-sm text-[rgb(var(--muted))]">{t('contrastDescription')}</p>
@@ -79,7 +79,7 @@ export function AppearanceSetting() {
                 checked={appearance.accent === accent}
                 disabled={!loaded}
                 onChange={() => choose({ accent })}
-                className="h-4 w-4 shrink-0 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500"
+                className="h-4 w-4 shrink-0 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[rgb(var(--focus-ring))]"
               />
               <span aria-hidden="true" className="h-5 w-5 shrink-0 rounded-full border border-[rgb(var(--border))]" style={{ backgroundColor: SWATCHES[accent] }} />
               <span>{t(`accents.${accent}`)}</span>
