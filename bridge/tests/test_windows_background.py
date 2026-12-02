@@ -154,7 +154,7 @@ def test_background_starts_windowless_detached_copy_and_returns(bg, capsys):
     assert "tray icon" not in out
 
 
-def test_background_keeps_an_explicit_log_file_and_passes_no_tray(bg, monkeypatch):
+def test_background_keeps_an_explicit_log_file_and_passes_no_tray(bg, monkeypatch, capsys):
     monkeypatch.setenv("SILENTSUITE_LOG_FILE", "D:\\logs\\bridge.log")
     monkeypatch.setattr(sys, "argv", ["silentsuite-bridge", "--background", "--no-tray"])
     popen = FakePopen()
@@ -163,6 +163,7 @@ def test_background_keeps_an_explicit_log_file_and_passes_no_tray(bg, monkeypatc
 
     args, _flags, kwargs = popen.calls[0]
     assert args == BINARY + [wb.CHILD_FLAG, "--no-tray"]
+    assert f"fallback: {bg / 'bridge.log'}" in capsys.readouterr().out
     assert kwargs["env"]["SILENTSUITE_LOG_FILE"] == "D:\\logs\\bridge.log"
 
 
