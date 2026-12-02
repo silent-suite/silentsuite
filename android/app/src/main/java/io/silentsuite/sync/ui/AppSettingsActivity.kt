@@ -49,6 +49,7 @@ import io.silentsuite.sync.ui.setup.ExactAccountRouting
 import io.silentsuite.sync.ui.webapp.WebCalendar
 import io.silentsuite.sync.ui.webapp.WebCalendarProfileState
 import io.silentsuite.sync.ui.webapp.WebCalendarPrompts
+import io.silentsuite.sync.ui.webapp.WebHome
 import io.silentsuite.sync.ui.webapp.offer
 import io.silentsuite.sync.ui.webapp.sameAccount
 import io.silentsuite.sync.utils.HintManager
@@ -597,6 +598,20 @@ class AppSettingsActivity : BaseActivity() {
                     (availability == WebCalendar.Availability.AVAILABLE || it.owner == row &&
                         availability != WebCalendar.Availability.HOSTED_ACCOUNT_REQUIRED)
             }
+            requirePreference<SwitchPreferenceCompat>("web_home_enabled").apply {
+                isVisible = buildCanOpen && row != null && (WebHome.eligible(row) || WebHome.choice(host, row) == true)
+                isChecked = row != null && WebHome.choice(host, row) == true
+                setOnPreferenceChangeListener { _, value ->
+                    val exact = webCalendarRow() ?: return@setOnPreferenceChangeListener false
+                    if (WebHome.setChoice(host, exact, value == true)) {
+                        renderWebCalendarSettings()
+                        true
+                    } else {
+                        WebCalendarPrompts.changed(host)
+                        false
+                    }
+                }
+            }
             val enabled = row != null && calendar.enabledProfile(row, bundle) != null
             requirePreference<SwitchPreferenceCompat>("web_calendar_enabled").apply {
                 isVisible = buildCanOpen
@@ -679,6 +694,7 @@ class AppSettingsActivity : BaseActivity() {
 
         private fun setupSync() {
             val settings = host.selectedAccount?.let { accountSettings() }
+            renderManagedSyncSettings()
             val interval = requirePreference<ListPreference>("sync_interval")
             if (settings == null) {
                 interval.isEnabled = false
@@ -762,6 +778,65 @@ class AppSettingsActivity : BaseActivity() {
                     Snackbar.make(requireView(), R.string.app_settings_prefer_tasksorg_snack, Snackbar.LENGTH_LONG).show()
                     true
                 }
+            }
+        }
+
+        private fun renderManagedSyncSettings() {
+            val category = requirePreference<PreferenceCategory>("managed_sync_modes")
+            category.removeAll()
+            val account = exactSelectedAccount()
+            val creationId = host.selectedCreationId
+            val policy = SystemSyncPolicy(requireContext())
+            val snapshot = if (account != null && creationId != null) policy.read(account, creationId) else null
+            category.isVisible = account != null && snapshot != null && (!snapshot.readable || policy.hasManagedModes(account))
+            if (!category.isVisible || account == null || creationId == null || snapshot == null) return
+            if (!snapshot.readable) {
+                category.addPreference(Preference(requireContext()).apply {
+                    setTitle(R.string.web_home_reset_sync_modes)
+                    setOnPreferenceClickListener {
+                        MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.web_home_reset_sync_modes)
+                            .setMessage(getString(R.string.web_settings_account_scope, account.name) + "\n\n" +
+                                getString(R.string.web_home_reset_sync_modes_message))
+                            .setPositiveButton(android.R.string.ok) { _, _ ->
+                                if (exactSelectedAccount() == account) {
+                                    policy.resetUnreadable(account, creationId)
+                                    renderManagedSyncSettings()
+                                }
+                            }.setNegativeButton(android.R.string.cancel, null).show()
+                        true
+                    }
+                })
+                return
+            }
+            for ((type, state) in snapshot.types) {
+                val title = when (type) {
+                    SystemSyncPolicy.Type.CALENDAR -> R.string.settings_caldav
+                    SystemSyncPolicy.Type.CONTACTS -> R.string.settings_carddav
+                    SystemSyncPolicy.Type.TASKS -> R.string.settings_taskdav
+                }
+                category.addPreference(Preference(requireContext()).apply {
+                    setTitle(title)
+                    setSummary(if (state.waiting) R.string.web_home_sync_change_waiting else when (state.mode) {
+                        SystemSyncPolicy.Mode.BOTH -> R.string.web_home_mode_both
+                        SystemSyncPolicy.Mode.ANDROID_ONLY -> R.string.web_home_mode_android_only
+                        SystemSyncPolicy.Mode.WEB_ONLY -> R.string.web_home_mode_web_only
+                    })
+                    isSelectable = !state.mode.allowsAndroid
+                    setOnPreferenceClickListener {
+                        MaterialAlertDialogBuilder(requireContext()).setTitle(title)
+                            .setMessage(getString(R.string.web_settings_account_scope, account.name) + "\n\n" +
+                                getString(R.string.web_settings_sync_both))
+                            .setPositiveButton(android.R.string.ok) { _, _ ->
+                                if (exactSelectedAccount() == account) viewLifecycleOwner.lifecycleScope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        policy.setMode(account, creationId, type, SystemSyncPolicy.Mode.BOTH)
+                                    }
+                                    if (exactSelectedAccount() == account) renderManagedSyncSettings()
+                                }
+                            }.setNegativeButton(android.R.string.cancel, null).show()
+                        true
+                    }
+                })
             }
         }
 

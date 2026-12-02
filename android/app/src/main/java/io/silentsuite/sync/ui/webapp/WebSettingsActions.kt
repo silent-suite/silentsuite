@@ -99,9 +99,13 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
         try {
             val prefs = AppPreferences(activity)
             when (request.operation) {
-                WebSettingsProtocol.Operation.readPresentation -> complete(JSONObject()
-                    .put("calendar", true).put("tasks", true).put("contacts", true)
-                    .put("notesEditor", "native"), null)
+                WebSettingsProtocol.Operation.readPresentation -> {
+                    val types = checkNotNull(SystemSyncPolicy(activity).read(account, row.creationId)).types
+                    complete(JSONObject().apply {
+                        types.forEach { (type, state) -> put(type.name.lowercase(), state.mode.visible) }
+                        put("notesEditor", "native")
+                    }, null)
+                }
                 WebSettingsProtocol.Operation.readDeviceSettings -> complete(deviceSnapshot(prefs), null)
                 WebSettingsProtocol.Operation.readAccountSettings -> {
                     activity.lifecycleScope.launch {
@@ -130,7 +134,15 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                         open(Intent(Intent.ACTION_VIEW, Uri.parse(BillingManager.BILLING_MANAGE_URL))
                             .addCategory(Intent.CATEGORY_BROWSABLE))
                     }
-                WebSettingsProtocol.Operation.setUseWebHome, // D persists explicit home choice.
+                WebSettingsProtocol.Operation.setUseWebHome -> {
+                    if (WebHome.choice(activity, row) == request.enabled) done()
+                    else confirm(R.string.web_home_preference, activity.getString(R.string.web_settings_account_scope, row.name) +
+                        "\n\n" + activity.getString(if (request.enabled) R.string.web_home_preference_summary else R.string.web_home_keep_android)) {
+                        val saved = WebHome.setChoice(activity, row, request.enabled)
+                        if (saved && !request.enabled && allowed()) activity.openNativeDashboard(row, leaveWeb = true)
+                        saved
+                    }
+                }
                 WebSettingsProtocol.Operation.beginNotesHandoff, WebSettingsProtocol.Operation.settleWebNotesHandoff -> unavailable() // E.
                 WebSettingsProtocol.Operation.setSystemSync -> {
                     val type = SystemSyncPolicy.Type.entries.single { it.name.lowercase() == request.string("type") }
@@ -391,11 +403,15 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
         val policy = SystemSyncPolicy(activity)
         val sync = checkNotNull(policy.read(account, row.creationId))
         val notes = AccountSettings.notesNetworkSettings(manager, account)
+        // This is the native row/profile match. The web session checks its own authenticated identity.
+        val bound = activity.matchesBoundRow(row)
+        val active = bound && WebCalendar.get().enabledProfile(row) != null
         fun NotesNetworkPolicy.Allowed.wire() = if (this == NotesNetworkPolicy.Allowed.WIFI_ONLY) "wifiOnly" else "any"
         val states = JSONObject()
         sync.types.forEach { (type, state) ->
             states.put(type.name.lowercase(), JSONObject().put("mode", state.mode.wireName())
                 .put("availability", when {
+                    !sync.readable -> "unavailable"
                     state.waiting -> "waiting"
                     !state.mode.allowsAndroid || !state.providerAvailable -> "unavailable"
                     !state.permissionGranted -> "permissionRequired"
@@ -407,9 +423,9 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
         val interval = if (policy.hasManagedModes(account)) sync.interval else integrations.values.filterNotNull()
             .firstNotNullOfOrNull { settings.getSyncInterval(it.authority) }
         return JSONObject()
-            .put("matchesBoundAccount", true)
-            .put("useWebHome", false)
-            .put("activeConsent", true)
+            .put("matchesBoundAccount", bound)
+            .put("useWebHome", WebHome.choice(activity, row) == true)
+            .put("activeConsent", active)
             .put("hasEarlierWebData", records.any { it.state == WebCalendarProfileState.KEPT && it.sameAccount(row) })
             .put("notesEditor", "native")
             .put("notesEnabled", AccountSettings.notesEnabled(manager, account))
@@ -422,9 +438,9 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
             .put("syncInterval", interval?.takeIf { it in WebSettingsProtocol.intervals } ?: AccountSettings.SYNC_INTERVAL_MANUALLY)
             .put("syncWifiOnly", settings.syncWifiOnly)
             .put("hasLegacyWifiNetwork", settings.syncWifiOnlySSID != null)
-            .put("canRecoverDeletedContacts", true)
+            .put("canRecoverDeletedContacts", bound && !settings.etebaseSession.isNullOrBlank())
             .put("hasUnsyncedNotes", hasUnsyncedNotes)
-            .put("canRemoveAccount", true)
+            .put("canRemoveAccount", active && records.any { it.owner == row && it.live })
     }
 
     private data class Integration(val authority: String, val permissions: List<String>, val title: Int)

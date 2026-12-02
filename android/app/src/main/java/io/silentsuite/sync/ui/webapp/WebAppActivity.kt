@@ -31,7 +31,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.FrameLayout
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -375,6 +374,10 @@ class WebAppActivity : BaseActivity() {
         startActivity(AccountActivity.newIntent(this, Account(row.name, row.type), row.creationId))
         if (leaveWeb) closeProfile()
     }
+
+    internal fun matchesBoundRow(row: ExactAccountIdentity) =
+        boundRow == row && webView != null && !isFinishing && !isDestroyed &&
+            WebCalendar.get().current(row) && WebCalendar.get().enabledProfile(row)?.name == boundProfile
 
     private fun dispatchPermission(action: NotificationPermissionFlow.Action) {
         val row = boundRow ?: return

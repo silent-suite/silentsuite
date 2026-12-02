@@ -139,6 +139,10 @@ internal class WebSettingsChannel(
         val (id, request) = raw?.let(WebSettingsProtocol::decode) ?: return
         val document = committed
         val settingsOnly = request?.operation != Operation.readPresentation
+        if (document != null && loads.get() == document.load && isShippedPage(view.url, protectedPaths) && !currentRow()) {
+            send(reply, id, error = Error.STALE)
+            return
+        }
         if (document == null || !admitted(document, settingsOnly)) {
             send(reply, id, error = Error.UNAVAILABLE)
             return

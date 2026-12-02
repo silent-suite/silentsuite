@@ -23,6 +23,7 @@ import { TrialStatusLink } from '@/app/components/trial-status-link'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { androidPageDomain, useAndroidPresentation } from '@/app/lib/android-presentation'
 import { androidNavItems, browserDataNavItems, isAndroidNavItemActive } from './navigation-items'
 
 export function Sidebar() {
@@ -33,7 +34,11 @@ export function Sidebar() {
   const isAdmin = useAuthStore((s) => s.user?.isAdmin) || isSelfHosted
   const preferenceStatus = usePreferencesSyncStore((state) => state.status)
   const preferencesTerminal = preferenceStatus === 'ready' || preferenceStatus === 'unavailable' || preferenceStatus === 'failed'
-  const navItems = isAndroidBundle ? androidNavItems : browserDataNavItems.filter(({ href }) => href !== '/notes' || notesEnabled)
+  const presentation = useAndroidPresentation()
+  const navItems = isAndroidBundle ? androidNavItems.filter(({ href }) => {
+    const domain = androidPageDomain(href)
+    return !domain || presentation[domain]
+  }) : browserDataNavItems.filter(({ href }) => href !== '/notes' || notesEnabled)
 
   useEffect(() => {
     initializeSidebar()
@@ -60,7 +65,7 @@ export function Sidebar() {
       {/* Mini calendar (always visible) + context-aware list panel */}
       {isExpanded && (
         <div className="border-t border-b border-[rgb(var(--border))]">
-          {preferencesTerminal && <MiniCalendar />}
+          {preferencesTerminal && presentation.calendar && <MiniCalendar />}
           {pathname.startsWith('/calendar') && <CalendarListPanel />}
           {pathname.startsWith('/tasks') && <TaskListPanel />}
           {notesEnabled && pathname.startsWith('/notes') && <NotebookListPanel />}
