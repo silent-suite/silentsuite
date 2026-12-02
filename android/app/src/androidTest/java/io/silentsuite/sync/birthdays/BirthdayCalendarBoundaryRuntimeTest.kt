@@ -44,6 +44,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -322,6 +323,65 @@ class BirthdayCalendarBoundaryRuntimeTest {
         assertEquals(listOf(username to CollectionAccessLevel.Admin), members.data.map { it.username to it.accessLevel })
     }
 
+
+    // ---- (f) the active Birthdays calendar presents contact birthdays only ----
+
+    /**
+     * An item that is not a generated birthday (a legacy record stored in the active calendar) gets no local row; the
+     * generated birthday does. The server keeps both, and nothing is sent.
+     */
+    @Test fun anActiveBirthdaysCalendarDownloadsOnlyGeneratedBirthdays() {
+        val account = newAccount("gen-bday-generated-only")
+        val calendar = uploadCalendar("Birthdays", MARKER_ACTIVE)
+        val generated = uploadEvent(calendar, EVENT_UID, SUMMARY)
+        val legacy = uploadEvent(calendar, LEGACY_EVENT_UID, LEGACY_SUMMARY)
+        val since = fake.requests.size
+        val local = syncedLocal(account, "gen-bday-generated-only", calendar)
+
+        assertEquals("FEATURE: the generated birthday is in the provider", SUMMARY, eventRow(account, local, generated)?.title)
+        assertNull("FEATURE: the legacy item gets no local row", eventRow(account, local, legacy))
+        assertEquals("FEATURE: the provider holds only the generated birthday", 1, allRows(account, local).size)
+        assertEquals("nothing is sent", emptyList<String>(), uploadsTo(calendar.uid, since))
+        assertEquals("the server keeps both items", setOf(generated, legacy), fake.itemUids(calendar.uid).toSet())
+        assertTrue("the server keeps the legacy bytes", serverEvent(calendar, legacy).contains("SUMMARY:$LEGACY_SUMMARY"))
+    }
+
+    /**
+     * A calendar the phone synced while it was ordinary becomes the active Birthdays calendar: the local copy of its
+     * legacy item is removed on the next sync, though the item itself is unchanged; the server keeps it.
+     */
+    @Test fun anExistingLocalCopyOfALegacyItemIsRemovedWhenTheCalendarIsTheActiveBirthdaysCalendar() {
+        val account = newAccount("gen-bday-legacy-row")
+        val calendar = uploadCalendar("Birthdays", "")
+        val generated = uploadEvent(calendar, EVENT_UID, SUMMARY)
+        val legacy = uploadEvent(calendar, LEGACY_EVENT_UID, LEGACY_SUMMARY)
+        val local = syncedLocal(account, "gen-bday-legacy-row", calendar)
+        assertNotNull("PREREQUISITE: the legacy item has a local row", eventRow(account, local, legacy))
+
+        markElsewhere(calendar.uid, MARKER_ACTIVE)
+        refresh(account, "gen-bday-legacy-row")
+        val since = fake.requests.size
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(account, local))
+
+        assertNull("FEATURE: the legacy item's local row is removed", eventRow(account, local, legacy))
+        assertEquals("FEATURE: the generated birthday stays", SUMMARY, eventRow(account, local, generated)?.title)
+        assertEquals("nothing is sent", emptyList<String>(), uploadsTo(calendar.uid, since))
+        assertEquals("the server keeps both items", setOf(generated, legacy), fake.itemUids(calendar.uid).toSet())
+        assertFalse("the legacy item is not deleted on the server", server.collectionManager.getItemManager(calendar).fetch(legacy).isDeleted)
+    }
+
+    /** CONTROL: an ordinary calendar, also one named "Birthdays", keeps every item whatever its UID. */
+    @Test fun anOrdinaryCalendarNamedBirthdaysKeepsEveryItem() {
+        val account = newAccount("gen-bday-ordinary-items")
+        val calendar = uploadCalendar("Birthdays", "")
+        val generated = uploadEvent(calendar, EVENT_UID, SUMMARY)
+        val legacy = uploadEvent(calendar, LEGACY_EVENT_UID, LEGACY_SUMMARY)
+        val local = syncedLocal(account, "gen-bday-ordinary-items", calendar)
+        assertEquals(SUMMARY, eventRow(account, local, generated)?.title)
+        assertEquals(LEGACY_SUMMARY, eventRow(account, local, legacy)?.title)
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(account, local))
+        assertEquals("both rows stay after a second sync", 2, allRows(account, local).size)
+    }
 
     // ---- (e) a retired Birthdays calendar on the phone: never synced, read-only and hidden, nothing removed ----
 
@@ -766,6 +826,9 @@ class BirthdayCalendarBoundaryRuntimeTest {
         private const val SUMMARY = "🎂 Ada Lovelace"
         private const val OTHER_SUMMARY = "🎂 Lee"
         private const val EDITED = "Edited by a calendar app"
+        /** A record that is not a generated birthday, as an earlier client could store in the calendar. */
+        private const val LEGACY_EVENT_UID = "legacy-dentist-1"
+        private const val LEGACY_SUMMARY = "Dentist"
 
         /** Two yearly instances of the fixture series (10 December 1973 and 1974, UTC midnight). */
         private const val FIRST_INSTANCE = 124_329_600_000L

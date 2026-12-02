@@ -243,6 +243,35 @@ class LocalCalendar private constructor(
     override fun findByFilename(filename: String): LocalEvent?
         = queryEvents(Events._SYNC_ID + " =? ", arrayOf(filename)).firstOrNull()
 
+    /**
+     * Removes this calendar's events whose UID is not the generated birthday form, with their exception
+     * rows, for the active Birthdays calendar, which presents contact birthdays only. Its local changes
+     * are never uploaded and the server keeps every item, so nothing is lost. Returns how many were removed.
+     */
+    @Throws(CalendarStorageException::class)
+    fun removeNonGeneratedEvents(): Int {
+        val ids = try {
+            provider.query(syncAdapterURI(Events.CONTENT_URI), arrayOf(Events._ID, COLUMN_UID),
+                    "${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_ID} IS NULL", arrayOf(id.toString()), null)?.use { cursor ->
+                val found = mutableListOf<Long>()
+                while (cursor.moveToNext())
+                    if (!BirthdayCalendar.isGeneratedUid(cursor.getString(1)))
+                        found += cursor.getLong(0)
+                found
+            } ?: throw CalendarStorageException("Couldn't read the calendar's events")
+        } catch (e: RemoteException) {
+            throw CalendarStorageException("Couldn't read the calendar's events", e)
+        }
+        for (eventId in ids) {
+            val batch = BatchOperation(provider)
+            batch.enqueue(BatchOperation.CpoBuilder.newDelete(syncAdapterURI(Events.CONTENT_URI))
+                    .withSelection("${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_ID}=?", arrayOf(id.toString(), eventId.toString())))
+            batch.enqueue(BatchOperation.CpoBuilder.newDelete(syncAdapterURI(ContentUris.withAppendedId(Events.CONTENT_URI, eventId))))
+            batch.commit()
+        }
+        return ids.size
+    }
+
     /** Only this calendar's exception rows: another calendar's, such as a retired one's, stay as they are. */
     fun processDirtyExceptions() {
         // process deleted exceptions

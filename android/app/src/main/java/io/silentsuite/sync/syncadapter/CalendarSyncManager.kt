@@ -76,6 +76,13 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         }
         birthdaysActive = marker == BirthdayCalendar.MarkerState.ACTIVE
         localCalendar().updateAccessLevel(cachedCollection.col.accessLevel, birthdaysActive)
+        // The active Birthdays calendar presents contact birthdays only: a local copy of anything else
+        // stored in it (an older build downloaded every item) is removed. The server keeps its bytes.
+        if (birthdaysActive) {
+            val removed = localCalendar().removeNonGeneratedEvents()
+            if (removed > 0)
+                Logger.log.info("Removed $removed non-birthday events from the active Birthdays calendar")
+        }
         if (birthdaysActive)
             Logger.log.info("Active Birthdays calendar: local changes are restored from the server, never uploaded")
 
@@ -173,6 +180,14 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
             }
 
             val event = events[0]
+            if (birthdaysActive && !BirthdayCalendar.isGeneratedUid(event.uid)) {
+                // Only generated birthdays are shown in the active Birthdays calendar; the item stays on the server.
+                if (local != null) {
+                    Logger.log.info("Removing a non-birthday event from the active Birthdays calendar")
+                    local.delete()
+                }
+                return
+            }
             processEvent(item, event, local)
         } else {
             if (local != null) {

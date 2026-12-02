@@ -37,6 +37,25 @@ class BirthdayCollectionActionsTest {
         assertNull(BirthdayCollections.marker { throw EtebaseException("unreadable") })
     }
 
+    @Test fun onlyTheGeneratedBirthdayUidFormCountsAsGenerated() {
+        assertTrue(BirthdayCalendar.isGeneratedUid(BirthdayCalendar.eventUid("book", "item")))
+        assertTrue(BirthdayCalendar.isGeneratedUid("ss-bday1-c8970a5b3457981540f4ee428f84a1f4"))
+        assertFalse(BirthdayCalendar.isGeneratedUid(null))
+        assertFalse(BirthdayCalendar.isGeneratedUid("legacy-dentist-1"))
+        assertFalse("uppercase hex is not the generated form", BirthdayCalendar.isGeneratedUid("ss-bday1-C8970A5B3457981540F4EE428F84A1F4"))
+        assertFalse("too short", BirthdayCalendar.isGeneratedUid("ss-bday1-c8970a5b"))
+        assertFalse("nothing around it", BirthdayCalendar.isGeneratedUid(" ss-bday1-c8970a5b3457981540f4ee428f84a1f4"))
+    }
+
+    @Test fun theActiveCalendarSyncKeepsOnlyGeneratedBirthdaysLocally() {
+        val manager = source("syncadapter/CalendarSyncManager.kt")
+        val prepare = manager.substringAfter("override fun prepare()").substringBefore("override fun discardsLocalChanges")
+        assertTrue("existing non-birthday rows go before any local change is read",
+            prepare.contains("if (birthdaysActive) {") && prepare.contains("removeNonGeneratedEvents()"))
+        val process = manager.substringAfter("override fun processItem(item: Item)").substringBefore("override fun prepareLocal()")
+        assertTrue("a non-birthday item gets no row", process.indexOf("isGeneratedUid(event.uid)") in 0 until process.indexOf("processEvent(item, event, local)"))
+    }
+
     @Test fun eachWholeCalendarActionIsHiddenAndRefused() {
         val view = source("ui/etebase/ViewCollectionFragment.kt")
         assertTrue(view.contains("menu.findItem(R.id.on_edit)?.isVisible = calendar == LoadedCalendar.ORDINARY"))
