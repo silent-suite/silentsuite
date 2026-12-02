@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
+import { discardLinkedItem, useLinkedItemSelection } from '@/app/hooks/use-linked-item-selection'
+import { NoteContactLinks } from './NoteContactLinks'
 import { useDomainInitializing } from '@/app/hooks/use-domain-initializing'
 import { useEtebaseStore, type SealedEditingBase } from '@/app/stores/use-etebase-store'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
@@ -739,6 +741,7 @@ function NoteEditor({ note, canWrite, moveRunning, notebooks, offlineNoticeId, a
           )}
         </div>
       </div>
+      <NoteContactLinks noteId={note.id} disabled={moving || moveRunning || copy === 'running'} />
       {/* Always rendered, so screen readers announce the notice when it appears. */}
       <div aria-live="polite" data-testid="note-notice">
       {(refusal || copy !== 'idle') && (
@@ -814,6 +817,9 @@ export default function NotesPage() {
   const t = useTranslations('Notes')
   const enabled = useNotesEnabled()
   const fingerprint = useEtebaseStore((state) => state.accountFingerprint)
+  useEffect(() => {
+    if (!enabled) discardLinkedItem('notes')
+  }, [enabled])
   if (!enabled) {
     return (
       <section className="mx-auto max-w-lg space-y-3 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-6">
@@ -823,16 +829,18 @@ export default function NotesPage() {
       </section>
     )
   }
-  return <NotesPageBody key={fingerprint} />
+  return <NotesPageBody key={fingerprint} fingerprint={fingerprint} />
 }
 
-function NotesPageBody() {
+function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   const t = useTranslations('Notes')
+  const linksT = useTranslations('NoteContactLinks')
   const collectionsT = useTranslations('Collections')
   const canWrite = useAuthStore((s) => s.canWrite())
   const notes = useNoteStore((s) => s.notes)
   // Cached notes paint while the domain is still unknown; they replace the skeleton.
-  const isLoading = useDomainInitializing('notes') && notes.length === 0
+  const initializing = useDomainInitializing('notes')
+  const isLoading = initializing && notes.length === 0
   const createNote = useNoteStore((s) => s.createNote)
   const deleteNote = useNoteStore((s) => s.deleteNote)
   const canWriteNote = useNoteStore((s) => s.canWriteNote)
@@ -850,7 +858,6 @@ function NotesPageBody() {
   const dateFormat = usePreferencesStore((s) => s.dateFormat)
   const timeFormat = usePreferencesStore((s) => s.timeFormat)
   const locale = useLocale()
-  const [selectedId, setSelectedId] = useState<string | null>(null)
   // Notes whose move is running. A move deletes the note it started from, so an
   // editor opened on such a note stays read-only until the move ends (#849).
   const [movingNoteIds, setMovingNoteIds] = useState<ReadonlySet<string>>(new Set())
@@ -891,6 +898,11 @@ function NotesPageBody() {
     ))
   }, [visibleNotes, filteredNotebook, query])
 
+  const navigableNotes = useMemo(() => visibleNotes.filter((note) => (
+    note.notebookId && notebookById.get(note.notebookId)?.visible
+  )), [visibleNotes, notebookById])
+  const showUnavailableNote = useCallback(() => showErrorToast(linksT('openNoteFailed')), [linksT])
+  const [selectedId, setSelectedId] = useLinkedItemSelection('notes', fingerprint, navigableNotes, initializing, showUnavailableNote)
   const selectedNote = visibleNotes.find((note) => note.id === selectedId) ?? null
   const canEditSelected = selectedNote !== null && canWriteNote(selectedNote)
   // Where New note puts a note: the filtered notebook, the starred default,
@@ -919,7 +931,7 @@ function NotesPageBody() {
   // copy, so handleMove can still follow it to the copy's id.
   useEffect(() => {
     if (selectedId && !movingNoteIds.has(selectedId) && !visibleNotes.some((note) => note.id === selectedId)) setSelectedId(null)
-  }, [selectedId, movingNoteIds, visibleNotes])
+  }, [selectedId, setSelectedId, movingNoteIds, visibleNotes])
 
   // Text whose save was refused before a reload comes back from its sealed record (#1113 D1).
   useEffect(() => {
@@ -954,7 +966,7 @@ function NotesPageBody() {
       createInFlight.current = false
       setCreating(false)
     }
-  }, [canCreateNote, createNote, newNoteTarget, t])
+  }, [canCreateNote, createNote, newNoteTarget, setSelectedId, t])
 
   // The moved note is a new Etebase item, so the selection follows its new id,
   // unless another note, or none, was opened while the move ran.
@@ -967,14 +979,14 @@ function NotesPageBody() {
     } finally {
       setMovingNoteIds((ids) => new Set([...ids].filter((id) => id !== noteId)))
     }
-  }, [moveNote])
+  }, [moveNote, setSelectedId])
 
   // The copy opens in place of its source, unless another note, or none, was opened meanwhile.
   const handleCopied = useCallback((sourceId: string, copyId: string) => {
     setNewNoteId(null)
     setCopiedNoteId(copyId)
     setSelectedId((current) => (current === sourceId ? copyId : current))
-  }, [])
+  }, [setSelectedId])
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
