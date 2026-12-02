@@ -11,6 +11,7 @@ import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
 import { requestNoteContactLinkRefresh } from '@/app/lib/note-contact-links/trigger'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { allowsAndroidQueueReplay, isAndroidBundle } from '@/app/lib/android-bundle'
 
 async function captureQueueGuard(): Promise<OfflineQueueAccountGuard> {
@@ -148,6 +149,8 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
   replayOfflineQueue: async () => {
     try {
+    const desktopAuth = isDesktopBundle ? (await import('@/app/stores/use-auth-store')).useAuthStore : null
+    if (desktopAuth && !desktopAuth.getState().canWrite()) return 0
     const guard = await captureQueueGuard()
     if (isAndroidBundle && !allowsAndroidQueueReplay(guard.accountEpoch, guard.accountFingerprint)) return 0
     const count = await getPendingCount(guard)
@@ -160,7 +163,8 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       const { useEtebaseStore } = await import('@/app/stores/use-etebase-store')
       assertCurrentAccountEpoch(guard.accountEpoch)
       const etebase = useEtebaseStore.getState()
-      if (!etebase.account || etebase.accountFingerprint !== guard.accountFingerprint) throw new AccountBoundaryChangedError()
+      if (!etebase.account || etebase.accountFingerprint !== guard.accountFingerprint
+        || (desktopAuth && !desktopAuth.getState().canWrite())) throw new AccountBoundaryChangedError()
       return etebase.replayQueuedMutation(entry, guard, checkpoint)
     }
 

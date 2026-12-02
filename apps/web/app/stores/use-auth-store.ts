@@ -9,10 +9,16 @@ import { logger } from '@/app/lib/logger'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { COOKIE_MAX_AGE_SELF_HOSTED, COOKIE_MAX_AGE_HOSTED } from '@/app/lib/constants'
 import { secureGet, secureSet, secureRemove, secureRemoveIfEqual, secureClear, migrateFromLocalStorage, SESSION_OWNER_KEY } from '@/app/lib/secure-storage'
-import { bindTabSession, readTabSessionOwner, removePersistentNames, removeTabMaterial, removeTabNames, setSessionScope } from '@/app/lib/session-scope'
+import { bindTabSession, readTabSessionOwner, removePersistentNames, removeTabMaterial, removeTabNames, setSessionScope, readTabSession, getSessionScope } from '@/app/lib/session-scope'
 import { clearAll as clearLocalDataCache } from '@/app/lib/data-cache'
 import { clearAccount as clearAccountOfflineQueue, clearAll as clearOfflineQueue, clearOtherAccounts as clearOtherAccountsOfflineQueue } from '@/app/lib/offline-queue'
 import { androidBoundAccount, checkAndroidSession, isAndroidBundle, rememberAndroidLoginFingerprint } from '@/app/lib/android-bundle'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
+import {
+  clearDesktopAdmission, DESKTOP_CHECK_INTERVAL_MS, desktopServerBase, markDesktopAdmission,
+  readDesktopAdmission, readDesktopSubscription, verifyDesktopPrincipal,
+  type DesktopAdmission, type DesktopPrincipal, type DesktopSubscription,
+} from '@/app/lib/desktop-auth'
 import { clearScheduledAlarms } from '@/app/lib/notification-alarms'
 import { createLoginSessionPersistenceDiagnostics } from '@/app/lib/sync-restore-diagnostics'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
@@ -175,6 +181,10 @@ interface AuthState {
   error: string | null
   /** Login found a valid encrypted account whose paid signup was never finished. */
   signupUnfinished: boolean
+  desktopAuthIssue: DesktopAuthIssue | null
+  desktopReadOnly: boolean
+  desktopCheckAt: number | null
+  checkDesktopAccount: () => Promise<boolean>
   /** Memory only, never a URL: the email typed at login, read once by the signup page. */
   signupPrefillEmail: string | null
   pendingSignup: PendingSignup | null
@@ -1306,6 +1316,7 @@ async function revokeSyncSession(session: DepartingSyncSession, signal: AbortSig
     // endpoint with an immutable token snapshot, without mutating an SDK account.
     await fetch(endpoint.toString(), {
       method: 'POST', credentials: 'omit', signal,
+      ...(isDesktopBundle ? { redirect: 'error' } : {}),
       headers: { Accept: 'application/msgpack', 'Content-Type': 'application/msgpack', Authorization: `Token ${session.token}` },
     })
   } catch {
@@ -1324,7 +1335,7 @@ async function endExplicitServerSessions(session: DepartingSyncSession | null): 
     await Promise.race([
       Promise.allSettled([
         session ? revokeSyncSession(session, controller.signal) : Promise.resolve(),
-        isSelfHosted ? Promise.resolve() : deleteHostedServerSession('logout', controller.signal),
+        (isSelfHosted || isDesktopBundle) ? Promise.resolve() : deleteHostedServerSession('logout', controller.signal),
       ]),
       deadline,
     ])
@@ -1581,12 +1592,308 @@ async function readSubscription(
   return 'not-published'
 }
 
+type DesktopAuthIssue = 'unfinished' | 'billingUnavailable' | 'serverUnreachable' | 'accountMismatch' | 'unlockRequired'
+type AuthGet = () => AuthState
+type AuthSet = (partial: Partial<AuthState>) => void
+type DesktopAttempt = { principal: DesktopPrincipal; rememberDevice: boolean; previous: DesktopAdmission | null }
+type DesktopOperation = { signal: AbortSignal; owner: AccountBoundaryOwner; current: () => boolean }
+
+let desktopPending: DesktopAttempt | null = null
+let desktopActive: (DesktopAttempt & { marker: DesktopAdmission; epoch: number }) | null = null
+let desktopOperation: { controller: AbortController; result: Promise<boolean> } | null = null
+let desktopLogoutInProgress = false
+let desktopRetryAt = 0
+
+function runDesktopOperation(run: (op: DesktopOperation) => Promise<boolean>): Promise<boolean> {
+  if (desktopLogoutInProgress) return Promise.resolve(false)
+  if (desktopOperation) return desktopOperation.result
+  const controller = new AbortController()
+  const owner = { epoch: getAccountEpoch(), etebaseDestroyed: false }
+  const generation = readLogoutGeneration()
+  const current = () => !controller.signal.aborted && isCurrentAccountEpoch(owner.epoch)
+    && readLogoutGeneration() === generation
+  const result = Promise.resolve().then(() => current()
+    ? run({ signal: controller.signal, owner, current })
+    : false).finally(() => {
+    if (desktopOperation?.controller === controller) desktopOperation = null
+  })
+  desktopOperation = { controller, result }
+  return result
+}
+
+function desktopOwnerId(server: string, accountId: string): string {
+  return JSON.stringify([server, accountId])
+}
+
+function matchesDesktopAdmission(principal: DesktopPrincipal, marker: Pick<DesktopAdmission, 'server' | 'accountId'>): boolean {
+  return principal.server === marker.server && String(principal.identity.id) === marker.accountId
+}
+
+/** The sync engine restores exactly the session whose server and whoami were checked. */
+export function getAdmittedDesktopSession(): DesktopPrincipal | null {
+  const active = desktopActive
+  return active && useAuthStore.getState().isAuthenticated && isCurrentAccountEpoch(active.epoch)
+    ? active.principal
+    : null
+}
+
+async function checkDesktopSubscription(principal: DesktopPrincipal, op: DesktopOperation): Promise<DesktopSubscription> {
+  if (isSelfHosted || isCustomServer(principal.server)) {
+    return { kind: 'complete', status: 'active', hostedAccess: null, readOnly: false, notice: null }
+  }
+  if (Date.now() < desktopRetryAt) return { kind: 'rateLimited', retryAt: desktopRetryAt }
+  const result = await readDesktopSubscription(principal, op.signal, op.current)
+  if (op.current() && result.kind === 'rateLimited') desktopRetryAt = result.retryAt
+  return result
+}
+
+function desktopSubscriptionState(status: Extract<DesktopSubscription, { kind: 'complete' }>) {
+  return {
+    subscriptionStatus: status.status,
+    hostedAccess: status.hostedAccess,
+    accountNotice: status.notice,
+    accountNoticeCheckedAt: Date.now(),
+    desktopReadOnly: status.readOnly,
+  }
+}
+
+async function admitDesktopAttempt(
+  attempt: DesktopAttempt,
+  op: DesktopOperation,
+  set: AuthSet,
+  restoreStoredSession = false,
+): Promise<boolean> {
+  const { principal, previous } = attempt
+  const { server, savedSession, identity, fingerprint } = principal
+  const accountId = String(identity.id)
+  const owner = desktopOwnerId(server, accountId)
+  const status = await checkDesktopSubscription(principal, op)
+  if (!op.current()) return false
+  const degraded = previous && (status.kind === 'unavailable' || status.kind === 'rateLimited')
+  if (status.kind !== 'complete' && !degraded) {
+    desktopPending = attempt
+    if (status.kind === 'unfinished' || status.kind === 'refused') {
+      clearDesktopAdmission()
+      // A definitive refusal voids prior admission, including on the next Check again.
+      desktopPending = { ...attempt, previous: null }
+    }
+    set({
+      isLoading: false,
+      desktopAuthIssue: status.kind === 'unfinished' || status.kind === 'serverUnreachable'
+        ? status.kind
+        : 'billingUnavailable',
+    })
+    return false
+  }
+
+  let { rememberDevice } = attempt
+  if (restoreStoredSession) {
+    settleSessionMaterial(rememberDevice ? { kind: 'device', owner } : { kind: 'tab', owner })
+    if (!op.current()) return false
+  } else {
+    if (!getAdmittedDesktopSession()) {
+      if (!(await resetInMemoryAccountState('login', op.current, op.owner)) || !op.current()) return false
+      await clearOtherAccountsOfflineQueue(fingerprint, { accountEpoch: op.owner.epoch, accountFingerprint: fingerprint })
+      if (!op.current()) return false
+    }
+    await secureSet('etebase_session', savedSession, { persist: rememberDevice, owner, identity })
+    if (!op.current()) return false
+    rememberDevice = getSessionScope() === 'device'
+    if (!rememberDevice) {
+      await dropDurableMaterialAfterConfirmedTabOnly()
+      if (!op.current()) return false
+    }
+  }
+
+  const selfHosted = isSelfHosted || isCustomServer(server)
+  const marker = { server, accountId, rememberDevice, validatedAt: status.kind === 'complete' ? Date.now() : previous!.validatedAt }
+  markDesktopAdmission(marker)
+  if (selfHosted) localStorage.setItem('silentsuite-server-url', server)
+  else localStorage.removeItem('silentsuite-server-url')
+  desktopPending = null
+  desktopActive = { ...attempt, rememberDevice, marker, epoch: op.owner.epoch }
+  establishLogoutGeneration(readLogoutGeneration())
+  set({
+    user: {
+      id: selfHosted ? 'self-hosted' : owner,
+      email: identity.username,
+      planId: selfHosted ? 'self-hosted' : null,
+      etebasePrincipal: accountId,
+      rememberDevice,
+    },
+    isAuthenticated: true, isLoading: false, error: null, desktopAuthIssue: null,
+    ...clearedAccountNotice,
+    ...(status.kind === 'complete' ? desktopSubscriptionState(status) : {
+      subscriptionStatus: 'billing_unavailable', hostedAccess: null, desktopReadOnly: false,
+    }),
+    desktopCheckAt: selfHosted ? null : status.kind === 'rateLimited' ? status.retryAt : Date.now() + DESKTOP_CHECK_INTERVAL_MS,
+  })
+  return true
+}
+
+function desktopLogin(set: AuthSet, email: string, password: string, serverUrl?: string, rememberDevice = false) {
+  return runDesktopOperation(async op => {
+    const active = desktopActive
+    const previous = active?.marker ?? readDesktopAdmission()
+    const hadPending = desktopPending?.principal
+    desktopPending = null
+    set({ isLoading: true, error: null, desktopAuthIssue: null })
+    let fresh: DepartingSyncSession | null = null
+    let retained = false
+    try {
+      const server = desktopServerBase(serverUrl || previous?.server || ETEBASE_SERVER_URL)
+      if (previous && previous.server !== server) {
+        set({ isLoading: false, desktopAuthIssue: 'accountMismatch' })
+        return false
+      }
+      const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
+      if (!op.current()) return false
+      const { savedSession, authToken } = await etebaseLogIn(email, password, server)
+      fresh = { serverUrl: server, token: authToken }
+      if (!op.current()) return false
+      const principal = await verifyDesktopPrincipal(server, savedSession, op.signal)
+      if (!op.current()) return false
+      if (!principal || (previous && !matchesDesktopAdmission(principal, previous))) {
+        set({ isLoading: false, desktopAuthIssue: principal ? 'accountMismatch' : 'serverUnreachable' })
+        return false
+      }
+      const admitted = await admitDesktopAttempt({
+        principal,
+        rememberDevice: previous?.rememberDevice ?? (isSelfHosted || isCustomServer(server) || rememberDevice),
+        previous,
+      }, op, set)
+      retained = admitted || op.current()
+      return admitted
+    } catch (error) {
+      if (op.current()) {
+        const message = authErrorMessage(error)
+        if (fresh || message === AUTH_TEMPORARY_UNAVAILABLE_MESSAGE) set({ isLoading: false, desktopAuthIssue: 'serverUnreachable' })
+        else set({ isLoading: false, error: message })
+      }
+      return false
+    } finally {
+      if (fresh && !retained) void endExplicitServerSessions(fresh)
+      if (hadPending && hadPending !== desktopActive?.principal) {
+        void endExplicitServerSessions({ serverUrl: hadPending.server, token: hadPending.token })
+      }
+    }
+  })
+}
+
+function restoreDesktopSession(set: AuthSet) {
+  return runDesktopOperation(async op => {
+    if (getAdmittedDesktopSession()) return true
+    const pending = desktopPending
+    const marker = pending?.previous ?? (pending ? null : readDesktopAdmission())
+    const expected = pending ? {
+      server: pending.principal.server,
+      accountId: String(pending.principal.identity.id),
+      rememberDevice: pending.rememberDevice,
+    } : marker
+    if (!expected) return false
+    set({ isLoading: true, error: null, desktopAuthIssue: null })
+    try {
+      const restoreStored = !pending
+      const savedSession = pending?.principal.savedSession ?? (marker?.rememberDevice
+        ? await secureGet('etebase_session', { storedOnly: true })
+        : readTabSession())
+      if (!op.current()) return false
+      if (!savedSession) {
+        set({ isLoading: false, desktopAuthIssue: 'unlockRequired' })
+        return false
+      }
+      const principal = await verifyDesktopPrincipal(expected.server, savedSession, op.signal)
+      if (!op.current()) return false
+      if (!principal || !matchesDesktopAdmission(principal, expected)) {
+        set({ isLoading: false, desktopAuthIssue: principal ? 'accountMismatch' : 'serverUnreachable' })
+        return false
+      }
+      return await admitDesktopAttempt({
+        principal, rememberDevice: expected.rememberDevice, previous: marker,
+      }, op, set, restoreStored)
+    } catch {
+      if (op.current()) set({ isLoading: false, desktopAuthIssue: 'serverUnreachable' })
+      return false
+    }
+  })
+}
+
+function refreshDesktopSubscription(set: AuthSet, get: AuthGet, manual = false) {
+  const active = desktopActive
+  if (!active && manual) return restoreDesktopSession(set)
+  return runDesktopOperation(async op => {
+    if (!active || getAdmittedDesktopSession() !== active.principal) return false
+    const { desktopCheckAt } = get()
+    if (desktopCheckAt === null) return true
+    if (!manual && Date.now() < desktopCheckAt) return false
+    const status = await checkDesktopSubscription(active.principal, op)
+    if (!op.current() || getAdmittedDesktopSession() !== active.principal) return false
+    if (status.kind === 'complete') {
+      active.marker = { ...active.marker, validatedAt: Date.now() }
+      markDesktopAdmission(active.marker)
+      set({ ...desktopSubscriptionState(status), desktopCheckAt: Date.now() + DESKTOP_CHECK_INTERVAL_MS })
+      return true
+    }
+    if (status.kind === 'unfinished' || status.kind === 'refused') {
+      clearDesktopAdmission()
+      desktopActive = null
+      desktopPending = { ...active, previous: null }
+      setSessionScope(null)
+      set({
+        user: null, isAuthenticated: false, subscriptionStatus: null, hostedAccess: null,
+        ...clearedAccountNotice, desktopReadOnly: true, desktopCheckAt: null,
+        desktopAuthIssue: status.kind === 'unfinished' ? 'unfinished' : 'billingUnavailable',
+      })
+      await resetInMemoryAccountState('invalid-hosted-auth', op.current, op.owner).catch(() => undefined)
+      return false
+    }
+    set({ desktopCheckAt: status.kind === 'rateLimited' ? status.retryAt : Date.now() + DESKTOP_CHECK_INTERVAL_MS })
+    return false
+  })
+}
+
+function cancelDesktopOperations() {
+  desktopOperation?.controller.abort()
+  desktopOperation = null
+  desktopPending = null
+  desktopActive = null
+}
+
+async function desktopLogout(set: AuthSet) {
+  if (desktopLogoutInProgress) return
+  desktopLogoutInProgress = true
+  const departing = desktopActive?.principal ?? desktopPending?.principal
+  cancelDesktopOperations()
+  clearDesktopAdmission()
+  const generation = writeLogoutGeneration()
+  establishLogoutGeneration(generation)
+  setSessionScope(null)
+  set({
+    user: null, isAuthenticated: false, isLoading: true, pendingSignup: null, error: null,
+    subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice,
+    desktopReadOnly: true, desktopCheckAt: null, desktopAuthIssue: null,
+  })
+  try {
+    await Promise.all([
+      endExplicitServerSessions(departing ? { serverUrl: departing.server, token: departing.token } : null),
+      clearLocalAuthMaterial('logout', epoch => isCurrentAccountEpoch(epoch) && readLogoutGeneration() === generation),
+    ])
+  } finally {
+    desktopLogoutInProgress = false
+    if (readLogoutGeneration() === generation) set({ isLoading: false })
+  }
+}
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   isAuthenticated: false,
   isLoading: false,
   error: null,
   signupUnfinished: false,
+  desktopAuthIssue: null,
+  desktopReadOnly: true,
+  desktopCheckAt: null,
+  checkDesktopAccount: () => isDesktopBundle ? refreshDesktopSubscription(set, get, true) : Promise.resolve(false),
   signupPrefillEmail: null,
   pendingSignup: null,
   signupRecoveryDurability: 'none',
@@ -1596,6 +1903,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isDegraded: () => get().subscriptionStatus === 'billing_unavailable',
 
   isReadOnly: () => {
+    if (isDesktopBundle) return !getAdmittedDesktopSession() || get().desktopReadOnly
     if (isSelfHosted) return false
     if (get().user?.isAdmin) return false
     const status = get().subscriptionStatus
@@ -2040,6 +2348,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   login: async (email: string, password: string, serverUrl?: string, rememberDevice?: boolean) => {
+    if (isDesktopBundle) { await desktopLogin(set, email, password, serverUrl, rememberDevice); return }
     set({ isLoading: true, error: null, signupUnfinished: false, signupPrefillEmail: null })
     try {
       const { etebaseLogIn } = await import('@/app/lib/etebase-auth')
@@ -2153,6 +2462,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   unlockEtebaseSession: async (email: string, password: string, serverUrl?: string) => {
+    if (isDesktopBundle) { await desktopLogin(set, email, password, serverUrl); return }
     set({ isLoading: true, error: null })
     const unlockingUser = get().user
     // A Billing user's session lives on the hosted server only; a custom
@@ -2237,6 +2547,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       signedOutElsewhere()
       return
     }
+    if (isDesktopBundle) return desktopLogout(set)
     const logoutEpoch = getAccountEpoch()
     let departingSession: DepartingSyncSession | null = null
     try {
@@ -2275,6 +2586,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   refreshSession: async () => {
+    if (isDesktopBundle) return refreshDesktopSubscription(set, get)
     const originalUser = get().user
     const epoch = getAccountEpoch()
     const current = () => getAccountEpoch() === epoch && get().user === originalUser
@@ -2363,6 +2675,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   restoreSession: async () => {
+    if (isDesktopBundle) { await restoreDesktopSession(set); return }
     // Every continuation belongs to the boundary this restore began in; only its
     // own reset may replace the token. Another account's arrival ends it silently.
     const originalUser = get().user
@@ -2595,10 +2908,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   fetchSubscription: async () => {
+    if (isDesktopBundle) { await refreshDesktopSubscription(set, get); return }
     await readSubscription(set, get)
   },
 
   claimTrialExpiryRefresh: (trialEndsAt: string) => {
+    if (isDesktopBundle) { void refreshDesktopSubscription(set, get); return false }
     const user = get().user
     const epoch = getAccountEpoch()
     if (!user || !isCurrentAccountEpoch(epoch)) return false
@@ -2619,6 +2934,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   refreshStaleAccountNotice: () => {
+    if (isDesktopBundle) { void refreshDesktopSubscription(set, get); return }
     const checkedAt = get().accountNoticeCheckedAt
     if (!get().user || (checkedAt !== null && Date.now() - checkedAt <= ACCOUNT_NOTICE_MAX_AGE_MS)) return
     // Marked before the read so every visible countdown shares this one refresh.
@@ -2627,6 +2943,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   retryBillingConnection: async () => {
+    if (isDesktopBundle) return refreshDesktopSubscription(set, get, true)
     const storedServerUrl = typeof window !== 'undefined' ? localStorage.getItem('silentsuite-server-url') : null
     if (isSelfHosted || isCustomServer(storedServerUrl ?? undefined)) return true
 
@@ -2725,6 +3042,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   markOnboarded: async () => {
+    if (isDesktopBundle) return true
     const current = get().user
     if (!current) {
       // Defensive: nothing to update against. Caller should only invoke
@@ -2823,6 +3141,10 @@ function signedOutElsewhere(): void {
 }
 
 function syncSignedOutElsewhereState() {
+  if (isDesktopBundle) {
+    cancelDesktopOperations()
+    useAuthStore.setState({ desktopCheckAt: null, desktopAuthIssue: null, desktopReadOnly: true, isLoading: false })
+  }
   stopHostedActiveTabHeartbeat()
   // This tab's session copy, names and read scope belong to the account that was signed out.
   removeTabMaterial()

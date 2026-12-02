@@ -736,8 +736,8 @@ export async function clearAll(): Promise<void> {
  * after a Billing outage signed this tab out, must not erase its pending
  * changes. An empty fingerprint keeps nothing.
  */
-export async function clearOtherAccounts(accountFingerprint: string): Promise<void> {
-  await clearMatchingEntries((entry) => !accountFingerprint || entry.accountFingerprint !== accountFingerprint)
+export async function clearOtherAccounts(accountFingerprint: string, guard?: OfflineQueueAccountGuard): Promise<void> {
+  await clearMatchingEntries((entry) => !accountFingerprint || entry.accountFingerprint !== accountFingerprint, guard)
 }
 
 /** Android Log out removes only changes the signed-in account owns. */

@@ -1,4 +1,15 @@
 {
+  "DesktopLogin": {
+    "unfinished": "La configurazione del tuo account non è terminata",
+    "billingUnavailable": "Non è possibile verificare l'abbonamento in questo momento",
+    "serverUnreachable": "Non è possibile raggiungere questo server",
+    "accountMismatch": "Su questo dispositivo è attivo un altro account. Esci per cambiare account.",
+    "unlockRequired": "Accedi di nuovo per sbloccare il tuo account su questo dispositivo.",
+    "connectionHelp": "Controlla la connessione e l'indirizzo del server. Se gestisci il server, potrebbe essere necessario consentire l'accesso all'app desktop.",
+    "checkAgain": "Controlla di nuovo",
+    "finishInBrowser": "Completa nel browser",
+    "logOut": "Esci"
+  },
   "Navigation": {
     "mainNavigation": "Navigazione principale",
     "mobileNavigation": "Navigazione mobile",
