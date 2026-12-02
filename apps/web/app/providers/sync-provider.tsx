@@ -213,6 +213,11 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           recordSyncOutcome(accountEpoch, 'sync_init_failed')
           publishEngineStatus('error')
           if (!wiring.disposed) scheduleDiscoveryRetry()
+        } else {
+          // Restore did not yield an account, so leave the indicator idle
+          // without recording a successful sync.
+          setSyncStatus(useSyncStore.getState().isOnline ? 'synced' : 'offline')
+          setError(null)
         }
         safeLogSyncTiming('initial-sync-complete', initStartedAt)
         if (replayed > 0) useSyncStore.getState().simulateSyncCycle()

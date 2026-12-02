@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import { StrictMode } from 'react'
 import { act, render, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { enqueue, getAll } from '@/app/lib/offline-queue'
@@ -57,6 +58,7 @@ vi.mock('@/app/stores/use-label-suggestions-store', () => ({
     getState: () => ({ initialize: vi.fn(async () => {}), seedFromVisibleItems: vi.fn(), recordUsage: vi.fn() }),
   },
 }))
+import { secureGet } from '@/app/lib/secure-storage'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
@@ -266,11 +268,24 @@ describe('SyncProvider network initialization with a queued offline change (#748
       onLine.mockRestore()
     }
   })
+  it('leaves sync idle without recording success when the local session is missing', async () => {
+    vi.mocked(secureGet).mockResolvedValueOnce(null)
+    const { unmount } = render(<SyncProvider><div /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useEtebaseStore.getState().restoreBlocked).toBe(true))
+      await waitFor(() => expect(useSyncStore.getState()).toMatchObject({ syncStatus: 'synced', lastSyncedAt: null }))
+      expect(coreMock.restoreSession).not.toHaveBeenCalled()
+      expect(engineControl.instances).toHaveLength(0)
+    } finally {
+      unmount()
+    }
+  })
+
   it('retries failed discovery while the browser remains online', async () => {
     const server = fakeServer()
     server.transport.reachable = false
     const timeout = vi.spyOn(globalThis, 'setTimeout')
-    const { unmount } = render(<SyncProvider><div /></SyncProvider>)
+    const { unmount } = render(<StrictMode><SyncProvider><div /></SyncProvider></StrictMode>)
     try {
       await waitFor(() => expect(useSyncStore.getState()).toMatchObject({
         syncStatus: 'error', isOnline: true, partialLoad: true, lastSyncedAt: null,
