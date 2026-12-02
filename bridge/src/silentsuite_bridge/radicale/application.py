@@ -487,12 +487,6 @@ def _collection_delete_denied(user, path):
 class Application(RadicaleApplication):
     """Radicale application with macOS's same-account principal alias support."""
 
-    def __getattribute__(self, name):
-        handler = super().__getattribute__(name)
-        if name.startswith("do_") and name[3:] in _DAV_METHODS:
-            return _with_busy_response(handler)
-        return handler
-
     def _handle_request(self, environ):
         method = _method_category(environ.get("REQUEST_METHOD"))
         kind = _request_kind(method, environ.get("PATH_INFO", ""))
@@ -515,6 +509,12 @@ class Application(RadicaleApplication):
         else:
             _request_logger.info(f"{kind} request completed (method={method} status={status})")
         return response
+
+    def __getattribute__(self, name):
+        handler = super().__getattribute__(name)
+        if name.startswith("do_") and name[3:] in _DAV_METHODS:
+            return _with_busy_response(handler)
+        return handler
 
     def _read_xml_request_body(self, environ, request_info):
         document = super()._read_xml_request_body(environ, request_info)
