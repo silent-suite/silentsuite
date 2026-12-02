@@ -9,7 +9,7 @@ const nextPwaDefaults = (require('@ducanh2912/next-pwa') as { runtimeCaching: un
 type Rule = { urlPattern: RegExp | ((ctx: { url: URL; sameOrigin: boolean; request: Request }) => boolean) | string; handler: string; method?: string; options?: { cacheName?: string } }
 
 /** The options next.config.js hands to next-pwa, captured without building. */
-function pwaOptions(): { extendDefaultRuntimeCaching?: boolean; workboxOptions?: { importScripts?: string[]; runtimeCaching?: Rule[]; skipWaiting?: boolean; clientsClaim?: boolean } } {
+function pwaOptions(): { extendDefaultRuntimeCaching?: boolean; workboxOptions?: { importScripts?: string[]; runtimeCaching?: Rule[]; skipWaiting?: boolean; clientsClaim?: boolean; exclude?: RegExp[] } } {
   const loader = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown }
   const original = loader._load
   let captured: unknown
@@ -136,5 +136,33 @@ describe('cross-origin requests precede all runtime cache defaults', () => {
     'https://app.silentsuite.io/api/local',
   ])('keeps the same-origin route for %s', (href) => {
     expect(firstMatch(routes, href)).toBe(firstMatch(nextPwaDefaults as Rule[], href))
+  })
+})
+
+describe('contacts map data is cached on first use, not on install (#50)', () => {
+  const options = pwaOptions()
+  const routes = [...(options.workboxOptions?.runtimeCaching ?? []), ...(nextPwaDefaults as Rule[])]
+  const excluded = (name: string) => options.workboxOptions!.exclude!.some((pattern) => pattern.test(name))
+
+  it('keeps next-pwa’s default precache exclusions and adds only the two data chunks', () => {
+    expect(options.workboxOptions!.exclude!.map(String)).toEqual([
+      String(/\/_next\/static\/.*(?<!\.p)\.woff2/), String(/\.map$/), String(/^manifest.*\.js$/), String(/contacts-map-(?:countries|cities)\./),
+    ])
+    expect(excluded('static/chunks/contacts-map-countries.0123abcd.js')).toBe(true)
+    expect(excluded('static/chunks/contacts-map-cities.0123abcd.js')).toBe(true)
+    expect(excluded('static/chunks/1100.5ae8184a951e100d.js')).toBe(false)
+    expect(excluded('static/chunks/app/(app)/contacts/page-855e007039250542.js')).toBe(false)
+  })
+
+  it.each([
+    'https://app.silentsuite.io/_next/static/chunks/contacts-map-countries.e9fa4f05252ef9de.js',
+    'https://app.silentsuite.io/_next/static/chunks/contacts-map-cities.5ae8184a951e100d.js',
+  ])('%s is cached on first use in its own cache', (href) => {
+    expect(firstMatch(routes, href)).toMatchObject({ handler: 'CacheFirst', options: { cacheName: 'contacts-map-data' } })
+  })
+
+  it('leaves other chunks to the defaults', () => {
+    expect(firstMatch(routes, 'https://app.silentsuite.io/_next/static/chunks/1100.5ae8184a951e100d.js')?.options?.cacheName).toBe('next-static-js-assets')
+    expect(firstMatch(routes, 'https://evil.example/_next/static/chunks/contacts-map-cities.5ae8184a951e100d.js')?.handler).toBe('NetworkOnly')
   })
 })

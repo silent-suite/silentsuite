@@ -1,0 +1,5 @@
+# Python 3.12 Intel macOS build-system.requires of cryptography's pinned sdist.
+# Use the same versions as the etebase builder and Bridge's cffi and setuptools.
+maturin==1.16.0
+cffi==2.1.1
+setuptools==84.2.1

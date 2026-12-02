@@ -16,6 +16,8 @@ from ipaddress import ip_address
 
 from appdirs import user_data_dir
 
+from .external_caldav_wire import COLLECTION_TYPE as EXTERNAL_CALENDAR_TYPE
+
 # Exclusive file locking is platform specific: flock on POSIX, byte-range
 # locking on Windows. Exactly one of the two modules exists on any platform.
 try:
@@ -361,6 +363,7 @@ COL_TYPES = [
     "etebase.vtodo",    # Tasks
     "etebase.vcard",    # Contacts
 ]
+DAV_DISCOVERY_TYPES = [*COL_TYPES, EXTERNAL_CALENDAR_TYPE]
 
 # --- Logging ---
 LOG_LEVEL = os.environ.get("SILENTSUITE_LOG_LEVEL", "INFO")
