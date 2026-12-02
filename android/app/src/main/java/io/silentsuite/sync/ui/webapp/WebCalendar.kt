@@ -28,7 +28,7 @@ import java.io.File
 
 internal class WebCalendar private constructor(private val context: Context) {
     enum class Availability {
-        AVAILABLE, MISSING_BUNDLE, UNSUPPORTED_WEBVIEW, HOSTED_ACCOUNT_REQUIRED, UNAVAILABLE
+        AVAILABLE, BUILD_DISABLED, MISSING_BUNDLE, UNSUPPORTED_WEBVIEW, HOSTED_ACCOUNT_REQUIRED, UNAVAILABLE
     }
 
     private val manager = AccountManager.get(context)
@@ -58,9 +58,15 @@ internal class WebCalendar private constructor(private val context: Context) {
         return WebAppBundle.load(fixture ?: context.assets)
     }
 
-    fun availability(row: ExactAccountIdentity, bundle: WebAppBundle? = bundle()): Availability =
+    fun canOpenInBuild(): Boolean = WebHomeBuildFlag.allowsEntry()
+
+    fun availability(row: ExactAccountIdentity): Availability =
+        if (canOpenInBuild()) availability(row, bundle()) else Availability.BUILD_DISABLED
+
+    fun availability(row: ExactAccountIdentity, bundle: WebAppBundle?): Availability =
         webCalendarOperation(Availability.UNAVAILABLE) {
             when {
+                !canOpenInBuild() -> Availability.BUILD_DISABLED
                 bundle == null -> Availability.MISSING_BUNDLE
                 !supportsProfiles() -> Availability.UNSUPPORTED_WEBVIEW
                 !accounts.current(row) -> Availability.UNAVAILABLE
@@ -73,7 +79,10 @@ internal class WebCalendar private constructor(private val context: Context) {
             }
         }
 
-    fun enabledProfile(row: ExactAccountIdentity, bundle: WebAppBundle? = bundle()): WebCalendarProfile? =
+    fun enabledProfile(row: ExactAccountIdentity): WebCalendarProfile? =
+        if (canOpenInBuild()) enabledProfile(row, bundle()) else null
+
+    fun enabledProfile(row: ExactAccountIdentity, bundle: WebAppBundle?): WebCalendarProfile? =
         webCalendarOperation(null) {
             profiles.enabledProfile(row) { availability(row, bundle) == Availability.AVAILABLE }
         }
@@ -186,7 +195,7 @@ internal class WebCalendar private constructor(private val context: Context) {
     }
 
     private fun postKeptNotices() {
-        val buildCanOpen = bundle() != null
+        val buildCanOpen = canOpenInBuild() && bundle() != null
         for (profile in profiles.records()) {
             if (profile.state == WebCalendarProfileState.KEPT) {
                 if (!buildCanOpen || profile.owner?.let(accounts::current) != true)
