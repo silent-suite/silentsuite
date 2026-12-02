@@ -933,17 +933,28 @@ def exclusive_settings_lock(path: str | None = None, timeout: float | None = Non
     ``timeout`` seconds (default SETTINGS_LOCK_TIMEOUT) and then raises
     SettingsLockError, an OSError, before anything has been read or written.
     """
-    lock_path = settings_lock_path(path)
+    with exclusive_profile_file_lock(
+        SETTINGS_FILE if path is None else path,
+        SettingsLockError(
+            "another bridge process is updating settings.json and did not finish in time; "
+            "nothing was written, retry shortly"
+        ),
+        timeout=timeout,
+    ):
+        yield
+
+
+@contextlib.contextmanager
+def exclusive_profile_file_lock(path: str, busy_error: OSError, *, timeout: float | None = None):
+    """Serialize profile file updates with a sibling OS-level lock."""
+    lock_path = path + SETTINGS_LOCK_SUFFIX
     wait = SETTINGS_LOCK_TIMEOUT if timeout is None else timeout
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = time.monotonic() + wait
         while not _try_lock_fd(fd):
             if time.monotonic() >= deadline:
-                raise SettingsLockError(
-                    "another bridge process is updating settings.json and did not finish in time; "
-                    "nothing was written, retry shortly"
-                )
+                raise busy_error
             time.sleep(_SETTINGS_LOCK_POLL)
         try:
             yield
