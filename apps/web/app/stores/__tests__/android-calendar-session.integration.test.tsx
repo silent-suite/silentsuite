@@ -318,9 +318,9 @@ describe('Android calendar session and offline deletions', () => {
   })
 })
 
-async function openLogoutWarning() {
+async function openLogoutWarning(menuLabel: string) {
   fireEvent.click(screen.getByRole('button', { name: 'User menu' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Log out' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: menuLabel }))
   return screen.findByRole('dialog', { name: 'Log out with changes on this device?' })
 }
 
@@ -341,7 +341,7 @@ describe('Android calendar logout', () => {
     await initializeVault()
     await queueOfflineDeletion('event-b')
     renderWithIntl(<Header />)
-    const dialog = await openLogoutWarning()
+    const dialog = await openLogoutWarning('Sign out of web app')
     expect(dialog).toHaveTextContent('1 change is only on this device.')
     return dialog
   }
@@ -378,7 +378,7 @@ describe('Android calendar logout', () => {
     await login()
     expect(useEtebaseStore.getState().accountFingerprint).toBeNull()
     renderWithIntl(<Header />)
-    expect(await openLogoutWarning()).toHaveTextContent('could not check for changes')
+    expect(await openLogoutWarning('Sign out of web app')).toHaveTextContent('could not check for changes')
     await confirmLogout()
     expect(await pendingItems()).toEqual(['event-a', 'ownerless'])
   })
@@ -411,7 +411,7 @@ describe('hosted web session controls', () => {
     await adoptDeletion(fingerprintB, 'event-b')
     await adoptOwnerlessDeletion()
     renderWithIntl(<Header />)
-    await openLogoutWarning()
+    await openLogoutWarning('Log out')
     await confirmLogout()
     expect(await pendingItems()).toEqual([])
   })

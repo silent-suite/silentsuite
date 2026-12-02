@@ -68,7 +68,7 @@ describe('Header route title', () => {
     renderHeader('en')
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(title)
     fireEvent.click(screen.getByRole('button', { name: 'User menu' }))
-    expect(screen.getByRole('menuitem', { name: 'Log out' })).toBeVisible()
+    expect(screen.getByRole('menuitem', { name: 'Sign out of web app' })).toBeVisible()
     expect(screen.queryByRole('link', { name: 'Account settings' })).toBeNull()
   })
 })
