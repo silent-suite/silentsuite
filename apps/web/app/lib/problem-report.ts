@@ -22,6 +22,12 @@ export const DESCRIPTION_MAX_CHARS = 4000
 export const DESCRIPTION_MAX_BYTES = 16000
 export const CONTACT_MAX_CHARS = 254
 export const BODY_MAX_BYTES = 32768
+/**
+ * Sent as `description` when the user leaves it blank. The form treats the description as
+ * optional, but contract v1 and the relay require a non-empty one, so old and new relays
+ * accept the report unchanged. Fixed English text for the support inbox, never user data.
+ */
+export const NO_DESCRIPTION = '(No description provided)'
 
 export type ReportKind = 'problem' | 'feature'
 export type WebErrorCode =
@@ -268,7 +274,10 @@ export type BuildResult =
 export function buildProblemReport(input: ReportInput): BuildResult {
   const errors: Extract<BuildResult, { ok: false }>['errors'] = {}
   const summaryProblem = checkUserText(input.summary, SUMMARY_MAX_CHARS, SUMMARY_MAX_BYTES)
-  const descriptionProblem = checkUserText(input.description, DESCRIPTION_MAX_CHARS, DESCRIPTION_MAX_BYTES)
+  const descriptionBlank = normalizeUserText(input.description).trim().length === 0
+  const descriptionProblem = descriptionBlank
+    ? null
+    : checkUserText(input.description, DESCRIPTION_MAX_CHARS, DESCRIPTION_MAX_BYTES)
   const contactProblem = checkContactEmail(input.contactEmail)
   if (summaryProblem) errors.summary = summaryProblem
   if (descriptionProblem) errors.description = descriptionProblem
@@ -281,7 +290,7 @@ export function buildProblemReport(input: ReportInput): BuildResult {
     kind: input.kind,
     surface: 'web',
     summary: normalizeUserText(input.summary),
-    description: normalizeUserText(input.description),
+    description: descriptionBlank ? NO_DESCRIPTION : normalizeUserText(input.description),
     ...(validActivityLog(input.activityLog) ? { activity_log: input.activityLog } : {}),
     ...(contact ? { contact_email: contact } : {}),
     ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
