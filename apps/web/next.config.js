@@ -87,12 +87,13 @@ const nextConfig = {
       etebase: resolveEtebase(),
       ...(androidBundle ? {
         '@sentry/nextjs$': path.join(__dirname, 'android-bundle', 'sentry-stub.js'),
+        // Next resolves tsconfig paths before webpack applies these aliases.
         ...Object.fromEntries([
           'account/change-login-email',
           'experimental/browser-experiments',
           'security/delete-account-section',
         ].map(setting => [
-          `@/app/(app)/settings/${setting}$`,
+          path.join(__dirname, 'app', '(app)', 'settings', setting) + '$',
           path.join(__dirname, 'android-bundle', 'hidden-settings.tsx'),
         ])),
       } : {}),
