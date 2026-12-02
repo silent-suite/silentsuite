@@ -823,7 +823,7 @@ class Collection(BaseCollection):
         self.external = None
         if len(attributes) == 2:
             self.is_fake = False
-            self.uid = resolve_dav_collection_uid(attributes[0], attributes[-1])
+            self.uid = resolve_dav_collection_uid(config.dav_account(attributes[0]), attributes[-1])
             self.collection = self.etesync.get(self.uid)
             col_type = self.collection.col_type
 
@@ -1210,7 +1210,7 @@ class Collection(BaseCollection):
         ``item`` is a Radicale Item (has .vobject_item property).
         """
         if self.is_fake:
-            return
+            return None, None
         if not is_safe_dav_href(href):
             raise ValueError("invalid DAV href")
         if self.external is not None:
@@ -1305,7 +1305,7 @@ class Collection(BaseCollection):
                 deleted=False,
             )
         log_sync_event("sync", event)
-        return self._get(href)
+        return self._get(href), existing
 
     def delete(self, href=None):
         """Delete an item. When href is None, delete the collection."""
@@ -1402,6 +1402,9 @@ class PrincipalDiscoveryCollection(Collection):
 class Storage(BaseStorage):
     """Radicale storage that serves Etebase data via local cache."""
 
+    _supports_unicode = True
+    _supports_problematic_chars = True
+
     @property
     def user(self):
         return getattr(self._request_context, "user", None)
@@ -1429,20 +1432,26 @@ class Storage(BaseStorage):
     @contextmanager
     def write_scope(self, method, path):
         """Only depth-three item requests need check-through-write atomicity."""
+        previous_headers = getattr(self._request_context, "collection_put_headers", None)
+        response_headers = {}
         previous = getattr(self._request_context, "collection_write", False)
         self._request_context.collection_write = (
             method in {"PUT", "DELETE"} and len(_get_attributes_from_path(path)) <= 2
         )
+        self._request_context.collection_put_headers = (
+            response_headers if method == "PUT" and self._request_context.collection_write else None
+        )
         try:
-            yield
+            yield response_headers
         finally:
+            self._request_context.collection_put_headers = previous_headers
             self._request_context.collection_write = previous
 
     def _path_belongs_to_user(self, path):
         attributes = _get_attributes_from_path(path)
         return not self.user or not attributes or attributes[0] == self.user
 
-    def discover(self, path, depth="0"):
+    def discover(self, path, depth="0", child_context_manager=None, user_groups=frozenset()):
         """Discover collections and items under the given path."""
         attributes = _get_attributes_from_path(path)
         if self.user and attributes == ["principals"]:
@@ -1510,7 +1519,8 @@ class Storage(BaseStorage):
                 if journal.col_type not in config.DAV_DISCOVERY_TYPES:
                     continue
                 try:
-                    child = Collection(self, posixpath.join(path, dav_collection_path(attributes[0], journal.uid)))
+                    child_path = dav_collection_path(config.dav_account(attributes[0]), journal.uid)
+                    child = Collection(self, posixpath.join(path, child_path))
                 except external_dav.DavResult as error:
                     if error.status in (403, 404):
                         continue
@@ -1546,7 +1556,7 @@ class Storage(BaseStorage):
 
         if len(attributes) < 2:
             # Creating the user principal itself — nothing to do
-            return Collection(self, href)
+            return Collection(self, href), {}, []
         if len(attributes) != 2 or not is_safe_dav_href(attributes[1]):
             raise ValueError("invalid DAV collection path")
 
@@ -1624,14 +1634,19 @@ class Storage(BaseStorage):
 
         # Upload any items that came with the collection
         collection = Collection(self, posixpath.join("/", attributes[0], col.uid))
+        new_item_hrefs = []
         if items:
             for item in items:
                 collection.upload(item.href, item)
+                new_item_hrefs.append(item.href)
 
-        return collection
+        response_headers = getattr(self._request_context, "collection_put_headers", None)
+        if response_headers is not None:
+            response_headers["ETag"] = collection.etag
+        return collection, {}, new_item_hrefs
 
     @contextmanager
-    def acquire_lock(self, mode, user=""):
+    def acquire_lock(self, mode, user="", *args, **kwargs):
         """Acquire request-local storage context and sync when required."""
         if not user:
             yield
@@ -1646,7 +1661,8 @@ class Storage(BaseStorage):
                 self.user = None
             return
 
-        sync_thread = start_sync_thread(user)
+        account = config.dav_account(user)
+        sync_thread = start_sync_thread(account)
         logger.info("acquire_lock(%s): pre-yield sync", mode)
         initial_generation = sync_thread.force_sync()
         try:
@@ -1665,7 +1681,7 @@ class Storage(BaseStorage):
             if mode == "w"
             else {"timeout": _DAV_SESSION_LOCK_TIMEOUT}
         )
-        with etesync_for_user(user, **session_options) as (etesync, _):
+        with etesync_for_user(account, **session_options) as (etesync, _):
             self.user = user
             self.etesync = etesync
             try:
@@ -1702,7 +1718,7 @@ class Storage(BaseStorage):
     @contextmanager
     def _acquire_read_backend(self):
         """Open an independent local-cache reader without waiting on remote sync."""
-        user = self.user
+        user = config.dav_account(self.user)
         sync_thread = start_sync_thread(user)
         logger.info("acquire_lock(r): requesting background sync")
         sync_thread.force_sync()

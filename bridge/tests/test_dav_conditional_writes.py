@@ -178,11 +178,11 @@ def test_every_method_returns_retryable_503_under_sqlite_contention(dav_world, m
     col = world.add_collection()
     world.database.timeout = 0.025
 
-    def write_in_handler(app, environ, base_prefix, path, user):
+    def write_in_handler(app, environ, base_prefix, path, user, *context):
         models.CollectionEntity.update(dav_revision=models.CollectionEntity.dav_revision + 1).where(
             models.CollectionEntity.id == col.id
         ).execute()
-        return 200, {}, None
+        return 200, {}, None, None
 
     monkeypatch.setattr(RadicaleApplication, "do_" + method, write_in_handler)
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -297,7 +297,7 @@ def test_proppatch_uses_nested_savepoint_and_rolls_back_late_failure(dav_world, 
     assert not world.database.in_transaction()
 
 
-def test_collection_delete_enumerates_outside_request_transaction(dav_world, monkeypatch):
+def test_collection_delete_skips_enumeration_with_hooks_disabled(dav_world, monkeypatch):
     world = dav_world
     col = world.add_collection()
     world.add_item(col)
@@ -311,7 +311,7 @@ def test_collection_delete_enumerates_outside_request_transaction(dav_world, mon
     monkeypatch.setattr(storage.Collection, "get_all", inventory)
     response = world.request("DELETE", f"/{USERNAME}/contacts/")
     assert response.status == 200
-    assert observed == [False]
+    assert observed == []
     assert models.CollectionEntity.get_by_id(col.id).deleted
 
 
