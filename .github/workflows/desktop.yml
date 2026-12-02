@@ -22,8 +22,6 @@ jobs:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    env:
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/desktop-browsers
     defaults:
       run:
         shell: bash
@@ -39,6 +37,8 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.12'
+      - name: Set the Playwright browser path
+        run: printf 'PLAYWRIGHT_BROWSERS_PATH=%s/desktop-browsers\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Install dependencies and build the fixture web bundle
         run: |
           pnpm --filter @silentsuite/web... install --frozen-lockfile
@@ -63,7 +63,7 @@ jobs:
             "$py" -m pip install --only-binary=:all: -r server/requirements.in/base.txt -c "$RUNNER_TEMP/desktop-constraints.txt"
           fi
           if [[ "$RUNNER_OS" == macOS ]]; then export PATH="$(brew --prefix openssl@3)/bin:$PATH"; fi
-          MSYS2_ARG_CONV_EXCL='/CN=' bash desktop/fixtures/make-certs.sh "$RUNNER_TEMP/desktop-ca"
+          MSYS2_ARG_CONV_EXCL='/CN=' bash desktop/test/fixtures/make-certs.sh "$RUNNER_TEMP/desktop-ca"
       - name: Resolve fixture names on Unix runners
         if: runner.os != 'Windows'
         run: node desktop/test/fixtures/hosts.mjs | sudo tee -a /etc/hosts >/dev/null
@@ -91,10 +91,10 @@ jobs:
       - name: Run Windows fixture suite
         if: runner.os == 'Windows'
         shell: pwsh
-        run: pwsh -NoProfile -File ./desktop/platform/windows-fixture-trust.ps1 "$env:RUNNER_TEMP/desktop-ca/ca.pem" node.exe ./desktop/test/platform-suite.mjs
+        run: pwsh -NoProfile -File ./desktop/test/platform/windows-fixture-trust.ps1 "$env:RUNNER_TEMP/desktop-ca/ca.pem" node.exe ./desktop/test/platform-suite.mjs
       - name: Run macOS fixture suite
         if: runner.os == 'macOS'
-        run: bash desktop/platform/macos-fixture-trust.sh "$RUNNER_TEMP/desktop-ca/ca.pem" node desktop/test/platform-suite.mjs
+        run: bash desktop/test/platform/macos-fixture-trust.sh "$RUNNER_TEMP/desktop-ca/ca.pem" node desktop/test/platform-suite.mjs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
