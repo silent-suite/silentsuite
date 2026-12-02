@@ -315,6 +315,13 @@ class WebAppActivityRuntimeTest {
             // This WAITING precedes any write of the re-enable choice.
             assertEquals("failed", set("androidOnly").getString("error"))
             assertEquals("webOnly", calendar().getString("mode"))
+            val generation = identity(account).creationId
+            val startingInterval = requireNotNull(policy.read(account, generation)).interval
+            val seconds = if (startingInterval == 900L) 1800L else 900L
+            val intervalReply = settingsCommand(scenario, "setSyncInterval", """{"seconds":$seconds}""")
+            assertTrue(intervalReply.getBoolean("ok"))
+            assertEquals(seconds, requireNotNull(policy.read(account, generation)).interval)
+            assertEquals(seconds, settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getLong("syncInterval"))
         } finally {
             finish.countDown()
             heldRun.get(10, TimeUnit.SECONDS)

@@ -190,12 +190,30 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                     }
                 }
                 WebSettingsProtocol.Operation.setSyncInterval -> {
+                    val seconds = request.integer("seconds")
+                    val policy = SystemSyncPolicy(activity)
+                    if (policy.hasManagedModes(account)) {
+                        activity.lifecycleScope.launch {
+                            if (!allowed()) return@launch
+                            val confirmed = withContext(Dispatchers.IO) {
+                                when (policy.setInterval(account, row.creationId, seconds)) {
+                                    SystemSyncPolicy.Result.APPLIED -> true
+                                    SystemSyncPolicy.Result.WAITING -> {
+                                        val stored = policy.read(account, row.creationId)
+                                        stored != null && stored.readable && stored.interval == seconds
+                                    }
+                                    SystemSyncPolicy.Result.UNAVAILABLE, SystemSyncPolicy.Result.STALE -> false
+                                }
+                            }
+                            if (allowed()) done(confirmed)
+                        }
+                        return
+                    }
                     val settings = AccountSettings(activity, account)
                     val authorities = integrations().values.filterNotNull().map { it.authority }
                         .filter { settings.getSyncInterval(it) != null }
                     if (authorities.isEmpty()) unavailable()
                     else {
-                        val seconds = request.integer("seconds")
                         done(authorities.all { authority ->
                             if (!allowed()) false
                             else {
@@ -370,7 +388,8 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
         val records = checkNotNull(WebCalendar.get().records())
         val settings = AccountSettings(activity, account)
         val integrations = integrations()
-        val sync = checkNotNull(SystemSyncPolicy(activity).read(account, row.creationId))
+        val policy = SystemSyncPolicy(activity)
+        val sync = checkNotNull(policy.read(account, row.creationId))
         val notes = AccountSettings.notesNetworkSettings(manager, account)
         fun NotesNetworkPolicy.Allowed.wire() = if (this == NotesNetworkPolicy.Allowed.WIFI_ONLY) "wifiOnly" else "any"
         val states = JSONObject()
@@ -385,7 +404,7 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                 })
                 .put("automatic", state.automatic))
         }
-        val interval = integrations.values.filterNotNull()
+        val interval = if (policy.hasManagedModes(account)) sync.interval else integrations.values.filterNotNull()
             .firstNotNullOfOrNull { settings.getSyncInterval(it.authority) }
         return JSONObject()
             .put("matchesBoundAccount", true)
