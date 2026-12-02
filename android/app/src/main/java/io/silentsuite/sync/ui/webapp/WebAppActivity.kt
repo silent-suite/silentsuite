@@ -181,21 +181,20 @@ class WebAppActivity : BaseActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun showWebView(bundle: WebAppBundle, row: ExactAccountIdentity, profile: String, savedInstanceState: Bundle?) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
-            return showMessage(R.string.web_calendar_unsupported_webview)
+            return unsupportedWebView(row)
         val policy = WebAppRequestPolicy(bundle.origin, bundle.connectOrigins, bundle.paths)
         val view = WebView(this)
         // Must happen before the view does anything else.
         try {
             WebViewCompat.setProfile(view, profile)
+            WebViewCompat.getProfile(view).serviceWorkerController.setServiceWorkerClient(object : ServiceWorkerClient() {
+                // The bundle registers no service worker; one that appears anyway gets nothing.
+                override fun shouldInterceptRequest(request: WebResourceRequest) = blocked()
+            })
         } catch (_: RuntimeException) {
             view.destroy()
-            if (isHome) return openNativeDashboard(row, leaveWeb = true)
-            return showMessage(R.string.web_calendar_unsupported_webview)
+            return unsupportedWebView(row)
         }
-        WebViewCompat.getProfile(view).serviceWorkerController.setServiceWorkerClient(object : ServiceWorkerClient() {
-            // The bundle registers no service worker; one that appears anyway gets nothing.
-            override fun shouldInterceptRequest(request: WebResourceRequest) = blocked()
-        })
 
         view.settings.apply {
             javaScriptEnabled = true
@@ -209,11 +208,20 @@ class WebAppActivity : BaseActivity() {
             // The person signs in with the web app's own form; the view offers to save nothing.
             saveFormData = false
         }
-        val channel = if (isInternalEntry && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebSettingsChannel(view, bundle, row, currentRow = {
-                resultIsStillBound(view, bundle, row, profile)
-            }, actions = WebSettingsActions(this)).also { it.register() }
-        } else null
+        val channel = try {
+            if (isInternalEntry && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebSettingsChannel(view, bundle, row, currentRow = {
+                    resultIsStillBound(view, bundle, row, profile)
+                }, actions = WebSettingsActions(this)).also { it.register() }
+            } else null
+        } catch (_: RuntimeException) {
+            view.destroy()
+            return unsupportedWebView(row)
+        }
+        if (isHome && channel == null) {
+            view.destroy()
+            return unsupportedWebView(row)
+        }
         settingsChannel = channel
 
         view.webViewClient = object : WebViewClient() {
@@ -368,6 +376,11 @@ class WebAppActivity : BaseActivity() {
         boundProfile?.let { WebCalendar.get().detachView(it, this) }
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
+    }
+
+    private fun unsupportedWebView(row: ExactAccountIdentity) {
+        if (isHome) openNativeDashboard(row, leaveWeb = true)
+        else showMessage(R.string.web_calendar_unsupported_webview)
     }
 
     internal fun openNativeDashboard(row: ExactAccountIdentity, leaveWeb: Boolean) {

@@ -7,6 +7,7 @@ import type { SyncStatus } from '@silentsuite/core'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
+import { androidDomainVisible } from '@/app/lib/android-presentation'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { useTaskStore } from '@/app/stores/use-task-store'
@@ -64,7 +65,7 @@ const visibleDomains = new Map<string, VisibleDomain>([
 
 function countVisiblePartialDomains() {
   const state = useEtebaseStore.getState().domainLoadState
-  return (['tasks', 'contacts', 'calendar', 'notes'] as const).filter((type) => state[type] === 'failed').length
+  return (['tasks', 'contacts', 'calendar', 'notes'] as const).filter(type => androidDomainVisible(type) && state[type] === 'failed').length
 }
 
 function updatePartialLoadFlag() {
@@ -298,13 +299,14 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         const etebase = useEtebaseStore.getState()
         const domain = visibleDomains.get(collectionType)
         if (domain) {
+          if (!androidDomainVisible(domain)) return
           try {
             // A single collection read cannot certify a previously failed domain.
             if (etebase.domainLoadState[domain] === 'failed') await etebase.refreshCollection(domain)
             else await etebase.refreshCollection(domain, event.collectionUid)
             assertCurrentAccountEpoch(accountEpoch)
             updatePartialLoadFlag()
-            if (useEtebaseStore.getState().domainLoadState[domain] === 'loaded') {
+            if (androidDomainVisible(domain) && useEtebaseStore.getState().domainLoadState[domain] === 'loaded') {
               await loadDomainIntoStore(domain)
             }
           } catch (err) {

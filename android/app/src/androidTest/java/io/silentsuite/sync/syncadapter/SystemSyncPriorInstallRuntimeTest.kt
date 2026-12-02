@@ -36,6 +36,15 @@ class SystemSyncPriorInstallRuntimeTest {
             putString("post_login_setup_state_v1", "COMPLETE")
             putString("home_screen_widgets_enabled_v1", "true")
         }))
+        val hosted = webHomeUpgradeFixtureAccount()
+        assertTrue(manager.addAccountExplicitly(hosted, null, Bundle().apply {
+            putString("version", "2")
+            putString("uri", "https://server.silentsuite.io")
+            putString("user_name", hosted.name)
+            putString("post_login_creation_id", WEB_HOME_UPGRADE_GENERATION)
+            putString("post_login_setup_state_v1", "COMPLETE")
+            putString("post_login_limited_integrations_v1", "true")
+        }))
         val calendar = requireNotNull(context.contentResolver.insert(systemSyncFixtureCalendars(), ContentValues().apply {
             put(Calendars.ACCOUNT_NAME, account.name)
             put(Calendars.ACCOUNT_TYPE, account.type)
@@ -68,6 +77,9 @@ class SystemSyncPriorInstallRuntimeTest {
 internal const val SYSTEM_SYNC_FIXTURE_GENERATION = "system-sync-prior-install"
 internal fun systemSyncFixtureContext(): Context = InstrumentationRegistry.getInstrumentation().targetContext
 internal fun systemSyncFixtureAccount() = Account("system-sync-upgrade@example.invalid", "io.silentsuite.android")
+
+internal const val WEB_HOME_UPGRADE_GENERATION = "web-home-prior-install"
+internal fun webHomeUpgradeFixtureAccount() = Account("web-home-upgrade@example.invalid", "io.silentsuite.android")
 
 internal fun systemSyncFixtureCalendars(uri: Uri = Calendars.CONTENT_URI): Uri {
     val account = systemSyncFixtureAccount()

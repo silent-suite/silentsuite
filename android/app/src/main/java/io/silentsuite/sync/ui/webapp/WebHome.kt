@@ -8,7 +8,6 @@ import android.content.Context
 import androidx.webkit.WebViewFeature
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
-import io.silentsuite.sync.ui.ActiveAccountManager
 import io.silentsuite.sync.ui.ExactAccountIdentity
 import io.silentsuite.sync.ui.setup.PostLoginSetupMigration
 import io.silentsuite.sync.ui.setup.PostLoginSetupState
@@ -40,7 +39,7 @@ internal object WebHome {
     }.getOrDefault(false)
 
     fun open(context: Context, row: ExactAccountIdentity): Boolean {
-        if (!canOpen(context, row) || !ActiveAccountManager.setActiveAccount(context, row)) return false
+        if (!canOpen(context, row)) return false
         context.startActivity(WebAppActivity.homeIntent(context, account(row), row.creationId))
         return true
     }

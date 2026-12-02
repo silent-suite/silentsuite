@@ -34,7 +34,7 @@ internal class WebHomeSetupChoice(private val activity: PostLoginSetupActivity) 
                 .setMessage(R.string.web_home_setup_message)
                 .setNegativeButton(R.string.web_home_keep_android) { _, _ ->
                     if (WebHome.setChoice(activity, row, enabled = false)) retry()
-                    else failed()
+                    else failed(retry)
                 }
                 .setPositiveButton(R.string.web_home_enable) { _, _ -> chooseModes(row, retry) }
                 .setCancelable(false))
@@ -69,7 +69,7 @@ internal class WebHomeSetupChoice(private val activity: PostLoginSetupActivity) 
             .setView(content)
             .setNegativeButton(R.string.web_home_keep_android) { _, _ ->
                 if (WebHome.setChoice(activity, row, enabled = false)) retry()
-                else failed()
+                else failed(retry)
             }
             .setPositiveButton(R.string.post_login_setup_continue) { _, _ ->
                 val account = Account(row.name, row.type)
@@ -77,7 +77,7 @@ internal class WebHomeSetupChoice(private val activity: PostLoginSetupActivity) 
                 val modes = choices.mapValues { (_, spinner) -> SystemSyncPolicy.Mode.entries[spinner.selectedItemPosition] }
                 if (WebHome.setChoice(activity, row, enabled = true) &&
                     policy.saveSetupModes(account, row.creationId, modes) == SystemSyncPolicy.Result.APPLIED) retry()
-                else failed()
+                else failed(retry)
             }
             .setCancelable(false))
     }
@@ -93,7 +93,12 @@ internal class WebHomeSetupChoice(private val activity: PostLoginSetupActivity) 
         dialog = null
     }
 
-    private fun failed() {
+    private fun failed(retry: () -> Unit) {
         Toast.makeText(activity, R.string.web_home_choice_failed, Toast.LENGTH_LONG).show()
+        val shown = dialog ?: return
+        shown.setOnDismissListener {
+            if (dialog === shown) dialog = null
+            if (!activity.isFinishing && !activity.isDestroyed) retry()
+        }
     }
 }

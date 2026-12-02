@@ -13,6 +13,7 @@ import android.accounts.AccountManager
 import android.annotation.SuppressLint
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
@@ -39,9 +40,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onData
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -73,9 +76,11 @@ import io.silentsuite.sync.ui.setup.AccountCreationRegistry
 import io.silentsuite.sync.ui.setup.GuardedRecoveryRemoval
 import io.silentsuite.sync.ui.setup.PostLoginSetupActivity
 import io.silentsuite.sync.ui.setup.PostLoginSetupState
+import io.silentsuite.sync.ui.setup.PostLoginSyncConfigurator
 import io.silentsuite.sync.utils.AndroidCompat
 import io.silentsuite.sync.utils.NotificationUtils
 import okhttp3.mockwebserver.MockResponse
+import org.hamcrest.Matchers.equalTo
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -142,6 +147,126 @@ class WebAppActivityRuntimeTest {
             try { removeAccountAndWait(account) } catch (t: Throwable) { if (failure == null) failure = t }
         }
         failure?.let { throw it }
+    }
+
+    @Test
+    fun launcherKeepsEarlierDrawerConsentNativeAndHonorsOnlyTheExactHomeChoice() {
+        val account = addHostedAccount("launcher-home")
+        val sibling = addHostedAccount("launcher-sibling")
+        val row = identity(account)
+        val active = ActiveAccountManager.getActiveIdentity(context)
+        val notifications = context.getSharedPreferences("notification_permissions", Context.MODE_PRIVATE)
+        val requested = "post_notifications_requested"
+        val previousNotificationMarker = notifications.all[requested] as? Boolean
+        val billing = AccountActivity.billingStatusOverride
+        AccountActivity.billingStatusOverride = { _, _, _ ->
+            io.silentsuite.sync.billing.BillingManager.SubscriptionStatus("active", null, null, null, null)
+        }
+        try {
+            NotificationUtils.markPermissionRequested(context)
+            // Use the package launcher through its real entry point, with the exact row saved.
+            assertTrue(ActiveAccountManager.setActiveAccount(context, row))
+            launchHomeEntry()
+            val native = awaitNativeDashboard(account)
+            onMain { native.finish() }
+            instrumentation.waitForIdleSync()
+            assertNull(WebHome.choice(context, row))
+            if (!onMain { WebHome.eligible(row) }) {
+                assertFalse(WebHome.setChoice(context, row, enabled = true))
+                return
+            }
+
+            assertTrue(onMain { WebHome.setChoice(context, row, enabled = true) })
+            assertNull(WebHome.choice(context, identity(sibling)))
+            launchHomeEntry()
+            val home = await("the launcher to open the opted-in web home") {
+                onMain {
+                    ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<WebAppActivity>().singleOrNull()?.takeIf { it.matchesBoundRow(row) }
+                }
+            }
+            onView(withText(R.string.web_home_dashboard)).perform(click())
+            val dashboard = awaitNativeDashboard(account)
+            onMain {
+                val menu = dashboard.findViewById<NavigationView>(R.id.nav_view).menu
+                assertTrue(menu.findItem(R.id.nav_about).isVisible)
+                assertTrue(menu.findItem(R.id.nav_invitations).isVisible)
+                dashboard.finish()
+                home.finish()
+            }
+            instrumentation.waitForIdleSync()
+
+            WebHomeGateOverride.forceOff = true
+            launchHomeEntry()
+            val fallback = awaitNativeDashboard(account)
+            onMain { fallback.finish() }
+            assertEquals(true, WebHome.choice(context, row))
+        } finally {
+            WebHomeGateOverride.forceOff = false
+            AccountActivity.billingStatusOverride = billing
+            notifications.edit().apply {
+                if (previousNotificationMarker == null) remove(requested)
+                else putBoolean(requested, previousNotificationMarker)
+            }.commit()
+            if (active == null) ActiveAccountManager.clearIfActive(context, row.name, row.creationId)
+            else ActiveAccountManager.setActiveAccount(context, active)
+        }
+    }
+
+    private fun launchHomeEntry() {
+        val intent = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+        onMain { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    private fun awaitNativeDashboard(account: Account): AccountActivity =
+        await("the selected account’s Android sync overview") {
+            onMain {
+                ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .filterIsInstance<AccountActivity>().singleOrNull()?.takeIf { it.title == account.name }
+            }
+        }
+
+    @Test
+    fun firstSetupSavesWebHomeAndThreeModesBeforeConfiguringAndroid() {
+        val account = addHostedAccount("web-home-setup", optIn = false)
+        val row = identity(account)
+        if (!onMain { WebHome.eligible(row) }) {
+            assertFalse(WebHome.canOpen(context, row))
+            return
+        }
+        assertTrue(AccountSettings.writeSetupState(manager, account, PostLoginSetupState.ACCOUNT_CREATED))
+        val configured = AtomicReference<SystemSyncPolicy.Snapshot?>()
+        val previous = PostLoginSyncConfigurator.configureOverride
+        PostLoginSyncConfigurator.configureOverride = { configContext, exact ->
+            if (exact == account) configured.set(SystemSyncPolicy(configContext).read(exact, row.creationId))
+            false
+        }
+        try {
+            ActivityScenario.launch<PostLoginSetupActivity>(PostLoginSetupActivity.newIntent(context, account, row.creationId)).use {
+                onView(withText(R.string.web_home_enable)).inRoot(isDialog()).perform(click())
+                assertNull(configured.get())
+                fun select(label: Int, choice: Int) {
+                    onView(withContentDescription(context.getString(label))).perform(click())
+                    onData(equalTo(context.getString(choice))).perform(click())
+                }
+                select(R.string.settings_caldav, R.string.web_home_mode_web_only)
+                select(R.string.settings_carddav, R.string.web_home_mode_android_only)
+                onView(withText(R.string.post_login_setup_continue)).inRoot(isDialog()).perform(click())
+
+                val snapshot = await("the provider configurator to observe the durable choices") { configured.get() }
+                assertEquals(mapOf(
+                    SystemSyncPolicy.Type.CALENDAR to SystemSyncPolicy.Mode.WEB_ONLY,
+                    SystemSyncPolicy.Type.CONTACTS to SystemSyncPolicy.Mode.ANDROID_ONLY,
+                    SystemSyncPolicy.Type.TASKS to SystemSyncPolicy.Mode.BOTH,
+                ), snapshot.types.mapValues { (_, type) -> type.mode })
+                assertEquals(true, WebHome.choice(context, row))
+                assertFalse("a row that is still in setup cannot launch home", WebHome.canOpen(context, row))
+            }
+        } finally {
+            PostLoginSyncConfigurator.configureOverride = previous
+            // Restore the fixture to the same route through which tearDown removes its profile.
+            check(AccountSettings.writeSetupState(manager, account, PostLoginSetupState.COMPLETE))
+        }
     }
 
     @Test

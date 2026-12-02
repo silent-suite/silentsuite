@@ -799,11 +799,12 @@ export async function retryFailed(guard: OfflineQueueAccountGuard): Promise<void
 
 /**
  * Replay all pending entries in FIFO order.
- * Calls `executeMutation` for each entry. On failure, increments retryCount;
+ * A null result defers the entry without any retry or acknowledgement.
+ * On failure, increments retryCount;
  * after MAX_RETRIES, marks as 'failed'.
  */
 export async function replay(
-  executeMutation: (entry: QueueEntry, checkpoint: ReplayCheckpoint) => Promise<ConfirmedRemoteMutation>,
+  executeMutation: (entry: QueueEntry, checkpoint: ReplayCheckpoint) => Promise<ConfirmedRemoteMutation | null>,
   guard: OfflineQueueAccountGuard,
 ): Promise<ReplayResult[]> {
   // Match enqueue's runtime boundary: JavaScript callers, `any`, and stale
@@ -836,6 +837,7 @@ export async function replay(
       }
       const result = await executeMutation(currentEntry, checkpoint)
       assertGuard(guard)
+      if (result === null) continue
       if (!result || result.remoteMutationConfirmed !== true) {
         throw new ReplayNotConfirmedError('Replay mutation did not receive affirmative remote confirmation')
       }

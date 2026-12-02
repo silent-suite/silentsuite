@@ -15,6 +15,7 @@ import { useAuthStore } from '../use-auth-store'
 import { useCalendarStore } from '../use-calendar-store'
 import { useEtebaseStore } from '../use-etebase-store'
 import { useSyncStore } from '../use-sync-store'
+import { publishAndroidPresentation } from '@/app/lib/android-presentation'
 
 const build = vi.hoisted(() => {
   vi.stubEnv('NEXT_PUBLIC_ANDROID_BUNDLE', 'true')
@@ -423,5 +424,24 @@ describe('hosted web session controls', () => {
     renderWithIntl(<ProtectedRoute><h1>Calendar</h1></ProtectedRoute>)
     expect(screen.getByRole('heading', { name: 'Calendar' })).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+})
+
+describe('Android sync mode queue retention', () => {
+  it('keeps the queued Calendar deletion intact until Calendar becomes visible again', async () => {
+    await login()
+    await initializeVault()
+    await queueOfflineDeletion('event-a')
+    const before = await getAll()
+
+    publishAndroidPresentation({ calendar: false, tasks: true, contacts: true })
+    expect(await useSyncStore.getState().replayOfflineQueue()).toBe(0)
+    expect(sdk.deleteItem).not.toHaveBeenCalled()
+    expect(await getAll()).toEqual(before)
+
+    publishAndroidPresentation({ calendar: true, tasks: true, contacts: true })
+    expect(await useSyncStore.getState().replayOfflineQueue()).toBe(1)
+    expect(sdk.deleteItem).toHaveBeenCalledTimes(1)
+    expect(await pendingItems()).toEqual([])
   })
 })

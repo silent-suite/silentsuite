@@ -262,14 +262,14 @@ class PostLoginSetupActivity : BaseActivity() {
             return
         }
         model.resumeSafeWork {
-            if (state() == PostLoginSetupState.ACCOUNT_CREATED && ownership() == PostLoginSetupOrchestrator.Ownership.EXACT) {
-                val generation = accountCreationId ?: return@resumeSafeWork
-                val row = io.silentsuite.sync.ui.ExactAccountIdentity(account.type, account.name, generation)
-                if (!webHomeSetupChoice.ready(row, ::resumeSetupWork)) return@resumeSafeWork
-            }
             var keepDraining = true
             var decisions = 0
             while (keepDraining && decisions++ < MAX_SAFE_DECISIONS_PER_DRAIN) {
+                if (state() == PostLoginSetupState.ACCOUNT_CREATED && ownership() == PostLoginSetupOrchestrator.Ownership.EXACT) {
+                    val generation = accountCreationId ?: return@resumeSafeWork
+                    val row = io.silentsuite.sync.ui.ExactAccountIdentity(account.type, account.name, generation)
+                    if (!webHomeSetupChoice.ready(row, ::resumeSetupWork)) return@resumeSafeWork
+                }
                 val input = orchestrationInput()
                 val decision = PostLoginSetupOrchestrator.decide(input)
                 keepDraining = execute(input, decision)

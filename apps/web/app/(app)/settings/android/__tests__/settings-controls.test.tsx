@@ -10,6 +10,7 @@ import {
   type AndroidSettingsRequest,
 } from '@/app/lib/android-settings-channel'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
+import { androidDomainVisible, runAndroidDomainWrite } from '@/app/lib/android-presentation'
 
 const build = vi.hoisted(() => ({ android: true }))
 vi.mock('@/app/lib/android-bundle', () => ({ get isAndroidBundle() { return build.android } }))
@@ -89,6 +90,44 @@ describe('Android Settings', () => {
       'readDeviceSettings', 'readAccountSettings', 'setChangeNotifications', 'readDeviceSettings', 'readAccountSettings',
     ])
     expect(bridge.commands[2]).toMatchObject({ version: 1, args: { enabled: true } })
+  })
+
+  it('settles an admitted write before hiding a domain and fences further writes until it returns', async () => {
+    let currentAccount = account
+    const bridge = new FakeBridge(command => {
+      if (command.operation === 'setSystemSync') {
+        currentAccount = { ...account, integrations: {
+          ...account.integrations, [command.args.type]: { ...integration, mode: command.args.mode },
+        } }
+      }
+      const result = command.operation === 'readDeviceSettings' ? device
+        : command.operation === 'readAccountSettings' ? currentAccount : null
+      bridge.reply({ version: 1, id: command.id, ok: true, result })
+    })
+    install(bridge)
+    render(<AndroidSettingsControls />)
+
+    const calendar = screen.getByRole('combobox', { name: 'Calendar' })
+    await waitFor(() => expect(calendar).toBeEnabled())
+    await new Promise<void>(resolve => {
+      void runAndroidDomainWrite('calendar', false, () => {
+        fireEvent.change(calendar, { target: { value: 'androidOnly' } })
+        expect(bridge.commands.some(command => command.operation === 'setSystemSync')).toBe(false)
+        resolve()
+        return Promise.resolve(true)
+      })
+    })
+    await waitFor(() => expect(calendar).toHaveValue('androidOnly'))
+    expect(androidDomainVisible('calendar')).toBe(false)
+    expect(androidDomainVisible('tasks')).toBe(true)
+    const write = vi.fn(async () => true)
+    expect(await runAndroidDomainWrite('calendar', false, write)).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+
+    fireEvent.change(calendar, { target: { value: 'both' } })
+    await waitFor(() => expect(calendar).toHaveValue('both'))
+    expect(await runAndroidDomainWrite('calendar', false, write)).toBe(true)
+    expect(write).toHaveBeenCalledOnce()
   })
 
   it('leaves controls inactive if the snapshot belongs to a different account', async () => {

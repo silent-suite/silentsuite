@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Button, Input } from '@silentsuite/ui'
+import { changeAndroidIntegration, publishAndroidIntegrations } from '@/app/lib/android-presentation'
+import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import {
   AndroidSettingsError,
   connectAndroidSettings,
@@ -88,9 +90,13 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
     const refresh = async () => {
       if (changing.current) return
       const request = ++read
+      const epoch = getAccountEpoch()
       try {
         const next = await readSettings(client)
-        if (clientRef.current === client && request === read && !changing.current) setSnapshot(next)
+        if (clientRef.current === client && request === read && !changing.current && isCurrentAccountEpoch(epoch)) {
+          publishAndroidIntegrations(next.account.integrations)
+          setSnapshot(next)
+        }
       } catch {
         if (clientRef.current === client && request === read && !changing.current) setSnapshot(null)
       }
@@ -110,12 +116,38 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
     changing.current = true
     setBusy(true)
     setError('')
-    try {
-      await client.request(command)
+    const epoch = getAccountEpoch()
+    const stillCurrent = () => clientRef.current === client && isCurrentAccountEpoch(epoch)
+    const updateSnapshot = async () => {
       const next = await readSettings(client)
-      if (clientRef.current === client) setSnapshot(next)
+      if (stillCurrent()) {
+        publishAndroidIntegrations(next.account.integrations)
+        setSnapshot(next)
+      }
+      return next
+    }
+    try {
+      if (command.operation === 'setSystemSync') {
+        await changeAndroidIntegration(command.args.type, async () => {
+          if (!stillCurrent()) return
+          try {
+            await client.request(command)
+          } catch (failure) {
+            if (!(failure instanceof AndroidSettingsError) || failure.code !== 'failed') throw failure
+            // A previous pause may still be settling. Refresh the actual mode before reporting it.
+            const next = await updateSnapshot()
+            if (next.account.integrations[command.args.type].availability !== 'waiting') throw failure
+            if (stillCurrent()) setError('Android is still finishing the previous change. Try again when it is ready.')
+            return
+          }
+          await updateSnapshot()
+        })
+      } else {
+        await client.request(command)
+        await updateSnapshot()
+      }
     } catch (failure) {
-      if (clientRef.current !== client) return
+      if (!stillCurrent()) return
       const code = failure instanceof AndroidSettingsError ? failure.code : 'failed'
       if (code === 'stale') setSnapshot(null)
       if (code !== 'cancelled') setError(code === 'unavailable' ? 'This control is unavailable in this Android build.' : 'Android could not complete that change.')
@@ -175,7 +207,8 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
                   </div>
                 )
               })}
-              <p className="text-sm text-[rgb(var(--muted))]">Choosing only system sync hides that tab. Choosing only the app stops system sync. For Calendar, it also stops new Android reminders and widget updates for this account.</p>
+              <p className="text-sm text-[rgb(var(--muted))]">Use both to keep the tab and sync to Android. When you choose only Android, the tab is hidden and pending web changes wait until you show it again.</p>
+              <p className="text-sm text-[rgb(var(--muted))]">When you choose only this app, existing copies stay in Android and stop updating. For Calendar, Android stops scheduling new reminders and removes this account from widget data. Already scheduled reminders may still appear.</p>
               <Choice label="Sync interval" value={account?.syncInterval} options={syncIntervals} labels={intervalLabels} onChange={seconds => void run({ operation: 'setSyncInterval', args: { seconds } })} />
               <Toggle label="Sync over Wi-Fi only" checked={account?.syncWifiOnly} onChange={enabled => void run({ operation: 'setSyncWifiOnly', args: { enabled } })} />
               {account?.hasLegacyWifiNetwork && action('Remove saved Wi-Fi network', { operation: 'clearLegacyWifiNetwork', args: {} })}
