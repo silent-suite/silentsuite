@@ -400,11 +400,34 @@ def test_active_birthdays_calendar_is_read_only_even_for_its_admin(mem_db, user,
     assert col.read_only is True
 
 
-@pytest.mark.parametrize("content", [RETIRED, b"", b'{"type":"other","v":1,"state":"active"}'], ids=["retired", "ordinary", "foreign"])
-def test_retired_or_ordinary_admin_calendar_stays_writable(mem_db, user, mock_col_mgr, content):
-    """CONTROL: only an active marker makes a calendar read-only."""
+def test_retired_birthdays_calendar_is_read_only_for_dav_writes(mem_db, user, mock_col_mgr):
+    """A turned-off Birthdays calendar is a read-only view too: DAV clients cannot write it."""
+    col = _cached_collection(mock_col_mgr, user, "cal-retired", RETIRED, CollectionAccessLevel.Admin)
+    assert col.read_only is True
+
+
+@pytest.mark.parametrize("content", [b"", b'{"type":"other","v":1,"state":"active"}', b"\xff\xfe not text"],
+                         ids=["ordinary", "foreign", "unreadable"])
+def test_ordinary_admin_calendar_stays_writable(mem_db, user, mock_col_mgr, content):
+    """CONTROL: only a readable Birthdays marker makes a calendar read-only."""
     col = _cached_collection(mock_col_mgr, user, "cal-ordinary", content, CollectionAccessLevel.Admin)
     assert col.read_only is False
+
+
+@pytest.mark.parametrize("content, managed, marked, retired", [
+    (ACTIVE, True, True, False),
+    (RETIRED, False, True, True),
+    (b"", False, False, False),
+    (b"\xff\xfe not text", False, False, False),
+    (b'{"type":"silentsuite.birthdays","v":1,"state":"paused"}', False, False, False),
+], ids=["active", "retired", "ordinary", "unreadable", "unknown-state"])
+def test_marker_helpers(content, managed, marked, retired):
+    """is_managed_collection stays active-only (the passive gate); the DAV write helper covers
+    both marker states; only a readable retired marker hides a calendar from discovery."""
+    collection = _sdk_collection("cal-x", "etebase.vevent", content=content)
+    assert birthdays.is_managed_collection(collection) is managed
+    assert birthdays.is_birthdays_collection(collection) is marked
+    assert birthdays.is_retired_birthdays_collection(collection) is retired
 
 
 def _rights():
@@ -417,10 +440,10 @@ def _rights():
     return Rights(configuration)
 
 
-@pytest.mark.parametrize("content, expected", [(ACTIVE, "r"), (RETIRED, "rw"), (b"", "rw")], ids=["active", "retired", "ordinary"])
+@pytest.mark.parametrize("content, expected", [(ACTIVE, "r"), (RETIRED, "r"), (b"", "rw")], ids=["active", "retired", "ordinary"])
 def test_dav_rights_follow_the_cached_birthdays_marker(mem_db, user, mock_col_mgr, monkeypatch, content, expected):
-    """CONTROL (expected to pass since stage 1's Collection.read_only): the real rights backend
-    removes write for an active Birthdays calendar and keeps it for retired/ordinary ones."""
+    """The real rights backend removes write for an active or retired Birthdays calendar and
+    keeps it for an ordinary one."""
     from contextlib import contextmanager
 
     import silentsuite_bridge.radicale.rights as rights_module

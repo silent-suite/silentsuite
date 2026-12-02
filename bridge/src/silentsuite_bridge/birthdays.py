@@ -164,13 +164,34 @@ def birthday_event_uid(book_uid, item_uid):
     return EVENT_UID_PREFIX + digest[:32]
 
 
-def is_managed_collection(collection):
-    """Whether an SDK collection's own content marks it as an active Birthdays calendar."""
+def _collection_marker(collection):
+    """'active' or 'retired' from an SDK collection's own content; None when unreadable or unmarked."""
     try:
         content = collection.content
-    except Exception:  # noqa: BLE001 - unreadable content is never treated as managed
-        return False
-    return parse_birthday_marker(content) == "active"
+    except Exception:  # noqa: BLE001 - unreadable content is never treated as marked
+        return None
+    return parse_birthday_marker(content)
+
+
+def is_managed_collection(collection):
+    """Whether an SDK collection's own content marks it as an active Birthdays calendar."""
+    return _collection_marker(collection) == "active"
+
+
+def is_birthdays_collection(collection):
+    """Whether an SDK collection's own content carries a Birthdays marker, active or retired.
+
+    DAV writes to such a calendar (its items and the collection itself) are refused: it is a
+    read-only view of contact birthdays. Only DAV writes use this; whether Birthdays is on for
+    an account stays is_managed_collection (active only)."""
+    return _collection_marker(collection) in ("active", "retired")
+
+
+def is_retired_birthdays_collection(collection):
+    """Whether an SDK collection's own content is a readable retired Birthdays marker.
+
+    Such a calendar is left out of DAV calendar discovery; a saved direct URL still reads."""
+    return _collection_marker(collection) == "retired"
 
 
 def is_generated_birthday_uid(uid):

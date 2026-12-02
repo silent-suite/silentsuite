@@ -32,7 +32,7 @@ from radicale.storage import (
     ComponentNotFoundError,
 )
 
-from .. import config, external_dav
+from .. import birthdays, config, external_dav
 from ..local_cache import (
     DoesNotExist,
     dav_collection_state_hash,
@@ -1508,6 +1508,9 @@ class Storage(BaseStorage):
         elif len(attributes) == 1:
             for journal in self.etesync.list():
                 if journal.col_type not in config.DAV_DISCOVERY_TYPES:
+                    continue
+                # A turned-off Birthdays calendar is not listed; its own URL still reads.
+                if birthdays.is_retired_birthdays_collection(journal.col):
                     continue
                 try:
                     child = Collection(self, posixpath.join(path, dav_collection_path(attributes[0], journal.uid)))

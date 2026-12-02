@@ -238,3 +238,104 @@ def test_collection_cache_upgrade_keeps_legacy_columns(dav_world):
         "SELECT " + ",".join(old_columns) + " FROM collectionentity WHERE id=?", (row.id,)
     ).fetchone() == old_values
     assert models.Config.get().db_version == 1
+
+
+# ---------------------------------------------------------------------------
+# Birthdays calendars (marker in the cached collection content)
+# ---------------------------------------------------------------------------
+
+GENERATED_UID = "ss-bday1-" + "0" * 32
+
+
+def _event(uid, summary="Event"):
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//Test//EN\r\nBEGIN:VEVENT\r\n"
+        f"UID:{uid}\r\nDTSTAMP:20240101T000000Z\r\nDTSTART;VALUE=DATE:19720315\r\n"
+        f"DTEND;VALUE=DATE:19720316\r\nSUMMARY:{summary}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+
+
+def _calendar(world, uid, state=None, items=(), content=None):
+    """A cached calendar named "Birthdays", marked active/retired or (state None) ordinary,
+    holding the given (href, uid) events."""
+    from etebase import CollectionAccessLevel
+
+    from silentsuite_bridge.birthdays import marker_content
+    from tests.dav_fixtures import SdkCollection, SdkItem
+
+    sdk = SdkCollection(uid, "etebase.vevent", {"name": "Birthdays"})
+    sdk.access_level = CollectionAccessLevel.Admin
+    if content is not None:
+        sdk.content = content
+    elif state is not None:
+        sdk.content = marker_content(state)
+    row = models.CollectionEntity.create(local_user=world.user, uid=uid, eb_col=world.remote.store.save(sdk))
+    for href, event_uid in items:
+        item = SdkItem("remote-" + href, {"name": event_uid, "dav_href": href}, _event(event_uid).encode())
+        world.service()._apply_pulled_item(row, world.remote.store.load(row.eb_col), world.remote.item_mgr, item)
+    return row
+
+
+def _home_listing(world):
+    return hrefs(world.request("PROPFIND", f"/{USERNAME}/", PROPS, {"HTTP_DEPTH": "1"}))
+
+
+def test_discovery_omits_a_retired_birthdays_calendar_but_its_url_still_reads(dav_world):
+    world = dav_world
+    _calendar(world, "bday-retired", "retired",
+              [("generated.ics", GENERATED_UID), ("legacy.ics", "legacy-event@example.com")])
+    _calendar(world, "bday-active", "active", [("generated.ics", GENERATED_UID)])
+    _calendar(world, "bday-ordinary", None, [("own.ics", "own-event@example.com")])
+    _calendar(world, "bday-unreadable", content=b"\xff\xfe not text")
+
+    listing = _home_listing(world)
+
+    assert f"/{USERNAME}/bday-retired/" not in listing
+    assert f"/{USERNAME}/bday-active/" in listing
+    assert f"/{USERNAME}/bday-ordinary/" in listing
+    assert f"/{USERNAME}/bday-unreadable/" in listing
+    # A saved direct URL still reads; hiding wrote nothing.
+    path = f"/{USERNAME}/bday-retired/"
+    assert world.request("PROPFIND", path, PROPS).status == 207
+    assert world.request("GET", path + "legacy.ics").status == 200
+    assert world.request("GET", path + "generated.ics").status == 200
+    world.remote.col_mgr.transaction.assert_not_called()
+    world.remote.item_mgr.transaction.assert_not_called()
+    assert models.CollectionEntity.get(models.CollectionEntity.uid == "bday-retired").dirty is False
+
+
+@pytest.mark.parametrize("state", ["active", "retired"])
+def test_birthdays_calendar_refuses_dav_writes(dav_world, state):
+    world = dav_world
+    row = _calendar(world, "bday", state, [("generated.ics", GENERATED_UID), ("legacy.ics", "legacy-event@example.com")])
+    path = f"/{USERNAME}/bday/"
+
+    assert world.request("PUT", path + "new.ics", _event("new-event@example.com"),
+                         content_type="text/calendar").status == 403
+    assert world.request("PUT", path + "legacy.ics", _event("legacy-event@example.com", "Changed"),
+                         content_type="text/calendar").status == 403
+    assert world.request("DELETE", path + "legacy.ics").status == 403
+    assert world.request("DELETE", path + "generated.ics").status == 403
+    assert world.request("DELETE", path).status == 403
+
+    assert world.created_items == []
+    row = models.CollectionEntity.get_by_id(row.id)
+    assert not row.deleted and not row.dirty
+    assert models.ItemEntity.select().where(
+        (models.ItemEntity.collection == row)
+        & ((models.ItemEntity.dirty == True) | (models.ItemEntity.deleted == True))  # noqa: E712
+    ).count() == 0
+    assert world.request("GET", path + "legacy.ics").status == 200
+    assert b"Changed" not in world.request("GET", path + "legacy.ics").body
+
+
+def test_ordinary_calendar_named_birthdays_is_listed_and_writable(dav_world):
+    world = dav_world
+    _calendar(world, "bday", None, [("own.ics", "own-event@example.com")])
+    path = f"/{USERNAME}/bday/"
+
+    assert path in _home_listing(world)
+    assert world.request("PUT", path + "new.ics", _event("new-event@example.com"),
+                         content_type="text/calendar").status == 201
+    assert world.request("DELETE", path + "own.ics").status == 200
+    assert world.request("DELETE", path).status == 200

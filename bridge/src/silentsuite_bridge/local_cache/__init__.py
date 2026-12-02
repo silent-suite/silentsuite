@@ -2410,10 +2410,10 @@ class Collection:
 
     @property
     def read_only(self):
-        # Shared read-only access, or an active Birthdays calendar: its events are
-        # generated from contacts, so DAV clients must not write it. The marker is read
-        # from the collection content kept by the existing with-content cache envelope.
-        return self.col.access_level == CollectionAccessLevel.ReadOnly or birthdays.is_managed_collection(self.col)
+        # Shared read-only access, or a Birthdays calendar (active or retired): it is a
+        # read-only view of contact birthdays, so DAV clients must not write it. The marker
+        # is read from the collection content kept by the existing with-content cache envelope.
+        return self.col.access_level == CollectionAccessLevel.ReadOnly or birthdays.is_birthdays_collection(self.col)
 
     @property
     def is_admin(self):

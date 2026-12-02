@@ -424,17 +424,20 @@ def _drain_unread_body(environ, body: _TrackedRequestBody) -> None:
 
 
 def _collection_delete_denied(user, path):
-    """Whether a DELETE of path would delete a whole collection this account does not administer.
+    """Whether a DELETE of path would delete a whole collection this account does not administer,
+    or a read-only one (shared read-only, or a Birthdays calendar).
 
-    The sync server refuses such a delete, so it is answered with 403 before Radicale
-    enumerates the collection. A path that does not resolve is left to Radicale.
+    The sync server refuses the first kind and the Bridge never deletes the second, so it is
+    answered with 403 before Radicale enumerates the collection. A path that does not resolve
+    is left to Radicale.
     """
     parts = pathutils.strip_path(path).split("/")
     if not user or len(parts) != 2 or parts[0] != user or not parts[1]:
         return False
     try:
         with etesync_for_user(user, exclusive=False) as (etesync, _):
-            return not etesync.get(resolve_dav_collection_uid(user, parts[1])).is_admin
+            collection = etesync.get(resolve_dav_collection_uid(user, parts[1]))
+            return not collection.is_admin or collection.read_only
     except (pw.OperationalError, sqlite3.OperationalError):
         raise
     except Exception:

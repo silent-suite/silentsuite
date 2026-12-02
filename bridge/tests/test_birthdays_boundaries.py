@@ -1,8 +1,8 @@
 """Bridge Birthdays (#738): final boundary tests (added after the implementation).
 
 These are CONTROLS / characterization of already-implemented behaviour, not original RED:
-- a real Radicale WSGI request (no TCP listener) refuses a DAV write into an active Birthdays
-  calendar, while ordinary and retired calendars accept the same write;
+- a real Radicale WSGI request (no TCP listener) refuses a DAV write into an active or retired
+  Birthdays calendar, while an ordinary calendar accepts the same write;
 - the rendered dashboard's actual Settings checkbox JavaScript always shows the state read back
   from the server after a turn on/off, in a bare V8 context (same convention as the
   interval-save harness in test_web_dashboard.py);
@@ -92,12 +92,12 @@ def _cached_calendar(remote, user, uid, content):
 
 @pytest.mark.parametrize(
     "content, expected_write",
-    [(ACTIVE, False), (RETIRED, True), (b"", True)],
-    ids=["active-birthdays-refused", "retired-writable", "ordinary-writable"],
+    [(ACTIVE, False), (RETIRED, False), (b"", True)],
+    ids=["active-birthdays-refused", "retired-birthdays-refused", "ordinary-writable"],
 )
-def test_real_wsgi_put_is_refused_only_for_an_active_birthdays_calendar(tmp_path, monkeypatch, content, expected_write):
-    """CONTROL: the same PUT reaches a real write (201/204 + an SDK item create) for ordinary and
-    retired calendars, and is refused (403) with no create for an active Birthdays calendar.
+def test_real_wsgi_put_is_refused_for_a_birthdays_calendar(tmp_path, monkeypatch, content, expected_write):
+    """The same PUT reaches a real write (201/204 + an SDK item create) for an ordinary calendar,
+    and is refused (403) with no create for an active or retired Birthdays calendar.
 
     Fixture note: the convergence harness patches only storage.etesync_for_user; the rights
     backend resolves collections through its own etesync_for_user, so it is patched to the same
