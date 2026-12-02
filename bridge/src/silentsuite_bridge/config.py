@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from ipaddress import ip_address
+from urllib.parse import quote
 
 from appdirs import user_data_dir
 
@@ -776,6 +777,28 @@ def local_base_url(host: str | None = None) -> str:
     return f"{dav_scheme()}://{host}:{LISTEN_PORT}"
 
 
+_DAV_ACCOUNT_PREFIX = "~dav~"
+
+
+def dav_principal(username: str) -> str:
+    """Return one principal component even after the HTTP server decodes the URL."""
+    if "/" in username or username in {".", ".."} or username.startswith(_DAV_ACCOUNT_PREFIX):
+        return _DAV_ACCOUNT_PREFIX + username.encode("utf-8").hex()
+    return username
+
+
+def dav_account(principal: str) -> str:
+    """Recover the account name from a principal returned by DAV authentication."""
+    if principal.startswith(_DAV_ACCOUNT_PREFIX):
+        return bytes.fromhex(principal[len(_DAV_ACCOUNT_PREFIX):]).decode("utf-8")
+    return principal
+
+
+def account_dav_url(base_url: str, username: str) -> str:
+    """Append the account identifier as one DAV URL path segment."""
+    return f"{base_url.rstrip('/')}/{quote(dav_principal(username), safe='@+')}/"
+
+
 def validate_ssl_config() -> None:
     """Fail closed with actionable text when SSL is enabled but cert/key are unusable.
 
@@ -910,17 +933,28 @@ def exclusive_settings_lock(path: str | None = None, timeout: float | None = Non
     ``timeout`` seconds (default SETTINGS_LOCK_TIMEOUT) and then raises
     SettingsLockError, an OSError, before anything has been read or written.
     """
-    lock_path = settings_lock_path(path)
+    with exclusive_profile_file_lock(
+        SETTINGS_FILE if path is None else path,
+        SettingsLockError(
+            "another bridge process is updating settings.json and did not finish in time; "
+            "nothing was written, retry shortly"
+        ),
+        timeout=timeout,
+    ):
+        yield
+
+
+@contextlib.contextmanager
+def exclusive_profile_file_lock(path: str, busy_error: OSError, *, timeout: float | None = None):
+    """Serialize profile file updates with a sibling OS-level lock."""
+    lock_path = path + SETTINGS_LOCK_SUFFIX
     wait = SETTINGS_LOCK_TIMEOUT if timeout is None else timeout
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = time.monotonic() + wait
         while not _try_lock_fd(fd):
             if time.monotonic() >= deadline:
-                raise SettingsLockError(
-                    "another bridge process is updating settings.json and did not finish in time; "
-                    "nothing was written, retry shortly"
-                )
+                raise busy_error
             time.sleep(_SETTINGS_LOCK_POLL)
         try:
             yield

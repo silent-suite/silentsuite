@@ -823,7 +823,7 @@ class Collection(BaseCollection):
         self.external = None
         if len(attributes) == 2:
             self.is_fake = False
-            self.uid = resolve_dav_collection_uid(attributes[0], attributes[-1])
+            self.uid = resolve_dav_collection_uid(config.dav_account(attributes[0]), attributes[-1])
             self.collection = self.etesync.get(self.uid)
             col_type = self.collection.col_type
 
@@ -1519,7 +1519,8 @@ class Storage(BaseStorage):
                 if journal.col_type not in config.DAV_DISCOVERY_TYPES:
                     continue
                 try:
-                    child = Collection(self, posixpath.join(path, dav_collection_path(attributes[0], journal.uid)))
+                    child_path = dav_collection_path(config.dav_account(attributes[0]), journal.uid)
+                    child = Collection(self, posixpath.join(path, child_path))
                 except external_dav.DavResult as error:
                     if error.status in (403, 404):
                         continue
@@ -1660,7 +1661,8 @@ class Storage(BaseStorage):
                 self.user = None
             return
 
-        sync_thread = start_sync_thread(user)
+        account = config.dav_account(user)
+        sync_thread = start_sync_thread(account)
         logger.info("acquire_lock(%s): pre-yield sync", mode)
         initial_generation = sync_thread.force_sync()
         try:
@@ -1679,7 +1681,7 @@ class Storage(BaseStorage):
             if mode == "w"
             else {"timeout": _DAV_SESSION_LOCK_TIMEOUT}
         )
-        with etesync_for_user(user, **session_options) as (etesync, _):
+        with etesync_for_user(account, **session_options) as (etesync, _):
             self.user = user
             self.etesync = etesync
             try:
@@ -1716,7 +1718,7 @@ class Storage(BaseStorage):
     @contextmanager
     def _acquire_read_backend(self):
         """Open an independent local-cache reader without waiting on remote sync."""
-        user = self.user
+        user = config.dav_account(self.user)
         sync_thread = start_sync_thread(user)
         logger.info("acquire_lock(r): requesting background sync")
         sync_thread.force_sync()

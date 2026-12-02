@@ -540,3 +540,23 @@ def test_existing_well_known_redirects_are_preserved(tmp_path, monkeypatch):
                 )
                 assert status == "301 Moved Permanently"
                 assert headers["Location"] == "/"
+
+
+def test_slash_account_and_literal_alias_have_separate_dav_homes(tmp_path, monkeypatch):
+    username = "team/calendar@example.test"
+    principal = config.dav_principal(username)
+    monkeypatch.setitem(globals(), "USERNAME", username)
+    app = _application(tmp_path, monkeypatch)
+    path = config.account_dav_url("", username)
+    assert path == f"/{principal}/"
+    assert config.dav_account(principal) == username
+    status, _, body = _request(app, path, body=APPLE_PRINCIPAL_BODY, auth=_basic_auth(username))
+    assert status == "207 Multi-Status"
+    assert set(_response_hrefs(body)) == {path}
+
+    monkeypatch.setitem(globals(), "USERNAME", principal)
+    _seed_user(config.CREDS_FILE)
+    other_path = config.account_dav_url("", principal)
+    assert other_path != path
+    assert _request(app, other_path, auth=_basic_auth(principal))[0] == "207 Multi-Status"
+    assert _request(app, path, auth=_basic_auth(principal))[0].startswith("403")

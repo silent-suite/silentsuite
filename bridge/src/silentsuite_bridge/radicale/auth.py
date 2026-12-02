@@ -11,8 +11,9 @@ import logging
 import os
 
 from radicale.auth import BaseAuth
+from silentsuite_bridge.config import dav_principal
 
-from .creds import CREDENTIALS_LOCK, Credentials
+from .creds import CREDENTIALS_LOCK, Credentials, CredentialsConflictError
 
 logger = logging.getLogger("silentsuite-bridge.auth")
 
@@ -102,6 +103,10 @@ class Auth(BaseAuth):
                 logger.info("Upgrading password hash to PBKDF2")
                 self._creds.set_password_salt(login, upgrade[0])
                 self._creds.set_password_hash(login, upgrade[1])
-                self._creds.save()
+                try:
+                    self._creds.save()
+                except CredentialsConflictError:
+                    self._creds = Credentials(self._creds.filename)
+                    return ""
 
-        return login
+        return dav_principal(login)

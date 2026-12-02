@@ -38,11 +38,12 @@ class Rights(OwnerOnlyRights):
         if len(parts) < 2 or not user or parts[0] != user:
             return permissions
 
+        account = config.dav_account(user)
         collection_uid = parts[1]
         linked = False
         try:
-            with etesync_for_user(user, exclusive=False) as (etesync, _):
-                collection = etesync.get(resolve_dav_collection_uid(user, collection_uid))
+            with etesync_for_user(account, exclusive=False) as (etesync, _):
+                collection = etesync.get(resolve_dav_collection_uid(account, collection_uid))
                 linked = getattr(collection, "col_type", None) == config.EXTERNAL_CALENDAR_TYPE
                 if linked:
                     view = external_dav.ExternalDavView(etesync, collection)
