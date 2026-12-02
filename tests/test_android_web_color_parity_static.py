@@ -154,7 +154,7 @@ def java_method_body(text: str, signature: str) -> str:
 
 def xml_files() -> list[Path]:
     files = sorted(RES.rglob("*.xml"))
-    assert len(files) == 212, f"expected 212 Android resource XML files, found {len(files)}"
+    assert len(files) == 214, f"expected 214 Android resource XML files, found {len(files)}"
     assert {
         "drawable/ic_dashboard_dismiss.xml", "layout/dialog_task_reminder_dismiss.xml",
         # AppTheme's text colour state lists (disabled rows at 38%).
@@ -184,6 +184,8 @@ def xml_files() -> list[Path]:
         "layout/widget_agenda.xml", "layout/widget_agenda_day.xml",
         "layout/widget_agenda_event.xml", "layout/widget_agenda_message.xml",
         "layout/widget_agenda_preview.xml", "xml/widget_agenda_info.xml",
+        # German string resources; they hold no colors but stay in the scan.
+        "values-de/strings.xml", "values-de/plurals.xml",
     } <= {
         path.relative_to(RES).as_posix() for path in files
     }

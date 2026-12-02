@@ -169,7 +169,7 @@
     "createFailed": "Es wurde keine Notiz erstellt, weil das Speichern in deinem Konto fehlgeschlagen ist.",
     "createUnavailable": "Es wurde keine Notiz erstellt. Dein Konto oder dieses Notizbuch ist auf dieser Seite nicht geladen. Lade die Seite neu, um sie wieder zu laden.",
     "createQueued": "Die Notiz ist noch nicht in deiner Liste. Sie ist auf diesem Gerät gespeichert und wird ohne Namen zu deinem Konto hinzugefügt, sobald du wieder verbunden bist.",
-    "createNoSession": "Es wurde keine Notiz erstellt. Dein Konto ist auf dieser Seite noch nicht entsperrt. Wenn oben die Schaltfläche „Jetzt entsperren“ angezeigt wird, nutze sie. Andernfalls lade die Seite neu.",
+    "createNoSession": "Es wurde keine Notiz erstellt. Dein Konto ist auf dieser Seite noch nicht entsperrt. Wenn oben die Schaltfläche „Unlock now“ angezeigt wird, klicke darauf. Andernfalls lade die Seite neu.",
     "noNotesInNotebook": "Keine Notizen in {name}",
     "noNotesInNotebookDescription": "Neue Notizen landen hier, solange dieses Notizbuch ausgewählt ist.",
     "moveFailed": "Notiz konnte nicht verschoben werden",
@@ -178,7 +178,7 @@
     "deleteNotebookUnsaved": "Notizbuch nicht gelöscht: Eine Notiz darin hat Änderungen, die noch nicht auf dem Server sind, etwa eine als „Nicht gespeichert“ markierte Notiz. Es wurde nichts gelöscht.",
     "deleteNotebookChanged": "Notizbuch nicht gelöscht: Dieser Browser konnte nicht bestätigen, dass er alles darin anzeigt. Es wurde nichts gelöscht.",
     "experimentalWebOnly": "Experimentell",
-    "disabledTitle": "Notizen ist experimentell",
+    "disabledTitle": "Die Notizfunktion ist experimentell",
     "disabledDescription": "Aktiviere Notizen in den Einstellungen, um verschlüsselte Markdown-Notizen zu nutzen. Bestehende Notizen bleiben erhalten, solange diese Funktion ausgeschaltet ist.",
     "openExperimentalSettings": "Experimentelle Einstellungen öffnen",
     "cancel": "Abbrechen"

@@ -55,8 +55,8 @@
     <string name="account_switcher_expanded">Ausgeklappt</string>
     <string name="account_switcher_collapsed">Eingeklappt</string>
     <string name="account_switcher_account_description">Konto %1$s</string>
-    <string name="account_switcher_current">Aktuelles Konto</string>
-    <string name="account_switcher_not_current">Nicht aktuell</string>
+    <string name="account_switcher_current">Ausgewähltes Konto</string>
+    <string name="account_switcher_not_current">Nicht ausgewählt</string>
     <string name="navigation_drawer_theme">Design</string>
     <string name="signup_returned_from_web">Du bist zurück in SilentSuite. Melde dich an, um die Einrichtung abzuschließen.</string>
     <string name="signup_open_failed">Die Registrierungsseite konnte nicht geöffnet werden. Bitte versuche es erneut.</string>
@@ -128,7 +128,7 @@
     <string name="dashboard_status_mixed">Einige Dienste wurden nicht synchronisiert</string>
     <string name="dashboard_detail_requested">Wartet auf den Start durch Android.</string>
     <string name="dashboard_detail_queued">Android wartet mit der Ausführung.</string>
-    <string name="dashboard_detail_syncing_single">%1$s wird synchronisiert.</string>
+    <string name="dashboard_detail_syncing_single">Synchronisierung läuft: %1$s.</string>
     <string name="dashboard_detail_syncing_multiple">%1$s werden synchronisiert.</string>
     <string name="dashboard_detail_checking">Neueste Synchronisierungsdaten von Android werden gelesen.</string>
     <string name="dashboard_detail_never_synced">Noch keine abgeschlossene Synchronisierung.</string>
@@ -185,7 +185,7 @@
     <string name="fingerprint_copied">Fingerabdruck kopiert</string>
     <string name="fingerprint_clipboard_label">Konto-Fingerabdruck</string>
     <string name="fingerprint_unavailable">Fingerabdruck nicht verfügbar</string>
-    <string name="fingerprint_compare_hint">Vergleiche diese Zahlen mit dem Konto-Fingerabdruck in der Web-App (Einstellungen → Sicherheit) und im Bridge-Dashboard. Wenn sie sich unterscheiden, ist diese App nicht mit demselben verschlüsselten Konto verbunden.</string>
+    <string name="fingerprint_compare_hint">Vergleiche diese Zahlen mit dem Konto-Fingerabdruck in der Web-App (Einstellungen → Security) und im Bridge-Dashboard. Weicht ein Fingerabdruck ab, ist die betreffende Web-App oder Bridge mit einem anderen verschlüsselten Konto verbunden.</string>
     <string name="change_journal_title">Letzte Synchronisierungsaktivität</string>
     <string name="tasks_not_showing">Aufgaben-App erforderlich. Android hat keinen eingebauten Aufgabenanbieter. Installiere Tasks.org oder OpenTasks, um auf diesem Gerät Aufgaben zu erstellen und zu synchronisieren.</string>
     <string name="collection_shared_with_us">Mit uns geteilt</string>
@@ -200,7 +200,7 @@
     <string name="collection_members_add">Person einladen</string>
     <string name="collection_members_add_read_only">Schreibgeschützt</string>
     <string name="collection_member_accessibility">%1$s, Mitglied</string>
-    <string name="collection_member_accessibility_read_only">%1$s, schreibgeschütztes Mitglied</string>
+    <string name="collection_member_accessibility_read_only">%1$s, Mitglied mit Leserechten</string>
     <string name="collection_member_accessibility_admin">%1$s, Administrator</string>
     <string name="collection_members_add_error">Fehler beim Hinzufügen des Mitglieds</string>
     <string name="collection_members_adding">Person wird eingeladen</string>
@@ -219,7 +219,7 @@
     <string name="invitations_from">Einladung von %1$s</string>
     <string name="invitations_sender_unknown">Unbekannter Absender</string>
     <string name="invitations_accessibility">Einladung von %1$s</string>
-    <string name="invitations_accessibility_read_only">Schreibgeschützte Einladung von %1$s</string>
+    <string name="invitations_accessibility_read_only">Einladung von %1$s zum Lesezugriff</string>
     <string name="invitations_loading">Einladungen werden geladen…</string>
     <string name="invitations_list_empty">Keine Einladungen</string>
     <string name="invitations_load_error">Einladungen konnten nicht geladen werden. Prüfe deine Verbindung und versuche es erneut.</string>
@@ -792,10 +792,10 @@
     <string name="notes_acknowledge_continue">Fortfahren</string>
     <string name="settings_unsynced_notes">Nicht synchronisierte Notizen</string>
     <string name="settings_unsynced_notes_uncounted">Nicht alle nicht synchronisierten Notizänderungen auf diesem Gerät konnten gezählt werden</string>
-    <string name="settings_unsynced_notes_removal">Die Android-Einstellungen können gerade kein Konto entfernen</string>
+    <string name="settings_unsynced_notes_removal">Mindestens ein Konto lässt sich gerade nicht über die Android-Einstellungen entfernen</string>
     <string name="settings_unsynced_notes_accounts">SilentSuite kann die Konten auf diesem Gerät gerade nicht lesen</string>
     <string name="notes_store_unmatched">Keinem Konto auf diesem Gerät zugeordnet</string>
-    <string name="notes_store_unmatched_name">einem Konto, das auf diesem Gerät nicht zugeordnet ist</string>
+    <string name="notes_store_unmatched_name">einem auf diesem Gerät nicht zugeordneten Konto</string>
     <string name="notes_store_uncounted">Nicht synchronisierte Änderungen, die nicht gezählt werden konnten</string>
     <string name="notes_store_unlisted">Gerade nicht lesbar. Enthält möglicherweise nicht synchronisierte Änderungen.</string>
     <string name="notes_stores_others_unlisted">Andere Notizdateien auf diesem Gerät können nicht aufgelistet und daher hier nicht angezeigt werden. Sie enthalten möglicherweise nicht synchronisierte Änderungen.</string>
@@ -864,7 +864,7 @@
     <string name="notes_notebook_sync_asked">Notizen-Synchronisierung angefordert. Prüfe die Anzahl erneut, bevor du dieses Notizbuch löschst oder verlässt.</string>
     <string name="notes_notebook_failed_kept">Dieser Versuch hat keinen nicht synchronisierten Notiztext gelöscht.</string>
     <string name="notes_notebook_delete_confirm_unnamed">Dieses Notizbuch und alle seine Daten werden vom Server entfernt.</string>
-    <string name="notes_network_waiting_wifi_try_now">Warten auf WLAN, um Notizen zu synchronisieren, oder ziehe nach unten, um jetzt zu synchronisieren.</string>
+    <string name="notes_network_waiting_wifi_try_now">Notizen warten auf WLAN. Zum sofortigen Synchronisieren nach unten ziehen.</string>
     <string name="notes_network_waiting_wifi">Warten auf WLAN, um Notizen zu synchronisieren.</string>
     <string name="notes_network_name_saved">Notizen synchronisieren sich nicht von selbst, solange in den Einstellungen unter Synchronisierung ein WLAN-Name gespeichert ist.</string>
     <string name="report_problem_title">Problem melden</string>
@@ -899,7 +899,7 @@
     <string name="widget_agenda_title">Agenda</string>
     <string name="widget_agenda_window">Nächste 7 Tage</string>
     <string name="widget_agenda_description">Heute und die nächsten sechs Tage aus deinen SilentSuite-Kalendern.</string>
-    <string name="widget_open_today">Kalender bei heute öffnen</string>
+    <string name="widget_open_today">Heutigen Tag im Kalender öffnen</string>
     <string name="widget_add_event">Termin hinzufügen</string>
     <string name="widget_loading">Agenda wird geladen…</string>
     <string name="widget_empty">Keine Termine in den nächsten 7 Tagen</string>
