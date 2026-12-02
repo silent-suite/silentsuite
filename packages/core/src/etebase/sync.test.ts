@@ -889,3 +889,52 @@ describe('SyncEngine', () => {
     });
   });
 });
+
+describe('awaited page application', () => {
+  it('retains the last cursor after rejection and replaces from the complete readable snapshot', async () => {
+    const { account, mockItemManager } = createMockAccount();
+    const apply = vi.fn().mockRejectedValueOnce(new Error('interrupted')).mockResolvedValue(undefined);
+    const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => apply });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    engine.setStoken('col-1', 'initial');
+    mockItemManager.list.mockResolvedValueOnce(createMockListResponse([createMockItem('edited')], 'lost'));
+    // @ts-expect-error partial SDK fixture
+    await engine.start(account);
+    expect(engine.getStoken('col-1')).toBe('initial');
+    mockItemManager.list.mockResolvedValueOnce(createMockListResponse([createMockItem('first')], 'next', false))
+      .mockResolvedValueOnce(createMockListResponse([createMockItem('second')], 'final'));
+    await engine.syncNow();
+    expect(mockItemManager.list.mock.calls.map(([options]) => options.stoken)).toEqual(['initial', undefined, 'next']);
+    expect(apply.mock.calls.map(([items, full]) => [items.map((item: { uid: string }) => item.uid), full]))
+      .toEqual([[['edited'], false], [['first', 'second'], true]]);
+    expect(engine.getStoken('col-1')).toBe('final');
+    engine.stop();
+  });
+
+  it('cannot acknowledge a removed collection after its awaited apply resumes', async () => {
+    const { account } = createMockAccount(createMockListResponse([createMockItem('changed'), createMockItem('removed', true)]));
+    let resume!: () => void;
+    let entered!: () => void;
+    const applying = new Promise<void>(resolve => { entered = resolve; });
+    const pause = new Promise<void>(resolve => { resume = resolve; });
+    const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => async (items, snapshot, current) => {
+      expect(snapshot).toBe(false);
+      expect(items.map(i => i.isDeleted)).toEqual([false, true]);
+      entered();
+      await pause;
+      expect(current()).toBe(false);
+    } });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    engine.setStoken('col-1', 'seed');
+    // @ts-expect-error partial SDK fixture
+    const poll = engine.start(account);
+    await applying;
+    expect(engine.getStoken('col-1')).toBe('seed');
+    engine.untrackCollection('col-1');
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    resume();
+    await poll;
+    expect(engine.getStoken('col-1')).toBeNull();
+    engine.stop();
+  });
+});

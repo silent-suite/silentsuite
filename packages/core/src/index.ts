@@ -82,7 +82,7 @@ export type {
 } from './etebase/sharing.js';
 
 // Sync engine
-export { SyncEngine } from './etebase/sync.js';
+export { SyncEngine, type SyncPageConsumer } from './etebase/sync.js';
 export type { StokenAdvanceEvent } from './etebase/sync.js';
 
 // Calendar event model

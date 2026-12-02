@@ -20,7 +20,14 @@ export interface StokenAdvanceEvent {
 
 type StokenAdvanceHandler = (event: StokenAdvanceEvent) => void;
 
+export interface SyncPageConsumer {
+  /** Capture the local read witness before any network request starts. */
+  begin(type: CollectionType, uid: string): ((items: Etebase.Item[], snapshot: boolean, current: () => boolean) => Promise<void>) | undefined;
+}
+
 interface TrackedCollection {
+  recover?: boolean;
+  pending?: Promise<boolean>;
   collectionType: CollectionType;
   collectionUid: string;
   stoken: string | null;
@@ -54,7 +61,7 @@ export class SyncEngine {
 
   readonly options: Required<SyncEngineOptions>;
 
-  constructor(options: SyncEngineOptions, private readonly onPollResult?: (success: boolean) => void) {
+  constructor(options: SyncEngineOptions, private readonly onPollResult?: (success: boolean) => void, private readonly consumer?: SyncPageConsumer) {
     this.options = {
       serverUrl: options.serverUrl,
       pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
@@ -113,7 +120,7 @@ export class SyncEngine {
   setStoken(collectionUid: string, stoken: string | null): void {
     const tracked = this.trackedCollections.get(collectionUid);
     if (!tracked) return;
-    tracked.stoken = stoken;
+    this.trackedCollections.set(collectionUid, { collectionType: tracked.collectionType, collectionUid, stoken });
   }
 
   /**
@@ -288,10 +295,22 @@ export class SyncEngine {
     return results.every((result) => result.status === 'fulfilled' && result.value);
   }
 
-  private async syncCollection(tracked: TrackedCollection): Promise<boolean> {
+  private syncCollection(tracked: TrackedCollection): Promise<boolean> {
+    if (!tracked.pending) {
+      tracked.pending = this.readCollection(tracked).finally(() => { tracked.pending = undefined; });
+    }
+    return tracked.pending;
+  }
+
+  private async readCollection(tracked: TrackedCollection): Promise<boolean> {
     if (!this.account) return false;
 
-    const collectionManager = this.account.getCollectionManager();
+    const account = this.account;
+    const current = () => !this.isDestroyed && this.account === account &&
+      this.trackedCollections.get(tracked.collectionUid) === tracked;
+    const begin = () => this.consumer?.begin(tracked.collectionType, tracked.collectionUid);
+    let apply = begin();
+    const collectionManager = account.getCollectionManager();
 
     let collection: Etebase.Collection;
     try {
@@ -310,15 +329,29 @@ export class SyncEngine {
     // compaction, or a stale cache from a different vault), the first
     // `list()` call will throw. Drop the stoken, emit an advance event so
     // callers clear their persisted copy, and retry from scratch.
+    let snapshot = !!apply && (!tracked.stoken || !!tracked.recover);
+    let cursor = snapshot ? null : tracked.stoken;
+    const snapshotItems: Etebase.Item[] = [];
+    const seen = new Set<string>();
     let done = false;
     while (!done) {
+      if (!current()) return false;
       let response: { data: Etebase.Item[]; stoken: string | null; done: boolean };
       try {
         response = (await itemManager.list({
-          stoken: tracked.stoken ?? undefined,
+          stoken: cursor ?? undefined,
         })) as { data: Etebase.Item[]; stoken: string | null; done: boolean };
       } catch (err) {
-        if (tracked.stoken !== null && this.isStokenStaleError(err)) {
+        if (cursor !== null && !snapshot && this.isStokenStaleError(err)) {
+          if (apply) {
+            cursor = null;
+            snapshot = true;
+            tracked.recover = true;
+            apply = begin();
+            seen.clear();
+            continue;
+          }
+          cursor = null;
           console.warn(
             `[SyncEngine] Stoken rejected for ${tracked.collectionUid}, falling back to full fetch`,
           );
@@ -333,7 +366,25 @@ export class SyncEngine {
         throw err;
       }
 
-      if (response.data.length > 0) {
+      if (!current()) return false;
+      const next = response.stoken ?? null;
+      if (!response.done && (!next || next === cursor || seen.has(next) || seen.size >= 9999)) {
+        throw new Error('Invalid sync pagination');
+      }
+      if (next) seen.add(next);
+      cursor = next;
+      if (apply) {
+        if (snapshot) snapshotItems.push(...response.data);
+        if (snapshot && !response.done) continue;
+        try {
+          if (snapshot || response.data.length) await apply(snapshot ? snapshotItems : response.data, snapshot, current);
+        } catch (error) {
+          tracked.recover = true;
+          throw error;
+        }
+        if (!current()) return false;
+        tracked.recover = false;
+      } else if (response.data.length > 0) {
         const createdOrUpdated: string[] = [];
         const deleted: string[] = [];
 
@@ -378,6 +429,7 @@ export class SyncEngine {
           stoken: newStoken,
         });
       }
+      if (!done && apply) apply = begin();
     }
     return true;
   }
