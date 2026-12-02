@@ -18,8 +18,8 @@ silentsuite-bridge --remove-account user@example.com
 
 - `--list-accounts` prints every configured bridge account and its Etebase server URL.
 - `--reset-dav-password <email>` generates a replacement DAV password and displays it in the terminal.
-- `--logout <email>` removes that account's local credential/session material and stops its runtime sync, but keeps its local cache for faster re-login.
-- `--remove-account <email>` performs logout and deletes that account's local cache rows.
+- `--logout <email>` signs the account out of Bridge and keeps its local cache. Connected calendars keep their provider app passwords on this host.
+- `--remove-account <email>` also clears the account's ordinary Bridge cache. Disconnect each connected calendar before removing the account.
 - DAV URLs are namespaced per account: `http://localhost:37358/user@example.com/`.
 
 The dashboard exposes the same account-management flow without terminal commands:
@@ -27,8 +27,35 @@ The dashboard exposes the same account-management flow without terminal commands
 - **Add / Re-authenticate Account** shows the dashboard sign-in form and starts that account's sync thread after login succeeds.
 - **Generate DAV password** replaces the password used by DAV clients on existing setups. New accounts get a generated password during sign-in. Save it when displayed and use it in each calendar or contacts app.
 - **Reset DAV password** replaces a generated password without affecting upstream sign-in. Re-authentication keeps a previously generated DAV password.
-- **Log out** removes local bridge credentials/session material for one account and keeps that account's local cache.
-- **Remove account** removes local bridge credentials/session material and deletes that account's local cache rows.
+- **Log out** signs the selected account out of Bridge and keeps its local cache.
+- **Remove account** signs the account out and clears its ordinary Bridge cache.
+
+## Connect a work calendar through CalDAV
+
+On the computer that will sync the work calendar, sign in to your SilentSuite account in Bridge. Run the following command on its own in a terminal on that computer.
+
+```bash
+silentsuite-bridge --external-calendar
+```
+
+Select your Bridge account by number and type `connect`. Enter the HTTPS CalDAV URL for the specific calendar, your provider username, and the name to show in SilentSuite. Enter your provider app password at the hidden prompt. Check the verified URL and permissions, then type `y` to connect.
+
+Only this Bridge host exchanges changes with the provider. While it sleeps or is offline, edits already queued in the encrypted replica wait for it to reconnect. After a restart, Bridge needs access to its native credential store to sync. If the store is locked or unavailable, unlock it or restore access in the host user's session. Meetings with an organizer or attendees are view-only in Bridge. Use the provider’s calendar to edit them or RSVP.
+
+Run the same command again to manage the connection.
+
+- `list` shows this host's connections. `status` shows the last confirmed exchange and operation counts.
+- `pause` stops exchange. `resume` rechecks provider access and restores syncing.
+- `resolve` lets you review a conflict by showing the last confirmed event and the proposed change. Type `keep` to discard the proposal, `apply` to request a supported change, or press Enter to decide later.
+- `disconnect` leaves the original provider calendar and its events in place. Bridge checks in-flight writes before it forgets the stored provider password. If Bridge reports `unresolved_dispatch`, the connection stays paused while you review the pending write.
+
+### Retire a host with a connected calendar
+
+If an uncertain write blocks disconnection, choose `resolve` and select the operation labeled `outcome unknown`. Press Enter to leave it pending, or type `retire` to stop further provider writes to that event on this connection. Bridge keeps the proposed change as a conflict and preserves the record of the attempted write in the encrypted local journal. The provider outcome remains unknown. Retiring the write neither repeats nor undoes it. Run `disconnect` again once all other in-flight attempts have settled or you have retired them individually.
+
+1. While still signed in on the original host, run `silentsuite-bridge --external-calendar` and choose `list`. For each connection, run the command again, choose `disconnect`, select the calendar, and type `disconnect` to confirm. Wait for it to finish successfully, then use `status` to check for `disconnected`. If you already signed out or removed the account, sign back in to the same SilentSuite account on the same server and host to disconnect it.
+2. After disconnecting every calendar for that account, run `silentsuite-bridge --remove-account user@example.com` with your account email. If you lose access to the host or need to invalidate its app password, revoke that password in the calendar provider’s account settings. Successful disconnect removes the password from the host. Only the provider can revoke it.
+3. Before handing over the machine, account for the encrypted journal under `external-host-v1` in the Bridge data directory and its encryption key in the host user’s native credential store. Both survive disconnect and account removal. If a write is unresolved, preserve the journal and key for reconciliation. When retiring the device, include both the Bridge data directory and the native credential store in your normal device cleanup.
 
 ## Lock indicator in your apps
 
@@ -94,7 +121,7 @@ Advanced/headless configuration keys:
 
 If Apple Internet Accounts still fails after HTTPS setup, collect redacted bridge logs for `/principals/`, `/.well-known/caldav`, and `/.well-known/carddav`. Do not include passwords or session tokens; this evidence determines whether a later DAV discovery compatibility shim is needed.
 
-The local bridge cache contains decrypted calendar/contact/task data. Use `--remove-account` when retiring a shared or untrusted machine.
+The ordinary Bridge cache contains decrypted calendar, contact and task data. For a machine with a connected work calendar, follow the [host retirement steps](#retire-a-host-with-a-connected-calendar).
 
 ## Listener Settings and Auto-Start
 

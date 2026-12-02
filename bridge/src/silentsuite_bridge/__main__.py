@@ -31,6 +31,7 @@ logger = logging.getLogger("silentsuite-bridge")
 _ACCOUNT_ACTION_FLAGS = (
     "--login",
     "--manual-login",
+    "--external-calendar",
     "--list-accounts",
     "--reset-dav-password",
     "--logout",
@@ -41,7 +42,7 @@ _RADICALE_SERVER_APPLICATION_LOCK = threading.Lock()
 # Every option main() reads. Keep in step with the handlers below and --help.
 _FLAG_OPTIONS = frozenset({
     "--help", "-h", "--version", "--check-update", "--self-update",
-    "--login", "--manual-login", "--list-accounts", "--install-autostart",
+    "--login", "--manual-login", "--list-accounts", "--external-calendar", "--install-autostart",
     "--remove-autostart", "--no-tray", "--background",
     "--background-child",  # internal: the windowless copy --background starts
     "--setup-macos-apple-accounts", "--replace-existing",
@@ -989,6 +990,10 @@ def run_server():
     # Start account workers without blocking DAV/dashboard startup on provider I/O.
     _start_sync_threads()
 
+    from .external_host import start_polling
+
+    stop_external = start_polling()
+
     # Start system tray (non-blocking)
     tray = None
     if "--no-tray" not in sys.argv:
@@ -1011,6 +1016,8 @@ def run_server():
             if tray:
                 tray.update_state("error", "Bridge crashed")
         sys.exit(1)
+    finally:
+        stop_external.set()
 
 
 def _serve_radicale_with_bridge_application(configuration, shutdown_socket=None) -> None:
@@ -1198,6 +1205,7 @@ def main():
         print("  --list-accounts       List configured bridge accounts")
         print("  --reset-dav-password ACCOUNT")
         print("                        Generate a replacement DAV password for that account")
+        print("  --external-calendar   Connect or manage a work calendar on this Bridge")
         print("  --logout ACCOUNT      Remove local credentials; keep cache")
         print("  --remove-account ACCOUNT")
         print("                        Remove credentials plus that account's cache")
@@ -1237,6 +1245,14 @@ def main():
         print("  SILENTSUITE_BRIDGE_SSL_CERT  Path to the SSL certificate file")
         print("  SILENTSUITE_BRIDGE_SSL_KEY   Path to the SSL private key file")
         sys.exit(0)
+
+    if "--external-calendar" in sys.argv:
+        if sys.argv[1:] != ["--external-calendar"]:
+            print("Run --external-calendar on its own. Enter credentials at the prompt.", file=sys.stderr)
+            sys.exit(2)
+        from .external_host import cli
+
+        sys.exit(cli())
 
     unknown = _unknown_option(sys.argv[1:])
     if unknown is not None:
