@@ -66,10 +66,10 @@ export function Sidebar() {
       {isExpanded && (
         <div className="border-t border-b border-[rgb(var(--border))]">
           {preferencesTerminal && presentation.calendar && <MiniCalendar />}
-          {pathname.startsWith('/calendar') && <CalendarListPanel />}
-          {pathname.startsWith('/tasks') && <TaskListPanel />}
+          {presentation.calendar && pathname.startsWith('/calendar') && <CalendarListPanel />}
+          {presentation.tasks && pathname.startsWith('/tasks') && <TaskListPanel />}
           {notesEnabled && pathname.startsWith('/notes') && <NotebookListPanel />}
-          {pathname.startsWith('/contacts') && <ContactListPanel />}
+          {presentation.contacts && pathname.startsWith('/contacts') && <ContactListPanel />}
         </div>
       )}
 

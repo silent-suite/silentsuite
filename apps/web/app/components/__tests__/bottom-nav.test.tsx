@@ -1,6 +1,8 @@
 import { screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { BottomNav } from '../bottom-nav'
+import { AndroidDomainRoute } from '../android-home-policy'
+import { publishAndroidPresentation } from '@/app/lib/android-presentation'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 
@@ -8,9 +10,9 @@ vi.mock('@/app/stores/use-etebase-store', () => ({
   useEtebaseStore: (selector: (state: { accountFingerprint: string }) => unknown) => selector({ accountFingerprint: 'nav-account' }),
 }))
 
-const nav = vi.hoisted(() => ({ pathname: '/calendar', android: false }))
+const nav = vi.hoisted(() => ({ pathname: '/calendar', android: false, replace: vi.fn() }))
 
-vi.mock('next/navigation', () => ({ usePathname: () => nav.pathname }))
+vi.mock('next/navigation', () => ({ usePathname: () => nav.pathname, useRouter: () => ({ replace: nav.replace }) }))
 vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
   get isAndroidBundle() { return nav.android },
@@ -88,4 +90,18 @@ describe('BottomNav', () => {
     expect(within(mobileNav).getByRole('link', { name: 'Contacts' })).toHaveAttribute('aria-current', 'page')
     expect(mobileNav).toHaveClass('md:hidden')
   })
+  it('hides Android-only tabs and redirects blocked direct routes without mounting their data', () => {
+    nav.android = true
+    nav.pathname = '/calendar/'
+    vi.stubEnv('__NEXT_TRAILING_SLASH', 'true')
+    onTestFinished(() => { vi.unstubAllEnvs() })
+    publishAndroidPresentation({ calendar: false, tasks: true, contacts: false })
+    renderWithIntl(<><BottomNav /><AndroidDomainRoute><h1>Calendar data</h1></AndroidDomainRoute></>)
+
+    expect(screen.getAllByRole('link').map(link => link.getAttribute('href')))
+      .toEqual(['/tasks/', '/settings/experimental/#notes', '/settings/'])
+    expect(screen.queryByRole('heading', { name: 'Calendar data' })).toBeNull()
+    expect(nav.replace).toHaveBeenLastCalledWith('/tasks/')
+  })
+
 })

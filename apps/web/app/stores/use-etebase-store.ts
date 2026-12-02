@@ -2826,13 +2826,16 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         logger.warn('[etebase-store] Collection discovery failed', getSafeErrorDetails(err))
         pendingSyncEngineStartEpoch = accountEpoch
         const failedState: Partial<DomainLoadState> = {}
-        for (const [key] of COLLECTION_DEFINITIONS) failedState[key] = 'failed'
+        for (const [key] of COLLECTION_DEFINITIONS) {
+          if (androidDomainVisible(key)) failedState[key] = 'failed'
+        }
         set((state) => ({
           domainLoadState: { ...state.domainLoadState, ...failedState },
           isInitialized: true,
           restoreBlocked: false,
         }))
         for (const [key] of COLLECTION_DEFINITIONS) {
+          if (!androidDomainVisible(key)) continue
           await options?.onDomainLoaded?.({
             type: key,
             status: 'failed',

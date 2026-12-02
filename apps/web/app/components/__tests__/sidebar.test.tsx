@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Sidebar } from '../sidebar'
+import { publishAndroidPresentation } from '@/app/lib/android-presentation'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 
 vi.mock('@/app/stores/use-etebase-store', () => ({
@@ -84,4 +85,14 @@ describe('Sidebar preference readiness', () => {
     render(<Sidebar />)
     expect(screen.getByText('mini calendar')).toBeInTheDocument()
   })
+  it('omits the Calendar tab and panels in wide Android mode when Calendar is hidden', () => {
+    state.android = true
+    state.preferenceStatus = 'ready'
+    publishAndroidPresentation({ calendar: false, tasks: true, contacts: true })
+    render(<Sidebar />)
+    expect(screen.queryByRole('link', { name: /calendar/i })).toBeNull()
+    expect(screen.queryByText('calendar lists')).toBeNull()
+    expect(state.miniCalendar).not.toHaveBeenCalled()
+  })
+
 })
