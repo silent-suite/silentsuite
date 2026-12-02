@@ -144,11 +144,14 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
         // Restore session, create/fetch collections, and enumerate items. The
         // onDomainLoaded hook fires once per visible domain as soon as that
-        // domain reaches a terminal state, so calendar deserializes and paints
+        // domain reaches a terminal state, so the requested domain can paint
         // before slower tasks/contacts finish. This replaces the old
         // post-initialize all-domain load, so no domain is replaced twice.
         const etebaseStartedAt = nowMs()
+        const path = window.location.pathname.replace(/\/$/, '')
+        const firstDomain = path === '/contacts' ? 'contacts' : path === '/tasks' ? 'tasks' : path === '/notes' ? 'notes' : undefined
         await etebaseInitialize({
+          firstDomain,
           isActive: () => !wiring.disposed,
           onEngineReady: (engine) => {
             if (wiring.disposed || !isCurrentAccountEpoch(accountEpoch)) return

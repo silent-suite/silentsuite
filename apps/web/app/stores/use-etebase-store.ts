@@ -150,6 +150,7 @@ export interface InitialDomainLoadEvent {
 }
 
 export interface InitializeOptions {
+  firstDomain?: InitialVisibleDomainKey
   isActive?: () => boolean
   onEngineReady?: (engine: InstanceType<EtebaseCore['SyncEngine']>) => void
   /**
@@ -2809,14 +2810,19 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       // 3. Load items from each visible collection into the cache, one domain
       // at a time. After each domain reaches a terminal state we publish that
       // domain into the current live maps and notify the caller, so a fast
-      // domain (calendar comes first in COLLECTION_DEFINITIONS) can paint
+      // domain can paint
       // before slower domains finish enumerating without later stale snapshots
       // overwriting user mutations made during that exposed window.
       let totalLoadedItemCount = 0
 
       const domainLoadState = unknownDomainLoadState()
 
-      for (const [key] of COLLECTION_DEFINITIONS) {
+      const firstDomain = options?.firstDomain
+      const loadOrder = firstDomain
+        ? [...COLLECTION_DEFINITIONS.filter(([key]) => key === firstDomain),
+           ...COLLECTION_DEFINITIONS.filter(([key]) => key !== firstDomain)]
+        : COLLECTION_DEFINITIONS
+      for (const [key] of loadOrder) {
         const phase = `listItems:${key}` as const
         diagnostics.startPhase(phase)
         const typedCollections = collections[key]
