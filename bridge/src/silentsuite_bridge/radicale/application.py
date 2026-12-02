@@ -5,6 +5,7 @@ import re
 import sqlite3
 from functools import wraps
 from http import HTTPStatus
+from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 
 import peewee as pw
@@ -12,7 +13,8 @@ import peewee as pw
 from radicale.app import Application as RadicaleApplication
 from radicale import httputils, pathutils
 
-from ..local_cache import resolve_dav_collection_uid
+from .. import config, external_dav
+from ..local_cache import DoesNotExist, resolve_dav_collection_uid
 from ..privacy_logging import bounded_exception_class, bounded_identifier
 from .etesync_cache import etesync_for_user
 from .storage import CollectionDeleteNotAllowed
@@ -47,13 +49,15 @@ def _busy_response(environ):
     )
 
 
-def _with_busy_response(handler):
+def _with_dav_error_response(handler):
     # Radicale catches exceptions from DAV method handlers before returning
     # to the WSGI adapter. Translate contention inside that dispatch boundary.
     @wraps(handler)
     def handle(*args, **kwargs):
         try:
             return handler(*args, **kwargs)
+        except external_dav.DavResult as result:
+            return HTTPStatus(result.status), {}, None, None
         except (pw.OperationalError, sqlite3.OperationalError) as exc:
             if not _sqlite_busy(exc):
                 raise
@@ -424,6 +428,10 @@ class _TrackedRequestBody:
     def read(self, *args):
         data = self._stream.read(*args)
         self.consumed += len(data)
+        req = external_dav.request.get()
+        if req and req.method == "PUT" and self.consumed <= 1024 * 1024:
+            # Pinned Radicale reads the PUT body once; retain its unmodified bytes.
+            req.body = data if self.consumed == len(data) else None
         return data
 
     def readline(self, *args):
@@ -497,6 +505,9 @@ class Application(RadicaleApplication):
             environ["wsgi.input"] = body
         try:
             response = super()._handle_request(environ)
+        except external_dav.DavResult as result:
+            status = HTTPStatus(result.status)
+            return f"{status.value} {status.phrase}", [("Content-Length", "0")], []
         except (pw.OperationalError, sqlite3.OperationalError) as exc:
             if not _sqlite_busy(exc):
                 raise
@@ -513,7 +524,7 @@ class Application(RadicaleApplication):
     def __getattribute__(self, name):
         handler = super().__getattribute__(name)
         if name.startswith("do_") and name[3:] in _DAV_METHODS:
-            return _with_busy_response(handler)
+            return _with_dav_error_response(handler)
         return handler
 
     def _read_xml_request_body(self, environ, request_info):
@@ -553,7 +564,7 @@ class Application(RadicaleApplication):
         return super()._xml_response(document, request_info)
 
     def do_PUT(self, environ, base_prefix, path, user, *context):  # noqa: N802
-        with self._storage.write_scope("PUT", path) as collection_headers:
+        with external_dav.write_request("PUT", path, environ), self._storage.write_scope("PUT", path) as collection_headers:
             response = super().do_PUT(environ, base_prefix, path, user, *context)
         if collection_headers and response[0] == HTTPStatus.CREATED:
             # Radicale 3.9 otherwise echoes If-Match as the whole-collection ETag.
@@ -566,7 +577,7 @@ class Application(RadicaleApplication):
         if _collection_delete_denied(user, path):
             return httputils.NOT_ALLOWED
         try:
-            with self._storage.write_scope("DELETE", path):
+            with external_dav.write_request("DELETE", path, environ), self._storage.write_scope("DELETE", path):
                 response = super().do_DELETE(environ, base_prefix, path, user, *context)
         except CollectionDeleteNotAllowed:
             # The role changed to non-admin during this request's own sync.
@@ -574,6 +585,43 @@ class Application(RadicaleApplication):
         if response[0] == 404 and "HTTP_IF_MATCH" in environ:
             return httputils.PRECONDITION_FAILED
         return response
+
+    def do_MOVE(self, environ, base_prefix, path, user, *context):  # noqa: N802
+        destination = pathutils.sanitize_path(unquote(urlsplit(environ.get("HTTP_DESTINATION", "")).path))
+        if (destination + "/").startswith(base_prefix + "/"):
+            destination = destination[len(base_prefix):]
+        for target in (path, destination):
+            parts = pathutils.strip_path(target).split("/")
+            if user and len(parts) >= 2 and parts[0] == user:
+                with etesync_for_user(user, exclusive=False) as (service, _):
+                    try:
+                        collection = service.get(resolve_dav_collection_uid(user, parts[1]))
+                    except DoesNotExist:
+                        continue
+                    if collection.col_type == config.EXTERNAL_CALENDAR_TYPE:
+                        return httputils.METHOD_NOT_ALLOWED
+        return super().do_MOVE(environ, base_prefix, path, user, *context)
+
+    def _collect_allowed_items(self, items, user, user_groups):
+        # Radicale asks about the same parent rights once per child. A linked
+        # rights check fetches the complete SDK inventory, so reuse that answer
+        # only within this PROPFIND and narrow it with each resource's rights.
+        permissions = {}
+        for item in items:
+            collection = getattr(item, "collection", None)
+            view = getattr(collection, "external", None)
+            if not isinstance(view, external_dav.ExternalDavView):
+                yield from super()._collect_allowed_items((item,), user, user_groups)
+                continue
+            if collection.path not in permissions:
+                allowed = next(super()._collect_allowed_items((item,), user, user_groups), None)
+                permissions[collection.path] = allowed[1:] if allowed else ("", "")
+            permission, raw_permissions = permissions[collection.path]
+            if permission:
+                if permission == "w" and not (view.can_write(item.href, "PUT") or view.can_write(item.href, "DELETE")):
+                    permission = "r"
+                    raw_permissions = raw_permissions.replace("w", "")
+                yield item, permission, raw_permissions
 
     def do_PROPFIND(self, environ, base_prefix, path, user, *context):  # noqa: N802
         return super().do_PROPFIND(

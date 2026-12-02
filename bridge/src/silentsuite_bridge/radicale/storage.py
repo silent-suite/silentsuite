@@ -32,8 +32,9 @@ from radicale.storage import (
     ComponentNotFoundError,
 )
 
-from .. import config
+from .. import config, external_dav
 from ..local_cache import (
+    DoesNotExist,
     dav_collection_state_hash,
     db,
     ensure_dav_href,
@@ -819,13 +820,18 @@ class Collection(BaseCollection):
 
         attributes = _get_attributes_from_path(path)
         self.etesync = self._storage.etesync
+        self.external = None
         if len(attributes) == 2:
             self.is_fake = False
             self.uid = resolve_dav_collection_uid(attributes[0], attributes[-1])
             self.collection = self.etesync.get(self.uid)
             col_type = self.collection.col_type
 
-            if col_type == "etebase.vevent":
+            if col_type == config.EXTERNAL_CALENDAR_TYPE:
+                self.external = external_dav.ExternalDavView(
+                    self.etesync, self.collection, strict=external_dav.request.get() is not None,
+                )
+            if col_type in ("etebase.vevent", config.EXTERNAL_CALENDAR_TYPE):
                 self.meta_mappings = MetaMappingCalendar()
                 self.content_suffix = ".ics"
             elif col_type == "etebase.vtodo":
@@ -847,6 +853,8 @@ class Collection(BaseCollection):
     def etag(self):
         if self.is_fake:
             return
+        if self.external is not None:
+            return '"' + hashlib.sha256(self.external.manifest()).hexdigest() + '"'
         return f'"dav-{self.collection.cache_col.dav_revision}"'
 
     @property
@@ -854,13 +862,15 @@ class Collection(BaseCollection):
         if self.is_fake:
             return ""
         col_type = self.collection.col_type
-        if col_type in ("etebase.vevent", "etebase.vtodo"):
+        if col_type in ("etebase.vevent", "etebase.vtodo", config.EXTERNAL_CALENDAR_TYPE):
             return "VCALENDAR"
         elif col_type == "etebase.vcard":
             return "VADDRESSBOOK"
         return ""
 
     def sync(self, old_token=None):
+        if self.external is not None:
+            return self.external.sync(old_token)
         collection_id = self.collection.cache_col.id
         with _dav_token_lock(collection_id):
             with db.database_proxy.atomic("IMMEDIATE"):
@@ -1058,6 +1068,9 @@ class Collection(BaseCollection):
         if self.is_fake:
             return
 
+        if self.external is not None:
+            yield from self.external.list_hrefs()
+            return
         for item in self.collection.list():
             remote_identity = item.cache_item.remote_uid or str(item.item.uid)
             href = item.meta.get("dav_href")
@@ -1111,6 +1124,8 @@ class Collection(BaseCollection):
         if self.is_fake:
             return
 
+        if self.external is not None:
+            return self.external.item(self, href)
         href_mapper = (
             HrefMapper
             .select(HrefMapper, ItemEntity)
@@ -1198,6 +1213,8 @@ class Collection(BaseCollection):
             return None, None
         if not is_safe_dav_href(href):
             raise ValueError("invalid DAV href")
+        if self.external is not None:
+            return self.external.mutate(self.path, href, "PUT")
         vobject_item = item.vobject_item
 
         with db.database_proxy.atomic("IMMEDIATE"):
@@ -1295,6 +1312,8 @@ class Collection(BaseCollection):
         if self.is_fake:
             return
 
+        if self.external is not None and href is not None:
+            return self.external.mutate(self.path, href, "DELETE")
         if href is None:
             if not self.collection.is_admin:
                 # The server refuses this delete, so marking it here would only leave
@@ -1351,6 +1370,8 @@ class Collection(BaseCollection):
         if self.is_fake:
             return
 
+        if self.external is not None:
+            raise external_dav.DavResult(403)
         props = {}
         for key, value in _props.items():
             key, value = self.meta_mappings.map_set(key, value)
@@ -1480,7 +1501,7 @@ class Storage(BaseStorage):
                 return
 
             collection = Collection(self, path)
-        except pw.OperationalError:
+        except (pw.OperationalError, external_dav.DavResult):
             raise
         except Exception:
             return
@@ -1495,11 +1516,15 @@ class Storage(BaseStorage):
                 yield Collection(self, posixpath.join(path, self.user))
         elif len(attributes) == 1:
             for journal in self.etesync.list():
-                if journal.col_type not in config.COL_TYPES:
+                if journal.col_type not in config.DAV_DISCOVERY_TYPES:
                     continue
-                yield Collection(
-                    self, posixpath.join(path, dav_collection_path(attributes[0], journal.uid))
-                )
+                try:
+                    child = Collection(self, posixpath.join(path, dav_collection_path(attributes[0], journal.uid)))
+                except external_dav.DavResult as error:
+                    if error.status in (403, 404):
+                        continue
+                    raise
+                yield child
         elif len(attributes) == 2:
             for _href, item in collection._readable_items(collection._list()):
                 yield item
@@ -1509,6 +1534,8 @@ class Storage(BaseStorage):
             )
 
     def move(self, item, to_collection, to_href):
+        if item.collection.external is not None or to_collection.external is not None:
+            raise external_dav.DavResult(405)
         raise NotImplementedError
 
     def create_collection(self, href, items=None, props=None):
@@ -1577,6 +1604,9 @@ class Storage(BaseStorage):
                 & ((models.CollectionEntity.uid == attributes[1])
                    | (models.CollectionEntity.dav_href == attributes[1]))
             )
+            if (existing is not None
+                    and col_mgr.cache_load(existing.eb_col).collection_type == config.EXTERNAL_CALENDAR_TYPE):
+                raise external_dav.DavResult(403)
             if existing is not None and items is None:
                 raise ValueError("DAV collection path already exists")
             col = col_mgr.create(col_type, meta, b"")
@@ -1657,9 +1687,20 @@ class Storage(BaseStorage):
                 owns_connection = database.is_closed()
                 connection = database.connection_context() if owns_connection else nullcontext()
                 with connection:
+                    req = external_dav.request.get()
+                    external_item = False
+                    if req and req.path.count("/") == 2:
+                        owner, collection, _ = req.path.split("/")
+                        if owner == user:
+                            try:
+                                target = etesync.get(resolve_dav_collection_uid(user, collection))
+                            except DoesNotExist:
+                                pass
+                            else:
+                                external_item = target.col_type == config.EXTERNAL_CALENDAR_TYPE
+                    collection_write = getattr(self._request_context, "collection_write", False)
                     transaction = (
-                        database.atomic("IMMEDIATE")
-                        if mode == "w" and not getattr(self._request_context, "collection_write", False)
+                        database.atomic("IMMEDIATE") if mode == "w" and not external_item and not collection_write
                         else nullcontext()
                     )
                     with transaction:

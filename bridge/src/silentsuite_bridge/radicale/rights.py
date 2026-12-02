@@ -12,6 +12,7 @@ import peewee as pw
 from radicale import pathutils
 from radicale.rights.owner_only import Rights as OwnerOnlyRights
 
+from .. import config, external_dav
 from ..privacy_logging import bounded_exception_class
 from ..local_cache import DavCollectionPathError, resolve_dav_collection_uid
 from .etesync_cache import etesync_for_user
@@ -38,14 +39,30 @@ class Rights(OwnerOnlyRights):
             return permissions
 
         collection_uid = parts[1]
+        linked = False
         try:
             with etesync_for_user(user, exclusive=False) as (etesync, _):
                 collection = etesync.get(resolve_dav_collection_uid(user, collection_uid))
+                linked = getattr(collection, "col_type", None) == config.EXTERNAL_CALENDAR_TYPE
+                if linked:
+                    view = external_dav.ExternalDavView(etesync, collection)
+                    req = external_dav.request.get()
+                    permitted = view.can_write()
+                    if req is not None:
+                        parent, _, href = req.path.rpartition("/")
+                        permitted = parent == sane_path and view.can_write(href, req.method)
+                    return permissions if permitted else permissions.replace("w", "")
+        except external_dav.DavResult as error:
+            if error.status in (403, 404):
+                return ""
+            raise
         except DavCollectionPathError:
             return permissions.replace("w", "")
         except pw.OperationalError:
             raise
         except Exception as exc:
+            if linked:
+                raise external_dav.DavResult(503) from None
             # Missing collections include legitimate creates. Preserve the base
             # owner-only answer and let storage/server code decide.
             logger.debug(
