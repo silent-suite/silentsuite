@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="sync_successfully">
+        <item quantity="one">%d Element</item>
+        <item quantity="other">%d Elemente</item>
+    </plurals>
+    <plurals name="collection_recent_activity_items">
+        <item quantity="one">Letzte Aktivität: %d Element</item>
+        <item quantity="other">Letzte Aktivität: %d Elemente</item>
+    </plurals>
+    <plurals name="notes_sign_out_unsynced">
+        <item quantity="one">Du hast %d nicht synchronisierte Notizänderung auf diesem Gerät. Versuche „Jetzt synchronisieren“, bevor du dich abmeldest. Es läuft in diesem Netzwerk möglicherweise nicht. Wenn du dich ohne Synchronisierung abmeldest, wird diese Änderung endgültig von diesem Gerät gelöscht.</item>
+        <item quantity="other">Du hast %d nicht synchronisierte Notizänderungen auf diesem Gerät. Versuche „Jetzt synchronisieren“, bevor du dich abmeldest. Es läuft in diesem Netzwerk möglicherweise nicht. Wenn du dich ohne Synchronisierung abmeldest, werden diese Änderungen endgültig von diesem Gerät gelöscht.</item>
+    </plurals>
+    <plurals name="notes_discard_text">
+        <item quantity="one">%d nicht synchronisierte Notizänderung wird endgültig von diesem Gerät gelöscht. Dies kann nicht rückgängig gemacht werden.</item>
+        <item quantity="other">%d nicht synchronisierte Notizänderungen werden endgültig von diesem Gerät gelöscht. Dies kann nicht rückgängig gemacht werden.</item>
+    </plurals>
+    <plurals name="settings_unsynced_notes_summary">
+        <item quantity="one">%d nicht synchronisierte Notizänderung auf diesem Gerät</item>
+        <item quantity="other">%d nicht synchronisierte Notizänderungen auf diesem Gerät</item>
+    </plurals>
+    <plurals name="notes_store_unsynced">
+        <item quantity="one">%d nicht synchronisierte Änderung</item>
+        <item quantity="other">%d nicht synchronisierte Änderungen</item>
+    </plurals>
+    <plurals name="notes_discard_store_text">
+        <item quantity="one">%1$d nicht synchronisierte Notizänderung von %2$s wird von diesem Gerät gelöscht. Dies kann nicht rückgängig gemacht werden.</item>
+        <item quantity="other">%1$d nicht synchronisierte Notizänderungen von %2$s werden von diesem Gerät gelöscht. Dies kann nicht rückgängig gemacht werden.</item>
+    </plurals>
+    <plurals name="notes_notebook_unsynced_delete">
+        <item quantity="one">%d Notizänderung in diesem Notizbuch wurde nicht synchronisiert. „Jetzt synchronisieren“ versucht zuerst, sie zu senden. Es läuft in diesem Netzwerk möglicherweise nicht und kann fehlschlagen. Wenn du das Notizbuch ohne Synchronisierung löschst, wird die Änderung von diesem Gerät gelöscht und kann nicht wiederhergestellt werden.</item>
+        <item quantity="other">%d Notizänderungen in diesem Notizbuch wurden nicht synchronisiert. „Jetzt synchronisieren“ versucht zuerst, sie zu senden. Es läuft in diesem Netzwerk möglicherweise nicht und kann fehlschlagen. Wenn du das Notizbuch ohne Synchronisierung löschst, werden sie von diesem Gerät gelöscht und können nicht wiederhergestellt werden.</item>
+    </plurals>
+    <plurals name="notes_notebook_unsynced_leave">
+        <item quantity="one">%d Notizänderung in diesem Notizbuch wurde nicht synchronisiert. „Jetzt synchronisieren“ versucht zuerst, sie zu senden. Es läuft in diesem Netzwerk möglicherweise nicht und kann fehlschlagen. Wenn du das Notizbuch ohne Synchronisierung verlässt, wird die Änderung von diesem Gerät gelöscht und kann nicht wiederhergestellt werden.</item>
+        <item quantity="other">%d Notizänderungen in diesem Notizbuch wurden nicht synchronisiert. „Jetzt synchronisieren“ versucht zuerst, sie zu senden. Es läuft in diesem Netzwerk möglicherweise nicht und kann fehlschlagen. Wenn du das Notizbuch ohne Synchronisierung verlässt, werden sie von diesem Gerät gelöscht und können nicht wiederhergestellt werden.</item>
+    </plurals>
+    <plurals name="notes_notebook_discard_delete">
+        <item quantity="one">%d nicht synchronisierte Notizänderung in diesem Notizbuch wird von diesem Gerät gelöscht, sobald das Notizbuch gelöscht ist. Dies kann nicht rückgängig gemacht werden.</item>
+        <item quantity="other">%d nicht synchronisierte Notizänderungen in diesem Notizbuch werden von diesem Gerät gelöscht, sobald das Notizbuch gelöscht ist. Dies kann nicht rückgängig gemacht werden.</item>
+    </plurals>
+    <plurals name="notes_notebook_discard_leave">
+        <item quantity="one">%d nicht synchronisierte Notizänderung in diesem Notizbuch wird von diesem Gerät gelöscht, sobald du das Notizbuch verlassen hast. Dies kann nicht rückgängig gemacht werden.</item>
+        <item quantity="other">%d nicht synchronisierte Notizänderungen in diesem Notizbuch werden von diesem Gerät gelöscht, sobald du das Notizbuch verlassen hast. Dies kann nicht rückgängig gemacht werden.</item>
+    </plurals>
+    <plurals name="notes_notebook_again_delete">
+        <item quantity="one">Das Notizbuch wurde gelöscht. %d nicht synchronisierte Notizänderung daraus ist noch auf diesem Gerät. Wenn du sie verwirfst, wird sie von diesem Gerät gelöscht. Dies kann nicht rückgängig gemacht werden. Wenn du sie behältst, bleibt sie auf diesem Gerät und wird möglicherweise nicht mehr synchronisiert.</item>
+        <item quantity="other">Das Notizbuch wurde gelöscht. %d nicht synchronisierte Notizänderungen daraus sind noch auf diesem Gerät. Wenn du sie verwirfst, werden sie von diesem Gerät gelöscht. Dies kann nicht rückgängig gemacht werden. Wenn du sie behältst, bleiben sie auf diesem Gerät und werden möglicherweise nicht mehr synchronisiert.</item>
+    </plurals>
+    <plurals name="notes_notebook_again_leave">
+        <item quantity="one">Du hast das Notizbuch verlassen. %d nicht synchronisierte Notizänderung daraus ist noch auf diesem Gerät. Wenn du sie verwirfst, wird sie von diesem Gerät gelöscht. Dies kann nicht rückgängig gemacht werden. Wenn du sie behältst, bleibt sie auf diesem Gerät und wird möglicherweise nicht mehr synchronisiert.</item>
+        <item quantity="other">Du hast das Notizbuch verlassen. %d nicht synchronisierte Notizänderungen daraus sind noch auf diesem Gerät. Wenn du sie verwirfst, werden sie von diesem Gerät gelöscht. Dies kann nicht rückgängig gemacht werden. Wenn du sie behältst, bleiben sie auf diesem Gerät und werden möglicherweise nicht mehr synchronisiert.</item>
+    </plurals>
+    <plurals name="notes_waiting_changes">
+        <item quantity="one">%d Änderung noch nicht synchronisiert</item>
+        <item quantity="other">%d Änderungen noch nicht synchronisiert</item>
+    </plurals>
+    <plurals name="notes_items_unreadable">
+        <item quantity="one">%d Element in diesem Notizbuch konnte nicht gelesen werden</item>
+        <item quantity="other">%d Elemente in diesem Notizbuch konnten nicht gelesen werden</item>
+    </plurals>
+    <plurals name="notes_deletes_not_done_changed">
+        <item quantity="one">%d Notiz, die du gelöscht hast, wurde vorher auf einem anderen Gerät geändert und daher nicht gelöscht. Sie erscheint wieder mit dieser Änderung.</item>
+        <item quantity="other">%d Notizen, die du gelöscht hast, wurden vorher auf einem anderen Gerät geändert und daher nicht gelöscht. Sie erscheinen wieder mit diesen Änderungen.</item>
+    </plurals>
+    <plurals name="notes_deletes_not_done_read_only">
+        <item quantity="one">%d Notiz, die du gelöscht hast, wurde nicht gelöscht, weil ihr Notizbuch jetzt für dich schreibgeschützt ist. Sie erscheint wieder.</item>
+        <item quantity="other">%d Notizen, die du gelöscht hast, wurden nicht gelöscht, weil ihr Notizbuch jetzt für dich schreibgeschützt ist. Sie erscheinen wieder.</item>
+    </plurals>
+    <plurals name="notes_deletes_not_done_rejected">
+        <item quantity="one">%d Notiz, die du gelöscht hast, wurde nicht gelöscht, weil der Server das Löschen zweimal abgelehnt hat. Sie erscheint wieder.</item>
+        <item quantity="other">%d Notizen, die du gelöscht hast, wurden nicht gelöscht, weil der Server das Löschen zweimal abgelehnt hat. Sie erscheinen wieder.</item>
+    </plurals>
+    <plurals name="notes_deletes_not_done_not_built">
+        <item quantity="one">%d Notiz, die du gelöscht hast, wurde nicht gelöscht, weil das Löschen auf diesem Gerät nicht vorbereitet werden konnte. Sie erscheint wieder.</item>
+        <item quantity="other">%d Notizen, die du gelöscht hast, wurden nicht gelöscht, weil das Löschen auf diesem Gerät nicht vorbereitet werden konnte. Sie erscheinen wieder.</item>
+    </plurals>
+    <plurals name="notes_moves_not_done_changed">
+        <item quantity="one">%d Notiz, die du verschoben hast, wurde vorher auf einem anderen Gerät geändert und bleibt daher mit dieser Änderung auch in ihrem alten Notizbuch. Die verschobene Kopie ist im neuen Notizbuch.</item>
+        <item quantity="other">%d Notizen, die du verschoben hast, wurden vorher auf einem anderen Gerät geändert und bleiben daher mit diesen Änderungen auch in ihrem alten Notizbuch. Die verschobenen Kopien sind im neuen Notizbuch.</item>
+    </plurals>
+    <plurals name="notes_moves_not_done_kept">
+        <item quantity="one">%d Notiz, die du verschoben hast, bleibt auch in ihrem alten Notizbuch, weil sie dort nicht gelöscht werden konnte.</item>
+        <item quantity="other">%d Notizen, die du verschoben hast, bleiben auch in ihrem alten Notizbuch, weil sie dort nicht gelöscht werden konnten.</item>
+    </plurals>
+    <plurals name="notes_moves_not_done">
+        <item quantity="one">%d Notiz, die du verschoben hast, ist wieder in ihrem alten Notizbuch, weil das Verschieben nicht abgeschlossen werden konnte.</item>
+        <item quantity="other">%d Notizen, die du verschoben hast, sind wieder in ihrem alten Notizbuch, weil das Verschieben nicht abgeschlossen werden konnte.</item>
+    </plurals>
+    <plurals name="notes_moves_not_done_copy_deleted">
+        <item quantity="one">%d Notiz, die du verschoben hast, wurde in ihrem neuen Notizbuch auf einem anderen Gerät gelöscht, bevor das Verschieben abgeschlossen war, und bleibt daher in ihrem alten Notizbuch.</item>
+        <item quantity="other">%d Notizen, die du verschoben hast, wurden in ihrem neuen Notizbuch auf einem anderen Gerät gelöscht, bevor das Verschieben abgeschlossen war, und bleiben daher in ihrem alten Notizbuch.</item>
+    </plurals>
+    <plurals name="notes_moves_not_done_kept_delete_sent">
+        <item quantity="one">%d Notiz, die du verschoben hast, ist in ihrem alten Notizbuch möglicherweise schon gelöscht oder noch vorhanden: Das Löschen dort wurde gesendet, und dieses Notizbuch ist jetzt für dich schreibgeschützt. Prüfe ihr altes Notizbuch.</item>
+        <item quantity="other">%d Notizen, die du verschoben hast, sind in ihren alten Notizbüchern möglicherweise schon gelöscht oder noch vorhanden: Das Löschen dort wurde gesendet, und diese Notizbücher sind jetzt für dich schreibgeschützt. Prüfe ihre alten Notizbücher.</item>
+    </plurals>
+    <plurals name="notes_moves_not_done_delete_sent">
+        <item quantity="one">%d Notiz, die du verschoben hast, ist nicht mehr in ihrem neuen Notizbuch und ist möglicherweise auch in ihrem alten Notizbuch schon gelöscht: Das Löschen dort wurde gesendet, bevor das Verschieben abbrach. Prüfe ihr altes Notizbuch.</item>
+        <item quantity="other">%d Notizen, die du verschoben hast, sind nicht mehr in ihren neuen Notizbüchern und sind möglicherweise auch in ihren alten Notizbüchern schon gelöscht: Das Löschen dort wurde gesendet, bevor das Verschieben abbrach. Prüfe ihre alten Notizbücher.</item>
+    </plurals>
+    <plurals name="notes_moves_not_done_text_held">
+        <item quantity="one">%d Notiz, die du verschoben hast, ist wieder in ihrem alten Notizbuch, im Stand der letzten Synchronisierung, weil ihr neues Notizbuch gelöscht wurde oder du den Zugriff darauf verloren hast, bevor das Verschieben abgeschlossen war. Der Text, den sie im neuen Notizbuch hatte, wird unter „Nicht synchronisierter Text“ aufbewahrt.</item>
+        <item quantity="other">%d Notizen, die du verschoben hast, sind wieder in ihren alten Notizbüchern, im Stand der letzten Synchronisierung, weil ihre neuen Notizbücher gelöscht wurden oder du den Zugriff darauf verloren hast, bevor das Verschieben abgeschlossen war. Der Text, den sie in den neuen Notizbüchern hatten, wird unter „Nicht synchronisierter Text“ aufbewahrt.</item>
+    </plurals>
+    <plurals name="notes_moves_not_done_text_held_delete_sent">
+        <item quantity="one">%d Notiz, die du verschoben hast, ist in ihrem alten Notizbuch möglicherweise schon gelöscht: Das Löschen dort wurde gesendet, bevor das Verschieben abbrach. Ihr neues Notizbuch wurde gelöscht oder du hast den Zugriff darauf verloren, und der Text, den sie dort hatte, wird unter „Nicht synchronisierter Text“ aufbewahrt. Prüfe ihr altes Notizbuch.</item>
+        <item quantity="other">%d Notizen, die du verschoben hast, sind in ihren alten Notizbüchern möglicherweise schon gelöscht: Das Löschen dort wurde gesendet, bevor das Verschieben abbrach. Ihre neuen Notizbücher wurden gelöscht oder du hast den Zugriff darauf verloren, und der Text, den sie dort hatten, wird unter „Nicht synchronisierter Text“ aufbewahrt. Prüfe ihre alten Notizbücher.</item>
+    </plurals>
+</resources>
