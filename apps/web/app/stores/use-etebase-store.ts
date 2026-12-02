@@ -150,12 +150,13 @@ export interface InitialDomainLoadEvent {
 }
 
 export interface InitializeOptions {
+  onEngineReady?: (engine: any) => void
   /**
    * Called after each visible domain reaches a terminal ('loaded'/'failed')
    * state and the store's maps + domainLoadState have been published. Lets a
    * fast domain (calendar) paint before slower domains finish enumerating.
    */
-  onDomainLoaded?: (event: InitialDomainLoadEvent) => void | Promise<void>
+  onDomainLoaded?: (event: InitialDomainLoadEvent) => boolean | void | Promise<boolean | void>
 }
 
 const UNKNOWN_DOMAIN_LOAD_STATE: DomainLoadState = {
@@ -244,6 +245,7 @@ export class EtebaseTeardownError extends Error {
  * starts that engine once; any other epoch ignores it.
  */
 let pendingSyncEngineStartEpoch: number | null = null
+let syncSession: { epoch: number; onEngineReady: (engine: any) => void; seeds: Map<string, string> } | undefined
 
 /**
  * Construct, track, and start the SyncEngine for discovered collections.
@@ -258,13 +260,16 @@ async function startSyncEngine(
   accountEpoch: number,
   diagnostics?: RestoreDiagnosticsRecorder,
 ): Promise<any | null> {
+  const session = syncSession?.epoch === accountEpoch ? syncSession : undefined
+  const consumer = session ? (await import('../lib/sync-page-consumer')).createWebPageConsumer(core, account, accountEpoch) : undefined
+  assertCurrentAccountEpoch(accountEpoch)
   const engine = new core.SyncEngine({
     serverUrl,
     pollIntervalMs: 30_000,
   }, success => {
     recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed')
     requestNoteContactLinkRefresh(accountEpoch)
-  })
+  }, consumer)
 
   try {
     return await trackAndStartSyncEngine(engine, account, collections, accountEpoch, diagnostics)
@@ -294,6 +299,11 @@ async function trackAndStartSyncEngine(
     collectionCount: COLLECTION_DEFINITIONS.reduce((count, [key]) => count + collections[key].length, 0),
   })
 
+  if (syncSession?.epoch === accountEpoch) {
+    for (const [uid, token] of syncSession.seeds) engine.setStoken(uid, token)
+    syncSession.seeds.clear()
+    syncSession.onEngineReady(engine)
+  }
   diagnostics?.startPhase('syncEngineStart')
   await engine.start(account, diagnostics ? (success: boolean) => {
     if (!success) recordSyncOutcome(accountEpoch, 'sync_init_failed')
@@ -342,7 +352,8 @@ async function loadInitialDomainItems(
     itemCollectionMap: Map<string, string>
   },
   accountEpoch: number,
-): Promise<{ itemCount: number; pageCount: number }> {
+): Promise<{ itemCount: number; pageCount: number; seeds: Map<string, string> }> {
+  const seeds = new Map<string, string>()
   let itemCount = 0
   let pageCount = 0
 
@@ -366,11 +377,12 @@ async function loadInitialDomainItems(
         itemCount += 1
       }
       done = response.done
+      if (done && response.stoken) seeds.set(collection.uid, response.stoken)
       if (!done) stoken = nextStoken(response)
     }
   }
 
-  return { itemCount, pageCount }
+  return { itemCount, pageCount, seeds }
 }
 
 function buildInitialDomainPublish(
@@ -2680,6 +2692,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   initialize: async (options?: InitializeOptions) => {
     const accountEpoch = getAccountEpoch()
+    syncSession = options?.onEngineReady ? { epoch: accountEpoch, onEngineReady: options.onEngineReady, seeds: new Map() } : undefined
     const serverUrl = getServerUrl()
     const diagnostics = new RestoreDiagnosticsRecorder({
       source: 'restore',
@@ -2808,6 +2821,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         const typedCollections = collections[key]
         let itemCount = 0
         let pageCount = 0
+        let seeds: Map<string, string> | undefined
         let status: InitialDomainLoadStatus
         const loadedMaps = {
           itemCache: new Map<string, any>(),
@@ -2821,6 +2835,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             itemTypeMap: loadedMaps.itemTypeMap,
             itemCollectionMap: loadedMaps.itemCollectionMap,
           }, accountEpoch)
+          seeds = counts.seeds
           itemCount = counts.itemCount
           pageCount = counts.pageCount
           totalLoadedItemCount += itemCount
@@ -2847,7 +2862,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         assertCurrentAccountEpoch(accountEpoch)
         set((state) => buildInitialDomainPublish(state, key, loadedMaps, domainLoadState, status))
 
-        await options?.onDomainLoaded?.({
+        const applied = await options?.onDomainLoaded?.({
           type: key,
           status,
           itemCount,
@@ -2855,6 +2870,9 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           collectionCount: typedCollections.length,
         })
         assertCurrentAccountEpoch(accountEpoch)
+        if (applied && key === 'contacts' && seeds && syncSession?.epoch === accountEpoch) {
+          for (const [uid, token] of seeds) syncSession.seeds.set(uid, token)
+        }
       }
 
       logger.debug(`[etebase-store] Loaded ${totalLoadedItemCount} items into cache`)

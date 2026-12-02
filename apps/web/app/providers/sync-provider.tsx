@@ -149,10 +149,16 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         // post-initialize all-domain load, so no domain is replaced twice.
         const etebaseStartedAt = nowMs()
         await etebaseInitialize({
+          onEngineReady: (engine) => {
+            if (wiring.disposed || !isCurrentAccountEpoch(accountEpoch)) return
+            unsubChange = wireChangeHandler(engine)
+            unsubStatus = engine.onStatusChange((status: SyncStatus) => publishEngineStatus(status))
+          },
           onDomainLoaded: async (event) => {
-            await loadDomainIntoStore(event.type)
+            const applied = await loadDomainIntoStore(event.type)
             assertCurrentAccountEpoch(accountEpoch)
             updatePartialLoadFlag()
+            return applied
           },
         })
         assertCurrentAccountEpoch(accountEpoch)
@@ -161,7 +167,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
         // Wire SyncEngine change events
         const changeHandlerStartedAt = nowMs()
-        if (!wiring.disposed) unsubChange = wireChangeHandler()
+        if (!wiring.disposed && !unsubChange) unsubChange = wireChangeHandler()
         safeLogSyncTiming('wire-change-handler', changeHandlerStartedAt, { status: unsubChange ? 'ok' : 'skipped' })
 
         // Supporting metadata only: no passive writes and no visible restore blocking.
@@ -179,7 +185,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
         // Wire SyncEngine status
         const statusHandlerStartedAt = nowMs()
-        if (!wiring.disposed) unsubStatus = wireStatusHandler()
+        if (!wiring.disposed && !unsubStatus) unsubStatus = wireStatusHandler()
         safeLogSyncTiming('wire-status-handler', statusHandlerStartedAt, { status: unsubStatus ? 'ok' : 'skipped' })
         if (!wiring.disposed && (!unsubChange || !unsubStatus)) watchForRecoveredSyncEngine()
 
@@ -233,6 +239,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         const items = await useEtebaseStore.getState().fetchAllItems(type, accountEpoch)
         assertCurrentAccountEpoch(accountEpoch)
         let domainItemCount = 0
+        let applied = false
         if (useEtebaseStore.getState().domainLoadState[type] === 'loaded') {
           const core = await import('@silentsuite/core')
           assertCurrentAccountEpoch(accountEpoch)
@@ -274,6 +281,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
             useDomainSnapshotStore.getState().markApplied('calendar', accountEpoch)
             logger.log(`[sync-provider] Loaded ${events.length} calendar events from server`)
           }
+          applied = true
         }
         const countField = type === 'tasks' ? 'taskCount' : type === 'contacts' ? 'contactCount' : type === 'notes' ? 'noteCount' : 'eventCount'
         safeLogSyncTiming(TIMING_PHASE_BY_TYPE[type], startedAt, {
@@ -281,6 +289,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           itemCount: items.length,
           [countField]: domainItemCount,
         })
+        return applied
       } catch (err) {
         if (err instanceof AccountBoundaryChangedError) return
         safeLogSyncTiming(TIMING_PHASE_BY_TYPE[type], startedAt, { source: 'server', status: 'failed', errorCategory: 'deserialize' })
@@ -288,9 +297,10 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    function wireChangeHandler(): (() => void) | null {
+    function wireChangeHandler(engine?: { onChange: ReturnType<typeof useEtebaseStore.getState>['onSyncChange'] }): (() => void) | null {
       const etebase = useEtebaseStore.getState()
-      return etebase.onSyncChange(async (event) => {
+      const subscribe = engine ? engine.onChange.bind(engine) : etebase.onSyncChange
+      return subscribe(async (event) => {
         if (!isCurrentAccountEpoch(accountEpoch)) return
         logger.log('[sync-provider] Sync change:', event.changeType, event.collectionType, event.itemUids.length, 'items')
 
