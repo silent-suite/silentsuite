@@ -215,8 +215,15 @@ def test_registry_process_boundary_lane_is_wired_with_an_exact_inventory():
     assert script.count("terminate_app_process\n") >= 2 and 'am force-stop "${package}"' in script
     assert script.index("run_step reinstall-write") < script.index('adb install -r "${apk}"') < script.index(
         "run_step reinstall-read")
+    # The predecessor fixture starts separately on API 35. Its one uninstall
+    # must precede the predecessor install and account seeding.
+    reset = '  adb uninstall "${package}"\n'
+    assert script.count(reset) == 1
+    assert script.index("run_upgrade_step check ") < script.index(reset)
+    assert script.index(reset) < script.index('adb install -g "${prior_apk}"') < script.index(
+        "SystemSyncPriorInstallRuntimeTest seedCalendarAndAndroidSwitchesOnThePriorBuild")
     for forbidden in ("pm clear", "uninstall", "connectedDebugAndroidTest", "rm -rf /data", "run-as"):
-        assert forbidden not in script, forbidden
+        assert forbidden not in script.replace(reset, "", 1), forbidden
     for bound in ("1500s", "300s"):
         assert f"timeout --signal=TERM --kill-after=10s {bound}" in script
 

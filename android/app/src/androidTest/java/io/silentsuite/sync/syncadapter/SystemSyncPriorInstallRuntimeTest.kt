@@ -8,6 +8,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Calendars
 import androidx.test.platform.app.InstrumentationRegistry
@@ -48,11 +49,19 @@ class SystemSyncPriorInstallRuntimeTest {
         assertTrue(prefs.edit().putString("calendar", calendar.toString()).commit())
         ContentResolver.setIsSyncable(account, CalendarContract.AUTHORITY, 1)
         ContentResolver.setSyncAutomatically(account, CalendarContract.AUTHORITY, true)
-        ContentResolver.addPeriodicSync(account, CalendarContract.AUTHORITY, Bundle(), 3600)
         ContentResolver.setIsSyncable(account, "io.silentsuite.android.addressbooks", 1)
         ContentResolver.setSyncAutomatically(account, "io.silentsuite.android.addressbooks", false)
         assertTrue(ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
-        assertTrue(ContentResolver.getPeriodicSyncs(account, CalendarContract.AUTHORITY).any { it.period == 3600L })
+        // Android only creates a new periodic job with both automatic switches on.
+        ContentResolver.setMasterSyncAutomatically(true)
+        try {
+            awaitSystemSync("the predecessor's one-hour calendar schedule") {
+                ContentResolver.addPeriodicSync(account, CalendarContract.AUTHORITY, Bundle(), 3600)
+                ContentResolver.getPeriodicSyncs(account, CalendarContract.AUTHORITY).any { it.period == 3600L }
+            }
+        } finally {
+            ContentResolver.setMasterSyncAutomatically(false)
+        }
     }
 }
 
@@ -66,4 +75,12 @@ internal fun systemSyncFixtureCalendars(uri: Uri = Calendars.CONTENT_URI): Uri {
         .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
         .appendQueryParameter(Calendars.ACCOUNT_NAME, account.name)
         .appendQueryParameter(Calendars.ACCOUNT_TYPE, account.type).build()
+}
+
+internal fun awaitSystemSync(description: String, condition: () -> Boolean) {
+    val deadline = SystemClock.elapsedRealtime() + 10_000
+    while (!condition()) {
+        assertTrue("Timed out waiting for $description", SystemClock.elapsedRealtime() < deadline)
+        SystemClock.sleep(50)
+    }
 }

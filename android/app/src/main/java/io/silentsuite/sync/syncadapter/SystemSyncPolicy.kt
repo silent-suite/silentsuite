@@ -302,7 +302,14 @@ internal class SystemSyncPolicy(context: Context) {
         if (target == null || !providerAvailable(type) || !hasPermissions(type)) return change == null
         // A schedule change must never enable a provider whose integration is not configured.
         if (change == Change.SCHEDULE && !target.syncable()) return false
-        if (change == null && (type != Type.TASKS || (target.syncable() && previousTask == null))) return true
+        if (change == null && (type != Type.TASKS || (target.syncable() && previousTask == null))) {
+            // Android drops new periodic jobs while either automatic switch is off.
+            // Reconcile the retained interval when both switches allow scheduling again.
+            if (seconds > 0 && target.syncable() && target.automatic() &&
+                ContentResolver.getMasterSyncAutomatically() && !hasSchedule(target, seconds))
+                ContentResolver.addPeriodicSync(target.account, target.authority, Bundle(), seconds)
+            return true
+        }
         val automatic = when {
             seconds == AccountSettings.SYNC_INTERVAL_MANUALLY -> false
             change != null -> true
@@ -315,7 +322,8 @@ internal class SystemSyncPolicy(context: Context) {
             targets(row, type).filter { it != target }.forEach { setSchedule(it, seconds, automatic, false) }
         }
         return target == primary(row, type) && target.syncable() && target.automatic() == automatic &&
-            (seconds == AccountSettings.SYNC_INTERVAL_MANUALLY || periodic(target).any { it.period == seconds && it.extras.isEmpty })
+            (seconds == AccountSettings.SYNC_INTERVAL_MANUALLY || !automatic ||
+                !ContentResolver.getMasterSyncAutomatically() || hasSchedule(target, seconds))
     }
 
     private fun setSchedule(target: Target, seconds: Long, automatic: Boolean, repeating: Boolean = true) {
@@ -325,10 +333,13 @@ internal class SystemSyncPolicy(context: Context) {
         if (!repeating) return
         if (seconds == AccountSettings.SYNC_INTERVAL_MANUALLY) {
             periodic(target).forEach { ContentResolver.removePeriodicSync(account, authority, it.extras) }
-        } else if (periodic(target).none { it.period == seconds && it.extras.isEmpty }) {
+        } else if (automatic && ContentResolver.getMasterSyncAutomatically() && !hasSchedule(target, seconds)) {
             ContentResolver.addPeriodicSync(account, authority, Bundle(), seconds)
         }
     }
+
+    private fun hasSchedule(target: Target, seconds: Long) =
+        periodic(target).any { it.period == seconds && it.extras.isEmpty }
 
     private fun periodic(target: Target) = ContentResolver.getPeriodicSyncs(target.account, target.authority)
 

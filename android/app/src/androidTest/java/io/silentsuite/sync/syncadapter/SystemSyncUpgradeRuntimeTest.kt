@@ -48,7 +48,13 @@ class SystemSyncUpgradeRuntimeTest {
         assertTrue(ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
         manager.setUserData(account, SystemSyncPolicy.KEY, null)
 
-        assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CALENDAR, Mode.WEB_ONLY))
+        val pause = policy.setMode(account, generation, Type.CALENDAR, Mode.WEB_ONLY)
+        assertTrue(pause in setOf(Result.APPLIED, Result.WAITING))
+        awaitSystemSync("Android to remove the calendar's periodic job") {
+            val result = policy.reconcile(account, generation)
+            assertTrue(result in setOf(Result.APPLIED, Result.WAITING))
+            result == Result.APPLIED
+        }
         assertCalendarStillPresent()
     }
 
@@ -64,7 +70,13 @@ class SystemSyncUpgradeRuntimeTest {
             assertCalendarStillPresent()
             assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CALENDAR, Mode.BOTH))
             assertTrue(ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
-            assertTrue(ContentResolver.getPeriodicSyncs(account, CalendarContract.AUTHORITY).any { it.period == 3600L })
+            assertFalse(ContentResolver.getMasterSyncAutomatically())
+            assertTrue(requireNotNull(policy.read(account, generation)).types.getValue(Type.CALENDAR).manual)
+            // The product's system sync observer restores the retained interval.
+            ContentResolver.setMasterSyncAutomatically(true)
+            awaitSystemSync("Android to restore the calendar's one-hour schedule") {
+                ContentResolver.getPeriodicSyncs(account, CalendarContract.AUTHORITY).any { it.period == 3600L }
+            }
             assertTrue(account in WidgetSettings.access(context).accounts)
             assertCalendarStillPresent()
         } finally {

@@ -51,7 +51,9 @@ class SystemSyncPolicyRuntimeTest {
         val choices = mapOf(Type.CALENDAR to Mode.WEB_ONLY, Type.CONTACTS to Mode.ANDROID_ONLY, Type.TASKS to Mode.BOTH)
         assertEquals(Result.APPLIED, policy.saveSetupModes(account, generation, choices))
         assertEquals(Result.APPLIED, policy.saveSetupModes(account, generation, choices))
-        assertTrue(PostLoginSyncConfigurator.configure(context, account))
+        awaitSystemSync("the three setup choices to finish configuring Android") {
+            PostLoginSyncConfigurator.configure(context, account)
+        }
         val snapshot = requireNotNull(SystemSyncPolicy(context).read(account, generation))
         assertEquals(choices, snapshot.types.mapValues { it.value.mode })
         assertFalse(snapshot.types.getValue(Type.CALENDAR).manual)
@@ -110,7 +112,12 @@ class SystemSyncPolicyRuntimeTest {
                 assertTrue(sibling in WidgetSettings.access(context).accounts)
                 finish.countDown()
                 heldRun.get(10, TimeUnit.SECONDS)
-                assertEquals(Result.APPLIED, policy.reconcile(account, generation))
+                awaitSystemSync("the paused calendar's native work to finish") {
+                    val result = policy.reconcile(account, generation)
+                    assertTrue(result in setOf(Result.APPLIED, Result.WAITING))
+                    result == Result.APPLIED
+                }
+                assertTrue(ContentResolver.getPeriodicSyncs(account, CalendarContract.AUTHORITY).isEmpty())
                 assertTrue(context.contentResolver.query(calendar, arrayOf(Calendars._ID), null, null, null)
                     ?.use { it.moveToFirst() } == true)
                 assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CALENDAR, Mode.BOTH))
