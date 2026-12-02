@@ -29,7 +29,7 @@ After SSL setup, this bridge profile serves every configured DAV listener (loopb
 4. Select **Advanced** for the account type.
 5. Enter:
    - **User Name**: your SilentSuite account email
-   - **Password**: your account password
+   - **Password**: your Bridge DAV password
    - **Server Address**: `localhost` or `127.0.0.1`
    - **Server Path**: `/your@email.com/` using the exact account email shown in the bridge dashboard
    - **Port**: `37358`
@@ -45,7 +45,7 @@ Your SilentSuite calendars should appear in Calendar after the bridge completes 
 3. Select **Advanced**.
 4. Enter:
    - **User Name**: your SilentSuite account email
-   - **Password**: your account password
+   - **Password**: your Bridge DAV password
    - **Server Address**: `localhost` or `127.0.0.1`
    - **Server Path**: `/your@email.com/` using the exact account email shown in the bridge dashboard
    - **Port**: `37358`

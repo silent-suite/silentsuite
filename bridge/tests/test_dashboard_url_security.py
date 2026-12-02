@@ -36,6 +36,7 @@ def test_dashboard_urls_never_embed_credentials(tmp_path, monkeypatch):
 
     creds = Credentials()
     creds.set_etebase("alice@example.com", "alice-session", "https://server.test")
+    creds.set_dav_password("alice@example.com", "salt", "verifier")
     creds.save()
 
     html = _render_dashboard()
@@ -50,7 +51,7 @@ def test_dashboard_urls_never_embed_credentials(tmp_path, monkeypatch):
     assert "do not open it in a web browser" in html
     # The URL box says which credentials the app should use.
     assert (
-        "Username: your SilentSuite email &middot; Password: your SilentSuite password"
+        "Username: your SilentSuite email &middot; Password: your Bridge DAV password"
         in html
     )
 

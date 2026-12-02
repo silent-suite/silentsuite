@@ -17,7 +17,7 @@ Mozilla Thunderbird supports CalDAV and CardDAV natively (since version 91). Con
    - **Username**: your account email
    - **Location**: `http://localhost:37358/your@email.com/`
 5. Click **Find Calendars**.
-6. When prompted for a password, enter your **account password**.
+6. When prompted for a password, enter your **Bridge DAV password**.
 7. Select the calendars you want and click **Subscribe**.
 
 ## Add Address Books
@@ -28,7 +28,7 @@ Mozilla Thunderbird supports CalDAV and CardDAV natively (since version 91). Con
    - **Username**: your account email
    - **Location**: `http://localhost:37358/your@email.com/`
 4. Click **Continue**.
-5. Enter your **account password** when prompted.
+5. Enter your **Bridge DAV password** when prompted.
 6. Select the address books to add.
 
 ## Add Task Lists
@@ -50,7 +50,7 @@ Then:
    - CalDAV server: `http://localhost:37358/`
    - CardDAV server: `http://localhost:37358/`
    - Username: your account email
-   - Password: your account password
+   - Password: your Bridge DAV password
 4. Click **Add**.
 
 ## Troubleshooting
@@ -61,7 +61,7 @@ Make sure the bridge is running. Verify by opening `http://localhost:37358/` in 
 
 ### Password rejected
 
-Use your **account password** (the same one you use to log into app.silentsuite.io or your self-hosted server).
+Use your **Bridge DAV password**.
 
 ### Calendar not updating
 
