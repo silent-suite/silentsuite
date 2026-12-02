@@ -75,13 +75,14 @@ def test_auth_server_malformed_request_does_not_emit_traceback_or_header_value(
                     ).encode()
                 )
                 client.shutdown(socket.SHUT_WR)
-                client.recv(4096)
+                response = client.recv(4096)
     finally:
         server.server_close()
         thread.join(timeout=5)
 
     captured = capsys.readouterr()
-    assert "Auth server request failed" in caplog.text
+    assert response.startswith(b"HTTP/1.0 400 ")
+    assert private_value.encode() not in response
     assert private_value not in caplog.text
     assert private_value not in captured.out
     assert private_value not in captured.err
@@ -136,6 +137,18 @@ def test_auth_page_served_for_exact_loopback_host():
 
     assert status == 200
     assert "expected-token" in body
+
+
+def test_sign_in_page_has_management_response_headers():
+    server, thread = _serve_one_auth_request()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/", timeout=5) as response:
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+            assert response.headers["Referrer-Policy"] == "no-referrer"
+    finally:
+        server.server_close()
+        thread.join(timeout=5)
 
 
 def _auth_form_body():
@@ -303,6 +316,7 @@ def test_auth_csrf_validation_requires_matching_token():
     assert AuthCallbackHandler._valid_csrf("", "expected") is False
     assert AuthCallbackHandler._valid_csrf("wrong", "expected") is False
     assert AuthCallbackHandler._valid_csrf("expected", "") is False
+    assert AuthCallbackHandler._valid_csrf("café", "expected") is False
 
 
 def test_auth_request_logging_does_not_retain_request_target(caplog):

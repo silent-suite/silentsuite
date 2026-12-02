@@ -3,7 +3,13 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
 // Real core and the SDK it bundles; only the SDK account boundary below is faked.
 import * as Etebase from '../../../../../../../packages/core/node_modules/etebase'
-import { getPublicKeyFingerprint } from '@silentsuite/core'
+import {
+  COLLECTION_TYPE_CALENDAR,
+  COLLECTION_TYPE_CONTACTS,
+  COLLECTION_TYPE_NOTES,
+  COLLECTION_TYPE_TASKS,
+  getPublicKeyFingerprint,
+} from '@silentsuite/core'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
@@ -89,7 +95,18 @@ function createSdkAccount(id: string, incoming: unknown[] = []) {
 }
 
 function adminCollection(type: SharingType) {
-  return { uid: `${type}-1`, accessLevel: 1, getMeta: () => ({ name: `Shared ${type}` }) }
+  const collectionType = {
+    calendar: COLLECTION_TYPE_CALENDAR,
+    tasks: COLLECTION_TYPE_TASKS,
+    contacts: COLLECTION_TYPE_CONTACTS,
+    notes: COLLECTION_TYPE_NOTES,
+  }[type]
+  return {
+    uid: `${type}-1`,
+    accessLevel: 1,
+    getMeta: () => ({ name: `Shared ${type}` }),
+    getCollectionType: () => collectionType,
+  }
 }
 
 function emptyCollections() {

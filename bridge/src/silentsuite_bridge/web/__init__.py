@@ -79,7 +79,20 @@ def _json_response(status, payload):
 
 def _has_valid_csrf(environ):
     token = environ.get("HTTP_X_SILENTSUITE_CSRF", "")
-    return bool(token) and hmac.compare_digest(token, _dashboard_csrf_token)
+    return isinstance(token, str) and token.isascii() and hmac.compare_digest(token, _dashboard_csrf_token)
+
+
+def _management_page(body):
+    return (
+        200,
+        {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "frame-ancestors 'none'",
+            "Referrer-Policy": "no-referrer",
+        },
+        body.encode("utf-8"),
+    )
 
 
 def _sync_request_status(request_id):
@@ -505,11 +518,17 @@ def _csrf_error():
 
 
 def _read_json_body(environ):
-    content_length = int(environ.get("CONTENT_LENGTH", 0) or 0)
-    body = environ["wsgi.input"].read(content_length) if content_length else b""
     try:
+        content_length = int(environ.get("CONTENT_LENGTH", 0) or 0)
+        if content_length < 0:
+            raise ValueError("Negative request length")
+        if content_length > 64 * 1024:
+            return None, _json_response(413, {"error": "Management request is too large"})
+        body = environ["wsgi.input"].read(content_length) if content_length else b""
+        if len(body) != content_length:
+            raise ValueError("Incomplete request")
         return json.loads(body), None
-    except (json.JSONDecodeError, ValueError):
+    except (TypeError, ValueError):
         return None, _json_response(400, {"error": "Invalid JSON"})
 
 
@@ -1772,7 +1791,7 @@ def _render_dashboard():
             # raise UnboundLocalError when base_url is not None.
             url_id = f"davUrl{index}"
             if base_url is not None:
-                dav_url = f"{base_url}/{user}/"
+                dav_url = config.account_dav_url(base_url, user)
                 dav_url_html = (
                     '<div class="url-box">'
                     '<div>'
@@ -2371,19 +2390,10 @@ class Web(BaseWeb):
             return denial
 
         if path in ("", "/", "/.web", "/.web/"):
-            html = _render_dashboard()
-            return (
-                200,
-                {"Content-Type": "text/html; charset=utf-8"},
-                html.encode(),
-            )
+            return _management_page(_render_dashboard())
 
         if path == "/.web/report":
-            return (
-                200,
-                {"Content-Type": "text/html; charset=utf-8"},
-                _render_report_page().encode("utf-8"),
-            )
+            return _management_page(_render_report_page())
 
         # API endpoint for JSON status
         if path == "/.web/api/status":
