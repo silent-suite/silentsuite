@@ -990,6 +990,22 @@ class Collection(BaseCollection):
 
     def _sanitize_href_mappings(self):
         cache_col = self.collection.cache_col
+        # Both callers hold an IMMEDIATE transaction. A safe, unique mapping
+        # already satisfies ensure_dav_href, including for retained tombstones.
+        mapped_hrefs = (
+            HrefMapper.select(HrefMapper.href)
+            .join(ItemEntity)
+            .where(ItemEntity.collection == cache_col)
+            .tuples()
+        )
+        seen = set()
+        for (href,) in mapped_hrefs.iterator():
+            if not is_safe_dav_href(href) or href in seen:
+                break
+            seen.add(href)
+        else:
+            return
+
         replaced = False
         for cache_item in cache_col.items:
             mapper = HrefMapper.get_or_none(HrefMapper.content == cache_item)
