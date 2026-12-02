@@ -3,8 +3,9 @@
  *
  * A retired Birthdays calendar (readable marker `retired`) is hidden whatever it holds.
  * Until this session has read the markers, a calendar the saved list remembers as a
- * Birthdays calendar (or saved before markers were recorded) is hidden too, so a reload
- * never paints one that was turned off elsewhere. An active Birthdays calendar shows only
+ * Birthdays calendar (or saved before markers were recorded), and a discovered calendar
+ * not yet known as ordinary, are hidden too, so neither a reload nor a fresh login paints
+ * one that was turned off elsewhere. An active Birthdays calendar shows only
  * its generated birthdays; anything else stored in it stays on the server, unshown.
  * Hiding writes nothing. Unreadable content or no marker → shown. Store-internal sync
  * code keeps using the raw lists.
@@ -30,8 +31,11 @@ export function withoutHiddenCalendars<T extends { id: string }>(calendars: T[],
   return calendars.filter((calendar) => !hiddenIds.includes(calendar.id))
 }
 
+type Discovered = ReadonlyArray<{ uid?: unknown }> | undefined
+
 function hiddenIdsFor(
   calendars: readonly CalendarList[],
+  discovered: Discovered,
   snapshot: BirthdayMarkerSnapshot | null,
   epoch: number,
   fingerprint: string | null,
@@ -42,13 +46,22 @@ function hiddenIdsFor(
   const pending = calendars
     .filter((calendar) => calendar.birthdayMarker !== undefined && calendar.birthdayMarker !== 'none')
     .map((calendar) => calendar.id)
+  // A discovered calendar the saved list does not know as ordinary (a fresh login) waits too.
+  const ordinary = new Set(calendars.filter((calendar) => calendar.birthdayMarker === 'none').map((calendar) => calendar.id))
+  for (const collection of discovered ?? []) {
+    if (typeof collection.uid === 'string' && !ordinary.has(collection.uid) && !pending.includes(collection.uid)) pending.push(collection.uid)
+  }
   return pending.length === 0 ? NO_BIRTHDAY_CALENDARS : pending
 }
 
-/** Hidden calendar ids of the current account. */
-export function hiddenCalendarIds(): readonly string[] {
+/**
+ * Hidden calendar ids of the current account. `savedListOnly` leaves out discovered
+ * calendars not yet in the list, for the write guards, which check list targets.
+ */
+export function hiddenCalendarIds(options?: { savedListOnly?: boolean }): readonly string[] {
   return hiddenIdsFor(
     useCalendarListStore.getState().calendars,
+    options?.savedListOnly ? undefined : useEtebaseStore.getState().collections?.calendar,
     useBirthdayMarkerStore.getState().snapshot,
     getAccountEpoch(),
     useEtebaseStore.getState().accountFingerprint,
@@ -63,10 +76,14 @@ export function shownCalendars(): CalendarList[] {
 /** React hook: hidden calendar ids of the current account. */
 export function useHiddenCalendarIds(): readonly string[] {
   const calendars = useCalendarListStore((state) => state.calendars)
+  const discovered = useEtebaseStore((state) => state.collections?.calendar) as Discovered
   const snapshot = useBirthdayMarkerStore((state) => state.snapshot)
   const fingerprint = useEtebaseStore((state) => state.accountFingerprint)
   const epoch = getAccountEpoch()
-  return useMemo(() => hiddenIdsFor(calendars, snapshot, epoch, fingerprint), [calendars, snapshot, epoch, fingerprint])
+  return useMemo(
+    () => hiddenIdsFor(calendars, discovered, snapshot, epoch, fingerprint),
+    [calendars, discovered, snapshot, epoch, fingerprint],
+  )
 }
 
 /** React hook: the shown calendars, stable while neither the list nor the hidden ids change. */

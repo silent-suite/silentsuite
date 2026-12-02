@@ -184,4 +184,17 @@ describe('Birthdays calendar on the first paint after a page load', () => {
     expect(firstPaint).toEqual(['Personal:cal-1'])
     expect(paints.at(-1)).toEqual(['Personal:cal-1', 'Birthdays:bday-1'])
   })
+
+  it('saves a calendar whose marker could not be read as unknown, so the next load waits for it', async () => {
+    const unreadable = collection('cal-x', 'Mystery')
+    unreadable.getContent.mockRejectedValue(new Error('decrypt failed'))
+    fakeAccount([collection('cal-1', 'Personal'), unreadable])
+    await paintSavedListThenRestore({ version: 1, state: { defaultCalendarId: 'cal-1', calendars: [] } })
+
+    // Shown this session (unreadable is never treated as Birthdays), saved as not yet known.
+    expect(paints.at(-1)).toEqual(['Personal:cal-1', 'Mystery:cal-x'])
+    const next = JSON.parse(sessionStorage.getItem(LIST_KEY)!)
+    expect(Object.fromEntries(next.state.calendars.map((c: { id: string; birthdayMarker: string }) => [c.id, c.birthdayMarker])))
+      .toEqual({ 'cal-1': 'none', 'cal-x': 'unknown' })
+  })
 })

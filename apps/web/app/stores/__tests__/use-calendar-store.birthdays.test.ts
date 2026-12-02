@@ -147,4 +147,29 @@ describe('read-only Birthdays calendars: legacy records, recurring scopes, retir
     const created = await useCalendarStore.getState().createEvent(input as never)
     expect(created.calendarId).toBe('cal-named')
   })
+
+  it('refuses an explicit default or all target that resolves to a Birthdays calendar', async () => {
+    useEtebaseStore.setState({ collections: { calendar: [{ uid: 'bday-old' }, { uid: 'cal-1' }], tasks: [], contacts: [], notes: [] } } as never)
+    const { id: _id, uid: _uid, created_at: _c, updated_at: _u, ...input } = ordinary
+    for (const alias of ['default', 'all']) {
+      await expect(useCalendarStore.getState().createEvent({ ...input, calendarId: alias } as never)).rejects.toThrow(/birthdays/i)
+      await expect(useCalendarStore.getState().updateEvent('ev-1', { calendarId: alias })).rejects.toThrow(/birthdays/i)
+    }
+    expect(createItem).not.toHaveBeenCalled()
+    expect(updateItem).not.toHaveBeenCalled()
+  })
+
+  it('falls back from a retired default past a read-only shared calendar to a writable one', async () => {
+    useCalendarListStore.setState({
+      calendars: [
+        { id: 'bday-old', name: 'Birthdays', color: '#f59e0b', visible: true, accessLevel: 1 },
+        { id: 'cal-shared', name: 'Shared', color: '#3b82f6', visible: true, accessLevel: 0 },
+        { id: 'cal-1', name: 'Personal', color: '#10b981', visible: true, accessLevel: 2 },
+      ],
+      defaultCalendarId: 'bday-old',
+    })
+    const { id: _id, uid: _uid, created_at: _c, updated_at: _u, calendarId: _cal, ...input } = ordinary
+    const created = await useCalendarStore.getState().createEvent(input as never)
+    expect(created.calendarId).toBe('cal-1')
+  })
 })

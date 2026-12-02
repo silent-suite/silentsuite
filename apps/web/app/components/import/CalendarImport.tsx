@@ -13,6 +13,7 @@ import { importSourceKeys } from '@/app/lib/google-import/source-key'
 import { RECONCILE_FAILED_MESSAGE, serverImportSourceKeys } from '@/app/lib/google-import/reconcile'
 import type { GoogleCalendarImport } from '@/app/lib/google-import/importer'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
+import { canWriteCollection } from '@/app/lib/collection-access'
 import { DEFAULT_CALENDAR_COLORS, useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
 import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
@@ -193,9 +194,10 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
       if (selectedCalendarId !== '') setSelectedCalendarId('')
       return
     }
+    // A saved default that is not offered falls back to the first calendar this account can write to.
     const fallbackId = calendars.some((cal) => cal.id === defaultCalendarId)
       ? defaultCalendarId
-      : calendars[0]!.id
+      : (calendars.find(canWriteCollection) ?? calendars[0]!).id
     if (!calendars.some((cal) => cal.id === selectedCalendarId)) {
       setSelectedCalendarId(fallbackId)
     }

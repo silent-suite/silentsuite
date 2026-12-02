@@ -2040,8 +2040,13 @@ async function hydrateListStores(
   const markersRead = isBirthdayProjectionReady(markers, accountEpoch, fingerprint)
   const activeIds = selectManagedBirthdayCalendarIds(markers, accountEpoch, fingerprint)
   const retiredIds = selectRetiredBirthdayCalendarIds(markers, accountEpoch, fingerprint)
+  const unreadableIds = markersRead ? markers?.unreadableIds ?? [] : []
+  // A marker that could not be read is saved as unknown, so the next page load waits for it.
   const birthdayMarkerOf = (uid: string) => (
-    !markersRead ? undefined : activeIds.includes(uid) ? 'active' as const : retiredIds.includes(uid) ? 'retired' as const : 'none' as const
+    !markersRead ? undefined
+      : activeIds.includes(uid) ? 'active' as const
+        : retiredIds.includes(uid) ? 'retired' as const
+          : unreadableIds.includes(uid) ? 'unknown' as const : 'none' as const
   )
 
   calendarListStore.useCalendarListStore.getState().replaceCalendarsFromRemote(
@@ -2968,7 +2973,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       showErrorToast(`Only an admin of this shared ${collectionDisplayName(type)} can delete it.`)
       return false
     }
-    if (type === 'calendar' && isMarkedBirthdayCalendar(collectionUid, accountEpoch, accountFingerprint)) {
+    // Check the resolved collection: 'default' and 'all' name the first real calendar.
+    if (type === 'calendar' && isMarkedBirthdayCalendar(collection.uid, accountEpoch, accountFingerprint)) {
       showErrorToast(BIRTHDAY_COLLECTION_MESSAGE)
       return false
     }
@@ -3489,7 +3495,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       logger.warn(`[etebase-store] Refusing to clear ${type} collection before domain load completes`)
       return 0
     }
-    if (type === 'calendar' && isMarkedBirthdayCalendar(collectionUid, accountEpoch, accountFingerprint)) {
+    // Check the resolved collection: 'default' and 'all' name the first real calendar.
+    if (type === 'calendar' && isMarkedBirthdayCalendar(collection.uid, accountEpoch, accountFingerprint)) {
       showErrorToast(BIRTHDAY_COLLECTION_MESSAGE)
       return 0
     }

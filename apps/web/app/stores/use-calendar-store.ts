@@ -17,6 +17,7 @@ import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-sto
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { selectManagedBirthdayCalendarIds, useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
 import { hiddenCalendarIds } from '@/app/lib/birthday-calendar/shown'
+import { canWriteCollection } from '@/app/lib/collection-access'
 import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard, isOfflineQueueBoundaryCancellation } from '@/app/lib/offline-queue-account'
 
 type CalendarView = 'week' | 'month'
@@ -337,15 +338,22 @@ function managedCalendarIds(): readonly string[] {
 
 /** Managed or hidden (retired, or not yet read this session) Birthdays calendars are never user-written. */
 function assertUserWritableCalendar(calendarId: string | null | undefined): void {
-  if (calendarId && (managedCalendarIds().includes(calendarId) || hiddenCalendarIds().includes(calendarId))) {
-    throw new Error(MANAGED_CALENDAR_MESSAGE)
+  if (!calendarId) return
+  // 'default' and 'all' are written to the account's first calendar: check that one as well.
+  const resolved = calendarId === 'default' || calendarId === 'all'
+    ? (useEtebaseStore.getState().collections?.calendar?.[0] as { uid?: unknown } | undefined)?.uid
+    : undefined
+  const managed = managedCalendarIds()
+  const hidden = hiddenCalendarIds({ savedListOnly: true })
+  for (const id of [calendarId, resolved]) {
+    if (typeof id === 'string' && (managed.includes(id) || hidden.includes(id))) throw new Error(MANAGED_CALENDAR_MESSAGE)
   }
 }
 
 function defaultCalendarId(): string {
   const { calendars, defaultCalendarId } = useCalendarListStore.getState()
   const managed = managedCalendarIds()
-  const hidden = hiddenCalendarIds()
+  const hidden = hiddenCalendarIds({ savedListOnly: true })
   // A hidden or managed saved default falls back to the first shown ordinary calendar.
   const writable = calendars.filter((calendar) => !managed.includes(calendar.id) && !hidden.includes(calendar.id))
   if (writable.some((calendar) => calendar.id === defaultCalendarId)) return defaultCalendarId
@@ -354,7 +362,8 @@ function defaultCalendarId(): string {
   if (calendars.length > 0 && writable.length === 0) {
     throw new Error(`There is no calendar to add events to. ${MANAGED_CALENDAR_MESSAGE}`)
   }
-  return writable[0]?.id ?? 'default'
+  // Prefer a calendar this account can write to over a read-only shared one.
+  return (writable.find(canWriteCollection) ?? writable[0])?.id ?? 'default'
 }
 
 export const useCalendarStore = create<CalendarState & CalendarActions>()((set, get) => ({

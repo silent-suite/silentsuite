@@ -124,6 +124,8 @@ function setupPage(type: SharingType = 'calendar', incoming: unknown[] = []) {
     accountFingerprint: 'account-1-fp',
     reconcileCollections: vi.fn(async () => {}),
   })
+  // A loaded session: this account's Birthdays markers have been read (none marked).
+  useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: [], retiredIds: [] } })
   renderWithIntl(<SharingSettingsPage />)
   return { ...sdk, collection }
 }
@@ -156,6 +158,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   toastStoreMock.showErrorToast.mockReset()
+  useBirthdayMarkerStore.setState({ snapshot: null })
 })
 
 describe('SharingSettingsPage invite fingerprint confirmation', () => {
@@ -289,7 +292,7 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
 
   describe('#738 a managed Birthdays calendar cannot be shared', () => {
     const markManaged = (uids: string[]) => act(() => {
-      useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: uids } })
+      useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: uids, retiredIds: [] } })
     })
     afterEach(() => useBirthdayMarkerStore.setState({ snapshot: null }))
 
@@ -298,7 +301,7 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
       const collections = emptyCollections()
       collections.calendar = [adminCollection('calendar'), { uid: 'bday-1', accessLevel: 1, getMeta: () => ({ name: 'Birthdays' }) }]
       useEtebaseStore.setState({ account: sdk.account as any, collections: collections as any, accountFingerprint: 'account-1-fp', reconcileCollections: vi.fn(async () => {}) })
-      useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: ['bday-1'] } })
+      useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: ['bday-1'], retiredIds: [] } })
       renderWithIntl(<SharingSettingsPage />)
 
       expect(screen.getAllByLabelText('Invite by username or email')).toHaveLength(1)
@@ -319,6 +322,26 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
       expect(screen.queryByText('Old Birthdays')).toBeNull()
       expect(screen.getByText('Birthdays')).toBeInTheDocument()
       expect(screen.getAllByLabelText('Invite by username or email')).toHaveLength(1)
+    })
+
+    it('on a fresh login never shows a retired calendar; an ordinary calendar appears once markers are read', () => {
+      const sdk = createSdkAccount('account-1')
+      const collections = emptyCollections()
+      collections.calendar = [
+        { uid: 'bday-old', accessLevel: 1, getMeta: () => ({ name: 'Old Birthdays' }) },
+        { uid: 'cal-named', accessLevel: 1, getMeta: () => ({ name: 'Birthdays' }) },
+      ]
+      // Discovery is published before the marker read; the saved list knows neither calendar.
+      useEtebaseStore.setState({ account: sdk.account as any, collections: collections as any, accountFingerprint: 'account-1-fp', reconcileCollections: vi.fn(async () => {}) })
+      renderWithIntl(<SharingSettingsPage />)
+      expect(screen.queryByText('Old Birthdays')).toBeNull()
+      expect(screen.queryByText('Birthdays')).toBeNull()
+
+      act(() => {
+        useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: [], retiredIds: ['bday-old'] } })
+      })
+      expect(screen.queryByText('Old Birthdays')).toBeNull()
+      expect(screen.getByText('Birthdays')).toBeInTheDocument()
     })
 
     it('sends nothing when the selected calendar becomes managed while its recipient key is fetched', async () => {

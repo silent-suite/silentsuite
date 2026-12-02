@@ -16,6 +16,8 @@ export interface BirthdayMarkerSnapshot {
   activeIds: readonly string[]
   /** Sorted uids of calendars whose content marker reads as retired. Hidden everywhere; unreadable is never here. */
   retiredIds?: readonly string[]
+  /** Sorted uids of calendars whose content could not be read; shown, but not known to be ordinary. */
+  unreadableIds?: readonly string[]
   /**
    * Active calendars that are this account's current generation consent: verified
    * Admin with a complete member list of exactly this user. Absent until verified.
@@ -114,6 +116,7 @@ export async function projectBirthdayMarkers(scope: BirthdayMarkerScope, calenda
     const known = new Set(sameScope(prior, scope.epoch, scope.fingerprint) ? prior.activeIds : [])
     const active: string[] = []
     const retired: string[] = []
+    const unreadable: string[] = []
     for (const calendar of calendars) {
       let content: string | null
       try {
@@ -122,16 +125,19 @@ export async function projectBirthdayMarkers(scope: BirthdayMarkerScope, calenda
       } catch {
         content = null
       }
+      if (content === null) unreadable.push(calendar.uid)
       if (content === null ? known.has(calendar.uid) : parseBirthdayMarker(content) === 'active') active.push(calendar.uid)
       else if (content !== null && parseBirthdayMarker(content) === 'retired') retired.push(calendar.uid)
     }
     if (!scope.isCurrent()) return
     active.sort()
     retired.sort()
+    unreadable.sort()
     const current = useBirthdayMarkerStore.getState().snapshot
     if (sameScope(current, scope.epoch, scope.fingerprint)
       && sameIds(current.activeIds, active)
-      && sameIds(current.retiredIds, retired)) return
+      && sameIds(current.retiredIds, retired)
+      && sameIds(current.unreadableIds, unreadable)) return
     // Verified consent carries over for calendars that are still active.
     const qualifyingIds = sameScope(current, scope.epoch, scope.fingerprint) && current.qualifyingIds
       ? Object.freeze(current.qualifyingIds.filter((uid) => active.includes(uid)))
@@ -142,6 +148,7 @@ export async function projectBirthdayMarkers(scope: BirthdayMarkerScope, calenda
         fingerprint: scope.fingerprint,
         activeIds: Object.freeze(active),
         retiredIds: Object.freeze(retired),
+        unreadableIds: Object.freeze(unreadable),
         ...(qualifyingIds ? { qualifyingIds } : {}),
       },
     })
