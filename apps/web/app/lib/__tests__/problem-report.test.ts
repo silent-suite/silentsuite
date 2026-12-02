@@ -3,6 +3,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   BODY_MAX_BYTES,
+  NO_DESCRIPTION,
   buildProblemReport,
   buildWebDiagnostics,
   formatDiagnostics,
@@ -269,10 +270,25 @@ describe('buildProblemReport', () => {
     expect(report.ok && report.payload.contact_email).toBe('a@x.io')
   })
 
-  it('requires summary and description', () => {
+  it('requires a summary but not a description', () => {
     expect(buildProblemReport({ ...base, summary: '  ', description: '' })).toEqual({
       ok: false,
-      errors: { summary: 'required', description: 'required' },
+      errors: { summary: 'required' },
     })
+  })
+
+  it('sends the fixed placeholder for a blank description so v1 relays still accept it', () => {
+    for (const description of ['', '   ', '\r\n\t\n']) {
+      const report = buildProblemReport({ ...base, description })
+      if (!report.ok) throw new Error('expected ok')
+      expect(report.payload.description).toBe(NO_DESCRIPTION)
+      expect(JSON.parse(report.body).description).toBe(NO_DESCRIPTION)
+      expectMatchesSchema(report.payload)
+    }
+    expect(schema.required).toContain('description')
+  })
+
+  it('still rejects a non-blank description with control characters', () => {
+    expect(buildProblemReport({ ...base, description: ' \u0001 ' })).toEqual({ ok: false, errors: { description: 'control_chars' } })
   })
 })
