@@ -190,7 +190,8 @@ def is_birthdays_collection(collection):
 def is_retired_birthdays_collection(collection):
     """Whether an SDK collection's own content is a readable retired Birthdays marker.
 
-    Such a calendar is left out of DAV calendar discovery; a saved direct URL still reads."""
+    Such a calendar (Birthdays turned off) is absent for DAV reads: left out of discovery, and
+    its own URLs answer like a calendar that does not exist. Its stored bytes are untouched."""
     return _collection_marker(collection) == "retired"
 
 

@@ -280,7 +280,7 @@ def _home_listing(world):
     return hrefs(world.request("PROPFIND", f"/{USERNAME}/", PROPS, {"HTTP_DEPTH": "1"}))
 
 
-def test_discovery_omits_a_retired_birthdays_calendar_but_its_url_still_reads(dav_world):
+def test_discovery_omits_a_retired_birthdays_calendar_and_its_url_is_absent(dav_world):
     world = dav_world
     _calendar(world, "bday-retired", "retired",
               [("generated.ics", GENERATED_UID), ("legacy.ics", "legacy-event@example.com")])
@@ -294,11 +294,11 @@ def test_discovery_omits_a_retired_birthdays_calendar_but_its_url_still_reads(da
     assert f"/{USERNAME}/bday-active/" in listing
     assert f"/{USERNAME}/bday-ordinary/" in listing
     assert f"/{USERNAME}/bday-unreadable/" in listing
-    # A saved direct URL still reads; hiding wrote nothing.
+    # A saved direct URL answers like a calendar that does not exist; hiding wrote nothing.
     path = f"/{USERNAME}/bday-retired/"
-    assert world.request("PROPFIND", path, PROPS).status == 207
-    assert world.request("GET", path + "legacy.ics").status == 200
-    assert world.request("GET", path + "generated.ics").status == 200
+    assert world.request("PROPFIND", path, PROPS).status == 404
+    assert world.request("GET", path + "legacy.ics").status == 404
+    assert world.request("GET", path + "generated.ics").status == 404
     world.remote.col_mgr.transaction.assert_not_called()
     world.remote.item_mgr.transaction.assert_not_called()
     assert models.CollectionEntity.get(models.CollectionEntity.uid == "bday-retired").dirty is False
@@ -327,12 +327,9 @@ def test_birthdays_calendar_refuses_dav_writes(dav_world, state):
         (models.ItemEntity.collection == row)
         & ((models.ItemEntity.dirty == True) | (models.ItemEntity.deleted == True))  # noqa: E712
     ).count() == 0
-    if state == "retired":
-        assert world.request("GET", path + "legacy.ics").status == 200
-        assert b"Changed" not in world.request("GET", path + "legacy.ics").body
-    else:
-        # An active Birthdays calendar does not serve the legacy item; it stays stored as it was.
-        assert world.request("GET", path + "legacy.ics").status == 404
+    # Neither state serves the legacy item (active: generated only; retired: absent); it
+    # stays stored exactly as it was.
+    assert world.request("GET", path + "legacy.ics").status == 404
     assert _stored_events(world, row) == before
 
 
@@ -447,13 +444,71 @@ def test_ordinary_calendar_named_birthdays_shows_every_item(dav_world, content):
     assert path + "legacy.ics" in query
 
 
-def test_retired_birthdays_calendar_url_still_reads_every_item(dav_world):
-    """Only the active calendar is a birthdays view; a retired one is hidden from discovery
-    instead, and its saved URL keeps reading what it stores."""
+def _set_marker(world, row, state):
+    """Change a cached calendar's marker, as a sync would after another client's turn-off."""
+    from silentsuite_bridge.birthdays import marker_content
+
+    sdk = world.remote.store.load(row.eb_col)
+    sdk.content = marker_content(state)
+    row.eb_col = world.remote.store.save(sdk)
+    row.save()
+
+
+def test_turned_off_birthdays_calendar_is_absent_for_dav_reads(dav_world):
+    """A client that subscribed while Birthdays was on keeps the calendar and item URLs. Once
+    the calendar is retired every read answers 404, as for a calendar that does not exist;
+    writes stay refused and nothing stored changes."""
     world = dav_world
-    _two_item_calendar(world, "retired")
+    row = _two_item_calendar(world, "active")
+    path = f"/{USERNAME}/bday/"
+    generated, legacy = path + "generated.ics", path + "legacy.ics"
+    before = _stored_events(world, row)
+    assert world.request("GET", generated).status == 200
+    assert world.request("PROPFIND", path, PROPS, {"HTTP_DEPTH": "1"}).status == 207
+    sync = world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", b""))
+    token = ET.fromstring(sync.body).findtext(DAV + "sync-token")
+
+    _set_marker(world, row, "retired")
+
+    for depth in ("0", "1"):
+        assert world.request("PROPFIND", path, PROPS, {"HTTP_DEPTH": depth}).status == 404
+    assert world.request("REPORT", path, CALENDAR_QUERY, {"HTTP_DEPTH": "1"}).status == 404
+    assert world.request("REPORT", path, _multiget(path, "generated.ics", "legacy.ics")).status == 404
+    assert world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", b"")).status == 404
+    assert world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", token.encode())).status == 404
+    for href in (generated, legacy):
+        for method in ("GET", "HEAD", "PROPFIND"):
+            response = world.request(method, href, PROPS if method == "PROPFIND" else b"")
+            assert response.status == 404, (method, href)
+            assert b"legacy-event@example.com" not in response.body
+            assert GENERATED_UID.encode() not in response.body
+    assert f"/{USERNAME}/bday/" not in _home_listing(world)
+
+    # Writes stay refused by the rights check (403), before the calendar is looked up.
+    assert world.request("PUT", legacy, _event("legacy-event@example.com", "Changed"),
+                         content_type="text/calendar").status == 403
+    assert world.request("DELETE", legacy).status == 403
+    assert world.request("DELETE", path).status == 403
+
+    # Nothing stored changed and nothing went to the server.
+    assert _stored_events(world, row) == before
+    assert before["legacy-event@example.com"][0] == _event("legacy-event@example.com").encode()
+    assert world.created_items == []
+    world.remote.col_mgr.transaction.assert_not_called()
+    world.remote.item_mgr.transaction.assert_not_called()
+    row = models.CollectionEntity.get_by_id(row.id)
+    assert not row.deleted and not row.dirty
+
+
+@pytest.mark.parametrize("content", [None, b'{"type":"other","v":1,"state":"retired"}', b"\xff\xfe not text"],
+                         ids=["unmarked", "foreign-marker", "unreadable"])
+def test_ordinary_calendar_reads_are_not_hidden(dav_world, content):
+    world = dav_world
+    _calendar(world, "bday", None, [("generated.ics", GENERATED_UID), ("legacy.ics", "legacy-event@example.com")],
+              content=content)
     path = f"/{USERNAME}/bday/"
 
-    listing = hrefs(world.request("PROPFIND", path, PROPS, {"HTTP_DEPTH": "1"}))
-    assert path + "generated.ics" in listing and path + "legacy.ics" in listing
+    assert world.request("PROPFIND", path, PROPS).status == 207
     assert world.request("GET", path + "legacy.ics").status == 200
+    assert world.request("HEAD", path + "generated.ics").status == 200
+    assert world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", b"")).status == 207

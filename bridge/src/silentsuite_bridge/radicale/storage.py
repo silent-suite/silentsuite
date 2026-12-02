@@ -830,8 +830,10 @@ class Collection(BaseCollection):
         self.etesync = self._storage.etesync
         self.external = None
         # An active Birthdays calendar presents generated birthdays only; any other item it
-        # still stores keeps its bytes but is left out of every DAV read.
+        # still stores keeps its bytes but is left out of every DAV read. A retired one
+        # (Birthdays turned off) is absent for DAV reads; its stored bytes stay untouched.
         self.generated_only = False
+        self.hidden = False
         if len(attributes) == 2:
             self.is_fake = False
             self.uid = resolve_dav_collection_uid(attributes[0], attributes[-1])
@@ -848,6 +850,10 @@ class Collection(BaseCollection):
                 self.generated_only = (
                     col_type == "etebase.vevent"
                     and birthdays.is_managed_collection(getattr(self.collection, "col", None))
+                )
+                self.hidden = (
+                    col_type == "etebase.vevent"
+                    and birthdays.is_retired_birthdays_collection(getattr(self.collection, "col", None))
                 )
             elif col_type == "etebase.vtodo":
                 self.meta_mappings = MetaMappingTaskList()
@@ -1505,6 +1511,8 @@ class Storage(BaseStorage):
                 item = attributes.pop()
                 path = "/".join(attributes)
                 collection = Collection(self, path)
+                if collection.hidden:
+                    return
                 result = collection._get(item)
                 if result is not None:
                     yield result
@@ -1514,6 +1522,10 @@ class Storage(BaseStorage):
         except (pw.OperationalError, external_dav.DavResult):
             raise
         except Exception:
+            return
+
+        # A turned-off Birthdays calendar answers like a calendar that does not exist.
+        if collection.hidden:
             return
 
         yield collection
@@ -1528,7 +1540,7 @@ class Storage(BaseStorage):
             for journal in self.etesync.list():
                 if journal.col_type not in config.DAV_DISCOVERY_TYPES:
                     continue
-                # A turned-off Birthdays calendar is not listed; its own URL still reads.
+                # A turned-off Birthdays calendar is not listed (and its own URL answers 404).
                 if birthdays.is_retired_birthdays_collection(journal.col):
                     continue
                 try:
