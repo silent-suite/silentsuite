@@ -102,7 +102,7 @@ describe('sharing invitation wrappers', () => {
   it('invites with the explicitly confirmed public key and never fetches a replacement', async () => {
     const confirmedPubkey = new Uint8Array(32).map((_, i) => i + 1);
     const serverPubkey = new Uint8Array(32).fill(0xee);
-    const collection = { uid: 'collection-1' } as Etebase.Collection;
+    const collection = { uid: 'collection-1', getCollectionType: () => 'etebase.vcard' } as Etebase.Collection;
     const fetchUserProfileMock = vi.fn().mockResolvedValue({ pubkey: serverPubkey });
     const invite = vi.fn().mockResolvedValue(undefined);
     const account = {
@@ -128,7 +128,8 @@ describe('sharing invitation wrappers', () => {
     const invite = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
     const account = { getInvitationManager: vi.fn().mockReturnValue({ invite }) } as any;
 
-    const pending = inviteToCollection(account, { uid: 'c' } as Etebase.Collection, 'friend@example.com', confirmedPubkey, 'readOnly');
+    const collection = { uid: 'c', getCollectionType: () => 'etebase.vcard' } as Etebase.Collection;
+    const pending = inviteToCollection(account, collection, 'friend@example.com', confirmedPubkey, 'readOnly');
     confirmedPubkey.fill(0);
     await vi.waitFor(() => expect(invite).toHaveBeenCalledTimes(1));
     release();

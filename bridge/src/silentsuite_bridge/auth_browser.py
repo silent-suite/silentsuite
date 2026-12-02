@@ -24,7 +24,7 @@ import sys
 import threading
 import urllib.parse
 import webbrowser
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from etebase import Account, Client
 from etebase import etebase_python as _etebase_sdk
@@ -42,6 +42,7 @@ class AuthenticatedAccount:
 
     username: str
     server_url: str
+    dav_password: str | None = field(default=None, repr=False)
 
 
 class AuthenticationError(Exception):
@@ -120,7 +121,6 @@ def authenticate_and_store_account(email, password, server_url=None):
 
     result = store_authenticated_account(
         email,
-        password,
         etebase.save(None),
         server_url,
     )
@@ -128,7 +128,7 @@ def authenticate_and_store_account(email, password, server_url=None):
     if server_url != config.ETEBASE_SERVER_URL:
         config.ETEBASE_SERVER_URL = server_url
     logger.info("Authentication successful")
-    return AuthenticatedAccount(username=result.username, server_url=server_url)
+    return AuthenticatedAccount(result.username, server_url, result.dav_password)
 
 # Simple HTML auth page
 AUTH_PAGE_HTML = """<!DOCTYPE html>
@@ -267,6 +267,12 @@ AUTH_PAGE_HTML = """<!DOCTYPE html>
             <button type="submit" id="submitBtn">Sign In</button>
         </form>
         <div class="spinner" id="spinner">Authenticating...</div>
+        <div id="davPasswordResult" hidden>
+            <h1>Save your DAV password</h1>
+            <p>Use this password in your calendar and contacts apps. Save it now. The bridge only shows it when it is generated.</p>
+            <p><code id="davPassword"></code></p>
+            <button type="button" id="finishLogin">Continue to app setup</button>
+        </div>
     </div>
     <script>
         const form = document.getElementById('loginForm');
@@ -288,7 +294,24 @@ AUTH_PAGE_HTML = """<!DOCTYPE html>
                 });
                 const result = await resp.json();
                 if (result.success) {
-                    window.location.href = result.redirect;
+                    form.reset();
+                    // The callback listener can close as soon as this response arrives.
+                    const showSetup = () => {
+                        const page = new Blob([result.setupPage], {type: 'text/html;charset=utf-8'});
+                        window.location.replace(URL.createObjectURL(page));
+                    };
+                    if (result.davPassword) {
+                        form.style.display = 'none';
+                        spinner.style.display = 'none';
+                        document.getElementById('davPassword').textContent = result.davPassword;
+                        document.getElementById('davPasswordResult').hidden = false;
+                        document.getElementById('finishLogin').addEventListener('click', () => {
+                            document.getElementById('davPassword').textContent = '';
+                            showSetup();
+                        }, { once: true });
+                    } else {
+                        showSetup();
+                    }
                 } else {
                     errorDiv.textContent = result.error;
                     errorDiv.style.display = 'block';
@@ -517,7 +540,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                         <li>Click the <strong>+</strong> (Add) button to create a new profile.</li>
                         <li>Select <strong>Generic CalDAV/CardDAV</strong> as the profile type.</li>
                         <li>Set the <strong>DAV URL</strong> to: <code>BRIDGE_URL</code></li>
-                        <li>Enter your <strong>account email</strong> as the username and your <strong>account password</strong>.</li>
+                        <li>Enter your <strong>account email</strong> as the username and your <strong>Bridge DAV password</strong>.</li>
                         <li>Choose the Outlook folder to sync with (e.g. your default Calendar).</li>
                         <li>Click <strong>Test or discover settings</strong> to verify the connection.</li>
                         <li>Click <strong>OK</strong> to save. For contacts, create a second profile with the same URL and select your Contacts folder.</li>
@@ -534,7 +557,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                         <li>Right-click in the calendar list on the left and select <strong>New Calendar...</strong></li>
                         <li>Choose <strong>On the Network</strong> and click <strong>Next</strong>.</li>
                         <li>Select <strong>CalDAV</strong> format and enter the URL: <code>BRIDGE_URL</code></li>
-                        <li>When prompted, enter your <strong>account email</strong> and <strong>password</strong>.</li>
+                        <li>When prompted, enter your <strong>account email</strong> and your <strong>Bridge DAV password</strong>.</li>
                         <li>Thunderbird will discover your calendars. Select the ones you want and click <strong>Subscribe</strong>.</li>
                         <li>For contacts: open the <strong>Address Book</strong>, click <strong>New Address Book</strong> &gt; <strong>Add CardDAV Address Book</strong>.</li>
                         <li>Enter the same URL: <code>BRIDGE_URL</code> and your credentials.</li>
@@ -551,7 +574,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                         <li>Open <strong>System Settings</strong> (or System Preferences on older macOS) and go to <strong>Internet Accounts</strong>.</li>
                         <li>Click <strong>Add Other Account...</strong> then select <strong>CalDAV Account</strong>.</li>
                         <li>Set the Account Type to <strong>Manual</strong>.</li>
-                        <li>Enter your <strong>account email</strong> as the username, your <strong>password</strong>, and the server address: <code>BRIDGE_URL</code></li>
+                        <li>Enter your <strong>account email</strong> as the username, your <strong>Bridge DAV password</strong>, and the server address: <code>BRIDGE_URL</code></li>
                         <li>Click <strong>Sign In</strong>. macOS Calendar will discover your calendars automatically.</li>
                         <li>To add contacts: repeat steps 1-2 but choose <strong>CardDAV Account</strong> and enter the same server URL and credentials.</li>
                     </ol>
@@ -567,7 +590,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                         <li>Click <strong>Other</strong> (on GNOME 46+ you may see a dedicated <strong>CalDAV / CardDAV</strong> option).</li>
                         <li>Select <strong>CalDAV</strong> or <strong>GNOME Online Account (WebDAV)</strong>.</li>
                         <li>Enter the URL: <code>BRIDGE_URL</code></li>
-                        <li>Enter your <strong>account email</strong> as the username and your <strong>password</strong>.</li>
+                        <li>Enter your <strong>account email</strong> as the username and your <strong>Bridge DAV password</strong>.</li>
                         <li>Toggle on <strong>Calendar</strong> and <strong>Contacts</strong>.</li>
                         <li>GNOME Calendar and GNOME Contacts will both discover your data automatically.</li>
                     </ol>
@@ -583,7 +606,7 @@ SUCCESS_PAGE_HTML = """<!DOCTYPE html>
                         <li>Open <strong>Evolution</strong> and go to <strong>Edit &gt; Accounts</strong> (or <strong>File &gt; New &gt; Calendar</strong>).</li>
                         <li>Click <strong>Add</strong> and choose <strong>CalDAV</strong> as the type.</li>
                         <li>Enter the URL: <code>BRIDGE_URL</code></li>
-                        <li>Enter your <strong>account email</strong> and <strong>password</strong>.</li>
+                        <li>Enter your <strong>account email</strong> and your <strong>Bridge DAV password</strong>.</li>
                         <li>Click <strong>Find Calendars</strong> to discover available collections, then select the ones you want.</li>
                         <li>For contacts: go to <strong>File &gt; New &gt; Address Book</strong>, choose <strong>CardDAV</strong>, and enter the same URL and credentials.</li>
                     </ol>
@@ -662,7 +685,14 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
 
     @staticmethod
     def _valid_csrf(provided, expected):
-        return bool(provided) and bool(expected) and hmac.compare_digest(provided, expected)
+        return bool(expected) and isinstance(provided, str) and provided.isascii() and hmac.compare_digest(provided, expected)
+
+    def end_headers(self):
+        if self.command == "GET":
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
 
     def _expected_host(self):
         host, port = self.server.server_address[:2]
@@ -708,10 +738,20 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(html.encode())
         elif self.path.startswith("/success"):
-            email = getattr(self.server, "authenticated_email", "") or ""
-            if not email:
+            page = self._success_page()
+            if page is None:
                 self.send_error(404)
                 return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(page.encode())
+        else:
+            self.send_error(404)
+
+    def _success_page(self):
+        email = getattr(self.server, "authenticated_email", None)
+        if email:
             # Use the registry's bound listeners for the DAV URL, preferring
             # loopback and falling back to a bound remote literal. Only before
             # serving has been attempted do we fall back to the configured
@@ -722,12 +762,12 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             registry = get_registry()
             base = registry.dav_base_url(config.SSL_ENABLED)
             if base is not None:
-                bridge_url = f"{base}/{email}/"
+                bridge_url = config.account_dav_url(base, email)
             elif registry.is_started or registry.is_stopped:
                 bridge_url = "DAV URL unavailable: no usable listener is bound."
             else:
                 base = config.local_base_url()
-                bridge_url = f"{base}/{email}/"
+                bridge_url = config.account_dav_url(base, email)
             if config.is_dashboard_enabled():
                 from .radicale.server import get_registry
 
@@ -774,25 +814,28 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             page = page.replace("BRIDGE_URL", html_mod.escape(bridge_url))
             page = page.replace("DASHBOARD_URL", html_mod.escape(dashboard_url))
             page = page.replace("DASHBOARD_BOOKMARK", dashboard_bookmark)
-
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(page.encode())
-
-            # Signal auth complete after a short delay to ensure page renders
-            threading.Timer(1.0, self._signal_complete).start()
-        else:
-            self.send_error(404)
+            return page
+        return None
 
     def do_POST(self):
         if not self._trusted_request(state_changing=True):
             self.send_error(403)
             return
         if self.path == "/auth":
-            content_length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_length).decode()
-            params = urllib.parse.parse_qs(body)
+            try:
+                content_length = int(self.headers.get("Content-Length", 0))
+                if content_length < 0:
+                    raise ValueError("Negative request length")
+                if content_length > 64 * 1024:
+                    self._json_response(413, {"success": False, "error": "Sign-in request is too large."})
+                    return
+                body = self.rfile.read(content_length)
+                if len(body) != content_length:
+                    raise ValueError("Incomplete request")
+                params = urllib.parse.parse_qs(body.decode(), max_num_fields=16)
+            except ValueError:
+                self._json_response(400, {"success": False, "error": "Invalid authentication request."})
+                return
             email = params.get("email", [""])[0].strip()
             password = params.get("password", [""])[0]
             server_url = params.get("server_url", [config.ETEBASE_SERVER_URL])[0].strip()
@@ -847,17 +890,20 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             self.server.authenticated_email = result.username
             self.server.authenticated_server_url = result.server_url
 
-            redirect_url = "/success"
-            self._json_response(200, {
-                "success": True,
-                "redirect": redirect_url,
-            })
+            try:
+                response = {"success": True, "setupPage": self._success_page()}
+                if result.dav_password is not None:
+                    response["davPassword"] = result.dav_password
+                self._json_response(200, response)
+            finally:
+                self._signal_complete()
         else:
             self.send_error(404)
 
     def _json_response(self, code, data):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(json.dumps(data).encode())
 
@@ -943,6 +989,7 @@ def browser_login(running_bridge=False):
         return None
     finally:
         server.shutdown()
+        server.server_close()
 
     email = server.authenticated_email
     if email:

@@ -118,6 +118,10 @@ def start_background(
     env = dict(os.environ)
     log_file = env.get("SILENTSUITE_LOG_FILE") or default_log_file()
     env["SILENTSUITE_LOG_FILE"] = log_file
+    log_locations = log_file
+    fallback = default_log_file()
+    if os.path.normcase(os.path.abspath(log_file)) != os.path.normcase(os.path.abspath(fallback)):
+        log_locations += f" (fallback: {fallback})"
 
     try:
         process = _spawn(child_argv(binary_args), env, popen)
@@ -133,7 +137,7 @@ def start_background(
                 f"Error: the background bridge stopped right after starting (exit code {code}).",
                 file=sys.stderr,
             )
-            print(f"Check the log: {log_file}", file=sys.stderr)
+            print(f"Check the log: {log_locations}", file=sys.stderr)
             return 1
         if listener_answers(address, port):
             print("The bridge is running in the background. Closing this window does not stop it.")
@@ -145,6 +149,6 @@ def start_background(
 
     print(f"Process ID: {process.pid}")
     print(_dashboard_text(address, port))
-    print(f"Log: {log_file}")
+    print(f"Log: {log_locations}")
     print(f"To stop it, run: Stop-Process -Id {process.pid}")
     return 0
