@@ -1481,6 +1481,25 @@ jobs:
             --require-android-ndk-major libetebase_android.so=28 \
             app/libs/client-2.3.2-16kb.aar
 
+      - name: Check out the prior Android release source for the in-place upgrade
+        if: steps.image.outputs.available == 'true' && matrix.api-level == 35
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8e90e55d1a5c39b4e3773685ab58300a4ae90eb3 # v0.5.23-beta
+          path: system-sync-predecessor
+          persist-credentials: false
+
+      - name: Build the prior release source with this runner's debug signer
+        if: steps.image.outputs.available == 'true' && matrix.api-level == 35
+        run: |
+          prior="${GITHUB_WORKSPACE}/system-sync-predecessor/android"
+          mkdir -p "${prior}/build" "${prior}/app/libs"
+          cp -a build/conscrypt-m2 "${prior}/build/"
+          cp app/libs/client-2.3.2-16kb.aar "${prior}/app/libs/"
+          cd "${prior}"
+          bash gradlew app:assembleDebug --no-daemon -PrequireEtebase16Kb=true
+          test -s app/build/outputs/apk/debug/app-debug.apk
+
       - name: Enable KVM for the emulator
         if: steps.image.outputs.available == 'true'
         run: |
@@ -1488,7 +1507,7 @@ jobs:
             sudo chmod 666 /dev/kvm
           fi
 
-      - name: Run registry process boundary steps
+      - name: Run registry and system-sync upgrade process boundary steps
         if: steps.image.outputs.available == 'true'
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:

@@ -40,6 +40,7 @@ import io.silentsuite.sync.notes.NotesNetworkPolicy
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.syncadapter.SyncStatusStore
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.ui.report.ProblemReport
 import io.silentsuite.sync.ui.report.ReportProblemActivity
 import io.silentsuite.sync.ui.settings.AppPreferences
@@ -661,11 +662,31 @@ class AppSettingsActivity : BaseActivity() {
                 interval.isEnabled = false
                 interval.setSummary(R.string.settings_sync_summary_not_available)
             } else {
-                settings.getSyncInterval(CalendarContract.AUTHORITY)?.let { current ->
-                    interval.value = current.toString()
-                    updateIntervalSummary(interval, current)
+                val appContext = requireContext().applicationContext
+                val policy = SystemSyncPolicy(appContext)
+                val managed = policy.hasManagedModes(settings.account)
+                val current = if (managed)
+                    host.selectedCreationId?.let { policy.read(settings.account, it)?.interval }
+                else settings.getSyncInterval(CalendarContract.AUTHORITY)
+                current?.let { currentInterval ->
+                    interval.value = currentInterval.toString()
+                    updateIntervalSummary(interval, currentInterval)
                     interval.setOnPreferenceChangeListener { _, newValue ->
                         val seconds = (newValue as String).toLong()
+                        val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
+                        val generation = host.selectedCreationId ?: return@setOnPreferenceChangeListener false
+                        if (policy.hasManagedModes(exact)) {
+                            lifecycleScope.launch {
+                                withContext(Dispatchers.IO) { policy.setInterval(exact, generation, seconds) }
+                                if (exactSelectedAccount() == exact) {
+                                    policy.read(exact, generation)?.let {
+                                        interval.value = it.interval.toString()
+                                        updateIntervalSummary(interval, it.interval)
+                                    }
+                                }
+                            }
+                            return@setOnPreferenceChangeListener false
+                        }
                         if (!mutateExactAccount { it.setSyncInterval(App.addressBooksAuthority, seconds) })
                             return@setOnPreferenceChangeListener false
                         if (!mutateExactAccount { it.setSyncInterval(CalendarContract.AUTHORITY, seconds) })

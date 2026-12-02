@@ -16,6 +16,7 @@ import android.provider.CalendarContract
 import at.bitfire.ical4android.TaskProvider
 import io.silentsuite.sync.App
 import io.silentsuite.sync.Constants
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.utils.TaskProviderHandling
 
 /** Resumable platform sync scheduling for an already durable account-created row. */
@@ -25,6 +26,7 @@ object PostLoginSyncConfigurator {
 
     fun configure(context: Context, account: Account): Boolean =
         configureOverride?.invoke(context, account) ?: runCatching {
+            SystemSyncPolicy(context).configureSetup(account)?.let { return@runCatching it }
             val interval = Constants.DEFAULT_SYNC_INTERVAL.toLong()
             val wanted = TaskProviderHandling.getWantedTaskSyncProvider(context)
             configureEnabled(account, App.addressBooksAuthority, interval)

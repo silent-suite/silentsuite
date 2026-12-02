@@ -108,6 +108,24 @@ abstract class SyncAdapterService : Service() {
         protected abstract fun onPerformSyncDo(account: Account, extras: Bundle, authority: String, provider: ContentProviderClient, syncResult: SyncResult): Completion
 
         override fun onPerformSync(account: Account, extras: Bundle, authority: String, provider: ContentProviderClient, syncResult: SyncResult) {
+            val policy = SystemSyncPolicy(context)
+            if (!policy.begin(account, authority, extras)) {
+                val skippedChild = contactsChildTarget(extras)?.takeIf {
+                    contactsLifecycleTargetMatchesCurrent(context, SyncStatusStore(context), account, it)
+                }
+                if (skippedChild != null)
+                    persistStatus(syncResult) { finishWithoutOutcome(account, extras) }
+                return
+            }
+            try {
+                performAdmittedSync(account, extras, authority, provider, syncResult)
+            } finally {
+                SystemSyncPolicy.end()
+            }
+        }
+
+        private fun performAdmittedSync(account: Account, extras: Bundle, authority: String,
+            provider: ContentProviderClient, syncResult: SyncResult) {
             Logger.log.log(Level.INFO, "$authority sync has been initiated.", extras.keySet().toTypedArray())
             // Capture once for any notification route emitted by this sync; never look up a
             // possibly replaced account row while handling the notification later.
@@ -161,7 +179,9 @@ abstract class SyncAdapterService : Service() {
 
             val before = snapshot(syncResult)
             try {
+                SystemSyncPolicy.checkRun()
                 val completion = onPerformSyncDo(account, extras, authority, provider, syncResult)
+                SystemSyncPolicy.checkRun()
                 when (completion) {
                     Completion.SUCCESS -> recordCompletedOutcome(account, extras, before, syncResult)
                     Completion.FAILURE -> recordCompletedOutcome(account, extras, before, syncResult, forceFailure = true)
@@ -169,10 +189,18 @@ abstract class SyncAdapterService : Service() {
                     Completion.DISPATCHED -> Unit
                 }
             } catch (e: SecurityException) {
+                if (!SystemSyncPolicy.runWanted()) {
+                    persistStatus(syncResult) { finishWithoutOutcome(account, extras) }
+                    return
+                }
                 // Shouldn't be needed - not sure why it doesn't fail
                 onSecurityException(account, extras, authority, syncResult)
                 persistStatus(syncResult) { recordFailure(account, extras, SyncStatusStore.FailureCategory.PERMISSION) }
             } catch (e: CollectionRefreshIncompleteException) {
+                if (!SystemSyncPolicy.runWanted()) {
+                    persistStatus(syncResult) { finishWithoutOutcome(account, extras) }
+                    return
+                }
                 // RefreshCollections did not finish: do not reconcile providers, dispatch contact
                 // children or record success. Use the existing soft retry/backoff, not a new job.
                 // The shared discovery key keeps a forced full listing owed without the extras.
@@ -180,19 +208,29 @@ abstract class SyncAdapterService : Service() {
                 syncResult.delayUntil = maxOf(syncResult.delayUntil, Constants.DEFAULT_RETRY_DELAY)
                 persistStatus(syncResult) { finishWithoutOutcome(account, extras) }
             } catch (e: StaleSyncRunException) {
-                // The account was removed or replaced while the collection list was in flight:
-                // nothing was written for it, and there is no failure to report to the new one.
-                Logger.log.info("Sync stopped: the account generation changed during the collection refresh")
+                Logger.log.info("Sync stopped: its account or integration is no longer current")
                 persistStatus(syncResult) { finishWithoutOutcome(account, extras) }
             } catch (e: TemporaryServerErrorException) {
+                if (!SystemSyncPolicy.runWanted()) {
+                    persistStatus(syncResult) { finishWithoutOutcome(account, extras) }
+                    return
+                }
                 syncResult.stats.numIoExceptions++
                 syncResult.delayUntil = Constants.DEFAULT_RETRY_DELAY
                 persistStatus(syncResult) { recordFailure(account, extras, SyncStatusStore.FailureCategory.NETWORK) }
             } catch (e: ConnectionException) {
+                if (!SystemSyncPolicy.runWanted()) {
+                    persistStatus(syncResult) { finishWithoutOutcome(account, extras) }
+                    return
+                }
                 syncResult.stats.numIoExceptions++
                 syncResult.delayUntil = Constants.DEFAULT_RETRY_DELAY
                 persistStatus(syncResult) { recordFailure(account, extras, SyncStatusStore.FailureCategory.NETWORK) }
             } catch (e: Exception) {
+                if (!SystemSyncPolicy.runWanted()) {
+                    persistStatus(syncResult) { finishWithoutOutcome(account, extras) }
+                    return
+                }
                 if (e is ContactsStorageException || e is CalendarStorageException || e is SQLiteException) {
                     Logger.log.log(Level.SEVERE, "Couldn't prepare local journals", e)
                     syncResult.databaseError = true
@@ -212,6 +250,10 @@ abstract class SyncAdapterService : Service() {
                 notificationManager.notify(title, context.getString(syncPhase))
                 persistStatus(syncResult) { recordFailure(account, extras, failureCategory(e)) }
             } catch (e: OutOfMemoryError) {
+                if (!SystemSyncPolicy.runWanted()) {
+                    persistStatus(syncResult) { finishWithoutOutcome(account, extras) }
+                    return
+                }
                 val syncPhase = R.string.sync_phase_journals
                 val title = context.getString(syncErrorTitle, account.name)
                 notificationManager.setThrowable(e)
@@ -223,7 +265,7 @@ abstract class SyncAdapterService : Service() {
             // Notes has no sync authority, so a finished adapter sync is its periodic trigger. The
             // coordinator collapses adapters finishing together into one run, and a manual sync
             // dispatches Notes itself, so only uncorrelated (system-scheduled) syncs piggyback.
-            if (syncRequestId(extras) == null && accountCreationId != null) {
+            if (SystemSyncPolicy.runWanted() && syncRequestId(extras) == null && accountCreationId != null) {
                 NotesSyncCoordinator.piggybackAfterAdapterSync(context, account, accountCreationId)
             }
         }
@@ -329,7 +371,8 @@ abstract class SyncAdapterService : Service() {
                     ?.takeIf { it.isNotBlank() }
                 val settings = AccountSettings(context, account)
                 HttpClient.Builder(context, settings).setForeground(false).build().use { httpClient ->
-                    CollectionListRefresh.run(context, account, settings, httpClient.okHttpClient, forceRefresh, creationId)
+                    CollectionListRefresh.run(context, account, settings, httpClient.okHttpClient, forceRefresh, creationId,
+                        SystemSyncPolicy.Companion::runWanted)
                 }
             }
         }

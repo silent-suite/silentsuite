@@ -1,0 +1,69 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+package io.silentsuite.sync.syncadapter
+
+import android.accounts.Account
+import android.accounts.AccountManager
+import android.content.ContentResolver
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import android.provider.CalendarContract
+import android.provider.CalendarContract.Calendars
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * Runs on the preceding APK, using only Android SDK interfaces. The candidate runs the companion
+ * check in separate instrumentations after the shell installs over that APK.
+ */
+class SystemSyncPriorInstallRuntimeTest {
+    @Test fun seedCalendarAndAndroidSwitchesOnThePriorBuild() {
+        val context = systemSyncFixtureContext()
+        val manager = AccountManager.get(context)
+        val account = systemSyncFixtureAccount()
+        val prefs = context.getSharedPreferences("system_sync_upgrade_fixture", Context.MODE_PRIVATE)
+        val previousMaster = ContentResolver.getMasterSyncAutomatically()
+        assertTrue(prefs.edit().putBoolean("master", previousMaster).commit())
+        ContentResolver.setMasterSyncAutomatically(false)
+        assertTrue(manager.addAccountExplicitly(account, null, Bundle().apply {
+            putString("version", "2")
+            putString("uri", "https://example.invalid")
+            putString("user_name", account.name)
+            putString("post_login_creation_id", SYSTEM_SYNC_FIXTURE_GENERATION)
+            putString("post_login_setup_state_v1", "COMPLETE")
+            putString("home_screen_widgets_enabled_v1", "true")
+        }))
+        val calendar = requireNotNull(context.contentResolver.insert(systemSyncFixtureCalendars(), ContentValues().apply {
+            put(Calendars.ACCOUNT_NAME, account.name)
+            put(Calendars.ACCOUNT_TYPE, account.type)
+            put(Calendars.NAME, "system-sync-upgrade-calendar")
+            put(Calendars.CALENDAR_DISPLAY_NAME, "Existing calendar")
+            put(Calendars.CALENDAR_COLOR, 0xff225566.toInt())
+            put(Calendars.OWNER_ACCOUNT, account.name)
+            put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_OWNER)
+            put(Calendars.SYNC_EVENTS, 1)
+        }))
+        assertTrue(prefs.edit().putString("calendar", calendar.toString()).commit())
+        ContentResolver.setIsSyncable(account, CalendarContract.AUTHORITY, 1)
+        ContentResolver.setSyncAutomatically(account, CalendarContract.AUTHORITY, true)
+        ContentResolver.addPeriodicSync(account, CalendarContract.AUTHORITY, Bundle(), 3600)
+        ContentResolver.setIsSyncable(account, "io.silentsuite.android.addressbooks", 1)
+        ContentResolver.setSyncAutomatically(account, "io.silentsuite.android.addressbooks", false)
+        assertTrue(ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
+        assertTrue(ContentResolver.getPeriodicSyncs(account, CalendarContract.AUTHORITY).any { it.period == 3600L })
+    }
+}
+
+internal const val SYSTEM_SYNC_FIXTURE_GENERATION = "system-sync-prior-install"
+internal fun systemSyncFixtureContext(): Context = InstrumentationRegistry.getInstrumentation().targetContext
+internal fun systemSyncFixtureAccount() = Account("system-sync-upgrade@example.invalid", "io.silentsuite.android")
+
+internal fun systemSyncFixtureCalendars(uri: Uri = Calendars.CONTENT_URI): Uri {
+    val account = systemSyncFixtureAccount()
+    return uri.buildUpon()
+        .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+        .appendQueryParameter(Calendars.ACCOUNT_NAME, account.name)
+        .appendQueryParameter(Calendars.ACCOUNT_TYPE, account.type).build()
+}

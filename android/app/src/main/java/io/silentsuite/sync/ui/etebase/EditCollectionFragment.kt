@@ -260,7 +260,7 @@ class EditCollectionFragment : Fragment() {
                     // onScreen, so it is marked deleted too and a Save there cannot bring the collection back.
                     onScreen.delete()
                     if (!identity.validate(applicationContext)) return@withContext false
-                    requestSync(applicationContext, model.value!!.account)
+                    requestSync(applicationContext, model.value!!.account, userInitiated = false)
                     true
                 }
                 if (!deleted) {
@@ -412,7 +412,7 @@ class EditCollectionFragment : Fragment() {
                     // As before, once the server call went through.
                     val removed = ended is Ended.Removed || ended is Ended.DiscardFailed
                     if (removed && identity.validate(applicationContext)) {
-                        requestSync(applicationContext, model.value!!.account)
+                        requestSync(applicationContext, model.value!!.account, userInitiated = false)
                     }
                     NotebookLeaveOrDeletePolicy.after(ended, askedAgain = false).also {
                         if (it is After.Say) NotebookLeaveOrDelete.postResult(applicationContext, it.text)
@@ -589,7 +589,7 @@ class EditCollectionFragment : Fragment() {
                     }
                     if (!uploadCollection(identity, applicationContext, col)) return@withContext null
                     if (!identity.validate(applicationContext)) return@withContext null
-                    requestSync(applicationContext, model.value!!.account)
+                    requestSync(applicationContext, model.value!!.account, userInitiated = false)
                     col.uid
                 }
                 if (colUid == null) {
