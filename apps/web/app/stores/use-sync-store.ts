@@ -9,6 +9,7 @@ import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
+import { requestNoteContactLinkRefresh } from '@/app/lib/note-contact-links/trigger'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { allowsAndroidQueueReplay, isAndroidBundle } from '@/app/lib/android-bundle'
 
@@ -348,6 +349,8 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
         assertCurrentAccountEpoch(accountEpoch)
         logger.warn('[sync-store] Preferences refresh failed during sync cycle', getSafeErrorDetails(err))
       }
+
+      requestNoteContactLinkRefresh(accountEpoch)
 
       // Refresh counts to ensure UI is accurate after sync
       const { pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc } = await readQueueCounts(guard)

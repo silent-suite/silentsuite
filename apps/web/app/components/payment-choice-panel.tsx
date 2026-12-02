@@ -17,6 +17,7 @@ import {
   isAnnualOfferAuthenticationError,
   isRenewableAnnualOfferError,
   readFrozenAnnualDisclosure,
+  readReferralBenefit,
   resumeAuthenticatedAnnualPayment,
   startAuthenticatedAnnualPayment,
   type AccountAnnualOffer,
@@ -24,6 +25,7 @@ import {
   type AnnualOffer,
   type AnnualOfferResponse,
   type BillingV2Fetch,
+  type ReferralBenefit,
 } from '@/app/lib/billing-v2'
 import {
   annualOfferAnnualLabel,
@@ -31,6 +33,7 @@ import {
   annualOfferPlanLabel,
   annualOfferRenewalCopy,
   compactAnnualPaymentCopy,
+  referralBenefitCopy,
   formatDisclosureAmount,
   isAnnualOfferProviderAvailable,
 } from '@/app/lib/annual-offer-presentation'
@@ -78,7 +81,7 @@ type OfferResult = { ok: false; error: unknown } | { ok: true; account: AccountA
 
 const CURRENT_FLOW_KINDS = ['stripe_pay_now', 'btcpay_annual'] as const
 
-type CurrentPaymentFlow = {
+type CurrentPaymentFlow = ReferralBenefit & {
   flowKind: (typeof CURRENT_FLOW_KINDS)[number]
   createdAt: string
   cancellable: boolean
@@ -169,7 +172,10 @@ export function readCurrentPaymentFlow(data: unknown): CurrentPaymentFlow | null
   if (!flowKind) throw malformed()
   if (typeof flow.cancellable !== 'boolean') throw malformed()
   if (typeof flow.createdAt !== 'string' || flow.createdAt === '') throw malformed()
+  const benefit = readReferralBenefit(flow, true)
+  if (!benefit) throw malformed()
   return {
+    ...benefit,
     flowKind,
     createdAt: flow.createdAt,
     cancellable: flow.cancellable,
@@ -295,6 +301,7 @@ export default function PaymentChoicePanel({
   const [annualOffer, setAnnualOffer] = useState<AnnualOfferResponse | null>(null)
   // Signed account terms per provider, shown before the choice and required to start.
   const [accountDisclosures, setAccountDisclosures] = useState<AccountAnnualOffer['accountDisclosures']>(null)
+  const [paymentReferral, setPaymentReferral] = useState<string | null>(null)
   const [paymentDisclosure, setPaymentDisclosure] = useState<AnnualDisclosure | null>(null)
   const [termsUnavailable, setTermsUnavailable] = useState(false)
   const [optionsLoaded, setOptionsLoaded] = useState(false)
@@ -712,6 +719,7 @@ export default function PaymentChoicePanel({
         returnUrl: `${window.location.origin}/settings/subscription`,
       })
       if (!accountCurrent()) return
+      setPaymentReferral(referralBenefitCopy(activation))
       if (data.kind !== provider) throw new Error('Billing returned the wrong payment provider.')
       if (data.kind === 'stripe') {
         setClientSecret(data.clientSecret)
@@ -761,6 +769,7 @@ export default function PaymentChoicePanel({
         setClientSecret(resumed.clientSecret)
         setPaymentAuthorityId(resumed.authorityId)
         setPaymentPlan(null)
+        setPaymentReferral(referralBenefitCopy(resumed))
         setPaymentDisclosure(resumed.disclosure)
         return
       }
@@ -769,6 +778,7 @@ export default function PaymentChoicePanel({
       setBitcoinSession({ invoiceId: resumed.invoiceId, lookupToken: resumed.invoiceLookupToken, checkoutUrl })
       setPaymentAuthorityId(resumed.authorityId)
       setPaymentPlan(null)
+      setPaymentReferral(referralBenefitCopy(resumed))
       setPaymentDisclosure(resumed.disclosure)
     } catch (err) {
       if (!accountCurrent()) return
@@ -793,7 +803,7 @@ export default function PaymentChoicePanel({
       <BitcoinPaymentPanel
         session={bitcoinSession}
         title={`Pay ${formatDisclosureAmount(paymentDisclosure)}/year annual with Bitcoin, Lightning and Monero`}
-        description={`Scan the QR code or copy the payment details to pay ${formatDisclosureAmount(paymentDisclosure)} for ${paymentPlan ? annualOfferPlanLabel(paymentPlan) : 'this annual payment'}. ${compactAnnualPaymentCopy(paymentDisclosure)}`}
+        description={`Scan the QR code or copy the payment details to pay ${formatDisclosureAmount(paymentDisclosure)} for ${paymentPlan ? annualOfferPlanLabel(paymentPlan) : 'this annual payment'}. ${compactAnnualPaymentCopy(paymentDisclosure)}${paymentReferral ? ` ${paymentReferral}` : ''}`}
         settledMessage="Payment settled. Refreshing your subscription..."
         backLabel={loading === 'cancel-flow' ? 'Cancelling payment flow...' : cancellationLabel}
         backDisabled={cancellationDisabled}
@@ -850,7 +860,7 @@ export default function PaymentChoicePanel({
               </p>
             </div>
           </div>
-          <p className="mt-2 text-xs text-[rgb(var(--muted))]">{compactAnnualPaymentCopy(paymentDisclosure)}</p>
+          <p className="mt-2 text-xs text-[rgb(var(--muted))]">{compactAnnualPaymentCopy(paymentDisclosure)} {paymentReferral}</p>
         </div>
         <StripeTrustNote />
         <StripePaymentForm
@@ -907,7 +917,7 @@ export default function PaymentChoicePanel({
             To prevent double payments, only one payment flow can be active at a time. Continue the current payment or cancel it before choosing another method.
           </p>
           {currentFlow.disclosure && (
-            <p className="mt-2 text-sm text-[rgb(var(--muted))]">{compactAnnualPaymentCopy(currentFlow.disclosure)}</p>
+            <p className="mt-2 text-sm text-[rgb(var(--muted))]">{compactAnnualPaymentCopy(currentFlow.disclosure)} {referralBenefitCopy(currentFlow)}</p>
           )}
         </div>
         {error && (
@@ -960,6 +970,7 @@ export default function PaymentChoicePanel({
         </p>
       )}
 
+      {annualOffer?.referralDays === 30 && <p className="text-sm">{referralBenefitCopy(annualOffer)}</p>}
       {annualOffer && (
         <div className="flex items-center justify-end" data-plan-id={annualOffer.offer.planId}>
           <div className="flex items-center gap-2">

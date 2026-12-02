@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import Link from 'next/link'
 import { MailPlus, RefreshCcw, ShieldCheck, Users } from 'lucide-react'
 import type { CollectionAccessLevel } from '@silentsuite/core'
+import { ExternalSharingLink } from '@/app/lib/outbound-caldav/settings-entry'
 import { isManagedBirthdayCalendar, useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
 import {
   useEtebaseStore,
@@ -466,6 +467,8 @@ export default function SharingSettingsPage() {
           <Link href="/settings/security" className="underline text-[rgb(var(--primary-text))]">Settings → Security</Link>.
         </p>
       </div>
+
+      <ExternalSharingLink />
 
       {message && (
         <div className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 text-sm text-[rgb(var(--foreground))]">

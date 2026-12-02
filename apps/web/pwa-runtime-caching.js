@@ -13,6 +13,20 @@ const crossOriginNetworkOnly = {
   method: 'GET',
 }
 
+// Match the paths the native server sees after URL decoding on self-hosted installs.
+const outboundCalDAVNetworkOnly = {
+  urlPattern: ({ sameOrigin, url }) => {
+    if (!sameOrigin) return false
+    try {
+      return /^\/(?:api\/v1\/outbound-caldav|outbound-caldav|\.well-known\/caldav)(?:\/|$)/.test(decodeURIComponent(url.pathname))
+    } catch {
+      return false
+    }
+  },
+  handler: 'NetworkOnly',
+  method: 'GET',
+}
+
 const GOOGLE_API_URL = /^https:\/\/(?:www|people)\.googleapis\.com\//
 
 const googleApiNetworkOnly = {
@@ -33,8 +47,29 @@ const microsoftGraphNetworkOnly = {
   method: 'GET',
 }
 
+/**
+ * The experimental contacts map's bundled place data (#50). Not precached, so installs with the
+ * map off never download it; cached on first use so the map still opens offline afterwards.
+ */
+const CONTACTS_MAP_DATA_CHUNK = /\/_next\/static\/chunks\/contacts-map-(?:countries|cities)\.[0-9a-f]+\.js$/
+
+const contactsMapDataCacheFirst = {
+  urlPattern: CONTACTS_MAP_DATA_CHUNK,
+  handler: 'CacheFirst',
+  method: 'GET',
+  // Content-hashed names: a new build gets a new entry, and the two oldest are dropped.
+  options: { cacheName: 'contacts-map-data', expiration: { maxEntries: 4 } },
+}
+
 module.exports = {
   GOOGLE_API_URL,
   MICROSOFT_GRAPH_URL,
-  runtimeCachingBeforeDefaults: [crossOriginNetworkOnly, googleApiNetworkOnly, microsoftGraphNetworkOnly],
+  CONTACTS_MAP_DATA_CHUNK,
+  runtimeCachingBeforeDefaults: [
+    crossOriginNetworkOnly,
+    outboundCalDAVNetworkOnly,
+    googleApiNetworkOnly,
+    microsoftGraphNetworkOnly,
+    contactsMapDataCacheFirst,
+  ],
 }

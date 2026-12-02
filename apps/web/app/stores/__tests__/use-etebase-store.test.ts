@@ -1,11 +1,12 @@
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, onTestFinished, vi } from 'vitest'
 import { useEtebaseStore } from '../use-etebase-store'
 import { useCalendarStore } from '../use-calendar-store'
 import { useCalendarListStore } from '../use-calendar-list-store'
 import { useTaskListStore } from '../use-task-list-store'
 import { useContactListStore } from '../use-contact-list-store'
 import { useNotebookStore } from '../use-notebook-store'
-import { AccountBoundaryChangedError, bumpAccountEpoch } from '@/app/lib/account-epoch'
+import { AccountBoundaryChangedError, bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { bindNoteContactLinkSync } from '@/app/lib/note-contact-links/trigger'
 
 const offlineQueueMock = vi.hoisted(() => ({
   enqueue: vi.fn(async () => {}),
@@ -318,6 +319,28 @@ describe('useEtebaseStore.initialize restoreBlocked flag', () => {
     expect(useEtebaseStore.getState().collections.notes).toHaveLength(1)
     expect(coreMock.listItems).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ uid: 'etebase.md.note' }), null)
     expect(track).toHaveBeenCalledWith('etebase.md.note', 'etebase.md.note')
+  })
+
+  it('requests private link discovery on a successful idle SyncEngine poll', async () => {
+    const { secureGet } = await getSecureStorage()
+    vi.mocked(secureGet).mockResolvedValue('raw-session')
+    coreMock.restoreSession.mockResolvedValue({ id: 'account' })
+    coreMock.getAccountFingerprint.mockReturnValue('fingerprint')
+    coreMock.listCollections.mockImplementation(async (_account, type) => [mockCollection(type)])
+    coreMock.listItems.mockResolvedValue({ items: [], stoken: null, done: true })
+    const refresh = vi.fn()
+    onTestFinished(bindNoteContactLinkSync({ refresh, reset: vi.fn(), moved: vi.fn() }))
+    let idlePoll: ((success: boolean) => void) | undefined
+    coreMock.SyncEngine.mockImplementation(function (this: any, _options, poll) {
+      idlePoll = poll
+      this.trackCollection = vi.fn()
+      this.onStokenAdvance = vi.fn()
+      this.start = vi.fn(async () => {})
+    })
+    await useEtebaseStore.getState().initialize()
+    expect(refresh).not.toHaveBeenCalled()
+    idlePoll?.(true)
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(getAccountEpoch())
   })
 
   it('sets restoreBlocked when there is no saved session, without toast or removal', async () => {

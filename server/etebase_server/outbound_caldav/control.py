@@ -1,0 +1,438 @@
+import hmac
+import logging
+import secrets
+from datetime import timedelta
+from uuid import uuid4
+
+from django.db import transaction
+from django.db.models import Count, Sum
+from django.utils import timezone
+
+from etebase_server.django import models as native
+from etebase_server.fastapi.routers.collection import CollectionItemOut, item_create, report_items_changed
+from etebase_server.myauth.models import get_typed_user_model
+
+from . import config
+from .models import Grant, Intent, Resource
+from .schema import BusyPublication, FullPublication, utc_instant, utc_string
+from .service import (
+    COMMITTED,
+    PENDING,
+    ShareError,
+    booking_allowed,
+    bytes_and_etag,
+    check_guard,
+    current_token,
+    digest,
+    finish,
+    fresh,
+    grant_json,
+    intent_json,
+    invalid,
+    issue_secret,
+    live_sources,
+    lock_source_and_grant,
+    missing,
+    native_revision,
+    password_verifier,
+    stale,
+    supersede_work,
+)
+
+User = get_typed_user_model()
+CAPACITY = "capacity"
+logger = logging.getLogger(__name__)
+
+
+def sources(owner_id):
+    values = list(live_sources(owner_id).order_by("uid").values_list("uid", flat=True)[: config.MAX_OBJECTS + 1])
+    if len(values) > config.MAX_OBJECTS:
+        raise ShareError(409, CAPACITY)
+    return {"sourceUids": values}
+
+
+def create(owner_id, request):
+    password = issue_secret()
+    salt = secrets.token_bytes(32)
+    origin = config.enabled_origin()
+    if origin is None:
+        raise missing()
+    with native.stoken_write_transaction():
+        if not User.objects.select_for_update().filter(pk=owner_id, is_active=True).exists():
+            raise missing()
+        source = live_sources(owner_id).select_for_update(of=("self",)).filter(uid=request.sourceUid).first()
+        if source is None or not (token := current_token(source)):
+            raise missing()
+        if Grant.objects.filter(owner_id=owner_id).count() >= config.MAX_GRANTS:
+            raise ShareError(409, CAPACITY)
+        grant = Grant.objects.create(
+            owner_id=owner_id,
+            source=source,
+            mode=request.mode,
+            label=request.label,
+            zone=request.zone,
+            username=issue_secret(),
+            salt=salt,
+            verifier=password_verifier(salt, password),
+        )
+        return {
+            "grant": grant_json(grant, source.uid, token, timezone.now()),
+            "username": grant.username,
+            "password": password,
+            "davUrl": origin + config.DAV_BASE,
+        }
+
+
+def list_grants(owner_id):
+    results = []
+    grants = Grant.objects.filter(owner_id=owner_id).select_related("source").defer("busy").order_by("id")
+    for grant in grants[: config.MAX_GRANTS]:
+        source = live_sources(owner_id).filter(pk=grant.source_id).first()
+        results.append(grant_json(grant, grant.source.uid, current_token(source), timezone.now()))
+    return {"grants": results}
+
+
+def revoke(owner_id, grant_id):
+    with transaction.atomic():
+        _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        grant.delete()
+
+
+def pending(grant, token, now):
+    return Intent.objects.filter(
+        grant=grant,
+        status=PENDING,
+        expires_at__gt=now,
+        generation=grant.generation,
+        source_token=token,
+    )
+
+
+def state(owner_id, grant_id):
+    with transaction.atomic():
+        grant = Grant.objects.select_for_update().filter(pk=grant_id, owner_id=owner_id).first()
+        if grant is None:
+            raise missing()
+        source = live_sources(owner_id).filter(pk=grant.source_id).first()
+        now = timezone.now()
+        token = current_token(source)
+        full = []
+        if grant.mode == "full":
+            full = [
+                {"href": href, "nativeUid": native_uid, "nativeEtag": native_etag}
+                for href, native_uid, native_etag in Resource.objects.filter(grant=grant)
+                .order_by("href")
+                .values_list("href", "native_uid", "native_etag")
+            ]
+        work = []
+        if fresh(grant, token, now):
+            work = [intent_json(intent) for intent in pending(grant, token, now).order_by("expires_at", "pk")]
+        retired = Intent.objects.filter(grant=grant, retain_until__lte=now)
+        if retired.exists():
+            retired.delete()
+        expired = Intent.objects.filter(grant=grant, status=PENDING, expires_at__lte=now)
+        if expired.exists():
+            finish(expired, 503, now)
+        return {
+            "grant": grant_json(grant, grant.source.uid, token, now),
+            "full": full,
+            "busy": grant.busy if grant.mode == "scheduler" else [],
+            "work": work,
+        }
+
+
+def prepare_full(request):
+    from .dav import valid_resource_name
+    from .dav_ical import serve_full_calendar, validate_calendar
+
+    entries = {}
+    uids = set()
+    hrefs = set()
+    size = 0
+    for incoming in request.full:
+        body = incoming.ics.encode("utf-8")
+        uid = validate_calendar(incoming.ics, native_source=True)
+        if (
+            not uid
+            or len(uid) > 1024
+            or "\x00" in uid
+            or "\x00" in incoming.ics
+            or not valid_resource_name(incoming.href)
+            or uid in uids
+            or incoming.href in hrefs
+            or incoming.nativeUid in entries
+        ):
+            raise invalid()
+        served = serve_full_calendar(incoming.ics)
+        served_size = len(served.encode("utf-8"))
+        size += served_size
+        if max(len(body), served_size) > config.MAX_OBJECT or size > config.MAX_BODY:
+            raise ShareError(413, CAPACITY)
+        uids.add(uid)
+        hrefs.add(incoming.href)
+        entries[incoming.nativeUid] = (incoming, uid, served)
+    return entries
+
+
+def prepare_busy(request):
+    start, end = utc_instant(request.coverageStart), utc_instant(request.coverageEnd)
+    now = timezone.now()
+    if (
+        not now - timedelta(days=32) <= start <= now - timedelta(days=28)
+        or not now + timedelta(days=178) <= end <= now + timedelta(days=182)
+        or end - start > timedelta(days=212)
+    ):
+        raise invalid()
+    busy = []
+    seen = set()
+    previous_end = None
+    for interval in request.busy:
+        lo, hi = utc_instant(interval.start), utc_instant(interval.end)
+        if (
+            interval.id in seen
+            or not start <= lo < hi <= end
+            or (previous_end is not None and lo <= previous_end)
+        ):
+            raise invalid()
+        seen.add(interval.id)
+        previous_end = hi
+        busy.append({"id": interval.id, "start": utc_string(lo), "end": utc_string(hi)})
+    return start, end, busy
+
+
+def replace_full(source, grant, entries, now):
+    revisions = native.CollectionItemRevision.objects.filter(
+        item__collection=source, current=True, deleted=False
+    ).exclude(item_id=source.main_item_id)
+    current = dict(revisions.values_list("item__uid", "uid")[: config.MAX_OBJECTS + 1])
+    if len(current) > config.MAX_OBJECTS:
+        raise ShareError(409, CAPACITY)
+    if current != {native_uid: incoming.nativeEtag for native_uid, (incoming, _, _) in entries.items()}:
+        raise stale()
+
+    resources = Resource.objects.filter(grant=grant)
+    existing = {resource.native_uid: resource for resource in resources.defer("ics")}
+    old_hrefs = {resource.href: native_uid for native_uid, resource in existing.items()}
+    protected = set(
+        Intent.objects.filter(grant=grant, status__in=COMMITTED, retain_until__gt=now)
+        .values_list("href_digest", flat=True)
+    )
+    replacements = []
+    for native_uid, (incoming, uid, served) in entries.items():
+        previous = existing.get(native_uid)
+        if previous:
+            if incoming.href != previous.href:
+                raise stale()
+            resource_id = previous.pk
+        else:
+            if incoming.href in old_hrefs or digest(incoming.href) in protected:
+                raise stale()
+            resource_id = uuid4()
+        size, etag = bytes_and_etag(resource_id, incoming.nativeEtag, served)
+        replacements.append(
+            Resource(
+                id=resource_id,
+                grant=grant,
+                uid=uid,
+                href=incoming.href,
+                native_uid=native_uid,
+                native_etag=incoming.nativeEtag,
+                ics=incoming.ics,
+                size=size,
+                etag=etag,
+            )
+        )
+    resources.delete()
+    Resource.objects.bulk_create(replacements, batch_size=100)
+
+
+def publish(owner_id, grant_id, request):
+    if isinstance(request, FullPublication):
+        prepared = prepare_full(request)
+    else:
+        prepared = prepare_busy(request)
+    with native.stoken_write_transaction():
+        source, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        token = current_token(source)
+        check_guard(grant, token, request)
+        now = timezone.now()
+        if pending(grant, token, now).exists():
+            raise ShareError(409, "work_pending")
+        if grant.mode == "full" and isinstance(request, FullPublication):
+            replace_full(source, grant, prepared, now)
+        elif grant.mode == "scheduler" and isinstance(request, BusyPublication):
+            grant.coverage_start, grant.coverage_end, grant.busy = prepared
+        else:
+            raise invalid()
+        supersede_work(grant, now)
+        grant.generation += 1
+        grant.published_token = token
+        grant.published_at = now
+        grant.valid_until = now + config.LEASE
+        grant.conflicted = False
+        grant.save(update_fields=[
+            "coverage_start", "coverage_end", "busy", "generation", "published_token",
+            "published_at", "valid_until", "conflicted",
+        ])
+        return {"grant": grant_json(grant, source.uid, token, now)}
+
+
+def unavailable(owner_id, grant_id, request):
+    with native.stoken_write_transaction():
+        source, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        token = current_token(source)
+        check_guard(grant, token, request)
+        now = timezone.now()
+        if pending(grant, token, now).exists():
+            raise ShareError(409, "work_pending")
+        if grant.valid_until is not None:
+            grant.valid_until = None
+            grant.generation += 1
+            supersede_work(grant, now)
+            grant.save(update_fields=["valid_until", "generation"])
+        return {"grant": grant_json(grant, source.uid, token, now)}
+
+
+def reject(owner_id, grant_id, intent_id, request):
+    with transaction.atomic():
+        _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        query = Intent.objects.filter(pk=intent_id, grant=grant)
+        if not query.exists():
+            raise missing()
+        now = timezone.now()
+        if grant.generation != request.generation:
+            raise stale()
+        status = {"conflict": 409, "unsupported": 422, "unavailable": 503}[request.reason]
+        if not finish(query.filter(generation=request.generation, expires_at__gt=now), status, now):
+            raise stale()
+        grant.conflicted = True
+        grant.save(update_fields=["conflicted"])
+    return {"rejected": True}
+
+
+def check_commit_target(source, intent, resource, item):
+    if item.uid == source.uid or item.content.deleted != (intent.kind == "delete"):
+        raise invalid()
+    if intent.kind == "create":
+        if resource is not None or item.etag is not None:
+            raise stale()
+        if native.CollectionItem.objects.filter(collection=source, uid=item.uid).exists():
+            raise stale()
+        return
+    if item.uid != intent.native_uid or item.etag != intent.native_etag:
+        raise invalid()
+    if resource is None or resource.pk != intent.resource_id or resource.native_etag != intent.native_etag:
+        raise stale()
+    expected = native_revision(source, item.uid)
+    if expected is None or expected.deleted or expected.uid != item.etag:
+        raise stale()
+    if item.content.uid == expected.uid or item.version != expected.item.version:
+        raise invalid()
+    if item.encryptionKey != expected.item.encryptionKey:
+        raise invalid()
+
+
+def check_replacement(grant, resources, resource, intent):
+    from .dav_ical import booking_interval
+
+    size = len(intent.ics.encode("utf-8"))
+    others = resources.exclude(pk=resource.pk) if resource else resources
+    if others.filter(uid=intent.uid).exists():
+        raise stale()
+    usage = others.aggregate(count=Count("pk"), size=Sum("size"))
+    if usage["count"] >= config.MAX_OBJECTS or (usage["size"] or 0) + size > config.MAX_BODY:
+        raise ShareError(409, CAPACITY)
+    if grant.mode == "scheduler":
+        interval = booking_interval(intent.ics, grant.zone)
+        if interval is None or not booking_allowed(grant, interval, resource):
+            raise stale()
+        return interval
+    return None, None
+
+
+def commit(owner_id, grant_id, intent_id, request):
+    item = request.item.decoded()
+    fingerprint = digest(request.model_dump())
+    notification = None
+    with native.stoken_write_transaction():
+        source, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        query = Intent.objects.select_for_update().filter(pk=intent_id, grant=grant)
+        intent = query.first()
+        if source is None or intent is None:
+            raise missing()
+        now = timezone.now()
+        if intent.status in COMMITTED and intent.retain_until > now:
+            if hmac.compare_digest(intent.commit_fingerprint, fingerprint):
+                return {"committed": True}, None
+            raise stale()
+        token = current_token(source)
+        check_guard(grant, token, request)
+        if (
+            intent.status != PENDING
+            or intent.expires_at <= now
+            or intent.generation != request.generation
+            or intent.source_token != token
+            or not fresh(grant, token, now)
+        ):
+            raise stale()
+        resources = Resource.objects.select_for_update().filter(grant=grant)
+        resource = resources.filter(href=intent.href).first()
+        check_commit_target(source, intent, resource, item)
+        if intent.kind != "delete":
+            booking_start, booking_end = check_replacement(grant, resources, resource, intent)
+
+        item_create(item, source, validate_etag=True)
+        changed = native_revision(source, item.uid)
+        if changed is None or changed.uid != item.content.uid:
+            raise stale()
+        etag = ""
+        if intent.kind == "delete":
+            resource_id = resource.pk
+            resource.delete()
+            status = 204
+        else:
+            if resource is None:
+                resource = Resource(id=uuid4(), grant=grant, href=intent.href)
+            resource_id = resource.pk
+            resource.uid = intent.uid
+            resource.native_uid = item.uid
+            resource.native_etag = changed.uid
+            resource.ics = intent.ics
+            resource.booking_start = booking_start
+            resource.booking_end = booking_end
+            resource.size, etag = bytes_and_etag(resource_id, changed.uid, intent.ics)
+            resource.etag = etag
+            resource.save()
+            status = 201 if intent.kind == "create" else 204
+
+        now = timezone.now()
+        if grant.valid_until <= now or not finish(
+            query.filter(expires_at__gt=now),
+            status,
+            now,
+            native_uid=item.uid,
+            result_revision=changed.uid,
+            result_etag=etag,
+            resource_id=resource_id,
+            commit_fingerprint=fingerprint,
+        ):
+            raise stale()
+        supersede_work(grant, now)
+        grant.generation += 1
+        grant.valid_until = None
+        grant.conflicted = False
+        grant.save(update_fields=["generation", "valid_until", "conflicted"])
+        # The Redis formatter validates outgoing item models. A write
+        # model carries the request's base etag and has a different type.
+        outgoing = CollectionItemOut.model_validate(item.model_dump(exclude={"etag"}))
+        notification = (source.uid, changed.stoken.uid, [outgoing])
+    return {"committed": True}, notification
+
+
+async def notify(notification):
+    try:
+        await report_items_changed(*notification)
+    except Exception:
+        # The committed cursor is discoverable by native polling. Never
+        # report the encrypted payload or turn a committed write into an error.
+        logger.warning("outbound CalDAV native notification failed")

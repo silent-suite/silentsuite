@@ -516,9 +516,10 @@ describe('PendingPaymentPage anonymous payment-session recovery', () => {
     const pending = anonymousRecoverySignup()
     authState.pendingSignup = pending
     const disclosure = { kind: 'prepaid', annualAmountMinor: 3600, firstChargeAmountMinor: 3600, renewalAmountMinor: null, monthlyEquivalentMinor: 300, currency: 'EUR', trialEndsAt: null, firstChargeAt: null, cancelBy: null, cancelByInclusive: false, autoRenew: false, prepaid: true, refundWindowDays: 30, bonusDays: 0, periodEndRule: 'confirmation_plus_1_utc_calendar_year', renewalAt: null, entitlementEndsAt: null }
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ contractVersion: 2, state: 'open', flow: { provider: 'btcpay', status: 'provider_pending' }, continuation: { requestKey: pending.paymentSessionRequestKey, provider: 'btcpay', providerObjectId: 'invoice_exact', checkoutUrl: 'https://btcpay.silentsuite.io/i/exact', disclosure } }))))
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ contractVersion: 2, state: 'open', flow: { provider: 'btcpay', status: 'provider_pending' }, continuation: { referralDays: 30, requestKey: pending.paymentSessionRequestKey, provider: 'btcpay', providerObjectId: 'invoice_exact', checkoutUrl: 'https://btcpay.silentsuite.io/i/exact', disclosure } }))))
     render(<PendingPaymentPage />)
     expect(await screen.findByRole('link', { name: 'Continue this cryptocurrency payment' })).toHaveAttribute('href', 'https://btcpay.silentsuite.io/i/exact')
+    expect(screen.getByText(/invitation adds 30 days/i)).toBeVisible()
     expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual(['https://billing.test/auth/signup/payment-session/v2/current'])
   })
 

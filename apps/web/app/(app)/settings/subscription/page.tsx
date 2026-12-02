@@ -18,6 +18,7 @@ import { ModalDialog } from '@/app/components/modal-dialog'
 import PaymentChoicePanel, { readCurrentPaymentFlow } from '@/app/components/payment-choice-panel'
 import { useReportCardEndedNotice } from '@/app/components/read-only-overlay'
 import { getPaidBonusAccessDate } from './bonus-access'
+import { ReferralSettings } from './referral-settings'
 import { SubscriptionEntry } from './subscription-entry'
 
 interface SubscriptionCapabilities {
@@ -929,6 +930,10 @@ export default function SubscriptionPage() {
             </Button>
           </div>
         </div>
+      )}
+
+      {pageOwned && principal.id && !liveUser?.isAdmin && isHostedBillingAccount() && (
+        <ReferralSettings key={principal.epoch} account={principal.id} epoch={principal.epoch} />
       )}
 
       {capabilities.canRetryPayment && !paymentConfirmationPending && !paymentReturnFailure && (

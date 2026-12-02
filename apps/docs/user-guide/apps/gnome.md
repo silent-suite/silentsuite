@@ -18,7 +18,7 @@ GNOME uses a centralized account system. Adding one account enables both calenda
    - **CalDAV URL**: `http://localhost:37358/your@email.com/`
    - **CardDAV URL**: `http://localhost:37358/your@email.com/`
    - **Username**: your account email
-   - **Password**: your account password
+   - **Password**: your Bridge DAV password
 4. Click **Connect**.
 
 Your calendars, tasks, and contacts will now appear in:
