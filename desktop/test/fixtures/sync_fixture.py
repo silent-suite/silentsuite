@@ -23,7 +23,8 @@ async def application(scope, receive, send):
             "authenticated": headers.get(b"authorization", b"").startswith(b"Token "),
         }) + "\n")
 
-    if (scope["path"] != "/api/v1/authentication/whoami/" or
+    if (scope["method"] != "GET" or
+            scope["path"] != "/api/v1/authentication/whoami/" or
             not json.loads(control.read_text(encoding="utf-8"))["changePrincipal"]):
         await sync_app(scope, receive, send)
         return
