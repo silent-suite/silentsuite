@@ -19,6 +19,7 @@ const billing = () => lines(path.join(work, 'logs', 'billing.jsonl')).filter(ent
 const sync = () => lines(path.join(work, 'logs', 'sync-a.jsonl'))
 const summary = () => billing().filter(entry => entry.path === '/subscription/summary').length
 const calendar = page => page.getByRole('button', { name: 'New event', exact: true }).filter({ visible: true }).first()
+const calendarSearch = page => page.getByRole('textbox', { name: 'Search events' }).filter({ visible: true })
 const login = page => page.getByRole('button', { name: 'Log in', exact: true })
 const retry = page => page.getByRole('button', { name: 'Check again', exact: true })
 const unfinished = page => page.getByText("Your account isn't finished", { exact: true })
@@ -89,7 +90,9 @@ async function scenario(name, run) {
   }
   async function open() {
     await close()
-    current = await launch({ playwright, electronPath: opt.electron, bundle: opt.bundle, userData, home: opt.home })
+    // Exercise native clicks in a visible window, just as a user would.
+    current = await launch({ playwright, electronPath: opt.electron, bundle: opt.bundle, userData, home: opt.home,
+      extraEnv: { SS_DESKTOP_HIDDEN: '0' } })
     assert.equal(await current.page.evaluate(() => location.origin), APP_ORIGIN)
     return current
   }
@@ -114,7 +117,8 @@ async function scenario(name, run) {
 }
 
 function assertUnadmitted(state) {
-  assert(!state.localAdmission && !state.tabAdmission && state.cookies.length === 0)
+  assert(!state.localAdmission && !state.tabAdmission && !state.wrapped && !state.nonextractable &&
+    !state.tabSession && state.cookies.length === 0)
 }
 
 try {
@@ -174,11 +178,14 @@ try {
     await scenario('first-sign-in-' + state, async ({ open }) => {
       const current = await open()
       fixtures.setBilling(state)
+      const before = sync().length
       await signIn(current.page)
       const pending = state === 'missing' || state === 'incomplete'
       await (pending ? unfinished(current.page) : unavailable(current.page)).waitFor()
       assertUnadmitted(await snapshot(current))
       assert.equal(await calendar(current.page).count(), 0)
+      assert(!sync().slice(before).some(entry => entry.origin === APP_ORIGIN && entry.path.startsWith(collectionPath)),
+        'An unadmitted session accessed synced collections')
       if (pending) {
         await captureExternal(current.app)
         await current.page.getByText('Finish in browser', { exact: true }).click()
@@ -198,7 +205,8 @@ try {
       fixtures.setBilling(state)
       const current = await open()
       await signIn(current.page)
-      await current.page.waitForURL(APP_ORIGIN + '/calendar/**')
+      await calendarSearch(current.page).waitFor()
+      assert.equal(new URL(current.page.url()).pathname.replace(/\/$/, ''), '/calendar')
       const session = await snapshot(current)
       assert(session.localAdmission)
       if (writable) {
@@ -206,6 +214,7 @@ try {
         await waitFor(() => second(opt, 'find', HOSTED_SYNC, FIXTURE_EMAIL, 'Fixture edit ' + state).matches.length === 1,
           'Writable Billing state did not permit a synced edit')
       } else {
+        await current.page.getByText('Your data is safe and read-only.', { exact: false }).waitFor()
         const button = calendar(current.page)
         const denied = await button.count() === 0 || !await button.isEnabled()
         assert(denied, 'Read-only account can invoke calendar write')
@@ -237,10 +246,8 @@ try {
     if (await retry(page).isEnabled()) await retry(page).click()
     assert.equal(summary(), initial + 1, 'Retried before Retry-After')
     await delay(2100)
-    if (await retry(page).isVisible()) {
-      // Trigger overlapping requests through the same user-facing entry point.
-      await retry(page).evaluate(button => { button.click(); button.click() })
-    }
+    // Trigger overlapping requests through the same user-facing entry point.
+    await retry(page).evaluate(button => { button.click(); button.click() })
     await calendar(page).waitFor()
     assert.equal(summary(), initial + 2)
   })
@@ -264,7 +271,7 @@ try {
     await event(page, title)
     const firstAccountEvent = () => second(opt, 'find', HOSTED_SYNC, FIXTURE_EMAIL, title).matches
     await waitFor(() => firstAccountEvent().length === 1, 'First account did not sync the event')
-    await page.getByRole('textbox', { name: 'Search events' }).filter({ visible: true }).fill(title)
+    await calendarSearch(page).fill(title)
     await page.getByRole('button', { name: /Fixture event queued for deletion by the first account.*Fixture calendar/ }).click()
     // The production queue admits content-free deletes and refuses plaintext event creation.
     await page.context().setOffline(true)
@@ -296,7 +303,7 @@ try {
     assert(second(opt, 'edit', SYNC_A, FIXTURE_EMAIL, original, edited).ok)
     await page.reload()
     await page.getByText(edited, { exact: true }).first().waitFor()
-    await page.getByRole('textbox', { name: 'Search events' }).filter({ visible: true }).fill(edited)
+    await calendarSearch(page).fill(edited)
     await page.getByRole('button', { name: /Synthetic desktop event edited by second client.*Fixture calendar/ }).waitFor()
     assert.equal(billing().length, start)
     await page.screenshot({ path: path.join(work, 'calendar.png'), animations: 'disabled' })
