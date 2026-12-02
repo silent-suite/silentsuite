@@ -218,7 +218,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
   simulateSyncCycle: () => {
     const accountEpoch = getAccountEpoch()
-    const { isOnline } = get()
+    const { isOnline, syncStatus: previousStatus } = get()
     if (!isOnline) return
 
     set({ syncStatus: 'syncing' })
@@ -258,11 +258,12 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
       // Then run the SyncEngine poll to advance stokens for active collections.
       const engine = reconciledEtebase.syncEngine
-      let pollSucceeded: boolean | undefined
+      let pollSucceeded: boolean | 'deferred' | undefined
       let pollStatus: SyncStatus | 'rejected' | undefined
       if (engine) {
         try {
-          await engine.syncNow((success: boolean) => { pollSucceeded = success })
+          if (engine.appliesSnapshots) pollSucceeded = await engine.refreshSnapshots()
+          else await engine.syncNow((success: boolean) => { pollSucceeded = success })
           pollStatus = engine.getStatus()
         } catch (err) {
           assertCurrentAccountEpoch(accountEpoch)
@@ -275,71 +276,76 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
         }
       }
 
-      // Then refresh every collection of each type from the server
-      const [taskItems, contactItems, eventItems, noteItems] = await Promise.all([
-        reconciledEtebase.refreshCollection('tasks'),
-        reconciledEtebase.refreshCollection('contacts'),
-        reconciledEtebase.refreshCollection('calendar'),
-        reconciledEtebase.refreshCollection('notes'),
-      ])
-      assertCurrentAccountEpoch(accountEpoch)
-
-      // Push fresh data into stores
-      const { useTaskStore } = await import('@/app/stores/use-task-store')
-      const { useContactStore } = await import('@/app/stores/use-contact-store')
-      const { useCalendarStore } = await import('@/app/stores/use-calendar-store')
-      const { useNoteStore } = await import('@/app/stores/use-note-store')
-      const { useDomainSnapshotStore } = await import('@/app/stores/use-domain-snapshot-store')
       const { usePreferencesSyncStore } = await import('@/app/stores/use-preferences-sync-store')
-      assertCurrentAccountEpoch(accountEpoch)
-
-      const refreshedEtebase = useEtebaseStore.getState()
-      const domainLoadState = refreshedEtebase.domainLoadState
-      let partialDomainCount = 0
-
-      const tasks = parseRemoteItems('tasks', taskItems, (item) => {
-        const task = core.deserializeTask(item.content)
-        return { ...task, id: item.uid, listId: item.collectionUid }
-      })
-      if (domainLoadState.tasks === 'loaded') {
+      let partialDomainCount = Object.entries(useEtebaseStore.getState().domainLoadState)
+        .filter(([type, status]) => type !== 'preferences' && status !== 'loaded').length
+      if (!engine?.appliesSnapshots) {
+        // Then refresh every collection of each type from the server
+        const [taskItems, contactItems, eventItems, noteItems] = await Promise.all([
+          reconciledEtebase.refreshCollection('tasks'),
+          reconciledEtebase.refreshCollection('contacts'),
+          reconciledEtebase.refreshCollection('calendar'),
+          reconciledEtebase.refreshCollection('notes'),
+        ])
         assertCurrentAccountEpoch(accountEpoch)
-        useTaskStore.getState().syncFromRemote(tasks)
-        useDomainSnapshotStore.getState().markApplied('tasks', accountEpoch)
-      } else {
-        partialDomainCount += 1
-      }
 
-      const contacts = contactItems.map((item) => {
-        const contact = core.deserializeContact(item.content)
-        // Content and revision are paired from the same SDK item (#744).
-        return { ...contact, id: item.uid, listId: item.collectionUid, revision: item.revision }
-      })
-      if (domainLoadState.contacts === 'loaded') {
+        // Push fresh data into stores
+        const { useTaskStore } = await import('@/app/stores/use-task-store')
+        const { useContactStore } = await import('@/app/stores/use-contact-store')
+        const { useCalendarStore } = await import('@/app/stores/use-calendar-store')
+        const { useNoteStore } = await import('@/app/stores/use-note-store')
+        const { useDomainSnapshotStore } = await import('@/app/stores/use-domain-snapshot-store')
         assertCurrentAccountEpoch(accountEpoch)
-        useContactStore.getState().syncFromRemote(contacts)
-        useDomainSnapshotStore.getState().markApplied('contacts', accountEpoch)
-      } else {
-        partialDomainCount += 1
-      }
 
-      const events = parseRemoteItems('calendar', eventItems, (item) => {
-        const event = core.deserializeCalendarEvent(item.content)
-        return { ...event, id: item.uid, calendarId: item.collectionUid, ...(item.revision ? { revision: item.revision } : {}) }
-      })
-      if (domainLoadState.calendar === 'loaded') {
-        assertCurrentAccountEpoch(accountEpoch)
-        useCalendarStore.getState().syncFromRemote(events)
-        useDomainSnapshotStore.getState().markApplied('calendar', accountEpoch)
-      } else {
-        partialDomainCount += 1
-      }
+        const refreshedEtebase = useEtebaseStore.getState()
+        const domainLoadState = refreshedEtebase.domainLoadState
+        partialDomainCount = 0
 
-      const notes = noteItems.map((item) => ({ ...core.noteFromEtebaseItem(item.uid, item.content, item.meta, item.collectionUid), revision: item.revision }))
-      if (domainLoadState.notes === 'loaded') {
-        assertCurrentAccountEpoch(accountEpoch)
-        useNoteStore.getState().syncFromRemote(notes)
-      } else {
-        partialDomainCount += 1
+        const tasks = parseRemoteItems('tasks', taskItems, (item) => {
+          const task = core.deserializeTask(item.content)
+          return { ...task, id: item.uid, listId: item.collectionUid }
+        })
+        if (domainLoadState.tasks === 'loaded') {
+          assertCurrentAccountEpoch(accountEpoch)
+          useTaskStore.getState().syncFromRemote(tasks)
+          useDomainSnapshotStore.getState().markApplied('tasks', accountEpoch)
+        } else {
+          partialDomainCount += 1
+        }
+
+        const contacts = contactItems.map((item) => {
+          const contact = core.deserializeContact(item.content)
+          // Content and revision are paired from the same SDK item (#744).
+          return { ...contact, id: item.uid, listId: item.collectionUid, revision: item.revision }
+        })
+        if (domainLoadState.contacts === 'loaded') {
+          assertCurrentAccountEpoch(accountEpoch)
+          useContactStore.getState().syncFromRemote(contacts)
+          useDomainSnapshotStore.getState().markApplied('contacts', accountEpoch)
+        } else {
+          partialDomainCount += 1
+        }
+
+        const events = parseRemoteItems('calendar', eventItems, (item) => {
+          const event = core.deserializeCalendarEvent(item.content)
+          return { ...event, id: item.uid, calendarId: item.collectionUid, ...(item.revision ? { revision: item.revision } : {}) }
+        })
+        if (domainLoadState.calendar === 'loaded') {
+          assertCurrentAccountEpoch(accountEpoch)
+          useCalendarStore.getState().syncFromRemote(events)
+          useDomainSnapshotStore.getState().markApplied('calendar', accountEpoch)
+        } else {
+          partialDomainCount += 1
+        }
+
+        const notes = noteItems.map((item) => ({ ...core.noteFromEtebaseItem(item.uid, item.content, item.meta, item.collectionUid), revision: item.revision }))
+        if (domainLoadState.notes === 'loaded') {
+          assertCurrentAccountEpoch(accountEpoch)
+          useNoteStore.getState().syncFromRemote(notes)
+        } else {
+          partialDomainCount += 1
+        }
+
       }
 
       try {
@@ -355,8 +361,14 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       // Refresh counts to ensure UI is accurate after sync
       const { pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc } = await readQueueCounts(guard)
       assertCurrentAccountEpoch(guard.accountEpoch)
+      if (pollSucceeded === 'deferred') {
+        const status = previousStatus === 'syncing' ? engine.getStatus() : previousStatus
+        set({ syncStatus: status, pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc,
+          partialLoad: partialDomainCount > 0, partialLoadDomainCount: partialDomainCount })
+        return
+      }
       const currentEngineStatus = engine?.getStatus()
-      const engineFailed = pollStatus === 'rejected' || currentEngineStatus === 'error'
+      const engineFailed = (engine?.appliesSnapshots && pollSucceeded === false) || pollStatus === 'rejected' || currentEngineStatus === 'error'
         || (pollStatus === 'error' && currentEngineStatus !== 'synced')
       const refreshFailed = pollSucceeded === false || pollStatus === 'error' || pollStatus === 'rejected'
       recordSyncOutcome(accountEpoch, refreshFailed ? 'sync_failed' : 'success')
