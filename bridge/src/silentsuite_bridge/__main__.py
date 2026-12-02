@@ -33,6 +33,7 @@ _ACCOUNT_ACTION_FLAGS = (
     "--manual-login",
     "--external-calendar",
     "--list-accounts",
+    "--reset-dav-password",
     "--logout",
     "--remove-account",
 )
@@ -47,7 +48,7 @@ _FLAG_OPTIONS = frozenset({
     "--setup-macos-apple-accounts", "--replace-existing",
 })
 _VALUE_OPTIONS = frozenset({
-    "--server", "--logout", "--remove-account", "--dns-san", "--ip-san",
+    "--server", "--logout", "--remove-account", "--reset-dav-password", "--dns-san", "--ip-san",
 })
 
 
@@ -905,7 +906,7 @@ def setup_macos_apple_accounts(dns_names=(), ip_addresses=(), replace_existing=F
         print(f"       - Server Address: localhost (or 127.0.0.1), Port: {config.LISTEN_PORT}")
         print("       - Use SSL: checked")
         print("       - User Name: your account email")
-        print("       - Password: your account password")
+        print("       - Password: your Bridge DAV password")
         print("       - Server Path: /your@email.com/ (or the dashboard DAV URL)")
         print("  5. If CalDAV fails, add CardDAV first to trigger certificate trust,")
         print("     then retry CalDAV.")
@@ -1233,6 +1234,8 @@ def main():
         print("                        release (requires a frozen release binary)")
         print("  --login               Add or re-authenticate an account")
         print("  --list-accounts       List configured bridge accounts")
+        print("  --reset-dav-password ACCOUNT")
+        print("                        Generate a replacement DAV password for that account")
         print("  --external-calendar   Connect or manage a work calendar on this Bridge")
         print("  --logout ACCOUNT      Remove local credentials; keep cache")
         print("  --remove-account ACCOUNT")
@@ -1440,6 +1443,15 @@ def main():
             for user in signed_out:
                 print(f"- {user} (remove with: silentsuite-bridge --remove-account {user})")
         sys.exit(0)
+
+    if "--reset-dav-password" in sys.argv:
+        idx = sys.argv.index("--reset-dav-password")
+        if idx + 1 >= len(sys.argv) or sys.argv[idx + 1].startswith("--"):
+            print("Error: --reset-dav-password requires an account argument")
+            sys.exit(1)
+        from .auth_cli import reset_dav_password
+
+        sys.exit(reset_dav_password(sys.argv[idx + 1]))
 
     if "--logout" in sys.argv:
         idx = sys.argv.index("--logout")

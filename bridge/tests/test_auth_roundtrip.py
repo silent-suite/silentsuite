@@ -230,9 +230,8 @@ class TestEndToEndAuthSetup:
 
     def test_browser_auth_then_caldav_login_round_trip(self, auth, creds_file):
         # Step 1: browser_login persists the session + a salted PBKDF2 hash.
-        store_authenticated_account(
+        result = store_authenticated_account(
             USERNAME,
-            PASSWORD,
             "fake-stored-session-blob",
             "https://test.silentsuite.io",
         )
@@ -241,9 +240,13 @@ class TestEndToEndAuthSetup:
         # Step 2: a CalDAV client connects with those credentials — the
         # bridge's Auth.login (called by Radicale per request) returns the
         # username if and only if the password matches what was stored.
-        assert auth.login(USERNAME, PASSWORD) == USERNAME
-        assert auth.login(USERNAME, "not-the-password") == ""
-        assert auth.login("nobody@example.com", PASSWORD) == ""
+        assert result.dav_password
+        assert auth.login(USERNAME, result.dav_password) == USERNAME
+        assert auth.login(USERNAME, PASSWORD) == ""
+        assert auth.login("nobody@example.com", result.dav_password) == ""
+        assert result.dav_password not in repr(result)
+        with open(creds_file, encoding="utf-8") as saved:
+            assert result.dav_password not in saved.read()
 
         # Step 3: the Etebase session blob the sync thread will need is
         # available under the same username — this is the join point
@@ -253,15 +256,13 @@ class TestEndToEndAuthSetup:
         assert creds.get_server_url(USERNAME) == "https://test.silentsuite.io"
 
     def test_browser_auth_style_save_preserves_existing_account(self, auth, creds_file):
-        store_authenticated_account(
+        alice = store_authenticated_account(
             "alice@example.com",
-            PASSWORD,
             "alice-session",
             "https://server-a.test",
         )
-        store_authenticated_account(
+        bob = store_authenticated_account(
             "bob@example.com",
-            PASSWORD,
             "bob-session",
             "https://server-b.test",
         )
@@ -269,8 +270,36 @@ class TestEndToEndAuthSetup:
         creds = Credentials(filename=creds_file)
         assert creds.list_users() == ["alice@example.com", "bob@example.com"]
         assert creds.get_etebase("alice@example.com") == "alice-session"
-        assert auth.login("alice@example.com", PASSWORD) == "alice@example.com"
-        assert auth.login("bob@example.com", PASSWORD) == "bob@example.com"
+        assert auth.login("alice@example.com", alice.dav_password) == "alice@example.com"
+        assert auth.login("bob@example.com", bob.dav_password) == "bob@example.com"
+        assert auth.login("alice@example.com", bob.dav_password) == ""
+
+    def test_rotate_legacy_password_without_changing_upstream_session(self, auth, creds_file):
+        _seed_pbkdf2_user(creds_file)
+        previous_session = Credentials(creds_file).get_etebase(USERNAME)
+        assert auth.login(USERNAME, PASSWORD) == USERNAME
+
+        first = accounts_module.rotate_dav_password(USERNAME)
+        second = accounts_module.rotate_dav_password(USERNAME)
+
+        assert first and second and first != second
+        assert auth.login(USERNAME, PASSWORD) == ""
+        assert auth.login(USERNAME, first) == ""
+        assert auth.login(USERNAME, second) == USERNAME
+        assert Credentials(creds_file).get_etebase(USERNAME) == previous_session
+        assert accounts_module.rotate_dav_password("unknown@example.com") is None
+
+    def test_reauthentication_migrates_legacy_then_preserves_dav_password(self, auth, creds_file):
+        _seed_pbkdf2_user(creds_file)
+        server = Credentials(creds_file).get_server_url(USERNAME)
+        migrated = store_authenticated_account(USERNAME, "first-session", server)
+        signed_in_again = store_authenticated_account(USERNAME, "second-session", server)
+
+        assert migrated.dav_password
+        assert signed_in_again.dav_password is None
+        assert auth.login(USERNAME, PASSWORD) == ""
+        assert auth.login(USERNAME, migrated.dav_password) == USERNAME
+        assert Credentials(creds_file).get_etebase(USERNAME) == "second-session"
 
 
 def test_password_rotation_during_pbkdf2_rejects_stale_authentication(
@@ -375,7 +404,6 @@ def test_password_rotation_cannot_commit_after_final_check_before_auth_returns(
             rotation_started.set()
             store_authenticated_account(
                 USERNAME,
-                "replacement-password",
                 "replacement-session",
                 "https://test.silentsuite.io",
             )

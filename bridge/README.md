@@ -11,11 +11,13 @@ The local dashboard at `http://localhost:37358/` is the normal place to set up a
 ```bash
 silentsuite-bridge --login
 silentsuite-bridge --list-accounts
+silentsuite-bridge --reset-dav-password user@example.com
 silentsuite-bridge --logout user@example.com
 silentsuite-bridge --remove-account user@example.com
 ```
 
 - `--list-accounts` prints every configured bridge account and its Etebase server URL.
+- `--reset-dav-password <email>` generates a replacement DAV password and displays it in the terminal.
 - `--logout <email>` signs the account out of Bridge and keeps its local cache. Connected calendars keep their provider app passwords on this host.
 - `--remove-account <email>` also clears the account's ordinary Bridge cache. Disconnect each connected calendar before removing the account.
 - DAV URLs are namespaced per account: `http://localhost:37358/user@example.com/`.
@@ -23,6 +25,8 @@ silentsuite-bridge --remove-account user@example.com
 The dashboard exposes the same account-management flow without terminal commands:
 
 - **Add / Re-authenticate Account** shows the dashboard sign-in form and starts that account's sync thread after login succeeds.
+- **Generate DAV password** replaces the password used by DAV clients on existing setups. New accounts get a generated password during sign-in. Save it when displayed and use it in each calendar or contacts app.
+- **Reset DAV password** replaces a generated password without affecting upstream sign-in. Re-authentication keeps a previously generated DAV password.
 - **Log out** signs the selected account out of Bridge and keeps its local cache.
 - **Remove account** signs the account out and clears its ordinary Bridge cache.
 
