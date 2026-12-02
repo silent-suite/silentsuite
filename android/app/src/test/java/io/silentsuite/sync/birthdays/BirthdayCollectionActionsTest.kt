@@ -107,7 +107,7 @@ class BirthdayCollectionActionsTest {
 
     @Test fun aRetiredCalendarIsNeitherSyncedNorListedAndExceptionQueriesStayInTheirCalendar() {
         val adapter = source("syncadapter/CalendarsSyncAdapterService.kt")
-        assertTrue(adapter.contains("for (calendar in calendarsToSync(account, provider, retired))"))
+        assertTrue(adapter.contains("for (calendar in calendarsToSync(account, provider, inventory))"))
         assertFalse("SYNC_EVENTS is never written", adapter.contains("put(CalendarContract.Calendars.SYNC_EVENTS"))
 
         val manager = source("syncadapter/CalendarSyncManager.kt")
@@ -120,7 +120,7 @@ class BirthdayCollectionActionsTest {
         val calendar = source("resource/LocalCalendar.kt")
         val exceptions = calendar.substringAfter("fun processDirtyExceptions()").substringBefore("override fun count()")
         assertEquals("both exception queries are scoped to this calendar", 2,
-            Regex("""Events\.CALENDAR_ID \+ "=\? AND """).findAll(exceptions).count())
+            exceptions.lineSequence().count { it.contains("\${Events.CALENDAR_ID}=? AND ") })
 
         val account = source("ui/AccountActivity.kt")
         assertTrue(account.contains(".filterNot { type == CollectionInfo.Type.CALENDAR && BirthdayCollections.isRetired(it.col) }"))

@@ -14,6 +14,7 @@ import { TEST_FINGERPRINT, resetRealOfflineQueue } from '@/app/stores/__tests__/
 
 const coreMock = vi.hoisted(() => {
   class FakeSyncEngine {
+    constructor(_options: unknown, _observe: unknown, readonly consumer: import('@silentsuite/core').SyncPageConsumer) {}
     trackCollection = vi.fn()
     untrackCollection = vi.fn()
     setStoken = vi.fn()
@@ -98,17 +99,6 @@ function fakeServer(extraCalendars: any[] = []) {
     }),
   }
   coreMock.restoreSession.mockResolvedValue({ getCollectionManager: () => manager })
-}
-
-function captureChangeHandler() {
-  let handler: ((event: any) => Promise<void>) | null = null
-  useEtebaseStore.setState({
-    onSyncChange: (callback: (event: any) => Promise<void>) => {
-      handler = callback
-      return () => {}
-    },
-  } as never)
-  return () => handler
 }
 
 const reported = (operation: string) =>
@@ -198,15 +188,19 @@ describe('SyncProvider requests Birthdays generation after a successful contact 
 
   it('requests a run after a remote contacts change, and a scheduling failure is not a contacts sync error', async () => {
     fakeServer([ownBirthdays()])
-    const handler = captureChangeHandler()
     const { unmount } = render(<SyncProvider><div /></SyncProvider>)
     try {
-      await waitFor(() => expect(handler()).not.toBeNull())
+      await waitFor(() => expect(useEtebaseStore.getState().syncEngine).toBeTruthy())
       await waitFor(() => expect(useEtebaseStore.getState().domainLoadState.contacts).toBe('loaded'))
       birthdayMock.scheduleBirthdayReconcile.mockReset()
       birthdayMock.scheduleBirthdayReconcile.mockImplementation(() => { throw new Error('birthday chunk failed') })
 
-      await handler()!({ changeType: 'update', collectionType: 'etebase.vcard', collectionUid: 'contacts-1', itemUids: ['contact-1'] })
+      const engine = useEtebaseStore.getState().syncEngine
+      const apply = engine.consumer.begin('etebase.vcard', 'contacts-1')
+      const row = useEtebaseStore.getState().itemCache.get('contact-1')
+      const prepared = await apply([row], false, () => true)
+      prepared.check()
+      prepared.publish()
 
       await waitFor(() => expect(birthdayMock.scheduleBirthdayReconcile).toHaveBeenCalled())
       expect(useContactStore.getState().contacts.map((c) => c.id)).toEqual(['contact-1'])

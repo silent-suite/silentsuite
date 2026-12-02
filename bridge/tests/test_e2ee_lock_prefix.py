@@ -145,7 +145,8 @@ def test_new_item_is_unlocked_before_cache_create(make_collection, kind):
     )
     wire = incoming.serialize()
 
-    returned = collection.upload(href, incoming)
+    returned, replaced = collection.upload(href, incoming)
+    assert replaced is None
 
     assert _title(vobject.readOne(created.content), kind) == PREFIX + "New"
     assert _title(returned.vobject_item, kind) == PREFIX * 2 + "New"

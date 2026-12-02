@@ -96,11 +96,11 @@ def _account_dav_url(email):
     registry = get_registry()
     base = registry.dav_base_url(config.SSL_ENABLED)
     if base is not None:
-        return f"{base}/{email}/"
+        return config.account_dav_url(base, email)
     # Only fall back to requested URL before serving has ever been attempted.
     if registry.is_started or registry.is_stopped:
         return None
-    return f"{config.local_base_url()}/{email}/"
+    return config.account_dav_url(config.local_base_url(), email)
 
 
 def _create_icon_image(color, size=64):

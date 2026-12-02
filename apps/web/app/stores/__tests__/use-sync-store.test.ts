@@ -140,6 +140,22 @@ describe('useSyncStore', () => {
     expect(useSyncStore.getState().syncStatus).toBe('synced')
   })
 
+  it('keeps the previous timestamp and failure on a deferred manual snapshot until a genuine result arrives', async () => {
+    activityOutcome.mockClear()
+    const previous = new Date(12345)
+    useSyncStore.setState({ syncStatus: 'error', error: 'Prior error', lastSyncedAt: previous })
+    const refreshSnapshots = vi.fn().mockResolvedValueOnce('deferred').mockResolvedValueOnce(false)
+    etebaseMock.state.syncEngine = Object.assign({ syncNow: vi.fn(), getStatus: () => 'synced' },
+      { appliesSnapshots: true, refreshSnapshots })
+    useSyncStore.getState().simulateSyncCycle()
+    await vi.waitFor(() => expect(useSyncStore.getState().syncStatus).toBe('error'))
+    expect(activityOutcome).not.toHaveBeenCalled()
+    expect(useSyncStore.getState()).toMatchObject({ error: 'Prior error', lastSyncedAt: previous })
+    useSyncStore.getState().simulateSyncCycle()
+    await vi.waitFor(() => expect(activityOutcome).toHaveBeenCalledExactlyOnceWith(getAccountEpoch(), 'sync_failed'))
+    expect(useSyncStore.getState()).toMatchObject({ syncStatus: 'error', lastSyncedAt: previous })
+  })
+
   it('setSyncStatus updates the status', () => {
     useSyncStore.getState().setSyncStatus('syncing')
     expect(useSyncStore.getState().syncStatus).toBe('syncing')

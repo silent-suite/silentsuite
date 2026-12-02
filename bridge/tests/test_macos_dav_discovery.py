@@ -181,6 +181,15 @@ def _normalized_propfind_response(body: bytes) -> tuple:
     return tuple(sorted(normalized_responses))
 
 
+@pytest.mark.parametrize("username", ["alice?tag@example.test", "anne.o'neil@example.test", "alice+tag@example.test"])
+def test_discovery_accepts_punctuation_in_account_names(tmp_path, monkeypatch, username):
+    monkeypatch.setitem(globals(), "USERNAME", username)
+    app = _application(tmp_path, monkeypatch)
+    status, _, body = _request(app, f"/{username}/", body=APPLE_PRINCIPAL_BODY, auth=_basic_auth(username))
+    assert status == "207 Multi-Status"
+    assert set(_response_hrefs(body)) == {f"/{quote(username)}/"}
+
+
 def test_authenticated_apple_principal_container_points_to_canonical_home(tmp_path, monkeypatch):
     app = _application(tmp_path, monkeypatch)
     start_sync_thread = MagicMock()
@@ -276,6 +285,26 @@ def test_authenticated_propname_exposes_only_static_property_names(tmp_path, mon
         f"{DAV}owner",
     }
     assert _response_hrefs(body) == ["/principals/"]
+
+
+def test_principal_discovery_rejects_explicit_server_metadata(tmp_path, monkeypatch):
+    app = _application(tmp_path, monkeypatch)
+    requested = (
+        b'<D:propfind xmlns:D="DAV:" xmlns:R="http://radicale.org/ns/"'
+        b' xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><R:version/>'
+        b'<C:max-resource-size/></D:prop></D:propfind>'
+    )
+
+    status, _headers, body = _request(app, "/principals/", body=requested, auth=_basic_auth())
+
+    assert status == "207 Multi-Status"
+    propstats = ET.fromstring(body).findall(f".//{DAV}propstat")
+    assert len(propstats) == 1
+    assert propstats[0].findtext(f"{DAV}status") == "HTTP/1.1 404 Not Found"
+    assert set(_prop_names(body)) == {
+        "{http://radicale.org/ns/}version",
+        "{urn:ietf:params:xml:ns:caldav}max-resource-size",
+    }
 
 
 def test_authenticated_depth_forms_never_enumerate_principals(tmp_path, monkeypatch):
@@ -511,3 +540,23 @@ def test_existing_well_known_redirects_are_preserved(tmp_path, monkeypatch):
                 )
                 assert status == "301 Moved Permanently"
                 assert headers["Location"] == "/"
+
+
+def test_slash_account_and_literal_alias_have_separate_dav_homes(tmp_path, monkeypatch):
+    username = "team/calendar@example.test"
+    principal = config.dav_principal(username)
+    monkeypatch.setitem(globals(), "USERNAME", username)
+    app = _application(tmp_path, monkeypatch)
+    path = config.account_dav_url("", username)
+    assert path == f"/{principal}/"
+    assert config.dav_account(principal) == username
+    status, _, body = _request(app, path, body=APPLE_PRINCIPAL_BODY, auth=_basic_auth(username))
+    assert status == "207 Multi-Status"
+    assert set(_response_hrefs(body)) == {path}
+
+    monkeypatch.setitem(globals(), "USERNAME", principal)
+    _seed_user(config.CREDS_FILE)
+    other_path = config.account_dav_url("", principal)
+    assert other_path != path
+    assert _request(app, other_path, auth=_basic_auth(principal))[0] == "207 Multi-Status"
+    assert _request(app, path, auth=_basic_auth(principal))[0].startswith("403")

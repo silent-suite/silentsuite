@@ -35,7 +35,7 @@ import io.silentsuite.sync.syncadapter.CalendarSyncManager
 import io.silentsuite.sync.syncadapter.CollectionListRefresh
 import io.silentsuite.sync.syncadapter.SyncManager
 import io.silentsuite.sync.syncadapter.calendarsToSync
-import io.silentsuite.sync.syncadapter.reconcileLocalCalendars
+import io.silentsuite.sync.syncadapter.updateLocalCalendars
 import io.silentsuite.sync.syncadapter.requestSyncDispatchOverride
 import io.silentsuite.sync.utils.AndroidCompat
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -646,8 +646,8 @@ class BirthdayCalendarBoundaryRuntimeTest {
     /** The calendar sync service's own steps before its per-calendar loop: reconcile the provider, pick the calendars. */
     private fun syncList(account: Account): List<LocalCalendar> {
         val provider = checkNotNull(provider)
-        val retired = reconcileLocalCalendars(context, provider, account, AccountSettings(context, account))
-        return calendarsToSync(account, provider, retired)
+        val inventory = updateLocalCalendars(context, provider, account, AccountSettings(context, account))
+        return calendarsToSync(account, provider, inventory)
     }
 
     private fun freshListing(): Map<String, Collection> {

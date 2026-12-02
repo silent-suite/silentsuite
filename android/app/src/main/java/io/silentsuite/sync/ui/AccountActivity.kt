@@ -71,6 +71,9 @@ import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.syncadapter.requestSync
 import io.silentsuite.sync.syncadapter.SyncStatusStore
 import io.silentsuite.sync.ui.account.*
+import io.silentsuite.sync.externalcaldav.ReplicaMembership
+import io.silentsuite.sync.externalcaldav.ReplicaStatusActivity
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import io.silentsuite.sync.ui.etebase.CollectionActivity
 import io.silentsuite.sync.ui.etebase.InvitationsActivity
 import io.silentsuite.sync.ui.setup.LoginActivity
@@ -145,7 +148,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         val adapter = list.adapter as ArrayAdapter<*>
         val info = adapter.getItem(position) as CollectionListItemInfo
 
-        launchCollectionIntent(CollectionActivity.newIntent(this@AccountActivity, account, accountCreationId, info.uid))
+        val route = CollectionActivity.newIntent(this@AccountActivity, account, accountCreationId, info.uid)
+        if (info.removed) route.setClass(this@AccountActivity, ReplicaStatusActivity::class.java)
+        launchCollectionIntent(route)
     }
 
     private fun formattedFingerprint(): String? {
@@ -1586,9 +1591,12 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             // Display only: a collection another client wrote with metadata this client cannot
             // decode is left off the card instead of failing the whole dashboard load.
             synchronized(etebaseLocalCache) {
-                return etebaseLocalCache.decodableCollectionList(colMgr, strType) { _, error ->
-                    // The binding's message can quote a decrypted value; log only the exception class.
-                    Logger.log.warning("Skipping a collection that could not be decoded: ${error.javaClass.name}")
+                val types = if (type == CollectionInfo.Type.CALENDAR)
+                    listOf(strType, io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE) else listOf(strType)
+                return types.flatMap { collectionType ->
+                    etebaseLocalCache.decodableCollectionList(colMgr, collectionType) { _, error ->
+                        Logger.log.warning("Skipping a collection that could not be decoded: ${error.javaClass.name}")
+                    }
                 }
                     // A retired (turned-off) Birthdays calendar is not listed; it is kept, never shown.
                     .filterNot { type == CollectionInfo.Type.CALENDAR && BirthdayCollections.isRetired(it.col) }
@@ -1600,7 +1608,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
                         val color = LocalCalendar.parseColorOrNull(meta.color)
                         // Notebooks created by other clients may carry no name; the row falls back to the uid.
-                        val displayName = if (type == CollectionInfo.Type.NOTES) meta.name.orEmpty() else meta.name!!
+                        val displayName = if (type == CollectionInfo.Type.NOTES ||
+                            it.collectionType == io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE)
+                            meta.name.orEmpty() else requireNotNull(meta.name)
                         CollectionListItemInfo(it.col.uid, type, displayName, meta.description
                                 ?: "", color, isReadOnly, isAdmin)
                     }
@@ -1696,7 +1706,18 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             info.caldav!!.status = lifecycleStatus(statusStore, SyncStatusStore.Service.CALENDAR,
                 info.caldav!!.refreshing, info.caldav!!.pending)
             if (!exactGenerationStillCurrent()) return null
-            info.caldav!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.CALENDAR)
+            val calendars = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.CALENDAR)
+            val directory = etebaseLocalCache.replicaDirectory(requireNotNull(settings.uri?.toHttpUrlOrNull()).toString(), accountCreationId)
+            val removed = ReplicaMembership(directory).use { links ->
+                if (!etebaseLocalCache.writeIfCurrent(::exactGenerationStillCurrent) {
+                        links.retireIfPermitted(context, account) { colMgr }
+                    }) return null
+                links.removals().toSet()
+            }
+            info.caldav!!.infos = calendars.filter { it.uid !in removed } + removed.map { uid ->
+                CollectionListItemInfo(uid, CollectionInfo.Type.CALENDAR, context.getString(R.string.linked_membership_removed),
+                    uid, null, true, false, removed = true)
+            }
 
             info.taskdav = AccountInfo.ServiceInfo()
             info.taskdav!!.refreshing = TASK_PROVIDERS.any {
@@ -1868,7 +1889,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
     /* LIST ADAPTERS */
 
-    data class CollectionListItemInfo(val uid: String, val enumType: CollectionInfo.Type, val displayName: String, val description: String, val color: Int?, val isReadOnly: Boolean, val isAdmin: Boolean)
+    data class CollectionListItemInfo(val uid: String, val enumType: CollectionInfo.Type, val displayName: String, val description: String, val color: Int?, val isReadOnly: Boolean, val isAdmin: Boolean, val removed: Boolean = false)
 
     class CollectionListAdapter(context: Context, private val account: Account) : ArrayAdapter<CollectionListItemInfo>(context, R.layout.account_collection_item) {
 

@@ -24,6 +24,14 @@ def create(world, path="chosen", method="MKCOL"):
     return world.request(method, f"/{USERNAME}/{path}/", body)
 
 
+def test_calendar_collection_put_returns_its_current_etag(dav_world):
+    path = f"/{USERNAME}/fresh-calendar/"
+    calendar = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nEND:VCALENDAR\r\n"
+    response = dav_world.request("PUT", path, calendar, content_type="text/calendar")
+    assert response.status == 201
+    assert response.headers["ETag"] == dav_world.collection("fresh-calendar").etag
+
+
 def hrefs(response):
     assert response.status == 207, response.body
     return [unquote(element.text or "") for element in ET.fromstring(response.body).iter(DAV + "href")]
