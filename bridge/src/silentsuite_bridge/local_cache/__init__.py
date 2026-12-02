@@ -958,6 +958,9 @@ def _log_collection_failure(stage, error):
 # (server/etebase_server/fastapi/dependencies.py); a 401 without a readable
 # detail becomes "Unauthorized" in the SDK. Exact comparison only: the text is
 # never logged or stored.
+# Expiry, logout and administrative token deletion can all produce
+# "Invalid token.". Account.fetch_token() signs a fresh login challenge
+# without using the rejected token, so keep explicit sign-in for this error.
 _SESSION_REFUSED_DETAILS = frozenset(
     {
         "Invalid token.",
