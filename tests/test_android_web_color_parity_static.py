@@ -984,13 +984,22 @@ def test_immutable_assets_and_runtime_ledger_ownership_are_exact():
     for relative, expected in IMMUTABLE_HASHES.items():
         assert sha256((RES / relative).read_bytes()).hexdigest() == expected
     ledger = json.loads(source("android/scripts/focused-runtime-ledger-v1.json"))
-    methods = ledger["tests"] if "tests" in ledger else ledger
-    rendered = json.dumps(methods)
-    for method in ("dayNightRolesRecreateDeterministically", "systemBarProtectionMatchesApiAndInsets", "repeatedInsetDispatchIsIdempotentAndDoesNotMoveContent"):
-        assert method in rendered
+    color_class = "io.silentsuite.sync.ui.ColorParityRuntimeTest"
+    assert sorted(ledger["classes"][color_class]) == [
+        "dayNightRolesRecreateDeterministically",
+        "repeatedInsetDispatchIsIdempotentAndDoesNotMoveContent",
+        "systemBarProtectionMatchesApiAndInsets",
+    ]
+    assert [shard for shard, owners in ledger["shards"].items()
+            if shard.startswith("36:") and color_class in owners] == ["36:status-routes"]
     runner = source("android/scripts/run-focused-runtime-tests.sh")
-    for count in ("294", '"29:account-dashboard": 38', "163", "71"):
-        assert count in runner
+    assert '"29:account-dashboard": 38,' in runner
+    inventory = ledger["classes"]
+    total = sum(len(methods) for methods in inventory.values())
+    assert f'"35:all": {total},' in runner
+    for shard in ("36:status-routes", "36:sibling-routes"):
+        count = sum(len(inventory[owner]) for owner in ledger["shards"][shard])
+        assert f'"{shard}": {count},' in runner
 
 
 def test_credential_free_evidence_and_runtime_routes_are_explicit():

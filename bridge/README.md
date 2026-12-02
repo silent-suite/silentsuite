@@ -11,11 +11,13 @@ The local dashboard at `http://localhost:37358/` is the normal place to set up a
 ```bash
 silentsuite-bridge --login
 silentsuite-bridge --list-accounts
+silentsuite-bridge --reset-dav-password user@example.com
 silentsuite-bridge --logout user@example.com
 silentsuite-bridge --remove-account user@example.com
 ```
 
 - `--list-accounts` prints every configured bridge account and its Etebase server URL.
+- `--reset-dav-password <email>` generates a replacement DAV password and displays it in the terminal.
 - `--logout <email>` signs the account out of Bridge and keeps its local cache. Connected calendars keep their provider app passwords on this host.
 - `--remove-account <email>` also clears the account's ordinary Bridge cache. Disconnect each connected calendar before removing the account.
 - DAV URLs are namespaced per account: `http://localhost:37358/user@example.com/`.
@@ -23,6 +25,8 @@ silentsuite-bridge --remove-account user@example.com
 The dashboard exposes the same account-management flow without terminal commands:
 
 - **Add / Re-authenticate Account** shows the dashboard sign-in form and starts that account's sync thread after login succeeds.
+- **Generate DAV password** replaces the password used by DAV clients on existing setups. New accounts get a generated password during sign-in. Save it when displayed and use it in each calendar or contacts app.
+- **Reset DAV password** replaces a generated password without affecting upstream sign-in. Re-authentication keeps a previously generated DAV password.
 - **Log out** signs the selected account out of Bridge and keeps its local cache.
 - **Remove account** signs the account out and clears its ordinary Bridge cache.
 
@@ -52,6 +56,14 @@ If an uncertain write blocks disconnection, choose `resolve` and select the oper
 1. While still signed in on the original host, run `silentsuite-bridge --external-calendar` and choose `list`. For each connection, run the command again, choose `disconnect`, select the calendar, and type `disconnect` to confirm. Wait for it to finish successfully, then use `status` to check for `disconnected`. If you already signed out or removed the account, sign back in to the same SilentSuite account on the same server and host to disconnect it.
 2. After disconnecting every calendar for that account, run `silentsuite-bridge --remove-account user@example.com` with your account email. If you lose access to the host or need to invalidate its app password, revoke that password in the calendar provider’s account settings. Successful disconnect removes the password from the host. Only the provider can revoke it.
 3. Before handing over the machine, account for the encrypted journal under `external-host-v1` in the Bridge data directory and its encryption key in the host user’s native credential store. Both survive disconnect and account removal. If a write is unresolved, preserve the journal and key for reconciliation. When retiring the device, include both the Bridge data directory and the native credential store in your normal device cleanup.
+
+If the dashboard asks you to sign in again, use **Add / Re-authenticate
+Account**. An expired token, a token removed by server logout, and a token
+revoked by an administrator can receive the same response on SilentSuite and
+compatible self-hosted servers. The Etebase SDK obtains a fresh token by signing
+a login challenge with the key in the saved session. It does not prove that the
+server still authorizes the old session. Bridge therefore requires explicit
+sign-in when the server rejects a session.
 
 ## Lock indicator in your apps
 

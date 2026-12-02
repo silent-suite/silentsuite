@@ -33,6 +33,7 @@ _ACCOUNT_ACTION_FLAGS = (
     "--manual-login",
     "--external-calendar",
     "--list-accounts",
+    "--reset-dav-password",
     "--logout",
     "--remove-account",
 )
@@ -47,7 +48,7 @@ _FLAG_OPTIONS = frozenset({
     "--setup-macos-apple-accounts", "--replace-existing",
 })
 _VALUE_OPTIONS = frozenset({
-    "--server", "--logout", "--remove-account", "--dns-san", "--ip-san",
+    "--server", "--logout", "--remove-account", "--reset-dav-password", "--dns-san", "--ip-san",
 })
 
 
@@ -76,6 +77,19 @@ def _unknown_option(args):
     return None
 
 
+class BridgeLogFileHandler(logging.FileHandler):
+    """Append to a log file, creating it with owner-only permissions."""
+
+    def _open(self):
+        return open(
+            self.baseFilename,
+            self.mode,
+            encoding=self.encoding,
+            errors=self.errors,
+            opener=lambda path, flags: os.open(path, flags, 0o600),
+        )
+
+
 def configure_logging():
     """Set up logging for the bridge."""
     log_format = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
@@ -83,14 +97,28 @@ def configure_logging():
 
     handlers = [logging.StreamHandler(sys.stderr)]
 
+    log_warning = None
     if config.LOG_FILE:
-        handlers.append(logging.FileHandler(config.LOG_FILE))
+        try:
+            handlers.append(BridgeLogFileHandler(config.LOG_FILE, encoding="utf-8"))
+        except OSError:
+            from .windows_background import default_log_file
+
+            fallback = default_log_file()
+            try:
+                os.makedirs(config.DATA_DIR, mode=0o700, exist_ok=True)
+                handlers.append(BridgeLogFileHandler(fallback, encoding="utf-8"))
+                log_warning = "Configured log file unavailable; writing to the data directory instead"
+            except OSError:
+                log_warning = "Log files unavailable; writing to standard error instead"
 
     logging.basicConfig(
         level=log_level,
         format=log_format,
         handlers=handlers,
     )
+    if log_warning:
+        logger.warning(log_warning)
 
     # Dependency DEBUG records can include SQL parameters, URLs, headers,
     # account identifiers, sync tokens, and DAV metadata. They must not inherit
@@ -122,6 +150,10 @@ def build_radicale_configuration():
     web_type = "silentsuite_bridge.web" if config.is_dashboard_enabled() else "none"
     server_cfg = {
         "hosts": config.SERVER_HOSTS,
+        # The SQL-backed Bridge supports punctuation in account identifiers.
+        # Radicale still checks control characters and safe principal components.
+        "validate_user_value": "none",
+        "validate_path_value": "none",
     }
     if config.SSL_ENABLED:
         server_cfg["ssl"] = True
@@ -874,7 +906,7 @@ def setup_macos_apple_accounts(dns_names=(), ip_addresses=(), replace_existing=F
         print(f"       - Server Address: localhost (or 127.0.0.1), Port: {config.LISTEN_PORT}")
         print("       - Use SSL: checked")
         print("       - User Name: your account email")
-        print("       - Password: your account password")
+        print("       - Password: your Bridge DAV password")
         print("       - Server Path: /your@email.com/ (or the dashboard DAV URL)")
         print("  5. If CalDAV fails, add CardDAV first to trigger certificate trust,")
         print("     then retry CalDAV.")
@@ -1022,7 +1054,7 @@ def run_server():
 def _serve_radicale_with_bridge_application(configuration, shutdown_socket=None) -> None:
     """Run Radicale once with the Bridge's adapted server stack.
 
-    Radicale 3.2.3 reads Application, RequestHandler, ParallelHTTPServer, and
+    Radicale reads Application, RequestHandler, ParallelHTTPServer, and
     ParallelHTTPSServer as module globals at call time (see serve() lines
     266-310).  This wrapper replaces all four with bridge-owned subclasses,
     resets the ListenerRegistry, and passes ``shutdown_socket`` through to
@@ -1202,6 +1234,8 @@ def main():
         print("                        release (requires a frozen release binary)")
         print("  --login               Add or re-authenticate an account")
         print("  --list-accounts       List configured bridge accounts")
+        print("  --reset-dav-password ACCOUNT")
+        print("                        Generate a replacement DAV password for that account")
         print("  --external-calendar   Connect or manage a work calendar on this Bridge")
         print("  --logout ACCOUNT      Remove local credentials; keep cache")
         print("  --remove-account ACCOUNT")
@@ -1409,6 +1443,15 @@ def main():
             for user in signed_out:
                 print(f"- {user} (remove with: silentsuite-bridge --remove-account {user})")
         sys.exit(0)
+
+    if "--reset-dav-password" in sys.argv:
+        idx = sys.argv.index("--reset-dav-password")
+        if idx + 1 >= len(sys.argv) or sys.argv[idx + 1].startswith("--"):
+            print("Error: --reset-dav-password requires an account argument")
+            sys.exit(1)
+        from .auth_cli import reset_dav_password
+
+        sys.exit(reset_dav_password(sys.argv[idx + 1]))
 
     if "--logout" in sys.argv:
         idx = sys.argv.index("--logout")

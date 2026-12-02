@@ -5,6 +5,7 @@ import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.ContentProviderClient
 import android.content.ContentResolver
+import android.content.Context
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.SyncResult
@@ -125,6 +126,99 @@ class LostBatchAnswerDuplicateRuntimeTest {
             ContentResolver.setMasterSyncAutomatically(previousMasterSync)
         }
         problems.firstOrNull()?.let { throw it }
+    }
+
+    @Test fun anExistingInstallDiscoversLinkedCalendarsFromAnOldCursorAndKeepsNativeRows() {
+        val generation = "existing-linked-discovery"
+        val phase = InstrumentationRegistry.getArguments().getString("linkedDiscoveryPhase")
+        val proof = context.getSharedPreferences("linked-discovery-fixture", Context.MODE_PRIVATE)
+        val type = io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE
+        val oldTypes = "etebase.vcard,etebase.vevent,etebase.vtodo,etebase.md.note"
+        @Suppress("DEPRECATION")
+        val install = context.packageManager.getPackageInfo(context.packageName, 0)
+        if (phase == "read") {
+            val name = requireNotNull(proof.getString("account", null))
+            val account = Account(name, App.accountType)
+            names += name
+            assertTrue(account in manager.getAccountsByType(account.type))
+            assertEquals(proof.getLong("firstInstallTime", -1), install.firstInstallTime)
+            val previousUpdate = proof.getLong("lastUpdateTime", -1)
+            assertTrue("The target APK must be reinstalled in place before discovery", previousUpdate > 0 && install.lastUpdateTime > previousUpdate)
+            val settings = AccountSettings(context, account)
+            fixtureSession = requireNotNull(settings.etebaseSession)
+            val colMgr = server.collectionManager
+            // Restore only the synthetic remote side. The account, SDK cache, cursor and native
+            // rows must all come from the writer process's on-device stores.
+            val personalUid = requireNotNull(proof.getString("personal", null))
+            val linkedUid = requireNotNull(proof.getString("linked", null))
+            val oldCursor = requireNotNull(proof.getString("cursor", null))
+            fake.restoreDiscoveryFixture(java.util.Base64.getDecoder().decode(requireNotNull(proof.getString("remote", null))))
+            assertEquals(setOf(requireNotNull(proof.getString("item", null))), fake.itemUids(personalUid))
+            val delta = colMgr.list(Constants.SYNCED_COLLECTION_TYPES, com.etebase.client.FetchOptions().stoken(oldCursor))
+            assertTrue(delta.isDone && delta.data.isEmpty())
+            assertEquals(oldCursor, delta.stoken)
+            val cache = EtebaseLocalCache.getInstance(context, name)
+            assertEquals(oldCursor, cache.loadStoken())
+            assertEquals(oldTypes, AccountSettings.collectionListTypes(manager, account))
+            assertEquals(personalUid, cache.collections(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR).single().uid)
+            assertTrue(cache.collections(colMgr, type = type).isEmpty())
+            HttpClient.Builder(context, settings).setForeground(false).build().use {
+                CollectionListRefresh.run(context, account, settings, it.okHttpClient, false, generation)
+            }
+            updateLocalCalendars(context, checkNotNull(provider), account, settings)
+            assertEquals(linkedUid, cache.collections(colMgr, type = type).single().uid)
+            val kept = requireNotNull(LocalCalendar.findByName(account, checkNotNull(provider), LocalCalendar.Factory, personalUid))
+            assertEquals(proof.getLong("calendar", -1), kept.id)
+            assertEquals(Row(proof.getLong("row", -1), proof.getString("item", null), "Existing event", 0), localRows(kept).single())
+            assertEquals(CollectionListRefresh.discoveryTypesKey, AccountSettings.collectionListTypes(manager, account))
+            check(proof.edit().clear().commit())
+            return
+        }
+        val (account, personal, local) = syncedEmptyCalendar(generation)
+        insertAsCalendarApp(local, "Existing event")
+        assertEquals(SyncManager.ProviderOutcome.SUCCESS, sync(account, local))
+        val before = localRows(local).single()
+        val cache = EtebaseLocalCache.getInstance(context, account.name)
+        check(AccountSettings.writeCollectionListTypes(manager, account, oldTypes))
+        val remote = server.collectionManager.create(type, ItemMetadata().apply { name = "Work" }, "")
+        server.collectionManager.upload(remote)
+        // The previous release really lists with its four-type filter. Its cursor postdates the
+        // linked collection, while its inventory contains only the ordinary calendar.
+        val old = server.collectionManager.list(oldTypes.split(",").toTypedArray(), com.etebase.client.FetchOptions())
+        assertTrue(old.isDone)
+        assertEquals(listOf(personal.uid), old.data.map { it.uid })
+        val oldCursor = requireNotNull(old.stoken)
+        cache.saveStoken(oldCursor)
+        if (phase == "write") {
+            val encoder = java.util.Base64.getEncoder()
+            val remoteBodies = fake.snapshotDiscoveryFixture(personal.uid, remote.uid)
+            check(proof.edit().putString("account", account.name).putString("cursor", oldCursor)
+                .putString("remote", encoder.encodeToString(remoteBodies))
+                .putString("personal", personal.uid).putString("linked", remote.uid)
+                .putLong("firstInstallTime", install.firstInstallTime).putLong("lastUpdateTime", install.lastUpdateTime)
+                .putLong("calendar", local.id).putLong("row", before.id).putString("item", before.syncId).commit())
+            names.remove(account.name) // the separate reader owns cleanup
+            return
+        }
+        val settings = AccountSettings(context, account)
+        val client = checkNotNull(provider)
+        fun restartRefresh() {
+            CollectionListRefresh.collectionLastFetchMap.remove("${account.name}\u0000$generation")
+            HttpClient.Builder(context, settings).setForeground(false).build().use {
+                CollectionListRefresh.run(context, account, settings, it.okHttpClient, false, generation)
+            }
+            updateLocalCalendars(context, client, account, settings)
+        }
+        assertEquals(oldCursor, cache.loadStoken())
+        repeat(2) {
+            restartRefresh()
+            assertEquals(remote.uid, cache.collections(server.collectionManager, type = type).single().uid)
+            assertEquals(CollectionListRefresh.discoveryTypesKey, AccountSettings.collectionListTypes(manager, account))
+            val restored = checkNotNull(LocalCalendar.findByName(account, client, LocalCalendar.Factory, personal.uid))
+            assertEquals(local.id, restored.id)
+            assertEquals(before, localRows(restored).single())
+        }
+        assertFalse(type in Constants.COLLECTION_TYPES)
     }
 
     /** CONTROL: a creation whose answer arrives makes one server item and one local event, stable on resync. */
