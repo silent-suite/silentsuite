@@ -662,7 +662,14 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
 
     @staticmethod
     def _valid_csrf(provided, expected):
-        return bool(provided) and bool(expected) and hmac.compare_digest(provided, expected)
+        return bool(expected) and isinstance(provided, str) and provided.isascii() and hmac.compare_digest(provided, expected)
+
+    def end_headers(self):
+        if self.command == "GET":
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
 
     def _expected_host(self):
         host, port = self.server.server_address[:2]
@@ -790,9 +797,20 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(403)
             return
         if self.path == "/auth":
-            content_length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(content_length).decode()
-            params = urllib.parse.parse_qs(body)
+            try:
+                content_length = int(self.headers.get("Content-Length", 0))
+                if content_length < 0:
+                    raise ValueError("Negative request length")
+                if content_length > 64 * 1024:
+                    self._json_response(413, {"success": False, "error": "Sign-in request is too large."})
+                    return
+                body = self.rfile.read(content_length)
+                if len(body) != content_length:
+                    raise ValueError("Incomplete request")
+                params = urllib.parse.parse_qs(body.decode(), max_num_fields=16)
+            except ValueError:
+                self._json_response(400, {"success": False, "error": "Invalid authentication request."})
+                return
             email = params.get("email", [""])[0].strip()
             password = params.get("password", [""])[0]
             server_url = params.get("server_url", [config.ETEBASE_SERVER_URL])[0].strip()
