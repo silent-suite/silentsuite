@@ -4,6 +4,8 @@ import { ThemeProvider } from 'next-themes'
 import { NextIntlClientProvider } from 'next-intl'
 import { getLocale, getMessages } from 'next-intl/server'
 import { AuthProvider } from '@/app/providers/auth-provider'
+import { DesktopLocaleProvider } from '@/app/providers/desktop-locale-provider'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import './globals.css'
 
 export const metadata: Metadata = {
@@ -39,18 +41,21 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode
 }) {
-  const [locale, messages] = await Promise.all([getLocale(), getMessages()])
+  const [locale, messages] = await Promise.all([getLocale(), isDesktopBundle ? undefined : getMessages()])
+  const content = (
+    <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
+      <AuthProvider>{children}</AuthProvider>
+    </ThemeProvider>
+  )
 
   return (
     <html lang={locale} className={interVariables} suppressHydrationWarning>
       <body className="font-sans">
-        <NextIntlClientProvider messages={messages}>
-          <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
-            <AuthProvider>
-              {children}
-            </AuthProvider>
-          </ThemeProvider>
-        </NextIntlClientProvider>
+        {isDesktopBundle ? (
+          <DesktopLocaleProvider>{content}</DesktopLocaleProvider>
+        ) : (
+          <NextIntlClientProvider messages={messages}>{content}</NextIntlClientProvider>
+        )}
       </body>
     </html>
   )

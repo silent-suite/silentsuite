@@ -181,6 +181,34 @@ try {
     assertUnadmitted(await snapshot(reopened))
   })
 
+  await scenario('desktop-language', async ({ open }) => {
+    const { page } = await open()
+    await signIn(page)
+    await calendar(page).waitFor()
+    await page.getByRole('link', { name: 'Settings', exact: true }).filter({ visible: true }).first().click()
+    await page.getByRole('navigation', { name: 'Settings' }).filter({ visible: true }).first()
+      .getByRole('link', { name: /^Experimental\b/ }).click()
+
+    await page.locator('html[lang="en"]').waitFor()
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin)
+    await page.getByRole('radio', { name: 'Italiano (partial, experimental)' }).click()
+    await page.locator('html[lang="it"]').waitFor()
+    await page.getByRole('radiogroup', { name: 'Lingua' }).waitFor()
+    assert(await page.getByRole('radio', { name: 'Italiano (parziale, sperimentale)' }).isChecked())
+    assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin)
+
+    const restored = await open()
+    await restored.page.locator('html[lang="it"]').waitFor()
+    await restored.page.waitForURL(/\/calendar\/?$/)
+    await restored.page.goto(APP_ORIGIN + '/settings/experimental/')
+    await restored.page.getByRole('radiogroup', { name: 'Lingua' }).waitFor()
+    assert(await restored.page.getByRole('radio', { name: 'Italiano (parziale, sperimentale)' }).isChecked())
+    await restored.page.getByRole('radio', { name: 'English' }).click()
+    await restored.page.locator('html[lang="en"]').waitFor()
+    await restored.page.getByRole('radiogroup', { name: 'Language' }).waitFor()
+    assert(await restored.page.getByRole('radio', { name: 'English' }).isChecked())
+  })
+
   for (const state of ['missing', 'incomplete', 'unavailable', 'gateway']) {
     await scenario('first-sign-in-' + state, async ({ open }) => {
       const current = await open()
