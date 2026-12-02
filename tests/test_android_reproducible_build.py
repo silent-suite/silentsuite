@@ -20,6 +20,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import runpy
 import subprocess
 import sys
 import zipfile
@@ -741,6 +742,7 @@ def test_gate_compares_two_independent_builds_and_blocks_signing():
     assert "--reference" in comparison and "--candidate" in comparison
     assert '--aab "$GITHUB_WORKSPACE/release-lane/app-release.aab"' in comparison
     assert '--web-bundle "$GITHUB_WORKSPACE/fdroid-rebuild/webapp"' in comparison
+    assert '--check-web-home-disabled "$ANDROID_HOME/build-tools/36.0.0/dexdump"' in comparison
     assert (
         gate_steps["Check out the trusted controller revision"]["with"]["ref"] == "${{ github.sha }}"
     )
@@ -978,6 +980,39 @@ def test_drill_comparison_runs_the_trusted_verifier_on_both_builds():
     assert '"$GITHUB_WORKSPACE/scripts/verify-android-build-reproducibility.py"' in run
     assert "ubuntu-build/app-release-unsigned.apk" in run
     assert "fdroid-rebuild/app-release-unsigned.apk" in run
+    assert '--check-web-home-disabled "$ANDROID_HOME/build-tools/36.0.0/dexdump"' in run
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("000110: 1200 |0000: const/4 v0, #int 0 // #0\n000112: 0f00 |0001: return v0", [False]),
+        ("000110: 1210 |0000: const/4 v0, #int 1 // #1\n000112: 0f00 |0001: return v0", [True]),
+        ("000110: 1200 |0000: const/4 v0, #int 0 // #0\n000112: 0f01 |0001: return v1", None),
+        ("", None),
+    ],
+)
+def test_compiled_web_home_flag_reads_the_exact_constant_return(body, expected):
+    parser = runpy.run_path(str(COMPARISON))["compiled_web_home_values"]
+    dump = [
+        "  Class descriptor  : 'Lio/silentsuite/sync/ui/webapp/WebHomeBuildFlag;'",
+        "      name          : 'compiledEnabled'",
+        "      type          : '()Z'",
+        *body.splitlines(),
+        "      catches       : (none)",
+    ]
+    if expected is None:
+        with pytest.raises(ValueError):
+            parser(dump)
+    else:
+        assert parser(dump) == expected
+
+
+def test_android_ci_checks_the_release_apk_and_aab_gate():
+    ci = workflow(CI_WORKFLOW)
+    command = steps(ci["jobs"]["build-pr"])["Verify the web bundle in the APKs and AAB"]["run"]
+    assert '--check-web-home-disabled "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/dexdump"' in command
+    assert "--check-web-assets app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab" in command
 
 
 def test_signing_boundary_accepts_the_reviewed_drill():
