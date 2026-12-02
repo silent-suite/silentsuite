@@ -47,6 +47,7 @@ class AddressBooksSyncAdapterService : SyncAdapterService() {
                     extras.getBoolean(EXTRA_FORCE_COLLECTION_REFRESH, false),
                 ).run()
 
+                SystemSyncPolicy.checkRun()
                 updateLocalAddressBooks(contactsProvider, account, settings)
             } finally {
                 // An incomplete refresh exits before child discovery but must release the client.
@@ -55,6 +56,7 @@ class AddressBooksSyncAdapterService : SyncAdapterService() {
 
             // Birthdays (#738): after a completed collection refresh and local address-book update,
             // also when no address book remains, so removing the last one removes its birthdays.
+            SystemSyncPolicy.checkRun()
             BirthdayMaintenance.run(context, account, contactsMainIdentity(extras), "address-book refresh")
 
             val childAccounts = LocalAddressBook.find(context, null, account).map { it.androidAccount }.toSet()
@@ -83,7 +85,11 @@ class AddressBooksSyncAdapterService : SyncAdapterService() {
                 syncExtras.putBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_BACKOFF, true)
                 syncExtras.putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)     // run immediately (don't queue)
                 attemptId?.let { putContactsTarget(syncExtras, mainIdentity, it, childIdentity) }
-                ContentResolver.requestSync(addressBookAccount, ContactsContract.AUTHORITY, syncExtras)
+                val dispatched = SystemSyncPolicy(context).dispatch(account, ContactsContract.AUTHORITY, syncExtras,
+                    extras.getBoolean(SystemSyncPolicy.EXTRA_USER_REQUEST)) {
+                    ContentResolver.requestSync(addressBookAccount, ContactsContract.AUTHORITY, syncExtras)
+                }
+                if (!dispatched) return Completion.SKIPPED
             }
 
             Logger.log.info("Address book sync complete")
@@ -125,6 +131,7 @@ class AddressBooksSyncAdapterService : SyncAdapterService() {
 
             // delete obsolete local calendar
             for (addressBook in local) {
+                SystemSyncPolicy.checkRun()
                 val url = addressBook.url
                 val collection = remote[url]
                 if (collection == null) {
@@ -141,6 +148,7 @@ class AddressBooksSyncAdapterService : SyncAdapterService() {
 
             // create new local calendars
             for (url in remote.keys) {
+                SystemSyncPolicy.checkRun()
                 val cachedCollection = remote[url]!!
                 Logger.log.info("Adding local address book")
                 LocalAddressBook.create(context, provider, account, cachedCollection)

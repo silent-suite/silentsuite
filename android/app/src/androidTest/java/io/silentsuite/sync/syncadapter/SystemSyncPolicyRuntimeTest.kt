@@ -1,0 +1,229 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+package io.silentsuite.sync.syncadapter
+
+import android.Manifest
+import android.accounts.Account
+import android.accounts.AccountManager
+import android.content.ContentResolver
+import android.content.ContentValues
+import android.content.Intent
+import android.os.Bundle
+import android.provider.CalendarContract
+import android.provider.CalendarContract.Calendars
+import android.provider.ContactsContract
+import androidx.test.rule.GrantPermissionRule
+import androidx.test.platform.app.InstrumentationRegistry
+import at.bitfire.ical4android.TaskProvider
+import io.silentsuite.sync.AccountSettings
+import io.silentsuite.sync.App
+import io.silentsuite.sync.PackageChangedReceiver
+import io.silentsuite.sync.resource.LocalAddressBook
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy.Mode
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy.Result
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy.Type
+import io.silentsuite.sync.ui.setup.PostLoginSetupState
+import io.silentsuite.sync.ui.setup.PostLoginSyncConfigurator
+import io.silentsuite.sync.utils.TaskProviderHandling
+import io.silentsuite.sync.widgets.WidgetSettings
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import java.net.URI
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+
+class SystemSyncPolicyRuntimeTest {
+    @get:Rule val permissions: GrantPermissionRule = GrantPermissionRule.grant(
+        Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR,
+        Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS,
+    )
+
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val manager = AccountManager.get(context)
+    private val policy = SystemSyncPolicy(context)
+    private val generation = "system-sync-generation"
+
+    @Test fun setupPersistsThreeIndependentModesBeforeConfiguringAuthorities() = withAccount { account ->
+        assertTrue(AccountSettings.writeSetupState(manager, account, PostLoginSetupState.ACCOUNT_CREATED))
+        assertFalse("a fresh row cannot sync before its setup choice",
+            policy.begin(account, CalendarContract.AUTHORITY, Bundle()))
+        val choices = mapOf(Type.CALENDAR to Mode.WEB_ONLY, Type.CONTACTS to Mode.ANDROID_ONLY, Type.TASKS to Mode.BOTH)
+        assertEquals(Result.APPLIED, policy.saveSetupModes(account, generation, choices))
+        assertEquals(Result.APPLIED, policy.saveSetupModes(account, generation, choices))
+        assertTrue(PostLoginSyncConfigurator.configure(context, account))
+        val snapshot = requireNotNull(SystemSyncPolicy(context).read(account, generation))
+        assertEquals(choices, snapshot.types.mapValues { it.value.mode })
+        assertFalse(snapshot.types.getValue(Type.CALENDAR).manual)
+        assertFalse(snapshot.types.getValue(Type.CONTACTS).mode.visible)
+        assertTrue(snapshot.types.getValue(Type.CONTACTS).manual)
+        assertEquals(0, ContentResolver.getIsSyncable(account, CalendarContract.AUTHORITY))
+        assertFalse(ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
+        assertTrue(ContentResolver.getPeriodicSyncs(account, CalendarContract.AUTHORITY).isEmpty())
+    }
+
+    @Test fun pausingWaitsForAnAdmittedRunAndKeepsCalendarRowsAndSiblingWidgets() = withAccount { account ->
+        withAccount { sibling ->
+            assertTrue(AccountSettings.writeWidgetsEnabled(manager, account, true))
+            assertTrue(AccountSettings.writeWidgetsEnabled(manager, sibling, true))
+            val calendar = requireNotNull(context.contentResolver.insert(calendarSyncUri(account), ContentValues().apply {
+                put(Calendars.ACCOUNT_NAME, account.name)
+                put(Calendars.ACCOUNT_TYPE, account.type)
+                put(Calendars.NAME, "retained")
+                put(Calendars.CALENDAR_DISPLAY_NAME, "Retained calendar")
+                put(Calendars.OWNER_ACCOUNT, account.name)
+                put(Calendars.CALENDAR_COLOR, 0xff336699.toInt())
+                put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_OWNER)
+                put(Calendars.SYNC_EVENTS, 1)
+            }))
+            val active = CountDownLatch(1)
+            val finish = CountDownLatch(1)
+            val heldRun = FutureTask {
+                check(policy.begin(account, CalendarContract.AUTHORITY, Bundle()))
+                try {
+                    active.countDown()
+                    check(finish.await(10, TimeUnit.SECONDS))
+                    assertFalse("the cancelled run no longer has write admission", SystemSyncPolicy.runWanted())
+                } finally {
+                    SystemSyncPolicy.end()
+                }
+            }
+            val thread = Thread(heldRun, "system-sync-runtime-held-adapter")
+            try {
+                assertTrue(account in WidgetSettings.access(context).accounts)
+                thread.start()
+                assertTrue(active.await(10, TimeUnit.SECONDS))
+                assertEquals(Result.WAITING, policy.setMode(account, generation, Type.CALENDAR, Mode.WEB_ONLY))
+                assertFalse(policy.begin(account, CalendarContract.AUTHORITY, explicitExtras()))
+                val previousDispatch = requestSyncDispatchOverride
+                try {
+                    val dispatched = mutableSetOf<String>()
+                    requestSyncDispatchOverride = { _, authority, _ -> dispatched.add(authority) }
+                    requestSync(context, account)
+                    assertTrue(App.addressBooksAuthority in dispatched)
+                    assertFalse(CalendarContract.AUTHORITY in dispatched)
+                } finally {
+                    requestSyncDispatchOverride = previousDispatch
+                }
+                assertTrue(requireNotNull(policy.read(account, generation)).types.getValue(Type.CALENDAR).waiting)
+                assertFalse(account in WidgetSettings.access(context).accounts)
+                assertTrue(sibling in WidgetSettings.access(context).accounts)
+                finish.countDown()
+                heldRun.get(10, TimeUnit.SECONDS)
+                assertEquals(Result.APPLIED, policy.reconcile(account, generation))
+                assertTrue(context.contentResolver.query(calendar, arrayOf(Calendars._ID), null, null, null)
+                    ?.use { it.moveToFirst() } == true)
+                assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CALENDAR, Mode.BOTH))
+                assertTrue(account in WidgetSettings.access(context).accounts)
+                assertTrue(policy.allowsRequest(account, CalendarContract.AUTHORITY, true))
+            } finally {
+                finish.countDown()
+                if (thread.isAlive) thread.join(10_000)
+                val writableCalendar = calendar.buildUpon()
+                    .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+                    .appendQueryParameter(Calendars.ACCOUNT_NAME, account.name)
+                    .appendQueryParameter(Calendars.ACCOUNT_TYPE, account.type).build()
+                context.contentResolver.delete(writableCalendar, null, null)
+            }
+        }
+    }
+
+    @Test fun contactsChildrenInheritTheParentsOsSwitchAndRejectPrePauseRequests() = withAccount { account ->
+        val store = SyncStatusStore(context)
+        val child = Account("policy-child-${System.nanoTime()}", App.addressBookAccountType)
+        check(manager.addAccountExplicitly(child, null, LocalAddressBook.initialUserData(account, store.identity(account),
+            "system-sync-test-book")))
+        try {
+            val parentAuthority = App.addressBooksAuthority
+            assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CONTACTS, Mode.ANDROID_ONLY))
+            ContentResolver.setSyncAutomatically(account, parentAuthority, false)
+            assertFalse(policy.allowsRequest(account, parentAuthority, false))
+            assertTrue(policy.allowsRequest(account, parentAuthority, true))
+            val background = Bundle().apply {
+                putBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_SETTINGS, true)
+                putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
+            }
+            assertFalse(policy.begin(child, ContactsContract.AUTHORITY, background))
+            val manual = Bundle()
+            var dispatched = false
+            policy.dispatch(account, ContactsContract.AUTHORITY, manual, true) { dispatched = true }
+            assertTrue(dispatched)
+            assertTrue(policy.begin(child, ContactsContract.AUTHORITY, manual))
+            SystemSyncPolicy.end()
+
+            val retainedInterval = requireNotNull(policy.read(account, generation)).interval
+            assertEquals(Result.APPLIED, policy.reconcile(account, generation))
+            assertFalse("reconciliation preserves the outer OS switch",
+                ContentResolver.getSyncAutomatically(account, parentAuthority))
+            assertEquals(retainedInterval, requireNotNull(policy.read(account, generation)).interval)
+
+            check(store.recordRequested(store.identity(account), setOf(SyncStatusStore.Service.CONTACTS),
+                "pending-contacts", System.currentTimeMillis()))
+            assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CONTACTS, Mode.WEB_ONLY))
+            assertEquals(0, ContentResolver.getIsSyncable(child, ContactsContract.AUTHORITY))
+            assertNull(store.status(account, SyncStatusStore.Service.CONTACTS).activeRequestId)
+            ContentResolver.setSyncAutomatically(account, parentAuthority, true)
+            assertFalse(policy.begin(child, ContactsContract.AUTHORITY, manual))
+            assertEquals(Result.APPLIED, policy.reconcile(account, generation))
+            assertFalse(ContentResolver.getSyncAutomatically(account, parentAuthority))
+
+            assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CONTACTS, Mode.BOTH))
+            assertFalse("a manual child from before the pause cannot re-enter",
+                policy.begin(child, ContactsContract.AUTHORITY, manual))
+            assertTrue(ContentResolver.getIsSyncable(child, ContactsContract.AUTHORITY) > 0)
+        } finally {
+            manager.removeAccountExplicitly(child)
+            SystemSyncPolicy.end()
+        }
+    }
+
+    @Test fun taskProviderInstallationAndSwapCannotReenableAPausedType() = withAccount { account ->
+        val providers = TaskProvider.TASK_PROVIDERS
+        val oldResolver = TaskProviderHandling.wantedProviderResolver
+        try {
+            assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.TASKS, Mode.WEB_ONLY))
+            for (provider in providers) {
+                TaskProviderHandling.wantedProviderResolver = { provider }
+                PackageChangedReceiver().onReceive(context, Intent(Intent.ACTION_PACKAGE_ADDED))
+                assertFalse(policy.begin(account, provider.authority, explicitExtras()))
+                assertTrue(requireNotNull(policy.read(account, generation)).types.getValue(Type.TASKS).providerAvailable)
+                for (other in providers) {
+                    assertEquals(0, ContentResolver.getIsSyncable(account, other.authority))
+                    assertFalse(ContentResolver.getSyncAutomatically(account, other.authority))
+                }
+            }
+        } finally {
+            TaskProviderHandling.wantedProviderResolver = oldResolver
+        }
+    }
+
+    private fun explicitExtras() = Bundle().apply { putBoolean(SystemSyncPolicy.EXTRA_USER_REQUEST, true) }
+
+    private fun calendarSyncUri(account: Account) = Calendars.CONTENT_URI.buildUpon()
+        .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+        .appendQueryParameter(Calendars.ACCOUNT_NAME, account.name)
+        .appendQueryParameter(Calendars.ACCOUNT_TYPE, account.type).build()
+
+    private inline fun withAccount(run: (Account) -> Unit) {
+        val account = Account("system-policy-${System.nanoTime()}@example.invalid", App.accountType)
+        val previousMaster = ContentResolver.getMasterSyncAutomatically()
+        ContentResolver.setMasterSyncAutomatically(false)
+        try {
+            check(manager.addAccountExplicitly(account, null, null))
+            AccountSettings.setUserData(manager, account, URI("https://example.invalid"), account.name)
+            check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_CREATION_ID, generation))
+            check(AccountSettings.writeSetupState(manager, account, PostLoginSetupState.COMPLETE))
+            for (authority in listOf(CalendarContract.AUTHORITY, App.addressBooksAuthority)) {
+                ContentResolver.setIsSyncable(account, authority, 1)
+                ContentResolver.setSyncAutomatically(account, authority, false)
+                ContentResolver.addPeriodicSync(account, authority, Bundle(), 3600)
+            }
+            run(account)
+        } finally {
+            SystemSyncPolicy.end()
+            SyncStatusStore(context).clear(account)
+            if (account in manager.getAccountsByType(App.accountType)) manager.removeAccountExplicitly(account)
+            ContentResolver.setMasterSyncAutomatically(previousMaster)
+        }
+    }
+}

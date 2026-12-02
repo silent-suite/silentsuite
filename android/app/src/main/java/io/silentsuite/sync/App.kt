@@ -29,6 +29,7 @@ import io.silentsuite.sync.ui.settings.AppPreferences
 import io.silentsuite.sync.ui.webapp.WebCalendar
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.resource.LocalCalendar
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.utils.HintManager
 import io.silentsuite.sync.utils.NotificationUtils
 import io.silentsuite.sync.utils.TaskProviderHandling
@@ -36,6 +37,7 @@ import io.silentsuite.sync.utils.TaskProviderHandling
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import java.util.*
 
@@ -83,10 +85,29 @@ class App : Application() {
                 // check whether a tasks app is currently installed
                 TaskProviderHandling.updateTaskSync(this@App, it)
             }
+            observeSystemSyncSettings()
         }
 
         // Removes Notes stores of gone accounts only if clean or covered by a confirmed discard, off the main thread.
         io.silentsuite.sync.ui.NotesStartupSweep.launchIn(applicationScope, this)
+    }
+
+    private suspend fun observeSystemSyncSettings() {
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        val listener = ContentResolver.addStatusChangeListener(
+            ContentResolver.SYNC_OBSERVER_TYPE_SETTINGS or ContentResolver.SYNC_OBSERVER_TYPE_ACTIVE or
+                ContentResolver.SYNC_OBSERVER_TYPE_PENDING
+        ) { changes.trySend(Unit) }
+        try {
+            changes.trySend(Unit)
+            val manager = AccountManager.get(this)
+            val policy = SystemSyncPolicy(this)
+            while (changes.receiveCatching().isSuccess) {
+                manager.getAccountsByType(accountType).forEach { policy.reconcileManaged(it) }
+            }
+        } finally {
+            ContentResolver.removeStatusChangeListener(listener)
+        }
     }
 
     override fun attachBaseContext(base: Context) {

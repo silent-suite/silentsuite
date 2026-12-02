@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.R
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.widget.month.MonthWidgetProvider
 import java.util.concurrent.atomic.AtomicLong
 
@@ -29,7 +30,10 @@ object WidgetSettings {
             return Access(State.OFF, emptyList())
         }
         if (accounts.isEmpty()) return Access(State.NO_ACCOUNT, emptyList())
-        val enabled = accounts.filter { AccountSettings.widgetsEnabled(manager, it) }
+        val sync = SystemSyncPolicy(context)
+        val enabled = accounts.filter {
+            AccountSettings.widgetsEnabled(manager, it) && sync.allowsIntegration(it, SystemSyncPolicy.Type.CALENDAR)
+        }
         if (enabled.isEmpty()) return Access(State.OFF, emptyList())
         val state = if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED)
             State.READY else State.PERMISSION_REQUIRED

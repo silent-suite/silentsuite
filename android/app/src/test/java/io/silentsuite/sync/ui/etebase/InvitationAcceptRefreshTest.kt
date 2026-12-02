@@ -24,7 +24,7 @@ class InvitationAcceptRefreshTest {
         )
         assertTrue(
             "sync must be requested from the success callback with forced collection refresh",
-            source.contains("requestSync(applicationContext, account, forceCollectionRefresh = true)")
+            source.contains("requestSync(applicationContext, account, forceCollectionRefresh = true, userInitiated = false)")
         )
         assertTrue(
             "application context and account must be captured before the async accept to survive fragment detach",

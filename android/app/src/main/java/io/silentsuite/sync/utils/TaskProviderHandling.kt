@@ -9,6 +9,7 @@ import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.resource.LocalTaskList
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.ui.setup.PostLoginSetupState
 import io.silentsuite.sync.ui.settings.AppPreferences
 
@@ -60,6 +61,9 @@ class TaskProviderHandling {
             }
         }
 
+        internal fun wantedForSyncPolicy(context: Context): TaskProvider.ProviderName? =
+            wantedProviderResolver?.invoke(context) ?: getWantedTaskSyncProvider(context)
+
         fun updateTaskSync(context: Context, provider: TaskProvider.ProviderName, explicitCreatingTarget: android.accounts.Account? = null) {
             val providerAuthority = providerAuthorityResolver?.invoke(provider) ?: provider.authority
             for (account in eligibleAccounts(AccountManager.get(context).getAccountsByType(App.accountType).asIterable(), explicitCreatingTarget) { account ->
@@ -68,6 +72,7 @@ class TaskProviderHandling {
                 val settings = try { AccountSettings(context, account) } catch (_: Exception) { continue }
                 if (AccountSettings.setupState(AccountManager.get(context), account, true) == PostLoginSetupState.RECOVERY_REQUIRED)
                     continue
+                if (SystemSyncPolicy(context).reconcileManaged(account)) continue
                 val calendarSyncInterval = calendarIntervalResolver?.invoke(settings)
                     ?: settings.getSyncInterval(CalendarContract.AUTHORITY)
                 val wantedProvider = wantedProviderResolver?.invoke(context) ?: getWantedTaskSyncProvider(context)

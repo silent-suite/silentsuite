@@ -29,7 +29,9 @@ import io.silentsuite.sync.App
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.R
 import io.silentsuite.sync.resource.LocalTaskList
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.syncadapter.requestSync
+import io.silentsuite.sync.utils.TaskProviderHandling
 import io.silentsuite.sync.ui.AccountActivity
 import io.silentsuite.sync.ui.BaseActivity
 import io.silentsuite.sync.ui.UnsyncedNotesEntry
@@ -466,7 +468,9 @@ class PostLoginSetupActivity : BaseActivity() {
         if (exactAccount() == null) return true
         if (AccountSettings.initialSyncRequestId(accountManager, account) != requestId) return true
         try {
-            requestSync(applicationContext, account, explicitRequestId = requestId)
+            val creationId = accountCreationId ?: return false
+            SystemSyncPolicy(applicationContext).reconcile(account, creationId)
+            requestSync(applicationContext, account, explicitRequestId = requestId, userInitiated = false)
         } catch (_: Exception) {
             return false
         }
@@ -584,13 +588,17 @@ class PostLoginSetupActivity : BaseActivity() {
 
     private fun activeIntegrations(): Set<PostLoginSetupOrchestrator.Integration> =
         buildSet {
-            if (Constants.ETEBASE_TYPE_CALENDAR in model.integrationCollectionTypes) {
+            val modes = SystemSyncPolicy(applicationContext)
+            if (Constants.ETEBASE_TYPE_CALENDAR in model.integrationCollectionTypes &&
+                modes.allowsIntegration(account, SystemSyncPolicy.Type.CALENDAR)) {
                 add(PostLoginSetupOrchestrator.Integration.CALENDAR)
             }
-            if (Constants.ETEBASE_TYPE_ADDRESS_BOOK in model.integrationCollectionTypes) {
+            if (Constants.ETEBASE_TYPE_ADDRESS_BOOK in model.integrationCollectionTypes &&
+                modes.allowsIntegration(account, SystemSyncPolicy.Type.CONTACTS)) {
                 add(PostLoginSetupOrchestrator.Integration.CONTACTS)
             }
-            if (Constants.ETEBASE_TYPE_TASKS in model.integrationCollectionTypes) {
+            if (Constants.ETEBASE_TYPE_TASKS in model.integrationCollectionTypes &&
+                modes.allowsIntegration(account, SystemSyncPolicy.Type.TASKS)) {
                 add(PostLoginSetupOrchestrator.Integration.TASKS)
             }
         }
@@ -601,10 +609,14 @@ class PostLoginSetupActivity : BaseActivity() {
         PostLoginSetupOrchestrator.Integration.CALENDAR -> ContextualPermissionPlan.CALENDAR
         PostLoginSetupOrchestrator.Integration.CONTACTS -> ContextualPermissionPlan.CONTACTS
         PostLoginSetupOrchestrator.Integration.TASKS ->
-            listOf(ProviderName.OpenTasks, ProviderName.TasksOrg)
-                .filter { LocalTaskList.tasksProviderAvailable(this, it) }
-                .flatMap { it.permissions.toList() }
-                .distinct()
+            if (SystemSyncPolicy(applicationContext).hasManagedModes(account)) {
+                TaskProviderHandling.getWantedTaskSyncProvider(this)?.permissions?.toList().orEmpty()
+            } else {
+                listOf(ProviderName.OpenTasks, ProviderName.TasksOrg)
+                    .filter { LocalTaskList.tasksProviderAvailable(this, it) }
+                    .flatMap { it.permissions.toList() }
+                    .distinct()
+            }
     }
 
     private fun allPermissionsFor(

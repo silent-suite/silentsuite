@@ -88,6 +88,7 @@ class CalendarsSyncAdapterService : SyncAdapterService() {
 
             // delete obsolete local calendar
             for (calendar in local) {
+                SystemSyncPolicy.checkRun()
                 val url = calendar.name
                 val collection = remote[url]
                 if (collection == null) {
@@ -104,6 +105,7 @@ class CalendarsSyncAdapterService : SyncAdapterService() {
 
             // create new local calendars
             for (url in remote.keys) {
+                SystemSyncPolicy.checkRun()
                 val cachedCollection = remote[url]!!
                 Logger.log.info("Adding local calendar")
                 LocalCalendar.create(account, provider, cachedCollection)

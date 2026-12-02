@@ -385,7 +385,7 @@ def test_setup_prepares_reuses_and_dispatches_the_exact_explicit_request_id():
     assert "UUID.randomUUID().toString()" in activity
     assert (
         "requestSync(applicationContext, account, "
-        "explicitRequestId = requestId)"
+        "explicitRequestId = requestId, userInitiated = false)"
     ) in re.sub(r"\s+", " ", activity)
     assert activity.count("requestSync(") == activity.count(
         "explicitRequestId = requestId"

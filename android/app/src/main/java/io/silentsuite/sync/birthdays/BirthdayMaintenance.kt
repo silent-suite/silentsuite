@@ -13,6 +13,7 @@ import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.syncadapter.CollectionListRefresh
 import io.silentsuite.sync.syncadapter.SyncStatusStore
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.syncadapter.putSyncMainIdentity
 import io.silentsuite.sync.syncadapter.requestSyncDispatchOverride
 import io.silentsuite.sync.ui.setup.ExactAccountRouting
@@ -154,7 +155,9 @@ internal object BirthdayMaintenance {
                 return
             }
             val gate = {
-                ExactAccountRouting.validate(row, creationId, App.accountType, manager) != null &&
+                SystemSyncPolicy.runWanted() &&
+                    SystemSyncPolicy(context).allowsIntegration(row, SystemSyncPolicy.Type.CONTACTS) &&
+                    ExactAccountRouting.validate(row, creationId, App.accountType, manager) != null &&
                     optedIn(context, row) && !Thread.currentThread().isInterrupted
             }
             if (!gate()) {
@@ -191,7 +194,13 @@ internal object BirthdayMaintenance {
      * pass, which runs as [runOnce] before the turn returns; the turn still returns its own result. While the account
      * has the experimental Birthdays calendar turned off ([optedIn]), it returns null at once.
      */
-    fun turn(context: Context, main: Account, creationId: String, on: Boolean, stillWanted: () -> Boolean): BirthdayReconciler.RunResult? {
+    fun turn(context: Context, main: Account, creationId: String, on: Boolean, stillWanted: () -> Boolean): BirthdayReconciler.RunResult? =
+        SystemSyncPolicy(context).runContactsWriter(main, creationId) {
+            turnWithAdmission(context, main, creationId, on, stillWanted)
+        }
+
+    private fun turnWithAdmission(context: Context, main: Account, creationId: String, on: Boolean,
+        stillWanted: () -> Boolean): BirthdayReconciler.RunResult? {
         val action = if (on) "turn-on" else "turn-off"
         if (!optedIn(context, main)) {
             Logger.log.info("Birthdays $action skipped (off)")
@@ -229,7 +238,8 @@ internal object BirthdayMaintenance {
         return try {
             val manager = AccountManager.get(context)
             val gate = {
-                stillWanted() && ExactAccountRouting.validate(main, creationId, App.accountType, manager) != null &&
+                stillWanted() && SystemSyncPolicy.runWanted() &&
+                    ExactAccountRouting.validate(main, creationId, App.accountType, manager) != null &&
                     optedIn(context, main) && !Thread.currentThread().isInterrupted
             }
             if (!gate()) {
@@ -274,11 +284,15 @@ internal object BirthdayMaintenance {
     private fun requestCalendarSyncAfterWrites(context: Context, account: Account, label: String) {
         try {
             val extras = Bundle()
-            extras.putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
+            val policy = SystemSyncPolicy(context)
+            if (!policy.hasManagedModes(account))
+                extras.putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
             extras.putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)
             putSyncMainIdentity(extras, SyncStatusStore(context).identity(account))
-            requestSyncDispatchOverride?.invoke(account, CalendarContract.AUTHORITY, extras)
-                ?: ContentResolver.requestSync(account, CalendarContract.AUTHORITY, extras)
+            policy.dispatch(account, CalendarContract.AUTHORITY, extras, false) {
+                requestSyncDispatchOverride?.invoke(account, CalendarContract.AUTHORITY, extras)
+                    ?: ContentResolver.requestSync(account, CalendarContract.AUTHORITY, extras)
+            }
         } catch (e: Exception) {
             Logger.log.info("Birthdays $label: calendar sync not requested (${e.javaClass.simpleName})")
         }
