@@ -417,7 +417,7 @@ export default function PendingPaymentRecovery({ onReleased }: { onReleased?: ()
     return (
       <div className="mx-auto max-w-md space-y-6">
         <SignupRecoveryWarning />
-        <div className="flex items-center gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-4">
+        <div className="flex items-center gap-3 rounded-lg border border-success-500/20 bg-success-500/5 p-4">
           <Check className="h-5 w-5 shrink-0 text-success-600 dark:text-success-400" />
           <div>
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Continue account setup</p>
@@ -472,7 +472,7 @@ export default function PendingPaymentRecovery({ onReleased }: { onReleased?: ()
     return (
       <div className="mx-auto max-w-md space-y-6">
         <SignupRecoveryWarning />
-        <div className="flex items-center gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-4">
+        <div className="flex items-center gap-3 rounded-lg border border-success-500/20 bg-success-500/5 p-4">
           <Check className="h-5 w-5 shrink-0 text-success-600 dark:text-success-400" />
           <div>
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Continue account setup</p>

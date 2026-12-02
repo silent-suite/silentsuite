@@ -59,6 +59,16 @@ describe('AppearanceSetting', () => {
     expect(screen.getByRole('switch', { name: 'Increase contrast' })).toBeChecked()
   })
 
+  it('keeps a choice made in another tab when this one changes the other setting', () => {
+    renderSetting()
+    localStorage.setItem(ACCENT_STORAGE_KEY, 'blue')
+    fireEvent.click(screen.getByRole('switch', { name: 'Increase contrast' }))
+    expect(localStorage.getItem(ACCENT_STORAGE_KEY)).toBe('blue')
+    expect(localStorage.getItem(CONTRAST_STORAGE_KEY)).toBe('more')
+    expect(root.getAttribute('data-accent')).toBe('blue')
+    expect(screen.getByRole('radio', { name: 'Blue' })).toBeChecked()
+  })
+
   it('reports a storage failure and leaves the page as it was', () => {
     renderSetting()
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })

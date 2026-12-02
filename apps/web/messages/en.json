@@ -207,7 +207,7 @@
         "title": "Appearance",
         "description": "Changes how the app looks in this browser only. Your choices are not synced to your account or other devices, and they work with Light, Dark and System. Event and calendar colours and status colours such as synced, warning and error keep their meaning.",
         "contrastLabel": "Increase contrast",
-        "contrastDescription": "Darker text, stronger borders and clearer focus outlines.",
+        "contrastDescription": "Stronger text, borders and focus outlines.",
         "accentLabel": "Accent colour",
         "accents": {
           "emerald": "Emerald (original)",

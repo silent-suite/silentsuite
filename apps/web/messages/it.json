@@ -207,7 +207,7 @@
         "title": "Aspetto",
         "description": "Cambia l'aspetto dell'app solo in questo browser. Le tue scelte non vengono sincronizzate con il tuo account o con altri dispositivi e funzionano con Chiaro, Scuro e Sistema. I colori degli eventi e dei calendari e i colori di stato, come sincronizzato, avviso ed errore, mantengono il loro significato.",
         "contrastLabel": "Aumenta il contrasto",
-        "contrastDescription": "Testo più scuro, bordi più marcati e contorni di selezione più visibili.",
+        "contrastDescription": "Testo, bordi e contorni di selezione più marcati.",
         "accentLabel": "Colore principale",
         "accents": {
           "emerald": "Smeraldo (originale)",

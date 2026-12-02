@@ -33,14 +33,16 @@ export function AppearanceSetting() {
     setLoaded(true)
   }, [])
 
-  const choose = (next: Appearance) => {
+  const choose = (change: Partial<Appearance>) => {
     setError('')
     try {
-      saveAppearance(next)
+      saveAppearance(change)
     } catch {
       setError(t('saveError'))
       return
     }
+    // Read back what is stored, so a choice made meanwhile in another tab is kept.
+    const next = { ...readAppearance(), ...change }
     setAppearance(next)
     applyAppearance(next)
   }
@@ -58,7 +60,7 @@ export function AppearanceSetting() {
             role="switch"
             checked={appearance.increaseContrast}
             disabled={!loaded}
-            onChange={() => choose({ ...appearance, increaseContrast: !appearance.increaseContrast })}
+            onChange={() => choose({ increaseContrast: !appearance.increaseContrast })}
             aria-describedby="increase-contrast-description"
             className="h-5 w-5 shrink-0 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500"
           />
@@ -76,7 +78,7 @@ export function AppearanceSetting() {
                 value={accent}
                 checked={appearance.accent === accent}
                 disabled={!loaded}
-                onChange={() => choose({ ...appearance, accent })}
+                onChange={() => choose({ accent })}
                 className="h-4 w-4 shrink-0 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500"
               />
               <span aria-hidden="true" className="h-5 w-5 shrink-0 rounded-full border border-[rgb(var(--border))]" style={{ backgroundColor: SWATCHES[accent] }} />

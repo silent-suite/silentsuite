@@ -61,7 +61,7 @@ function nameColor(name: string): string {
     hash = name.charCodeAt(i) + ((hash << 5) - hash)
   }
   const colors = [
-    'bg-emerald-600', 'bg-blue-600', 'bg-purple-600', 'bg-pink-600',
+    'bg-[#059669]', 'bg-blue-600', 'bg-purple-600', 'bg-pink-600',
     'bg-amber-600', 'bg-cyan-600', 'bg-rose-600', 'bg-indigo-600',
   ]
   return colors[Math.abs(hash) % colors.length]!

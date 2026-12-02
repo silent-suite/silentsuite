@@ -24,8 +24,11 @@
   --accent-800: 6 95 70;
   --accent-900: 6 78 59;
   --accent-950: 2 44 34;
-  --primary: var(--accent-500);
-  --primary-hover: var(--accent-600);
+  /* Brand fill. These literal values are the Android parity contract
+     (tests/test_android_web_color_parity_static.py); a chosen preset moves them with
+     its scale in the :root[data-accent] blocks. */
+  --primary: 16 185 129;
+  --primary-hover: 5 150 105;
   /* Focus outlines: at least 3:1 on --background and --surface (WCAG 1.4.11). */
   --focus-ring: var(--accent-600);
   /* Accessible brand roles (web only; --primary stays the Android-parity brand fill).
@@ -65,8 +68,8 @@
   --foreground: 217 223 232;
   --muted: 163 179 201;
   --border: 37 53 73;
-  --primary: var(--accent-400);
-  --primary-hover: var(--accent-500);
+  --primary: 52 211 153;
+  --primary-hover: 16 185 129;
   --focus-ring: var(--accent-400);
   --primary-text: var(--accent-400);
   --primary-strong: var(--accent-700);
@@ -145,6 +148,17 @@
   --accent-800: 74 84 97;
   --accent-900: 59 69 82;
   --accent-950: 30 39 50;
+}
+
+/* A chosen preset moves the brand fill with its scale (same shades as the original). */
+:root[data-accent] {
+  --primary: var(--accent-500);
+  --primary-hover: var(--accent-600);
+}
+
+:root.dark[data-accent] {
+  --primary: var(--accent-400);
+  --primary-hover: var(--accent-500);
 }
 
 /* Any stored appearance choice: lines use the focus ring, the solid teal buttons use

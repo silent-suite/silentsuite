@@ -34,12 +34,15 @@ export function readAppearance(storage: Pick<Storage, 'getItem'> | undefined = s
   }
 }
 
-/** Saves a choice; the original value removes the key. Throws when storage is unavailable. */
-export function saveAppearance(appearance: Appearance, storage: Pick<Storage, 'setItem' | 'removeItem'> = localStorage): void {
-  if (appearance.accent === DEFAULT_ACCENT) storage.removeItem(ACCENT_STORAGE_KEY)
-  else storage.setItem(ACCENT_STORAGE_KEY, appearance.accent)
-  if (appearance.increaseContrast) storage.setItem(CONTRAST_STORAGE_KEY, CONTRAST_MORE)
-  else storage.removeItem(CONTRAST_STORAGE_KEY)
+/**
+ * Saves only the choices given, so a change made in another tab survives; the original
+ * value removes the key. Throws when storage is unavailable.
+ */
+export function saveAppearance(change: Partial<Appearance>, storage: Pick<Storage, 'setItem' | 'removeItem'> = localStorage): void {
+  if (change.accent === DEFAULT_ACCENT) storage.removeItem(ACCENT_STORAGE_KEY)
+  else if (change.accent !== undefined) storage.setItem(ACCENT_STORAGE_KEY, change.accent)
+  if (change.increaseContrast === true) storage.setItem(CONTRAST_STORAGE_KEY, CONTRAST_MORE)
+  else if (change.increaseContrast === false) storage.removeItem(CONTRAST_STORAGE_KEY)
 }
 
 export function applyAppearance(appearance: Appearance, root: HTMLElement = document.documentElement): void {

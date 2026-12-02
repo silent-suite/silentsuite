@@ -1,6 +1,8 @@
 // Compiles accent utilities with the project's Tailwind config, so the token tests can
 // rely on which custom property each class reads.
 
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import postcss from 'postcss'
 import tailwindcss from 'tailwindcss'
 import { describe, expect, it } from 'vitest'
@@ -11,6 +13,17 @@ const CLASSES = [
   'text-emerald-500', 'text-emerald-700', 'text-teal-500', 'text-success-500', 'bg-teal-500', 'hover:bg-teal-600',
   'bg-emerald-500', 'bg-emerald-500/15', 'bg-success-500', 'ring-emerald-500', 'border-emerald-500', 'outline-emerald-500',
   'text-emerald-600/[var(--accent-soft-alpha)]', 'bg-[rgb(var(--accent-solid))]',
+  'bg-success-700', 'text-success-700', 'text-success-300', 'border-success-500/30', 'bg-success-500/10',
+]
+
+// Success states that must keep their green under every accent: [file, text right after
+// the opening tag of the element that carries the colours].
+const SUCCESS_SITES: [string, string][] = [
+  ['app/(auth)/signup/page.tsx', 'Payment confirmed for your'],
+  ['app/components/bitcoin-payment-panel.tsx', '{settledMessage}'],
+  ['app/(app)/settings/import/page.tsx', '{toast.message}'],
+  ['app/(app)/settings/mobile/page.tsx', 'Available now'],
+  ['app/(auth)/signup/pending-payment/payment-recovery.tsx', '<Check className="h-5 w-5 shrink-0 text-success-600'],
 ]
 
 async function compile(): Promise<Record<string, string>> {
@@ -46,10 +59,30 @@ describe('accent utilities', () => {
     for (const [selector, pattern] of Object.entries(expected)) expect(rules[selector], selector).toMatch(pattern)
   })
 
-  it('compiles ring colours to the line variable', async () => {
-    const result = await postcss([tailwindcss({ ...tailwindConfig, content: [{ raw: 'ring-emerald-500', extension: 'html' }], corePlugins: { preflight: false } })])
+  it('compiles success colours to fixed values that no accent changes', async () => {
+    const rules = await compile()
+    for (const selector of ['.bg-success-700', '.text-success-700', '.text-success-300', '.border-success-500/30', '.bg-success-500/10']) {
+      expect(rules[selector], selector).toMatch(/rgb\(\d+ \d+ \d+ \//)
+    }
+  })
+
+  it.each(SUCCESS_SITES)('%s keeps its success state on the success palette', (file, marker) => {
+    const source = readFileSync(path.join(__dirname, '..', '..', file), 'utf8')
+    let index = source.indexOf(marker)
+    expect(index, marker).toBeGreaterThan(-1)
+    while (index > -1) {
+      const element = source.slice(source.lastIndexOf('<', index - 1), index)
+      expect(element).toMatch(/success-/)
+      expect(element).not.toMatch(/emerald-|teal-|--primary|--accent/)
+      index = source.indexOf(marker, index + 1)
+    }
+  })
+
+  it('compiles ring colours to the line variable, soft rings becoming opaque once a choice is stored', async () => {
+    const result = await postcss([tailwindcss({ ...tailwindConfig, content: [{ raw: 'ring-emerald-500 focus:ring-emerald-500/[var(--accent-soft-alpha)]', extension: 'html' }], corePlugins: { preflight: false } })])
       .process('@tailwind utilities;', { from: undefined })
     expect(result.css).toMatch(/--tw-ring-color: rgb\(var\(--accent-line-500\) \/ var\(--tw-ring-opacity/)
+    expect(result.css).toMatch(/--tw-ring-color: rgb\(var\(--accent-line-500\) \/ var\(--accent-soft-alpha\)\)/)
   })
 
   it.each([false, true])('dark=%s: emerald text keeps the text role and teal text its raw shade in the original look', (dark) => {

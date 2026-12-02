@@ -48,6 +48,14 @@ describe('appearance storage', () => {
     expect(localStorage.getItem(CONTRAST_STORAGE_KEY)).toBeNull()
   })
 
+  it('saves only the choice that changed, keeping one made in another tab', () => {
+    saveAppearance({ accent: 'blue' })
+    saveAppearance({ increaseContrast: true })
+    expect(readAppearance()).toEqual({ accent: 'blue', increaseContrast: true })
+    saveAppearance({ accent: 'emerald' })
+    expect(readAppearance()).toEqual({ accent: 'emerald', increaseContrast: true })
+  })
+
   it('lets a storage failure reach the caller', () => {
     const failing = { setItem: () => { throw new Error('quota') }, removeItem: () => { throw new Error('quota') } }
     expect(() => saveAppearance({ accent: 'blue', increaseContrast: false }, failing)).toThrow('quota')
