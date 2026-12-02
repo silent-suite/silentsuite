@@ -30,4 +30,9 @@ describe('root layout document language', () => {
     intl.locale = 'it'
     expect((await renderRootHtml()).props.lang).toBe('it')
   })
+
+  it('declares German when the request locale is German', async () => {
+    intl.locale = 'de'
+    expect((await renderRootHtml()).props.lang).toBe('de')
+  })
 })
