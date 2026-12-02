@@ -1,9 +1,10 @@
 // What the Android bundle may contain and how its pages are locked down.
 // Pure functions, so the rules are unit-tested without a build.
 import { createHash } from 'node:crypto'
+import appPages from '../app/lib/android-pages.json' with { type: 'json' }
 
 /** Pages the bundle carries. Everything else the web app has stays out. */
-export const ALLOWED_PAGE_PREFIXES = ['/login/', '/calendar/', '/tasks/', '/contacts/']
+export const ALLOWED_PAGES = ['/login/', ...appPages]
 
 export const BUNDLE_NOTICES = {
   'LICENSE-AGPL-3.0.txt': '../../LICENSE',
@@ -26,8 +27,6 @@ export function hasStaticJavaScriptAttribution(urlPath, { sha256, attribution })
   return attribution?.source === 'webpack-chunk' &&
     Number.isSafeInteger(attribution.resources) && attribution.resources > 0
 }
-
-const ALLOWED_ROUTE_SEGMENTS = new Set(['login', 'calendar', 'tasks', 'contacts', '_not-found'])
 
 export const CONTENT_TYPES = {
   '.css': 'text/css',
@@ -54,7 +53,8 @@ export function isBundledPath(relative) {
     // Route code lives under chunks/app/<route>/; keep the allowed routes and the shared layouts.
     if (segments[1] === 'static' && segments[2] === 'chunks' && segments[3] === 'app') {
       const route = segments.slice(4, -1).filter((segment) => !/^\(.*\)$/.test(segment))
-      return route.length === 0 || ALLOWED_ROUTE_SEGMENTS.has(route[0])
+      const page = `/${route.join('/')}/`
+      return route.length === 0 || page === '/_not-found/' || ALLOWED_PAGES.includes(page)
     }
     return true
   }
@@ -65,7 +65,8 @@ export function isBundledPath(relative) {
   }
   // Only the allowed pages and the not-found page.
   if (segments[0] === '404') return true
-  return ALLOWED_PAGE_PREFIXES.includes(`/${segments[0]}/`)
+  return /^index\.(html|txt)$/.test(segments.at(-1)) &&
+    ALLOWED_PAGES.includes(`/${segments.slice(0, -1).join('/')}/`)
 }
 
 /** The URL path a file of the export answers. */

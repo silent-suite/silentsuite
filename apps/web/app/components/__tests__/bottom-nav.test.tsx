@@ -78,13 +78,13 @@ describe('BottomNav', () => {
     expect(mobileNav).toHaveClass('fixed', 'bottom-0', 'md:hidden', 'bottom-nav-safe')
   })
 
-  it('uses only the three canonical bundled routes on Android', () => {
+  it('shows five Android tabs with Notes pointing to its experimental control', () => {
     nav.android = true
     vi.stubEnv('__NEXT_TRAILING_SLASH', 'true')
     onTestFinished(() => { vi.unstubAllEnvs() })
     const mobileNav = renderNav('/contacts/')
     expect(within(mobileNav).getAllByRole('link').map((link) => link.getAttribute('href')))
-      .toEqual(['/calendar/', '/tasks/', '/contacts/'])
+      .toEqual(['/calendar/', '/tasks/', '/contacts/', '/settings/experimental/#notes', '/settings/'])
     expect(within(mobileNav).getByRole('link', { name: 'Contacts' })).toHaveAttribute('aria-current', 'page')
     expect(mobileNav).toHaveClass('md:hidden')
   })

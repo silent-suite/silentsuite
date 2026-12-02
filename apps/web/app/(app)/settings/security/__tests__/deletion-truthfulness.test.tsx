@@ -38,8 +38,10 @@ const mocks = vi.hoisted(() => {
   }
   // Changes only on this device as the sign-out count reports them (#1113 D1); null is a failed count.
   const localOnly = { count: 0 as number | null }
-  return { logout, push, etebaseState, etebaseStore, core, secureStorage, selfHosted: false, localOnly }
+  return { logout, push, etebaseState, etebaseStore, core, secureStorage, selfHosted: false, android: false, localOnly }
 })
+
+vi.mock('@/app/lib/android-bundle', () => ({ get isAndroidBundle() { return mocks.android } }))
 
 vi.mock('@/app/lib/local-only-changes', () => ({
   captureSignOutAccount: () => ({ accountEpoch: 0, accountFingerprint: 'fp-test-123' }),
@@ -103,6 +105,7 @@ function billingAccountDeleteCalls() {
 let fetchMock: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
+  mocks.android = false
   sessionStorage.clear()
   localStorage.clear()
   vi.unstubAllGlobals()
@@ -120,6 +123,15 @@ beforeEach(() => {
   for (const fn of [...Object.values(mocks.core), ...Object.values(mocks.secureStorage)]) fn.mockReset()
   fetchMock = vi.fn()
   vi.stubGlobal('fetch', fetchMock)
+})
+
+it('keeps password changes and Android removal separate from hosted deletion in the bundle', () => {
+  mocks.android = true
+  authStore.setState({ user: HOSTED_USER })
+  renderWithIntl(<SecurityPage />)
+  expect(screen.getByRole('button', { name: 'Update password' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Remove Android account' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Delete my account' })).not.toBeInTheDocument()
 })
 
 describe('Security page account action when self-hosted', () => {

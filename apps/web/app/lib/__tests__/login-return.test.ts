@@ -71,7 +71,10 @@ describe('safeReturnTo', () => {
     expect(safeReturnTo('/calendar')).toBe('/calendar/')
     expect(safeReturnTo('/tasks?list=abc#android-account=other%40example.test')).toBe('/tasks/')
     expect(safeReturnTo('/contacts/')).toBe('/contacts/')
-    for (const excluded of [null, '/notes/', '/tasks/other/', '/settings/subscription/', '/admin/', '//other.test/tasks/']) {
+    for (const page of ['settings', 'settings/account', 'settings/security', 'settings/sharing', 'settings/experimental', 'settings/android']) {
+      expect(safeReturnTo(`/${page}?ignored=1#android-account=other`)).toBe(`/${page}/`)
+    }
+    for (const excluded of [null, '/notes/', '/tasks/other/', '/settings/subscription/', '/settings/security/other', '/admin/', '//other.test/tasks/']) {
       expect(safeReturnTo(excluded)).toBe('/calendar/')
     }
   })
