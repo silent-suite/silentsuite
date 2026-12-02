@@ -142,6 +142,12 @@ try {
     await delay(5000)
     report.calendarMemory = await memory(current.app)
 
+    await captureExternal(current.app)
+    await current.page.goto(APP_ORIGIN + '/settings/desktop/')
+    await current.page.getByRole('link', { name: 'View latest release on GitHub' }).click()
+    await waitFor(async () => (await externalOpens(current.app)).length === 1, 'Bridge release did not open in the browser')
+    assert.deepEqual(await externalOpens(current.app), ['https://github.com/silent-suite/silentsuite/releases/latest'])
+
     fixtures.setBilling('unavailable')
     const restoring = summary()
     const restored = await open()

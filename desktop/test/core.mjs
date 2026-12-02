@@ -104,19 +104,24 @@ async function checkShell({ app, page }, handlerLog, bundle) {
   const { origin, docsOrigin, paths } = manifest.browserDestinations
   const allowed = [...paths.map(route => origin + route), origin + '/signup/example',
     docsOrigin + '/', docsOrigin + '/self-hosting/configuration/']
+  const bridgeRelease = 'https://github.com/silent-suite/silentsuite/releases/latest'
   const denied = [origin + '/calendar/', origin + '/settings/account/child/', origin + '/signup/%2Foutside',
     'https://app.silentsuite.io.test/signup/', 'https://docs.silentsuite.io.test/', 'http://app.silentsuite.io/signup/',
     'https://user@app.silentsuite.io/signup/', 'file:///tmp/fixture', 'mailto:fixture@example.test', APP_ORIGIN + '/login/']
+  const deniedReleaseUrls = [bridgeRelease + '/', bridgeRelease + '/download', bridgeRelease + '?q=1',
+    bridgeRelease + '#fragment', 'https://github.com/silent-suite/silentsuite/releases',
+    bridgeRelease.replace('github.com', 'github.com.test'), bridgeRelease.replace('github.com', 'github.com@test.example')]
   await captureExternal(app)
   await page.evaluate(async url => {
     await fetch(url, { method: 'POST', credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' } }).catch(() => {})
   }, BILLING + '/auth/refresh')
   await page.evaluate(targets => {
-    for (const target of targets) window.open(target + '?fixtureEmail=synthetic%40example.test#synthetic-token', '_blank', 'noopener')
-  }, [...allowed, ...denied])
-  assert.deepEqual(await externalOpens(app), allowed)
+    for (const target of targets) window.open(target, '_blank', 'noopener')
+  }, [...allowed, ...denied].map(target => target + '?fixtureEmail=synthetic%40example.test#synthetic-token')
+    .concat(bridgeRelease, deniedReleaseUrls))
+  assert.deepEqual(await externalOpens(app), [...allowed, bridgeRelease])
   assert.equal(app.windows().length, 1)
-  assert(denied.every(target => browserDestination(target, manifest.browserDestinations) === null))
+  assert([...denied, ...deniedReleaseUrls].every(target => browserDestination(target, manifest.browserDestinations) === null))
   // Chromium rejects some schemes before dispatching a window-open event.
   const loggedDenials = lines(handlerLog).filter(e => e.kind === 'external-open-denied').length
   assert(loggedDenials >= 7)
@@ -148,7 +153,8 @@ async function checkShell({ app, page }, handlerLog, bundle) {
     writeFileSync(path.join(tampered, entry.asset), readFileSync(source, 'utf8') + '\n/* fixture tamper */')
     assert.equal(await isolated.page.evaluate(async url => (await fetch(url)).status, url), 500)
   } finally { await isolated.app.close() }
-  return { allowlisted: allowed.length, denied: denied.length, loggedDenials, omitted: omitted.length, modifiedAssetRejected: true }
+  return { allowlisted: allowed.length + 1, denied: denied.length + deniedReleaseUrls.length, loggedDenials,
+    omitted: omitted.length, modifiedAssetRejected: true }
 }
 
 let chromium
