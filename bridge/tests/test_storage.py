@@ -169,7 +169,8 @@ class TestFavoriteCardDavRoundTrip:
 
         replacement = MagicMock()
         replacement.vobject_item = vobject.readOne(content.replace("X-SILENTSUITE-FAVORITE:1\r\n", ""))
-        updated = collection.upload("favorite.vcf", replacement)
+        updated, replaced = collection.upload("favorite.vcf", replacement)
+        assert replaced.href == "favorite.vcf"
         assert "X-SILENTSUITE-FAVORITE" not in item.content
         assert updated.href == "favorite.vcf"
         item.save.assert_called_once()
@@ -205,7 +206,8 @@ class TestFavoriteCardDavRoundTrip:
 
         incoming = MagicMock()
         incoming.vobject_item = vobject.readOne(new_item.content)
-        created = collection.upload("new-name.vcf", incoming)
+        created, replaced = collection.upload("new-name.vcf", incoming)
+        assert replaced is None
 
         assert created.href == "new-name.vcf"
         assert created.etag == '"etag-new"'
@@ -267,7 +269,8 @@ class TestFavoriteCardDavRoundTrip:
         )
         incoming = MagicMock(vobject_item=vobject.readOne(new_item.content))
 
-        restored = collection.upload("restored.vcf", incoming)
+        restored, replaced = collection.upload("restored.vcf", incoming)
+        assert replaced is None
 
         assert restored.href == "restored.vcf"
         restored_cache = ItemEntity.get_by_id(tombstone.id)

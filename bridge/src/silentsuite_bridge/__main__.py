@@ -77,6 +77,19 @@ def _unknown_option(args):
     return None
 
 
+class BridgeLogFileHandler(logging.FileHandler):
+    """Append to a log file, creating it with owner-only permissions."""
+
+    def _open(self):
+        return open(
+            self.baseFilename,
+            self.mode,
+            encoding=self.encoding,
+            errors=self.errors,
+            opener=lambda path, flags: os.open(path, flags, 0o600),
+        )
+
+
 def configure_logging():
     """Set up logging for the bridge."""
     log_format = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
@@ -84,14 +97,28 @@ def configure_logging():
 
     handlers = [logging.StreamHandler(sys.stderr)]
 
+    log_warning = None
     if config.LOG_FILE:
-        handlers.append(logging.FileHandler(config.LOG_FILE))
+        try:
+            handlers.append(BridgeLogFileHandler(config.LOG_FILE, encoding="utf-8"))
+        except OSError:
+            from .windows_background import default_log_file
+
+            fallback = default_log_file()
+            try:
+                os.makedirs(config.DATA_DIR, mode=0o700, exist_ok=True)
+                handlers.append(BridgeLogFileHandler(fallback, encoding="utf-8"))
+                log_warning = "Configured log file unavailable; writing to the data directory instead"
+            except OSError:
+                log_warning = "Log files unavailable; writing to standard error instead"
 
     logging.basicConfig(
         level=log_level,
         format=log_format,
         handlers=handlers,
     )
+    if log_warning:
+        logger.warning(log_warning)
 
     # Dependency DEBUG records can include SQL parameters, URLs, headers,
     # account identifiers, sync tokens, and DAV metadata. They must not inherit
@@ -123,6 +150,10 @@ def build_radicale_configuration():
     web_type = "silentsuite_bridge.web" if config.is_dashboard_enabled() else "none"
     server_cfg = {
         "hosts": config.SERVER_HOSTS,
+        # The SQL-backed Bridge supports punctuation in account identifiers.
+        # Radicale still checks control characters and safe principal components.
+        "validate_user_value": "none",
+        "validate_path_value": "none",
     }
     if config.SSL_ENABLED:
         server_cfg["ssl"] = True
@@ -1023,7 +1054,7 @@ def run_server():
 def _serve_radicale_with_bridge_application(configuration, shutdown_socket=None) -> None:
     """Run Radicale once with the Bridge's adapted server stack.
 
-    Radicale 3.2.3 reads Application, RequestHandler, ParallelHTTPServer, and
+    Radicale reads Application, RequestHandler, ParallelHTTPServer, and
     ParallelHTTPSServer as module globals at call time (see serve() lines
     266-310).  This wrapper replaces all four with bridge-owned subclasses,
     resets the ListenerRegistry, and passes ``shutdown_socket`` through to
