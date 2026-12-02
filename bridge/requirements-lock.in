@@ -24,7 +24,7 @@ pyobjc-framework-quartz==12.2.2 ; sys_platform == 'darwin'
 # command in requirements-lock.txt and this list is updated to match.
 #
 # compiled-from project: etebase>=0.32.0,<0.33
-# compiled-from project: radicale==3.2.3
+# compiled-from project: radicale==3.9.2
 # compiled-from project: peewee>=3.14.0,<4.0.0
 # compiled-from project: msgpack>=1.0.0
 # compiled-from project: vobject>=0.9.6
