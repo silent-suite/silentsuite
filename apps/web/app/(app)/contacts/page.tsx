@@ -502,7 +502,7 @@ function ContactForm({
                 )}
               </div>
             ))}
-            <button type="button" onClick={() => setPhones([...phones, { type: 'cell', value: '' }])} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={() => setPhones([...phones, { type: 'cell', value: '' }])} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add phone
             </button>
           </fieldset>
@@ -521,7 +521,7 @@ function ContactForm({
                 )}
               </div>
             ))}
-            <button type="button" onClick={() => setEmails([...emails, { type: 'home', value: '' }])} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={() => setEmails([...emails, { type: 'home', value: '' }])} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add email
             </button>
           </fieldset>
@@ -548,7 +548,7 @@ function ContactForm({
                 </div>
               </div>
             ))}
-            <button type="button" onClick={() => setAddresses([...addresses, { type: 'home', street: '', city: '', state: '', postalCode: '', country: '' }])} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={() => setAddresses([...addresses, { type: 'home', street: '', city: '', state: '', postalCode: '', country: '' }])} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add address
             </button>
           </fieldset>
@@ -1066,7 +1066,7 @@ function ContactDetail({
           <button
             type="button"
             onClick={onBack}
-            className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-emerald-300 md:hidden"
+            className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-[rgb(var(--accent-link-hover))] md:hidden"
           >
             <ArrowLeft className="h-4 w-4" />
             Back
@@ -1224,7 +1224,7 @@ function ContactDetail({
         <button
           type="button"
           onClick={onBack}
-          className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-emerald-300 md:hidden"
+          className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-[rgb(var(--accent-link-hover))] md:hidden"
         >
           <ArrowLeft className="h-4 w-4" />
           Back
@@ -1234,7 +1234,7 @@ function ContactDetail({
           <button
             type="button"
             onClick={() => setEditing(false)}
-            className="rounded-md px-3 py-1 text-xs font-medium text-emerald-400 hover:text-emerald-300 border border-emerald-500/30"
+            className="rounded-md px-3 py-1 text-xs font-medium text-emerald-400 hover:text-[rgb(var(--accent-link-hover))] border border-emerald-500/30"
           >
             Done
           </button>
@@ -1293,7 +1293,7 @@ function ContactDetail({
             </div>
           ))}
           {canWrite && (
-            <button type="button" onClick={handleAddPhone} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={handleAddPhone} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add phone
             </button>
           )}
@@ -1313,7 +1313,7 @@ function ContactDetail({
             </div>
           ))}
           {canWrite && (
-            <button type="button" onClick={handleAddEmail} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={handleAddEmail} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add email
             </button>
           )}
@@ -1343,7 +1343,7 @@ function ContactDetail({
             </div>
           ))}
           {canWrite && (
-            <button type="button" onClick={handleAddAddress} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={handleAddAddress} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add address
             </button>
           )}

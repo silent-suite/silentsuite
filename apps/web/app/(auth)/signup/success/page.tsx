@@ -140,8 +140,8 @@ function SignupSuccessInner() {
     return (
       <div className="max-w-md mx-auto space-y-6">
         {checkoutReturn}
-        <div className="flex items-center gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-4">
-          <CheckCircle className="h-5 w-5 text-emerald-500 shrink-0" />
+        <div className="flex items-center gap-3 rounded-lg border border-success-500/20 bg-success-500/5 p-4">
+          <CheckCircle className="h-5 w-5 text-success-500 shrink-0" />
           <div>
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Continue account setup</p>
             <p className="text-xs text-[rgb(var(--muted))]">One last account step before your vault setup.</p>
@@ -159,8 +159,8 @@ function SignupSuccessInner() {
       <div className="max-w-md mx-auto space-y-6">
         {checkoutReturn}
         {/* Brief success confirmation before vault */}
-        <div className="flex items-center gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-4">
-          <CheckCircle className="h-5 w-5 text-emerald-500 shrink-0" />
+        <div className="flex items-center gap-3 rounded-lg border border-success-500/20 bg-success-500/5 p-4">
+          <CheckCircle className="h-5 w-5 text-success-500 shrink-0" />
           <div>
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Account session confirmed</p>
             <p className="text-xs text-[rgb(var(--muted))]">One last step — set up your vault.</p>

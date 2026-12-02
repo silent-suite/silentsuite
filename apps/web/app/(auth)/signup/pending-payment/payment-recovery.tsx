@@ -418,7 +418,7 @@ export default function PendingPaymentRecovery({ onReleased }: { onReleased?: ()
       <div className="mx-auto max-w-md space-y-6">
         <SignupRecoveryWarning />
         <div className="flex items-center gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-4">
-          <Check className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <Check className="h-5 w-5 shrink-0 text-success-600 dark:text-success-400" />
           <div>
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Continue account setup</p>
             <p className="text-xs text-[rgb(var(--muted))]">One last step - set up your vault.</p>
@@ -473,7 +473,7 @@ export default function PendingPaymentRecovery({ onReleased }: { onReleased?: ()
       <div className="mx-auto max-w-md space-y-6">
         <SignupRecoveryWarning />
         <div className="flex items-center gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-4">
-          <Check className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <Check className="h-5 w-5 shrink-0 text-success-600 dark:text-success-400" />
           <div>
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Continue account setup</p>
             <p className="text-xs text-[rgb(var(--muted))]">One last account step before your vault setup.</p>
@@ -498,7 +498,7 @@ export default function PendingPaymentRecovery({ onReleased }: { onReleased?: ()
       <SignupRecoveryWarning />
       <CheckoutReturnAnalytics outcome="pending" paymentMethod="btcpay" />
       <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10">
-        {state === 'settled' ? <Check className="h-7 w-7 text-emerald-400" /> : isWaiting ? <Loader2 className="h-7 w-7 animate-spin text-amber-300" /> : <AlertTriangle className="h-7 w-7 text-amber-300" />}
+        {state === 'settled' ? <Check className="h-7 w-7 text-success-400" /> : isWaiting ? <Loader2 className="h-7 w-7 animate-spin text-amber-300" /> : <AlertTriangle className="h-7 w-7 text-amber-300" />}
       </div>
       <div className="space-y-2">
         <h1 className="text-xl font-semibold text-[rgb(var(--foreground))]">

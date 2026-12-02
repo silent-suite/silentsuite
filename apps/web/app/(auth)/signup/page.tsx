@@ -298,7 +298,7 @@ function PasswordStrength({ password }: { password: string }) {
                   ? 'bg-red-500'
                   : metCount === 3
                     ? 'bg-yellow-500'
-                    : 'bg-[rgb(var(--primary))]'
+                    : 'bg-[rgb(var(--success))]'
                 : 'bg-[rgb(var(--border))]'
             }`}
           />
@@ -309,7 +309,7 @@ function PasswordStrength({ password }: { password: string }) {
           <li
             key={check.label}
             className={`flex items-center gap-1.5 text-xs ${
-              check.met ? 'text-[rgb(var(--primary-text))]' : 'text-[rgb(var(--muted))]'
+              check.met ? 'text-[rgb(var(--success-text))]' : 'text-[rgb(var(--muted))]'
             }`}
           >
             {check.met ? (

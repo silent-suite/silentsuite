@@ -202,7 +202,23 @@
       "title": "Lingua",
       "description": "Gran parte dell'app è ancora in inglese. Per ora l'italiano copre solo alcune schermate. Questa scelta vale solo per questo browser e non viene sincronizzata con il tuo account o con altri dispositivi.",
       "partialTag": "(parziale, sperimentale)"
-    }
+    },
+      "Appearance": {
+        "title": "Aspetto",
+        "description": "Cambia l'aspetto dell'app solo in questo browser. Le tue scelte non vengono sincronizzate con il tuo account o con altri dispositivi e funzionano con Chiaro, Scuro e Sistema. I colori degli eventi e dei calendari e i colori di stato, come sincronizzato, avviso ed errore, mantengono il loro significato.",
+        "contrastLabel": "Aumenta il contrasto",
+        "contrastDescription": "Testo più scuro, bordi più marcati e contorni di selezione più visibili.",
+        "accentLabel": "Colore principale",
+        "accents": {
+          "emerald": "Smeraldo (originale)",
+          "cyan": "Ciano",
+          "blue": "Blu",
+          "violet": "Viola",
+          "pink": "Rosa",
+          "graphite": "Grafite"
+        },
+        "saveError": "Impossibile salvare questa impostazione. Verifica che l'archiviazione del browser sia disponibile e riprova."
+      }
   },
   "SettingsReport": {
     "sendReport": "Invia una segnalazione",
