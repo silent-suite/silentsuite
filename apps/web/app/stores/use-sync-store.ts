@@ -218,7 +218,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
   simulateSyncCycle: () => {
     const accountEpoch = getAccountEpoch()
-    const { isOnline } = get()
+    const { isOnline, syncStatus: previousStatus } = get()
     if (!isOnline) return
 
     set({ syncStatus: 'syncing' })
@@ -258,7 +258,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
       // Then run the SyncEngine poll to advance stokens for active collections.
       const engine = reconciledEtebase.syncEngine
-      let pollSucceeded: boolean | undefined
+      let pollSucceeded: boolean | 'deferred' | undefined
       let pollStatus: SyncStatus | 'rejected' | undefined
       if (engine) {
         try {
@@ -361,6 +361,12 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       // Refresh counts to ensure UI is accurate after sync
       const { pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc } = await readQueueCounts(guard)
       assertCurrentAccountEpoch(guard.accountEpoch)
+      if (pollSucceeded === 'deferred') {
+        const status = previousStatus === 'syncing' ? engine.getStatus() : previousStatus
+        set({ syncStatus: status, pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc,
+          partialLoad: partialDomainCount > 0, partialLoadDomainCount: partialDomainCount })
+        return
+      }
       const currentEngineStatus = engine?.getStatus()
       const engineFailed = (engine?.appliesSnapshots && pollSucceeded === false) || pollStatus === 'rejected' || currentEngineStatus === 'error'
         || (pollStatus === 'error' && currentEngineStatus !== 'synced')

@@ -142,7 +142,7 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
           assertCurrentAccountEpoch(epoch)
           const state = useEtebaseStore.getState()
           if (!active() || !current() || state.account !== account || !state.collections[domain].some(c => c.uid === collectionUid)) {
-            throw new Error('Collection changed during sync')
+            throw new core.SyncPageDeferred('Collection changed during sync')
           }
         }
         guard()
@@ -195,7 +195,10 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
             const previous = new Map(shownBefore.filter(row => touched.has(row.id)).map(row => [row.id, row]))
             const now = new Map(shown.filter(row => touched.has(row.id)).map(row => [row.id, row]))
             for (const uid of touched) {
-              if (previous.get(uid) !== now.get(uid)) throw new Error('Local edit during sync')
+              if (previous.get(uid) !== now.get(uid)) {
+                indexes.delete(live.itemCache)
+                throw new core.SyncPageDeferred('Local edit during sync')
+              }
             }
           }
           for (const uid of touched) {
@@ -203,7 +206,7 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
             const old = before.get(uid)
             if (item !== old?.item || core.savedRevisionOf(item) !== (old?.revision ?? null)) {
               indexes.delete(live.itemCache)
-              throw new Error('Local item changed during sync')
+              throw new core.SyncPageDeferred('Local item changed during sync')
             }
           }
         }

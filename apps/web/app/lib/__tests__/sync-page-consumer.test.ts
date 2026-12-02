@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, onTestFinished, describe, expect, it, vi } from 'vitest'
 import * as core from '@silentsuite/core'
 import { createWebPageConsumer } from '../sync-page-consumer'
 import { useEtebaseStore } from '../../stores/use-etebase-store'
@@ -163,4 +163,198 @@ it('preserves a local visible edit made before the remote read finishes', async 
   useContactStore.setState(s => ({contacts: s.contacts.map(row => ({...row, displayName: 'local edit'}))}))
   await expect(pending([item('shared-id', 'older')] as never, false, () => true)).rejects.toThrow('Local edit')
   expect(useContactStore.getState().contacts[0]?.displayName).toBe('local edit')
+})
+
+type TestDomain = 'notes' | 'tasks' | 'calendar' | 'contacts'
+
+function sdkRow(domain: TestDomain, uid: string, value: string, revision = value) {
+  const row = item(uid, revision)
+  const kind = domain === 'calendar' ? 'VEVENT' : 'VTODO'
+  if (domain === 'tasks' || domain === 'calendar') {
+    row.getContent.mockResolvedValue(['BEGIN:VCALENDAR','VERSION:2.0','BEGIN:' + kind,
+      'UID:' + uid,'SUMMARY:' + value,'DTSTART:20260101T100000Z','DTEND:20260101T110000Z',
+      'END:' + kind,'END:VCALENDAR'].join('\r\n'))
+  } else if (domain === 'notes') row.getContent.mockResolvedValue(value)
+  row.getMeta = () => ({name: value, mtime: 1700000000000})
+  return row
+}
+
+async function livePoll(domain: TestDomain, initial: ReturnType<typeof sdkRow>[]) {
+  const types = { notes: 'etebase.md.note', contacts: 'etebase.vcard', tasks: 'etebase.vtodo', calendar: 'etebase.vevent' } as const
+  const list = vi.fn(async (_options: {stoken?: string}) => ({data: initial, done: true, stoken: 'base'}))
+  const manager = {fetch: async () => ({uid: 'a'}), getItemManager: () => ({list})}
+  const account = {getCollectionManager: () => manager}
+  useEtebaseStore.setState(s => ({
+    account, accountFingerprint: null, collections: {...s.collections, [domain]: [{uid: 'a'}]},
+    domainLoadState: {...s.domainLoadState, [domain]: 'loaded'},
+    itemCache: new Map(), itemTypeMap: new Map(), itemCollectionMap: new Map(),
+  }))
+  const observer = vi.fn()
+  const engine = new core.SyncEngine({serverUrl: 'http://fixture.localhost'}, observer,
+    createWebPageConsumer(core, account, getAccountEpoch()))
+  engine.trackCollection(types[domain], 'a')
+  await engine.start(account as never)
+  onTestFinished(() => engine.stop())
+  return {engine, list, observer}
+}
+
+function gate() {
+  let open!: () => void
+  const wait = new Promise<void>(resolve => { open = resolve })
+  return {open, wait}
+}
+
+it.each([false, true])('defers a paused note read during autosave and retries the same kind of listing (snapshot %s)', async (snapshot) => {
+  const {useNoteStore, resetNoteLifecycle} = await import('../../stores/use-note-store')
+  const {useAuthStore} = await import('../../stores/use-auth-store')
+  resetNoteLifecycle()
+  useNoteStore.setState({notes: []})
+  const existing = sdkRow('notes','n','server','r1')
+  const {engine, list, observer} = await livePoll('notes',[existing])
+  const prior = useEtebaseStore.getState().updateItem
+  const auth = useAuthStore.getState().canWrite
+  const writable = useNoteStore.getState().canWriteNote
+  useAuthStore.setState({canWrite: () => true})
+  useNoteStore.setState({canWriteNote: () => true})
+  useEtebaseStore.setState({updateItem: async (_domain,_id,_content, opts) => {
+    existing.etag = existing.encryptedItem.lastEtag = 'r2'
+    opts?.onSaved?.('r2','r1')
+    return 'remote'
+  }})
+  onTestFinished(() => {
+    useAuthStore.setState({canWrite: auth})
+    useNoteStore.setState({canWriteNote: writable})
+    useEtebaseStore.setState({updateItem: prior})
+    resetNoteLifecycle()
+  })
+  const reading = gate(), resume = gate()
+  const stale = sdkRow('notes','n','older','r1')
+  stale.getContent.mockImplementationOnce(async () => {reading.open(); await resume.wait; return 'older'})
+  list.mockResolvedValue({data:[stale], done:true, stoken:'next'})
+  const interrupted = snapshot ? engine.refreshSnapshots() : engine.syncNow()
+  await reading.wait
+  expect(await useNoteStore.getState().updateNote('n',{content:'my saved text'},
+    {base:{title:'server', content:'server', revision:'r1'}})).toBe(true)
+  resume.open()
+  const result = await interrupted
+  if (snapshot) expect(result).toBe('deferred')
+  expect(observer).not.toHaveBeenCalled()
+  expect(engine.getStoken('a')).toBe('base')
+  // An old echo still yields to the accepted local write when the page is redelivered.
+  await engine.syncNow()
+  expect(list.mock.calls.slice(-2).map(([o]) => o.stoken)).toEqual(snapshot ? [undefined,undefined] : ['base','base'])
+  expect(engine.getStoken('a')).toBe('next')
+  expect(observer.mock.calls).toEqual([[true]])
+  expect(useNoteStore.getState().notes[0]).toMatchObject({revision:'r2',content:'my saved text'})
+})
+
+it('preserves unsaved and held notes on tombstones and drops a note whose remote type changed', async () => {
+  const notes = await import('../../stores/use-note-store')
+  notes.resetNoteLifecycle()
+  notes.useNoteStore.setState({notes: []})
+  const ids = ['editing','held','attachment','sibling']
+  const rows = ids.map(id => sdkRow('notes',id,id))
+  const {engine,list} = await livePoll('notes',rows)
+  const base = {title:'held', content:'saved', revision:'held'}
+  const unregister = notes.registerNoteEditor('editing', {
+    isClean: () => false, periodGen: () => 1, chainIdle: () => true, base: () => base, flushAndWait: async () => {},
+  })
+  const held = {base, draft:{title:'held',content:'retained text'}}
+  notes.holdNoteDraft('held',held)
+  onTestFinished(() => {unregister(); notes.resetNoteLifecycle()})
+  const attachment = sdkRow('notes','attachment','no longer Markdown')
+  attachment.getMeta = () => ({type:'attachment'})
+  list.mockResolvedValueOnce({data:[{...rows[0]!,isDeleted:true},{...rows[1]!,isDeleted:true},attachment], done:true,stoken:'new'})
+  await engine.syncNow()
+  expect(engine.getStoken('a')).toBe('new')
+  expect(notes.useNoteStore.getState().notes.map(n => n.id)).toEqual(['editing','held','sibling'])
+  expect(notes.getHeldNoteDraft('held')).toBe(held)
+  expect(useEtebaseStore.getState().itemCache.has('attachment')).toBe(false)
+})
+
+it.each(['tasks','calendar'] as const)('keeps a queued %s edit and a pending temporary create during snapshot replacement', async domain => {
+  const {useSyncStore} = await import('../../stores/use-sync-store')
+  const {useTaskStore} = await import('../../stores/use-task-store')
+  const {useCalendarStore} = await import('../../stores/use-calendar-store')
+  const {useAuthStore} = await import('../../stores/use-auth-store')
+  const {resetRealOfflineQueue,queueGuard,TEST_FINGERPRINT} = await import('../../stores/__tests__/offline-queue-store-test-utils')
+  const {enqueue, getAll} = await import('../offline-queue')
+  await resetRealOfflineQueue()
+  useTaskStore.setState({tasks:[]})
+  useCalendarStore.setState({events:[]})
+  const {engine,list} = await livePoll(domain,[sdkRow(domain,'queued','local text')])
+  const previous = useEtebaseStore.getState().createItem
+  const auth = useAuthStore.getState().canWrite
+  const saving = gate(), finish = gate()
+  useAuthStore.setState({canWrite: () => true})
+  useEtebaseStore.setState({accountFingerprint:TEST_FINGERPRINT, createItem:async () => {saving.open(); await finish.wait; return 'confirmed'}})
+  useSyncStore.setState({pendingQueueCount:1})
+  onTestFinished(() => {
+    finish.open()
+    useAuthStore.setState({canWrite:auth})
+    useEtebaseStore.setState({createItem:previous, accountFingerprint:null})
+    useSyncStore.setState({pendingQueueCount:0})
+  })
+  await enqueue({type:'update', collectionType:domain,collectionUid:'a',itemUid:'queued'},queueGuard())
+  const pending = domain === 'tasks'
+    ? useTaskStore.getState().createTask({title:'pending',listId:'a'})
+    : useCalendarStore.getState().createEvent({title:'pending',calendarId:'a',startDate:new Date(),endDate:new Date()})
+  await saving.wait
+  const visible = () => domain === 'tasks' ? useTaskStore.getState().tasks : useCalendarStore.getState().events
+  const temp = visible().find(row => row.title === 'pending')!.id
+  list.mockResolvedValue({data:[sdkRow(domain,'queued','remote text')],done:true,stoken:'new'})
+  expect(await engine.refreshSnapshots()).toBe(true)
+  expect(visible().map(row => [row.id,row.title])).toEqual([['queued','local text'],[temp,'pending']])
+  expect(engine.getStoken('a')).toBe('new')
+  expect(await getAll(queueGuard())).toHaveLength(1)
+  finish.open()
+  await pending
+})
+
+it.each(['create','delete'] as const)('keeps the cursor when a local %s races a paused delta', async mutation => {
+  useContactStore.setState({contacts:[]})
+  const base = sdkRow('contacts','id','original')
+  const {engine,list,observer} = await livePoll('contacts',mutation === 'create' ? [] : [base])
+  const reading = gate(), finish = gate()
+  const remote = sdkRow('contacts','id','remote')
+  remote.getContent.mockImplementationOnce(async () => {reading.open(); await finish.wait; return 'BEGIN:VCARD\r\nFN:Remote\r\nEND:VCARD'})
+  list.mockResolvedValue({data:[remote],done:true,stoken:'new'})
+  const polling = engine.syncNow()
+  await reading.wait
+  useEtebaseStore.setState(s => {
+    const itemCache = new Map(s.itemCache), itemCollectionMap = new Map(s.itemCollectionMap), itemTypeMap = new Map(s.itemTypeMap)
+    if (mutation === 'create') { itemCache.set('id',base); itemTypeMap.set('id','contacts'); itemCollectionMap.set('id','a') }
+    else {itemCache.delete('id');itemTypeMap.delete('id');itemCollectionMap.delete('id')}
+    return {itemCache,itemCollectionMap,itemTypeMap}
+  })
+  finish.open()
+  await polling
+  expect(engine.getStoken('a')).toBe('base')
+  expect(observer).not.toHaveBeenCalled()
+  list.mockResolvedValue({data:mutation === 'create' ? [base] : [{...remote,isDeleted:true}],done:true,stoken:'new'})
+  await engine.syncNow()
+  expect(list.mock.calls.slice(-2).map(([o]) => o.stoken)).toEqual(['base','base'])
+  expect(engine.getStoken('a')).toBe('new')
+  expect(useContactStore.getState().contacts.map(row => row.id)).toEqual(mutation === 'create' ? ['id'] : [])
+})
+
+it('retries an in-place offline replay echo from the same cursor with a refreshed revision witness', async () => {
+  useContactStore.setState({contacts:[]})
+  const local = sdkRow('contacts','id','original','before')
+  const {engine,list,observer} = await livePoll('contacts',[local])
+  // A quiet poll indexed the cache before replay updated this very SDK object.
+  list.mockResolvedValueOnce({data:[],done:true,stoken:'base'})
+  await engine.syncNow()
+  observer.mockClear()
+  const map = useEtebaseStore.getState().itemCache
+  local.etag = local.encryptedItem.lastEtag = 'accepted'
+  expect(useEtebaseStore.getState().itemCache).toBe(map)
+  list.mockResolvedValue({data:[sdkRow('contacts','id','saved offline','accepted')],done:true,stoken:'echo'})
+  await engine.syncNow()
+  expect(engine.getStoken('a')).toBe('base')
+  expect(observer).not.toHaveBeenCalled()
+  await engine.syncNow()
+  expect(list.mock.calls.slice(-2).map(([o]) => o.stoken)).toEqual(['base','base'])
+  expect(engine.getStoken('a')).toBe('echo')
+  expect(observer.mock.calls).toEqual([[true]])
 })

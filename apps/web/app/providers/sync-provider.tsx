@@ -158,7 +158,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
             unsubChange?.()
             unsubStatus?.()
             unsubChange = wireChangeHandler(engine)
-            unsubStatus = engine.onStatusChange((status: SyncStatus) => publishEngineStatus(status))
+            unsubStatus = engine.onStatusChange((status: SyncStatus, restored?: boolean) => publishEngineStatus(status, restored))
           },
           onDomainLoaded: async (event) => {
             const applied = await loadDomainIntoStore(event.type)
@@ -360,9 +360,10 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       })
     }
 
-    function publishEngineStatus(status: SyncStatus) {
+    function publishEngineStatus(status: SyncStatus, restored = false) {
       if (!isCurrentAccountEpoch(accountEpoch)) return
       setSyncStatus(status)
+      if (restored) return
       if (status === 'synced') {
         setLastSynced(new Date())
         setError(null)
