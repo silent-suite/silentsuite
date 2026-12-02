@@ -39,7 +39,7 @@ class CalendarsSyncAdapterService : SyncAdapterService() {
                 extras.getBoolean(EXTRA_FORCE_COLLECTION_REFRESH, false),
             ).run()
 
-            updateLocalCalendars(context, provider, account, settings)
+            val synced = updateLocalCalendars(context, provider, account, settings)
 
             val principal = settings.uri?.toHttpUrlOrNull() ?: run {
                 Logger.log.warning("Calendar sync skipped: no valid URI")
@@ -48,6 +48,7 @@ class CalendarsSyncAdapterService : SyncAdapterService() {
 
             var providerOutcome = DirectProviderAggregate.NONE
             for (calendar in AndroidCalendar.find(account, provider, LocalCalendar.Factory, CalendarContract.Calendars.SYNC_EVENTS + "!=0", null)) {
+                if (calendar.linked && calendar.name !in synced) continue
                 Logger.log.info("Synchronizing calendar #" + calendar.id)
                 CalendarSyncManager(context, account, settings, extras, authority, syncResult, calendar, principal).use {
                     val outcome = it.performSync()
@@ -68,7 +69,7 @@ class CalendarsSyncAdapterService : SyncAdapterService() {
     }
 }
 
-internal fun updateLocalCalendars(context: Context, provider: ContentProviderClient, account: Account, settings: AccountSettings) {
+internal fun updateLocalCalendars(context: Context, provider: ContentProviderClient, account: Account, settings: AccountSettings): Set<String> {
     val remote = HashMap<String, CachedCollection>()
     val etebaseLocalCache = EtebaseLocalCache.getInstance(context, account.name)
     val collections: List<CachedCollection>
@@ -77,7 +78,8 @@ internal fun updateLocalCalendars(context: Context, provider: ContentProviderCli
             val etebase = EtebaseLocalCache.getEtebase(context, httpClient.okHttpClient, settings)
             val colMgr = etebase.collectionManager
 
-            collections = etebaseLocalCache.collectionList(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR)
+            collections = etebaseLocalCache.collectionList(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR) +
+                etebaseLocalCache.collectionList(colMgr, type = io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE)
         }
     }
 
@@ -93,7 +95,12 @@ internal fun updateLocalCalendars(context: Context, provider: ContentProviderCli
     for (calendar in local) {
         val url = calendar.name
         val collection = remote[url]
-        if (collection == null) {
+        if (collection == null && calendar.linked) {
+            // Access loss or disconnect is not a request to discard an unsent native edit.
+            calendar.update(ContentValues().apply {
+                put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_READ)
+            })
+        } else if (collection == null) {
             Logger.log.fine("Deleting obsolete local calendar")
             calendar.delete()
         } else {
@@ -111,4 +118,5 @@ internal fun updateLocalCalendars(context: Context, provider: ContentProviderCli
         Logger.log.info("Adding local calendar")
         LocalCalendar.create(account, provider, cachedCollection)
     }
+    return collections.mapTo(mutableSetOf()) { it.col.uid }
 }
