@@ -640,6 +640,8 @@ describe('NotesPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete note' }))
     // The confirm dialog is exposed to assistive technology: query it by role.
     const dialog = screen.getByRole('dialog', { name: 'Delete note?' })
+    // The dialog promises no erasure: the server keeps the note and its earlier versions, encrypted.
+    expect(within(dialog).getByText('"Doomed" will be deleted. This cannot be undone. The server keeps the note and its earlier versions, encrypted.')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete note' }))
 
     await vi.waitFor(() => expect(storeMock.noteState.deleteNote).toHaveBeenCalledWith('note-1'))

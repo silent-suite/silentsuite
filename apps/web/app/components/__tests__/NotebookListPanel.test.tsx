@@ -95,7 +95,8 @@ describe('NotebookListPanel', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete notebook' }))
 
     expect(screen.getByText('Delete notebook?')).toBeInTheDocument()
-    expect(screen.getByText(/"Personal" and the 2 notes in it will be permanently deleted/)).toBeInTheDocument()
+    // The dialog promises no erasure: the server keeps the notebook and its notes, encrypted.
+    expect(screen.getByText('"Personal" and the 2 notes in it will be deleted. This cannot be undone. The server keeps the notebook and its notes, encrypted.')).toBeInTheDocument()
     expect(mockEtebaseState.deleteCollection).not.toHaveBeenCalled()
 
     const dialog = screen.getByRole('dialog', { name: 'Delete notebook?' })
@@ -108,11 +109,24 @@ describe('NotebookListPanel', () => {
     renderWithIntl(<NotebookListPanel />)
     fireEvent.click(screen.getByLabelText('Open Work actions'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete notebook' }))
-    expect(screen.getByText(/"Work" and the 1 note in it/)).toBeInTheDocument()
+    expect(screen.getByText('"Work" and the 1 note in it will be deleted. This cannot be undone. The server keeps the notebook and its notes, encrypted.')).toBeInTheDocument()
 
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete notebook?' })).getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByText('Delete notebook?')).not.toBeInTheDocument()
     expect(mockEtebaseState.deleteCollection).not.toHaveBeenCalled()
+  })
+
+  it('says the server keeps an empty notebook, encrypted', () => {
+    const notes = mockNoteState.notes
+    mockNoteState.notes = []
+    try {
+      renderWithIntl(<NotebookListPanel />)
+      fireEvent.click(screen.getByLabelText('Open Personal actions'))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Delete notebook' }))
+      expect(screen.getByText('"Personal" is empty and will be deleted. This cannot be undone. The server keeps the notebook, encrypted.')).toBeInTheDocument()
+    } finally {
+      mockNoteState.notes = notes
+    }
   })
 
   it('says why a notebook delete was refused and that nothing was deleted (#1113 D1)', async () => {
@@ -153,7 +167,7 @@ describe('NotebookListPanel', () => {
     })]))
   })
 
-  it('shows the translated Cancel button in the notebook deletion dialog', () => {
+  it('shows the notebook deletion dialog in Italian, with the translated Cancel button', () => {
     render(
       <NextIntlClientProvider locale="it" messages={itMessages}>
         <NotebookListPanel />
@@ -163,6 +177,7 @@ describe('NotebookListPanel', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Elimina blocco appunti' }))
 
     const dialog = screen.getByRole('dialog', { name: 'Eliminare il blocco appunti?' })
+    expect(within(dialog).getByText('"Work" e la nota contenuta al suo interno verranno eliminati. Questa azione non può essere annullata. Il server conserva il blocco appunti e le sue note, crittografati.')).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Annulla' })).toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
   })
