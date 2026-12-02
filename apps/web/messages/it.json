@@ -239,7 +239,7 @@
     "kindProblem": "Problema",
     "kindFeature": "Richiesta di funzione",
     "summaryLabel": "Riepilogo",
-    "descriptionLabel": "Descrizione",
+    "descriptionLabel": "Descrizione (facoltativa)",
     "counter": "{count} / {max}",
     "emailLabel": "Email per la risposta (facoltativa)",
     "emailHint": "Solo se vuoi una risposta.",

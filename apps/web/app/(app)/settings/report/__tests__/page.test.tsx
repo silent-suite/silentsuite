@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import ReportProblemPage from '../page'
-import { formatDiagnostics } from '@/app/lib/problem-report'
+import { NO_DESCRIPTION, formatDiagnostics } from '@/app/lib/problem-report'
 
 const RELAY = 'https://relay.test/v1/reports'
 
@@ -49,7 +49,7 @@ function relayCalls() {
 
 function fillForm() {
   fireEvent.change(screen.getByLabelText('Summary'), { target: { value: 'Calendar does not load' } })
-  fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'It spins forever.\r\nSince today.' } })
+  fireEvent.change(screen.getByLabelText('Description (optional)'), { target: { value: 'It spins forever.\r\nSince today.' } })
 }
 
 async function previewText() {
@@ -215,7 +215,7 @@ describe('recent activity on the report form', () => {
     expect(JSON.parse(preview.textContent!)).toEqual(log)
     expect(screen.getByLabelText('Summary')).toHaveValue('Some lists could not be loaded')
     expect(screen.getByLabelText('Problem')).toBeChecked()
-    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Cannot load.' } })
+    fireEvent.change(screen.getByLabelText('Description (optional)'), { target: { value: 'Cannot load.' } })
   }
   it('uses one preview for Send, Copy and Email, including after an old relay rejects the field', async () => {
     await showReport()
@@ -252,6 +252,21 @@ describe('recent activity on the report form', () => {
     expect(await screen.findByText('Activity log cleared.')).toBeInTheDocument()
     expect(screen.getByLabelText('Include recent activity log (0 entries)')).toBeDisabled()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+  it('sends a guided report with the prefilled summary and no typed description', async () => {
+    renderWithIntl(<ReportProblemPage />)
+    await screen.findByLabelText('Activity log that will be included')
+    expect(screen.getByLabelText('Summary')).toHaveValue('Some lists could not be loaded')
+    expect(screen.getByLabelText('Description (optional)')).toHaveValue('')
+    const send = screen.getByRole('button', { name: 'Send' })
+    await waitFor(() => expect(send).toBeEnabled())
+    fireEvent.click(send)
+    await screen.findByRole('alert')
+    expect(relayCalls()).toHaveLength(1)
+    const body = JSON.parse(relayCalls()[0]![1]!.body as string)
+    expect(body).toMatchObject({ kind: 'problem', summary: 'Some lists could not be loaded', description: NO_DESCRIPTION, activity_log: log })
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(clipboard).toHaveBeenCalledWith(expect.stringContaining(`Description:\n${NO_DESCRIPTION}`))
   })
   it('keeps Send usable when device storage is unavailable', async () => {
     activity.access.mockRejectedValueOnce(new Error('denied'))

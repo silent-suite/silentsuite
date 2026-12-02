@@ -66,7 +66,7 @@ def test_initial_status_check_reports_partial_account_failure(monkeypatch):
 
 
 def test_radicale_runtime_is_pinned_to_the_server_adapter_contract():
-    assert version("Radicale") == "3.2.3"
+    assert version("Radicale") == "3.9.2"
 
 
 def test_optional_log_file_falls_back_without_disclosing_requested_path(tmp_path, monkeypatch, caplog):
