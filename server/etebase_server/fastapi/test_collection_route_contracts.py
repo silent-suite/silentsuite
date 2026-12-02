@@ -489,6 +489,30 @@ class CollectionRouteContractTests(TransactionTestCase):
         assert self.col_b.items.filter(uid=new_uid).exists()
         assert not self.col_a.items.filter(uid=new_uid).exists()
 
+    def test_transaction_rejects_second_insert_at_same_collection_stoken(self):
+        root_url = f"{COLLECTION_PREFIX}/{self.col_a.uid}/"
+        second_token = AuthToken.objects.create(user=self.alice).key
+        second_client = TestClient(_make_app())
+        first_read = self._get(root_url, self.alice_token)
+        second_read = second_client.get(root_url, headers=self._headers(second_token))
+        assert first_read.status_code == second_read.status_code == 200
+        stoken = msgpack_decode(first_read.content)["stoken"]
+        assert stoken and msgpack_decode(second_read.content)["stoken"] == stoken
+
+        url = f"{root_url}item/transaction/?stoken={stoken}"
+        first_uid = _uid("item-stoken-first")
+        second_uid = _uid("item-stoken-second")
+        first_write = self._post(url, self.alice_token, self._batch_body(first_uid, _uid("rev-stoken-first")))
+        assert first_write.status_code == 200, first_write.content
+        second_write = second_client.post(
+            url,
+            content=msgpack_encode(self._batch_body(second_uid, _uid("rev-stoken-second"))),
+            headers=self._headers(second_token),
+        )
+        assert second_write.status_code == 409, second_write.content
+        assert msgpack_decode(second_write.content)["code"] == "stale_stoken"
+        assert list(self.col_a.items.filter(uid__in=[first_uid, second_uid]).values_list("uid", flat=True)) == [first_uid]
+
     # --- item_router: Depends(get_collection) from the router prefix --------
 
     def test_chunk_upload_and_download_are_scoped_to_the_prefix_collection(self):

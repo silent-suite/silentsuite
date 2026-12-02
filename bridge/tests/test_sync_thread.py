@@ -349,6 +349,8 @@ def _run_one_failed_generation(mock_status, mock_etesync_ctx, error):
         assert t.wait_for_generation(generation, timeout=2) is True
         status = t.generation_status(generation)
         assert status["state"] == "failed"
+        mock_etesync.sync.assert_called_once_with()
+        mock_etesync.etebase.fetch_token.assert_not_called()
         assert mock_status.call_args.args == ("error",)
         assert mock_status.call_args.kwargs["account"] == "user@test.com"
         return status["error_code"], mock_status.call_args.kwargs["error"]
@@ -389,6 +391,7 @@ class TestSyncAuthRefusal:
             (etebase_python.Error("You do not have permission to perform this action."), "Error"),
             (etebase_python.Error("Wrong password for user."), "Error"),
             (etebase_python.Error("Temporary server error"), "Error"),
+            (etebase_python.Error("Invalid stoken."), "Error"),
             (etebase_python.Error("invalid token."), "Error"),
             (RuntimeError("Invalid token."), "RuntimeError"),
             (ConnectionError("Unauthorized"), "ConnectionError"),

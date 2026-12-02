@@ -1042,6 +1042,8 @@ def test_same_cache_path_reuses_one_database_proxy_object(tmp_path):
     first.username = "first@example.com"
     first._init_db(str(db_path))
     first_database = first._database
+    with first_database.connection_context():
+        assert {"externaldavalias", "externaldavsubmission", "externaldavtoken"} <= set(first_database.get_tables())
 
     second = Etebase.__new__(Etebase)
     second.username = "second@example.com"
@@ -1294,11 +1296,12 @@ def test_v1_cache_is_migrated_additively_without_bumping_legacy_version(tmp_path
         [LegacyConfig, LegacyUser, LegacyCollection, LegacyItem, LegacyHref]
     )
     LegacyConfig.create(db_version=1)
-    legacy_user = LegacyUser.create(username="legacy@example.com")
+    legacy_user = LegacyUser.create(username="legacy@example.com", stoken="native-only-cursor")
     legacy_collection = LegacyCollection.create(
         local_user=legacy_user,
         uid="contacts",
         eb_col=b"legacy-collection",
+        local_stoken="contacts-cursor",
     )
     legacy_item = LegacyItem.create(
         collection=legacy_collection,
@@ -1314,19 +1317,29 @@ def test_v1_cache_is_migrated_additively_without_bumping_legacy_version(tmp_path
 
     migrated_collection = CollectionEntity.get(uid="contacts")
     migrated_item = ItemEntity.get(uid="contact-1")
+    assert etebase.user.stoken is None
+    assert migrated_collection.local_stoken == "contacts-cursor"
+    assert migrated_collection.eb_col == b"legacy-collection"
+    assert migrated_item.eb_item == b"legacy-item"
     assert migrated_collection.dav_revision == 0
     assert migrated_item.remote_uid is None
     assert HrefMapper.get_by_id(migrated_item.id).href == "contact-1.vcf"
     assert models.Config.get().db_version == 1
     assert {
         migration.name for migration in models.SchemaMigration.select()
-    } == {"dav-revision-v1", "dav-revision-chain-v3"}
-    assert "davrevision" in etebase._database.get_tables()
+    } == {"dav-revision-v1", "dav-revision-chain-v3", "external-calendar-list-v1"}
+    assert {"davrevision", "externaldavalias", "externaldavsubmission", "externaldavtoken"} <= set(
+        etebase._database.get_tables()
+    )
     unresolved_columns = {
         column.name
         for column in etebase._database.get_columns("davunresolveditem")
     }
     assert {"reason", "local_item_id"} <= unresolved_columns
+    User.update(stoken="expanded-list-cursor").where(User.id == etebase.user.id).execute()
+    etebase._database.close()
+    etebase._init_db(str(cache_path))
+    assert etebase.user.stoken == "expanded-list-cursor"
 
 
 def test_revision_ledger_activation_rolls_back_marker_when_token_deletion_fails(

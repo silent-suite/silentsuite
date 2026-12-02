@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest'
 import { useSyncStore } from '../use-sync-store'
 import { getPendingCount, getStaleEntries, remove, replay } from '@/app/lib/offline-queue'
 import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { bindNoteContactLinkSync } from '@/app/lib/note-contact-links/trigger'
 import { useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 
 const activityOutcome = vi.hoisted(() => vi.fn())
@@ -169,6 +170,22 @@ describe('useSyncStore', () => {
     expect(useSyncStore.getState().lastSyncedAt).toBeInstanceOf(Date)
     expect(preferencesSyncMock.loadFromRemote).toHaveBeenCalledTimes(1)
     expect(preferencesSyncMock.pushNow).not.toHaveBeenCalled()
+  })
+
+  it.each(['manual sync', 'online recovery'])('requests private link discovery after %s', async (trigger) => {
+    const refresh = vi.fn()
+    onTestFinished(bindNoteContactLinkSync({ refresh, reset: vi.fn(), moved: vi.fn() }))
+    if (trigger === 'manual sync') {
+      useSyncStore.getState().simulateSyncCycle()
+    } else {
+      onTestFinished(useSyncStore.getState().initializeSync())
+      await flushPromises()
+      useSyncStore.getState().setOnline(false)
+      window.dispatchEvent(new Event('online'))
+      expect(useSyncStore.getState().isOnline).toBe(true)
+      await vi.waitFor(() => expect(etebaseMock.state.reconcileCollections).toHaveBeenCalled())
+    }
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledExactlyOnceWith(getAccountEpoch()))
   })
 
   it('keeps a failed engine poll visible after successful full domain refreshes', async () => {
