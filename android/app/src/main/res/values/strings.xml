@@ -693,6 +693,10 @@
     <string name="web_settings_open_subscription">Open the hosted subscription page in your browser for %1$s?</string>
     <string name="web_settings_integration_permissions">Review Android permissions for %1$s?</string>
     <string name="web_settings_tasks_permissions">Tasks permissions</string>
+    <string name="web_settings_sync_both">Show this type in the app and sync it to Android?</string>
+    <string name="web_settings_sync_android_only">Choose “Only sync to Android” for this type?</string>
+    <string name="web_settings_sync_web_only">Stop syncing this type to Android? Existing Android copies stay on this device and stop updating.</string>
+    <string name="web_settings_sync_calendar_web_only">Stop syncing calendars to Android? Existing copies stay on this device and stop updating. Previously scheduled reminders may still fire, and widgets stop updating for this account.</string>
     <string name="web_settings_proxy_endpoint">Use %1$s, port %2$d, for native Android connections?</string>
     <string name="web_settings_proxy_endpoint_disabled">Save %1$s, port %2$d, and leave the Android proxy override off?</string>
     <string name="web_settings_disable_verbose_logging">Turn off verbose logging?</string>

@@ -6,7 +6,6 @@ import android.Manifest
 import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.ActivityNotFoundException
-import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -27,6 +26,7 @@ import io.silentsuite.sync.R
 import io.silentsuite.sync.billing.BillingManager
 import io.silentsuite.sync.notes.NotesNetworkPolicy
 import io.silentsuite.sync.notes.edit.PendingNotesStore
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.ui.AccountActivity
 import io.silentsuite.sync.ui.AppSettingsActivity
 import io.silentsuite.sync.ui.DebugInfoActivity
@@ -131,8 +131,36 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                             .addCategory(Intent.CATEGORY_BROWSABLE))
                     }
                 WebSettingsProtocol.Operation.setUseWebHome, // D persists explicit home choice.
-                WebSettingsProtocol.Operation.beginNotesHandoff, WebSettingsProtocol.Operation.settleWebNotesHandoff, // E.
-                WebSettingsProtocol.Operation.setSystemSync -> unavailable() // C.
+                WebSettingsProtocol.Operation.beginNotesHandoff, WebSettingsProtocol.Operation.settleWebNotesHandoff -> unavailable() // E.
+                WebSettingsProtocol.Operation.setSystemSync -> {
+                    val type = SystemSyncPolicy.Type.entries.single { it.name.lowercase() == request.string("type") }
+                    val mode = SystemSyncPolicy.Mode.entries.single { it.wireName() == request.string("mode") }
+                    val service = when (type) {
+                        SystemSyncPolicy.Type.CALENDAR -> R.string.settings_caldav
+                        SystemSyncPolicy.Type.CONTACTS -> R.string.settings_carddav
+                        SystemSyncPolicy.Type.TASKS -> R.string.settings_taskdav
+                    }
+                    val explanation = when (mode) {
+                        SystemSyncPolicy.Mode.BOTH -> R.string.web_settings_sync_both
+                        SystemSyncPolicy.Mode.ANDROID_ONLY -> R.string.web_settings_sync_android_only
+                        SystemSyncPolicy.Mode.WEB_ONLY -> if (type == SystemSyncPolicy.Type.CALENDAR)
+                            R.string.web_settings_sync_calendar_web_only else R.string.web_settings_sync_web_only
+                    }
+                    confirm(service, activity.getString(R.string.web_settings_account_scope, row.name) +
+                        "\n\n" + activity.getString(explanation)) {
+                        val policy = SystemSyncPolicy(activity)
+                        when (policy.setMode(account, row.creationId, type, mode)) {
+                            SystemSyncPolicy.Result.APPLIED -> true
+                            SystemSyncPolicy.Result.WAITING -> {
+                                // An earlier pause can prevent recording the requested mode.
+                                // Reply successfully only if the web readback can show that choice.
+                                val stored = policy.read(account, row.creationId)
+                                stored != null && stored.readable && stored.types[type]?.mode == mode
+                            }
+                            SystemSyncPolicy.Result.UNAVAILABLE, SystemSyncPolicy.Result.STALE -> false
+                        }
+                    }
+                }
                 WebSettingsProtocol.Operation.reviewWebAppData ->
                     done(open(AppSettingsActivity.newIntent(activity, account, row.creationId, SettingsCategory.ACCOUNT)))
                 WebSettingsProtocol.Operation.setNotesEnabled ->
@@ -316,6 +344,12 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
     private fun WebSettingsProtocol.Request.notesNetwork() =
         if (string("policy") == "wifiOnly") NotesNetworkPolicy.Allowed.WIFI_ONLY else NotesNetworkPolicy.Allowed.ANY_NETWORK
 
+    private fun SystemSyncPolicy.Mode.wireName() = when (this) {
+        SystemSyncPolicy.Mode.BOTH -> "both"
+        SystemSyncPolicy.Mode.ANDROID_ONLY -> "androidOnly"
+        SystemSyncPolicy.Mode.WEB_ONLY -> "webOnly"
+    }
+
     private fun deviceSnapshot(prefs: AppPreferences) = JSONObject()
         .put("preferTasksOrg", prefs.preferTasksOrg)
         .put("notificationsAllowed", NotificationManagerCompat.from(activity).areNotificationsEnabled())
@@ -336,23 +370,20 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
         val records = checkNotNull(WebCalendar.get().records())
         val settings = AccountSettings(activity, account)
         val integrations = integrations()
+        val sync = checkNotNull(SystemSyncPolicy(activity).read(account, row.creationId))
         val notes = AccountSettings.notesNetworkSettings(manager, account)
         fun NotesNetworkPolicy.Allowed.wire() = if (this == NotesNetworkPolicy.Allowed.WIFI_ONLY) "wifiOnly" else "any"
         val states = JSONObject()
-        integrations.forEach { (type, integration) ->
-            val canSync = integration != null && ContentResolver.getIsSyncable(account, integration.authority) > 0
-            val allowed = integration != null && integration.permissions.all {
-                activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
-            }
-            states.put(type, JSONObject().put("mode", "both")
+        sync.types.forEach { (type, state) ->
+            states.put(type.name.lowercase(), JSONObject().put("mode", state.mode.wireName())
                 .put("availability", when {
-                    integration == null -> "unavailable"
-                    !allowed -> "permissionRequired"
-                    !canSync -> "waiting"
+                    state.waiting -> "waiting"
+                    !state.mode.allowsAndroid || !state.providerAvailable -> "unavailable"
+                    !state.permissionGranted -> "permissionRequired"
+                    !state.manual -> "waiting"
                     else -> "ready"
                 })
-                .put("automatic", canSync && allowed && ContentResolver.getMasterSyncAutomatically() &&
-                    ContentResolver.getSyncAutomatically(account, checkNotNull(integration).authority)))
+                .put("automatic", state.automatic))
         }
         val interval = integrations.values.filterNotNull()
             .firstNotNullOfOrNull { settings.getSyncInterval(it.authority) }

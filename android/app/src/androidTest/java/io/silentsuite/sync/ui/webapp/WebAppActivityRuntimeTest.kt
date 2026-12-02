@@ -20,6 +20,7 @@ import android.net.http.SslCertificate
 import android.net.http.SslError
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.CalendarContract
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.view.View
@@ -55,6 +56,7 @@ import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.R
 import io.silentsuite.sync.notes.edit.PendingNotesStore
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.ui.AccountActivity
 import io.silentsuite.sync.ui.ActiveAccountManager
 import io.silentsuite.sync.ui.AndroidCurrentAccountSignOut
@@ -96,6 +98,7 @@ import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -258,7 +261,7 @@ class WebAppActivityRuntimeTest {
             assertEquals("invalid", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":"true"}""").getString("error"))
             assertEquals("invalid", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true,"account":"sibling"}""").getString("error"))
             assertEquals("invalid", settingsCommand(scenario, "openArbitraryIntent").getString("error"))
-            assertEquals("unavailable", settingsCommand(scenario, "setSystemSync", """{"type":"calendar","mode":"webOnly"}""").getString("error"))
+            assertSystemSyncModeReadback(scenario, account, sibling)
             assertFalse(AccountSettings.birthdaysEnabled(manager, account))
             assertTrue(settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getBoolean("ok"))
             assertTrue(settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getBoolean("birthdaysEnabled"))
@@ -272,6 +275,55 @@ class WebAppActivityRuntimeTest {
             assertEquals("unavailable", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":false}""").getString("error"))
             assertTrue(AccountSettings.birthdaysEnabled(manager, account))
         }
+    }
+
+    private fun assertSystemSyncModeReadback(scenario: ActivityScenario<WebAppActivity>, account: Account, sibling: Account) {
+        fun calendar() = settingsCommand(scenario, "readAccountSettings").getJSONObject("result")
+            .getJSONObject("integrations").getJSONObject("calendar")
+        fun set(mode: String, confirm: Boolean = true): JSONObject {
+            val id = postSettings(scenario, "setSystemSync", """{"type":"calendar","mode":"$mode"}""")
+            onView(withId(if (confirm) android.R.id.button1 else android.R.id.button2))
+                .inRoot(isDialog()).perform(click())
+            return awaitSettingsReply(scenario, id)
+        }
+
+        assertEquals("both", calendar().getString("mode"))
+        assertEquals("cancelled", set("webOnly", confirm = false).getString("error"))
+        assertEquals("both", calendar().getString("mode"))
+        val policy = SystemSyncPolicy(context)
+        val entered = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val heldRun = FutureTask<Unit> {
+            check(policy.begin(account, CalendarContract.AUTHORITY, Bundle()))
+            try {
+                entered.countDown()
+                check(finish.await(45, TimeUnit.SECONDS))
+            } finally {
+                SystemSyncPolicy.end()
+            }
+        }
+        val thread = Thread(heldRun, "settings-channel-held-calendar")
+        thread.start()
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            // The first WAITING persisted the pause. The client can re-read the new mode.
+            assertTrue(set("webOnly").getBoolean("ok"))
+            val paused = calendar()
+            assertEquals("webOnly", paused.getString("mode"))
+            assertEquals("waiting", paused.getString("availability"))
+            assertFalse(paused.getBoolean("automatic"))
+            // This WAITING precedes any write of the re-enable choice.
+            assertEquals("failed", set("androidOnly").getString("error"))
+            assertEquals("webOnly", calendar().getString("mode"))
+        } finally {
+            finish.countDown()
+            heldRun.get(10, TimeUnit.SECONDS)
+            thread.join(10_000)
+        }
+        assertTrue(set("androidOnly").getBoolean("ok"))
+        assertEquals("androidOnly", calendar().getString("mode"))
+        val other = requireNotNull(policy.read(sibling, identity(sibling).creationId))
+        assertEquals(SystemSyncPolicy.Mode.BOTH, other.types.getValue(SystemSyncPolicy.Type.CALENDAR).mode)
     }
 
     @Test
