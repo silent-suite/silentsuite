@@ -382,8 +382,9 @@ def test_auth_post_does_not_distinguish_unknown_account_from_wrong_password():
     assert login.called
 
 
-def test_auth_success_redirect_does_not_include_email_query():
+def test_auth_post_completes_without_another_browser_request():
     server, thread = _serve_one_auth_request()
+    server.auth_complete = threading.Event()
     etebase = MagicMock()
     etebase.save.return_value = "stored-session"
     try:
@@ -405,7 +406,11 @@ def test_auth_success_redirect_does_not_include_email_query():
         thread.join(timeout=5)
 
     assert status == 200
-    assert payload == {"success": True, "redirect": "/success", "davPassword": "generated-dav-password"}
+    assert payload["success"] is True
+    assert payload["davPassword"] == "generated-dav-password"
+    assert "Login successful" in payload["setupPage"]
+    assert "generated-dav-password" not in payload["setupPage"]
+    assert server.auth_complete.is_set()
     store.assert_called_once_with("alice@example.com", "stored-session", "https://server.silentsuite.io")
 
 

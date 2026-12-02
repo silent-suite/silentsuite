@@ -295,6 +295,11 @@ AUTH_PAGE_HTML = """<!DOCTYPE html>
                 const result = await resp.json();
                 if (result.success) {
                     form.reset();
+                    // The callback listener can close as soon as this response arrives.
+                    const showSetup = () => {
+                        const page = new Blob([result.setupPage], {type: 'text/html;charset=utf-8'});
+                        window.location.replace(URL.createObjectURL(page));
+                    };
                     if (result.davPassword) {
                         form.style.display = 'none';
                         spinner.style.display = 'none';
@@ -302,10 +307,10 @@ AUTH_PAGE_HTML = """<!DOCTYPE html>
                         document.getElementById('davPasswordResult').hidden = false;
                         document.getElementById('finishLogin').addEventListener('click', () => {
                             document.getElementById('davPassword').textContent = '';
-                            window.location.replace(result.redirect);
+                            showSetup();
                         }, { once: true });
                     } else {
-                        window.location.href = result.redirect;
+                        showSetup();
                     }
                 } else {
                     errorDiv.textContent = result.error;
@@ -730,78 +735,79 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             if not email:
                 self.send_error(404)
                 return
-            # Use the registry's bound listeners for the DAV URL, preferring
-            # loopback and falling back to a bound remote literal. Only before
-            # serving has been attempted do we fall back to the configured
-            # listener; after serving with no usable bound listener we show
-            # an explicit unavailable note instead of a fabricated address.
+            page = self._success_page(email)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(page.encode())
+
+        else:
+            self.send_error(404)
+
+    def _success_page(self, email):
+        # Use the registry's bound listeners for the DAV URL, preferring
+        # loopback and falling back to a bound remote literal. Only before
+        # serving has been attempted do we fall back to the configured
+        # listener; after serving with no usable bound listener we show
+        # an explicit unavailable note instead of a fabricated address.
+        from .radicale.server import get_registry
+
+        registry = get_registry()
+        base = registry.dav_base_url(config.SSL_ENABLED)
+        if base is not None:
+            bridge_url = f"{base}/{email}/"
+        elif registry.is_started or registry.is_stopped:
+            bridge_url = "DAV URL unavailable: no usable listener is bound."
+        else:
+            base = config.local_base_url()
+            bridge_url = f"{base}/{email}/"
+        if config.is_dashboard_enabled():
             from .radicale.server import get_registry
 
             registry = get_registry()
-            base = registry.dav_base_url(config.SSL_ENABLED)
-            if base is not None:
-                bridge_url = f"{base}/{email}/"
+            registry_url = registry.dashboard_url(config.SSL_ENABLED)
+            if registry_url is not None:
+                dashboard_url = registry_url
+                dashboard_bookmark = (
+                    '<div class="bookmark-box">&#11088; Bookmark '
+                    f'<a href="{html_mod.escape(dashboard_url)}">{html_mod.escape(dashboard_url)}</a> '
+                    "to find these details later</div>"
+                )
             elif registry.is_started or registry.is_stopped:
-                bridge_url = "DAV URL unavailable: no usable listener is bound."
-            else:
-                base = config.local_base_url()
-                bridge_url = f"{base}/{email}/"
-            if config.is_dashboard_enabled():
-                from .radicale.server import get_registry
-
-                registry = get_registry()
-                registry_url = registry.dashboard_url(config.SSL_ENABLED)
-                if registry_url is not None:
-                    dashboard_url = registry_url
-                    dashboard_bookmark = (
-                        '<div class="bookmark-box">&#11088; Bookmark '
-                        f'<a href="{html_mod.escape(dashboard_url)}">{html_mod.escape(dashboard_url)}</a> '
-                        "to find these details later</div>"
-                    )
-                elif registry.is_started or registry.is_stopped:
-                    # Serving was attempted but no loopback bound — do not
-                    # advertise an unbound requested URL.
-                    dashboard_url = ""
-                    dashboard_bookmark = (
-                        '<div class="bookmark-box">'
-                        "Dashboard is not configured or not bound on a loopback listener."
-                        "</div>"
-                    )
-                else:
-                    requested = config.requested_dashboard_listener()
-                    dashboard_url = (
-                        config.listener_base_url(requested["host"], requested["port"]) + "/"
-                        if requested
-                        else f"{config.local_base_url()}/"
-                    )
-                    dashboard_bookmark = (
-                        '<div class="bookmark-box">&#11088; Bookmark '
-                        f'<a href="{html_mod.escape(dashboard_url)}">{html_mod.escape(dashboard_url)}</a> '
-                        "to find these details later</div>"
-                    )
-            else:
+                # Serving was attempted but no loopback bound — do not
+                # advertise an unbound requested URL.
                 dashboard_url = ""
                 dashboard_bookmark = (
                     '<div class="bookmark-box">'
                     "Dashboard is not configured or not bound on a loopback listener."
                     "</div>"
                 )
-
-            page = SUCCESS_PAGE_HTML
-            page = page.replace("USER_EMAIL", html_mod.escape(email))
-            page = page.replace("BRIDGE_URL", html_mod.escape(bridge_url))
-            page = page.replace("DASHBOARD_URL", html_mod.escape(dashboard_url))
-            page = page.replace("DASHBOARD_BOOKMARK", dashboard_bookmark)
-
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(page.encode())
-
-            # Signal auth complete after a short delay to ensure page renders
-            threading.Timer(1.0, self._signal_complete).start()
+            else:
+                requested = config.requested_dashboard_listener()
+                dashboard_url = (
+                    config.listener_base_url(requested["host"], requested["port"]) + "/"
+                    if requested
+                    else f"{config.local_base_url()}/"
+                )
+                dashboard_bookmark = (
+                    '<div class="bookmark-box">&#11088; Bookmark '
+                    f'<a href="{html_mod.escape(dashboard_url)}">{html_mod.escape(dashboard_url)}</a> '
+                    "to find these details later</div>"
+                )
         else:
-            self.send_error(404)
+            dashboard_url = ""
+            dashboard_bookmark = (
+                '<div class="bookmark-box">'
+                "Dashboard is not configured or not bound on a loopback listener."
+                "</div>"
+            )
+
+        page = SUCCESS_PAGE_HTML
+        page = page.replace("USER_EMAIL", html_mod.escape(email))
+        page = page.replace("BRIDGE_URL", html_mod.escape(bridge_url))
+        page = page.replace("DASHBOARD_URL", html_mod.escape(dashboard_url))
+        page = page.replace("DASHBOARD_BOOKMARK", dashboard_bookmark)
+        return page
 
     def do_POST(self):
         if not self._trusted_request(state_changing=True):
@@ -865,14 +871,13 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             self.server.authenticated_email = result.username
             self.server.authenticated_server_url = result.server_url
 
-            redirect_url = "/success"
-            response = {
-                "success": True,
-                "redirect": redirect_url,
-            }
-            if result.dav_password is not None:
-                response["davPassword"] = result.dav_password
-            self._json_response(200, response)
+            try:
+                response = {"success": True, "setupPage": self._success_page(result.username)}
+                if result.dav_password is not None:
+                    response["davPassword"] = result.dav_password
+                self._json_response(200, response)
+            finally:
+                self._signal_complete()
         else:
             self.send_error(404)
 
@@ -965,6 +970,7 @@ def browser_login(running_bridge=False):
         return None
     finally:
         server.shutdown()
+        server.server_close()
 
     email = server.authenticated_email
     if email:
