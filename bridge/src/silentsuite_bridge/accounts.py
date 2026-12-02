@@ -184,7 +184,7 @@ def store_authenticated_account(
         if existed:
             stop_sync_thread(normalized)
         with CREDENTIALS_LOCK:
-            _reload_credentials(creds)
+            # save() compares this edit with the snapshot used for the server check.
             creds.set_etebase(normalized, stored_session, server_url)
             dav_password = None
             if not creds.has_dedicated_dav_password(normalized):
@@ -253,8 +253,6 @@ def logout_account(
         forget_account_status(normalized)
 
         with CREDENTIALS_LOCK:
-            _reload_credentials(creds)
-            existed = normalized in creds.list_users()
             if existed:
                 creds.delete(normalized)
             if cache_cleanup_pending:

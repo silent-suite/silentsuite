@@ -11,12 +11,21 @@ import logging
 import os
 import tempfile
 import threading
+from copy import deepcopy
 from functools import wraps
 
 from .. import config
 
 logger = logging.getLogger("silentsuite-bridge.creds")
 CREDENTIALS_LOCK = threading.RLock()
+
+
+class CredentialsConflictError(OSError):
+    """Another writer changed the same account."""
+
+
+class InvalidCredentialsError(OSError):
+    """The credentials file cannot be read as a credential document."""
 
 
 def credentials_locked(function):
@@ -32,46 +41,117 @@ class Credentials:
     """JSON-based credential store for Etebase sessions."""
 
     def __init__(self, filename=None):
-        self.filename = filename or config.CREDS_FILE
-        self.last_mtime = 0
+        self.filename = os.path.abspath(filename or config.CREDS_FILE)
+        self._identity = None
         self.content = {"users": {}}
+        self._baseline = deepcopy(self.content)
         self.load()
 
+    @staticmethod
+    def _file_identity(stat):
+        return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+    def _read(self):
+        try:
+            with open(self.filename, encoding="utf-8") as stream:
+                identity = self._file_identity(os.fstat(stream.fileno()))
+                content = json.load(stream)
+        except FileNotFoundError:
+            return {"users": {}}, None
+        except ValueError:
+            raise InvalidCredentialsError("Invalid bridge credentials file") from None
+
+        users = content.get("users", {}) if isinstance(content, dict) else None
+        pending = content.get("pendingCacheCleanup", []) if isinstance(content, dict) else None
+        if (
+            not isinstance(users, dict)
+            or not all(isinstance(entry, dict) for entry in users.values())
+            or not isinstance(pending, list)
+            or not all(isinstance(user, str) for user in pending)
+        ):
+            raise InvalidCredentialsError("Invalid bridge credentials file")
+        return content, identity
+
+    def _set_snapshot(self, content, identity):
+        self.content = content
+        self._baseline = deepcopy(content)
+        self._identity = identity
+
     def load(self):
-        """Load credentials from disk if the file has been modified."""
-        if os.path.exists(self.filename):
-            mtime = os.path.getmtime(self.filename)
-            if mtime != self.last_mtime:
-                with open(self.filename, "r") as f:
-                    try:
-                        self.content = json.load(f)
-                    except json.JSONDecodeError:
-                        logger.warning(
-                            "Corrupted credentials file; resetting",
-                        )
-                        self.content = {"users": {}}
-            self.last_mtime = mtime
+        """Reload after an atomic replacement or removal."""
+        try:
+            identity = self._file_identity(os.stat(self.filename))
+        except FileNotFoundError:
+            identity = None
+        if identity != self._identity:
+            try:
+                self._set_snapshot(*self._read())
+            except InvalidCredentialsError:
+                logger.warning("Invalid bridge credentials file; accounts are unavailable")
+                self._set_snapshot({"users": {}}, identity)
 
     def save(self):
-        """Persist credentials to disk atomically."""
+        """Merge independent account changes and refuse stale same-account writes."""
         directory = os.path.dirname(self.filename)
-        if directory and not os.path.exists(directory):
-            os.makedirs(directory, mode=0o700)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        with config.exclusive_profile_file_lock(
+            self.filename, CredentialsConflictError("Bridge credentials are busy; retry the operation")
+        ):
+            current, _ = self._read()
+            self._merge_accounts(current)
+            self._write(current, directory)
+            self._set_snapshot(current, self._file_identity(os.stat(self.filename)))
 
+    def _merge_accounts(self, current):
+        before = self._baseline.get("users", {})
+        edited = self.content.get("users", {})
+        existing = current.setdefault("users", {})
+        before_pending = set(self._baseline.get("pendingCacheCleanup", []))
+        edited_pending = set(self.list_cache_cleanups())
+        existing_pending = current.get("pendingCacheCleanup", [])
+        touched = dict.fromkeys((*edited, *before, *self.list_cache_cleanups(), *before_pending))
+        for username in touched:
+            dirty = before.get(username) != edited.get(username)
+            cleanup_changed = (username in before_pending) != (username in edited_pending)
+            if not (dirty or cleanup_changed):
+                continue
+            if (
+                before.get(username) != existing.get(username)
+                or (username in before_pending) != (username in existing_pending)
+            ):
+                raise CredentialsConflictError("Bridge account changed in another process; retry the operation")
+            if dirty:
+                if username in edited:
+                    existing[username] = edited[username]
+                else:
+                    existing.pop(username, None)
+            if cleanup_changed:
+                if username in edited_pending:
+                    existing_pending.append(username)
+                else:
+                    existing_pending.remove(username)
+                current["pendingCacheCleanup"] = existing_pending
+
+    def _write(self, content, directory):
         fd, tmp_path = tempfile.mkstemp(dir=directory or ".", suffix=".tmp")
         try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(self.content, f)
-            # Restrict file permissions (not effective on Windows)
-            try:
-                os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
-            # os.replace overwrites an existing file on Windows too; os.rename does not.
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(content, f)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp_path, self.filename)
         except BaseException:
-            os.unlink(tmp_path)
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
             raise
+        try:
+            config._fsync_directory(directory)
+        except OSError:
+            # The replacement is already visible, so callers must see it as
+            # committed even if the filesystem cannot confirm durability.
+            logger.warning("Could not sync the credentials directory")
 
     def get_server_url(self, username):
         """Get the Etebase server URL for a user."""

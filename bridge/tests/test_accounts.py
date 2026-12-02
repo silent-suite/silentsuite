@@ -13,7 +13,7 @@ from silentsuite_bridge.local_cache.models import (
     User,
 )
 from silentsuite_bridge.radicale.auth import Auth
-from silentsuite_bridge.radicale.creds import Credentials
+from silentsuite_bridge.radicale.creds import Credentials, CredentialsConflictError
 
 
 
@@ -81,6 +81,22 @@ def test_store_authenticated_account_reauth_updates_one_account(tmp_path, monkey
     assert result.dav_password is None
     assert stopped == ["alice@example.com"]
     assert forgotten == ["alice@example.com"]
+
+
+def test_reauth_preserves_a_concurrent_logout(tmp_path, monkeypatch):
+    _configure_creds(tmp_path, monkeypatch)
+    user = "alice@example.com"
+    accounts.store_authenticated_account(user, "original")
+
+    def sign_out_in_other_process(_username):
+        other = Credentials()
+        other.delete(user)
+        other.save()
+
+    monkeypatch.setattr(accounts, "stop_sync_thread", sign_out_in_other_process)
+    with pytest.raises(CredentialsConflictError):
+        accounts.store_authenticated_account(user, "replacement")
+    assert Credentials().get_etebase(user) is None
 
 
 def test_reauth_hashes_replacement_before_invalidating_old_session(tmp_path, monkeypatch):
