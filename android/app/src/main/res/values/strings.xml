@@ -688,6 +688,15 @@
     <string name="settings_privacy_local_summary">Global preferences stay on this device. Sync schedule, Wi-Fi restrictions, setup state, and session data remain scoped to the selected Android account.</string>
     <string name="settings_invalid_proxy_host">Enter a valid proxy host</string>
     <string name="settings_invalid_proxy_port">Enter a proxy port from 1 to 65535</string>
+    <string name="web_settings_device_scope">This changes Android settings for all accounts on this device.</string>
+    <string name="web_settings_account_scope">Android account: %1$s</string>
+    <string name="web_settings_open_subscription">Open the hosted subscription page in your browser for %1$s?</string>
+    <string name="web_settings_integration_permissions">Review Android permissions for %1$s?</string>
+    <string name="web_settings_tasks_permissions">Tasks permissions</string>
+    <string name="web_settings_proxy_endpoint">Use %1$s, port %2$d, for native Android connections?</string>
+    <string name="web_settings_proxy_endpoint_disabled">Save %1$s, port %2$d, and leave the Android proxy override off?</string>
+    <string name="web_settings_disable_verbose_logging">Turn off verbose logging?</string>
+    <string name="web_settings_disable_widgets">Hide this account’s calendars from Android home screen widgets?</string>
 
     <!-- Notes (experimental, per-account opt-in) -->
     <string name="settings_notes">Notes</string>

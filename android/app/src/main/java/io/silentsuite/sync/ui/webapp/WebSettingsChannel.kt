@@ -1,0 +1,191 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+package io.silentsuite.sync.ui.webapp
+
+import android.net.Uri
+import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import io.silentsuite.sync.BuildConfig
+import io.silentsuite.sync.ui.ExactAccountIdentity
+import io.silentsuite.sync.ui.webapp.WebSettingsProtocol.Error
+import io.silentsuite.sync.ui.webapp.WebSettingsProtocol.Operation
+import org.json.JSONObject
+import java.io.InputStream
+import java.io.SequenceInputStream
+import java.net.URI
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * One listener for one internal WebView. An Android-issued marker in the actual main-frame
+ * HTML response ties commit callbacks to an asset response, even when two loads use the same URL.
+ */
+internal class WebSettingsChannel(
+    private val view: WebView,
+    private val bundle: WebAppBundle,
+    private val row: ExactAccountIdentity,
+    private val currentRow: () -> Boolean,
+    private val actions: WebSettingsActions,
+) {
+    private data class Proof(val load: Long, val path: String, val marker: String)
+
+    // Resource interception is on a background thread. Invalidate admission as soon as a
+    // main-frame load reaches it, without waiting for the UI-thread navigation callback.
+    private val loads = AtomicLong()
+    private val served = AtomicReference<Proof?>()
+    private var navigation = 0L
+    private var candidate: Proof? = null
+    private var committed: Proof? = null
+    private var resumed = false
+    private var closed = false
+
+    fun register() {
+        WebViewCompat.addWebMessageListener(view, WebSettingsProtocol.BRIDGE, setOf(bundle.originUrl)) {
+                sender, message, origin, mainFrame, reply ->
+            if (sender === view && mainFrame && exactOrigin(origin) && message.type == WebMessageCompat.TYPE_STRING)
+                receive(message.data, reply)
+        }
+    }
+
+    /** Called for every main-frame request before the request policy decides its disposition. */
+    fun startMainRequest(): Long = loads.incrementAndGet()
+
+    /** Called only after opening a manifest-selected HTML asset successfully. */
+    fun markAssetResponse(load: Long, path: String, stream: InputStream): InputStream {
+        if (path !in protectedPaths || path == bundle.notFoundPath) return stream
+        val proof = Proof(load, path, "android-settings-${UUID.randomUUID()}")
+        served.updateAndGet { previous -> if (previous == null || previous.load < load) proof else previous }
+        // A leading HTML comment preserves the doctype and leaves all hashed scripts unchanged.
+        return SequenceInputStream("<!--${proof.marker}-->".byteInputStream(), stream)
+    }
+
+    fun navigationStarted() {
+        navigation++
+        candidate = null
+        committed = null
+        actions.dismissConfirmation()
+    }
+
+    fun navigationRefused() {
+        navigationStarted()
+        loads.incrementAndGet()
+        served.set(null)
+    }
+
+    fun pageCommitted(url: String) {
+        if (closed) return
+        navigationStarted()
+        val proof = served.getAndSet(null) ?: return
+        if (proof.load != loads.get() || path(url) != proof.path) return
+        candidate = proof
+        verifyDocument(proof)
+    }
+
+    fun pageFinished(url: String) {
+        // A commit can precede parsing the leading comment on some WebViews.
+        val proof = candidate ?: return
+        if (committed == null && path(url) == proof.path) verifyDocument(proof)
+    }
+
+    private fun verifyDocument(proof: Proof) {
+        if (closed || proof.load != loads.get()) return
+        val expectedNavigation = navigation
+        // The script confirms that the current document contains the marker from this response.
+        // Unlike a URL-only check, an error page or network document at the same path cannot pass.
+        view.evaluateJavascript(
+            "(Array.from(document.childNodes).find(n => n.nodeType === 8 && n.data.startsWith('android-settings-')) || {}).data"
+        ) { result ->
+            if (!closed && candidate === proof && committed == null &&
+                result == JSONObject.quote(proof.marker) && navigation == expectedNavigation &&
+                proof.load == loads.get() && isShippedPage(view.url, protectedPaths) && currentRow()) {
+                committed = proof
+                candidate = null
+                refresh()
+            }
+        }
+    }
+
+    fun resume() {
+        resumed = true
+        actions.resume()
+        refresh()
+    }
+
+    fun pause() {
+        resumed = false
+        actions.dismissConfirmation()
+    }
+
+    fun close() {
+        closed = true
+        navigationRefused()
+        runCatching { WebViewCompat.removeWebMessageListener(view, WebSettingsProtocol.BRIDGE) }
+    }
+
+    private fun refresh() {
+        val document = committed ?: return
+        if (admitted(document, settingsOnly = false))
+            view.evaluateJavascript("window.dispatchEvent(new Event('focus'))", null)
+    }
+
+    private fun receive(raw: String?, reply: JavaScriptReplyProxy) {
+        if (closed) return
+        val (id, request) = raw?.let(WebSettingsProtocol::decode) ?: return
+        val document = committed
+        val settingsOnly = request?.operation != Operation.readPresentation
+        if (document == null || !admitted(document, settingsOnly)) {
+            send(reply, id, error = Error.UNAVAILABLE)
+            return
+        }
+        if (request == null) {
+            send(reply, id, error = Error.INVALID)
+            return
+        }
+        val allowed = { admitted(document, settingsOnly) }
+        actions.run(row, request, allowed) { result, error ->
+            if (allowed()) send(reply, id, result, error)
+        }
+    }
+
+    private fun admitted(document: Proof, settingsOnly: Boolean): Boolean {
+        if (closed || !resumed || committed !== document || loads.get() != document.load) return false
+        val allowedPaths = if (settingsOnly) settingsPaths else protectedPaths
+        return isShippedPage(view.url, allowedPaths) && currentRow()
+    }
+
+    private fun isShippedPage(url: String?, paths: Set<String>): Boolean {
+        val path = path(url) ?: return false
+        return path in paths && bundle.file(path)?.contentType == "text/html"
+    }
+
+    private fun exactOrigin(uri: Uri): Boolean =
+        WebAppRequestPolicy.Origin.of(uri.toString()) == bundle.origin
+
+    private fun path(url: String?): String? {
+        if (url == null || WebAppRequestPolicy.Origin.of(url) != bundle.origin) return null
+        return runCatching { URI(url).rawPath }.getOrNull()
+    }
+
+    private fun send(reply: JavaScriptReplyProxy, id: String, result: JSONObject? = null, error: Error? = null) {
+        val response = WebSettingsProtocol.reply(id, result, error) ?: return
+        // The frame can disappear between admission and posting the reply.
+        if (BuildConfig.DEBUG) replyObserverForTesting?.invoke(id)
+        runCatching { reply.postMessage(response) }
+    }
+
+    companion object {
+        @Volatile
+        internal var replyObserverForTesting: ((String) -> Unit)? = null
+            set(value) {
+                check(BuildConfig.DEBUG)
+                field = value
+            }
+
+        private val settingsPaths = setOf("/settings/", "/settings/account/", "/settings/security/",
+            "/settings/sharing/", "/settings/experimental/", "/settings/android/")
+        private val protectedPaths = settingsPaths + setOf("/calendar/", "/tasks/", "/contacts/", "/notes/")
+    }
+}

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixture frame</title>
+<script>window.fixtureHashedInline = true</script>
+<script>window.fixtureUnhashedInline = true</script>
+<script src="/probe.js"></script>
+<script>
+window.addEventListener('message', function (event) {
+  if (event.source !== parent || event.origin !== location.origin) return
+  const port = window.silentSuiteAndroidSettings
+  if (port) {
+    port.onmessage = function (reply) { window.fixtureFrameReply = reply.data }
+    port.postMessage(event.data)
+  }
+  parent.postMessage(port ? 'posted from frame' : 'no frame port', location.origin)
+})
+</script>
+</head>
+<body>
+<p>fixture frame</p>
+</body>
+</html>

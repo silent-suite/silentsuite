@@ -64,12 +64,28 @@ async function buildOverlayFixture() {
     result[0].output[0].code)
 }
 
+const frameScript = `<script>
+window.addEventListener('message', function (event) {
+  if (event.source !== parent || event.origin !== location.origin) return
+  const port = window.silentSuiteAndroidSettings
+  if (port) {
+    port.onmessage = function (reply) { window.fixtureFrameReply = reply.data }
+    port.postMessage(event.data)
+  }
+  parent.postMessage(port ? 'posted from frame' : 'no frame port', location.origin)
+})
+</script>\n`
+
 const sources = [
   { urlPath: '/login/', extension: '.html', contentType: 'text/html', ...page('fixture start') },
   { urlPath: '/calendar/', extension: '.html', contentType: 'text/html', ...page('fixture second') },
   { urlPath: '/tasks/', extension: '.html', contentType: 'text/html',
     ...page('fixture tasks', '<script defer src="/overlay-back.js"></script>\n') },
   { urlPath: '/contacts/', extension: '.html', contentType: 'text/html', ...page('fixture contacts') },
+  { urlPath: '/settings/android/', extension: '.html', contentType: 'text/html', ...page('fixture settings'),
+    cspOverride: ["frame-src 'none'", "frame-src 'self'"] },
+  { urlPath: '/settings/channel-test-frame.html', extension: '.html', contentType: 'text/html', ...page('fixture frame', frameScript),
+    cspOverride: ["frame-ancestors 'none'", "frame-ancestors 'self'"] },
   { urlPath: '/404.html', extension: '.html', contentType: 'text/html', ...page('fixture not found') },
   { urlPath: '/probe.js', extension: '.js', contentType: 'text/javascript', content: readFileSync(path.join(here, 'probe.js')) },
   { urlPath: '/overlay-back.js', extension: '.js', contentType: 'text/javascript', content: await buildOverlayFixture() },
@@ -90,6 +106,8 @@ for (const source of sources) {
       // As in the real bundle: the sync server also over WebSocket.
       connectSources: [connectOrigins[0], connectOrigins[0].replace('https://', 'wss://'), connectOrigins[1]],
     })
+    // Test the listener's own frame check even if a fixture is allowed to embed a same-origin frame.
+    if (source.cspOverride) entry.contentSecurityPolicy = entry.contentSecurityPolicy.replace(...source.cspOverride)
   }
   writeFileSync(path.join(outDir, asset), content)
   files[source.urlPath] = entry
