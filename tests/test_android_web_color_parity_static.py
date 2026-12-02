@@ -989,7 +989,7 @@ def test_immutable_assets_and_runtime_ledger_ownership_are_exact():
     for method in ("dayNightRolesRecreateDeterministically", "systemBarProtectionMatchesApiAndInsets", "repeatedInsetDispatchIsIdempotentAndDoesNotMoveContent"):
         assert method in rendered
     runner = source("android/scripts/run-focused-runtime-tests.sh")
-    for count in ("293", '"29:account-dashboard": 38', "162", "71"):
+    for count in ("294", '"29:account-dashboard": 38', "163", "71"):
         assert count in runner
 
 
