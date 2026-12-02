@@ -811,6 +811,9 @@ class CollectionDeleteNotAllowed(PermissionError):
     """A DAV client asked to delete a whole collection this account does not administer."""
 
 
+_GENERATED_ONLY_TOKEN_MARK = "birthdays-generated."
+
+
 def _is_generated_item(item):
     """Whether a cached item is a generated birthday; an item that cannot be read is not."""
     try:
@@ -954,11 +957,20 @@ class Collection(BaseCollection):
                     "CacheSyncTokenIntegrityError"
                 ) from None
         self._prune_sync_history()
+        # Tokens for an active Birthdays calendar's generated-only view carry their own form,
+        # so a token issued for the unfiltered view (before that filter existed) is unknown
+        # and the client resyncs fully, dropping items the view no longer shows. The stored
+        # token value never contains ".", so neither form can match the other.
+        if self.generated_only:
+            token_prefix += _GENERATED_ONLY_TOKEN_MARK
         token = token_prefix + current_token_row.token
 
         if not old_token:
             return token, initial_hrefs
         if not old_token.startswith(token_prefix):
+            if self.generated_only:
+                logger.info("DAV sync token unknown; client must full-resync")
+                raise ValueError("unknown sync token")
             raise ValueError("invalid sync token")
         old_token_value = old_token[len(token_prefix):]
         token_row = DavSyncToken.get_or_none(

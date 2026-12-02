@@ -512,3 +512,58 @@ def test_ordinary_calendar_reads_are_not_hidden(dav_world, content):
     assert world.request("GET", path + "legacy.ics").status == 200
     assert world.request("HEAD", path + "generated.ics").status == 200
     assert world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", b"")).status == 207
+
+
+def _sync_token(response):
+    assert response.status == 207, response.body
+    return ET.fromstring(response.body).findtext(DAV + "sync-token")
+
+
+def test_pre_filter_sync_token_of_an_active_birthdays_calendar_forces_a_full_resync(dav_world, monkeypatch):
+    """A client that synced the active calendar before generated-only filtering existed holds a
+    token for the unfiltered view (legacy item included). That token is refused as an invalid
+    sync token, so the client resyncs fully and no longer keeps the legacy item."""
+    from silentsuite_bridge import birthdays
+
+    world = dav_world
+    row = _two_item_calendar(world, "active")
+    path = f"/{USERNAME}/bday/"
+    before = _stored_events(world, row)
+
+    # Before the upgrade: no generated-only view, so the legacy item was listed.
+    with monkeypatch.context() as old_bridge:
+        old_bridge.setattr(birthdays, "is_managed_collection", lambda _collection: False)
+        initial = world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", b""))
+        assert path + "legacy.ics" in hrefs(initial)
+        old_token = _sync_token(initial)
+
+    # After the upgrade, at the same stored revision: the old token is not "no changes".
+    stale = world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", old_token.encode()))
+    assert stale.status == 403 and b"valid-sync-token" in stale.body
+
+    # The full resync shows generated birthdays only, and its token stays valid.
+    fresh = world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", b""))
+    assert path + "generated.ics" in hrefs(fresh) and path + "legacy.ics" not in hrefs(fresh)
+    new_token = _sync_token(fresh)
+    assert new_token != old_token
+    again = world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", new_token.encode()))
+    assert path + "legacy.ics" not in hrefs(again)
+    assert _sync_token(again) == new_token
+
+    assert _stored_events(world, row) == before
+    world.remote.col_mgr.transaction.assert_not_called()
+    world.remote.item_mgr.transaction.assert_not_called()
+
+
+def test_ordinary_calendar_sync_token_stays_valid(dav_world):
+    world = dav_world
+    _calendar(world, "bday", None, [("generated.ics", GENERATED_UID), ("legacy.ics", "legacy-event@example.com")])
+    path = f"/{USERNAME}/bday/"
+
+    initial = world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", b""))
+    assert path + "legacy.ics" in hrefs(initial)
+    token = _sync_token(initial)
+    assert "birthdays-generated." not in token
+
+    again = world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", token.encode()))
+    assert _sync_token(again) == token
