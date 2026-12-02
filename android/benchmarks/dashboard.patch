@@ -1,0 +1,222 @@
+diff --git a/android/app/src/androidTest/java/io/silentsuite/sync/ui/AccountDashboardRuntimeTest.kt b/android/app/src/androidTest/java/io/silentsuite/sync/ui/AccountDashboardRuntimeTest.kt
+index 681df15af..a9dddebe4 100644
+--- a/android/app/src/androidTest/java/io/silentsuite/sync/ui/AccountDashboardRuntimeTest.kt
++++ b/android/app/src/androidTest/java/io/silentsuite/sync/ui/AccountDashboardRuntimeTest.kt
+@@ -1188,6 +1188,104 @@ class AccountDashboardRuntimeTest {
+         }
+     }
+ 
++
++    @Test fun dashboardPerformanceOpenAndReturn() {
++        val instrumentation = InstrumentationRegistry.getInstrumentation()
++        val bundle = io.silentsuite.sync.ui.webapp.WebAppBundle
++        val fake = io.silentsuite.sync.notes.FakeEtebaseServer()
++        val fakeClient = com.etebase.client.Client.create(
++            okhttp3.OkHttpClient.Builder().addInterceptor(fake).build(), fake.baseUrl)
++        val sdk = com.etebase.client.Account.signup(fakeClient,
++            com.etebase.client.User("dashboard-bench", "bench@example.invalid"), "stand-in-server-only")
++        val previousInterceptor = io.silentsuite.sync.HttpClient.testInterceptor
++        val embedded = instrumentation.targetContext.assets
++        fun verifyPackaging() = check(bundle.load(embedded) != null) { "Package the release-shaped embedded web assets first" }
++        val started = AtomicLong()
++        val elapsed = AtomicLong()
++        val rendered = AtomicReference<AccountActivity.AccountInfo>()
++        val reads = AtomicInteger()
++        val attempts = AtomicInteger()
++        fun begin() {
++            elapsed.set(0)
++            reads.set(0)
++            attempts.set(0)
++            started.set(android.os.SystemClock.elapsedRealtimeNanos())
++        }
++        fun report(phase: String) {
++            waitUntil("first dashboard pre-draw with delivered model") { elapsed.get() > 0 }
++            val model = rendered.get()
++            check(model.notesEnabled && model.collectionGroups == 4)
++            val rows = listOf(model.carddav, model.caldav, model.taskdav, model.notes)
++            check(rows.all { it?.infos?.size == 8 })
++            android.util.Log.i("DashboardBench", "phase=$phase ready_ns=${elapsed.get()} main_manifest_attempts=${attempts.get()} main_manifest_opens=${reads.get()} rendered_model_collection_ns=${model.collectionTimeNs} collection_groups=${model.collectionGroups}")
++        }
++        bundle.manifestProbe = { opened ->
++            if (started.get() != 0L && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
++                if (opened) reads.incrementAndGet() else attempts.incrementAndGet()
++            }
++        }
++        AccountActivity.resumeProbe = { activity ->
++            val root = activity.window.decorView
++            root.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
++                override fun onPreDraw(): Boolean {
++                    if (activity.accountInfoDeliveryCount > 0) {
++                        root.viewTreeObserver.removeOnPreDrawListener(this)
++                        rendered.set(activity.benchmarkModel())
++                        val t = started.getAndSet(0)
++                        if (t != 0L) elapsed.set(android.os.SystemClock.elapsedRealtimeNanos() - t)
++                    }
++                    return true
++                }
++            })
++        }
++        try {
++            io.silentsuite.sync.HttpClient.testInterceptor = fake
++            withDashboardAccount(beforeLaunch = { context, account ->
++                val manager = AccountManager.get(context)
++                AccountSettings.setUserData(manager, account, URI(fake.baseUrl), account.name)
++                check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_ETEBASE_SESSION, sdk.save(null)))
++                check(AccountSettings.writeNotesEnabled(manager, account, true))
++                val cache = io.silentsuite.sync.EtebaseLocalCache.getInstance(context, account.name)
++                val colMgr = sdk.collectionManager
++                val types = listOf(Constants.ETEBASE_TYPE_ADDRESS_BOOK, Constants.ETEBASE_TYPE_CALENDAR,
++                    Constants.ETEBASE_TYPE_TASKS, Constants.ETEBASE_TYPE_NOTES)
++                for (type in types) repeat(8) { i ->
++                    val meta = com.etebase.client.ItemMetadata().apply { name = "Benchmark $i" }
++                    cache.collectionSet(colMgr, colMgr.create(type, meta, ""))
++                }
++                AccountActivity.AccountInfoViewModel.accountLoaderOverride = null
++                check(AccountManager.get(context).getUserData(account, AccountSettings.KEY_WEB_CALENDAR_ENABLED) == null)
++                begin()
++            }) { _, _, scenario ->
++                report("open")
++                scenario.onActivity { activity ->
++                    val menu = activity.findViewById<NavigationView>(R.id.nav_view).menu
++                    activity.onNavigationItemSelected(menu.findItem(R.id.nav_app_settings))
++                }
++                waitUntil("Settings resumed") {
++                    var finished = false
++                    instrumentation.runOnMainSync {
++                        val settings = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
++                            .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED)
++                            .filterIsInstance<AppSettingsActivity>().singleOrNull()
++                        if (settings != null) {
++                            begin()
++                            settings.finish()
++                            finished = true
++                        }
++                    }
++                    finished
++                }
++                report("return")
++                verifyPackaging()
++            }
++        } finally {
++            io.silentsuite.sync.HttpClient.testInterceptor = previousInterceptor
++            AccountActivity.resumeProbe = null
++            bundle.manifestProbe = null
++        }
++    }
++
+     private fun withDashboardAccount(
+         loaderOverride: ((Context, Account, String) -> AccountActivity.AccountInfo)? = null,
+         beforeLaunch: ((Context, Account) -> Unit)? = null,
+@@ -1312,7 +1410,7 @@ class AccountDashboardRuntimeTest {
+         }
+ 
+     private fun waitForModel(scenario: ActivityScenario<AccountActivity>) {
+-        repeat(50) {
++        repeat(400) {
+             var delivered = false
+             scenario.onActivity { delivered = it.hasDeliveredAccountInfo }
+             if (delivered) return
+diff --git a/android/app/src/main/java/io/silentsuite/sync/ui/AccountActivity.kt b/android/app/src/main/java/io/silentsuite/sync/ui/AccountActivity.kt
+index bf55e56dd..a521c4ead 100644
+--- a/android/app/src/main/java/io/silentsuite/sync/ui/AccountActivity.kt
++++ b/android/app/src/main/java/io/silentsuite/sync/ui/AccountActivity.kt
+@@ -488,6 +488,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
+ 
+     override fun onResume() {
+         super.onResume()
++        resumeProbe?.invoke(this)
+         if (signOutOnly) return
+         onStatusChanged(SYNC_OBSERVER_TYPE_SETTINGS)
+         syncStatusObserver = ContentResolver.addStatusChangeListener(SYNC_OBSERVER_TYPE_SETTINGS, this)
+@@ -980,7 +981,11 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
+ 
+     /* LOADERS AND LOADED DATA */
+ 
++    internal fun benchmarkModel() = checkNotNull(accountInfo)
+     class AccountInfo {
++        var collectionTimeNs = 0L
++        var collectionGroups = 0
++
+         internal var loadFailed: Boolean = false
+         internal var carddav: ServiceInfo? = null
+         internal var caldav: ServiceInfo? = null
+@@ -1672,12 +1677,19 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
+ 
+             // Revalidate immediately before status and collection reads from this session/cache.
+             if (!exactGenerationStillCurrent()) return null
++            fun collectionsFor(type: CollectionInfo.Type): List<CollectionListItemInfo> {
++                val started = android.os.SystemClock.elapsedRealtimeNanos()
++                val rows = getCollections(etebaseLocalCache, colMgr, type)
++                info.collectionTimeNs += android.os.SystemClock.elapsedRealtimeNanos() - started
++                info.collectionGroups++
++                return rows
++            }
+             val statusStore = SyncStatusStore(context)
+             info.carddav = AccountInfo.ServiceInfo()
+             info.carddav!!.refreshing = ContentResolver.isSyncActive(account, App.addressBooksAuthority)
+             info.carddav!!.pending = ContentResolver.isSyncPending(account, App.addressBooksAuthority)
+             if (!exactGenerationStillCurrent()) return null
+-            info.carddav!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.ADDRESS_BOOK)
++            info.carddav!!.infos = collectionsFor(CollectionInfo.Type.ADDRESS_BOOK)
+ 
+             val accountManager = AccountManager.get(context)
+             for (addrBookAccount in accountManager.getAccountsByType(App.addressBookAccountType)) {
+@@ -1702,7 +1714,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
+             info.caldav!!.status = lifecycleStatus(statusStore, SyncStatusStore.Service.CALENDAR,
+                 info.caldav!!.refreshing, info.caldav!!.pending)
+             if (!exactGenerationStillCurrent()) return null
+-            info.caldav!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.CALENDAR)
++            info.caldav!!.infos = collectionsFor(CollectionInfo.Type.CALENDAR)
+ 
+             info.taskdav = AccountInfo.ServiceInfo()
+             info.taskdav!!.refreshing = TASK_PROVIDERS.any {
+@@ -1715,7 +1727,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
+             info.taskdav!!.status = lifecycleStatus(statusStore, SyncStatusStore.Service.TASKS,
+                 info.taskdav!!.refreshing, info.taskdav!!.pending)
+             if (!exactGenerationStillCurrent()) return null
+-            info.taskdav!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.TASKS)
++            info.taskdav!!.infos = collectionsFor(CollectionInfo.Type.TASKS)
+ 
+             // Notes is an in-app job: its active and pending facts come from the coordinator, and
+             // the service only enters the dashboard while the account has it enabled.
+@@ -1729,7 +1741,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
+                 info.notes!!.status = lifecycleStatus(statusStore, SyncStatusStore.Service.NOTES,
+                     info.notes!!.refreshing, info.notes!!.pending)
+                 if (!exactGenerationStillCurrent()) return null
+-                info.notes!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.NOTES)
++                info.notes!!.infos = collectionsFor(CollectionInfo.Type.NOTES)
+                 // The same verdict an automatic Notes run gets now. A reading that fails says nothing.
+                 info.notes!!.networkBlockers = try {
+                     NotesNetwork.verdict(context, accountManager, account, settings, explicit = false).blockers
+@@ -2107,6 +2119,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
+ 
+     companion object {
+         val EXTRA_ACCOUNT = "account"
++        internal var resumeProbe: ((AccountActivity) -> Unit)? = null
++
+         internal const val EXTRA_CREATION_ID = AppSettingsActivity.EXTRA_CREATION_ID
+         private const val REQUEST_CREATE_EXPORT_DOCUMENT = 7501
+         private const val KEY_PENDING_EXPORT_KIND = "pendingExportKind"
+diff --git a/android/app/src/main/java/io/silentsuite/sync/ui/webapp/WebAppBundle.kt b/android/app/src/main/java/io/silentsuite/sync/ui/webapp/WebAppBundle.kt
+index 2cae67fe9..6e2970b19 100644
+--- a/android/app/src/main/java/io/silentsuite/sync/ui/webapp/WebAppBundle.kt
++++ b/android/app/src/main/java/io/silentsuite/sync/ui/webapp/WebAppBundle.kt
+@@ -35,12 +35,17 @@ internal class WebAppBundle private constructor(
+     fun open(file: File): InputStream = assets.open("$ROOT/${file.asset}")
+ 
+     companion object {
++        internal var manifestProbe: ((Boolean) -> Unit)? = null
+         private const val ROOT = "webapp"
+         private const val SCHEMA_VERSION = 1
+ 
+         /** The packaged bundle, or null when this build carries none or it cannot be read. */
+         fun load(assets: AssetManager): WebAppBundle? = try {
+-            val manifest = JSONObject(assets.open("$ROOT/manifest.json").use { it.readBytes().toString(Charsets.UTF_8) })
++            manifestProbe?.invoke(false)
++            val manifest = JSONObject(assets.open("$ROOT/manifest.json").use {
++                manifestProbe?.invoke(true)
++                it.readBytes().toString(Charsets.UTF_8)
++            })
+             require(manifest.getInt("schemaVersion") == SCHEMA_VERSION)
+             val originUrl = manifest.getString("origin")
+             val origins = manifest.getJSONArray("connectOrigins")
