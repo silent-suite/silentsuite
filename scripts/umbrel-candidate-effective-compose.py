@@ -47,7 +47,7 @@ ENVIRONMENT = {
     },
     "app_proxy": {
         "APP_HOST": "silentsuite_router_1", "APP_PORT": "8080",
-        "PROXY_AUTH_WHITELIST": "/api/v1/authentication/is_etebase/,/api/v1/authentication/login_challenge/,/api/v1/authentication/login/,/api/v1/authentication/logout/,/api/v1/authentication/change_password/,/api/v1/authentication/dashboard_url/,/api/v1/collection/,/api/v1/collection/*,/api/v1/invitation/*,/api/v1/ws/*",
+        "PROXY_AUTH_WHITELIST": "/api/v1/authentication/is_etebase/,/api/v1/authentication/login_challenge/,/api/v1/authentication/login/,/api/v1/authentication/refresh_session/,/api/v1/authentication/logout/,/api/v1/authentication/change_password/,/api/v1/authentication/dashboard_url/,/api/v1/collection/,/api/v1/collection/*,/api/v1/invitation/*,/api/v1/ws/*",
         "PROXY_AUTH_BLACKLIST": "/api/v1/owner/,/api/v1/owner/*,/admin/,/admin/*",
     },
 }
