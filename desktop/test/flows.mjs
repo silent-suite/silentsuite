@@ -53,7 +53,8 @@ async function signOut(page, { discardQueued = false } = {}) {
   await page.getByRole('menuitem', { name: 'Log out' }).click()
   if (discardQueued) {
     const unsynced = page.getByRole('dialog', { name: 'Log out with changes on this device?' })
-    await unsynced.getByText('1 change is only on this device. Logging out deletes it.').waitFor()
+    await unsynced.locator('[aria-live="polite"]')
+      .filter({ hasText: '1 change is only on this device. Logging out deletes it.' }).waitFor()
     await unsynced.getByRole('button', { name: 'Log out and delete', exact: true }).click()
     await page.getByRole('dialog', { name: 'Delete these changes?' })
       .getByRole('button', { name: 'Delete and log out', exact: true }).click()
