@@ -102,17 +102,23 @@ def test_both_stages_pin_the_same_approved_base_index():
     assert froms == [base, "scratch", base]
 
 
-def test_the_image_installs_only_checksum_pinned_openssl_packages_offline():
+def test_the_image_installs_only_checksum_pinned_alpine_packages_offline():
     """Keep live Alpine repository resolution out of the release build."""
 
     text = DOCKERFILE.read_text(encoding="utf-8")
-    assert "FROM scratch AS openssl-apks\n" in text
+    assert "FROM scratch AS alpine-apks\n" in text
     adds = re.findall(r"^ADD .+$", text, re.MULTILINE)
     expected_sources = [
         f"https://dl-cdn.alpinelinux.org/alpine/v3.24/main/{apk_arch}/"
-        f"{package}-3.5.9-r2.apk /{target_arch}/{package}.apk"
+        f"{package}-{version}.apk /{target_arch}/{package}.apk"
         for target_arch, apk_arch in (("amd64", "x86_64"), ("arm64", "aarch64"))
-        for package in ("libcrypto3", "libssl3")
+        for package, version in (
+            ("busybox", "1.37.0-r32"),
+            ("busybox-binsh", "1.37.0-r32"),
+            ("ssl_client", "1.37.0-r32"),
+            ("libcrypto3", "3.5.10-r0"),
+            ("libssl3", "3.5.10-r0"),
+        )
     ]
     assert len(adds) == len(expected_sources)
     for instruction, source in zip(adds, expected_sources):
@@ -122,9 +128,11 @@ def test_the_image_installs_only_checksum_pinned_openssl_packages_offline():
     instructions = re.sub(r"\\\n[ \t]*", "", text)
     apk_runs = re.findall(r"^RUN\b.*\bapk\b.*$", instructions, re.MULTILINE)
     assert apk_runs == [
-        "RUN --network=none --mount=type=bind,from=openssl-apks,source=/,target=/mnt/openssl "
+        "RUN --network=none --mount=type=bind,from=alpine-apks,source=/,target=/mnt/apks "
         "apk add --no-network --repositories-file /dev/null "
-        '"/mnt/openssl/${TARGETARCH}/libcrypto3.apk" "/mnt/openssl/${TARGETARCH}/libssl3.apk"'
+        '"/mnt/apks/${TARGETARCH}/busybox.apk" "/mnt/apks/${TARGETARCH}/busybox-binsh.apk" '
+        '"/mnt/apks/${TARGETARCH}/ssl_client.apk" '
+        '"/mnt/apks/${TARGETARCH}/libcrypto3.apk" "/mnt/apks/${TARGETARCH}/libssl3.apk"'
     ]
 
 

@@ -38,7 +38,13 @@ Diagnostic info never includes:
 - error messages or stack traces
 - device model or build strings, the installer package, or your full browser user agent
 - IP addresses
-- timestamps more precise than the time ranges above
+- timestamps more precise than the time ranges above (the web activity log below, if you include it, gives each event's age in whole hours)
+
+## Include recent activity log (web)
+
+The web app keeps a short activity log in your browser. It records sync and list-loading problems, and when sync recovers. Each entry has a fixed event code such as `sync_failed` or `calendar_load_failed`, the app version, how many times the event happened, and roughly how many hours ago, rounded to the hour. The log keeps up to 128 entries from the last seven days.
+
+If you open the form from a sync or loading warning and the log has entries, the **Include recent activity log** box is ticked for you. Otherwise it starts unticked. The form shows the entries before you send them. Untick the box to leave them out, or press **Clear log** to delete the log from this browser. Signing out clears it too.
 
 ## What happens when you press Send
 
