@@ -239,12 +239,13 @@ class EditCollectionFragment : Fragment() {
     }
 
     private fun deleteColection() {
-        if (editsBirthdaysCalendar()) return
         val identity = CollectionLifecycleIdentity.from(arguments)
         if (identity != null && identity.collectionType == Constants.ETEBASE_TYPE_NOTES) {
             askBeforeNotebookDelete(identity)
             return
         }
+        // A Birthdays calendar is never deleted here (the Notes branch above is for notebooks only).
+        if (editsBirthdaysCalendar()) return
         val meta = cachedCollection.meta
         val name = meta.name
 

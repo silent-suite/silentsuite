@@ -488,7 +488,7 @@ class BirthdayCalendarBoundaryRuntimeTest {
 
         val seriesRow = checkNotNull(eventRow(account, ordinaryLocal, ordinarySeries))
         assertEquals(1, editAsCalendarApp(seriesRow.id, EDITED))
-        val exception = insertException(account, ordinaryLocal, seriesRow.id, ordinarySeries, FIRST_INSTANCE, "Moved once", dirty = 1, deleted = 0)
+        insertException(account, ordinaryLocal, seriesRow.id, ordinarySeries, FIRST_INSTANCE, "Moved once", dirty = 1, deleted = 0)
         changeOnServer(ordinary, ordinaryOther, "ordinary-event-2", "Dentist, moved")
         refresh(account, "gen-bday-scoped")
 
@@ -502,7 +502,16 @@ class BirthdayCalendarBoundaryRuntimeTest {
         assertEquals("FEATURE: the retired calendar's exception rows and flags are untouched", birthdaysBefore, allRows(account, birthdaysLocal))
         assertEquals("nothing about the retired calendar's items is sent", emptyList<String>(), itemRequests(birthdays.uid, since))
         assertTrue("the ordinary edit was uploaded", serverEvent(ordinary, ordinarySeries).contains("SUMMARY:$EDITED"))
-        assertEquals("the ordinary exception was processed", 0L, allRows(account, ordinaryLocal).single { it.id == exception }.dirty)
+        // The upload sends the series with its exception; the download of that same revision then writes the
+        // exception row again (AndroidEvent.update deletes a series' exception rows and inserts them anew), so it is
+        // found by its series and content, not by its old row id.
+        val uploaded = serverEvent(ordinary, ordinarySeries)
+        assertTrue("the ordinary exception was uploaded with its series",
+            uploaded.contains("RECURRENCE-ID") && uploaded.contains("SUMMARY:Moved once"))
+        val series = checkNotNull(eventRow(account, ordinaryLocal, ordinarySeries)) { "the ordinary series is still in the provider" }
+        val exceptions = allRows(account, ordinaryLocal).filter { it.originalId == series.id }
+        assertEquals("the ordinary series keeps exactly its one exception", listOf("Moved once"), exceptions.map { it.title })
+        assertEquals("the ordinary exception is no longer dirty", 0L, exceptions.single().dirty)
         assertEquals("the server's change reached the ordinary calendar", "Dentist, moved", eventRow(account, ordinaryLocal, ordinaryOther)?.title)
         val ordinaryRow = calendarRow(ordinaryLocal)
         assertEquals("an ordinary calendar named Birthdays stays shown", 1, ordinaryRow.visible)

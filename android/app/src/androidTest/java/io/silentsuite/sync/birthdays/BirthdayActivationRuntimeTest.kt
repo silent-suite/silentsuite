@@ -1036,6 +1036,13 @@ class BirthdayActivationRuntimeTest {
         return synchronized(cache) { cache.collectionList(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR) }.map { it.col.uid }.toSet()
     }
 
+    /** The cached calendar uids the dashboard shows: all but retired Birthdays calendars. */
+    private fun shownCalendarUids(account: Account, colMgr: CollectionManager): Set<String> {
+        val cache = EtebaseLocalCache.getInstance(context, account.name)
+        return synchronized(cache) { cache.collectionList(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR) }
+            .filterNot { BirthdayCollections.isRetired(it.col) }.map { it.col.uid }.toSet()
+    }
+
     /** The calendar uids the dashboard's Calendars list shows now. */
     private fun dashboardCalendarUids(scenario: ActivityScenario<AccountActivity>): Set<String> {
         var uids = emptySet<String>()
@@ -1060,7 +1067,8 @@ class BirthdayActivationRuntimeTest {
      */
     private fun withDashboard(block: (ActivityScenario<AccountActivity>) -> Unit) {
         val (account, generation) = checkNotNull(activationIdentity)
-        val calendars = cachedCalendarUids(account, server.collectionManager).size
+        // The dashboard lists every cached calendar except a retired Birthdays calendar, which is kept but never shown.
+        val shown = shownCalendarUids(account, server.collectionManager)
         ActivityScenario.launch<AccountActivity>(AccountActivity.newIntent(context, account)).use { launched ->
             waitUntil("PREREQUISITE: the dashboard to load this account through its stored session") {
                 var delivered = false
@@ -1070,8 +1078,9 @@ class BirthdayActivationRuntimeTest {
             launched.onActivity { activity ->
                 assertEquals("PREREQUISITE: the dashboard holds this generation", generation,
                     activity.intent.getStringExtra(AccountActivity.EXTRA_CREATION_ID))
-                assertEquals("PREREQUISITE: the dashboard decoded every cached calendar through the stored session",
-                    calendars, activity.listCalDAV!!.adapter.count)
+                val adapter = activity.listCalDAV!!.adapter
+                assertEquals("PREREQUISITE: the dashboard decoded every shown cached calendar through the stored session",
+                    shown, (0 until adapter.count).map { (adapter.getItem(it) as AccountActivity.CollectionListItemInfo).uid }.toSet())
                 val menu = activity.findViewById<Toolbar>(R.id.caldav_menu).menu
                 assertNotNull("PREREQUISITE: the Calendars menu is rendered with Create calendar", menu.findItem(R.id.create_calendar))
                 assertTrue("FEATURE_SETTINGS_ONLY: the Calendars menu offers no Birthdays action",
