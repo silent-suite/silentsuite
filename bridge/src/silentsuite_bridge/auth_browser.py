@@ -664,14 +664,12 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
     def _valid_csrf(provided, expected):
         return bool(expected) and isinstance(provided, str) and provided.isascii() and hmac.compare_digest(provided, expected)
 
-    def _html_response(self, html):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.end_headers()
-        self.wfile.write(html.encode())
+    def end_headers(self):
+        if self.command == "GET":
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
 
     def _expected_host(self):
         host, port = self.server.server_address[:2]
@@ -712,7 +710,10 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/" or self.path.startswith("/auth"):
             html = AUTH_PAGE_HTML.replace("SERVER_URL", html_mod.escape(config.ETEBASE_SERVER_URL))
             html = html.replace("CSRF_TOKEN", html_mod.escape(self.server.csrf_token))
-            self._html_response(html)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(html.encode())
         elif self.path.startswith("/success"):
             email = getattr(self.server, "authenticated_email", "") or ""
             if not email:
@@ -781,7 +782,10 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             page = page.replace("DASHBOARD_URL", html_mod.escape(dashboard_url))
             page = page.replace("DASHBOARD_BOOKMARK", dashboard_bookmark)
 
-            self._html_response(page)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(page.encode())
 
             # Signal auth complete after a short delay to ensure page renders
             threading.Timer(1.0, self._signal_complete).start()
