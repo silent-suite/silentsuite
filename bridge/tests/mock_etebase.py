@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 Account = MagicMock()
+Account.login = MagicMock()
 Client = MagicMock()
 FetchOptions = MagicMock
 CollectionAccessLevel = MagicMock()

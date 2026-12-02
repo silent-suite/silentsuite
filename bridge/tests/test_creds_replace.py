@@ -169,8 +169,8 @@ def _apply_mode(mode, monkeypatch, destination):
 
 
 def _store_two_accounts():
-    accounts.store_authenticated_account(ALICE, PASSWORD, "alice-session", SERVER)
-    accounts.store_authenticated_account(BOB, PASSWORD, "bob-session", SERVER)
+    accounts.store_authenticated_account(ALICE, "alice-session", SERVER)
+    accounts.store_authenticated_account(BOB, "bob-session", SERVER)
 
 
 def _seed_two_accounts_with_one_first_save(destination):

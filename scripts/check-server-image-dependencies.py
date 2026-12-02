@@ -6,7 +6,7 @@ two questions a static reading of Dockerfile.server cannot:
 
   1. does every hash-locked distribution import — including the native ones,
      whose musllinux wheels have to vendor libpq, libffi and libsodium now that
-     the image installs no Alpine packages at all;
+     the image installs no Alpine package that provides them;
   2. is the installed set exactly the pinned set — no extra distribution
      resolved at build time, no pinned distribution missing or at a different
      version.
