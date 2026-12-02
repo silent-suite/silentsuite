@@ -29,7 +29,7 @@ const coreMock = vi.hoisted(() => {
     resume = vi.fn()
     syncNow = vi.fn(async () => {})
     getStatus = vi.fn(() => 'synced' as const)
-    constructor() {
+    constructor(_options: unknown, readonly reportPollResult: (success: boolean) => void) {
       engineControl.instances.push(this)
     }
   }
@@ -57,14 +57,10 @@ vi.mock('@/app/stores/use-label-suggestions-store', () => ({
     getState: () => ({ initialize: vi.fn(async () => {}), seedFromVisibleItems: vi.fn(), recordUsage: vi.fn() }),
   },
 }))
-vi.mock('@/app/stores/use-preferences-sync-store', () => ({
-  usePreferencesSyncStore: {
-    getState: () => ({ initialize: vi.fn(async () => {}), loadFromRemote: vi.fn(async () => {}) }),
-  },
-}))
-
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
+import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
+import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
 import { SyncProvider } from '../sync-provider'
 
@@ -73,6 +69,7 @@ vi.setConfig({ testTimeout: 15_000 })
 const CALENDAR = 'etebase.vevent'
 const TASKS = 'etebase.vtodo'
 const CONTACTS = 'etebase.vcard'
+const PREFERENCES = 'silentsuite.preferences'
 const NOTES = 'etebase.md.note'
 const VISIBLE = ['calendar', 'tasks', 'contacts', 'notes'] as const
 
@@ -96,7 +93,7 @@ const EDITED_CONTENT = vtodo('Edited while offline')
  * while `transport.reachable` is false.
  */
 function fakeServer() {
-  const transport = { reachable: true }
+  const transport = { reachable: true, failedCollections: new Set<string>() }
   const request = async <T,>(respond: () => T): Promise<T> => {
     if (!transport.reachable) throw new TypeError('Failed to fetch')
     return respond()
@@ -123,6 +120,7 @@ function fakeServer() {
     [TASKS]: [collection('tasks-1')],
     [CONTACTS]: [collection('contacts-1')],
     [NOTES]: [],
+    [PREFERENCES]: [collection('preferences-1')],
   }
   const itemsByCollection = new Map<string, any[]>([['tasks-1', [makeItem('task-1', SERVER_CONTENT)]]])
 
@@ -132,20 +130,30 @@ function fakeServer() {
   const batch = vi.fn((items: any[]) => request(async () => {
     for (const item of items) uploaded.set(item.uid, await item.getContent())
   }))
+  const listItems = vi.fn((uid: string) => request(() => {
+    if (transport.failedCollections.has(uid)) throw new TypeError('Failed to fetch')
+    return { data: itemsByCollection.get(uid) ?? [], stoken: null, done: true }
+  }))
   const manager = {
     list,
     create,
     upload,
     fetch: vi.fn((uid: string) => request(() => Object.values(collectionsByType).flat().find((entry) => entry.uid === uid))),
     getItemManager: (owner: { uid: string }) => ({
-      list: vi.fn(() => request(() => ({ data: itemsByCollection.get(owner.uid) ?? [], stoken: null, done: true }))),
+      list: () => listItems(owner.uid),
       create: vi.fn(async (_meta: unknown, content: string) => makeItem(`created-item-${uploaded.size}`, content)),
       batch,
     }),
   }
   const account = { getCollectionManager: () => manager }
   coreMock.restoreSession.mockResolvedValue(account)
-  return { transport, list, create, upload, batch, uploadedContent: (uid: string) => uploaded.get(uid) }
+  return { transport, list, listItems, create, upload, batch,
+    setCalendarEvent: () => itemsByCollection.set('calendar-1', [makeItem('event-1', [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:calendar-event',
+      'DTSTART:20260601T120000Z', 'DTEND:20260601T130000Z', 'SUMMARY:Server event',
+      'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n'))]),
+    uploadedContent: (uid: string) => uploaded.get(uid) }
 }
 
 function visibleDomainState() {
@@ -167,6 +175,8 @@ describe('SyncProvider network initialization with a queued offline change (#748
     useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
     useSyncStore.setState(useSyncStore.getInitialState(), true)
     useTaskStore.setState({ tasks: [] })
+    useCalendarStore.setState({ events: [] })
+    usePreferencesSyncStore.getState().destroy()
     coreMock.restoreSession.mockReset()
     coreMock.getAccountFingerprint.mockReset().mockReturnValue(TEST_FINGERPRINT)
     toastMock.showErrorToast.mockReset()
@@ -206,10 +216,11 @@ describe('SyncProvider network initialization with a queued offline change (#748
     const { unmount } = render(<SyncProvider><div /></SyncProvider>)
     try {
       // Reload while the server is unreachable: the session restores, discovery fails.
-      await waitFor(() => expect(useSyncStore.getState().lastSyncedAt).not.toBeNull())
+      await waitFor(() => expect(useSyncStore.getState()).toMatchObject({ syncStatus: 'offline', partialLoad: true }))
+      expect(useSyncStore.getState().lastSyncedAt).toBeNull()
       const failed = useEtebaseStore.getState()
       expect(coreMock.restoreSession).toHaveBeenCalledTimes(1)
-      expect(server.list).toHaveBeenCalledTimes(1)
+      expect(server.list).toHaveBeenCalledWith(CALENDAR)
       expect(failed.account).toBeTruthy()
       expect(failed.accountFingerprint).toBe(TEST_FINGERPRINT)
       expect(failed.isInitialized).toBe(true)
@@ -255,4 +266,82 @@ describe('SyncProvider network initialization with a queued offline change (#748
       onLine.mockRestore()
     }
   })
+  it('retries failed discovery while the browser remains online', async () => {
+    const server = fakeServer()
+    server.transport.reachable = false
+    const timeout = vi.spyOn(globalThis, 'setTimeout')
+    const { unmount } = render(<SyncProvider><div /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useSyncStore.getState()).toMatchObject({
+        syncStatus: 'error', isOnline: true, partialLoad: true, lastSyncedAt: null,
+      }))
+      expect(useEtebaseStore.getState().syncEngine).toBeNull()
+
+      const scheduledRetry = () => {
+        const index = timeout.mock.calls.findLastIndex(([, ms]) => ms === 30_000)
+        expect(index).toBeGreaterThanOrEqual(0)
+        clearTimeout(timeout.mock.results[index]?.value)
+        act(() => (timeout.mock.calls[index]?.[0] as () => void)())
+      }
+
+      server.list.mockClear()
+      scheduledRetry()
+      act(() => useSyncStore.getState().simulateSyncCycle())
+      await waitFor(() => expect(server.list).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(useSyncStore.getState().syncStatus).toBe('error'))
+      expect(useSyncStore.getState().lastSyncedAt).toBeNull()
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+
+      server.transport.reachable = true
+      scheduledRetry()
+      await waitFor(() => expect(useSyncStore.getState()).toMatchObject({
+        syncStatus: 'synced', isOnline: true, partialLoad: false,
+      }))
+      expect(engineControl.instances).toHaveLength(1)
+      expect(useSyncStore.getState().lastSyncedAt).toBeInstanceOf(Date)
+      expect(useTaskStore.getState().tasks.map((task) => task.id)).toEqual(['task-1'])
+      expect(usePreferencesSyncStore.getState().status).toBe('ready')
+    } finally {
+      unmount()
+      timeout.mockRestore()
+    }
+  })
+
+  it('recovers failed calendar and preference reads on a successful poll without change events', async () => {
+    const server = fakeServer()
+    server.setCalendarEvent()
+    const { unmount } = render(<SyncProvider><div /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useSyncStore.getState().syncStatus).toBe('synced'))
+      await waitFor(() => expect(usePreferencesSyncStore.getState().status).toBe('ready'))
+      expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
+
+      server.transport.failedCollections.add('calendar-1')
+      server.transport.failedCollections.add('preferences-1')
+      act(() => useSyncStore.getState().simulateSyncCycle())
+      await waitFor(() => expect(useSyncStore.getState()).toMatchObject({ syncStatus: 'synced', partialLoadDomainCount: 1 }))
+      expect(usePreferencesSyncStore.getState().status).toBe('failed')
+      expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
+
+      server.listItems.mockClear()
+      act(() => engineControl.instances[0].reportPollResult(false))
+      expect(server.listItems).not.toHaveBeenCalled()
+
+      server.transport.failedCollections.clear()
+      act(() => {
+        engineControl.instances[0].reportPollResult(true)
+        engineControl.instances[0].reportPollResult(true)
+      })
+      await waitFor(() => expect(useSyncStore.getState().partialLoad).toBe(false))
+      await waitFor(() => expect(usePreferencesSyncStore.getState().status).toBe('ready'))
+      expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
+      expect(server.listItems.mock.calls.map(([uid]) => uid).sort()).toEqual(['calendar-1', 'preferences-1'])
+
+      act(() => engineControl.instances[0].reportPollResult(true))
+      expect(server.listItems).toHaveBeenCalledTimes(2)
+    } finally {
+      unmount()
+    }
+  })
+
 })

@@ -30,6 +30,25 @@ async function readQueueCounts(guard: OfflineQueueAccountGuard) {
   return { pendingQueueCount, failedQueueCount, heldQueueCount }
 }
 
+let activeManualSyncEpoch: number | null = null
+let activePollRecovery: { epoch: number; promise: Promise<void> } | null = null
+
+export function runPollRecovery(epoch: number, recover: () => Promise<void>) {
+  if (!useSyncStore.getState().isOnline || activeManualSyncEpoch === epoch || activePollRecovery?.epoch === epoch) return
+  const operation = {
+    epoch,
+    promise: recover().catch((err) => {
+      if (!(err instanceof AccountBoundaryChangedError)) {
+        logger.warn('[sync-store] Background recovery failed', getSafeErrorDetails(err))
+      }
+    }),
+  }
+  activePollRecovery = operation
+  void operation.promise.then(() => {
+    if (activePollRecovery === operation) activePollRecovery = null
+  })
+}
+
 interface SyncState {
   syncStatus: SyncStatus
   lastSyncedAt: Date | null
@@ -54,7 +73,7 @@ interface SyncActions {
    * Trigger a real sync cycle via the SyncEngine.
    * Falls back to a brief visual indicator if no SyncEngine is available.
    */
-  simulateSyncCycle: () => void
+  simulateSyncCycle: (source?: 'background-recovery') => void
   /** Replay queued offline mutations. Resolves to how many were confirmed remotely. */
   replayOfflineQueue: () => Promise<number>
 }
@@ -216,10 +235,11 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
     }
   },
 
-  simulateSyncCycle: () => {
+  simulateSyncCycle: (source) => {
     const accountEpoch = getAccountEpoch()
     const { isOnline } = get()
-    if (!isOnline) return
+    if (!isOnline || activeManualSyncEpoch === accountEpoch) return
+    activeManualSyncEpoch = accountEpoch
 
     set({ syncStatus: 'syncing' })
 
@@ -228,7 +248,9 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       import('@/app/stores/use-etebase-store'),
       import('@silentsuite/core'),
     ]).then(async ([{ useEtebaseStore }, core]) => {
+      if (activePollRecovery?.epoch === accountEpoch) await activePollRecovery.promise
       assertCurrentAccountEpoch(accountEpoch)
+      if (!get().isOnline) return
       const etebase = useEtebaseStore.getState()
       const accountFingerprint = etebase.accountFingerprint
       if (!etebase.account || !accountFingerprint) throw new AccountBoundaryChangedError()
@@ -377,7 +399,11 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       console.error('[sync-store] Manual sync failed', getSafeErrorDetails(err))
       set({ syncStatus: 'error', error: 'Sync failed' })
       const isOnline = get().isOnline
-      showErrorToast(isOnline ? 'Sync failed. Check your connection.' : 'Sync failed. Retrying...')
+      if (source !== 'background-recovery') {
+        showErrorToast(isOnline ? 'Sync failed. Check your connection.' : 'Sync failed. Retrying...')
+      }
+    }).finally(() => {
+      if (activeManualSyncEpoch === accountEpoch) activeManualSyncEpoch = null
     })
   },
 }))

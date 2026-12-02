@@ -10,6 +10,7 @@ vi.mock('@/app/lib/sync-activity', () => ({ recordSyncOutcome: activityOutcome, 
 const order: string[] = []
 
 const syncStoreMock = vi.hoisted(() => ({
+  isOnline: true,
   initializeSync: vi.fn(() => {
     order.push('initializeSync')
     return vi.fn()
@@ -203,7 +204,7 @@ describe('SyncProvider timing instrumentation', () => {
     syncStoreMock.simulateSyncCycle.mockClear()
     etebaseMock.state.domainLoadState = { tasks: 'loaded', contacts: 'loaded', calendar: 'loaded', notes: 'loaded', preferences: 'unknown' }
     etebaseMock.state.accountFingerprint = null
-    etebaseMock.state.syncEngine = null
+    etebaseMock.state.syncEngine = { getStatus: () => 'synced' }
     etebaseMock.state.initialize.mockImplementation(etebaseMock.defaultInitialize)
     etebaseMock.state.fetchAllItems.mockImplementation(async (type: DomainKey) => {
       order.push(`fetchAllItems:${type}`)
@@ -464,6 +465,8 @@ describe('SyncProvider timing instrumentation', () => {
   })
 
   it('publishes an existing error when Retry attaches a recovered engine', async () => {
+    etebaseMock.state.syncEngine = null
+    etebaseMock.state.accountFingerprint = 'test-account'
     etebaseMock.state.onStatusChange.mockReturnValueOnce(null as never)
     renderProvider()
     await waitFor(() => expect(etebaseMock.subscribe).toHaveBeenCalledTimes(1))
