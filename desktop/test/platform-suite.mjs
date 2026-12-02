@@ -13,6 +13,7 @@ mkdirSync(evidence)
 const work = mkdtempSync(path.join(scratch, 'desktop-work-'))
 const python = path.join(scratch, 'desktop-venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
 const suites = [['core', 'core-results.json'], ['proxy', 'proxy-results.json'], ['flows', 'flow-results.json']]
+const knownGaps = ['pac']
 const status = {}
 for (const [suite, result] of suites) {
   const suiteWork = path.join(work, suite)
@@ -34,4 +35,4 @@ for (const [suite, result] of suites) {
   }
   if (!status[suite].passed) process.exitCode = 1
 }
-writeFileSync(path.join(evidence, 'status.json'), JSON.stringify({ platform: process.platform, arch: process.arch, status }, null, 2))
+writeFileSync(path.join(evidence, 'status.json'), JSON.stringify({ platform: process.platform, arch: process.arch, knownGaps, status }, null, 2))

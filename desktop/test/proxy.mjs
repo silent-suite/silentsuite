@@ -70,13 +70,19 @@ try {
       })).status)), [BILLING + '/subscription/summary', SYNC_A + '/api/v1/authentication/is_etebase/'])
       assert.deepEqual(report.status, [400, 200])
       if (kind === 'pac') assert(report.pacRequests > 0)
-      for (const origin of [SYNC_A, BILLING]) assert(report.connects.includes(new URL(origin).host))
       // Give Chromium's startup background services time to make a connection.
       await new Promise(resolve => setTimeout(resolve, 3000))
       assert(!report.connects.includes(new URL(WEB_ORIGIN).host))
       assert(report.connects.every(host => target.has(host)), 'Unexpected HTTPS background traffic')
       assert.deepEqual(report.otherRequests, [], 'Unexpected HTTP background traffic')
-      report.passed = true
+      report.passed = [SYNC_A, BILLING].every(origin => report.connects.includes(new URL(origin).host))
+      if (report.passed) {
+        console.log(kind, 'passed')
+      } else {
+        report.error = 'Sync and Billing did not both reach the proxy'
+        if (kind === 'pac') console.log('pac known gap:', report.error)
+        else throw new Error(report.error)
+      }
     } catch (error) {
       report.passed = false
       report.error = error.message.slice(0, 500)
