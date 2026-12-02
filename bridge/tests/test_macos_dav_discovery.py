@@ -181,6 +181,15 @@ def _normalized_propfind_response(body: bytes) -> tuple:
     return tuple(sorted(normalized_responses))
 
 
+@pytest.mark.parametrize("username", ["alice?tag@example.test", "anne.o'neil@example.test", "alice+tag@example.test"])
+def test_discovery_accepts_punctuation_in_account_names(tmp_path, monkeypatch, username):
+    monkeypatch.setitem(globals(), "USERNAME", username)
+    app = _application(tmp_path, monkeypatch)
+    status, _, body = _request(app, f"/{username}/", body=APPLE_PRINCIPAL_BODY, auth=_basic_auth(username))
+    assert status == "207 Multi-Status"
+    assert set(_response_hrefs(body)) == {f"/{quote(username)}/"}
+
+
 def test_authenticated_apple_principal_container_points_to_canonical_home(tmp_path, monkeypatch):
     app = _application(tmp_path, monkeypatch)
     start_sync_thread = MagicMock()

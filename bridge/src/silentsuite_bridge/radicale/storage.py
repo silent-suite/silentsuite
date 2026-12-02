@@ -1381,6 +1381,9 @@ class PrincipalDiscoveryCollection(Collection):
 class Storage(BaseStorage):
     """Radicale storage that serves Etebase data via local cache."""
 
+    _supports_unicode = True
+    _supports_problematic_chars = True
+
     @property
     def user(self):
         return getattr(self._request_context, "user", None)
@@ -1408,13 +1411,19 @@ class Storage(BaseStorage):
     @contextmanager
     def write_scope(self, method, path):
         """Only depth-three item requests need check-through-write atomicity."""
+        previous_headers = getattr(self._request_context, "collection_put_headers", None)
+        response_headers = {}
         previous = getattr(self._request_context, "collection_write", False)
         self._request_context.collection_write = (
             method in {"PUT", "DELETE"} and len(_get_attributes_from_path(path)) <= 2
         )
+        self._request_context.collection_put_headers = (
+            response_headers if method == "PUT" and self._request_context.collection_write else None
+        )
         try:
-            yield
+            yield response_headers
         finally:
+            self._request_context.collection_put_headers = previous_headers
             self._request_context.collection_write = previous
 
     def _path_belongs_to_user(self, path):
@@ -1600,6 +1609,9 @@ class Storage(BaseStorage):
                 collection.upload(item.href, item)
                 new_item_hrefs.append(item.href)
 
+        response_headers = getattr(self._request_context, "collection_put_headers", None)
+        if response_headers is not None:
+            response_headers["ETag"] = collection.etag
         return collection, {}, new_item_hrefs
 
     @contextmanager

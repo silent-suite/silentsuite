@@ -553,8 +553,11 @@ class Application(RadicaleApplication):
         return super()._xml_response(document, request_info)
 
     def do_PUT(self, environ, base_prefix, path, user, *context):  # noqa: N802
-        with self._storage.write_scope("PUT", path):
+        with self._storage.write_scope("PUT", path) as collection_headers:
             response = super().do_PUT(environ, base_prefix, path, user, *context)
+        if collection_headers and response[0] == HTTPStatus.CREATED:
+            # Radicale 3.9 otherwise echoes If-Match as the whole-collection ETag.
+            return response[0], {**response[1], **collection_headers}, *response[2:]
         if response[0] == HTTPStatus.NO_CONTENT:
             return HTTPStatus.CREATED, *response[1:]
         return response

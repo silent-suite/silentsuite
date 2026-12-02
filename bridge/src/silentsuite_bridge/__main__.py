@@ -121,6 +121,10 @@ def build_radicale_configuration():
     web_type = "silentsuite_bridge.web" if config.is_dashboard_enabled() else "none"
     server_cfg = {
         "hosts": config.SERVER_HOSTS,
+        # The SQL-backed Bridge supports punctuation in account identifiers.
+        # Radicale still checks control characters and safe principal components.
+        "validate_user_value": "none",
+        "validate_path_value": "none",
     }
     if config.SSL_ENABLED:
         server_cfg["ssl"] = True
