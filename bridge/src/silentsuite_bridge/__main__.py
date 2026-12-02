@@ -40,7 +40,7 @@ _RADICALE_SERVER_APPLICATION_LOCK = threading.Lock()
 
 # Every option main() reads. Keep in step with the handlers below and --help.
 _FLAG_OPTIONS = frozenset({
-    "--help", "-h", "--version", "--check-update", "--self-update",
+    "--help", "-h", "--version", "--dashboard-url", "--check-update", "--self-update",
     "--login", "--manual-login", "--list-accounts", "--external-calendar", "--install-autostart",
     "--remove-autostart", "--no-tray", "--background",
     "--background-child",  # internal: the windowless copy --background starts
@@ -1224,6 +1224,7 @@ def main():
         print("Options:")
         print("  --help, -h            Show this help message and exit")
         print("  --version             Show version and exit")
+        print("  --dashboard-url       Print the configured loopback dashboard URL and exit")
         print("  --check-update        Check for a newer release (no mutation)")
         print("  --self-update         Download, verify, and install the latest")
         print("                        release (requires a frozen release binary)")
@@ -1286,6 +1287,18 @@ def main():
     # Handle --version before any side effects
     if "--version" in sys.argv:
         print(f"SilentSuite Bridge v{__version__}")
+        sys.exit(0)
+
+    if "--dashboard-url" in sys.argv:
+        try:
+            config.validate_network_config()
+        except config.NetworkConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        listener = config.requested_dashboard_listener()
+        if listener is not None:
+            base_url = config.listener_base_url(listener["host"], listener["port"])
+            print(f"{base_url}/.web/")
         sys.exit(0)
 
     # Reject contradictory update flags
