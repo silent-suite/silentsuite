@@ -66,6 +66,11 @@ ETEBASE_OWNER_PASSWORD = os.environ.get("ETEBASE_OWNER_PASSWORD", "")
 # Hosted only: every signup must carry a one-time pass Billing obtained from
 # POST /api/v1/billing/signup-pass/ (in the X-SilentSuite-Registration-Token header). Off by default.
 ETEBASE_HOSTED_SIGNUP_PASS_REQUIRED = env_flag("ETEBASE_HOSTED_SIGNUP_PASS_REQUIRED")
+# Optional recipient-facing CalDAV shares. Require a configured HTTPS origin
+# and an explicit assertion that ingress does not log or cache private traffic.
+ETEBASE_OUTBOUND_CALDAV_ENABLED = env_flag("ETEBASE_OUTBOUND_CALDAV_ENABLED")
+ETEBASE_OUTBOUND_CALDAV_SAFE_INGRESS = env_flag("ETEBASE_OUTBOUND_CALDAV_SAFE_INGRESS")
+ETEBASE_OUTBOUND_CALDAV_ORIGIN = os.environ.get("ETEBASE_OUTBOUND_CALDAV_ORIGIN", "")
 # Largest accepted request body in bytes: authentication and billing-link routes, then all other
 # MsgpackRoute (sync API) routes. The owner-login router and Django admin are not covered.
 ETEBASE_MAX_AUTH_REQUEST_BYTES = env_byte_limit("ETEBASE_MAX_AUTH_REQUEST_BYTES", 65536, 65536, 1073741824)
@@ -95,6 +100,7 @@ INSTALLED_APPS = [
     "etebase_server.myauth.apps.MyauthConfig",
     "etebase_server.django.apps.DjangoEtebaseConfig",
     "etebase_server.django.token_auth.apps.TokenAuthConfig",
+    "etebase_server.outbound_caldav",
 ]
 
 MIDDLEWARE = [
