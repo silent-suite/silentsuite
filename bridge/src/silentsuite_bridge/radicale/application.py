@@ -432,9 +432,10 @@ def _collection_delete_denied(user, path):
     parts = pathutils.strip_path(path).split("/")
     if not user or len(parts) != 2 or parts[0] != user or not parts[1]:
         return False
+    account = config.dav_account(user)
     try:
-        with etesync_for_user(user, exclusive=False) as (etesync, _):
-            return not etesync.get(resolve_dav_collection_uid(user, parts[1])).is_admin
+        with etesync_for_user(account, exclusive=False) as (etesync, _):
+            return not etesync.get(resolve_dav_collection_uid(account, parts[1])).is_admin
     except (pw.OperationalError, sqlite3.OperationalError):
         raise
     except Exception:
@@ -507,9 +508,10 @@ class Application(RadicaleApplication):
         for target in (path, destination):
             parts = pathutils.strip_path(target).split("/")
             if user and len(parts) >= 2 and parts[0] == user:
-                with etesync_for_user(user, exclusive=False) as (service, _):
+                account = config.dav_account(user)
+                with etesync_for_user(account, exclusive=False) as (service, _):
                     try:
-                        collection = service.get(resolve_dav_collection_uid(user, parts[1]))
+                        collection = service.get(resolve_dav_collection_uid(account, parts[1]))
                     except DoesNotExist:
                         continue
                     if collection.col_type == config.EXTERNAL_CALENDAR_TYPE:

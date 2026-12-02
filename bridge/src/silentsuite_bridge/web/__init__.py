@@ -1791,7 +1791,7 @@ def _render_dashboard():
             # raise UnboundLocalError when base_url is not None.
             url_id = f"davUrl{index}"
             if base_url is not None:
-                dav_url = f"{base_url}/{user}/"
+                dav_url = config.account_dav_url(base_url, user)
                 dav_url_html = (
                     '<div class="url-box">'
                     '<div>'

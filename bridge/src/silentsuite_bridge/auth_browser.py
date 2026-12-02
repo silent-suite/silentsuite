@@ -729,12 +729,12 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
             registry = get_registry()
             base = registry.dav_base_url(config.SSL_ENABLED)
             if base is not None:
-                bridge_url = f"{base}/{email}/"
+                bridge_url = config.account_dav_url(base, email)
             elif registry.is_started or registry.is_stopped:
                 bridge_url = "DAV URL unavailable: no usable listener is bound."
             else:
                 base = config.local_base_url()
-                bridge_url = f"{base}/{email}/"
+                bridge_url = config.account_dav_url(base, email)
             if config.is_dashboard_enabled():
                 from .radicale.server import get_registry
 
