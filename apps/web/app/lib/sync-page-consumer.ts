@@ -3,6 +3,7 @@ import type * as Core from '@silentsuite/core'
 import { assertCurrentAccountEpoch } from './account-epoch'
 import { useEtebaseStore } from '../stores/use-etebase-store'
 import { useContactStore } from '../stores/use-contact-store'
+import { useTaskStore } from '../stores/use-task-store'
 import { useCalendarStore } from '../stores/use-calendar-store'
 import { requestBirthdayReconcile } from './birthday-calendar/trigger'
 import { useDomainSnapshotStore } from '../stores/use-domain-snapshot-store'
@@ -21,7 +22,7 @@ function patchRows<T extends { id: string }>(shown: T[], changed: ReadonlyMap<st
   return result.concat(Array.from(pending.values()))
 }
 
-type Domain = 'contacts' | 'calendar'
+type Domain = 'contacts' | 'calendar' | 'tasks'
 type Item = Parameters<NonNullable<ReturnType<SyncPageConsumer['begin']>>>[0][number]
 
 function projection<T extends { id: string }>(
@@ -37,6 +38,14 @@ function projection<T extends { id: string }>(
 }
 
 function domainProjection(core: typeof Core, domain: Domain, collectionUid: string, epoch: number) {
+  if (domain === 'tasks') {
+    return projection((item, text) => ({
+      ...core.deserializeTask(text), id: item.uid, listId: collectionUid,
+    }), (changed, removed) => {
+      const store = useTaskStore.getState()
+      store.syncFromRemote(patchRows(store.tasks, changed, removed))
+    })
+  }
   if (domain === 'calendar') {
     return projection((item, text) => ({
       ...core.deserializeCalendarEvent(text), id: item.uid, calendarId: collectionUid,
@@ -58,7 +67,7 @@ function domainProjection(core: typeof Core, domain: Domain, collectionUid: stri
 export function createWebPageConsumer(core: typeof Core, account: unknown, epoch: number): SyncPageConsumer {
   return {
     begin(type, collectionUid) {
-      const domain = ({ 'etebase.vcard': 'contacts', 'etebase.vevent': 'calendar' } as const)[type as 'etebase.vcard' | 'etebase.vevent']
+      const domain = ({ 'etebase.vcard': 'contacts', 'etebase.vevent': 'calendar', 'etebase.vtodo': 'tasks' } as const)[type as 'etebase.vcard' | 'etebase.vevent' | 'etebase.vtodo']
       if (!domain) return
       const initial = useEtebaseStore.getState()
       const before = new Map<string, { item: any; revision: string | null }>()
