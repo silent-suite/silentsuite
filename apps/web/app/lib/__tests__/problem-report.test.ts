@@ -286,6 +286,7 @@ describe('buildProblemReport', () => {
       expectMatchesSchema(report.payload)
     }
     expect(schema.required).toContain('description')
+    expect(NO_DESCRIPTION).toBe('(No description provided)')
   })
 
   it('still rejects a non-blank description with control characters', () => {
