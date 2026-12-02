@@ -148,3 +148,41 @@ class SchemaMigration(db.BaseModel):
 
     name = pw.CharField(unique=True, null=False)
     applied_at = pw.IntegerField(null=False)
+
+
+class ExternalDavAlias(db.BaseModel):
+    """An advertised or reserved DAV href bound to its SDK event identity."""
+
+    collection = pw.ForeignKeyField(CollectionEntity, on_delete="CASCADE")
+    href = pw.CharField()
+    event_uid = pw.CharField()
+
+    class Meta:
+        indexes = ((("collection", "href"), True), (("collection", "event_uid"), True))
+
+
+class ExternalDavSubmission(db.BaseModel):
+    """Persist opaque prepared SDK envelopes before an uncertain remote commit."""
+
+    collection = pw.ForeignKeyField(CollectionEntity, on_delete="CASCADE")
+    href = pw.CharField()
+    binding = pw.CharField()
+    submitted = pw.BooleanField(default=False)
+    request_hash = pw.CharField()
+    operation_uid = pw.CharField()
+    calendar_uid_hash = pw.CharField()
+    payload = pw.BlobField()
+
+    class Meta:
+        indexes = ((("collection", "href"), True), (("collection", "calendar_uid_hash"), True))
+
+
+class ExternalDavToken(db.BaseModel):
+    """Exact href/ETag inventory previously advertised to a client."""
+
+    collection = pw.ForeignKeyField(CollectionEntity, on_delete="CASCADE")
+    token = pw.CharField()
+    manifest = pw.BlobField()
+
+    class Meta:
+        indexes = ((("collection", "token"), True),)

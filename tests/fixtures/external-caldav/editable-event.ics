@@ -1,0 +1,13 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//example.invalid//Synthetic CalDAV Fixtures//EN
+BEGIN:VEVENT
+UID:editable-event@example.invalid
+DTSTAMP:20260301T120000Z
+DTSTART:20260324T140000Z
+DTEND:20260324T143000Z
+SUMMARY:Review the workshop agenda
+DESCRIPTION:Bring a list of topics to discuss.
+LOCATION:Meeting room A
+END:VEVENT
+END:VCALENDAR

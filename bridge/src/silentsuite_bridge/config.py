@@ -13,8 +13,11 @@ import sys
 import tempfile
 import time
 from ipaddress import ip_address
+from urllib.parse import quote
 
 from appdirs import user_data_dir
+
+from .external_caldav_wire import COLLECTION_TYPE as EXTERNAL_CALENDAR_TYPE
 
 # Exclusive file locking is platform specific: flock on POSIX, byte-range
 # locking on Windows. Exactly one of the two modules exists on any platform.
@@ -361,6 +364,7 @@ COL_TYPES = [
     "etebase.vtodo",    # Tasks
     "etebase.vcard",    # Contacts
 ]
+DAV_DISCOVERY_TYPES = [*COL_TYPES, EXTERNAL_CALENDAR_TYPE]
 
 # --- Logging ---
 LOG_LEVEL = os.environ.get("SILENTSUITE_LOG_LEVEL", "INFO")
@@ -771,6 +775,28 @@ def local_base_url(host: str | None = None) -> str:
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     return f"{dav_scheme()}://{host}:{LISTEN_PORT}"
+
+
+_DAV_ACCOUNT_PREFIX = "~dav~"
+
+
+def dav_principal(username: str) -> str:
+    """Return one principal component even after the HTTP server decodes the URL."""
+    if "/" in username or username in {".", ".."} or username.startswith(_DAV_ACCOUNT_PREFIX):
+        return _DAV_ACCOUNT_PREFIX + username.encode("utf-8").hex()
+    return username
+
+
+def dav_account(principal: str) -> str:
+    """Recover the account name from a principal returned by DAV authentication."""
+    if principal.startswith(_DAV_ACCOUNT_PREFIX):
+        return bytes.fromhex(principal[len(_DAV_ACCOUNT_PREFIX):]).decode("utf-8")
+    return principal
+
+
+def account_dav_url(base_url: str, username: str) -> str:
+    """Append the account identifier as one DAV URL path segment."""
+    return f"{base_url.rstrip('/')}/{quote(dav_principal(username), safe='@+')}/"
 
 
 def validate_ssl_config() -> None:

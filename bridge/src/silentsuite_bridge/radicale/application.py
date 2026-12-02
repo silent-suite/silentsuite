@@ -3,13 +3,16 @@
 import logging
 import re
 import sqlite3
+from http import HTTPStatus
+from urllib.parse import unquote, urlsplit
 
 import peewee as pw
 
 from radicale.app import Application as RadicaleApplication
 from radicale import httputils, pathutils
 
-from ..local_cache import resolve_dav_collection_uid
+from .. import config, external_dav
+from ..local_cache import DoesNotExist, resolve_dav_collection_uid
 from ..privacy_logging import bounded_exception_class, bounded_identifier
 from .etesync_cache import etesync_for_user
 from .storage import CollectionDeleteNotAllowed
@@ -374,6 +377,10 @@ class _TrackedRequestBody:
     def read(self, *args):
         data = self._stream.read(*args)
         self.consumed += len(data)
+        req = external_dav.request.get()
+        if req and req.method == "PUT" and self.consumed <= 1024 * 1024:
+            # Pinned Radicale reads the PUT body once; retain its unmodified bytes.
+            req.body = data if self.consumed == len(data) else None
         return data
 
     def readline(self, *args):
@@ -425,9 +432,10 @@ def _collection_delete_denied(user, path):
     parts = pathutils.strip_path(path).split("/")
     if not user or len(parts) != 2 or parts[0] != user or not parts[1]:
         return False
+    account = config.dav_account(user)
     try:
-        with etesync_for_user(user, exclusive=False) as (etesync, _):
-            return not etesync.get(resolve_dav_collection_uid(user, parts[1])).is_admin
+        with etesync_for_user(account, exclusive=False) as (etesync, _):
+            return not etesync.get(resolve_dav_collection_uid(account, parts[1])).is_admin
     except (pw.OperationalError, sqlite3.OperationalError):
         raise
     except Exception:
@@ -437,6 +445,22 @@ def _collection_delete_denied(user, path):
 class Application(RadicaleApplication):
     """Radicale application with macOS's same-account principal alias support."""
 
+    def __call__(self, environ, start_response):
+        # The built-in server parses Content-Length before dispatch to the dashboard.
+        length = environ.get("CONTENT_LENGTH") or "0"
+        try:
+            if not length.isascii() or not length.isdecimal():
+                raise ValueError
+            int(length)
+        except ValueError:
+            body = b"Invalid Content-Length.\n"
+            start_response(
+                "400 Bad Request",
+                [("Content-Type", "text/plain"), ("Content-Length", str(len(body)))],
+            )
+            return [] if environ.get("REQUEST_METHOD") == "HEAD" else [body]
+        return super().__call__(environ, start_response)
+
     def _handle_request(self, environ):
         body = None
         if environ.get("wsgi.input") is not None:
@@ -444,6 +468,9 @@ class Application(RadicaleApplication):
             environ["wsgi.input"] = body
         try:
             response = super()._handle_request(environ)
+        except external_dav.DavResult as result:
+            status = HTTPStatus(result.status)
+            return f"{status.value} {status.phrase}", [("Content-Length", "0")], []
         except (pw.OperationalError, sqlite3.OperationalError) as exc:
             if not _sqlite_busy(exc):
                 raise
@@ -453,21 +480,63 @@ class Application(RadicaleApplication):
         return response
 
     def do_PUT(self, environ, base_prefix, path, user):  # noqa: N802
-        with self._storage.write_scope("PUT", path):
-            return super().do_PUT(environ, base_prefix, path, user)
+        try:
+            with external_dav.write_request("PUT", path, environ), self._storage.write_scope("PUT", path):
+                return super().do_PUT(environ, base_prefix, path, user)
+        except external_dav.DavResult as result:
+            return result.status, {}, None
 
     def do_DELETE(self, environ, base_prefix, path, user):  # noqa: N802
         if _collection_delete_denied(user, path):
             return httputils.NOT_ALLOWED
         try:
-            with self._storage.write_scope("DELETE", path):
+            with external_dav.write_request("DELETE", path, environ), self._storage.write_scope("DELETE", path):
                 response = super().do_DELETE(environ, base_prefix, path, user)
+        except external_dav.DavResult as result:
+            return result.status, {}, None
         except CollectionDeleteNotAllowed:
             # The role changed to non-admin during this request's own sync.
             return httputils.NOT_ALLOWED
         if response[0] == 404 and "HTTP_IF_MATCH" in environ:
             return httputils.PRECONDITION_FAILED
         return response
+
+    def do_MOVE(self, environ, base_prefix, path, user):  # noqa: N802
+        destination = pathutils.sanitize_path(unquote(urlsplit(environ.get("HTTP_DESTINATION", "")).path))
+        if (destination + "/").startswith(base_prefix + "/"):
+            destination = destination[len(base_prefix):]
+        for target in (path, destination):
+            parts = pathutils.strip_path(target).split("/")
+            if user and len(parts) >= 2 and parts[0] == user:
+                account = config.dav_account(user)
+                with etesync_for_user(account, exclusive=False) as (service, _):
+                    try:
+                        collection = service.get(resolve_dav_collection_uid(account, parts[1]))
+                    except DoesNotExist:
+                        continue
+                    if collection.col_type == config.EXTERNAL_CALENDAR_TYPE:
+                        return httputils.METHOD_NOT_ALLOWED
+        return super().do_MOVE(environ, base_prefix, path, user)
+
+    def _collect_allowed_items(self, items, user):
+        # Radicale asks about the same parent rights once per child. A linked
+        # rights check fetches the complete SDK inventory, so reuse that answer
+        # only within this PROPFIND and narrow it with each resource's rights.
+        permissions = {}
+        for item in items:
+            collection = getattr(item, "collection", None)
+            view = getattr(collection, "external", None)
+            if not isinstance(view, external_dav.ExternalDavView):
+                yield from super()._collect_allowed_items((item,), user)
+                continue
+            if collection.path not in permissions:
+                allowed = next(super()._collect_allowed_items((item,), user), None)
+                permissions[collection.path] = allowed[1] if allowed else ""
+            permission = permissions[collection.path]
+            if permission:
+                if permission == "w" and not (view.can_write(item.href, "PUT") or view.can_write(item.href, "DELETE")):
+                    permission = "r"
+                yield item, permission
 
     def do_PROPFIND(self, environ, base_prefix, path, user):  # noqa: N802
         return super().do_PROPFIND(

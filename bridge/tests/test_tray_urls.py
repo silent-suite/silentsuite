@@ -64,6 +64,7 @@ def test_dav_url_uses_bound_loopback_once_serving_started(monkeypatch, fresh_reg
     fresh_registry.reset()
     fresh_registry.record_bound(("127.0.0.1", 45123), None, ssl=False)
     assert tray._account_dav_url("alice@example.com") == "http://127.0.0.1:45123/alice@example.com/"
+    assert tray._account_dav_url("alice+tag%1@example.com") == "http://127.0.0.1:45123/alice+tag%251@example.com/"
 
 
 def test_dav_url_prefers_loopback_over_bound_remote(monkeypatch, fresh_registry):

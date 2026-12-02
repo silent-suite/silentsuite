@@ -98,16 +98,34 @@ def test_both_stages_pin_the_same_approved_base_index():
     """Two stages resolving two base generations is the drift being removed."""
 
     froms = re.findall(r"^FROM (\S+)", DOCKERFILE.read_text(encoding="utf-8"), re.MULTILINE)
-    assert len(froms) == 2, froms
-    assert froms == [f"{BASE_IMAGE}@{BASE_INDEX_DIGEST}"] * 2
+    base = f"{BASE_IMAGE}@{BASE_INDEX_DIGEST}"
+    assert froms == [base, "scratch", base]
 
 
-def test_the_image_installs_no_alpine_package():
-    """No apk means no live repository resolution in the release image at all."""
+def test_the_image_installs_only_checksum_pinned_openssl_packages_offline():
+    """Keep live Alpine repository resolution out of the release build."""
 
     text = DOCKERFILE.read_text(encoding="utf-8")
-    assert not re.search(r"^\s*RUN\b.*\bapk\b", text, re.MULTILINE)
-    assert "apk add" not in text
+    assert "FROM scratch AS openssl-apks\n" in text
+    adds = re.findall(r"^ADD .+$", text, re.MULTILINE)
+    expected_sources = [
+        f"https://dl-cdn.alpinelinux.org/alpine/v3.24/main/{apk_arch}/"
+        f"{package}-3.5.9-r2.apk /{target_arch}/{package}.apk"
+        for target_arch, apk_arch in (("amd64", "x86_64"), ("arm64", "aarch64"))
+        for package in ("libcrypto3", "libssl3")
+    ]
+    assert len(adds) == len(expected_sources)
+    for instruction, source in zip(adds, expected_sources):
+        assert re.fullmatch(r"ADD --checksum=sha256:[0-9a-f]{64} " + re.escape(source), instruction)
+
+    assert "ARG TARGETARCH\n" in text.rsplit("\nFROM ", 1)[1]
+    instructions = re.sub(r"\\\n[ \t]*", "", text)
+    apk_runs = re.findall(r"^RUN\b.*\bapk\b.*$", instructions, re.MULTILINE)
+    assert apk_runs == [
+        "RUN --network=none --mount=type=bind,from=openssl-apks,source=/,target=/mnt/openssl "
+        "apk add --no-network --repositories-file /dev/null "
+        '"/mnt/openssl/${TARGETARCH}/libcrypto3.apk" "/mnt/openssl/${TARGETARCH}/libssl3.apk"'
+    ]
 
 
 def test_pip_installs_only_hash_locked_wheels():

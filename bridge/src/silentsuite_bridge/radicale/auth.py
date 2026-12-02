@@ -11,6 +11,7 @@ import logging
 import os
 
 from radicale.auth import BaseAuth
+from silentsuite_bridge.config import dav_principal
 
 from .creds import CREDENTIALS_LOCK, Credentials
 
@@ -99,4 +100,4 @@ class Auth(BaseAuth):
                 self._creds.set_password_hash(login, upgrade[1])
                 self._creds.save()
 
-        return login
+        return dav_principal(login)
