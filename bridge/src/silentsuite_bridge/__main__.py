@@ -149,6 +149,10 @@ def build_radicale_configuration():
     web_type = "silentsuite_bridge.web" if config.is_dashboard_enabled() else "none"
     server_cfg = {
         "hosts": config.SERVER_HOSTS,
+        # The SQL-backed Bridge supports punctuation in account identifiers.
+        # Radicale still checks control characters and safe principal components.
+        "validate_user_value": "none",
+        "validate_path_value": "none",
     }
     if config.SSL_ENABLED:
         server_cfg["ssl"] = True
@@ -1049,7 +1053,7 @@ def run_server():
 def _serve_radicale_with_bridge_application(configuration, shutdown_socket=None) -> None:
     """Run Radicale once with the Bridge's adapted server stack.
 
-    Radicale 3.2.3 reads Application, RequestHandler, ParallelHTTPServer, and
+    Radicale reads Application, RequestHandler, ParallelHTTPServer, and
     ParallelHTTPSServer as module globals at call time (see serve() lines
     266-310).  This wrapper replaces all four with bridge-owned subclasses,
     resets the ListenerRegistry, and passes ``shutdown_socket`` through to

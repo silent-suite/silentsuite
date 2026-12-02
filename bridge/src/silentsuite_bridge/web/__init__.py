@@ -2382,7 +2382,11 @@ class Web(BaseWeb):
     def __init__(self, configuration):
         super().__init__(configuration)
 
-    def get(self, environ, base_prefix, path, user):
+    def get(self, environ, base_prefix, path, user, *context):
+        response = self._get(environ, path)
+        return (*response, None) if context else response
+
+    def _get(self, environ, path):
         """Serve the dashboard for Radicale's web endpoint."""
         # #720 loopback evidence gate — evidence, then Host, then CSRF
         denial = _check_dashboard_access(environ)
@@ -2520,7 +2524,11 @@ class Web(BaseWeb):
 
         return (404, {}, b"Not found")
 
-    def post(self, environ, base_prefix, path, user):
+    def post(self, environ, base_prefix, path, user, *context):
+        response = self._post(environ, path)
+        return (*response, None) if context else response
+
+    def _post(self, environ, path):
         """Handle POST requests for API endpoints."""
         # #720 loopback evidence gate — evidence, then Host, then CSRF
         denial = _check_dashboard_access(environ)
