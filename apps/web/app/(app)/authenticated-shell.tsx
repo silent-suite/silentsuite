@@ -16,6 +16,7 @@ import { SyncProvider } from '@/app/providers/sync-provider'
 import { NotificationProvider } from '@/app/providers/notification-provider'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { isSelfHosted } from '@/app/lib/self-hosted'
+import { ExternalSharingPublisher } from '@/app/lib/outbound-caldav/mount'
 
 export default function AuthenticatedShell({ children }: { children: React.ReactNode }) {
   const t = useTranslations('Navigation')
@@ -29,6 +30,7 @@ export default function AuthenticatedShell({ children }: { children: React.React
   return (
       <SyncProvider key={userId}>
         <NotificationProvider>
+          <ExternalSharingPublisher />
           <div className="flex h-screen bg-[rgb(var(--background))]">
             {/* Skip navigation link for keyboard/screen reader users */}
             <a
