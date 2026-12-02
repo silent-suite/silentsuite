@@ -136,6 +136,10 @@ class CollectionActivity() : BaseActivity() {
         collectionModel.observe(this) { cachedCollection ->
             model.value?.let { accountHolder ->
                 if (route.collectionUid != null) {
+                    if (cachedCollection.collectionType == io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE) {
+                        finish()
+                        return@observe
+                    }
                     if (route.recovery && cachedCollection.collectionType != Constants.ETEBASE_TYPE_ADDRESS_BOOK) {
                         finish()
                         return@observe

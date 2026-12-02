@@ -117,7 +117,7 @@ class InvitationAcceptRefreshTest {
         assertTrue(wrapper.contains("CollectionListRefresh.run("))
         assertFalse("the refresh wrapper must propagate incompletion", wrapper.contains("catch ("))
         for ((file, reconcile) in listOf(
-            "CalendarsSyncAdapterService.kt" to "updateLocalCalendars(provider, account, settings)",
+            "CalendarsSyncAdapterService.kt" to "updateLocalCalendars(context, provider, account, settings)",
             "AddressBooksSyncAdapterService.kt" to "updateLocalAddressBooks(contactsProvider, account, settings)",
             "TasksSyncAdapterService.kt" to "updateLocalTaskLists(taskProvider, account, accountSettings)",
         )) {
