@@ -20,14 +20,22 @@ export interface StokenAdvanceEvent {
 
 type StokenAdvanceHandler = (event: StokenAdvanceEvent) => void;
 
+export interface PreparedSyncPage {
+  check(): void;
+  publish(): void;
+}
+
 export interface SyncPageConsumer {
+  needsDomainSnapshot?(type: CollectionType): boolean;
+  domainSnapshotApplied?(type: CollectionType): void;
+  owns?(type: CollectionType): boolean;
+  active?(): boolean;
   /** Capture the local read witness before any network request starts. */
-  begin(type: CollectionType, uid: string): ((items: Etebase.Item[], snapshot: boolean, current: () => boolean) => Promise<void>) | undefined;
+  begin(type: CollectionType, uid: string): ((items: Etebase.Item[], snapshot: boolean, current: () => boolean) => Promise<void | PreparedSyncPage>) | undefined;
 }
 
 interface TrackedCollection {
   recover?: boolean;
-  pending?: Promise<boolean>;
   collectionType: CollectionType;
   collectionUid: string;
   stoken: string | null;
@@ -55,6 +63,7 @@ export class SyncEngine {
   private changeHandlers: Set<SyncEventHandler> = new Set();
   private statusHandlers: Set<StatusChangeHandler> = new Set();
   private stokenAdvanceHandlers: Set<StokenAdvanceHandler> = new Set();
+  private activePoll?: Promise<boolean>;
   private reconnectAttempt = 0;
   private isDestroyed = false;
   private paused = false;
@@ -270,22 +279,61 @@ export class SyncEngine {
     }
   }
 
-  private async syncAll(): Promise<boolean> {
-    if (!this.account) return false;
+  /** Force a fresh baseline without allowing an older read to overwrite it. */
+  async refreshSnapshots(types?: readonly CollectionType[]): Promise<boolean> {
+    if (!this.consumer?.owns || !this.account || this.isDestroyed) return false;
+    const selected = [...this.trackedCollections.values()].filter(t => this.consumer!.owns!(t.collectionType) &&
+      (!types || types.includes(t.collectionType)));
+    for (const t of selected) {
+      this.trackedCollections.set(t.collectionUid, { ...t, recover: true });
+    }
+    await this.activePoll?.catch(() => false);
+    if (this.isDestroyed) return false;
+    return this.syncAll();
+  }
 
+  get appliesSnapshots(): boolean { return !!this.consumer?.owns; }
+
+  private syncAll(): Promise<boolean> {
+    if (!this.activePoll) {
+      this.activePoll = this.runCollections().finally(() => { this.activePoll = undefined; });
+    }
+    return this.activePoll;
+  }
+
+  private async runCollections(): Promise<boolean> {
+    if (!this.account) return false;
     const collections = Array.from(this.trackedCollections.values());
-    const results = await Promise.allSettled(
-      collections.map((tracked) => this.syncCollection(tracked)),
-    );
+    const groups = new Map<CollectionType, TrackedCollection[]>();
+    const jobs: Promise<boolean>[] = [];
+    for (const tracked of collections) {
+      if (this.consumer?.needsDomainSnapshot?.(tracked.collectionType)) {
+        const group = groups.get(tracked.collectionType) ?? [];
+        group.push(tracked);
+        groups.set(tracked.collectionType, group);
+      } else {
+        jobs.push(this.readCollection(tracked));
+      }
+    }
+    for (const [type, group] of groups) {
+      jobs.push((async () => {
+        const staged: (PreparedSyncPage & { acknowledge(): void })[] = [];
+        const results = await Promise.allSettled(group.map(t => this.readCollection(t, staged)));
+        if (!results.every(result => result.status === 'fulfilled' && result.value)) return false;
+        for (const page of staged) page.check();
+        for (const page of staged) page.publish();
+        this.consumer?.domainSnapshotApplied?.(type);
+        for (const page of staged) page.acknowledge();
+        return true;
+      })());
+    }
+    const results = await Promise.allSettled(jobs);
 
     // Log individual collection failures without blocking others
     for (let i = 0; i < results.length; i++) {
       const result = results[i];
       if (result && result.status === 'rejected') {
-        console.error(
-          `[SyncEngine] Failed to sync collection ${collections[i]?.collectionUid}:`,
-          result.reason,
-        );
+        console.error('[SyncEngine] Failed to sync collection');
       }
     }
     if (results.length > 0 && results.every((result) => result.status === 'rejected')) {
@@ -295,18 +343,11 @@ export class SyncEngine {
     return results.every((result) => result.status === 'fulfilled' && result.value);
   }
 
-  private syncCollection(tracked: TrackedCollection): Promise<boolean> {
-    if (!tracked.pending) {
-      tracked.pending = this.readCollection(tracked).finally(() => { tracked.pending = undefined; });
-    }
-    return tracked.pending;
-  }
-
-  private async readCollection(tracked: TrackedCollection): Promise<boolean> {
+  private async readCollection(tracked: TrackedCollection, staged?: (PreparedSyncPage & { acknowledge(): void })[]): Promise<boolean> {
     if (!this.account) return false;
 
     const account = this.account;
-    const current = () => !this.isDestroyed && this.account === account &&
+    const current = () => !this.isDestroyed && (this.consumer?.active?.() ?? true) && this.account === account &&
       this.trackedCollections.get(tracked.collectionUid) === tracked;
     const begin = () => this.consumer?.begin(tracked.collectionType, tracked.collectionUid);
     let apply = begin();
@@ -329,7 +370,7 @@ export class SyncEngine {
     // compaction, or a stale cache from a different vault), the first
     // `list()` call will throw. Drop the stoken, emit an advance event so
     // callers clear their persisted copy, and retry from scratch.
-    let snapshot = !!apply && (!tracked.stoken || !!tracked.recover);
+    let snapshot = !!apply && (!tracked.stoken || !!tracked.recover || !!staged);
     let cursor = snapshot ? null : tracked.stoken;
     const snapshotItems: Etebase.Item[] = [];
     const seen = new Set<string>();
@@ -374,10 +415,26 @@ export class SyncEngine {
       if (next) seen.add(next);
       cursor = next;
       if (apply) {
-        if (snapshot) snapshotItems.push(...response.data);
+        if (snapshot) for (const item of response.data) snapshotItems.push(item);
         if (snapshot && !response.done) continue;
         try {
-          if (snapshot || response.data.length) await apply(snapshot ? snapshotItems : response.data, snapshot, current);
+          const prepared = (snapshot || response.data.length) && await apply(snapshot ? snapshotItems : response.data, snapshot, current);
+          if (prepared) {
+            if (staged) {
+              staged.push({
+                check: () => { if (!current()) throw new Error('Collection changed'); prepared.check(); },
+                publish: prepared.publish,
+                acknowledge: () => {
+                  if (!current()) throw new Error('Collection changed');
+                  this.advance(tracked, next);
+                  tracked.recover = false;
+                },
+              });
+              return true;
+            }
+            prepared.check();
+            prepared.publish();
+          }
         } catch (error) {
           tracked.recover = true;
           throw error;
@@ -417,21 +474,17 @@ export class SyncEngine {
         }
       }
 
-      const newStoken = response.stoken ?? null;
-      const advanced = newStoken !== tracked.stoken;
-      tracked.stoken = newStoken;
+      this.advance(tracked, next);
       done = response.done;
-
-      if (advanced) {
-        this.emitStokenAdvance({
-          collectionType: tracked.collectionType,
-          collectionUid: tracked.collectionUid,
-          stoken: newStoken,
-        });
-      }
       if (!done && apply) apply = begin();
     }
     return true;
+  }
+
+  private advance(tracked: TrackedCollection, stoken: string | null): void {
+    if (tracked.stoken === stoken) return;
+    tracked.stoken = stoken;
+    this.emitStokenAdvance({ collectionType: tracked.collectionType, collectionUid: tracked.collectionUid, stoken });
   }
 
   /**

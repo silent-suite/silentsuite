@@ -149,8 +149,11 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         // post-initialize all-domain load, so no domain is replaced twice.
         const etebaseStartedAt = nowMs()
         await etebaseInitialize({
+          isActive: () => !wiring.disposed,
           onEngineReady: (engine) => {
             if (wiring.disposed || !isCurrentAccountEpoch(accountEpoch)) return
+            unsubChange?.()
+            unsubStatus?.()
             unsubChange = wireChangeHandler(engine)
             unsubStatus = engine.onStatusChange((status: SyncStatus) => publishEngineStatus(status))
           },

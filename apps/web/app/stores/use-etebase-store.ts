@@ -150,7 +150,8 @@ export interface InitialDomainLoadEvent {
 }
 
 export interface InitializeOptions {
-  onEngineReady?: (engine: any) => void
+  isActive?: () => boolean
+  onEngineReady?: (engine: InstanceType<EtebaseCore['SyncEngine']>) => void
   /**
    * Called after each visible domain reaches a terminal ('loaded'/'failed')
    * state and the store's maps + domainLoadState have been published. Lets a
@@ -245,7 +246,7 @@ export class EtebaseTeardownError extends Error {
  * starts that engine once; any other epoch ignores it.
  */
 let pendingSyncEngineStartEpoch: number | null = null
-let syncSession: { epoch: number; onEngineReady: (engine: any) => void; seeds: Map<string, string> } | undefined
+let syncSession: { epoch: number; onEngineReady: NonNullable<InitializeOptions['onEngineReady']>; isActive?: () => boolean; seeds: Map<string, string> } | undefined
 
 /**
  * Construct, track, and start the SyncEngine for discovered collections.
@@ -261,7 +262,7 @@ async function startSyncEngine(
   diagnostics?: RestoreDiagnosticsRecorder,
 ): Promise<any | null> {
   const session = syncSession?.epoch === accountEpoch ? syncSession : undefined
-  const consumer = session ? (await import('../lib/sync-page-consumer')).createWebPageConsumer(core, account, accountEpoch) : undefined
+  const consumer = session ? (await import('../lib/sync-page-consumer')).createWebPageConsumer(core, account, accountEpoch, () => syncSession === session && (session.isActive?.() ?? true)) : undefined
   assertCurrentAccountEpoch(accountEpoch)
   const engine = new core.SyncEngine({
     serverUrl,
@@ -2692,7 +2693,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   initialize: async (options?: InitializeOptions) => {
     const accountEpoch = getAccountEpoch()
-    syncSession = options?.onEngineReady ? { epoch: accountEpoch, onEngineReady: options.onEngineReady, seeds: new Map() } : undefined
+    syncSession = options?.onEngineReady ? { epoch: accountEpoch, onEngineReady: options.onEngineReady, isActive: options.isActive, seeds: new Map() } : undefined
     const serverUrl = getServerUrl()
     const diagnostics = new RestoreDiagnosticsRecorder({
       source: 'restore',
@@ -2870,8 +2871,13 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           collectionCount: typedCollections.length,
         })
         assertCurrentAccountEpoch(accountEpoch)
-        if (applied && seeds && syncSession?.epoch === accountEpoch) {
-          for (const [uid, token] of seeds) syncSession.seeds.set(uid, token)
+        if (syncSession?.epoch === accountEpoch) {
+          if (applied && seeds) {
+            for (const [uid, token] of seeds) syncSession.seeds.set(uid, token)
+          } else if (status === 'loaded' && !applied) {
+            domainLoadState[key] = 'failed'
+            set(state => ({ domainLoadState: { ...state.domainLoadState, [key]: 'failed' } }))
+          }
         }
       }
 
@@ -3070,9 +3076,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const previousCollections = get().collections
       const activeCollections = await ensureCollectionsForAccount(account, core, accountEpoch)
       assertCurrentAccountEpoch(accountEpoch)
-      const newItemCache = new Map(get().itemCache)
-      const newItemTypeMap = new Map(get().itemTypeMap)
-      const newItemCollectionMap = new Map(get().itemCollectionMap)
+      const removedCollections = new Set<string>()
       const cleanupPromises: Promise<unknown>[] = []
       let removedCollectionCount = 0
 
@@ -3085,8 +3089,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           if (!activeUids.has(collection.uid)) removedUids.add(collection.uid)
         }
 
-        for (const [itemUid, mappedCollectionUid] of newItemCollectionMap.entries()) {
-          if (newItemTypeMap.get(itemUid) === type && !activeUids.has(mappedCollectionUid)) {
+        for (const [itemUid, mappedCollectionUid] of get().itemCollectionMap.entries()) {
+          if (get().itemTypeMap.get(itemUid) === type && !activeUids.has(mappedCollectionUid)) {
             removedUids.add(mappedCollectionUid)
           }
         }
@@ -3095,12 +3099,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           assertCurrentAccountEpoch(accountEpoch)
           removedCollectionCount++
           syncEngine?.untrackCollection(collectionUid)
-          for (const [itemUid, mappedCollectionUid] of Array.from(newItemCollectionMap.entries())) {
-            if (mappedCollectionUid !== collectionUid) continue
-            newItemCache.delete(itemUid)
-            newItemTypeMap.delete(itemUid)
-            newItemCollectionMap.delete(itemUid)
-          }
+          removedCollections.add(collectionUid)
           cleanupPromises.push(removeQueuedMutationsForCollection(type, collectionUid, true, accountEpoch, accountFingerprint))
           cleanupPromises.push(removeItemsFromDomainStore(type, collectionUid, undefined, accountEpoch))
         }
@@ -3120,13 +3119,21 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       }
 
       assertCurrentAccountEpoch(accountEpoch)
-      set((state) => ({
-        collections: activeCollections,
-        itemCache: newItemCache,
-        itemTypeMap: newItemTypeMap,
-        itemCollectionMap: newItemCollectionMap,
-        domainLoadState: { ...state.domainLoadState, ...emptyDomainState },
-      }))
+      set(state => {
+        const itemCache = new Map(state.itemCache)
+        const itemTypeMap = new Map(state.itemTypeMap)
+        const itemCollectionMap = new Map(state.itemCollectionMap)
+        for (const [uid, owner] of itemCollectionMap) {
+          if (!removedCollections.has(owner)) continue
+          itemCache.delete(uid)
+          itemTypeMap.delete(uid)
+          itemCollectionMap.delete(uid)
+        }
+        return {
+          collections: activeCollections, itemCache, itemTypeMap, itemCollectionMap,
+          domainLoadState: { ...state.domainLoadState, ...emptyDomainState },
+        }
+      })
       await Promise.all(cleanupPromises)
       assertCurrentAccountEpoch(accountEpoch)
       await hydrateListStores(activeCollections, accountEpoch)

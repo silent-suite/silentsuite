@@ -489,7 +489,7 @@ describe('useEtebaseStore collection discovery error state', () => {
       expect(engineControl.instances[0].onStatusChange).not.toHaveBeenCalled()
     })
 
-    it('a provider disposed while the retry engine start is pending attaches no handlers', async () => {
+    it('a provider disposed while the retry engine start is pending releases its first-poll handlers', async () => {
       let failTasks = true
       fakeAccount({
         ...existingPlan(),
@@ -511,8 +511,8 @@ describe('useEtebaseStore collection discovery error state', () => {
       await pending
 
       expect(useEtebaseStore.getState().syncEngine).toBe(engineControl.instances[0])
-      expect(engineControl.instances[0].onChange).not.toHaveBeenCalled()
-      expect(engineControl.instances[0].onStatusChange).not.toHaveBeenCalled()
+      expect(engineControl.instances[0].onChange.mock.results[0].value).toHaveBeenCalledTimes(1)
+      expect(engineControl.instances[0].onStatusChange.mock.results[0].value).toHaveBeenCalledTimes(1)
     })
 
     it('StrictMode replay wires a retry engine once and unmount releases both handlers', async () => {

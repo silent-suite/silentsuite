@@ -66,6 +66,11 @@ async function refreshCalendarsAfterWrite(origin: Origin): Promise<void> {
   if (!sameOrigin(origin)) return
   await useEtebaseStore.getState().reconcileCollections()
   if (!sameOrigin(origin)) return
+  const engine = useEtebaseStore.getState().syncEngine
+  if (engine?.appliesSnapshots) {
+    await engine.refreshSnapshots(['etebase.vevent'])
+    return
+  }
   await useEtebaseStore.getState().refreshCollection('calendar')
   if (!sameOrigin(origin)) return
   const items = await useEtebaseStore.getState().fetchAllItems('calendar', origin.epoch)

@@ -1,11 +1,14 @@
 import type { SyncPageConsumer } from '@silentsuite/core'
 import type * as Core from '@silentsuite/core'
+import { getAll as getQueuedMutations } from './offline-queue'
+import { captureOfflineQueueAccountGuard } from './offline-queue-account'
 import { assertCurrentAccountEpoch } from './account-epoch'
 import { useEtebaseStore } from '../stores/use-etebase-store'
 import { useContactStore } from '../stores/use-contact-store'
 import { useNoteStore } from '../stores/use-note-store'
-import { useTaskStore } from '../stores/use-task-store'
-import { useCalendarStore } from '../stores/use-calendar-store'
+import { useSyncStore } from '../stores/use-sync-store'
+import { isPendingTaskCreate, useTaskStore } from '../stores/use-task-store'
+import { isPendingCalendarCreate, useCalendarStore } from '../stores/use-calendar-store'
 import { requestBirthdayReconcile } from './birthday-calendar/trigger'
 import { useDomainSnapshotStore } from '../stores/use-domain-snapshot-store'
 
@@ -38,6 +41,24 @@ function projection<T extends { id: string }>(
     parse(item: Item, text: string) { rows.set(item.uid, parse(item, text)) },
     forget(uid: string) { rows.delete(uid) },
     publish(removed: Set<string>) { publish(rows, removed) },
+  }
+}
+
+function visibleRows(domain: Domain): readonly { id: string }[] {
+  switch (domain) {
+    case 'contacts': return useContactStore.getState().contacts
+    case 'calendar': return useCalendarStore.getState().events
+    case 'tasks': return useTaskStore.getState().tasks
+    case 'notes': return useNoteStore.getState().notes
+  }
+}
+
+function shownCollectionIds(domain: Domain, uid: string): string[] {
+  switch (domain) {
+    case 'contacts': return useContactStore.getState().contacts.filter(row => row.listId === uid).map(row => row.id)
+    case 'notes': return useNoteStore.getState().notes.filter(row => row.notebookId === uid).map(row => row.id)
+    case 'tasks': return useTaskStore.getState().tasks.filter(row => row.listId === uid && !isPendingTaskCreate(row.id)).map(row => row.id)
+    case 'calendar': return useCalendarStore.getState().events.filter(row => row.calendarId === uid && !isPendingCalendarCreate(row.id)).map(row => row.id)
   }
 }
 
@@ -75,28 +96,58 @@ function domainProjection(core: typeof Core, domain: Domain, collectionUid: stri
   })
 }
 
-export function createWebPageConsumer(core: typeof Core, account: unknown, epoch: number): SyncPageConsumer {
+export function createWebPageConsumer(core: typeof Core, account: unknown, epoch: number, active = () => true): SyncPageConsumer {
+  type Witness = { item: Item; revision: string | null }
+  // An unchanged poll can reuse this index. Local writes publish a fresh SDK map.
+  const indexes = new WeakMap<Map<string, any>, Map<string, Map<string, Witness>>>()
+  function capture(collectionUid: string) {
+    const initial = useEtebaseStore.getState()
+    let index = indexes.get(initial.itemCache)
+    if (!index) {
+      index = new Map()
+      for (const [uid, owner] of initial.itemCollectionMap) {
+        const collection = index.get(owner) ?? new Map<string, Witness>()
+        const item = initial.itemCache.get(uid)
+        collection.set(uid, { item, revision: core.savedRevisionOf(item) })
+        index.set(owner, collection)
+      }
+      indexes.set(initial.itemCache, index)
+    }
+    return index.get(collectionUid) ?? new Map<string, Witness>()
+  }
   return {
+    active,
+    owns: type => domains.has(type),
+    needsDomainSnapshot: type => {
+      const domain = domains.get(type)
+      return !!domain && useEtebaseStore.getState().domainLoadState[domain] !== 'loaded'
+    },
+    domainSnapshotApplied: type => {
+      const domain = domains.get(type)
+      if (!domain) return
+      assertCurrentAccountEpoch(epoch)
+      useEtebaseStore.setState(s => ({ domainLoadState: { ...s.domainLoadState, [domain]: 'loaded' } }))
+      const statuses = useEtebaseStore.getState().domainLoadState
+      const failed = Array.from(domains.values()).filter(d => statuses[d] === 'failed').length
+      useSyncStore.getState().setPartialLoad(failed > 0, failed)
+      if (domain !== 'notes') useDomainSnapshotStore.getState().markApplied(domain, epoch)
+    },
     begin(type, collectionUid) {
       const domain = domains.get(type)
       if (!domain) return
-      const initial = useEtebaseStore.getState()
-      const before = new Map<string, { item: any; revision: string | null }>()
-      for (const [uid, owner] of initial.itemCollectionMap) {
-        if (owner !== collectionUid) continue
-        const item = initial.itemCache.get(uid)
-        before.set(uid, { item, revision: core.savedRevisionOf(item) })
-      }
+      const before = capture(collectionUid)
+      const shownBefore = visibleRows(domain)
       return async (items, snapshot, current) => {
-        function guard() {
+        const guard = () => {
           assertCurrentAccountEpoch(epoch)
           const state = useEtebaseStore.getState()
-          if (!current() || state.account !== account || !state.collections[domain].some(c => c.uid === collectionUid)) {
+          if (!active() || !current() || state.account !== account || !state.collections[domain].some(c => c.uid === collectionUid)) {
             throw new Error('Collection changed during sync')
           }
         }
         guard()
         const removed = new Set(snapshot ? before.keys() : [])
+        if (snapshot) for (const uid of shownCollectionIds(domain, collectionUid)) removed.add(uid)
         const changed = new Map<string, (typeof items)[number]>()
         const projection = domainProjection(core, domain, collectionUid, epoch)
         for (const item of items) {
@@ -119,35 +170,68 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
           }
         }
         guard()
-        const live = useEtebaseStore.getState()
-        const touched = new Set([...removed, ...changed.keys()])
-        if (snapshot) {
-          for (const [uid, owner] of live.itemCollectionMap) if (owner === collectionUid) touched.add(uid)
+        // The queue owns optimistic calendar/task rows until replay completes.
+        const queue = useSyncStore.getState()
+        const owner = captureOfflineQueueAccountGuard(useEtebaseStore.getState())
+        const protectedRows = new Set<string>()
+        if (owner && (domain === 'tasks' || domain === 'calendar') &&
+          (queue.pendingQueueCount || queue.failedQueueCount || queue.heldQueueCount)) {
+          for (const entry of await getQueuedMutations(owner)) {
+            if (entry.collectionType !== domain || entry.accountFingerprint !== owner.accountFingerprint) continue
+            if (entry.itemUid) protectedRows.add(entry.itemUid)
+            if (entry.tempId) protectedRows.add(entry.tempId)
+          }
+          guard()
         }
-        for (const uid of touched) {
-          const item = live.itemCache.get(uid)
-          const old = before.get(uid)
-          if (item !== old?.item || core.savedRevisionOf(item) !== (old?.revision ?? null)) {
-            throw new Error('Local item changed during sync')
+        const check = () => {
+          guard()
+          const live = useEtebaseStore.getState()
+          const touched = new Set([...removed, ...changed.keys()])
+          if (snapshot) {
+            for (const [uid, owner] of live.itemCollectionMap) if (owner === collectionUid) touched.add(uid)
+          }
+          const shown = visibleRows(domain)
+          if (shown !== shownBefore) {
+            const previous = new Map(shownBefore.filter(row => touched.has(row.id)).map(row => [row.id, row]))
+            const now = new Map(shown.filter(row => touched.has(row.id)).map(row => [row.id, row]))
+            for (const uid of touched) {
+              if (previous.get(uid) !== now.get(uid)) throw new Error('Local edit during sync')
+            }
+          }
+          for (const uid of touched) {
+            const item = live.itemCache.get(uid)
+            const old = before.get(uid)
+            if (item !== old?.item || core.savedRevisionOf(item) !== (old?.revision ?? null)) {
+              indexes.delete(live.itemCache)
+              throw new Error('Local item changed during sync')
+            }
           }
         }
-        const itemCache = new Map(live.itemCache)
-        const itemTypeMap = new Map(live.itemTypeMap)
-        const itemCollectionMap = new Map(live.itemCollectionMap)
-        for (const uid of removed) {
-          itemCache.delete(uid)
-          itemTypeMap.delete(uid)
-          itemCollectionMap.delete(uid)
+        const publish = () => {
+          const live = useEtebaseStore.getState()
+          const itemCache = new Map(live.itemCache)
+          const itemTypeMap = new Map(live.itemTypeMap)
+          const itemCollectionMap = new Map(live.itemCollectionMap)
+          for (const uid of removed) {
+            itemCache.delete(uid)
+            itemTypeMap.delete(uid)
+            itemCollectionMap.delete(uid)
+          }
+          for (const [uid, item] of changed) {
+            itemCache.set(uid, item)
+            itemTypeMap.set(uid, domain)
+            itemCollectionMap.set(uid, collectionUid)
+          }
+          useEtebaseStore.setState({ itemCache, itemTypeMap, itemCollectionMap })
+          guard()
+          for (const uid of protectedRows) {
+            removed.delete(uid)
+            projection.forget(uid)
+          }
+          projection.publish(removed)
+          if (domain !== 'notes' && live.domainLoadState[domain] === 'loaded') useDomainSnapshotStore.getState().markApplied(domain, epoch)
         }
-        for (const [uid, item] of changed) {
-          itemCache.set(uid, item)
-          itemTypeMap.set(uid, domain)
-          itemCollectionMap.set(uid, collectionUid)
-        }
-        useEtebaseStore.setState({ itemCache, itemTypeMap, itemCollectionMap })
-        guard()
-        projection.publish(removed)
-        if (domain !== 'notes' && live.domainLoadState[domain] === 'loaded') useDomainSnapshotStore.getState().markApplied(domain, epoch)
+        return { check, publish }
       }
     },
   }
