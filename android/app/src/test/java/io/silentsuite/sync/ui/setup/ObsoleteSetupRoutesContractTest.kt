@@ -47,8 +47,11 @@ class ObsoleteSetupRoutesContractTest {
             .filter { it.isFile && it.extension in setOf("kt", "java", "xml") }
             .joinToString("\n") { it.readText() }
 
+        // The per-account sync choices are separate from the retired global bridge-mode key.
+        val currentSyncChoiceNames = Regex("""\b(?:managed_sync_modes|web_home_reset_sync_modes(?:_message)?)\b""")
         obsoleteNames.forEach { name ->
-            assertFalse("Obsolete setup contract must stay retired: $name", supportedSource.contains(name))
+            val source = if (name == "sync_mode") currentSyncChoiceNames.replace(supportedSource, "") else supportedSource
+            assertFalse("Obsolete setup contract must stay retired: $name", source.contains(name))
         }
     }
 }

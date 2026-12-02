@@ -60,10 +60,13 @@ class AccountRowChangesContractTest {
         // An address book is an account of its own type, which a removal allowance never names.
         val books = code(File(sync, "resource/LocalAddressBook.kt"))
         assertTrue(books.contains("Account(accountName(mainAccount, cachedCollection), App.addressBookAccountType)"))
-        // Each of its three calls is on that Account, the address book's own, never on mainAccount.
-        val ownCalls = Regex("""\b(addAccountExplicitly|removeAccountExplicitly|renameAccount|removeAccount)""" +
-            """\(account\b""")
-        assertEquals(3, books.lines().count(ownCalls::containsMatchIn))
+        val ownCalls = Regex("""\b(addAccountExplicitly|removeAccountExplicitly)\(account\b""")
+        assertEquals(2, books.lines().count(ownCalls::containsMatchIn))
+        // Renaming moves provider rows from the captured old child name after AccountManager returns the new child.
+        assertTrue(Regex(
+            """val previous = account\s+account = accountManager\.renameAccount\(previous, newAccountName, null, null\)\.result"""
+        ).containsMatchIn(books))
+        assertTrue(books.contains("arrayOf(previous.name, previous.type)"))
         assertFalse(Regex("""\bApp\.accountType\b""").containsMatchIn(books))
         assertFalse(books.contains("AccountRowChanges"))
 

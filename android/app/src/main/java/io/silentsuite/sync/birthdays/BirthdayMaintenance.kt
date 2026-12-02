@@ -194,18 +194,19 @@ internal object BirthdayMaintenance {
      * pass, which runs as [runOnce] before the turn returns; the turn still returns its own result. While the account
      * has the experimental Birthdays calendar turned off ([optedIn]), it returns null at once.
      */
-    fun turn(context: Context, main: Account, creationId: String, on: Boolean, stillWanted: () -> Boolean): BirthdayReconciler.RunResult? =
-        SystemSyncPolicy(context).runContactsWriter(main, creationId) {
-            turnWithAdmission(context, main, creationId, on, stillWanted)
-        }
-
-    private fun turnWithAdmission(context: Context, main: Account, creationId: String, on: Boolean,
-        stillWanted: () -> Boolean): BirthdayReconciler.RunResult? {
+    fun turn(context: Context, main: Account, creationId: String, on: Boolean, stillWanted: () -> Boolean): BirthdayReconciler.RunResult? {
         val action = if (on) "turn-on" else "turn-off"
         if (!optedIn(context, main)) {
             Logger.log.info("Birthdays $action skipped (off)")
             return null
         }
+        return SystemSyncPolicy(context).runContactsWriter(main, creationId) {
+            turnWithAdmission(context, main, creationId, on, action, stillWanted)
+        }
+    }
+
+    private fun turnWithAdmission(context: Context, main: Account, creationId: String, on: Boolean, action: String,
+        stillWanted: () -> Boolean): BirthdayReconciler.RunResult? {
         val key = main.type to main.name
         val mine = Slot()
         try {

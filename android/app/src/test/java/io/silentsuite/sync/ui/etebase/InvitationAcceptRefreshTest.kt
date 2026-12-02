@@ -55,8 +55,11 @@ class InvitationAcceptRefreshTest {
                     requestSyncSource.contains("extras.putBoolean(EXTRA_FORCE_COLLECTION_REFRESH, true)")
         )
         assertTrue(
-            "the adapter must hand the forced flag to the shared collection-list refresh",
-            syncAdapterSource.contains("CollectionListRefresh.run(context, account, settings, httpClient.okHttpClient, forceRefresh, creationId)")
+            "the adapter must forward the forced flag, exact generation and live sync admission",
+            Regex(
+                """CollectionListRefresh\.run\(\s*context,\s*account,\s*settings,\s*httpClient\.okHttpClient,\s*""" +
+                    """forceRefresh,\s*creationId,\s*SystemSyncPolicy\.Companion::runWanted\s*\)"""
+            ).containsMatchIn(syncAdapterSource)
         )
         assertTrue(
             "forced refresh must bypass the 5 second collection refresh suppression",

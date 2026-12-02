@@ -8,6 +8,7 @@ import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Intent
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Calendars
 import android.provider.ContactsContract
@@ -142,6 +143,7 @@ class SystemSyncPolicyRuntimeTest {
             "system-sync-test-book")))
         try {
             val parentAuthority = App.addressBooksAuthority
+            val childIdentity = checkNotNull(store.childIdentity(child))
             assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CONTACTS, Mode.ANDROID_ONLY))
             ContentResolver.setSyncAutomatically(account, parentAuthority, false)
             assertFalse(policy.allowsRequest(account, parentAuthority, false))
@@ -159,7 +161,9 @@ class SystemSyncPolicyRuntimeTest {
             SystemSyncPolicy.end()
 
             val retainedInterval = requireNotNull(policy.read(account, generation)).interval
-            assertEquals(Result.APPLIED, policy.reconcile(account, generation))
+            withContactsReconcileEvidence(account, child, childIdentity, "with Contacts enabled and the OS switch off") {
+                assertEquals(Result.APPLIED, policy.reconcile(account, generation))
+            }
             assertFalse("reconciliation preserves the outer OS switch",
                 ContentResolver.getSyncAutomatically(account, parentAuthority))
             assertEquals(retainedInterval, requireNotNull(policy.read(account, generation)).interval)
@@ -171,7 +175,9 @@ class SystemSyncPolicyRuntimeTest {
             assertNull(store.status(account, SyncStatusStore.Service.CONTACTS).activeRequestId)
             ContentResolver.setSyncAutomatically(account, parentAuthority, true)
             assertFalse(policy.begin(child, ContactsContract.AUTHORITY, manual))
-            awaitReconciled(account, "the attempted Contacts re-enable to settle")
+            withContactsReconcileEvidence(account, child, childIdentity, "after the OS tried to re-enable paused Contacts") {
+                awaitReconciled(account, "the attempted Contacts re-enable to settle")
+            }
             assertFalse(ContentResolver.getSyncAutomatically(account, parentAuthority))
 
             assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CONTACTS, Mode.BOTH))
@@ -288,6 +294,67 @@ class SystemSyncPolicyRuntimeTest {
         } finally {
             finish.countDown()
             if (!writer.isDone) writer.get(10, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun withContactsReconcileEvidence(
+        account: Account, child: Account, expectedChild: SyncStatusStore.ChildIdentity, phase: String, checkPhase: () -> Unit,
+    ) {
+        try {
+            checkPhase()
+        } catch (failure: AssertionError) {
+            val evidence = runCatching {
+                val targets = mapOf(
+                    "parent-contacts" to (account to App.addressBooksAuthority),
+                    "child-contacts" to (child to ContactsContract.AUTHORITY),
+                    "calendar" to (account to CalendarContract.AUTHORITY),
+                ) + TaskProvider.TASK_PROVIDERS.associate { it.name to (account to it.authority) }
+                val switches = targets.mapValues { (_, target) ->
+                    val (row, authority) = target
+                    "syncable=${ContentResolver.getIsSyncable(row, authority)} " +
+                        "automatic=${ContentResolver.getSyncAutomatically(row, authority)} " +
+                        "active=${ContentResolver.isSyncActive(row, authority)} " +
+                        "pending=${ContentResolver.isSyncPending(row, authority)} " +
+                        "periodic=${ContentResolver.getPeriodicSyncs(row, authority).size}"
+                }
+                val snapshot = policy.read(account, generation)
+                val store = SyncStatusStore(context)
+                val parent = store.identity(account, generation)
+                val ownerMatches = manager.getUserData(child, LocalAddressBook.USER_DATA_MAIN_ACCOUNT_IDENTITY) == parent.storageKey
+                val childMatches = store.childIdentity(child) == expectedChild
+                val contactsStatus = store.status(parent, SyncStatusStore.Service.CONTACTS)
+                // Report booleans, counts and policy state only. The dump and all account identifiers stay in memory.
+                val pendingJobs = runCatching { pendingFixtureJobs(targets) }.getOrNull()
+                val pendingAfterDump = pendingJobs?.let {
+                    targets.mapValues { (_, target) -> ContentResolver.isSyncPending(target.first, target.second) }
+                }
+                "master=${ContentResolver.getMasterSyncAutomatically()}, " +
+                    "ownerMatches=$ownerMatches, childMatches=$childMatches, " +
+                    "request=${contactsStatus.activeRequestId != null}, attempt=${contactsStatus.activeAttemptId != null}, " +
+                    "readable=${snapshot?.readable}, policy=${snapshot?.types}, switches=$switches, " +
+                    "pendingJobs=${pendingJobs ?: "unavailable"}, pendingAfterDump=$pendingAfterDump"
+            }.getOrElse { "state unavailable (${it.javaClass.simpleName})" }
+            throw AssertionError("Contacts reconcile $phase: $evidence", failure)
+        }
+    }
+
+    private fun pendingFixtureJobs(targets: Map<String, Pair<Account, String>>): Map<String, Int>? {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val dump = automation.executeShellCommand("dumpsys -t 2 content")
+        ParcelFileDescriptor.AutoCloseInputStream(dump).bufferedReader().use { reader ->
+            val rows = reader.lineSequence().take(4096).map(String::trim)
+                .dropWhile { !it.startsWith("Pending Syncs:") }.iterator()
+            if (!rows.hasNext()) return null
+            val count = rows.next().substringAfter(':').trim().toIntOrNull()?.takeIf { it in 0..256 } ?: return null
+            val pending = rows.asSequence().take(count).toList()
+            if (pending.size != count || pending.any { !it.startsWith("JobId=") }) return null
+            return targets.mapValues { (_, target) ->
+                val (row, authority) = target
+                val exactRow = Regex.escape("${row.name}/${row.type}")
+                val exactAuthority = Regex.escape("[$authority]")
+                val endpoint = Regex("""^JobId=\d+ $exactRow u\d+ $exactAuthority """)
+                pending.count(endpoint::containsMatchIn)
+            }
         }
     }
 
