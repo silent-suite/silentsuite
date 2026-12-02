@@ -53,6 +53,14 @@ If an uncertain write blocks disconnection, choose `resolve` and select the oper
 2. After disconnecting every calendar for that account, run `silentsuite-bridge --remove-account user@example.com` with your account email. If you lose access to the host or need to invalidate its app password, revoke that password in the calendar provider’s account settings. Successful disconnect removes the password from the host. Only the provider can revoke it.
 3. Before handing over the machine, account for the encrypted journal under `external-host-v1` in the Bridge data directory and its encryption key in the host user’s native credential store. Both survive disconnect and account removal. If a write is unresolved, preserve the journal and key for reconciliation. When retiring the device, include both the Bridge data directory and the native credential store in your normal device cleanup.
 
+If the dashboard asks you to sign in again, use **Add / Re-authenticate
+Account**. An expired token, a token removed by server logout, and a token
+revoked by an administrator can receive the same response on SilentSuite and
+compatible self-hosted servers. The Etebase SDK obtains a fresh token by signing
+a login challenge with the key in the saved session. It does not prove that the
+server still authorizes the old session. Bridge therefore requires explicit
+sign-in when the server rejects a session.
+
 ## Lock indicator in your apps
 
 By default, the Bridge adds `🔒 ` to event and task titles and contact display names

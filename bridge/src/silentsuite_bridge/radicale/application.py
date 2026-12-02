@@ -445,6 +445,22 @@ def _collection_delete_denied(user, path):
 class Application(RadicaleApplication):
     """Radicale application with macOS's same-account principal alias support."""
 
+    def __call__(self, environ, start_response):
+        # The built-in server parses Content-Length before dispatch to the dashboard.
+        length = environ.get("CONTENT_LENGTH") or "0"
+        try:
+            if not length.isascii() or not length.isdecimal():
+                raise ValueError
+            int(length)
+        except ValueError:
+            body = b"Invalid Content-Length.\n"
+            start_response(
+                "400 Bad Request",
+                [("Content-Type", "text/plain"), ("Content-Length", str(len(body)))],
+            )
+            return [] if environ.get("REQUEST_METHOD") == "HEAD" else [body]
+        return super().__call__(environ, start_response)
+
     def _handle_request(self, environ):
         body = None
         if environ.get("wsgi.input") is not None:

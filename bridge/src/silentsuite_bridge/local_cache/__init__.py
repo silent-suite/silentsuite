@@ -958,6 +958,9 @@ def _log_collection_failure(stage, error):
 # (server/etebase_server/fastapi/dependencies.py); a 401 without a readable
 # detail becomes "Unauthorized" in the SDK. Exact comparison only: the text is
 # never logged or stored.
+# Expiry, logout and administrative token deletion can all produce
+# "Invalid token.". Account.fetch_token() signs a fresh login challenge
+# without using the rejected token, so keep explicit sign-in for this error.
 _SESSION_REFUSED_DETAILS = frozenset(
     {
         "Invalid token.",
@@ -1427,6 +1430,7 @@ class Etebase:
 
             for collection in changed:
                 original_envelope = collection.eb_col
+                original_stoken = collection.stoken
                 original_dirty = collection.dirty
                 original_new = collection.new
                 original_deleted = collection.deleted
@@ -1438,6 +1442,8 @@ class Etebase:
                     if collection.deleted:
                         col.delete()
                     col_mgr.upload(col, None)
+                    uploaded_envelope = col_mgr.cache_save(col)
+                    uploaded_stoken = col.stoken
                 except SessionSuperseded:
                     raise
                 except Exception as exc:
@@ -1450,10 +1456,16 @@ class Etebase:
                         self._assert_session_current()
                         previous_state_hash = dav_collection_state_hash(collection)
                         (
-                            models.CollectionEntity.update(dirty=False, new=False)
+                            models.CollectionEntity.update(
+                                eb_col=uploaded_envelope,
+                                stoken=uploaded_stoken,
+                                dirty=False,
+                                new=False,
+                            )
                             .where(
                                 (models.CollectionEntity.id == collection.id)
                                 & (models.CollectionEntity.eb_col == original_envelope)
+                                & (models.CollectionEntity.stoken == original_stoken)
                                 & (models.CollectionEntity.dirty == original_dirty)
                                 & (models.CollectionEntity.new == original_new)
                                 & (models.CollectionEntity.deleted == original_deleted)
