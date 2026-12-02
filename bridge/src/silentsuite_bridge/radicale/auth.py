@@ -12,6 +12,7 @@ import os
 
 from radicale.auth import BaseAuth
 
+from .. import config
 from .creds import CREDENTIALS_LOCK, Credentials
 
 logger = logging.getLogger("silentsuite-bridge.auth")
@@ -99,4 +100,4 @@ class Auth(BaseAuth):
                 self._creds.set_password_hash(login, upgrade[1])
                 self._creds.save()
 
-        return login
+        return config.dav_principal(login)

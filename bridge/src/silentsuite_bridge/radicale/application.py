@@ -9,6 +9,7 @@ import peewee as pw
 from radicale.app import Application as RadicaleApplication
 from radicale import httputils, pathutils
 
+from .. import config
 from ..local_cache import resolve_dav_collection_uid
 from ..privacy_logging import bounded_exception_class, bounded_identifier
 from .etesync_cache import etesync_for_user
@@ -425,9 +426,10 @@ def _collection_delete_denied(user, path):
     parts = pathutils.strip_path(path).split("/")
     if not user or len(parts) != 2 or parts[0] != user or not parts[1]:
         return False
+    account = config.dav_account(user)
     try:
-        with etesync_for_user(user, exclusive=False) as (etesync, _):
-            return not etesync.get(resolve_dav_collection_uid(user, parts[1])).is_admin
+        with etesync_for_user(account, exclusive=False) as (etesync, _):
+            return not etesync.get(resolve_dav_collection_uid(account, parts[1])).is_admin
     except (pw.OperationalError, sqlite3.OperationalError):
         raise
     except Exception:

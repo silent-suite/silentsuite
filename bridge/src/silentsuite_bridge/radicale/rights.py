@@ -12,6 +12,7 @@ import peewee as pw
 from radicale import pathutils
 from radicale.rights.owner_only import Rights as OwnerOnlyRights
 
+from .. import config
 from ..privacy_logging import bounded_exception_class
 from ..local_cache import DavCollectionPathError, resolve_dav_collection_uid
 from .etesync_cache import etesync_for_user
@@ -35,10 +36,11 @@ class Rights(OwnerOnlyRights):
         if len(parts) < 2 or not user or parts[0] != user:
             return permissions
 
+        account = config.dav_account(user)
         collection_uid = parts[1]
         try:
-            with etesync_for_user(user, exclusive=False) as (etesync, _):
-                collection = etesync.get(resolve_dav_collection_uid(user, collection_uid))
+            with etesync_for_user(account, exclusive=False) as (etesync, _):
+                collection = etesync.get(resolve_dav_collection_uid(account, collection_uid))
         except DavCollectionPathError:
             return permissions.replace("w", "")
         except pw.OperationalError:
