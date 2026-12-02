@@ -841,7 +841,7 @@ jobs:
             --check-web-assets app/build/outputs/apk/debug/*.apk
           python3 ../scripts/verify-android-build-reproducibility.py \
             --web-bundle ../apps/web/android-bundle/dist/webapp \
-            --check-web-home-disabled "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/dexdump" \
+            --check-web-home-disabled "$ANDROID_HOME/build-tools/36.0.0/dexdump" \
             --check-web-assets app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab
           test -s build/privacy-evidence/dependencies/release-runtime.txt
           if ! grep -Eq '^[+\\]--- androidx\.webkit:webkit:1\.11\.0( \(\*\))?$' build/privacy-evidence/dependencies/release-runtime.txt; then

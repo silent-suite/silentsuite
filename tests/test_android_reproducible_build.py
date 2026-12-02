@@ -1011,7 +1011,8 @@ def test_compiled_web_home_flag_reads_the_exact_constant_return(body, expected):
 def test_android_ci_checks_the_release_apk_and_aab_gate():
     ci = workflow(CI_WORKFLOW)
     command = steps(ci["jobs"]["build-pr"])["Verify the web bundle in the APKs and AAB"]["run"]
-    assert '--check-web-home-disabled "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/dexdump"' in command
+    # The version in the preceding SDK-level step's env is out of scope here.
+    assert '--check-web-home-disabled "$ANDROID_HOME/build-tools/36.0.0/dexdump"' in command
     assert "--check-web-assets app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab" in command
 
 
