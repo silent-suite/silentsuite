@@ -8,7 +8,7 @@ import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { formatDate, startOfWeek, getWeekNumber } from '@/app/lib/date'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
-import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
+import { useShownCalendars, useShownEventsOf } from '@/app/lib/birthday-calendar/shown'
 import { useDomainInitializing } from '@/app/hooks/use-domain-initializing'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { PullToRefresh } from '@/app/components/PullToRefresh'
@@ -160,7 +160,8 @@ interface CreateDialogState {
 function CalendarPageBody() {
   const t = useTranslations('Collections')
   const canWrite = useAuthStore((s) => s.canWrite())
-  const events = useCalendarStore((s) => s.events)
+  // Only what the user may see: an active Birthdays calendar shows only its generated birthdays.
+  const events = useShownEventsOf(useCalendarStore((s) => s.events))
   const isLoading = useDomainInitializing('calendar') && events.length === 0
   const currentView = useCalendarStore((s) => s.currentView)
   const currentDate = useCalendarStore((s) => s.currentDate)
@@ -302,7 +303,7 @@ function CalendarPageBody() {
   const setSearchQuery = useCalendarStore((s) => s.setSearchQuery)
   // getFilteredEvents builds a new array for a non-empty query; shallow comparison keeps the
   // selected snapshot stable while its events are unchanged, so typing a search cannot loop.
-  const filteredEvents = useCalendarStore(useShallow((s) => s.getFilteredEvents()))
+  const filteredEvents = useShownEventsOf(useCalendarStore(useShallow((s) => s.getFilteredEvents())))
   const calendarColors = useMemo(() => {
     const colors = new Map<string, string>()
     for (const calendar of calendars) colors.set(calendar.id, calendar.color)

@@ -8,6 +8,7 @@ import { canDeleteCollection, canWriteCollection } from '@/app/lib/collection-ac
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
 import { noteContactLinkMoveCommitted, requestNoteContactLinkRefresh, resetNoteContactLinks } from '@/app/lib/note-contact-links/trigger'
 import {
+  isBirthdayProjectionReady,
   projectBirthdayMarkers,
   resetBirthdayMarkers,
   selectManagedBirthdayCalendarIds,
@@ -2034,6 +2035,14 @@ async function hydrateListStores(
     }, collections.calendar)
     assertCurrentAccountEpoch(accountEpoch)
   }
+  // Saved with the list, so the next page load hides a Birthdays calendar until its marker is read.
+  const markers = useBirthdayMarkerStore.getState().snapshot
+  const markersRead = isBirthdayProjectionReady(markers, accountEpoch, fingerprint)
+  const activeIds = selectManagedBirthdayCalendarIds(markers, accountEpoch, fingerprint)
+  const retiredIds = selectRetiredBirthdayCalendarIds(markers, accountEpoch, fingerprint)
+  const birthdayMarkerOf = (uid: string) => (
+    !markersRead ? undefined : activeIds.includes(uid) ? 'active' as const : retiredIds.includes(uid) ? 'retired' as const : 'none' as const
+  )
 
   calendarListStore.useCalendarListStore.getState().replaceCalendarsFromRemote(
     collections.calendar.map((collection, index) => ({
@@ -2042,6 +2051,7 @@ async function hydrateListStores(
       color: getCollectionColor(collection) || calendarListStore.DEFAULT_CALENDAR_COLORS[index % calendarListStore.DEFAULT_CALENDAR_COLORS.length],
       visible: true,
       accessLevel: getCollectionAccessLevel(collection),
+      birthdayMarker: birthdayMarkerOf(collection.uid),
     })),
   )
   taskListStore.useTaskListStore.getState().replaceListsFromRemote(

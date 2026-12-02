@@ -5,7 +5,7 @@ import { useRouter, usePathname } from 'next/navigation'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { CalendarEvent } from '@silentsuite/core'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
-import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
+import { useShownCalendars, useShownEventsOf } from '@/app/lib/birthday-calendar/shown'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { formatDate, weekStartIndex, weekdayLabels } from '@/app/lib/date'
 import { expandGridEventsForRange, isDetachedCancellation } from '../lib/calendar-grid-events'
@@ -95,7 +95,7 @@ export function MiniCalendar() {
   const pathname = usePathname()
   const currentDate = useCalendarStore((s) => s.currentDate)
   const setCurrentDate = useCalendarStore((s) => s.setCurrentDate)
-  const events = useCalendarStore((s) => s.events)
+  const events = useShownEventsOf(useCalendarStore((s) => s.events))
   const calendars = useShownCalendars()
 
   const today = useMemo(() => new Date(), [])

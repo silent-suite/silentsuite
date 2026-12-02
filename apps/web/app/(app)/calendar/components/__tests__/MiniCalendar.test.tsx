@@ -172,6 +172,23 @@ describe('MiniCalendar event dots', () => {
     useBirthdayMarkerStore.setState({ snapshot: null })
   })
 
+  it('shows dots only for generated birthdays of an active Birthdays calendar', () => {
+    useEtebaseStore.setState({ accountFingerprint: 'fp-a' } as never)
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: ['red-cal'], retiredIds: [] } })
+    storeMock.calendarState.events = [
+      makeEvent({ id: 'generated', uid: 'ss-bday1-0123456789abcdef0123456789abcdef', calendarId: 'red-cal', startDate: new Date(2026, 4, 7, 9), endDate: new Date(2026, 4, 7, 10) }),
+      makeEvent({ id: 'legacy', uid: 'legacy@example.invalid', calendarId: 'red-cal', startDate: new Date(2026, 4, 8, 9), endDate: new Date(2026, 4, 8, 10) }),
+      makeEvent({ id: 'ordinary', uid: 'legacy@example.invalid', calendarId: 'green-cal', startDate: new Date(2026, 4, 9, 9), endDate: new Date(2026, 4, 9, 10) }),
+    ]
+
+    render(<MiniCalendar />)
+
+    expect(dotsFor('Thursday, May 7, 2026')).toHaveLength(1)
+    expect(dotsFor('Friday, May 8, 2026')).toHaveLength(0)
+    expect(dotsFor('Saturday, May 9, 2026')).toHaveLength(1)
+    useBirthdayMarkerStore.setState({ snapshot: null })
+  })
+
   it('shows dots for unassigned default-calendar events when real calendars exist', () => {
     storeMock.calendarState.events = [
       makeEvent({

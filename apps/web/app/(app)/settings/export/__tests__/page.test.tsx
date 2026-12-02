@@ -637,6 +637,29 @@ describe('ExportPage', () => {
     }
   })
 
+  it('exports only generated birthdays of an active Birthdays calendar and everything of an ordinary one', () => {
+    mockData.calendars = [
+      { id: 'default', name: 'Birthdays', color: '#10b981', visible: true },
+      { id: 'bday-1', name: 'Birthdays', color: '#f59e0b', visible: true },
+    ]
+    mockData.events = [
+      { ...mockData.events[0]!, id: '1', uid: 'own@example.invalid', calendarId: 'default' },
+      { ...mockData.events[0]!, id: '2', uid: 'ss-bday1-0123456789abcdef0123456789abcdef', title: 'Generated birthday', calendarId: 'bday-1' },
+      { ...mockData.events[0]!, id: '3', uid: 'legacy@example.invalid', title: 'Legacy entry', calendarId: 'bday-1' },
+    ]
+    ;(etebaseMock.state as Record<string, unknown>).accountFingerprint = 'fp-a'
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: ['bday-1'], retiredIds: [] } })
+    try {
+      render(<ExportPage />)
+      expect(screen.getByText(/Export Calendar \(2 events\)/)).toBeInTheDocument()
+      fireEvent.change(screen.getByLabelText('Calendar collection'), { target: { value: 'bday-1' } })
+      expect(screen.getByText(/Export Calendar \(1 event\)/)).toBeInTheDocument()
+    } finally {
+      delete (etebaseMock.state as Record<string, unknown>).accountFingerprint
+      useBirthdayMarkerStore.setState({ snapshot: null })
+    }
+  })
+
   it('updates the calendar count when a specific calendar is selected', () => {
     mockData.calendars = [
       { id: 'default', name: 'Personal', color: '#10b981', visible: true },

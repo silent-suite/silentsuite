@@ -131,4 +131,20 @@ describe('read-only Birthdays calendars: legacy records, recurring scopes, retir
     await useCalendarStore.getState().updateEvent('ev-1', { calendarId: 'cal-named' })
     expect(useCalendarStore.getState().events.find((event) => event.id === 'ev-1')?.calendarId).toBe('cal-named')
   })
+
+  it('before the markers are read, refuses writes into a calendar the saved list remembers as Birthdays', async () => {
+    useBirthdayMarkerStore.setState({ snapshot: null })
+    useCalendarListStore.setState({
+      calendars: [
+        { id: 'bday-1', name: 'Birthdays', color: '#f59e0b', visible: true, birthdayMarker: 'active' },
+        { id: 'cal-named', name: 'Birthdays', color: '#ef4444', visible: true, birthdayMarker: 'none' },
+      ],
+      defaultCalendarId: 'bday-1',
+    })
+    const { id: _id, uid: _uid, created_at: _c, updated_at: _u, calendarId: _cal, ...input } = ordinary
+    await expect(useCalendarStore.getState().createEvent({ ...input, calendarId: 'bday-1' } as never)).rejects.toThrow(/birthdays/i)
+    expect(createItem).not.toHaveBeenCalled()
+    const created = await useCalendarStore.getState().createEvent(input as never)
+    expect(created.calendarId).toBe('cal-named')
+  })
 })

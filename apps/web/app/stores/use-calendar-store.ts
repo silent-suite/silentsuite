@@ -15,7 +15,8 @@ import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-store'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
-import { selectManagedBirthdayCalendarIds, selectRetiredBirthdayCalendarIds, useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
+import { selectManagedBirthdayCalendarIds, useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
+import { hiddenCalendarIds } from '@/app/lib/birthday-calendar/shown'
 import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard, isOfflineQueueBoundaryCancellation } from '@/app/lib/offline-queue-account'
 
 type CalendarView = 'week' | 'month'
@@ -334,14 +335,9 @@ function managedCalendarIds(): readonly string[] {
     useBirthdayMarkerStore.getState().snapshot, getAccountEpoch(), useEtebaseStore.getState().accountFingerprint)
 }
 
-/** The current account's retired Birthdays calendars: hidden everywhere and never user-written. */
-function retiredCalendarIds(): readonly string[] {
-  return selectRetiredBirthdayCalendarIds(
-    useBirthdayMarkerStore.getState().snapshot, getAccountEpoch(), useEtebaseStore.getState().accountFingerprint)
-}
-
+/** Managed or hidden (retired, or not yet read this session) Birthdays calendars are never user-written. */
 function assertUserWritableCalendar(calendarId: string | null | undefined): void {
-  if (calendarId && (managedCalendarIds().includes(calendarId) || retiredCalendarIds().includes(calendarId))) {
+  if (calendarId && (managedCalendarIds().includes(calendarId) || hiddenCalendarIds().includes(calendarId))) {
     throw new Error(MANAGED_CALENDAR_MESSAGE)
   }
 }
@@ -349,7 +345,7 @@ function assertUserWritableCalendar(calendarId: string | null | undefined): void
 function defaultCalendarId(): string {
   const { calendars, defaultCalendarId } = useCalendarListStore.getState()
   const managed = managedCalendarIds()
-  const hidden = retiredCalendarIds()
+  const hidden = hiddenCalendarIds()
   // A hidden or managed saved default falls back to the first shown ordinary calendar.
   const writable = calendars.filter((calendar) => !managed.includes(calendar.id) && !hidden.includes(calendar.id))
   if (writable.some((calendar) => calendar.id === defaultCalendarId)) return defaultCalendarId

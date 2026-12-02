@@ -168,6 +168,18 @@ export function selectRetiredBirthdayCalendarIds(
   return sameScope(snapshot, epoch, fingerprint) ? snapshot.retiredIds ?? NO_BIRTHDAY_CALENDARS : NO_BIRTHDAY_CALENDARS
 }
 
+/**
+ * Whether this account's markers have been read this session. Until then a calendar the
+ * list remembers as a Birthdays calendar (or could not classify) stays hidden.
+ */
+export function isBirthdayProjectionReady(
+  snapshot: BirthdayMarkerSnapshot | null,
+  epoch: number,
+  fingerprint: string | null,
+): boolean {
+  return sameScope(snapshot, epoch, fingerprint) && snapshot.retiredIds !== undefined
+}
+
 /** Drop the leaving account's projection; a newer account's is left alone. */
 export function resetBirthdayMarkers(epoch: number): void {
   if (useBirthdayMarkerStore.getState().snapshot?.epoch === epoch) useBirthdayMarkerStore.setState({ snapshot: null })
