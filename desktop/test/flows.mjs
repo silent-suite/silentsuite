@@ -47,10 +47,37 @@ async function event(page, title) {
   await page.getByRole('dialog', { name: 'New event' }).waitFor({ state: 'hidden' })
 }
 
-async function signOut(page) {
+async function signOut(page, { discardQueued = false } = {}) {
   await page.getByRole('button', { name: 'User menu' }).click()
   await page.getByRole('menuitem', { name: 'Log out' }).click()
+  if (discardQueued) {
+    const unsynced = page.getByRole('dialog', { name: 'Log out with changes on this device?' })
+    await unsynced.getByText('1 change is only on this device. Logging out deletes it.').waitFor()
+    await unsynced.getByRole('button', { name: 'Log out and delete', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Delete these changes?' })
+      .getByRole('button', { name: 'Delete and log out', exact: true }).click()
+  }
   await login(page).waitFor()
+}
+
+async function offlineMutations(page) {
+  return page.evaluate(async () => {
+    if (!(await indexedDB.databases()).some(db => db.name === 'silentsuite-offline-queue')) return []
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('silentsuite-offline-queue')
+      request.onerror = () => reject(request.error)
+      request.onsuccess = () => {
+        const db = request.result
+        const entries = db.transaction('mutations').objectStore('mutations').getAll()
+        entries.onerror = () => { db.close(); reject(entries.error) }
+        entries.onsuccess = () => {
+          db.close()
+          resolve(entries.result.map(({ type, collectionType, accountFingerprint, content }) =>
+            ({ type, collectionType, accountScoped: Boolean(accountFingerprint), hasContent: content !== undefined })))
+        }
+      }
+    })
+  })
 }
 
 async function scenario(name, run) {
@@ -233,30 +260,27 @@ try {
     const { page } = await open()
     await signIn(page)
     await calendar(page).waitFor()
-    await page.context().setOffline(true)
-    const title = 'Fixture offline edit from the first account'
+    const title = 'Fixture event queued for deletion by the first account'
     await event(page, title)
-    await waitFor(async () => await page.evaluate(async () => {
-      if (!(await indexedDB.databases()).some(db => db.name === 'silentsuite-offline-queue')) return false
-      return new Promise((resolve, reject) => {
-        const request = indexedDB.open('silentsuite-offline-queue')
-        request.onerror = () => reject(request.error)
-        request.onsuccess = () => {
-          const db = request.result
-          const count = db.transaction('mutations').objectStore('mutations').count()
-          count.onerror = () => reject(count.error)
-          count.onsuccess = () => { resolve(count.result > 0); db.close() }
-        }
-      })
-    }), 'Offline edit did not enter the queue')
-    await signOut(page)
+    const firstAccountEvent = () => second(opt, 'find', HOSTED_SYNC, FIXTURE_EMAIL, title).matches
+    await waitFor(() => firstAccountEvent().length === 1, 'First account did not sync the event')
+    await page.getByRole('textbox', { name: 'Search events' }).filter({ visible: true }).fill(title)
+    await page.getByRole('button', { name: /Fixture event queued for deletion by the first account.*Fixture calendar/ }).click()
+    // The production queue admits content-free deletes and refuses plaintext event creation.
+    await page.context().setOffline(true)
+    await page.getByRole('dialog', { name: 'Edit event' }).getByRole('button', { name: 'Delete event' }).click()
+    await waitFor(async () => (await offlineMutations(page)).length > 0, 'Offline delete did not enter the queue')
+    assert.deepEqual(await offlineMutations(page), [{ type: 'delete', collectionType: 'calendar', accountScoped: true, hasContent: false }])
+    await signOut(page, { discardQueued: true })
     await page.context().setOffline(false)
     await signIn(page, { email: secondEmail })
     await calendar(page).waitFor()
+    assert.deepEqual(await offlineMutations(page), [])
     await event(page, 'Fixture event on the second account')
     await waitFor(() => second(opt, 'find', HOSTED_SYNC, secondEmail, 'Fixture event on the second account').matches.length === 1,
       'Second account did not sync')
     assert.deepEqual(second(opt, 'find', HOSTED_SYNC, secondEmail, title).matches, [])
+    assert.deepEqual(firstAccountEvent(), [title])
     assert.equal(await page.getByText(title, { exact: true }).count(), 0)
   })
 
