@@ -2,28 +2,64 @@ import type { SyncPageConsumer } from '@silentsuite/core'
 import type * as Core from '@silentsuite/core'
 import { assertCurrentAccountEpoch } from './account-epoch'
 import { useEtebaseStore } from '../stores/use-etebase-store'
-import { useContactStore, type StoredContact } from '../stores/use-contact-store'
+import { useContactStore } from '../stores/use-contact-store'
+import { useCalendarStore } from '../stores/use-calendar-store'
 import { requestBirthdayReconcile } from './birthday-calendar/trigger'
 import { useDomainSnapshotStore } from '../stores/use-domain-snapshot-store'
 
 /** Replace the touched rows in their original positions; append new remote rows. */
-function patchRows<T extends { id: string }>(shown: T[], changed: Map<string, T>, removed: Set<string>): T[] {
+function patchRows<T extends { id: string }>(shown: T[], changed: ReadonlyMap<string, T>, removed: Set<string>): T[] {
+  const pending = new Map(changed)
   const result: T[] = []
   for (const old of shown) {
-    const row = changed.get(old.id)
+    const row = pending.get(old.id)
     if (row) {
       result.push(row)
-      changed.delete(old.id)
+      pending.delete(old.id)
     } else if (!removed.has(old.id)) result.push(old)
   }
-  return result.concat(Array.from(changed.values()))
+  return result.concat(Array.from(pending.values()))
+}
+
+type Domain = 'contacts' | 'calendar'
+type Item = Parameters<NonNullable<ReturnType<SyncPageConsumer['begin']>>>[0][number]
+
+function projection<T extends { id: string }>(
+  parse: (item: Item, text: string) => T,
+  publish: (changed: Map<string, T>, removed: Set<string>) => void,
+) {
+  const rows = new Map<string, T>()
+  return {
+    parse(item: Item, text: string) { rows.set(item.uid, parse(item, text)) },
+    forget(uid: string) { rows.delete(uid) },
+    publish(removed: Set<string>) { publish(rows, removed) },
+  }
+}
+
+function domainProjection(core: typeof Core, domain: Domain, collectionUid: string, epoch: number) {
+  if (domain === 'calendar') {
+    return projection((item, text) => ({
+      ...core.deserializeCalendarEvent(text), id: item.uid, calendarId: collectionUid,
+      revision: core.savedRevisionOf(item) ?? undefined,
+    }), (changed, removed) => {
+      const store = useCalendarStore.getState()
+      store.syncFromRemote(patchRows(store.events, changed, removed))
+    })
+  }
+  return projection((item, text) => ({
+    ...core.deserializeContact(text), id: item.uid, listId: collectionUid, revision: core.savedRevisionOf(item),
+  }), (changed, removed) => {
+    const store = useContactStore.getState()
+    store.syncFromRemote(patchRows(store.contacts, changed, removed))
+    requestBirthdayReconcile(epoch)
+  })
 }
 
 export function createWebPageConsumer(core: typeof Core, account: unknown, epoch: number): SyncPageConsumer {
   return {
     begin(type, collectionUid) {
-      if (type !== 'etebase.vcard') return
-      const domain = 'contacts'
+      const domain = ({ 'etebase.vcard': 'contacts', 'etebase.vevent': 'calendar' } as const)[type as 'etebase.vcard' | 'etebase.vevent']
+      if (!domain) return
       const initial = useEtebaseStore.getState()
       const before = new Map<string, { item: any; revision: string | null }>()
       for (const [uid, owner] of initial.itemCollectionMap) {
@@ -42,19 +78,18 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
         guard()
         const removed = new Set(snapshot ? before.keys() : [])
         const changed = new Map<string, (typeof items)[number]>()
-        const contacts = new Map<string, StoredContact>()
+        const projection = domainProjection(core, domain, collectionUid, epoch)
         for (const item of items) {
           const uid = item.uid
           changed.delete(uid)
-          contacts.delete(uid)
+          projection.forget(uid)
           removed.add(uid)
           if (item.isDeleted) continue
           try {
             const content = await item.getContent()
             guard()
             const text = typeof content === 'string' ? content : new TextDecoder().decode(content)
-            const contact = core.deserializeContact(text)
-            contacts.set(uid, { ...contact, id: uid, listId: collectionUid, revision: core.savedRevisionOf(item) })
+            projection.parse(item, text)
             changed.set(uid, item)
             removed.delete(uid)
           } catch {
@@ -90,10 +125,8 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
         }
         useEtebaseStore.setState({ itemCache, itemTypeMap, itemCollectionMap })
         guard()
-        const store = useContactStore.getState()
-        store.syncFromRemote(patchRows(store.contacts, contacts, removed))
-        if (live.domainLoadState.contacts === 'loaded') useDomainSnapshotStore.getState().markApplied(domain, epoch)
-        requestBirthdayReconcile(epoch)
+        projection.publish(removed)
+        if (live.domainLoadState[domain] === 'loaded') useDomainSnapshotStore.getState().markApplied(domain, epoch)
       }
     },
   }
