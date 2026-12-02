@@ -57,6 +57,19 @@ describe('shown calendars', () => {
   })
 })
 
+describe('calendars discovered after the marker read', () => {
+  it('hides a discovered calendar the ready read has not covered until its own read; write guards look at the saved list only', () => {
+    useEtebaseStore.setState({ accountFingerprint: 'fp-a', collections: { calendar: [{ uid: 'cal-1' }, { uid: 'cal-new' }] } } as never)
+    useCalendarListStore.setState({ calendars: [{ ...calendar('cal-1', 'Personal'), birthdayMarker: 'none' }] })
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: [], retiredIds: [], readIds: ['cal-1'] } })
+    expect(hiddenCalendarIds()).toEqual(['cal-new'])
+    expect(hiddenCalendarIds({ savedListOnly: true })).toEqual([])
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: [], retiredIds: [], readIds: ['cal-1', 'cal-new'] } })
+    expect(hiddenCalendarIds()).toEqual([])
+    useEtebaseStore.setState({ collections: { calendar: [] } } as never)
+  })
+})
+
 describe('shown events', () => {
   const GENERATED = 'ss-bday1-0123456789abcdef0123456789abcdef'
   const event = (id: string, calendarId: string, uid?: string) => ({ id, calendarId, ...(uid ? { uid } : {}) })

@@ -55,7 +55,7 @@ import { useEtebaseStore } from '../use-etebase-store'
 import { useSyncStore } from '../use-sync-store'
 import { useCalendarListStore } from '../use-calendar-list-store'
 import { useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
-import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
+import { hiddenCalendarIds, useShownCalendars } from '@/app/lib/birthday-calendar/shown'
 
 const CALENDAR = 'etebase.vevent'
 const ACTIVE = '{"type":"silentsuite.birthdays","v":1,"state":"active"}'
@@ -196,5 +196,39 @@ describe('Birthdays calendar on the first paint after a page load', () => {
     const next = JSON.parse(sessionStorage.getItem(LIST_KEY)!)
     expect(Object.fromEntries(next.state.calendars.map((c: { id: string; birthdayMarker: string }) => [c.id, c.birthdayMarker])))
       .toEqual({ 'cal-1': 'none', 'cal-x': 'unknown' })
+  })
+
+  it('in a loaded tab, a calendar discovered later waits for its own marker read (Sharing never lists a retired one)', async () => {
+    const calendars = [collection('cal-1', 'Personal')]
+    fakeAccount(calendars)
+    await paintSavedListThenRestore({ version: 1, state: { defaultCalendarId: 'cal-1', calendars: [] } })
+
+    // What the Sharing page lists (discovered calendars minus the hidden ids), after every
+    // store change, so no intermediate state between discovery and marker read is missed.
+    const sharing: string[][] = []
+    let sawUnreadDiscovery = false
+    const record = () => {
+      const discovered = (useEtebaseStore.getState().collections.calendar as Array<{ uid: string }>).map((entry) => entry.uid)
+      if (discovered.includes('bday-new') && !useBirthdayMarkerStore.getState().snapshot?.readIds?.includes('bday-new')) sawUnreadDiscovery = true
+      const hidden = hiddenCalendarIds()
+      sharing.push((useEtebaseStore.getState().collections.calendar as Array<{ uid: string }>)
+        .filter((entry) => !hidden.includes(entry.uid)).map((entry) => entry.uid))
+    }
+    const unsubscribe = [useEtebaseStore.subscribe(record), useBirthdayMarkerStore.subscribe(record), useCalendarListStore.subscribe(record)]
+    record()
+    expect(sharing.at(-1)).toEqual(['cal-1'])
+
+    // Another device adds a retired Birthdays calendar and an ordinary one; this tab re-lists.
+    calendars.push(collection('bday-new', 'Birthdays', RETIRED), collection('cal-new', 'Work'))
+    await act(async () => {
+      await useEtebaseStore.getState().reconcileCollections()
+    })
+
+    unsubscribe.forEach((stop) => stop())
+    // The window this guards: the new listing was published before its markers were read.
+    expect(sawUnreadDiscovery).toBe(true)
+    expect(sharing.flat()).not.toContain('bday-new')
+    expect(sharing.at(-1)).toEqual(['cal-1', 'cal-new'])
+    expect(paints.flat().filter((row) => row.includes('bday'))).toEqual([])
   })
 })

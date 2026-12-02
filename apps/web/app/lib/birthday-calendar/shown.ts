@@ -41,7 +41,14 @@ function hiddenIdsFor(
   fingerprint: string | null,
 ): readonly string[] {
   if (isBirthdayProjectionReady(snapshot, epoch, fingerprint)) {
-    return selectRetiredBirthdayCalendarIds(snapshot, epoch, fingerprint)
+    const retired = selectRetiredBirthdayCalendarIds(snapshot, epoch, fingerprint)
+    // A calendar discovered after this marker read waits for its own read.
+    const read = snapshot?.readIds
+    if (!read || !discovered) return retired
+    const unread = discovered
+      .map((collection) => collection.uid)
+      .filter((uid): uid is string => typeof uid === 'string' && !read.includes(uid) && !retired.includes(uid))
+    return unread.length === 0 ? retired : [...retired, ...unread]
   }
   const pending = calendars
     .filter((calendar) => calendar.birthdayMarker !== undefined && calendar.birthdayMarker !== 'none')

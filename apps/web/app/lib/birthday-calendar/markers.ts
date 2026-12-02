@@ -19,6 +19,11 @@ export interface BirthdayMarkerSnapshot {
   /** Sorted uids of calendars whose content could not be read; shown, but not known to be ordinary. */
   unreadableIds?: readonly string[]
   /**
+   * Sorted uids of every calendar this marker read covered; a calendar discovered since is
+   * not yet classified. Every projection sets it; absent only in hand-built snapshots.
+   */
+  readIds?: readonly string[]
+  /**
    * Active calendars that are this account's current generation consent: verified
    * Admin with a complete member list of exactly this user. Absent until verified.
    */
@@ -133,11 +138,13 @@ export async function projectBirthdayMarkers(scope: BirthdayMarkerScope, calenda
     active.sort()
     retired.sort()
     unreadable.sort()
+    const read = calendars.map((calendar) => calendar.uid).sort()
     const current = useBirthdayMarkerStore.getState().snapshot
     if (sameScope(current, scope.epoch, scope.fingerprint)
       && sameIds(current.activeIds, active)
       && sameIds(current.retiredIds, retired)
-      && sameIds(current.unreadableIds, unreadable)) return
+      && sameIds(current.unreadableIds, unreadable)
+      && sameIds(current.readIds, read)) return
     // Verified consent carries over for calendars that are still active.
     const qualifyingIds = sameScope(current, scope.epoch, scope.fingerprint) && current.qualifyingIds
       ? Object.freeze(current.qualifyingIds.filter((uid) => active.includes(uid)))
@@ -149,6 +156,7 @@ export async function projectBirthdayMarkers(scope: BirthdayMarkerScope, calenda
         activeIds: Object.freeze(active),
         retiredIds: Object.freeze(retired),
         unreadableIds: Object.freeze(unreadable),
+        readIds: Object.freeze(read),
         ...(qualifyingIds ? { qualifyingIds } : {}),
       },
     })
