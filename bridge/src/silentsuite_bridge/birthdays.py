@@ -6,9 +6,11 @@ packages/core for web and by the Android client).
 Implemented: marker parsing, contact birthdays, event identity, the active-marker
 check behind DAV read-only, the pure event/source/planner/post-check helpers, the SDK
 engine (reconcile_birthdays, enable_birthdays, disable_birthdays), the post-sync
-service hook (reconcile_after_sync) and the dashboard entry point
-(set_dashboard_birthdays). Tests run against stateful SDK fakes; real Python SDK
-transport and post-check token semantics are not proven by them.
+service hook (reconcile_after_sync) and the dashboard Settings entry points
+(birthdays_state, set_dashboard_birthdays). The account-wide setting is the synced
+collection marker itself: on means an own active calendar exists. Tests run against
+stateful SDK fakes; real Python SDK transport and post-check token semantics are not
+proven by them.
 """
 
 import hashlib
@@ -21,7 +23,6 @@ from datetime import date, timedelta
 
 from etebase import CollectionAccessLevel, FetchOptions
 
-from . import config
 from .privacy_logging import bounded_exception_class
 
 MARKER_TYPE = "silentsuite.birthdays"
@@ -491,7 +492,7 @@ def _read_content(entry):
         return None
 
 
-def _read_state(col_mgr, username, *, with_source=True):
+def _read_state(col_mgr, username, *, with_source=True, with_items=True):
     """Fresh, complete snapshot of calendars, address books and memberships.
 
     Returns (state, None) or (None, reason). An active calendar (the generation destination, C3)
@@ -534,7 +535,7 @@ def _read_state(col_mgr, username, *, with_source=True):
                                      "writable": writable, "items": {}, "complete": True}
 
     for entry in calendars.values():
-        if not entry["writable"]:
+        if not entry["writable"] or not with_items:
             continue
         item_mgr = col_mgr.get_item_manager(entry["collection"])
         try:
@@ -584,25 +585,12 @@ def _planner_calendars(state):
     } for uid, entry in state["calendars"].items()]
 
 
-class _OptedOut(Exception):
-    """The experimental Birthdays setting was turned off while a run was under way."""
-
-
-def _require_opted_in():
-    """Checked right before every server write, so a run that read while the setting was on
-    writes nothing once it is off."""
-    if not _opted_in():
-        raise _OptedOut()
-
-
 def _commit(item_mgr, items, root):
     for start in range(0, len(items), CHUNK):
-        _require_opted_in()
         item_mgr.transaction(items[start:start + CHUNK], [root])
 
 
 def _retire(col_mgr, entry, written):
-    _require_opted_in()
     collection = entry["collection"]
     collection.content = marker_content("retired")
     # Recorded before the write: an uncertain write still needs a cache refresh.
@@ -698,12 +686,17 @@ def _post_check(col_mgr, state):
     return check
 
 
-def reconcile_birthdays(account, username):
+def reconcile_birthdays(account, username, *, require_active=True):
     """Fresh-read reconcile of the generated calendar for one account. Never raises.
 
     Returns {"status": "done" | "skipped" | "pending" | "failed", "written": [...], ...}; only
     "done" means the calendar matched the source at the end of the run. "written" lists every
     calendar uid this call wrote or may have written (an uncertain write counts), across retries.
+
+    By default (the passive path) every pass writes only when its fresh read holds a qualifying
+    active calendar (Admin, members exactly this user); otherwise it ends skipped with no
+    writes at all, retired-calendar cleanup included. Only the explicit turn-on passes
+    require_active=False, keeping its own rules.
     """
     written = set()
     try:
@@ -711,11 +704,11 @@ def reconcile_birthdays(account, username):
         reruns = 0
         restarts = 0
         while True:
-            if not _opted_in():
-                return _result("skipped", written, "experimental-off")
             state, reason = _read_state(col_mgr, username)
             if state is None:
                 return _result("skipped", written, reason)
+            if require_active and not _qualifying_active(state):
+                return _result("skipped", written, "no-active-calendar")
             source = birthday_events_from_source(state["source"])
             if not source["ok"]:
                 return _result("skipped", written, source["reason"])
@@ -724,8 +717,6 @@ def reconcile_birthdays(account, username):
                 return _result("skipped", written, planned["reason"])
             try:
                 wrote = _apply(col_mgr, state, planned["plan"], written)
-            except _OptedOut:
-                return _result("skipped", written, "experimental-off")
             except Exception as exc:  # noqa: BLE001 - unknown outcome: re-read, never resend blindly
                 _logger.info("Birthdays write outcome unknown (%s)", bounded_exception_class(exc))
                 if restarts >= MAX_RESTARTS:
@@ -770,8 +761,6 @@ def disable_birthdays(account, username):
                 generated = [uid for uid, item in entry["items"].items()
                              if is_generated_birthday_uid((parse_birthday_event_fields(_read_content(item)) or {}).get("uid"))]
                 _delete_items(col_mgr, entry, sorted(generated), written)
-        except _OptedOut:
-            return _result("skipped", written, "experimental-off")
         except Exception as exc:  # noqa: BLE001 - unknown outcome; the next run repairs
             _logger.info("Birthdays turn-off outcome unknown (%s)", bounded_exception_class(exc))
             return _result("pending", written, "write-outcome-unknown")
@@ -800,8 +789,6 @@ def enable_birthdays(account, username):
         if state is None:
             return _result("failed", set(), reason, created=created)
         if not _qualifying_active(state):
-            if not _opted_in():
-                return _result("skipped", set(), "experimental-off", created=created)
             collection = col_mgr.create(CALENDAR_TYPE, {"name": BIRTHDAYS_CALENDAR_NAME}, marker_content("active"))
             try:
                 col_mgr.upload(collection)
@@ -812,7 +799,7 @@ def enable_birthdays(account, username):
                 if state is None or not _qualifying_active(state):
                     return _result("pending", set(), "create-outcome-unknown", created=created)
                 created.extend(entry["collection"].uid for entry in _qualifying_active(state))
-        result = reconcile_birthdays(account, username)
+        result = reconcile_birthdays(account, username, require_active=False)
         written = set(result.get("written") or []) | set(created)
         return {**result, "written": sorted(written), "created": created}
     except Exception as exc:  # noqa: BLE001
@@ -858,10 +845,21 @@ def _release(username):
         _running_accounts.discard(username)
 
 
-def _opted_in():
-    """The experimental Birthdays setting, read fresh at each gate so turning it off stops a
-    waiting or running pass before its next server read or write."""
-    return getattr(config, "EXPERIMENTAL_BIRTHDAYS", False) is True
+def _has_cached_own_active_calendar(service):
+    """Whether the account's local cache holds an Admin calendar with the active marker.
+
+    Local only (no network): it decides whether a passive run starts its server reads at all.
+    The run itself still needs a fresh qualifying active calendar before any write."""
+    try:
+        for cached in service.list():
+            collection = cached.col
+            if (collection.collection_type == CALENDAR_TYPE
+                    and collection.access_level == CollectionAccessLevel.Admin
+                    and is_managed_collection(collection)):
+                return True
+    except Exception as exc:  # noqa: BLE001 - unknown is treated as off for passive runs
+        _logger.info("Birthdays cache check skipped (%s)", bounded_exception_class(exc))
+    return False
 
 
 def reconcile_after_sync(service):
@@ -870,13 +868,14 @@ def reconcile_after_sync(service):
     Runs only for the service's current session, at most once at a time per account (a call
     made while that account's run is active is coalesced), and refreshes only the calendars it
     wrote. sync_collection never calls this hook, so the refresh cannot recurse. Never raises.
-    Does nothing while the experimental Birthdays setting is off.
+    Does nothing (no server access) unless the local cache holds an own active Birthdays
+    calendar, so an account that never turned Birthdays on is never read or written.
     """
-    if not _opted_in():
-        return _result("skipped", set(), "experimental-off")
     username = getattr(service, "username", None)
     if not username:
         return _result("skipped", set(), "no-account")
+    if not _has_cached_own_active_calendar(service):
+        return _result("skipped", set(), "off")
     if not _claim(username):
         return _result("skipped", set(), "already-running")
     try:
@@ -918,9 +917,6 @@ def set_dashboard_birthdays(username, action):
                     service._assert_session_current()
                 except Exception:  # noqa: BLE001
                     return _result("skipped", set(), "session-replaced")
-                # The setting may have been turned off while this action waited for the account.
-                if not _opted_in():
-                    return _result("skipped", set(), "experimental-off")
                 if action == "on":
                     result = enable_birthdays(service.etebase, username)
                 else:
@@ -932,3 +928,33 @@ def set_dashboard_birthdays(username, action):
     except Exception as exc:  # noqa: BLE001 - reported as failed, never as done
         _logger.warning("Birthdays dashboard action failed (%s)", bounded_exception_class(exc))
         return _result("failed", set(), "error")
+
+
+def birthdays_state(username):
+    """'on', 'off' or 'unknown' for one configured account's Birthdays calendar. Read-only.
+
+    Fresh read under the same exclusive per-account session the dashboard turn on/off uses, so
+    it never overlaps a sync or a Birthdays run of that account. 'on' means the server holds a
+    qualifying active calendar (Admin, members exactly this user); 'off' needs a complete read
+    without one; anything incomplete, unreadable or failed is 'unknown'. Never raises.
+    """
+    try:
+        from . import accounts
+
+        if username not in accounts.list_accounts():
+            return "unknown"
+        from .radicale import etesync_cache
+
+        with etesync_cache.etesync_for_user(username, exclusive=True, read_only=True) as (service, _created):
+            try:
+                service._assert_session_current()
+            except Exception:  # noqa: BLE001
+                return "unknown"
+            state, _reason = _read_state(service.etebase.get_collection_manager(), username,
+                                         with_source=False, with_items=False)
+            if state is None:
+                return "unknown"
+            return "on" if _qualifying_active(state) else "off"
+    except Exception as exc:  # noqa: BLE001 - reported as unknown, never as off
+        _logger.warning("Birthdays state check failed (%s)", bounded_exception_class(exc))
+        return "unknown"

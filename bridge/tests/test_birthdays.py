@@ -45,14 +45,6 @@ RETIRED = b'{"type":"silentsuite.birthdays","v":1,"state":"retired"}'
 USERNAME = "alice@example.com"
 
 
-@pytest.fixture(autouse=True)
-def experimental_birthdays_on(monkeypatch):
-    """Birthdays is an experimental opt-in; these tests run with it turned on unless they say otherwise."""
-    from silentsuite_bridge import config
-
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", True)
-
-
 # ---------------------------------------------------------------------------
 # Shared contract vectors (pure helpers)
 # ---------------------------------------------------------------------------
@@ -647,31 +639,42 @@ class FakeMembersForbidden(Exception):
     """Test stand-in: a non-Admin member cannot list a collection's members on the real server."""
 
 
-def test_f3_shared_read_write_retired_calendar_loses_only_its_generated_item():
-    """INTENDED-RED (plan3 F3): every run deletes generated leftovers in EACH retired calendar the
-    user can write to. Here the only marked calendar is retired, shared with another member, and
-    ReadWrite for this user (who therefore cannot list its members); there is no active calendar.
-    The generated item must go in one transaction depending on that calendar's current root; the
-    user's event, the marker and the calendar stay; nothing is created, adopted or generated. C3's
-    Admin/exactly-self rule is for the ACTIVE destination only and must not gate this repair."""
+def _shared_retired_account(*, with_own_active):
+    """A retired Birthdays calendar shared with another member, ReadWrite for this user (who
+    therefore cannot list its members), holding a generated leftover and the user's own event;
+    optionally next to this user's own qualifying active calendar cal-A."""
     cal_r = _sdk_collection("cal-R", "etebase.vevent", content=RETIRED, access=CollectionAccessLevel.ReadWrite)
     book = _sdk_collection(BOOK, "etebase.vcard")
     contact = _sdk_item(CONTACT, ALEX_VCARD)
     leftover = _sdk_item("gen-r", ALEX_GENERATED_ICS)
     user_event = _sdk_item("user-r", USER_EVENT_ICS)
-    account = FakeAccount(
-        [cal_r, book],
-        {BOOK: [contact], "cal-R": [leftover, user_event]},
-        {"cal-R": ["bob@example.com", USERNAME], BOOK: [USERNAME]},
-    )
+    collections = [cal_r, book]
+    items = {BOOK: [contact], "cal-R": [leftover, user_event]}
+    members = {"cal-R": ["bob@example.com", USERNAME], BOOK: [USERNAME]}
+    if with_own_active:
+        collections.insert(0, _sdk_collection("cal-A", "etebase.vevent", content=ACTIVE))
+        items["cal-A"] = []
+        members["cal-A"] = [USERNAME]
+    account = FakeAccount(collections, items, members)
     listed_members = account.col_mgr.get_member_manager.side_effect
 
-    def members(collection):
+    def members_of(collection):
         if collection.uid == "cal-R":
             raise FakeMembersForbidden("a ReadWrite member cannot list members")
         return listed_members(collection)
 
-    account.col_mgr.get_member_manager.side_effect = members
+    account.col_mgr.get_member_manager.side_effect = members_of
+    return cal_r, contact, leftover, user_event, account
+
+
+def test_f3_shared_read_write_retired_calendar_loses_only_its_generated_item():
+    """INTENDED-RED (plan3 F3): a run that has this user's own qualifying active calendar deletes
+    generated leftovers in EACH retired calendar the user can write to. Here a retired calendar is
+    shared with another member and ReadWrite for this user. The generated item must go in one
+    transaction depending on that calendar's current root; the user's event, the marker and the
+    calendar stay; no calendar is created or adopted. C3's Admin/exactly-self rule is for the
+    ACTIVE destination only and must not gate this repair."""
+    cal_r, contact, leftover, user_event, account = _shared_retired_account(with_own_active=True)
     root_r = cal_r.item
     item_commits, collection_commits = _install_server(account)
 
@@ -688,20 +691,100 @@ def test_f3_shared_read_write_retired_calendar_loses_only_its_generated_item():
         "FEATURE_F3: the shared ReadWrite retired calendar's generated leftover is deleted")
     assert account.transactions("cal-R") == [([leftover], [root_r])], (
         "FEATURE_F3: in one transaction depending on that calendar's current root")
-    assert item_commits == [("cal-R", [leftover])]
+    assert [commit for commit in item_commits if commit[0] == "cal-R"] == [("cal-R", [leftover])]
     leftover.delete.assert_called_once()
     user_event.delete.assert_not_called()
     assert user_event.content == USER_EVENT_ICS.encode("utf-8")
     assert collection_commits == []
     assert cal_r.content == RETIRED
     assert cal_r.item is root_r
-    assert account.created == []
+    assert _uids_in(account, "cal-A") == [ALEX_FIELDS["uid"]]
     assert account.transactions(BOOK) == []
     account.col_mgr.create.assert_not_called()
     account.col_mgr.upload.assert_not_called()
     contact.delete.assert_not_called()
-    assert result.get("written") == ["cal-R"]
+    assert result.get("written") == ["cal-A", "cal-R"]
     assert result.get("status") == "done"
+
+
+# ---------------------------------------------------------------------------
+# C4: passive writes need a fresh qualifying active calendar
+# ---------------------------------------------------------------------------
+
+
+def _assert_nothing_written(account, *calendars):
+    account.col_mgr.transaction.assert_not_called()
+    account.col_mgr.create.assert_not_called()
+    account.col_mgr.upload.assert_not_called()
+    assert account.created == []
+    for calendar in calendars:
+        assert account.transactions(calendar.uid) == []
+
+
+def test_passive_run_without_a_qualifying_active_calendar_cleans_nothing():
+    """A writable shared retired calendar holds a generated item and there is no own active
+    calendar: the passive run ends skipped with zero writes (no retired cleanup either)."""
+    cal_r, _contact, leftover, user_event, account = _shared_retired_account(with_own_active=False)
+    _install_server(account)
+
+    result = birthdays.reconcile_birthdays(account, USERNAME)
+
+    assert (result.get("status"), result.get("reason")) == ("skipped", "no-active-calendar")
+    assert result.get("written") == []
+    _assert_nothing_written(account, cal_r)
+    leftover.delete.assert_not_called()
+    user_event.delete.assert_not_called()
+    assert _uids_in(account, "cal-R") == [ALEX_FIELDS["uid"], "user-event@example.com"]
+
+
+def test_passive_run_with_stale_consent_writes_nothing():
+    """The cache still says active, but the fresh read shows the active calendar now has a second
+    member (no longer exactly this user): nothing is generated, retired or cleaned, including a
+    writable retired calendar with a generated leftover."""
+    calendar = _sdk_collection("cal-birthdays", "etebase.vevent", content=ACTIVE)
+    cal_r = _sdk_collection("cal-R", "etebase.vevent", content=RETIRED)
+    book = _sdk_collection(BOOK, "etebase.vcard")
+    leftover = _sdk_item("gen-r", ALEX_GENERATED_ICS)
+    account = FakeAccount(
+        [calendar, cal_r, book],
+        {BOOK: [_sdk_item(CONTACT, ALEX_VCARD)], "cal-birthdays": [], "cal-R": [leftover]},
+        {"cal-birthdays": [USERNAME, "bob@example.com"], "cal-R": [USERNAME], BOOK: [USERNAME]},
+    )
+    _install_server(account)
+
+    result = birthdays.reconcile_birthdays(account, USERNAME)
+
+    assert (result.get("status"), result.get("reason")) == ("skipped", "no-active-calendar")
+    _assert_nothing_written(account, calendar, cal_r)
+    leftover.delete.assert_not_called()
+    assert calendar.content == ACTIVE
+
+
+def test_passive_run_on_a_retired_only_account_writes_nothing():
+    """Own Admin retired calendar with a generated leftover and no active one: nothing written."""
+    calendar, account = _account(calendar_content=RETIRED, calendar_items=[_sdk_item("gen-1", ALEX_GENERATED_ICS)])
+    _install_server(account)
+
+    result = birthdays.reconcile_birthdays(account, USERNAME)
+
+    assert (result.get("status"), result.get("reason")) == ("skipped", "no-active-calendar")
+    _assert_nothing_written(account, calendar)
+
+
+def test_explicit_turn_off_still_cleans_a_retired_calendar():
+    """The explicit Settings off keeps its own rules: with no active calendar left it still
+    removes generated items from a writable retired calendar (the only such cleanup)."""
+    leftover = _sdk_item("gen-1", ALEX_GENERATED_ICS)
+    user_event = _sdk_item("user-1", USER_EVENT_ICS)
+    calendar, account = _account(calendar_content=RETIRED, calendar_items=[leftover, user_event])
+    _install_server(account)
+
+    result = birthdays.disable_birthdays(account, USERNAME)
+
+    assert result.get("status") == "done"
+    assert account.transactions("cal-birthdays") == [([leftover], [calendar.item])]
+    user_event.delete.assert_not_called()
+    account.col_mgr.transaction.assert_not_called()
 
 
 def test_calendar_retired_by_another_client_mid_run_gets_no_generated_items():
@@ -856,91 +939,6 @@ def test_dashboard_turn_on_creates_a_private_marked_calendar_and_fills_it(monkey
     assert [(uid, _semantic_fields(item.content)["uid"]) for uid, item in account.created] == [(created[0].uid, ALEX_FIELDS["uid"])]
 
 
-def test_dashboard_turn_waiting_for_the_account_stops_if_the_setting_was_turned_off(monkeypatch):
-    """A turn that waited for the account's exclusive session checks the experimental setting
-    again once it has it: switched off meanwhile, it reads and writes nothing."""
-    from contextlib import contextmanager
-
-    import silentsuite_bridge.radicale.etesync_cache as etesync_cache
-    from silentsuite_bridge import config
-
-    calendar, account = _account()
-    _allow_calendar_creation(account)
-    service, _calls = _configured_account(monkeypatch, account)
-
-    @contextmanager
-    def switched_off_while_waiting(user, *, exclusive=True, timeout=None, read_only=True):
-        monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", False)
-        yield service, False
-
-    monkeypatch.setattr(etesync_cache, "etesync_for_user", switched_off_while_waiting)
-    account.get_collection_manager = MagicMock(side_effect=AssertionError("no server access while off"))
-
-    for action in ("on", "off"):
-        monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", True)
-        result = birthdays.set_dashboard_birthdays(USERNAME, action)
-        assert (result.get("status"), result.get("reason")) == ("skipped", "experimental-off")
-
-
-def test_a_reconcile_pass_stops_once_the_setting_is_off(monkeypatch):
-    """reconcile_birthdays checks the setting before each pass's server reads."""
-    from silentsuite_bridge import config
-
-    _calendar, account = _account()
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", False)
-
-    result = birthdays.reconcile_birthdays(account, USERNAME)
-
-    assert (result.get("status"), result.get("reason")) == ("skipped", "experimental-off")
-    assert not result.get("written")
-
-
-def _switch_off_after_reads(monkeypatch):
-    """Turns the experimental setting off as soon as a run's server reads have returned."""
-    from silentsuite_bridge import config
-
-    real_read_state = birthdays._read_state
-
-    def read_then_switch_off(*args, **kwargs):
-        result = real_read_state(*args, **kwargs)
-        monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", False)
-        return result
-
-    monkeypatch.setattr(birthdays, "_read_state", read_then_switch_off)
-
-
-def test_a_reconcile_switched_off_during_its_reads_writes_nothing(monkeypatch):
-    """The setting is checked again right before each server write, not only before the reads."""
-    calendar, account = _account()
-    _switch_off_after_reads(monkeypatch)
-
-    result = birthdays.reconcile_birthdays(account, USERNAME)
-
-    assert (result.get("status"), result.get("reason")) == ("skipped", "experimental-off")
-    account._item_manager(calendar).transaction.assert_not_called()
-    account.col_mgr.transaction.assert_not_called()
-
-
-def test_turning_on_or_off_switched_off_during_the_reads_writes_nothing(monkeypatch):
-    """Turn-on uploads no calendar and turn-off retires nothing once the setting went off mid-run."""
-    from silentsuite_bridge import config
-
-    book = _sdk_collection(BOOK, "etebase.vcard")
-    empty = FakeAccount([book], {BOOK: [_sdk_item(CONTACT, ALEX_VCARD)]}, {BOOK: [USERNAME]})
-    _allow_calendar_creation(empty)
-    _switch_off_after_reads(monkeypatch)
-    on = birthdays.enable_birthdays(empty, USERNAME)
-    assert (on.get("status"), on.get("reason")) == ("skipped", "experimental-off")
-    empty.col_mgr.upload.assert_not_called()
-
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", True)
-    calendar, active = _account()
-    off = birthdays.disable_birthdays(active, USERNAME)
-    assert (off.get("status"), off.get("reason")) == ("skipped", "experimental-off")
-    active.col_mgr.transaction.assert_not_called()
-    assert calendar.content == ACTIVE
-
-
 def test_dashboard_turn_on_reuses_an_existing_qualifying_calendar(monkeypatch):
     """INTENDED-RED (done) with CONTROL (no second calendar is created)."""
     calendar, account = _account()
@@ -983,10 +981,29 @@ def test_engine_reports_which_calendar_it_wrote():
     assert birthdays.reconcile_birthdays(account, USERNAME).get("written") == ["cal-birthdays"]
 
 
-def _hook_service(tmp_path, name):
+def _seed_cached_calendar(service, uid, content, access=CollectionAccessLevel.Admin):
+    """Put a calendar into the service's local cache (what the last sync stored)."""
+    remote = _make_mock_collection(uid, "etebase.vevent")
+    remote.content = content
+    remote.access_level = access
+    blob = f"cached:{uid}".encode("utf-8")
+    service.cached_store[blob] = remote
+    CollectionEntity.create(local_user=service.user, uid=uid, eb_col=blob)
+    return remote
+
+
+def _hook_service(tmp_path, name, *, cached_active=True):
+    """A sync service whose cache holds this user's own active Birthdays calendar (unless told
+    otherwise), so the post-sync hook starts its reads."""
     database = _database(tmp_path / f"{name}.sqlite")
     user = models.User.create(username=USERNAME)
-    return _service(database, user, MagicMock())
+    manager = MagicMock()
+    service = _service(database, user, manager)
+    service.cached_store = {}
+    manager.cache_load.side_effect = lambda blob: service.cached_store[blob]
+    if cached_active:
+        _seed_cached_calendar(service, "cal-birthdays", ACTIVE)
+    return service
 
 
 def test_hook_runs_the_engine_once_for_the_service_account(tmp_path, monkeypatch):
@@ -1135,28 +1152,6 @@ def test_cache_refresh_discovers_collections_before_syncing_the_written_calendar
     birthdays.reconcile_after_sync(service)
 
     assert order == ["collections", ("push", "cal-birthdays"), ("pull", "cal-birthdays")]
-
-
-def test_dashboard_account_card_offers_birthdays_turn_on_and_off(tmp_path, monkeypatch):
-    """INTENDED-RED (GUI wiring; no GUI code in stage 3): each account card carries a Birthdays
-    control posting to the CSRF-protected route, and turning off explains what is kept."""
-    from silentsuite_bridge import config
-    from silentsuite_bridge.radicale.creds import Credentials
-    from silentsuite_bridge.web import _render_dashboard
-
-    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
-    monkeypatch.setattr(web_module, "_account_fingerprint", lambda _creds, username: f"fingerprint for {username}")
-    creds = Credentials()
-    creds.set_etebase(USERNAME, "alice-session", "https://server-a.test")
-    creds.save()
-
-    html = _render_dashboard()
-
-    assert f'data-birthdays-account="{USERNAME}"' in html
-    assert "/.web/api/accounts/birthdays" in html
-    assert "Turn on Birthdays calendar" in html
-    assert "Turn off Birthdays calendar" in html
-    assert "Generated birthdays are removed; your own events are kept." in html
 
 
 # ---------------------------------------------------------------------------
@@ -1359,72 +1354,58 @@ def test_dashboard_birthdays_rejects_bad_requests(monkeypatch, body):
 
 
 # ---------------------------------------------------------------------------
-# Experimental opt-in: off by default, and off means the Bridge does no Birthdays work
+# Off by default: the passive run starts only for a cached own active calendar
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("stored", [None, False, "true", 1, {"on": True}], ids=["missing", "false", "string", "int", "object"])
-def test_experimental_birthdays_is_off_unless_settings_say_true(tmp_path, monkeypatch, stored):
-    from silentsuite_bridge import config
-
-    settings_file = tmp_path / "settings.json"
-    settings_file.write_text(json.dumps({} if stored is None else {"experimentalBirthdays": stored}), encoding="utf-8")
-    monkeypatch.setattr(config, "SETTINGS_FILE", str(settings_file))
-
-    config.load_settings()
-
-    assert config.EXPERIMENTAL_BIRTHDAYS is False
-
-
-def test_experimental_birthdays_loads_on_from_settings(tmp_path, monkeypatch):
-    from silentsuite_bridge import config
-
-    settings_file = tmp_path / "settings.json"
-    settings_file.write_text(json.dumps({"experimentalBirthdays": True}), encoding="utf-8")
-    monkeypatch.setattr(config, "SETTINGS_FILE", str(settings_file))
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", False)
-
-    config.load_settings()
-
-    assert config.EXPERIMENTAL_BIRTHDAYS is True
-
-
-def test_experimental_birthdays_default_is_off(tmp_path):
-    """A fresh process with an empty data directory starts with Birthdays off."""
-    import os
-    import subprocess
-    import sys
-
-    from silentsuite_bridge import config
-
-    env = dict(os.environ, SILENTSUITE_DATA_DIR=str(tmp_path))
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(config.__file__).parents[1]), env.get("PYTHONPATH")]))
-    code = "from silentsuite_bridge import config; config.load_settings(); print(config.EXPERIMENTAL_BIRTHDAYS)"
-    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True, timeout=60)
-
-    assert out.stdout.strip() == "False"
-
-
-def test_hook_does_nothing_while_experimental_birthdays_is_off(tmp_path, monkeypatch):
-    from silentsuite_bridge import config
-
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", False)
-    service = _hook_service(tmp_path, "hook-off")
+@pytest.mark.parametrize("cached", [
+    [],
+    [(RETIRED, CollectionAccessLevel.Admin)],
+    [(ACTIVE, CollectionAccessLevel.ReadWrite)],
+    [(ACTIVE, CollectionAccessLevel.ReadOnly)],
+    [(b"", CollectionAccessLevel.Admin)],
+], ids=["no-calendar", "retired-only", "shared-in-active", "read-only-active", "ordinary"])
+def test_hook_without_a_cached_own_active_calendar_reads_nothing(tmp_path, monkeypatch, cached):
+    service = _hook_service(tmp_path, "hook-off", cached_active=False)
+    for index, (content, access) in enumerate(cached):
+        _seed_cached_calendar(service, f"cal-{index}", content, access)
     calls = []
     monkeypatch.setattr(birthdays, "reconcile_birthdays", lambda account, username: calls.append(username))
     monkeypatch.setattr(birthdays, "_refresh_cache", lambda svc, written: calls.append("refresh"))
 
     result = birthdays.reconcile_after_sync(service)
 
+    assert (result["status"], result["reason"]) == ("skipped", "off")
+    assert calls == []
+    # Only the local cache was looked at: no server listing, no cache refresh.
+    service.etebase.get_collection_manager.return_value.list.assert_not_called()
+    service.sync_collection_list.assert_not_called()
+
+
+def test_hook_with_a_cached_own_active_calendar_starts_the_run(tmp_path, monkeypatch):
+    service = _hook_service(tmp_path, "hook-on")
+    calls = []
+    monkeypatch.setattr(birthdays, "reconcile_birthdays",
+                        lambda account, username: calls.append((account, username)) or {"status": "skipped"})
+
+    birthdays.reconcile_after_sync(service)
+
+    assert calls == [(service.etebase, USERNAME)]
+
+
+def test_hook_cache_check_failure_starts_no_run(tmp_path, monkeypatch):
+    service = _hook_service(tmp_path, "hook-cache-error")
+    service.etebase.get_collection_manager.return_value.cache_load.side_effect = RuntimeError("cache")
+    calls = []
+    monkeypatch.setattr(birthdays, "reconcile_birthdays", lambda account, username: calls.append(username))
+
+    result = birthdays.reconcile_after_sync(service)
+
     assert result["status"] == "skipped"
-    assert result["reason"] == "experimental-off"
     assert calls == []
 
 
-def test_sync_runs_cleanly_with_experimental_birthdays_off(tmp_path, monkeypatch):
-    from silentsuite_bridge import config
-
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", False)
+def test_sync_without_a_birthdays_calendar_starts_no_birthdays_run(tmp_path, monkeypatch):
     database = _database(tmp_path / "sync-off.sqlite")
     user = models.User.create(username=USERNAME)
     service = _service(database, user, MagicMock())
@@ -1436,117 +1417,145 @@ def test_sync_runs_cleanly_with_experimental_birthdays_off(tmp_path, monkeypatch
     assert calls == []
 
 
-def test_dashboard_birthdays_route_refuses_while_off(monkeypatch):
+def test_engine_has_no_global_birthdays_setting():
     from silentsuite_bridge import config
 
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", False)
-    calls = []
-    monkeypatch.setattr(birthdays, "set_dashboard_birthdays", lambda username, act: calls.append((username, act)))
+    assert not hasattr(config, "EXPERIMENTAL_BIRTHDAYS")
+    assert not hasattr(birthdays, "_opted_in")
+    assert not hasattr(birthdays, "_OptedOut")
 
-    status, _headers, body = _post({"username": USERNAME, "action": "on"})
-    assert status == 404
-    assert "error" in json.loads(body)
 
-    # CSRF is still checked first.
-    status, _headers, body = _post({"username": USERNAME, "action": "on"}, csrf=False)
-    assert status == 403
-    assert json.loads(body)["error"] == "Invalid dashboard CSRF token"
+# ---------------------------------------------------------------------------
+# Read-only state for the Settings checkbox: on / off / unknown
+# ---------------------------------------------------------------------------
+
+
+def _assert_read_only(account):
+    account.col_mgr.transaction.assert_not_called()
+    account.col_mgr.create.assert_not_called()
+    account.col_mgr.upload.assert_not_called()
+    for manager in account.item_managers.values():
+        manager.transaction.assert_not_called()
+        manager.create.assert_not_called()
+
+
+def test_state_is_on_for_an_own_active_calendar_read_under_the_exclusive_session(monkeypatch):
+    _calendar, account = _account()
+    service, calls = _configured_account(monkeypatch, account)
+
+    assert birthdays.birthdays_state(USERNAME) == "on"
+    assert calls == [{"user": USERNAME, "exclusive": True, "read_only": True}]
+    service._assert_session_current.assert_called()
+    _assert_read_only(account)
+    service.sync_collection_list.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["no-calendar", "retired", "shared-active", "ordinary"])
+def test_state_is_off_without_a_qualifying_active_calendar(monkeypatch, case):
+    if case == "no-calendar":
+        book = _sdk_collection(BOOK, "etebase.vcard")
+        account = FakeAccount([book], {BOOK: []}, {BOOK: [USERNAME]})
+    elif case == "retired":
+        _calendar, account = _account(calendar_content=RETIRED)
+    elif case == "shared-active":
+        _calendar, account = _account(calendar_members=[USERNAME, "bob@example.com"])
+    else:
+        _calendar, account = _account(calendar_content=b"")
+    _configured_account(monkeypatch, account)
+
+    assert birthdays.birthdays_state(USERNAME) == "off"
+    _assert_read_only(account)
+
+
+def test_state_is_unknown_when_the_read_is_incomplete_or_fails(monkeypatch):
+    _calendar, account = _account()
+    account.inventory_done = False
+    _configured_account(monkeypatch, account)
+    assert birthdays.birthdays_state(USERNAME) == "unknown"
+
+    _calendar, account = _account()
+    incomplete = MagicMock()
+    incomplete.list.return_value = MagicMock(data=[], done=False, iterator=None)
+    account.col_mgr.get_member_manager.side_effect = lambda collection: incomplete
+    _configured_account(monkeypatch, account)
+    assert birthdays.birthdays_state(USERNAME) == "unknown"
+
+    _calendar, account = _account()
+    account.col_mgr.list.side_effect = RuntimeError("offline")
+    _configured_account(monkeypatch, account)
+    assert birthdays.birthdays_state(USERNAME) == "unknown"
+    _assert_read_only(account)
+
+
+def test_state_is_unknown_for_a_replaced_session_or_an_unconfigured_account(monkeypatch):
+    from silentsuite_bridge.local_cache import SessionSuperseded
+
+    _calendar, account = _account()
+    service, _calls = _configured_account(monkeypatch, account)
+    service._assert_session_current.side_effect = SessionSuperseded("replaced")
+    assert birthdays.birthdays_state(USERNAME) == "unknown"
+    account.col_mgr.list.assert_not_called()
+
+    _calendar, account = _account()
+    _service_obj, calls = _configured_account(monkeypatch, account, configured=("someone-else@example.com",))
+    assert birthdays.birthdays_state(USERNAME) == "unknown"
     assert calls == []
 
 
-def _render_with_account(tmp_path, monkeypatch):
-    from silentsuite_bridge import config
-    from silentsuite_bridge.radicale.creds import Credentials
+def test_state_is_unknown_while_the_account_session_is_busy(monkeypatch):
+    """A busy account (sync or Birthdays run holding the session) is unknown, never off."""
+    import silentsuite_bridge.radicale.etesync_cache as etesync_cache
+    from silentsuite_bridge import accounts
 
-    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
-    monkeypatch.setattr(web_module, "_account_fingerprint", lambda _creds, username: f"fingerprint for {username}")
-    creds = Credentials()
-    creds.set_etebase(USERNAME, "alice-session", "https://server-a.test")
-    creds.save()
-    return web_module._render_dashboard()
+    monkeypatch.setattr(accounts, "list_accounts", lambda: [USERNAME])
 
+    def busy(user, *, exclusive=True, timeout=None, read_only=True):
+        raise etesync_cache.EteSyncBusyError("Account session is busy")
 
-def test_dashboard_hides_birthdays_buttons_while_off(tmp_path, monkeypatch):
-    from silentsuite_bridge import config
+    monkeypatch.setattr(etesync_cache, "etesync_for_user", busy)
 
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", False)
-
-    html = _render_with_account(tmp_path, monkeypatch)
-
-    assert f'data-birthdays-account="{USERNAME}"' not in html
-    assert "Turn on Birthdays calendar" not in html
-    assert "Turn off Birthdays calendar" not in html
-    # The setting itself is offered, unticked, under Experimental.
-    assert "Experimental" in html
-    assert 'id="experimentalBirthdays"' in html
-    assert 'id="experimentalBirthdays" onchange="updateExperimentalBirthdays(this)">' in html
-    assert ("Adds a Birthdays calendar made from your contacts. Once this is ticked, turn it on with the "
-            "Birthdays buttons on each card under Configured Accounts.") in html
-    assert web_module.BIRTHDAYS_BUTTONS_HELP_TEXT not in html
+    assert birthdays.birthdays_state(USERNAME) == "unknown"
 
 
-def test_dashboard_settings_checkbox_is_ticked_while_on(tmp_path, monkeypatch):
-    html = _render_with_account(tmp_path, monkeypatch)
+def test_turn_on_after_a_lost_create_response_reads_on(monkeypatch):
+    """C5: the create landed but its response was lost; the re-read shows on."""
+    book = _sdk_collection(BOOK, "etebase.vcard")
+    account = FakeAccount([book], {BOOK: [_sdk_item(CONTACT, ALEX_VCARD)]}, {BOOK: [USERNAME]})
+    _allow_calendar_creation(account)
+    real_upload = account.col_mgr.upload.side_effect
 
-    assert 'id="experimentalBirthdays" onchange="updateExperimentalBirthdays(this)" checked>' in html
-    assert "Turn on Birthdays calendar" in html
+    def upload_then_lose_response(collection, fetch_options=None):
+        real_upload(collection, fetch_options)
+        raise FakeLostResponse("upload response lost")
 
+    account.col_mgr.upload.side_effect = upload_then_lose_response
+    _configured_account(monkeypatch, account)
 
-def test_dashboard_account_card_says_what_each_birthdays_button_does(tmp_path, monkeypatch):
-    # The card cannot show whether Birthdays is on (that needs a full server read under the
-    # account lock), so it keeps both buttons and explains each one, inside the account card.
-    html = _render_with_account(tmp_path, monkeypatch)
+    birthdays.set_dashboard_birthdays(USERNAME, "on")
 
-    help_text = web_module.BIRTHDAYS_BUTTONS_HELP_TEXT
-    assert "Turn on Birthdays calendar" in html
-    # The explanation closes the account card, right after its action buttons.
-    assert ('Turn off Birthdays calendar</button></div>'
-            f'<div class="fingerprint-help">{help_text}</div></div>') in html
-    assert "does not show whether the Birthdays calendar is on" in help_text
-    assert "Turn on adds it, or updates it from your contacts." in help_text
-    assert "Turn off removes the generated birthdays; your own events are kept." in help_text
+    assert birthdays.birthdays_state(USERNAME) == "on"
 
 
-def _settings_post(body, csrf=True):
-    from tests.test_web_dashboard import _post_environ
+def test_pending_turn_on_without_a_calendar_reads_off(monkeypatch):
+    """C5: pending is never on by itself; the create did not land, so the re-read is off."""
+    book = _sdk_collection(BOOK, "etebase.vcard")
+    account = FakeAccount([book], {BOOK: [_sdk_item(CONTACT, ALEX_VCARD)]}, {BOOK: [USERNAME]})
+    _allow_calendar_creation(account)
+    account.col_mgr.upload.side_effect = FakeLostResponse("no response")
+    _configured_account(monkeypatch, account)
 
-    raw = json.dumps(body).encode("utf-8")
-    environ = _post_environ(raw, csrf_token=_dashboard_csrf_token if csrf else None)
-    web = Web.__new__(Web)
-    return web.post(environ, "", "/.web/api/settings", None)
-
-
-@pytest.mark.parametrize("enabled", [True, False])
-def test_settings_route_saves_the_experimental_birthdays_setting(tmp_path, monkeypatch, enabled):
-    from silentsuite_bridge import config
-
-    settings_file = tmp_path / "settings.json"
-    settings_file.write_text(json.dumps({"syncInterval": 300}), encoding="utf-8")
-    monkeypatch.setattr(config, "SETTINGS_FILE", str(settings_file))
-    monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", not enabled)
-
-    status, _headers, body = _settings_post({"experimentalBirthdays": enabled})
-
-    assert status == 200
-    assert json.loads(body)["experimentalBirthdays"] is enabled
-    assert config.EXPERIMENTAL_BIRTHDAYS is enabled
-    assert json.loads(settings_file.read_text(encoding="utf-8")) == {"syncInterval": 300, "experimentalBirthdays": enabled}
+    assert birthdays.set_dashboard_birthdays(USERNAME, "on").get("status") == "pending"
+    assert birthdays.birthdays_state(USERNAME) == "off"
 
 
-def test_settings_route_rejects_a_malformed_birthdays_value_without_writing(tmp_path, monkeypatch):
-    from silentsuite_bridge import config
+def test_turn_off_interrupted_after_retiring_reads_off(monkeypatch):
+    """C5: the calendar was retired but removing its generated items failed; the re-read is off."""
+    leftover = _sdk_item("gen-1", ALEX_GENERATED_ICS)
+    calendar, account = _account(calendar_items=[leftover])
+    _install_server(account)
+    account._item_manager(calendar).transaction.side_effect = RuntimeError("network down")
+    _configured_account(monkeypatch, account)
 
-    settings_file = tmp_path / "settings.json"
-    settings_file.write_text(json.dumps({"syncInterval": 300}), encoding="utf-8")
-    monkeypatch.setattr(config, "SETTINGS_FILE", str(settings_file))
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", False)
-
-    status, _headers, _body = _settings_post({"experimentalBirthdays": "yes", "syncInterval": 60})
-    assert status == 400
-    assert config.EXPERIMENTAL_BIRTHDAYS is False
-    assert json.loads(settings_file.read_text(encoding="utf-8")) == {"syncInterval": 300}
-
-    status, _headers, _body = _settings_post({"experimentalBirthdays": True}, csrf=False)
-    assert status == 403
-    assert config.EXPERIMENTAL_BIRTHDAYS is False
+    assert birthdays.set_dashboard_birthdays(USERNAME, "off").get("status") == "pending"
+    assert calendar.content == RETIRED
+    assert birthdays.birthdays_state(USERNAME) == "off"
