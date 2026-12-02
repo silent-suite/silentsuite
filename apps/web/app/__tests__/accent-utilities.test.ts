@@ -85,6 +85,14 @@ describe('accent utilities', () => {
     expect(result.css).toMatch(/--tw-ring-color: rgb\(var\(--accent-line-500\) \/ var\(--accent-soft-alpha\)\)/)
   })
 
+  it.each([false, true])('dark=%s: the import list keeps its original selected-colour ring when nothing is stored', (dark) => {
+    const source = readFileSync(path.join(__dirname, '..', 'components', 'import', 'ImportListSelector.tsx'), 'utf8')
+    expect(source).toContain('ring-[rgb(var(--accent-line-500))] dark:ring-[rgb(var(--accent-line-400))]')
+    const tokens = resolveTokens({ dark })
+    expect(tokens[dark ? 'accent-line-400' : 'accent-line-500']).toBe(tokens.primary)
+    expect(tokens.primary).toBe(dark ? '52 211 153' : '16 185 129')
+  })
+
   it.each([false, true])('dark=%s: emerald text keeps the text role and teal text its raw shade in the original look', (dark) => {
     const tokens = resolveTokens({ dark })
     expect(tokens['primary-text']).toBe(dark ? '52 211 153' : '4 120 87')
