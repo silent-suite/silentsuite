@@ -218,6 +218,9 @@ def _ensure_cache_tables(database):
                 models.DavSyncToken,
                 models.DavUnresolvedItem,
                 models.SchemaMigration,
+                models.ExternalDavAlias,
+                models.ExternalDavSubmission,
+                models.ExternalDavToken,
             ],
             safe=True,
         )
@@ -227,6 +230,7 @@ def _ensure_cache_tables(database):
             defaults={"applied_at": get_millis()},
         )
         _activate_dav_revision_ledger()
+        _activate_external_calendar_discovery()
     _restrict_cache_database_files(getattr(database, "database", None))
 
 
@@ -331,6 +335,16 @@ def _activate_dav_revision_ledger():
         )
         if created:
             models.DavSyncToken.delete().execute()
+
+
+def _activate_external_calendar_discovery():
+    # A cursor from a native-types-only listing can omit existing linked calendars.
+    with db.database_proxy.atomic():
+        _, created = models.SchemaMigration.get_or_create(
+            name="external-calendar-list-v1", defaults={"applied_at": get_millis()}
+        )
+        if created:
+            models.User.update(stoken=None).execute()
 
 
 def clear_cached_user(username, db_path=None):
@@ -944,6 +958,9 @@ def _log_collection_failure(stage, error):
 # (server/etebase_server/fastapi/dependencies.py); a 401 without a readable
 # detail becomes "Unauthorized" in the SDK. Exact comparison only: the text is
 # never logged or stored.
+# Expiry, logout and administrative token deletion can all produce
+# "Invalid token.". Account.fetch_token() signs a fresh login challenge
+# without using the rejected token, so keep explicit sign-in for this error.
 _SESSION_REFUSED_DETAILS = frozenset(
     {
         "Invalid token.",
@@ -1004,6 +1021,7 @@ class Etebase:
 
         db_path = config.DATABASE_FILE
         client = Client("silentsuite-bridge", remote_url)
+        self.remote_url = remote_url
         self.stored_session = stored_session
         self.etebase = Account.restore(client, stored_session, None)
         self.username = username
@@ -1051,6 +1069,9 @@ class Etebase:
                 models.DavSyncToken,
                 models.DavUnresolvedItem,
                 models.SchemaMigration,
+                models.ExternalDavAlias,
+                models.ExternalDavSubmission,
+                models.ExternalDavToken,
             ],
             safe=True,
         )
@@ -1063,6 +1084,7 @@ class Etebase:
             defaults={"applied_at": get_millis()},
         )
         _activate_dav_revision_ledger()
+        _activate_external_calendar_discovery()
         _restrict_cache_database_files(getattr(database, "database", None))
 
     @_bounded_integrity("CacheBackfillIntegrityError")
@@ -1072,6 +1094,8 @@ class Etebase:
         col_mgr = self.etebase.get_collection_manager()
         for cache_col in self.user.collections:
             col = col_mgr.cache_load(cache_col.eb_col)
+            if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
+                continue
             item_mgr = col_mgr.get_item_manager(col)
             items = cache_col.items.where(
                 models.ItemEntity.remote_uid.is_null(True)
@@ -1272,7 +1296,7 @@ class Etebase:
         with db.database_proxy.connection_context():
             while not done:
                 fetch_options = FetchOptions().stoken(stoken)
-                col_list = col_mgr.list(config.COL_TYPES, fetch_options)
+                col_list = col_mgr.list(config.DAV_DISCOVERY_TYPES, fetch_options)
                 self._assert_session_current()
 
                 done, stoken = self._apply_collection_list_page(col_mgr, col_list)
@@ -1406,15 +1430,20 @@ class Etebase:
 
             for collection in changed:
                 original_envelope = collection.eb_col
+                original_stoken = collection.stoken
                 original_dirty = collection.dirty
                 original_new = collection.new
                 original_deleted = collection.deleted
                 try:
                     col = col_mgr.cache_load(collection.eb_col)
 
+                    if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
+                        raise StorageException("linked collection cannot be uploaded by native sync")
                     if collection.deleted:
                         col.delete()
                     col_mgr.upload(col, None)
+                    uploaded_envelope = col_mgr.cache_save(col)
+                    uploaded_stoken = col.stoken
                 except SessionSuperseded:
                     raise
                 except Exception as exc:
@@ -1427,10 +1456,16 @@ class Etebase:
                         self._assert_session_current()
                         previous_state_hash = dav_collection_state_hash(collection)
                         (
-                            models.CollectionEntity.update(dirty=False, new=False)
+                            models.CollectionEntity.update(
+                                eb_col=uploaded_envelope,
+                                stoken=uploaded_stoken,
+                                dirty=False,
+                                new=False,
+                            )
                             .where(
                                 (models.CollectionEntity.id == collection.id)
                                 & (models.CollectionEntity.eb_col == original_envelope)
+                                & (models.CollectionEntity.stoken == original_stoken)
                                 & (models.CollectionEntity.dirty == original_dirty)
                                 & (models.CollectionEntity.new == original_new)
                                 & (models.CollectionEntity.deleted == original_deleted)
@@ -2010,6 +2045,9 @@ class Etebase:
             cache_col = models.CollectionEntity.get(local_user=self.user, uid=uid)
 
             col = col_mgr.cache_load(cache_col.eb_col)
+            if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
+                # The linked replica has its own framed records and SDK CAS writer.
+                return
             item_mgr = col_mgr.get_item_manager(col)
             with self._mutation_session_guard():
                 self._retry_unresolved_items(cache_col, col, item_mgr)
@@ -2094,6 +2132,15 @@ class Etebase:
             col_mgr = self.etebase.get_collection_manager()
             cache_col = models.CollectionEntity.get(local_user=self.user, uid=uid)
             col = col_mgr.cache_load(cache_col.eb_col)
+            if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
+                pending = models.ExternalDavSubmission.select().where(
+                    (models.ExternalDavSubmission.collection == cache_col)
+                    & ~models.ExternalDavSubmission.submitted
+                )
+                if pending.exists():
+                    from ..external_dav import ExternalDavView
+                    ExternalDavView(self, Collection(col_mgr, cache_col), strict=True).replay()
+                return
             item_mgr = col_mgr.get_item_manager(col)
 
             # A second pass uploads conflict copies made by the first.
@@ -2371,7 +2418,8 @@ class Collection:
     @property
     def is_admin(self):
         # Only an admin may delete the whole collection; the server refuses others.
-        return self.col.access_level == CollectionAccessLevel.Admin
+        return (self.col_type != config.EXTERNAL_CALENDAR_TYPE
+                and self.col.access_level == CollectionAccessLevel.Admin)
 
     @property
     def stoken(self):
@@ -2386,6 +2434,8 @@ class Collection:
         return self.col.meta
 
     def update_meta(self, update_info):
+        if self.col_type == config.EXTERNAL_CALENDAR_TYPE:
+            raise StorageException("linked collection requires the replica adapter")
         if update_info is None:
             raise RuntimeError("update_info can't be None.")
         with db.database_proxy.atomic("IMMEDIATE"):
@@ -2412,6 +2462,8 @@ class Collection:
             self.col = current_col
 
     def create(self, vobject_item, *, dav_href=None):
+        if self.col_type == config.EXTERNAL_CALENDAR_TYPE:
+            raise StorageException("linked collection requires the replica adapter")
         with db.atomic_connection():
             item_mgr = self.col_mgr.get_item_manager(self.col)
             # Extract UID from the child component (VEVENT, VTODO, VCARD)
@@ -2437,6 +2489,8 @@ class Collection:
             return Item(item_mgr, cache_item)
 
     def get(self, uid):
+        if self.col_type == config.EXTERNAL_CALENDAR_TYPE:
+            raise StorageException("linked collection requires the replica adapter")
         with db.atomic_connection():
             item_mgr = self.col_mgr.get_item_manager(self.col)
             try:
@@ -2452,6 +2506,8 @@ class Collection:
 
     def delete(self):
         """Mark this collection as deleted and dirty so push_collection_list() will handle it."""
+        if self.col_type == config.EXTERNAL_CALENDAR_TYPE:
+            raise StorageException("linked collection requires the replica adapter")
         with db.database_proxy.atomic("IMMEDIATE"):
             current_cache = models.CollectionEntity.get_by_id(self.cache_col.id)
             current_cache.deleted = True
@@ -2467,6 +2523,8 @@ class Collection:
             self.cache_col = current_cache
 
     def list(self):
+        if self.col_type == config.EXTERNAL_CALENDAR_TYPE:
+            raise StorageException("linked collection requires the replica adapter")
         with db.atomic_connection():
             item_mgr = self.col_mgr.get_item_manager(self.col)
             cache_items = list(

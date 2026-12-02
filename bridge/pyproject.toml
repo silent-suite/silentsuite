@@ -22,11 +22,14 @@ classifiers = [
 ]
 dependencies = [
     "etebase>=0.32.0,<0.33",
-    "radicale==3.2.3",
+    "radicale==3.9.2",
     "peewee>=3.14.0,<4.0.0",
     "msgpack>=1.0.0",
     "vobject>=0.9.6",
     "appdirs>=1.4.3",
+    "cryptography>=46",
+    "defusedxml>=0.7.1",
+    "keyring>=25.7,<26",
 ]
 
 [project.optional-dependencies]

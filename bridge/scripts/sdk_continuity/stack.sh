@@ -14,6 +14,10 @@ cd "$bridge"
 if [ -n "$wheel" ]; then
   "$py" -m pip install --disable-pip-version-check --no-deps --no-index "$wheel"
 fi
+if [[ "$name" == NEW_PY && "$(uname -sm)" == "Darwin x86_64" ]]; then
+  # The Intel lock leaves cryptography to the selected tree's source builder.
+  PATH="${py%/*}:$PATH" bash scripts/build_intel_cryptography.sh
+fi
 "$py" -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
 "$py" -m pip check
 echo "$name=$py"

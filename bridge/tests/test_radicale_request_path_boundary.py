@@ -1,4 +1,4 @@
-"""Radicale 3.2.3 request-target decoding and path-sanitization contract."""
+"""Radicale request-target decoding and path-sanitization contract."""
 
 import base64
 import hashlib
@@ -128,7 +128,7 @@ def _basic_auth() -> str:
     return "Basic " + base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()
 
 
-def _request(app, path: str):
+def _request(app, path: str, **overrides):
     captured = {}
 
     def start_response(status, headers):
@@ -157,6 +157,7 @@ def _request(app, path: str):
         "wsgi.multiprocess": False,
         "wsgi.run_once": False,
     }
+    environ.update(overrides)
     body = b"".join(app(environ, start_response))
     return captured["status"], body
 
@@ -170,6 +171,13 @@ def _application(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "SSL_ENABLED", False)
     _seed_user(credentials_file)
     return Application(bridge_main.build_radicale_configuration())
+
+
+def test_internal_server_rejects_invalid_dashboard_length(tmp_path, monkeypatch):
+    app = _application(tmp_path, monkeypatch)
+    app._internal_server = True
+    status, _ = _request(app, "/.web/api/accounts/login", REQUEST_METHOD="POST", CONTENT_LENGTH="invalid")
+    assert status == "400 Bad Request"
 
 
 def _paths_from_raw_target(monkeypatch, raw_target: str) -> tuple[str, str]:

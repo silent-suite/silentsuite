@@ -127,6 +127,33 @@ describe('billing v2 public authority client', () => {
     await expect(startAuthenticated(body)).rejects.toThrow('valid payment session')
   })
 
+  it('keeps the referral and conversion days separate, and requires renewed consent if eligibility changes', async () => {
+    const billingApiUrl = 'https://billing.example.test'
+    const email = 'buyer@example.test'
+    const quoted = await fetchAnonymousAnnualOffer({ fetcher: async () => Response.json({ ...offer, referralDays: 30 }), billingApiUrl, email, requestId, emailOwnershipToken: signedEmailProof })
+    const params = { billingApiUrl, email, emailOwnershipToken: signedEmailProof, offer: quoted,
+      trialPath: 'immediate', provider: 'btcpay', behavior: 'prepaid_bitcoin' } as const
+    const activation = {
+      contractVersion: 2, checkoutIntentToken: signedCheckoutIntent, expiresAt: '2027-01-01T00:00:00Z',
+      disclosure: { ...prepaidDisclosure, bonusDays: 14, periodEndRule: 'confirmation_bonus_then_1_utc_calendar_year' },
+      referralDays: 30,
+    }
+    const fetcher = vi.fn<BillingV2Fetch>(async () => Response.json(activation))
+    const result = await activateAnnualCheckout({ ...params, fetcher })
+    expect(result).toMatchObject({ referralDays: 30, disclosure: { bonusDays: 14, firstChargeAmountMinor: 3600 } })
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).not.toHaveProperty('referralDays')
+    fetcher.mockResolvedValueOnce(Response.json({ ...activation, referralDays: 0 }))
+    await expect(activateAnnualCheckout({ ...params, fetcher })).rejects.toThrow('invitation terms changed')
+  })
+
+  it('rejects malformed or identifying additions to a referral offer', async () => {
+    for (const extra of [{ referralDays: 31 }, { referralDays: null }, { referralDays: 30, referralCode: 'ABCDEFGHIJKLMNOP' },
+      { referralDays: 30, referralEntitlementEndsAt: '2028-03-01T00:00:00Z' }]) {
+      await expect(fetchAnonymousAnnualOffer({ fetcher: async () => Response.json({ ...offer, ...extra }), billingApiUrl: 'https://billing.example.test',
+        email: 'buyer@example.test', requestId })).rejects.toThrow('annual offer')
+    }
+  })
+
   it('accepts email-proof delivery only at 202', async () => {
     const fetcher = vi.fn<BillingV2Fetch>().mockResolvedValue(new Response('{}', { status: 200 }))
     await expect(requestSignupEmailOwnership({ fetcher, billingApiUrl: 'https://billing.example.test', email: 'customer@example.test', requestId }))

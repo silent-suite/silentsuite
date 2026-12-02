@@ -22,6 +22,7 @@ export {
   COLLECTION_TYPE_NOTES,
   COLLECTION_TYPE_PREFERENCES,
   COLLECTION_TYPE_LABEL_INDEX,
+  COLLECTION_TYPE_NOTE_CONTACT_LINKS,
 } from './etebase/constants.js';
 export type { CollectionType } from './etebase/constants.js';
 
@@ -123,6 +124,10 @@ export {
   deserializeNote,
 } from './models/note.js';
 export type { Note } from './models/note.js';
+
+export { noteContactPairKey } from './models/note-contact-link.js';
+export type { NoteContactPair, NoteContactRef } from './models/note-contact-link.js';
+export { createNoteContactLinkTransport } from './etebase/note-contact-links.js';
 
 // Model types
 export type { DateRange, Priority, SortOrder } from './models/types.js';
