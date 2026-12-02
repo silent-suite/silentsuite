@@ -35,6 +35,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
 import androidx.core.view.ViewCompat
@@ -79,7 +80,9 @@ class WebAppActivity : BaseActivity() {
     private var homeStatus: WebHomeStatus? = null
     private val isInternalEntry get() = intent.component?.className == WebAppActivity::class.java.name
     private val isHome get() = isInternalEntry && intent.getBooleanExtra(EXTRA_HOME, false)
-    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(), notificationRegistryForTesting ?: activityResultRegistry,
+    ) {
         permissionFlow?.onNotificationResult()?.let(::dispatchPermission)
     }
     private val accountsListener = OnAccountsUpdateListener { closeUnlessStillBound() }
@@ -128,7 +131,9 @@ class WebAppActivity : BaseActivity() {
             permissionFlow = NotificationPermissionFlow(
                 savedInstanceState?.getBoolean(STATE_NOTIFICATION_PENDING) == true,
                 savedInstanceState?.getBoolean(STATE_RUNTIME_STARTED) == true,
-            ).also { dispatchPermission(it.start(NotificationUtils.shouldRequestPermission(this))) }
+            ).also {
+                dispatchPermission(it.start(notificationDueForTesting ?: NotificationUtils.shouldRequestPermission(this)))
+            }
         }
     }
 
@@ -440,6 +445,20 @@ class WebAppActivity : BaseActivity() {
 
         internal fun homeIntent(context: Context, account: Account, creationId: String): Intent =
             newIntent(context, account, creationId).putExtra(EXTRA_HOME, true)
+
+        @Volatile
+        internal var notificationRegistryForTesting: ActivityResultRegistry? = null
+            set(value) {
+                check(BuildConfig.DEBUG)
+                field = value
+            }
+
+        @Volatile
+        internal var notificationDueForTesting: Boolean? = null
+            set(value) {
+                check(BuildConfig.DEBUG)
+                field = value
+            }
 
         /** Instrumentation seam: tests load a small fixture bundle from their own APK. Null everywhere else. */
         @VisibleForTesting

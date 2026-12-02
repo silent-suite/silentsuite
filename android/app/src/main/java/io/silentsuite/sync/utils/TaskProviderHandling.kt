@@ -61,8 +61,10 @@ class TaskProviderHandling {
             }
         }
 
-        internal fun wantedForSyncPolicy(context: Context): TaskProvider.ProviderName? =
-            wantedProviderResolver?.invoke(context) ?: getWantedTaskSyncProvider(context)
+        internal fun wantedForSyncPolicy(context: Context): TaskProvider.ProviderName? {
+            wantedProviderResolver?.let { return it(context) }
+            return getWantedTaskSyncProvider(context)
+        }
 
         fun updateTaskSync(context: Context, provider: TaskProvider.ProviderName, explicitCreatingTarget: android.accounts.Account? = null) {
             val providerAuthority = providerAuthorityResolver?.invoke(provider) ?: provider.authority

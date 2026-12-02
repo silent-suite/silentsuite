@@ -12,6 +12,7 @@ import android.provider.ContactsContract
 import at.bitfire.ical4android.TaskProvider
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
+import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.ui.setup.AccountCreationRegistry
@@ -381,7 +382,7 @@ internal class SystemSyncPolicy(context: Context) {
         Type.CALENDAR -> ContextualPermissionPlan.CALENDAR
         Type.CONTACTS -> ContextualPermissionPlan.CONTACTS
         Type.TASKS -> TaskProviderHandling.wantedForSyncPolicy(app)?.permissions?.toList() ?: emptyList()
-    }.all { app.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+    }.all { hasRuntimePermission(app, it) }
 
     internal fun allowsIntegration(account: Account, type: Type): Boolean = runCatching {
         row(account)?.let { load(it)?.settings?.getValue(type)?.mode?.allowsAndroid }
@@ -493,6 +494,17 @@ internal class SystemSyncPolicy(context: Context) {
     }
 
     companion object {
+        @Volatile
+        internal var permissionGrantedForTesting: ((String) -> Boolean)? = null
+            set(value) {
+                check(BuildConfig.DEBUG)
+                field = value
+            }
+
+        internal fun hasRuntimePermission(context: Context, permission: String): Boolean =
+            permissionGrantedForTesting?.invoke(permission)
+                ?: (context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED)
+
         internal const val KEY = "android_system_sync_v1"
         internal const val EXTRA_USER_REQUEST = "io.silentsuite.sync.SYSTEM_USER_REQUEST"
         private val INTERVALS = setOf(-1L, 900L, 1800L, 3600L, 7200L, 14400L, 86400L)

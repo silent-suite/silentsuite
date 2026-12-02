@@ -204,6 +204,91 @@ class SystemSyncPolicyRuntimeTest {
         }
     }
 
+    @Test fun resetUnreadableModesRequiresTheExactRowAndPreservesProviderState() = withAccount { account ->
+        val raw = "invalid-mode-record"
+        val authority = CalendarContract.AUTHORITY
+        val calendar = requireNotNull(context.contentResolver.insert(calendarSyncUri(account), ContentValues().apply {
+            put(Calendars.ACCOUNT_NAME, account.name)
+            put(Calendars.ACCOUNT_TYPE, account.type)
+            put(Calendars.NAME, "reset-keeps-calendar")
+            put(Calendars.CALENDAR_DISPLAY_NAME, "Existing calendar")
+            put(Calendars.OWNER_ACCOUNT, account.name)
+            put(Calendars.CALENDAR_COLOR, 0xff336699.toInt())
+            put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_OWNER)
+            put(Calendars.SYNC_EVENTS, 1)
+        }))
+        ContentResolver.setSyncAutomatically(account, authority, true)
+        val syncable = ContentResolver.getIsSyncable(account, authority)
+        assertTrue(syncable > 0)
+        assertTrue(AccountSettings.writeVerified(manager, account, SystemSyncPolicy.KEY, raw))
+        assertFalse(requireNotNull(policy.read(account, generation)).readable)
+
+        assertEquals(Result.STALE, policy.resetUnreadable(account, "obsolete-generation"))
+        assertEquals(raw, manager.getUserData(account, SystemSyncPolicy.KEY))
+        assertEquals(Result.APPLIED, policy.resetUnreadable(account, generation))
+        assertNull(manager.getUserData(account, SystemSyncPolicy.KEY))
+        assertTrue(requireNotNull(policy.read(account, generation)).readable)
+        assertEquals(syncable, ContentResolver.getIsSyncable(account, authority))
+        assertTrue(ContentResolver.getSyncAutomatically(account, authority))
+        assertTrue(context.contentResolver.query(calendar, arrayOf(Calendars._ID), null, null, null)
+            ?.use { it.moveToFirst() } == true)
+
+        assertEquals(Result.APPLIED, policy.setMode(account, generation, Type.CALENDAR, Mode.ANDROID_ONLY))
+        val validRecord = requireNotNull(manager.getUserData(account, SystemSyncPolicy.KEY))
+        assertEquals(Result.UNAVAILABLE, policy.resetUnreadable(account, generation))
+        assertEquals(validRecord, manager.getUserData(account, SystemSyncPolicy.KEY))
+        assertEquals(Mode.ANDROID_ONLY, requireNotNull(policy.read(account, generation)).types.getValue(Type.CALENDAR).mode)
+    }
+
+    @Test fun releasingTheOnlyBirthdaysWriterSettlesContactsPauseWithoutManualReconcile() = withAccount { account ->
+        val authority = App.addressBooksAuthority
+        // Settle platform state before acquiring the lease. Closing it must be
+        // enough even when Android has no pending work left to produce a callback.
+        ContentResolver.setIsSyncable(account, authority, 0)
+        ContentResolver.setSyncAutomatically(account, authority, false)
+        ContentResolver.getPeriodicSyncs(account, authority).forEach {
+            ContentResolver.removePeriodicSync(account, authority, it.extras)
+        }
+        ContentResolver.cancelSync(account, authority)
+        awaitSystemSync("the Contacts authority to settle before the writer starts") {
+            ContentResolver.getIsSyncable(account, authority) == 0 &&
+                !ContentResolver.getSyncAutomatically(account, authority) &&
+                !ContentResolver.isSyncActive(account, authority) &&
+                !ContentResolver.isSyncPending(account, authority) &&
+                ContentResolver.getPeriodicSyncs(account, authority).isEmpty()
+        }
+        val started = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val writer = FutureTask {
+            val result = policy.runContactsWriter(account, generation) {
+                started.countDown()
+                check(finish.await(10, TimeUnit.SECONDS))
+                assertFalse("a paused writer has lost write admission", SystemSyncPolicy.runWanted())
+                true
+            }
+            assertEquals(true, result)
+            // Read durable state immediately after the writer's own finally block.
+            requireNotNull(policy.read(account, generation)).types.getValue(Type.CONTACTS)
+        }
+        Thread(writer, "system-sync-runtime-held-birthdays").start()
+        try {
+            assertTrue(started.await(10, TimeUnit.SECONDS))
+            assertEquals(Result.WAITING, policy.setMode(account, generation, Type.CONTACTS, Mode.WEB_ONLY))
+            assertTrue(requireNotNull(policy.read(account, generation)).types.getValue(Type.CONTACTS).waiting)
+            assertFalse(policy.allowsRequest(account, authority, userInitiated = true))
+            finish.countDown()
+            val settled = writer.get(10, TimeUnit.SECONDS)
+            assertEquals(Mode.WEB_ONLY, settled.mode)
+            assertFalse("the writer's exit must complete the durable pause", settled.waiting)
+            assertFalse(settled.manual)
+            assertNull("a second writer must stay blocked", policy.runContactsWriter(account, generation) { true })
+            assertEquals(0, ContentResolver.getIsSyncable(account, authority))
+        } finally {
+            finish.countDown()
+            if (!writer.isDone) writer.get(10, TimeUnit.SECONDS)
+        }
+    }
+
     private fun explicitExtras() = Bundle().apply { putBoolean(SystemSyncPolicy.EXTRA_USER_REQUEST, true) }
 
     private fun calendarSyncUri(account: Account) = Calendars.CONTENT_URI.buildUpon()

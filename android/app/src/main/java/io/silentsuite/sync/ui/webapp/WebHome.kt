@@ -8,17 +8,25 @@ import android.content.Context
 import androidx.webkit.WebViewFeature
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
+import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.ui.ExactAccountIdentity
 import io.silentsuite.sync.ui.setup.PostLoginSetupMigration
 import io.silentsuite.sync.ui.setup.PostLoginSetupState
 
 internal object WebHome {
+    @Volatile
+    internal var settingsChannelSupportedForTesting: Boolean? = null
+        set(value) {
+            check(BuildConfig.DEBUG)
+            field = value
+        }
+
     fun choice(context: Context, row: ExactAccountIdentity): Boolean? =
         runCatching { AccountSettings.webHomeChoice(AccountManager.get(context), account(row), row.creationId) }.getOrNull()
 
     fun eligible(row: ExactAccountIdentity): Boolean = runCatching {
         WebCalendar.get().availability(row) == WebCalendar.Availability.AVAILABLE &&
-            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+            (settingsChannelSupportedForTesting ?: WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER))
     }.getOrDefault(false)
 
     fun setChoice(context: Context, row: ExactAccountIdentity, enabled: Boolean): Boolean = runCatching {

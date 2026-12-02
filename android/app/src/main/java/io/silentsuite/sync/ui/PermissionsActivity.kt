@@ -22,6 +22,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import at.bitfire.ical4android.TaskProvider.Companion.TASK_PROVIDERS
 import at.bitfire.ical4android.TaskProvider.ProviderName
+import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.R
 import io.silentsuite.sync.resource.LocalTaskList
@@ -148,6 +149,13 @@ class PermissionsActivity : BaseActivity() {
             )
         }
 
+        @Volatile
+        internal var accountPermissionRequestForTesting: ((Activity, List<String>) -> Unit)? = null
+            set(value) {
+                check(BuildConfig.DEBUG)
+                field = value
+            }
+
         internal fun requestForAccount(activity: Activity, account: Account, creationId: String) {
             val policy = SystemSyncPolicy(activity)
             val types = policy.read(account, creationId)?.types ?: return
@@ -158,9 +166,11 @@ class PermissionsActivity : BaseActivity() {
                     SystemSyncPolicy.Type.TASKS ->
                         TaskProviderHandling.getWantedTaskSyncProvider(activity)?.permissions?.toList().orEmpty()
                 }
-            }.distinct().filter { ActivityCompat.checkSelfPermission(activity, it) != PackageManager.PERMISSION_GRANTED }
-            if (missing.isNotEmpty())
-                ActivityCompat.requestPermissions(activity, missing.toTypedArray(), REQUEST_CODE_ASK_MULTIPLE_PERMISSIONS)
+            }.distinct().filterNot { SystemSyncPolicy.hasRuntimePermission(activity, it) }
+            if (missing.isNotEmpty()) {
+                accountPermissionRequestForTesting?.invoke(activity, missing)
+                    ?: ActivityCompat.requestPermissions(activity, missing.toTypedArray(), REQUEST_CODE_ASK_MULTIPLE_PERMISSIONS)
+            }
         }
     }
 }

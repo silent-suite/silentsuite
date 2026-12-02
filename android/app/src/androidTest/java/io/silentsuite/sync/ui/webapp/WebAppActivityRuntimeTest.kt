@@ -8,9 +8,11 @@
 
 package io.silentsuite.sync.ui.webapp
 
+import android.Manifest
 import android.accounts.Account
 import android.accounts.AccountManager
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -26,15 +28,19 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.SslErrorHandler
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.TextView
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.app.ActivityOptionsCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.preference.PreferenceCategory
@@ -58,8 +64,11 @@ import com.google.android.material.navigation.NavigationView
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.R
+import io.silentsuite.sync.billing.BillingManager
+import io.silentsuite.sync.model.CollectionInfo
 import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy
+import io.silentsuite.sync.syncadapter.SyncStatusStore
 import io.silentsuite.sync.ui.AccountActivity
 import io.silentsuite.sync.ui.ActiveAccountManager
 import io.silentsuite.sync.ui.AndroidCurrentAccountSignOut
@@ -67,21 +76,24 @@ import io.silentsuite.sync.ui.AppSettingsActivity
 import io.silentsuite.sync.ui.CurrentAccountSignOutCoordinator
 import io.silentsuite.sync.ui.CurrentAccountSignOutViewModel
 import io.silentsuite.sync.ui.ExactAccountIdentity
+import io.silentsuite.sync.ui.PermissionsActivity
 import io.silentsuite.sync.ui.RecoveryAddressBook
 import io.silentsuite.sync.ui.UnsyncedNotesDialogFragment
 import io.silentsuite.sync.ui.UnsyncedNotesSignOutPolicy
 import io.silentsuite.sync.ui.settings.AppPreferences
 import io.silentsuite.sync.ui.settings.SettingsCategory
 import io.silentsuite.sync.ui.setup.AccountCreationRegistry
+import io.silentsuite.sync.ui.setup.ContextualPermissionPlan
 import io.silentsuite.sync.ui.setup.GuardedRecoveryRemoval
 import io.silentsuite.sync.ui.setup.PostLoginSetupActivity
 import io.silentsuite.sync.ui.setup.PostLoginSetupState
 import io.silentsuite.sync.ui.setup.PostLoginSyncConfigurator
 import io.silentsuite.sync.utils.AndroidCompat
 import io.silentsuite.sync.utils.NotificationUtils
+import io.silentsuite.sync.utils.TaskProviderHandling
 import okhttp3.mockwebserver.MockResponse
-import org.hamcrest.Matchers.equalTo
 import okhttp3.mockwebserver.MockWebServer
+import org.hamcrest.Matchers.equalTo
 import org.json.JSONObject
 import org.json.JSONTokener
 import org.junit.After
@@ -211,6 +223,404 @@ class WebAppActivityRuntimeTest {
             if (active == null) ActiveAccountManager.clearIfActive(context, row.name, row.creationId)
             else ActiveAccountManager.setActiveAccount(context, active)
         }
+    }
+
+    @Test
+    fun webHomeStatusShowsSyncAuthPermissionSubscriptionAndTaskActions() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("home-status")
+        val row = identity(account)
+        val model = AtomicReference(AccountActivity.AccountInfo())
+        val billing = AtomicReference("active")
+        val granted = AtomicBoolean(true)
+        val permissionRequests = CopyOnWriteArrayList<Pair<Activity, List<String>>>()
+        val previousMaster = ContentResolver.getMasterSyncAutomatically()
+        val previousProvider = TaskProviderHandling.wantedProviderResolver
+        val prefs = AppPreferences(context)
+        val previousAdvisory = prefs.hideTaskAppReminder
+        try {
+            // The account fixture starts with disabled authorities. Avoid real sync and expose
+            // only the native status conditions we want to exercise.
+            ContentResolver.setMasterSyncAutomatically(true)
+            TaskProviderHandling.wantedProviderResolver = { null }
+            prefs.hideTaskAppReminder = false
+            SystemSyncPolicy.permissionGrantedForTesting = { granted.get() }
+            PermissionsActivity.accountPermissionRequestForTesting = { activity, permissions ->
+                permissionRequests.add(activity to permissions)
+            }
+            withHomeFixture({ model.get() }, { billing.get() }) {
+                assertTrue(onMain { WebHome.setChoice(context, row, enabled = true) })
+                pauseHomeType(account, SystemSyncPolicy.Type.CONTACTS)
+                pauseHomeType(account, SystemSyncPolicy.Type.TASKS)
+                fun calendarState(failure: SyncStatusStore.FailureCategory? = null) {
+                    model.set(AccountActivity.AccountInfo().apply {
+                        caldav = homeService(CollectionInfo.Type.CALENDAR, failure)
+                    })
+                }
+                calendarState(SyncStatusStore.FailureCategory.NETWORK)
+                launchWebHome(account).use { openStatusOverview(it, account, R.string.dashboard_status_network) }
+
+                calendarState(SyncStatusStore.FailureCategory.AUTHENTICATION)
+                launchWebHome(account).use { openStatusOverview(it, account, R.string.dashboard_status_authentication) }
+
+                // Limited integrations skip the automatic prompt. The visible action may still
+                // request the Calendar permissions explicitly, without touching Contacts or Tasks.
+                assertTrue(AccountSettings.limitedIntegrations(manager, account))
+                granted.set(false)
+                calendarState()
+                launchWebHome(account).use { scenario ->
+                    val permissionButton = awaitHomeButton(scenario, R.string.dashboard_status_permission_needed)
+                    assertTrue(permissionRequests.isEmpty())
+                    scenario.onActivity { activity ->
+                        assertTrue(permissionButton.performClick())
+                        assertEquals(listOf(activity to ContextualPermissionPlan.CALENDAR), permissionRequests.toList())
+                    }
+                }
+                granted.set(true)
+
+                billing.set("past_due")
+                launchWebHome(account).use { openStatusOverview(it, account, R.string.subscription_status_past_due) }
+                billing.set("active")
+
+                val taskAdvisory = R.string.dashboard_status_task_app_needed
+                model.set(AccountActivity.AccountInfo().apply {
+                    caldav = homeService(CollectionInfo.Type.CALENDAR, SyncStatusStore.FailureCategory.NETWORK)
+                    taskdav = homeService(CollectionInfo.Type.TASKS)
+                })
+                launchWebHome(account).use { scenario ->
+                    // Seeing Calendar's error proves the model arrived and that an ineligible
+                    // Tasks advisory did not take precedence.
+                    awaitHomeButton(scenario, R.string.dashboard_status_network)
+                    scenario.onActivity { assertNull(homeButton(it, taskAdvisory)) }
+                }
+                val policy = SystemSyncPolicy(context)
+                await("the Tasks pause to settle") {
+                    policy.read(account, row.creationId)?.types?.getValue(SystemSyncPolicy.Type.TASKS)
+                        ?.takeIf { it.mode == SystemSyncPolicy.Mode.WEB_ONLY && !it.waiting }
+                }
+                val enabled = policy.setMode(account, row.creationId, SystemSyncPolicy.Type.TASKS, SystemSyncPolicy.Mode.BOTH)
+                assertTrue(enabled in setOf(SystemSyncPolicy.Result.APPLIED, SystemSyncPolicy.Result.WAITING))
+                launchWebHome(account).use { openStatusOverview(it, account, taskAdvisory) }
+            }
+        } finally {
+            ContentResolver.setMasterSyncAutomatically(previousMaster)
+            TaskProviderHandling.wantedProviderResolver = previousProvider
+            prefs.hideTaskAppReminder = previousAdvisory
+            SystemSyncPolicy.permissionGrantedForTesting = null
+            PermissionsActivity.accountPermissionRequestForTesting = null
+        }
+    }
+
+    @Test
+    fun webHomeRequestsNotificationsBeforeOneEligibleRuntimeHandoffAcrossRotation() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("home-permission-sequence")
+        assertTrue(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_LIMITED_INTEGRATIONS, null))
+        pauseHomeType(account, SystemSyncPolicy.Type.CONTACTS)
+        pauseHomeType(account, SystemSyncPolicy.Type.TASKS)
+        withHomeFixture {
+            assertTrue(onMain { WebHome.setChoice(context, identity(account), enabled = true) })
+            val notifications = HomeNotificationRegistry()
+            withHomePermissionFixture(notifications) { requests ->
+                launchWebHome(account).use { scenario ->
+                    scenario.onActivity {
+                        assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), notifications.inputs)
+                        assertTrue(requests.isEmpty())
+                    }
+                    val original = AtomicReference<WebAppActivity>()
+                    scenario.onActivity { original.set(it) }
+                    scenario.recreate()
+                    scenario.onActivity { recreated ->
+                        assertTrue(recreated !== original.get())
+                        assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), notifications.inputs)
+                        assertTrue(requests.isEmpty())
+                        assertTrue(notifications.answer())
+                        assertEquals(listOf(recreated to ContextualPermissionPlan.CALENDAR), requests.toList())
+                    }
+                    scenario.recreate()
+                    scenario.onActivity {
+                        assertEquals(1, notifications.inputs.size)
+                        assertEquals("a completed handoff must not repeat after recreation", 1, requests.size)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun webHomePermissionResultSkipsLimitedAndReplacedRows() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val limited = addHostedAccount("home-permission-limited")
+        val replaced = addHostedAccount("home-permission-replaced")
+        val replacedRow = identity(replaced)
+        assertTrue(AccountSettings.writeVerified(manager, replaced, AccountSettings.KEY_LIMITED_INTEGRATIONS, null))
+        for (account in listOf(limited, replaced)) {
+            pauseHomeType(account, SystemSyncPolicy.Type.CONTACTS)
+            pauseHomeType(account, SystemSyncPolicy.Type.TASKS)
+        }
+        withHomeFixture {
+            for (account in listOf(limited, replaced)) {
+                val notifications = HomeNotificationRegistry()
+                withHomePermissionFixture(notifications) { requests ->
+                    assertTrue(onMain { WebHome.setChoice(context, identity(account), enabled = true) })
+                    launchWebHome(account).use { scenario ->
+                        scenario.onActivity {
+                            assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), notifications.inputs)
+                            assertTrue(requests.isEmpty())
+                            if (account == replaced) {
+                                assertTrue(AccountSettings.writeVerified(manager, replaced, AccountSettings.KEY_CREATION_ID,
+                                    "replacement-generation"))
+                            }
+                            try {
+                                // Deliver through the still-alive activity before any automatic
+                                // account-change callback can hide a missing generation check.
+                                assertTrue(notifications.answer())
+                                assertTrue(requests.isEmpty())
+                            } finally {
+                                if (account == replaced) {
+                                    assertTrue(AccountSettings.writeVerified(manager, replaced, AccountSettings.KEY_CREATION_ID,
+                                        replacedRow.creationId))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun webHomeFallsBackWithUnsupportedWebViewOrLostRendererAndKeepsProfile() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("home-fallback")
+        val row = identity(account)
+        withHomeFixture {
+            assertTrue(onMain { WebHome.setChoice(context, row, enabled = true) })
+            val profile = checkNotNull(WebCalendar.get().ownProfile(row))
+            try {
+                assertTrue(ActiveAccountManager.setActiveAccount(context, row))
+                WebHome.settingsChannelSupportedForTesting = false
+                launchHomeEntry()
+                finishExactOverview(account)
+            } finally {
+                WebHome.settingsChannelSupportedForTesting = null
+            }
+            assertEquals(true, WebHome.choice(context, row))
+            assertEquals(profile, WebCalendar.get().ownProfile(row))
+
+            launchWebHome(account).use { scenario ->
+                awaitPage(scenario, START_TITLE)
+                scenario.onActivity { home ->
+                    val webView = checkNotNull(home.webViewForTesting)
+                    @Suppress("DEPRECATION")
+                    val detail = object : RenderProcessGoneDetail() {
+                        override fun didCrash() = true
+                        override fun rendererPriorityAtExit() = WebView.RENDERER_PRIORITY_BOUND
+                    }
+                    assertTrue(webView.webViewClient.onRenderProcessGone(webView, detail))
+                    assertNull(home.webViewForTesting)
+                }
+                finishExactOverview(account)
+                assertEquals(true, WebHome.choice(context, row))
+                assertEquals(profile, WebCalendar.get().ownProfile(row))
+            }
+        }
+    }
+
+    @Test
+    fun signedOutOfflineWebHomeOpensExactNativeOverviewBeforeSettingsMessages() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("home-offline")
+        val row = identity(account)
+        val replies = CopyOnWriteArrayList<String>()
+        WebSettingsChannel.replyObserverForTesting = { replies.add(it) }
+        withHomeFixture {
+            assertTrue(onMain { WebHome.setChoice(context, row, enabled = true) })
+            launchWebHome(account).use { scenario ->
+                awaitPage(scenario, START_TITLE)
+                assertStored(scenario, null)
+                scenario.onActivity { checkNotNull(it.webViewForTesting).setNetworkAvailable(false) }
+                await("the signed-out page to observe that it is offline") {
+                    true.takeIf { evaluateOrNull(scenario, "navigator.onLine") == false }
+                }
+                openStatusOverview(scenario, account, R.string.web_home_dashboard)
+                assertTrue("native overview must work before the document issues a Settings command", replies.isEmpty())
+                assertEquals(true, WebHome.choice(context, row))
+                assertTrue(WebCalendar.get().enabledProfile(row) != null)
+            }
+        }
+    }
+
+    @Test
+    fun settingsChannelConfirmsHomeChoiceInBothDirectionsAndReportsBoundCapabilities() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("home-settings")
+        val row = identity(account)
+        val sibling = addHostedAccount("home-settings-sibling")
+        val profile = checkNotNull(WebCalendar.get().ownProfile(row))
+        withHomeFixture {
+            fun snapshot(scenario: ActivityScenario<WebAppActivity>, useHome: Boolean, canRecover: Boolean) {
+                val result = settingsCommand(scenario, "readAccountSettings").getJSONObject("result")
+                assertEquals(useHome, result.getBoolean("useWebHome"))
+                assertEquals(canRecover, result.getBoolean("canRecoverDeletedContacts"))
+                for (field in listOf("activeConsent", "matchesBoundAccount", "canRemoveAccount")) {
+                    assertTrue(field, result.getBoolean(field))
+                }
+            }
+            launch(account).use { scenario ->
+                awaitPage(scenario, START_TITLE)
+                store(scenario, "retained-after-home-disabled")
+                loadSettings(scenario)
+                fun request(enabled: Boolean) = postSettings(scenario, "setUseWebHome", """{"enabled":$enabled}""")
+                fun pressDialog(button: Int) = onView(withText(button)).inRoot(isDialog()).perform(click())
+
+                snapshot(scenario, useHome = false, canRecover = false)
+                val cancelOn = request(true)
+                pressDialog(android.R.string.cancel)
+                assertEquals("cancelled", awaitSettingsReply(scenario, cancelOn).getString("error"))
+                assertNull(WebHome.choice(context, row))
+
+                AccountSettings(context, account).etebaseSession = "fixture-capability"
+                val confirmOn = request(true)
+                pressDialog(android.R.string.ok)
+                assertTrue(awaitSettingsReply(scenario, confirmOn).getBoolean("ok"))
+                assertEquals(true, WebHome.choice(context, row))
+                snapshot(scenario, useHome = true, canRecover = true)
+
+                val cancelOff = request(false)
+                pressDialog(android.R.string.cancel)
+                assertEquals("cancelled", awaitSettingsReply(scenario, cancelOff).getString("error"))
+                assertEquals(true, WebHome.choice(context, row))
+                snapshot(scenario, useHome = true, canRecover = true)
+
+                request(false)
+                pressDialog(android.R.string.ok)
+                finishExactOverview(account)
+                assertEquals(false, WebHome.choice(context, row))
+                assertNull(WebHome.choice(context, identity(sibling)))
+                assertEquals(profile, WebCalendar.get().ownProfile(row))
+                await("the web surface to close after switching to Android home") {
+                    true.takeIf { scenario.state == Lifecycle.State.DESTROYED }
+                }
+            }
+            launch(account).use { reopened ->
+                awaitPage(reopened, START_TITLE)
+                assertStored(reopened, "retained-after-home-disabled")
+                loadSettings(reopened)
+                snapshot(reopened, useHome = false, canRecover = true)
+            }
+        }
+    }
+
+    private fun homeService(type: CollectionInfo.Type, failure: SyncStatusStore.FailureCategory? = null) =
+        AccountActivity.AccountInfo.ServiceInfo().apply {
+            infos = listOf(AccountActivity.CollectionListItemInfo("fixture-${type.name}", type, "Fixture collection",
+                "", null, isReadOnly = false, isAdmin = true))
+            status = if (failure == null) SyncStatusStore.Status(lastSuccessAt = System.currentTimeMillis()) else
+                SyncStatusStore.Status(lastFailureAt = System.currentTimeMillis(), lastFailureCategory = failure,
+                    lastTerminalResult = SyncStatusStore.TerminalResult.FAILURE)
+        }
+
+    private fun pauseHomeType(account: Account, type: SystemSyncPolicy.Type) {
+        val result = SystemSyncPolicy(context).setMode(account, identity(account).creationId, type, SystemSyncPolicy.Mode.WEB_ONLY)
+        assertTrue("could not pause $type: $result", result in setOf(SystemSyncPolicy.Result.APPLIED, SystemSyncPolicy.Result.WAITING))
+    }
+
+    private fun launchWebHome(account: Account): ActivityScenario<WebAppActivity> =
+        ActivityScenario.launch(WebAppActivity.homeIntent(context, account, identity(account).creationId))
+
+    private fun homeButton(scenarioActivity: WebAppActivity, label: Int): Button? {
+        var result: Button? = null
+        walk(scenarioActivity.window.decorView) { view ->
+            if (view is Button && view.isShown && view.text.toString() == scenarioActivity.getString(label)) result = view
+        }
+        return result
+    }
+
+    private fun awaitHomeButton(scenario: ActivityScenario<WebAppActivity>, label: Int): Button =
+        await("web home to show ${context.getString(label)}") {
+            var button: Button? = null
+            scenario.onActivity { button = homeButton(it, label) }
+            button
+        }
+
+    private fun openStatusOverview(scenario: ActivityScenario<WebAppActivity>, account: Account, label: Int) {
+        val button = awaitHomeButton(scenario, label)
+        onMain { assertTrue(button.performClick()) }
+        finishExactOverview(account)
+    }
+
+    private fun finishExactOverview(account: Account) {
+        val dashboard = awaitNativeDashboard(account)
+        onMain {
+            try {
+                assertEquals(identity(account).creationId, dashboard.intent.getStringExtra(AccountActivity.EXTRA_CREATION_ID))
+            } finally {
+                dashboard.finish()
+            }
+        }
+        instrumentation.waitForIdleSync()
+    }
+
+    private fun withHomeFixture(
+        load: () -> AccountActivity.AccountInfo = { AccountActivity.AccountInfo() },
+        billing: () -> String = { "active" },
+        test: () -> Unit,
+    ) {
+        val previousLoad = AccountActivity.AccountInfoViewModel.accountLoaderOverride
+        val previousBilling = AccountActivity.billingStatusOverride
+        val previousActive = ActiveAccountManager.getActiveIdentity(context)
+        val notifications = context.getSharedPreferences("notification_permissions", Context.MODE_PRIVATE)
+        val requested = "post_notifications_requested"
+        val previousMarker = notifications.all[requested] as? Boolean
+        try {
+            AccountActivity.AccountInfoViewModel.accountLoaderOverride = { _, _, _ -> load() }
+            AccountActivity.billingStatusOverride = { _, _, _ ->
+                BillingManager.SubscriptionStatus(billing(), null, null, null, null)
+            }
+            NotificationUtils.markPermissionRequested(context)
+            test()
+        } finally {
+            notifications.edit().apply {
+                if (previousMarker == null) remove(requested) else putBoolean(requested, previousMarker)
+            }.commit()
+            AccountActivity.AccountInfoViewModel.accountLoaderOverride = previousLoad
+            AccountActivity.billingStatusOverride = previousBilling
+            if (previousActive == null) ActiveAccountManager.clearActiveAccount(context)
+            else ActiveAccountManager.setActiveAccount(context, previousActive)
+        }
+    }
+
+    private fun withHomePermissionFixture(
+        registry: HomeNotificationRegistry,
+        test: (List<Pair<Activity, List<String>>>) -> Unit,
+    ) {
+        val requests = CopyOnWriteArrayList<Pair<Activity, List<String>>>()
+        WebAppActivity.notificationRegistryForTesting = registry
+        WebAppActivity.notificationDueForTesting = true
+        SystemSyncPolicy.permissionGrantedForTesting = { false }
+        PermissionsActivity.accountPermissionRequestForTesting = { activity, permissions -> requests.add(activity to permissions) }
+        try {
+            test(requests)
+        } finally {
+            PermissionsActivity.accountPermissionRequestForTesting = null
+            SystemSyncPolicy.permissionGrantedForTesting = null
+            WebAppActivity.notificationDueForTesting = null
+            WebAppActivity.notificationRegistryForTesting = null
+        }
+    }
+
+    private class HomeNotificationRegistry : ActivityResultRegistry() {
+        val inputs = mutableListOf<String>()
+        private var code: Int? = null
+
+        override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I,
+                                     options: ActivityOptionsCompat?) {
+            inputs.add(input as String)
+            code = requestCode
+        }
+
+        fun answer(): Boolean = dispatchResult(checkNotNull(code), false)
     }
 
     private fun launchHomeEntry() {
