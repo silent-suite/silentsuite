@@ -222,9 +222,10 @@ internal class SystemSyncPolicy(context: Context) {
         } == Result.APPLIED
     }
 
-    fun reconcile(account: Account, creationId: String): Result = mutate(account, creationId) { row ->
+    /** Reconcile one integration when requested. An account-wide result waits for every type. */
+    fun reconcile(account: Account, creationId: String, type: Type? = null): Result = mutate(account, creationId) { row ->
         val record = load(row) ?: return@mutate Result.APPLIED
-        apply(row, record, Type.entries.toSet())
+        apply(row, record, if (type == null) Type.entries.toSet() else setOf(type))
     }
 
     /** Invoked by task-provider package and preference changes, including at process startup. */

@@ -111,6 +111,11 @@ class SystemSyncPolicyRuntimeTest {
                 assertTrue(requireNotNull(policy.read(account, generation)).types.getValue(Type.CALENDAR).waiting)
                 assertFalse(account in WidgetSettings.access(context).accounts)
                 assertTrue(sibling in WidgetSettings.access(context).accounts)
+                // The held Calendar lease blocks its own reconciliation and the account-wide
+                // result. Contacts can still settle independently for the same exact row.
+                assertEquals(Result.WAITING, policy.reconcile(account, generation, Type.CALENDAR))
+                assertEquals(Result.WAITING, policy.reconcile(account, generation))
+                assertEquals(Result.APPLIED, policy.reconcile(account, generation, Type.CONTACTS))
                 finish.countDown()
                 heldRun.get(10, TimeUnit.SECONDS)
                 awaitSystemSync("the paused calendar's native work to finish") {
@@ -162,7 +167,7 @@ class SystemSyncPolicyRuntimeTest {
 
             val retainedInterval = requireNotNull(policy.read(account, generation)).interval
             withContactsReconcileEvidence(account, child, childIdentity, "with Contacts enabled and the OS switch off") {
-                assertEquals(Result.APPLIED, policy.reconcile(account, generation))
+                assertEquals(Result.APPLIED, policy.reconcile(account, generation, Type.CONTACTS))
             }
             assertFalse("reconciliation preserves the outer OS switch",
                 ContentResolver.getSyncAutomatically(account, parentAuthority))
@@ -176,7 +181,7 @@ class SystemSyncPolicyRuntimeTest {
             ContentResolver.setSyncAutomatically(account, parentAuthority, true)
             assertFalse(policy.begin(child, ContactsContract.AUTHORITY, manual))
             withContactsReconcileEvidence(account, child, childIdentity, "after the OS tried to re-enable paused Contacts") {
-                awaitReconciled(account, "the attempted Contacts re-enable to settle")
+                awaitReconciled(account, Type.CONTACTS, "the attempted Contacts re-enable to settle")
             }
             assertFalse(ContentResolver.getSyncAutomatically(account, parentAuthority))
 
@@ -196,7 +201,7 @@ class SystemSyncPolicyRuntimeTest {
         try {
             val pause = policy.setMode(account, generation, Type.TASKS, Mode.WEB_ONLY)
             assertTrue(pause in setOf(Result.APPLIED, Result.WAITING))
-            awaitReconciled(account, "the Tasks pause to settle")
+            awaitReconciled(account, Type.TASKS, "the Tasks pause to settle")
             for (provider in providers) {
                 TaskProviderHandling.wantedProviderResolver = { provider }
                 PackageChangedReceiver().onReceive(context, Intent(Intent.ACTION_PACKAGE_ADDED))
@@ -358,9 +363,9 @@ class SystemSyncPolicyRuntimeTest {
         }
     }
 
-    private fun awaitReconciled(account: Account, description: String) {
+    private fun awaitReconciled(account: Account, type: Type, description: String) {
         awaitSystemSync(description) {
-            val result = policy.reconcile(account, generation)
+            val result = policy.reconcile(account, generation, type)
             assertTrue(result.toString(), result in setOf(Result.APPLIED, Result.WAITING))
             result == Result.APPLIED
         }
