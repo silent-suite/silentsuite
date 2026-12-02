@@ -811,6 +811,14 @@ class CollectionDeleteNotAllowed(PermissionError):
     """A DAV client asked to delete a whole collection this account does not administer."""
 
 
+def _is_generated_item(item):
+    """Whether a cached item is a generated birthday; an item that cannot be read is not."""
+    try:
+        return birthdays.is_generated_birthday_item(item.item.content)
+    except Exception:  # noqa: BLE001 - left out of an active Birthdays calendar's listing
+        return False
+
+
 class Collection(BaseCollection):
     """Radicale collection backed by an Etebase collection via local cache."""
 
@@ -821,6 +829,9 @@ class Collection(BaseCollection):
         attributes = _get_attributes_from_path(path)
         self.etesync = self._storage.etesync
         self.external = None
+        # An active Birthdays calendar presents generated birthdays only; any other item it
+        # still stores keeps its bytes but is left out of every DAV read.
+        self.generated_only = False
         if len(attributes) == 2:
             self.is_fake = False
             self.uid = resolve_dav_collection_uid(attributes[0], attributes[-1])
@@ -834,6 +845,10 @@ class Collection(BaseCollection):
             if col_type in ("etebase.vevent", config.EXTERNAL_CALENDAR_TYPE):
                 self.meta_mappings = MetaMappingCalendar()
                 self.content_suffix = ".ics"
+                self.generated_only = (
+                    col_type == "etebase.vevent"
+                    and birthdays.is_managed_collection(getattr(self.collection, "col", None))
+                )
             elif col_type == "etebase.vtodo":
                 self.meta_mappings = MetaMappingTaskList()
                 self.content_suffix = ".ics"
@@ -1072,6 +1087,8 @@ class Collection(BaseCollection):
             yield from self.external.list_hrefs()
             return
         for item in self.collection.list():
+            if self.generated_only and not _is_generated_item(item):
+                continue
             remote_identity = item.cache_item.remote_uid or str(item.item.uid)
             href = item.meta.get("dav_href")
             if not is_safe_dav_href(href):
@@ -1147,6 +1164,8 @@ class Collection(BaseCollection):
 
         # Reading decrypts the item: backend and decryption failures propagate.
         stored_content = etesync_item.content
+        if self.generated_only and not birthdays.is_generated_birthday_item(stored_content):
+            return None
         try:
             item = vobject.readOne(stored_content)
 

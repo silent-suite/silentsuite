@@ -199,6 +199,12 @@ def is_generated_birthday_uid(uid):
     return isinstance(uid, str) and re.fullmatch(r"ss-bday1-[0-9a-f]{32}", uid) is not None
 
 
+def is_generated_birthday_item(content):
+    """Whether stored iCalendar content is a generated birthday: its VEVENT UID has the
+    generated form. Unreadable content or any other UID is not."""
+    return is_generated_birthday_uid((parse_birthday_event_fields(content) or {}).get("uid"))
+
+
 # ── Pure event and planner helpers (contract: events, sources, plans, postChecks) ──
 #
 # Events and plans are plain dicts with the contract's camelCase keys, so they compare

@@ -309,6 +309,8 @@ def test_birthdays_calendar_refuses_dav_writes(dav_world, state):
     world = dav_world
     row = _calendar(world, "bday", state, [("generated.ics", GENERATED_UID), ("legacy.ics", "legacy-event@example.com")])
     path = f"/{USERNAME}/bday/"
+    before = _stored_events(world, row)
+    assert set(before) == {GENERATED_UID, "legacy-event@example.com"}
 
     assert world.request("PUT", path + "new.ics", _event("new-event@example.com"),
                          content_type="text/calendar").status == 403
@@ -325,8 +327,13 @@ def test_birthdays_calendar_refuses_dav_writes(dav_world, state):
         (models.ItemEntity.collection == row)
         & ((models.ItemEntity.dirty == True) | (models.ItemEntity.deleted == True))  # noqa: E712
     ).count() == 0
-    assert world.request("GET", path + "legacy.ics").status == 200
-    assert b"Changed" not in world.request("GET", path + "legacy.ics").body
+    if state == "retired":
+        assert world.request("GET", path + "legacy.ics").status == 200
+        assert b"Changed" not in world.request("GET", path + "legacy.ics").body
+    else:
+        # An active Birthdays calendar does not serve the legacy item; it stays stored as it was.
+        assert world.request("GET", path + "legacy.ics").status == 404
+    assert _stored_events(world, row) == before
 
 
 def test_ordinary_calendar_named_birthdays_is_listed_and_writable(dav_world):
@@ -339,3 +346,114 @@ def test_ordinary_calendar_named_birthdays_is_listed_and_writable(dav_world):
                          content_type="text/calendar").status == 201
     assert world.request("DELETE", path + "own.ics").status == 200
     assert world.request("DELETE", path).status == 200
+
+
+CALDAV = "{urn:ietf:params:xml:ns:caldav}"
+CALENDAR_QUERY = b"""<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop><d:getetag/><c:calendar-data/></d:prop>
+  <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"/></c:comp-filter></c:filter>
+</c:calendar-query>
+"""
+
+
+def _multiget(path, *names):
+    refs = "".join(f"<d:href>{path}{name}</d:href>" for name in names)
+    return (
+        '<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
+        f"<d:prop><d:getetag/><c:calendar-data/></d:prop>{refs}</c:calendar-multiget>"
+    ).encode()
+
+
+def _stored_events(world, row):
+    """Every cached item of a calendar as {event UID: (stored bytes, envelope)}; all must be
+    live and unchanged locally (not deleted, dirty or new)."""
+    from silentsuite_bridge import birthdays
+
+    stored = {}
+    for cache_item in models.ItemEntity.select().where(models.ItemEntity.collection == row):
+        content = bytes(world.remote.store.load(cache_item.eb_item).content)
+        stored[birthdays.parse_birthday_event_fields(content)["uid"]] = (content, bytes(cache_item.eb_item))
+        assert not cache_item.deleted and not cache_item.dirty and not cache_item.new
+    return stored
+
+
+def _responses(response):
+    """{href: (status line or None, calendar-data or None)} of a 207 multistatus."""
+    assert response.status == 207, response.body
+    found = {}
+    for element in ET.fromstring(response.body).iter(DAV + "response"):
+        href = unquote(element.findtext(DAV + "href") or "")
+        found[href] = (element.findtext(DAV + "status"), element.findtext(".//" + CALDAV + "calendar-data"))
+    return found
+
+
+def _two_item_calendar(world, state):
+    return _calendar(world, "bday", state, [("generated.ics", GENERATED_UID), ("legacy.ics", "legacy-event@example.com")])
+
+
+def test_active_birthdays_calendar_presents_generated_birthdays_only(dav_world):
+    world = dav_world
+    row = _two_item_calendar(world, "active")
+    path = f"/{USERNAME}/bday/"
+    before = _stored_events(world, row)
+    generated, legacy = path + "generated.ics", path + "legacy.ics"
+
+    listing = hrefs(world.request("PROPFIND", path, PROPS, {"HTTP_DEPTH": "1"}))
+    assert generated in listing and legacy not in listing
+
+    response = world.request("GET", generated)
+    assert response.status == 200 and GENERATED_UID.encode() in response.body
+    assert world.request("GET", legacy).status == 404
+    assert world.request("PROPFIND", legacy, PROPS).status == 404
+
+    query = _responses(world.request("REPORT", path, CALENDAR_QUERY, {"HTTP_DEPTH": "1"}))
+    assert generated in query and legacy not in query
+    assert GENERATED_UID in (query[generated][1] or "")
+
+    multiget = _responses(world.request("REPORT", path, _multiget(path, "generated.ics", "legacy.ics")))
+    assert GENERATED_UID in (multiget[generated][1] or "")
+    assert multiget.get(legacy, ("404", None))[1] is None
+    assert "404" in (multiget.get(legacy, ("404", None))[0] or "")
+
+    sync = hrefs(world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", b"")))
+    assert generated in sync and legacy not in sync
+    assert all(b"legacy-event@example.com" not in world.request(method, path, body, headers).body
+               for method, body, headers in [
+                   ("PROPFIND", PROPS, {"HTTP_DEPTH": "1"}),
+                   ("REPORT", CALENDAR_QUERY, {"HTTP_DEPTH": "1"}),
+                   ("REPORT", _multiget(path, "legacy.ics"), None),
+               ])
+
+    # Filtering is a read projection only: the stored record keeps its bytes, nothing is written.
+    assert _stored_events(world, row) == before
+    assert before["legacy-event@example.com"][0] == _event("legacy-event@example.com").encode()
+    world.remote.col_mgr.transaction.assert_not_called()
+    world.remote.item_mgr.transaction.assert_not_called()
+
+
+@pytest.mark.parametrize("content", [None, b'{"type":"other","v":1,"state":"active"}'], ids=["unmarked", "foreign-marker"])
+def test_ordinary_calendar_named_birthdays_shows_every_item(dav_world, content):
+    world = dav_world
+    _calendar(world, "bday", None, [("generated.ics", GENERATED_UID), ("legacy.ics", "legacy-event@example.com")],
+              content=content)
+    path = f"/{USERNAME}/bday/"
+
+    listing = hrefs(world.request("PROPFIND", path, PROPS, {"HTTP_DEPTH": "1"}))
+    assert path + "generated.ics" in listing and path + "legacy.ics" in listing
+    assert world.request("GET", path + "generated.ics").status == 200
+    assert world.request("GET", path + "legacy.ics").status == 200
+    query = _responses(world.request("REPORT", path, CALENDAR_QUERY, {"HTTP_DEPTH": "1"}))
+    assert path + "legacy.ics" in query
+
+
+def test_retired_birthdays_calendar_url_still_reads_every_item(dav_world):
+    """Only the active calendar is a birthdays view; a retired one is hidden from discovery
+    instead, and its saved URL keeps reading what it stores."""
+    world = dav_world
+    _two_item_calendar(world, "retired")
+    path = f"/{USERNAME}/bday/"
+
+    listing = hrefs(world.request("PROPFIND", path, PROPS, {"HTTP_DEPTH": "1"}))
+    assert path + "generated.ics" in listing and path + "legacy.ics" in listing
+    assert world.request("GET", path + "legacy.ics").status == 200
