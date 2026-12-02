@@ -49,6 +49,29 @@ export function runPollRecovery(epoch: number, recover: () => Promise<void>) {
   })
 }
 
+const engineRecoveryReplays = new WeakMap<object, Promise<number>>()
+
+/** The recovered-engine watcher and a full refresh share a single queue replay. */
+export function replayAfterEngineRecovery(engine: object, accountEpoch: number, startupReplay?: Promise<number>) {
+  const existing = engineRecoveryReplays.get(engine)
+  if (existing) return existing
+  const replay = (async () => {
+    try {
+      await startupReplay
+      assertCurrentAccountEpoch(accountEpoch)
+      const store = useSyncStore.getState()
+      if (store.isOnline) return await store.replayOfflineQueue()
+    } catch (err) {
+      if (!(err instanceof AccountBoundaryChangedError)) {
+        logger.warn('[sync-store] Offline queue replay after collection recovery failed', getSafeErrorDetails(err))
+      }
+    }
+    return 0
+  })()
+  engineRecoveryReplays.set(engine, replay)
+  return replay
+}
+
 interface SyncState {
   syncStatus: SyncStatus
   lastSyncedAt: Date | null
@@ -264,22 +287,16 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       const reconciledEtebase = useEtebaseStore.getState()
       if (reconciledEtebase.accountFingerprint !== accountFingerprint) throw new AccountBoundaryChangedError()
 
-      // Reconcile started the SyncEngine, so initial collection discovery had
-      // failed and earlier replays could not reach their collections (#748).
-      // Replay once now, before the refresh, so the stores show the result.
-      if (!syncEngineBeforeReconcile && reconciledEtebase.syncEngine) {
-        try {
-          await get().replayOfflineQueue()
-        } catch (err) {
-          assertCurrentAccountEpoch(accountEpoch)
-          logger.warn('[sync-store] Offline queue replay after collection recovery failed', getSafeErrorDetails(err))
-        }
+      // If reconciliation recovered the engine, finish its replay before
+      // reading domain snapshots. Without a provider, this call owns the replay.
+      const engine = reconciledEtebase.syncEngine
+      if (engine && (!syncEngineBeforeReconcile || engineRecoveryReplays.has(engine))) {
+        await replayAfterEngineRecovery(engine, accountEpoch)
         assertCurrentAccountEpoch(accountEpoch)
         if (useEtebaseStore.getState().accountFingerprint !== accountFingerprint) throw new AccountBoundaryChangedError()
       }
 
       // Then run the SyncEngine poll to advance stokens for active collections.
-      const engine = reconciledEtebase.syncEngine
       let pollSucceeded: boolean | undefined
       let pollStatus: SyncStatus | 'rejected' | undefined
       if (engine) {

@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react'
 import { recordActivity, recordSyncOutcome } from '@/app/lib/sync-activity'
 import * as Sentry from '@sentry/nextjs'
 import type { SyncStatus } from '@silentsuite/core'
-import { runPollRecovery, useSyncStore } from '@/app/stores/use-sync-store'
+import { replayAfterEngineRecovery, runPollRecovery, useSyncStore } from '@/app/stores/use-sync-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
@@ -119,6 +119,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     let unsubStatus: (() => void) | null = null
     let unwatchEngine: (() => void) | null = null
     let discoveryRetryTimer: ReturnType<typeof setTimeout> | null = null
+    let startupReplay: Promise<number> | undefined
     const recoveringDomains = new Map<VisibleDomain, Promise<void>>()
     let preferenceChangeReads = 0
 
@@ -189,21 +190,17 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         safeLogSyncTiming('wire-status-handler', statusHandlerStartedAt, { status: unsubStatus ? 'ok' : 'skipped' })
         if (!wiring.disposed && (!unsubChange || !unsubStatus)) watchForRecoveredSyncEngine()
 
-        // Drain mutations queued before this reload now that the session, item
-        // maps, and change handlers are live (initializeSync runs before the
-        // session is restored, so it cannot). A non-empty replay is followed
-        // by a sync cycle so the stores show the replayed state. If discovery
-        // failed, leave the queue untouched until the recovery cycle discovers
-        // its collections and starts the engine.
-        let replayed = 0
-        try {
-          if (useEtebaseStore.getState().syncEngine) {
-            replayed = await useSyncStore.getState().replayOfflineQueue()
-          }
-        } catch (err) {
-          if (err instanceof AccountBoundaryChangedError) throw err
-          logger.warn('[sync-provider] Startup offline queue replay failed', getSafeErrorDetails(err))
+        // Some queued changes can fetch their owning collection by UID even
+        // when discovery failed. Retry map-dependent changes once it succeeds.
+        if (useSyncStore.getState().isOnline) {
+          startupReplay = useSyncStore.getState().replayOfflineQueue().catch((err) => {
+            if (!(err instanceof AccountBoundaryChangedError)) {
+              logger.warn('[sync-provider] Startup offline queue replay failed', getSafeErrorDetails(err))
+            }
+            return 0
+          })
         }
+        const replayed = await startupReplay
         assertCurrentAccountEpoch(accountEpoch)
 
         const initialized = useEtebaseStore.getState()
@@ -220,7 +217,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           setError(null)
         }
         safeLogSyncTiming('initial-sync-complete', initStartedAt)
-        if (replayed > 0) useSyncStore.getState().simulateSyncCycle()
+        if (replayed && initialized.syncEngine) useSyncStore.getState().simulateSyncCycle()
       } catch (err) {
         if (!isCurrentAccountEpoch(accountEpoch)) return
         if (err instanceof AccountBoundaryChangedError) return
@@ -434,6 +431,11 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         if (!unsubChange) unsubChange = wireChangeHandler()
         if (!unsubStatus) unsubStatus = wireStatusHandler()
         if (state.syncEngine.getStatus() === 'error') publishEngineStatus('error')
+        void replayAfterEngineRecovery(state.syncEngine, accountEpoch, startupReplay).then((replayed) => {
+          if (replayed > 0 && !wiring.disposed && isCurrentAccountEpoch(accountEpoch)) {
+            useSyncStore.getState().simulateSyncCycle()
+          }
+        })
       })
     }
 

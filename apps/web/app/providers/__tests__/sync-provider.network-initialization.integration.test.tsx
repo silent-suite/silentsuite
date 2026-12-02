@@ -95,7 +95,7 @@ const EDITED_CONTENT = vtodo('Edited while offline')
  * while `transport.reachable` is false.
  */
 function fakeServer() {
-  const transport = { reachable: true, failedCollections: new Set<string>() }
+  const transport = { reachable: true, discoveryFails: false, failedCollections: new Set<string>() }
   const request = async <T,>(respond: () => T): Promise<T> => {
     if (!transport.reachable) throw new TypeError('Failed to fetch')
     return respond()
@@ -113,6 +113,12 @@ function fakeServer() {
       getMeta: () => meta,
       setMeta: (next: Record<string, unknown>) => { meta = next },
       delete: () => { item.isDeleted = true },
+      _clone: () => ({
+        uid,
+        encryptedItem: { lastEtag: 'server-revision' },
+        isDeleted: false,
+        delete() { this.isDeleted = true },
+      }),
     }
     return item
   }
@@ -126,11 +132,19 @@ function fakeServer() {
   }
   const itemsByCollection = new Map<string, any[]>([['tasks-1', [makeItem('task-1', SERVER_CONTENT)]]])
 
-  const list = vi.fn((type: string) => request(() => ({ data: collectionsByType[type] ?? [], stoken: 'end', done: true })))
+  const list = vi.fn((type: string) => request(() => {
+    if (transport.discoveryFails && type === CALENDAR) throw new Error('Collection discovery unavailable')
+    return { data: collectionsByType[type] ?? [], stoken: 'end', done: true }
+  }))
   const create = vi.fn(async (type: string) => collection(`created-${type}`))
   const upload = vi.fn((created: any) => request(() => { void created }))
   const batch = vi.fn((items: any[]) => request(async () => {
     for (const item of items) uploaded.set(item.uid, await item.getContent())
+  }))
+  const transaction = vi.fn((items: { uid: string; isDeleted: boolean }[]) => request(() => {
+    for (const item of items) {
+      if (item.isDeleted) uploaded.delete(item.uid)
+    }
   }))
   const listItems = vi.fn((uid: string) => request(() => {
     if (transport.failedCollections.has(uid)) throw new TypeError('Failed to fetch')
@@ -145,11 +159,12 @@ function fakeServer() {
       list: () => listItems(owner.uid),
       create: vi.fn(async (_meta: unknown, content: string) => makeItem(`created-item-${uploaded.size}`, content)),
       batch,
+      transaction,
     }),
   }
   const account = { getCollectionManager: () => manager }
   coreMock.restoreSession.mockResolvedValue(account)
-  return { transport, list, listItems, create, upload, batch,
+  return { transport, list, listItems, create, upload, batch, transaction,
     setCalendarEvent: () => itemsByCollection.set('calendar-1', [makeItem('event-1', [
       'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:calendar-event',
       'DTSTART:20260601T120000Z', 'DTEND:20260601T130000Z', 'SUMMARY:Server event',
@@ -268,6 +283,59 @@ describe('SyncProvider network initialization with a queued offline change (#748
       onLine.mockRestore()
     }
   })
+
+  it('delivers an eligible conditional delete by UID while collection discovery fails', async () => {
+    const server = fakeServer()
+    server.transport.discoveryFails = true
+    await enqueue({
+      type: 'delete', collectionType: 'tasks', collectionUid: 'tasks-1', itemUid: 'task-1', expectedEtag: 'server-revision',
+    }, queueGuard())
+
+    const { unmount } = render(<SyncProvider><div /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useSyncStore.getState().syncStatus).toBe('error'))
+      expect(useEtebaseStore.getState().syncEngine).toBeNull()
+      await waitFor(() => expect(server.transaction).toHaveBeenCalledTimes(1))
+      expect(server.transaction).toHaveBeenCalledWith(
+        [expect.objectContaining({ uid: 'task-1', encryptedItem: { lastEtag: 'server-revision' }, isDeleted: true })],
+        undefined,
+      )
+      expect(server.uploadedContent('task-1')).toBeUndefined()
+      expect(await getAll(queueGuard())).toEqual([])
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
+    } finally {
+      unmount()
+    }
+  })
+
+  it('delivers a queued edit when a separate reconcile starts the missing engine', async () => {
+    const server = fakeServer()
+    server.transport.discoveryFails = true
+    await queuedEdit()
+
+    const { unmount } = render(<SyncProvider><div /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useSyncStore.getState().syncStatus).toBe('error'))
+      expect(useEtebaseStore.getState().syncEngine).toBeNull()
+      expect(await getAll(queueGuard())).toEqual([
+        expect.objectContaining({ itemUid: 'task-1', status: 'pending', retryCount: 0 }),
+      ])
+
+      server.transport.discoveryFails = false
+      await act(() => useEtebaseStore.getState().reconcileCollections())
+      expect(engineControl.instances).toHaveLength(1)
+
+      await waitFor(async () => {
+        expect(server.uploadedContent('task-1')).toBe(EDITED_CONTENT)
+        expect(await getAll(queueGuard())).toEqual([])
+      })
+      expect(server.batch).toHaveBeenCalledTimes(1)
+      expect(useSyncStore.getState().pendingQueueCount).toBe(0)
+    } finally {
+      unmount()
+    }
+  })
+
   it('leaves sync idle without recording success when the local session is missing', async () => {
     vi.mocked(secureGet).mockResolvedValueOnce(null)
     const { unmount } = render(<SyncProvider><div /></SyncProvider>)
@@ -283,7 +351,8 @@ describe('SyncProvider network initialization with a queued offline change (#748
 
   it('retries failed discovery while the browser remains online', async () => {
     const server = fakeServer()
-    server.transport.reachable = false
+    server.transport.discoveryFails = true
+    await queuedEdit()
     const timeout = vi.spyOn(globalThis, 'setTimeout')
     const { unmount } = render(<StrictMode><SyncProvider><div /></SyncProvider></StrictMode>)
     try {
@@ -307,14 +376,16 @@ describe('SyncProvider network initialization with a queued offline change (#748
       expect(useSyncStore.getState().lastSyncedAt).toBeNull()
       expect(toastMock.showErrorToast).not.toHaveBeenCalled()
 
-      server.transport.reachable = true
+      server.transport.discoveryFails = false
       scheduledRetry()
       await waitFor(() => expect(useSyncStore.getState()).toMatchObject({
         syncStatus: 'synced', isOnline: true, partialLoad: false,
       }))
       expect(engineControl.instances).toHaveLength(1)
       expect(useSyncStore.getState().lastSyncedAt).toBeInstanceOf(Date)
-      expect(useTaskStore.getState().tasks.map((task) => task.id)).toEqual(['task-1'])
+      expect(useTaskStore.getState().tasks.map((task) => [task.id, task.title])).toEqual([['task-1', 'Edited while offline']])
+      expect(server.batch).toHaveBeenCalledTimes(1)
+      expect(await getAll(queueGuard())).toEqual([])
       expect(usePreferencesSyncStore.getState().status).toBe('ready')
     } finally {
       unmount()

@@ -131,6 +131,7 @@ vi.mock('@/app/lib/privacy-safe-errors', () => ({
 vi.mock('@/app/lib/sync-timing', () => timingMock)
 
 vi.mock('@/app/stores/use-sync-store', () => ({
+  replayAfterEngineRecovery: vi.fn(async () => 0),
   useSyncStore: Object.assign(
     (selector: (state: typeof syncStoreMock) => unknown) => selector(syncStoreMock),
     { getState: () => syncStoreMock },
