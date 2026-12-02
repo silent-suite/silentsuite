@@ -35,12 +35,17 @@ internal class WebAppBundle private constructor(
     fun open(file: File): InputStream = assets.open("$ROOT/${file.asset}")
 
     companion object {
+        internal var manifestProbe: ((Boolean) -> Unit)? = null
         private const val ROOT = "webapp"
         private const val SCHEMA_VERSION = 1
 
         /** The packaged bundle, or null when this build carries none or it cannot be read. */
         fun load(assets: AssetManager): WebAppBundle? = try {
-            val manifest = JSONObject(assets.open("$ROOT/manifest.json").use { it.readBytes().toString(Charsets.UTF_8) })
+            manifestProbe?.invoke(false)
+            val manifest = JSONObject(assets.open("$ROOT/manifest.json").use {
+                manifestProbe?.invoke(true)
+                it.readBytes().toString(Charsets.UTF_8)
+            })
             require(manifest.getInt("schemaVersion") == SCHEMA_VERSION)
             val originUrl = manifest.getString("origin")
             val origins = manifest.getJSONArray("connectOrigins")

@@ -130,6 +130,15 @@ class AccountDashboardRuntimeTest {
             assertEquals(synced, waitForObservedText(caldavText, synced))
             assertFalse(overallText.get().contains("Needs attention", ignoreCase = true))
         }
+        if (Build.VERSION.SDK_INT == 35) {
+            val samples = mutableMapOf<String, MutableList<List<Long>>>()
+            repeat(5) { index -> dashboardPerformanceOpenAndReturn(index + 1, samples) }
+            for ((phase, rows) in samples) {
+                check(rows.size == 5)
+                fun median(column: Int) = rows.map { it[column] }.sorted()[2]
+                android.util.Log.i("DashboardBench", "median phase=$phase ready_ns=${median(0)} main_manifest_attempts=${median(1)} main_manifest_opens=${median(2)} rendered_model_collection_ns=${median(3)}")
+            }
+        }
     }
 
     @Test fun missingTaskProviderOutranksTaskLifecycleWithoutChangingSiblingsOrEvidence() {
@@ -1188,6 +1197,109 @@ class AccountDashboardRuntimeTest {
         }
     }
 
+
+    private fun dashboardPerformanceOpenAndReturn(sample: Int, samples: MutableMap<String, MutableList<List<Long>>>) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val bundle = io.silentsuite.sync.ui.webapp.WebAppBundle
+        val fake = io.silentsuite.sync.notes.FakeEtebaseServer()
+        val fakeClient = com.etebase.client.Client.create(
+            okhttp3.OkHttpClient.Builder().addInterceptor(fake).build(), fake.baseUrl)
+        val sdk = com.etebase.client.Account.signup(fakeClient,
+            com.etebase.client.User("dashboard-bench", "bench@example.invalid"), "stand-in-server-only")
+        val previousInterceptor = io.silentsuite.sync.HttpClient.testInterceptor
+        val embedded = instrumentation.context.assets
+        val previousAssets = io.silentsuite.sync.ui.webapp.WebAppActivity.assetsOverride
+        fun verifyPackaging() = check(bundle.load(embedded) != null) { "Packaged instrumentation web manifest must be readable" }
+        val started = AtomicLong()
+        val elapsed = AtomicLong()
+        val rendered = AtomicReference<AccountActivity.AccountInfo>()
+        val reads = AtomicInteger()
+        val attempts = AtomicInteger()
+        fun begin() {
+            elapsed.set(0)
+            reads.set(0)
+            attempts.set(0)
+            started.set(android.os.SystemClock.elapsedRealtimeNanos())
+        }
+        fun report(phase: String) {
+            waitUntil("first dashboard pre-draw with delivered model") { elapsed.get() > 0 }
+            val model = rendered.get()
+            check(model.notesEnabled && model.collectionGroups == 4)
+            val rows = listOf(model.carddav, model.caldav, model.taskdav, model.notes)
+            check(rows.all { it?.infos?.size == 8 })
+            samples.getOrPut(phase) { mutableListOf() }.add(listOf(
+                elapsed.get(), attempts.get().toLong(), reads.get().toLong(), model.collectionTimeNs))
+            android.util.Log.i("DashboardBench", "fixture=test_bundle sample=$sample phase=$phase ready_ns=${elapsed.get()} main_manifest_attempts=${attempts.get()} main_manifest_opens=${reads.get()} rendered_model_collection_ns=${model.collectionTimeNs} collection_groups=${model.collectionGroups}")
+        }
+        bundle.manifestProbe = { opened ->
+            if (started.get() != 0L && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                if (opened) reads.incrementAndGet() else attempts.incrementAndGet()
+            }
+        }
+        AccountActivity.resumeProbe = { activity ->
+            val root = activity.window.decorView
+            root.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (activity.accountInfoDeliveryCount > 0) {
+                        root.viewTreeObserver.removeOnPreDrawListener(this)
+                        rendered.set(activity.benchmarkModel())
+                        val t = started.getAndSet(0)
+                        if (t != 0L) elapsed.set(android.os.SystemClock.elapsedRealtimeNanos() - t)
+                    }
+                    return true
+                }
+            })
+        }
+        try {
+            io.silentsuite.sync.ui.webapp.WebAppActivity.assetsOverride = embedded
+            io.silentsuite.sync.HttpClient.testInterceptor = fake
+            withDashboardAccount(beforeLaunch = { context, account ->
+                val manager = AccountManager.get(context)
+                AccountSettings.setUserData(manager, account, URI(fake.baseUrl), account.name)
+                check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_ETEBASE_SESSION, sdk.save(null)))
+                check(AccountSettings.writeNotesEnabled(manager, account, true))
+                val cache = io.silentsuite.sync.EtebaseLocalCache.getInstance(context, account.name)
+                val colMgr = sdk.collectionManager
+                val types = listOf(Constants.ETEBASE_TYPE_ADDRESS_BOOK, Constants.ETEBASE_TYPE_CALENDAR,
+                    Constants.ETEBASE_TYPE_TASKS, Constants.ETEBASE_TYPE_NOTES)
+                for (type in types) repeat(8) { i ->
+                    val meta = com.etebase.client.ItemMetadata().apply { name = "Benchmark $i" }
+                    cache.collectionSet(colMgr, colMgr.create(type, meta, ""))
+                }
+                AccountActivity.AccountInfoViewModel.accountLoaderOverride = null
+                check(AccountManager.get(context).getUserData(account, AccountSettings.KEY_WEB_CALENDAR_ENABLED) == null)
+                begin()
+            }) { _, _, scenario ->
+                report("open")
+                scenario.onActivity { activity ->
+                    val menu = activity.findViewById<NavigationView>(R.id.nav_view).menu
+                    activity.onNavigationItemSelected(menu.findItem(R.id.nav_app_settings))
+                }
+                waitUntil("Settings resumed") {
+                    var finished = false
+                    instrumentation.runOnMainSync {
+                        val settings = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                            .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED)
+                            .filterIsInstance<AppSettingsActivity>().singleOrNull()
+                        if (settings != null) {
+                            begin()
+                            settings.finish()
+                            finished = true
+                        }
+                    }
+                    finished
+                }
+                report("return")
+                verifyPackaging()
+            }
+        } finally {
+            io.silentsuite.sync.ui.webapp.WebAppActivity.assetsOverride = previousAssets
+            io.silentsuite.sync.HttpClient.testInterceptor = previousInterceptor
+            AccountActivity.resumeProbe = null
+            bundle.manifestProbe = null
+        }
+    }
+
     private fun withDashboardAccount(
         loaderOverride: ((Context, Account, String) -> AccountActivity.AccountInfo)? = null,
         beforeLaunch: ((Context, Account) -> Unit)? = null,
@@ -1229,7 +1341,7 @@ class AccountDashboardRuntimeTest {
         beforeLaunch?.invoke(context, account)
         try {
             ActivityScenario.launch<AccountActivity>(AccountActivity.newIntent(context, account)).use { scenario ->
-                waitForModel(scenario)
+                waitForModel(scenario, if (AccountActivity.resumeProbe != null) 400 else 50)
                 block(context, account, scenario)
             }
         } finally {
@@ -1311,8 +1423,8 @@ class AccountDashboardRuntimeTest {
             ))
         }
 
-    private fun waitForModel(scenario: ActivityScenario<AccountActivity>) {
-        repeat(50) {
+    private fun waitForModel(scenario: ActivityScenario<AccountActivity>, attempts: Int = 50) {
+        repeat(attempts) {
             var delivered = false
             scenario.onActivity { delivered = it.hasDeliveredAccountInfo }
             if (delivered) return

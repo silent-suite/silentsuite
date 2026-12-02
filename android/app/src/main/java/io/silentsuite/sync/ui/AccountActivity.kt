@@ -488,6 +488,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
     override fun onResume() {
         super.onResume()
+        resumeProbe?.invoke(this)
         if (signOutOnly) return
         onStatusChanged(SYNC_OBSERVER_TYPE_SETTINGS)
         syncStatusObserver = ContentResolver.addStatusChangeListener(SYNC_OBSERVER_TYPE_SETTINGS, this)
@@ -980,7 +981,11 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
     /* LOADERS AND LOADED DATA */
 
+    internal fun benchmarkModel() = checkNotNull(accountInfo)
     class AccountInfo {
+        var collectionTimeNs = 0L
+        var collectionGroups = 0
+
         internal var loadFailed: Boolean = false
         internal var carddav: ServiceInfo? = null
         internal var caldav: ServiceInfo? = null
@@ -1672,12 +1677,19 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
             // Revalidate immediately before status and collection reads from this session/cache.
             if (!exactGenerationStillCurrent()) return null
+            fun collectionsFor(type: CollectionInfo.Type): List<CollectionListItemInfo> {
+                val started = android.os.SystemClock.elapsedRealtimeNanos()
+                val rows = getCollections(etebaseLocalCache, colMgr, type)
+                info.collectionTimeNs += android.os.SystemClock.elapsedRealtimeNanos() - started
+                info.collectionGroups++
+                return rows
+            }
             val statusStore = SyncStatusStore(context)
             info.carddav = AccountInfo.ServiceInfo()
             info.carddav!!.refreshing = ContentResolver.isSyncActive(account, App.addressBooksAuthority)
             info.carddav!!.pending = ContentResolver.isSyncPending(account, App.addressBooksAuthority)
             if (!exactGenerationStillCurrent()) return null
-            info.carddav!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.ADDRESS_BOOK)
+            info.carddav!!.infos = collectionsFor(CollectionInfo.Type.ADDRESS_BOOK)
 
             val accountManager = AccountManager.get(context)
             for (addrBookAccount in accountManager.getAccountsByType(App.addressBookAccountType)) {
@@ -1702,7 +1714,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             info.caldav!!.status = lifecycleStatus(statusStore, SyncStatusStore.Service.CALENDAR,
                 info.caldav!!.refreshing, info.caldav!!.pending)
             if (!exactGenerationStillCurrent()) return null
-            info.caldav!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.CALENDAR)
+            info.caldav!!.infos = collectionsFor(CollectionInfo.Type.CALENDAR)
 
             info.taskdav = AccountInfo.ServiceInfo()
             info.taskdav!!.refreshing = TASK_PROVIDERS.any {
@@ -1715,7 +1727,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             info.taskdav!!.status = lifecycleStatus(statusStore, SyncStatusStore.Service.TASKS,
                 info.taskdav!!.refreshing, info.taskdav!!.pending)
             if (!exactGenerationStillCurrent()) return null
-            info.taskdav!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.TASKS)
+            info.taskdav!!.infos = collectionsFor(CollectionInfo.Type.TASKS)
 
             // Notes is an in-app job: its active and pending facts come from the coordinator, and
             // the service only enters the dashboard while the account has it enabled.
@@ -1729,7 +1741,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 info.notes!!.status = lifecycleStatus(statusStore, SyncStatusStore.Service.NOTES,
                     info.notes!!.refreshing, info.notes!!.pending)
                 if (!exactGenerationStillCurrent()) return null
-                info.notes!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.NOTES)
+                info.notes!!.infos = collectionsFor(CollectionInfo.Type.NOTES)
                 // The same verdict an automatic Notes run gets now. A reading that fails says nothing.
                 info.notes!!.networkBlockers = try {
                     NotesNetwork.verdict(context, accountManager, account, settings, explicit = false).blockers
@@ -2107,6 +2119,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
     companion object {
         val EXTRA_ACCOUNT = "account"
+        internal var resumeProbe: ((AccountActivity) -> Unit)? = null
+
         internal const val EXTRA_CREATION_ID = AppSettingsActivity.EXTRA_CREATION_ID
         private const val REQUEST_CREATE_EXPORT_DOCUMENT = 7501
         private const val KEY_PENDING_EXPORT_KIND = "pendingExportKind"
