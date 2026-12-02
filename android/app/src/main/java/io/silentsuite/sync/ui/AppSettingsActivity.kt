@@ -560,8 +560,10 @@ class AppSettingsActivity : BaseActivity() {
             val calendar = WebCalendar.get()
             calendar.reconcileRows()
             val row = webCalendarRow()
-            val bundle = calendar.bundle()
+            val buildCanOpen = calendar.canOpenInBuild()
+            val bundle = if (buildCanOpen) calendar.bundle() else null
             val availability = when {
+                !buildCanOpen -> WebCalendar.Availability.BUILD_DISABLED
                 bundle == null -> WebCalendar.Availability.MISSING_BUNDLE
                 row == null -> WebCalendar.Availability.UNAVAILABLE
                 else -> calendar.availability(row, bundle)
@@ -574,6 +576,7 @@ class AppSettingsActivity : BaseActivity() {
             }
             val enabled = row != null && calendar.enabledProfile(row, bundle) != null
             requirePreference<SwitchPreferenceCompat>("web_calendar_enabled").apply {
+                isVisible = buildCanOpen
                 isChecked = enabled
                 isEnabled = records != null && availability == WebCalendar.Availability.AVAILABLE &&
                     (enabled || kept.isEmpty())

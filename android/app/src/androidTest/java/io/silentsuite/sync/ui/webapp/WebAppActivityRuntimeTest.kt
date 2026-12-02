@@ -98,6 +98,7 @@ class WebAppActivityRuntimeTest {
 
     @After
     fun tearDown() {
+        WebHomeGateOverride.forceOff = false
         var failure: Throwable? = null
         try { markFixtureProfilesForDeletion() } catch (t: Throwable) { failure = t }
         WebAppActivity.assetsOverride = null
@@ -340,6 +341,92 @@ class WebAppActivityRuntimeTest {
             assertNull(manager.getUserData(row, AccountSettings.KEY_WEB_CALENDAR_ENABLED))
         } finally {
             WebAppActivity.assetsOverride = appAssets
+        }
+    }
+
+    @Test
+    fun buildGateHidesEntryAndRejectsDirectAndRestoredLaunches() {
+        val fresh = addHostedAccount("gate-fresh", optIn = false)
+        val withProfile = onMain { WebCalendar.supportsProfiles() }
+        val seeded = if (withProfile) addHostedAccount("gate-seeded") else null
+        val accounts = listOfNotNull(fresh, seeded)
+
+        WebHomeGateOverride.forceOff = true
+        for (account in accounts) {
+            val row = identity(account)
+            settings(account).use { page ->
+                page.onActivity { assertFalse(calendarSwitch(it).isVisible) }
+            }
+            assertCalendarEntry(account, visible = false)
+            onMain {
+                val calendar = WebCalendar.get()
+                assertEquals(WebCalendar.Availability.BUILD_DISABLED, calendar.availability(row))
+                assertFalse(calendar.enable(row))
+                assertNull(calendar.enabledProfile(row))
+            }
+            launch(account).use { assertShowsOnlyTheMessage(it, context.getString(R.string.web_calendar_missing_bundle)) }
+        }
+        assertNull(manager.getUserData(fresh, AccountSettings.KEY_WEB_CALENDAR_ENABLED))
+
+        if (seeded != null) {
+            WebHomeGateOverride.forceOff = false
+            launch(seeded).use { page ->
+                awaitPage(page, START_TITLE)
+                WebHomeGateOverride.forceOff = true
+                page.recreate()
+                assertShowsOnlyTheMessage(page, context.getString(R.string.web_calendar_missing_bundle))
+            }
+            onMain {
+                assertEquals(WebCalendarProfileState.ACTIVE, WebCalendar.get().ownProfile(identity(seeded))?.state)
+            }
+        }
+    }
+
+    @Test
+    fun buildGateStillAllowsConfirmedSignOutOfAnAccountWithLiveWebData() {
+        if (refusedByAWebViewWithoutProfiles()) return
+        val account = addHostedAccount("gate-sign-out")
+        val row = identity(account)
+        val profile = onMain {
+            checkNotNull(WebCalendar.get().enabledProfile(row)).also {
+                ProfileStore.getInstance().getOrCreateProfile(it.name)
+            }
+        }
+        WebHomeGateOverride.forceOff = true
+
+        withDashboard(account) { dashboard ->
+            fun startSignOut() = dashboard.onActivity {
+                val menu = it.findViewById<NavigationView>(R.id.nav_view).menu
+                assertTrue(it.onNavigationItemSelected(menu.findItem(R.id.nav_logout)))
+            }
+            fun assertOpenUnavailable() {
+                onView(withId(R.id.web_calendar_choice_open)).inRoot(isDialog()).check { view, missing ->
+                    if (missing != null) throw missing
+                    assertEquals(View.GONE, checkNotNull(view).visibility)
+                }
+            }
+
+            startSignOut()
+            assertOpenUnavailable()
+            onView(withId(R.id.web_calendar_choice_keep)).inRoot(isDialog()).perform(click())
+            assertEquals(row, identity(account))
+            onMain {
+                assertEquals(WebCalendarProfileState.ACTIVE, WebCalendar.get().ownProfile(row)?.state)
+                assertFalse(WebCalendar.get().allowsRemoval(row))
+            }
+
+            startSignOut()
+            assertOpenUnavailable()
+            onView(withId(R.id.web_calendar_choice_delete)).inRoot(isDialog()).perform(click())
+            onMain {
+                assertEquals(WebCalendarProfileState.DELETE,
+                    WebCalendar.get().records()!!.single { it.name == profile.name }.state)
+            }
+            assertEquals(row, identity(account))
+            onView(withText(R.string.navigation_drawer_logout)).inRoot(isDialog()).perform(click())
+            await("the exact account to be removed") {
+                true.takeIf { account !in manager.getAccountsByType(account.type) }
+            }
         }
     }
 
@@ -772,21 +859,33 @@ class WebAppActivityRuntimeTest {
     }
 
     private fun assertCalendarEntry(account: Account, visible: Boolean) {
+        withDashboard(account) { dashboard ->
+            dashboard.onActivity { activity ->
+                val menu = activity.findViewById<NavigationView>(R.id.nav_view).menu
+                assertEquals(visible, menu.findItem(R.id.nav_web_calendar).isVisible)
+            }
+        }
+    }
+
+    private fun withDashboard(account: Account, block: (ActivityScenario<AccountActivity>) -> Unit) {
         val active = ActiveAccountManager.getActiveIdentity(context)
         val bootstrap = App.postLoginBootstrapSucceeded
-        val route = AccountActivity.newIntent(context, account, identity(account).creationId)
+        val row = identity(account)
+        val route = AccountActivity.newIntent(context, account, row.creationId)
+        val notifications = context.getSharedPreferences("notification_permissions", Context.MODE_PRIVATE)
+        val requested = "post_notifications_requested"
+        val permissionMarker = notifications.all[requested] as? Boolean
         try {
             App.postLoginBootstrapSucceeded = true
-            ActivityScenario.launch<AccountActivity>(route).use { dashboard ->
-                dashboard.onActivity { activity ->
-                    val menu = activity.findViewById<NavigationView>(R.id.nav_view).menu
-                    assertEquals(visible, menu.findItem(R.id.nav_web_calendar).isVisible)
-                }
-            }
+            NotificationUtils.markPermissionRequested(context)
+            ActivityScenario.launch<AccountActivity>(route).use(block)
         } finally {
             App.postLoginBootstrapSucceeded = bootstrap
+            notifications.edit().apply {
+                if (permissionMarker == null) remove(requested) else putBoolean(requested, permissionMarker)
+            }.commit()
             if (active != null) ActiveAccountManager.setActiveAccount(context, active)
-            else ActiveAccountManager.clearIfActive(context, account.name, identity(account).creationId)
+            else ActiveAccountManager.clearIfActive(context, row.name, row.creationId)
         }
     }
 

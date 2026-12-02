@@ -70,6 +70,7 @@ class WebAppActivity : BaseActivity() {
         super.onCreate(savedInstanceState)
 
         val calendar = WebCalendar.get()
+        if (!calendar.canOpenInBuild()) return showMessage(R.string.web_calendar_missing_bundle)
         val bundle = calendar.bundle() ?: return showMessage(R.string.web_calendar_missing_bundle)
         val name = intent.getStringExtra(EXTRA_ACCOUNT)
         val type = intent.getStringExtra(EXTRA_ACCOUNT_TYPE)
@@ -81,7 +82,8 @@ class WebAppActivity : BaseActivity() {
         val row = ExactAccountIdentity(type, name, creationId)
         when (calendar.availability(row, bundle)) {
             WebCalendar.Availability.AVAILABLE -> Unit
-            WebCalendar.Availability.MISSING_BUNDLE -> return showMessage(R.string.web_calendar_missing_bundle)
+            WebCalendar.Availability.BUILD_DISABLED, WebCalendar.Availability.MISSING_BUNDLE ->
+                return showMessage(R.string.web_calendar_missing_bundle)
             WebCalendar.Availability.UNSUPPORTED_WEBVIEW -> return showMessage(R.string.web_calendar_unsupported_webview)
             WebCalendar.Availability.HOSTED_ACCOUNT_REQUIRED -> return showMessage(R.string.web_calendar_needs_hosted_account)
             WebCalendar.Availability.UNAVAILABLE -> return finish()

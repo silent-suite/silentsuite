@@ -84,8 +84,16 @@ class WebCalendarProcessBoundaryRuntimeTest {
                     val toKeep = checkNotNull(calendar.beginChoice(kept))
                     assertEquals(toKeep.profile.name, keepName)
                     assertEquals(WebCalendarProfileState.ASKING_ACTIVE, calendar.enabledProfile(kept)?.state)
-                    val toDelete = checkNotNull(calendar.beginChoice(removed))
-                    assertEquals(WebCalendarProfileState.DELETE, calendar.settleChoice(toDelete, delete = true)?.state)
+                    WebHomeGateOverride.forceOff = true
+                    try {
+                        assertEquals(WebCalendar.Availability.BUILD_DISABLED, calendar.availability(removed))
+                        assertFalse(calendar.allowsRemoval(removed))
+                        val toDelete = checkNotNull(calendar.beginChoice(removed))
+                        assertEquals(WebCalendarProfileState.DELETE, calendar.settleChoice(toDelete, delete = true)?.state)
+                        assertTrue(calendar.allowsRemoval(removed))
+                    } finally {
+                        WebHomeGateOverride.forceOff = false
+                    }
                     assertTrue(deleteName in store.allProfileNames)
                     check(fixture.edit().putString("keepProfile", keepName).putString("deleteProfile", deleteName).commit())
                 }
