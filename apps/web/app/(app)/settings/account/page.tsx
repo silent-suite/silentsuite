@@ -11,6 +11,7 @@ import { createAuthenticatedPaymentFetch } from '@/app/lib/authenticated-payment
 import { isSelfHosted, isCustomServer } from '@/app/lib/self-hosted'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import type { DayBoundaryHour, DefaultReminder } from '@silentsuite/core'
+import { BirthdaysSetting } from './birthdays-setting'
 import { ChangeLoginEmail } from './change-login-email'
 
 interface AccountDetails {
@@ -324,6 +325,10 @@ export default function AccountPage() {
                 )}
               </div>
             </div>
+          </section>
+
+          <section className="rounded-lg border border-[rgb(var(--border))] p-4">
+            <BirthdaysSetting />
           </section>
         </>
       )}

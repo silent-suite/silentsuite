@@ -249,6 +249,16 @@ describe('birthday reconcile tracer', () => {
           inventoryToken: 'inv-1',
           collections: [
             {
+              uid: 'cal-1',
+              kind: 'calendar',
+              accessLevel: 'admin',
+              content: birthdayMarkerContent('active'),
+              members: ['me'],
+              membersComplete: true,
+              rootRevision: 'root-etag-1',
+              root: ROOT,
+            },
+            {
               uid: 'book-1',
               kind: 'address-book',
               accessLevel: 'admin',
@@ -796,5 +806,76 @@ describe('birthday reconcile tracer', () => {
 
     expect(calls).toEqual(['list:received'])
     expect(result.status).toBe('done')
+  })
+})
+
+describe('passive writes need fresh qualifying consent (C4)', () => {
+  async function generatedItem() {
+    const source = await birthdayEventsFromSource({
+      inventoryComplete: true,
+      books: [{ bookUid: 'book-1', complete: true, items: [{ itemUid: 'contact-1', content: VCARD }] }],
+    })
+    if (!source.ok) throw new Error('fixture')
+    return birthdayEventContent(source.events[0]!)
+  }
+
+  function recordingTransport(collections: Parameters<typeof reconcileWith>[0]) {
+    return reconcileWith(collections)
+  }
+
+  function reconcileWith(collections: Awaited<ReturnType<BirthdayTransport['listInventory']>>['collections'], items: Record<string, Array<{ itemUid: string; content: string; revision: string }>> = {}) {
+    const calls: string[] = []
+    const transport: BirthdayTransport = {
+      async listInventory() {
+        calls.push('inventory')
+        return { complete: true, inventoryToken: 'inv', collections }
+      },
+      async listItems(uid) {
+        calls.push(`list:${uid}`)
+        return { complete: true, stoken: 's', items: items[uid] ?? [] }
+      },
+      async applyChanges(input) {
+        calls.push(`apply:${input.collectionUid}`)
+        return 'saved'
+      },
+      async retireCalendar(input) {
+        calls.push(`retire:${input.collectionUid}`)
+        return { kind: 'retired', rootRevision: 'next', root: {} }
+      },
+    }
+    return { calls, transport }
+  }
+
+  const book = {
+    uid: 'book-1', kind: 'address-book' as const, accessLevel: 'admin' as const, content: '', members: [], membersComplete: true, rootRevision: 'b', root: {},
+  }
+  const sharedRetired = {
+    uid: 'cal-r', kind: 'calendar' as const, accessLevel: 'readWrite' as const, content: birthdayMarkerContent('retired'), members: [], membersComplete: true, rootRevision: 'r', root: {},
+  }
+
+  it('stale consent (cached active, the fresh read shows two members) writes nothing', async () => {
+    const stale = { ...sharedRetired, uid: 'cal-a', accessLevel: 'admin' as const, content: birthdayMarkerContent('active'), members: ['me', 'bob'] }
+    const { calls, transport } = recordingTransport([stale, book])
+    const result = await reconcileBirthdays({ accountKey: 'acct', username: 'me', gates: openGates(), transport })
+    expect(result).toMatchObject({ status: 'skipped', reason: 'feature-off' })
+    expect(calls).toEqual(['inventory'])
+  })
+
+  it('a writable shared retired calendar holding a generated item, with no qualifying active, gets no write', async () => {
+    const { calls, transport } = reconcileWith([sharedRetired, book], { 'cal-r': [{ itemUid: 'gen-r', content: await generatedItem(), revision: 'g' }] })
+    const result = await reconcileBirthdays({ accountKey: 'acct', username: 'me', gates: openGates(), transport })
+    expect(result).toMatchObject({ status: 'skipped', reason: 'feature-off' })
+    expect(calls.filter((call) => call.startsWith('apply:') || call.startsWith('retire:'))).toEqual([])
+  })
+
+  it('with a qualifying active calendar, the retired cleanup and generation run as before', async () => {
+    const active = { ...sharedRetired, uid: 'cal-a', accessLevel: 'admin' as const, content: birthdayMarkerContent('active'), members: ['me'] }
+    const { calls, transport } = reconcileWith([active, sharedRetired, book], {
+      'cal-r': [{ itemUid: 'gen-r', content: await generatedItem(), revision: 'g' }],
+      'book-1': [{ itemUid: 'contact-1', content: VCARD, revision: 'c' }],
+    })
+    const result = await reconcileBirthdays({ accountKey: 'acct', username: 'me', gates: openGates(), transport })
+    expect(result.status).toBe('done')
+    expect(calls.filter((call) => call.startsWith('apply:'))).toEqual(['apply:cal-r', 'apply:cal-a'])
   })
 })
