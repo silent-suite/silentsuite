@@ -48,6 +48,26 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AccountDashboardRuntimeTest {
+    @get:org.junit.Rule
+    val benchmarkAfterDashboardContract: org.junit.rules.TestWatcher = object : org.junit.rules.TestWatcher() {
+        override fun succeeded(description: org.junit.runner.Description) {
+            measureDashboardAfterContract(description)
+        }
+    }
+
+    private fun measureDashboardAfterContract(description: org.junit.runner.Description) {
+        if (Build.VERSION.SDK_INT == 35 && description.methodName ==
+                "requestedQueuedRunningSettlingAndTerminalStatesNeverFlashGenericAttention") {
+            val samples = mutableMapOf<String, MutableList<List<Long>>>()
+            repeat(5) { index -> dashboardPerformanceOpenAndReturn(index + 1, samples) }
+            for ((phase, rows) in samples) {
+                check(rows.size == 5)
+                fun median(column: Int) = rows.map { it[column] }.sorted()[2]
+                android.util.Log.i("DashboardBench", "median phase=$phase ready_ns=${median(0)} main_manifest_attempts=${median(1)} main_manifest_opens=${median(2)} rendered_model_collection_ns=${median(3)}")
+            }
+        }
+    }
+
     @Test fun requestedQueuedRunningSettlingAndTerminalStatesNeverFlashGenericAttention() {
         val phase = AtomicInteger(0)
         AccountActivity.AccountInfoViewModel.lifecycleWindowsOverride =
@@ -129,15 +149,6 @@ class AccountDashboardRuntimeTest {
             val synced = context.getString(R.string.dashboard_status_synced)
             assertEquals(synced, waitForObservedText(caldavText, synced))
             assertFalse(overallText.get().contains("Needs attention", ignoreCase = true))
-        }
-        if (Build.VERSION.SDK_INT == 35) {
-            val samples = mutableMapOf<String, MutableList<List<Long>>>()
-            repeat(5) { index -> dashboardPerformanceOpenAndReturn(index + 1, samples) }
-            for ((phase, rows) in samples) {
-                check(rows.size == 5)
-                fun median(column: Int) = rows.map { it[column] }.sorted()[2]
-                android.util.Log.i("DashboardBench", "median phase=$phase ready_ns=${median(0)} main_manifest_attempts=${median(1)} main_manifest_opens=${median(2)} rendered_model_collection_ns=${median(3)}")
-            }
         }
     }
 
@@ -1341,7 +1352,7 @@ class AccountDashboardRuntimeTest {
         beforeLaunch?.invoke(context, account)
         try {
             ActivityScenario.launch<AccountActivity>(AccountActivity.newIntent(context, account)).use { scenario ->
-                waitForModel(scenario, if (AccountActivity.resumeProbe != null) 400 else 50)
+                waitForModel(scenario)
                 block(context, account, scenario)
             }
         } finally {
@@ -1423,8 +1434,8 @@ class AccountDashboardRuntimeTest {
             ))
         }
 
-    private fun waitForModel(scenario: ActivityScenario<AccountActivity>, attempts: Int = 50) {
-        repeat(attempts) {
+    private fun waitForModel(scenario: ActivityScenario<AccountActivity>) {
+        repeat(50) {
             var delivered = false
             scenario.onActivity { delivered = it.hasDeliveredAccountInfo }
             if (delivered) return
