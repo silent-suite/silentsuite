@@ -76,7 +76,7 @@ def create_application(prefix="", middlewares=[]):
 
     cors_origins_env = os.environ.get(
         "CORS_ALLOWED_ORIGINS",
-        "https://app.silentsuite.io,https://previewapp.silentsuite.io,http://localhost:3000,http://localhost:3001",
+        "https://app.silentsuite.io,http://localhost:3000,http://localhost:3001",
     )
     cors_origins = [origin.strip() for origin in cors_origins_env.split(",") if origin.strip()]
 

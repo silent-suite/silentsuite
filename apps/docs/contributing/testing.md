@@ -65,7 +65,7 @@ CI runs this focused gate (the "Run FastAPI route contract tests" step in `ci-se
 
 After changes that affect web login, encrypted-session restore, Etebase item listing, or SyncEngine startup, run the [authenticated restore smoke probe](https://github.com/silent-suite/silentsuite/blob/main/docs/contributing/authenticated-restore-smoke.md). It uses the app's redacted `silentsuite.restore-diagnostics.v1` payload and `scripts/restore-smoke-report.mjs` to tell deploy health apart from real authenticated restore health, without exposing plaintext calendar, contact or task data or credentials.
 
-Passing CI, building a PR image, or checking an unauthenticated page only proves deploy health. Run the smoke after the change reaches a deployed preview environment. For production, use only an approved account that is already initialized: restore can create default collections on a first login or an empty account. Validate the report helper with `node scripts/restore-smoke-report.mjs --self-test`.
+Run the smoke against an isolated fixture with a synthetic account. The PR image build and unauthenticated page checks do not exercise encrypted-session restore. Production smoke requires separate approval and an already-initialized account because restore can create default collections. Validate the report helper with `node scripts/restore-smoke-report.mjs --self-test`.
 
 ## Before Submitting a PR
 
