@@ -571,7 +571,7 @@ describe('ContactsPage address books shared read-only', () => {
 
   it('creates a new contact only in a writable address book, even when the default one is read-only', async () => {
     storeMock.contactListState.activeListId = 'shared'
-    storeMock.contactState.createContact.mockResolvedValue(contactIn('new', 'Grace', 'book'))
+    storeMock.contactState.createContact.mockResolvedValue({ kind: 'saved', contact: contactIn('new', 'Grace', 'book') })
     renderWithIntl(<ContactsPage />)
 
     fireEvent.click(screen.getByRole('button', { name: 'New Contact' }))
@@ -631,7 +631,7 @@ describe('ContactsPage birthdays without a year', () => {
     storeMock.contactListState.activeListId = null
     storeMock.authState.canWrite.mockReturnValue(true)
     storeMock.contactState.createContact.mockReset()
-    storeMock.contactState.createContact.mockResolvedValue({ ...lin, id: 'new' })
+    storeMock.contactState.createContact.mockResolvedValue({ kind: 'saved', contact: { ...lin, id: 'new' } })
     storeMock.contactState.updateContact.mockReset()
   })
 

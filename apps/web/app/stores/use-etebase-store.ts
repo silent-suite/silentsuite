@@ -2244,6 +2244,15 @@ function collectionDisplayName(type: CollectionTypeKey): string {
  */
 export type CreateItemRefusal = 'queue-refused' | 'failed'
 
+type PreparedItem = Awaited<ReturnType<typeof import('@silentsuite/core').prepareItem>>
+
+/** An unconfirmed New Contact send can only be retried with its original item and book. */
+export interface ContactCreateAttempt {
+  unconfirmed?: { item: PreparedItem; collectionUid: string }
+}
+
+const CONTACT_CREATE_TIMEOUT_MS = 60_000
+
 function itemSaveNoun(type: CollectionTypeKey): string {
   if (type === 'calendar') return 'event'
   if (type === 'tasks') return 'task'
@@ -2285,12 +2294,16 @@ export class FileImportTimeoutError extends Error {
 }
 
 /** Rejects after `ms`; the underlying request is left to finish on its own. */
-function withFileImportTimeout<T>(request: Promise<T>, ms = FILE_IMPORT_TIMEOUT_MS): Promise<T> {
+function withRequestTimeout<T>(request: Promise<T>, ms: number, error: Error): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new FileImportTimeoutError()), ms)
+    timer = setTimeout(() => reject(error), ms)
   })
   return Promise.race([request, timeout]).finally(() => clearTimeout(timer))
+}
+
+function withFileImportTimeout<T>(request: Promise<T>): Promise<T> {
+  return withRequestTimeout(request, FILE_IMPORT_TIMEOUT_MS, new FileImportTimeoutError())
 }
 
 /** A refusal the server made in full: its batch transaction did not commit, and resending
@@ -2478,6 +2491,8 @@ interface EtebaseActions {
       onRefused?: (reason: CreateItemRefusal) => void
       /** Called once when the create was queued for replay instead of created now. The call still resolves null. */
       onQueued?: () => void
+      /** New Contact only. Holds the exact prepared item when a send may have committed. */
+      contactAttempt?: ContactCreateAttempt
     },
   ) => Promise<string | null>
 
@@ -4065,51 +4080,77 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     const { account, collections, accountFingerprint } = get()
     const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
     if (!offlineQueueGuard) return null
-    const collection = resolveCollection(collections, type, collectionUid)
+    const contactAttempt = options?.contactAttempt
+    const retry = contactAttempt?.unconfirmed
+    const collection = resolveCollection(collections, type, retry?.collectionUid ?? collectionUid)
     if (!collection) {
       logger.warn(`[etebase-store] Cannot create item: no ${type} collection`)
       return null
     }
+    if (contactAttempt && !canWriteCollection(collection)) return null
 
+    const queueCreate = async () => {
+      const queueTempId = tempId ?? `pending-${Date.now()}`
+      try {
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        await enqueue({ type: 'create', collectionType: type, collectionUid: collection.uid, content, tempId: queueTempId }, offlineQueueGuard)
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        logger.warn(`[etebase-store] Offline — queued create for ${type} (tempId: ${queueTempId})`)
+        options?.onQueued?.()
+      } catch (queueErr) {
+        if (!isCurrentAccountEpoch(accountEpoch) || queueErr instanceof AccountBoundaryChangedError) return null
+        console.error('[etebase-store] Failed to enqueue create', getSafeErrorDetails(queueErr))
+        if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)} for offline sync. Please try again.`)
+        options?.onRefused?.(queueErr instanceof Error && queueErr.name === 'OfflineQueueRefusedError' ? 'queue-refused' : 'failed')
+      }
+      return null
+    }
+
+    let dispatched = retry
     try {
+      if (contactAttempt && !navigator.onLine) return retry ? null : queueCreate()
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
-      const item = await core.createItem(account, collection, content, meta)
+      let item: PreparedItem
+      if (contactAttempt) {
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        const manager = account.getCollectionManager().getItemManager(collection)
+        item = retry?.item ?? await core.prepareItem(manager, content, meta)
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        if (!navigator.onLine) return retry ? null : queueCreate()
+        dispatched = { item, collectionUid: collection.uid }
+        // A late send can acknowledge this revision, but cannot overwrite a newer one.
+        await withRequestTimeout(manager.transaction([item]), CONTACT_CREATE_TIMEOUT_MS, new Error('Contact create timed out'))
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+      } else {
+        item = await core.createItem(account, collection, content, meta)
+      }
       assertCurrentAccountEpoch(accountEpoch)
-      // Cache the item for future update/delete
-      const itemCache = new Map(get().itemCache)
-      const itemTypeMap = new Map(get().itemTypeMap)
-      const itemCollectionMap = new Map(get().itemCollectionMap)
-      itemCache.set(item.uid, item)
-      itemTypeMap.set(item.uid, type)
-      itemCollectionMap.set(item.uid, collection.uid)
-      set({ itemCache, itemTypeMap, itemCollectionMap })
+      // Sync may have seen an unconfirmed contact before the retry settled.
+      if (!contactAttempt || !get().itemCache.has(item.uid)) {
+        const itemCache = new Map(get().itemCache)
+        const itemTypeMap = new Map(get().itemTypeMap)
+        const itemCollectionMap = new Map(get().itemCollectionMap)
+        itemCache.set(item.uid, item)
+        itemTypeMap.set(item.uid, type)
+        itemCollectionMap.set(item.uid, collection.uid)
+        set({ itemCache, itemTypeMap, itemCollectionMap })
+      }
       // The committed SDK object, still under the account the item was created in.
       assertCurrentAccountEpoch(accountEpoch)
       onCommitted?.(item)
       return item.uid
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return null
-      if (isOfflineError(err)) {
-        const queueTempId = tempId ?? `pending-${Date.now()}`
-        try {
-          assertOfflineQueueAccountGuard(offlineQueueGuard, get())
-          await enqueue({ type: 'create', collectionType: type, collectionUid: collection.uid, content, tempId: queueTempId }, offlineQueueGuard)
-          assertOfflineQueueAccountGuard(offlineQueueGuard, get())
-          logger.warn(`[etebase-store] Offline — queued create for ${type} (tempId: ${queueTempId})`)
-          options?.onQueued?.()
-        } catch (queueErr) {
-          if (!isCurrentAccountEpoch(accountEpoch) || queueErr instanceof AccountBoundaryChangedError) return null
-          console.error('[etebase-store] Failed to enqueue create', getSafeErrorDetails(queueErr))
-          if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)} for offline sync. Please try again.`)
-          // The queue names its refusal by class name; this file does not import the class.
-          options?.onRefused?.(queueErr instanceof Error && queueErr.name === 'OfflineQueueRefusedError' ? 'queue-refused' : 'failed')
-        }
-      } else {
-        console.error(`[etebase-store] Failed to create ${type} item`, getSafeErrorDetails(err))
-        if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)}. Please try again.`)
-        options?.onRefused?.('failed')
+      if (contactAttempt && dispatched && (retry || !isDefinitiveRefusal(err))) {
+        contactAttempt.unconfirmed = dispatched
+        logger.warn('[etebase-store] Contact create unconfirmed', getSafeErrorDetails(err))
+        return null
       }
+      if ((!contactAttempt || !dispatched) && isOfflineError(err)) return queueCreate()
+      console.error(`[etebase-store] Failed to create ${type} item`, getSafeErrorDetails(err))
+      if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)}. Please try again.`)
+      options?.onRefused?.('failed')
       return null
     }
   },
