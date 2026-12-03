@@ -1,7 +1,6 @@
 import { create } from 'zustand'
 
 const STORAGE_KEY = 'silentsuite-experimental-v1'
-const BIRTHDAYS_STORAGE_KEY = 'silentsuite-experimental-birthdays-v1'
 const PLANNING_STORAGE_KEY = 'silentsuite-experimental-planning-v1'
 const PLANNING_DISPOSITION_STORAGE_KEY = 'silentsuite-experimental-planning-disposition-v1'
 
@@ -30,8 +29,6 @@ interface ExperimentalState {
   hydrated: boolean
   /** Public-key fingerprints only: never email addresses, credentials or note content. */
   notesAccounts: string[]
-  /** Public-key fingerprints only, kept under its own key so the Notes format is untouched. */
-  birthdayAccounts: string[]
   /** Public-key fingerprints only. */
   planningAccounts: string[]
   /** Per account fingerprint; a missing entry means 'label'. */
@@ -42,7 +39,6 @@ interface ExperimentalState {
   contactsMapModes: Record<string, StoredContactsMapMode>
   hydrate: () => void
   setNotesEnabled: (accountFingerprint: string, enabled: boolean) => void
-  setBirthdaysEnabled: (accountFingerprint: string, enabled: boolean) => void
   setPlanningEnabled: (accountFingerprint: string, enabled: boolean) => void
   setPlanningDisposition: (accountFingerprint: string, disposition: PlanningDisposition) => void
   setPlanningDuration: (accountFingerprint: string, minutes: number) => void
@@ -130,7 +126,6 @@ function updateAccounts(current: string[], accountFingerprint: string, enabled: 
 export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
   hydrated: false,
   notesAccounts: [],
-  birthdayAccounts: [],
   planningAccounts: [],
   planningDispositions: {},
   planningDurations: {},
@@ -140,7 +135,6 @@ export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
     set({
       hydrated: true,
       notesAccounts: readAccounts(STORAGE_KEY),
-      birthdayAccounts: readAccounts(BIRTHDAYS_STORAGE_KEY),
       planningAccounts: readAccounts(PLANNING_STORAGE_KEY),
       planningDispositions: readDispositions(),
       planningDurations: readDurations(),
@@ -169,12 +163,6 @@ export const useExperimentalStore = create<ExperimentalState>((set, get) => ({
     // Persist first: a storage failure is reported by Settings, not a false success.
     localStorage.setItem(STORAGE_KEY, JSON.stringify(notesAccounts))
     set({ notesAccounts })
-  },
-  setBirthdaysEnabled: (accountFingerprint, enabled) => {
-    if (!accountFingerprint || !get().hydrated) return
-    const birthdayAccounts = updateAccounts(get().birthdayAccounts, accountFingerprint, enabled)
-    localStorage.setItem(BIRTHDAYS_STORAGE_KEY, JSON.stringify(birthdayAccounts))
-    set({ birthdayAccounts })
   },
   setPlanningEnabled: (accountFingerprint, enabled) => {
     if (!accountFingerprint || !get().hydrated) return
@@ -215,12 +203,4 @@ export function planningDurationFor(state: Pick<ExperimentalState, 'planningDura
 
 export function planningDispositionFor(state: Pick<ExperimentalState, 'planningDispositions'>, accountFingerprint: string | null | undefined): PlanningDisposition {
   return (accountFingerprint && state.planningDispositions[accountFingerprint]) || 'label'
-}
-
-/** Synchronous check for non-React callers; reads storage first if needed. */
-export function isBirthdaysEnabledFor(accountFingerprint: string | null | undefined): boolean {
-  const store = useExperimentalStore.getState()
-  store.hydrate()
-  const { hydrated, birthdayAccounts } = useExperimentalStore.getState()
-  return hydrated && !!accountFingerprint && birthdayAccounts.includes(accountFingerprint)
 }

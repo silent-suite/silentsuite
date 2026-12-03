@@ -1,11 +1,12 @@
 import en from '../messages/en.json'
 import it from '../messages/it.json'
+import de from '../messages/de.json'
 import { DEFAULT_LOCALE, type AppLocale } from './locale'
 
 type Messages = Record<string, unknown>
 
 // Explicit catalogue map: the locale never becomes part of an import path.
-const catalogues: Record<AppLocale, Messages> = { en, it }
+const catalogues: Record<AppLocale, Messages> = { en, it, de }
 
 function isPlainObject(value: unknown): value is Messages {
   return value !== null && typeof value === 'object' && !Array.isArray(value)

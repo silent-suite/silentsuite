@@ -531,7 +531,13 @@ test('every allowlisted workflow is an unprivileged pull_request build or test',
     const secrets = [...text.matchAll(/secrets\.([A-Za-z0-9_]+)/g)].map(m => m[1]).filter(s => s !== 'GITHUB_TOKEN')
     assert.deepEqual(secrets, [], `${name} uses no repository secrets`)
   }
-  for (const excluded of ['preview-web.yml', 'commit-metadata.yml', 'ci-umbrel-candidate.yml', 'retry-ci.yml']) {
+  for (const excluded of ['commit-metadata.yml', 'ci-umbrel-candidate.yml', 'retry-ci.yml']) {
     assert.ok(!ALLOWED_WORKFLOWS.includes(`.github/workflows/${excluded}`), excluded)
   }
+})
+
+test('the web PR image build stays outside the retry allowlist', () => {
+  const imageWorkflow = 'preview-web.yml'
+  assert.match(read(imageWorkflow), /\n {2}pull_request:\n {4}branches: \[main\]\n/)
+  assert.ok(!ALLOWED_WORKFLOWS.includes(`.github/workflows/${imageWorkflow}`))
 })

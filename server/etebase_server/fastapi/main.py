@@ -11,6 +11,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from etebase_server.outbound_caldav.boundary import ShareBoundary
+from etebase_server.outbound_caldav.config import enabled_origin
+
 from .exceptions import CustomHttpException
 from .msgpack import MsgpackResponse
 from .routers.authentication import authentication_router
@@ -58,6 +61,14 @@ def create_application(prefix="", middlewares=[]):
     )
     app.include_router(websocket_router, prefix=f"{BASE_PATH}/ws", tags=["websocket"])
 
+    owner_share_prefix = f"{BASE_PATH}/outbound-caldav"
+    if enabled_origin():
+        from etebase_server.outbound_caldav.dav import router as dav_router
+        from etebase_server.outbound_caldav.owner import router as share_owner_router
+
+        app.include_router(share_owner_router, prefix=owner_share_prefix)
+        app.include_router(dav_router)
+
     if settings.DEBUG:
         from .routers.test_reset_view import test_reset_view_router
 
@@ -65,7 +76,7 @@ def create_application(prefix="", middlewares=[]):
 
     cors_origins_env = os.environ.get(
         "CORS_ALLOWED_ORIGINS",
-        "https://app.silentsuite.io,https://previewapp.silentsuite.io,http://localhost:3000,http://localhost:3001,silentsuite-desktop://app",
+        "https://app.silentsuite.io,http://localhost:3000,http://localhost:3001,silentsuite-desktop://app",
     )
     cors_origins = [origin.strip() for origin in cors_origins_env.split(",") if origin.strip()]
 
@@ -78,6 +89,7 @@ def create_application(prefix="", middlewares=[]):
         expose_headers=["Retry-After"],
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.ALLOWED_HOSTS)
+    app.add_middleware(ShareBoundary, owner_prefix=owner_share_prefix)
 
     for middleware in middlewares:
         app.add_middleware(middleware)

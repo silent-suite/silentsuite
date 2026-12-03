@@ -11,7 +11,8 @@ import { useSyncStore } from '@/app/stores/use-sync-store'
 export function PartialLoadBanner() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
   const restoreBlocked = useEtebaseStore((s) => s.restoreBlocked)
-  const failedList = useEtebaseStore(s => ACTIVITY_DOMAINS.some(domain => s.domainLoadState[domain] === 'failed'))
+  const domainLoadState = useEtebaseStore(s => s.domainLoadState)
+  const failedDomains = ACTIVITY_DOMAINS.filter(domain => domainLoadState[domain] === 'failed')
   const partialLoad = useSyncStore((s) => s.partialLoad)
   const syncStatus = useSyncStore((s) => s.syncStatus)
   const simulateSyncCycle = useSyncStore((s) => s.simulateSyncCycle)
@@ -26,7 +27,7 @@ export function PartialLoadBanner() {
       <p className="min-w-0 flex-1 text-amber-800 dark:text-amber-100">
         Some of your data could not be loaded and is not shown right now. Your information is safe. Retry to load it again.
       </p>
-      {!isAndroidBundle && failedList && <ReportFailureLink reason="domain" />}
+      {!isAndroidBundle && failedDomains.length > 0 && <ReportFailureLink reason="domain" domains={failedDomains} />}
       <button
         type="button"
         onClick={() => simulateSyncCycle()}

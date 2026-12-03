@@ -138,7 +138,7 @@ function generation(data: WireMap, connectionId: string) {
 }
 
 /** A fold can split a UTF-8 character, so remove folds at the byte boundary. */
-function decodeUnfoldedCalendar(bytes: Uint8Array): string {
+export function decodeUnfoldedCalendar(bytes: Uint8Array): string {
   let unfolded: Uint8Array | undefined;
   let start = 0;
   let length = 0;

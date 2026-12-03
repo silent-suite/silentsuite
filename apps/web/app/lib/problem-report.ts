@@ -6,6 +6,7 @@
  * messages, URLs, hostnames or account data. Anything unmapped becomes "other".
  */
 
+import { buildWebSyncContext, type WebSyncContext } from './web-sync-context'
 import { APP_VERSION_RE, validActivityLog, type ActivityLog } from './activity-log'
 import { REPORT_RELAY_URL } from '@/app/lib/config'
 
@@ -22,6 +23,12 @@ export const DESCRIPTION_MAX_CHARS = 4000
 export const DESCRIPTION_MAX_BYTES = 16000
 export const CONTACT_MAX_CHARS = 254
 export const BODY_MAX_BYTES = 32768
+/**
+ * Sent as `description` when the user leaves it blank. The form treats the description as
+ * optional, but contract v1 and the relay require a non-empty one, so old and new relays
+ * accept the report unchanged. Fixed English text for the support inbox, never user data.
+ */
+export const NO_DESCRIPTION = '(No description provided)'
 
 export type ReportKind = 'problem' | 'feature'
 export type WebErrorCode =
@@ -63,6 +70,7 @@ export interface ProblemReportPayload {
   summary: string
   description: string
   contact_email?: string
+  sync_context?: WebSyncContext
   activity_log?: ActivityLog
   diagnostics?: WebDiagnostics
 }
@@ -257,18 +265,22 @@ export interface ReportInput {
   summary: string
   description: string
   contactEmail: string
+  syncContext?: WebSyncContext
   activityLog?: ActivityLog | null
   diagnostics: WebDiagnostics | null
 }
 
 export type BuildResult =
   | { ok: true; payload: ProblemReportPayload; body: string }
-  | { ok: false; errors: { summary?: TextProblem; description?: TextProblem; contactEmail?: 'invalid'; body?: 'too_long' } }
+  | { ok: false; errors: { summary?: TextProblem; description?: TextProblem; contactEmail?: 'invalid'; body?: 'too_long' }; payload?: ProblemReportPayload }
 
 export function buildProblemReport(input: ReportInput): BuildResult {
   const errors: Extract<BuildResult, { ok: false }>['errors'] = {}
   const summaryProblem = checkUserText(input.summary, SUMMARY_MAX_CHARS, SUMMARY_MAX_BYTES)
-  const descriptionProblem = checkUserText(input.description, DESCRIPTION_MAX_CHARS, DESCRIPTION_MAX_BYTES)
+  const descriptionBlank = normalizeUserText(input.description).trim().length === 0
+  const descriptionProblem = descriptionBlank
+    ? null
+    : checkUserText(input.description, DESCRIPTION_MAX_CHARS, DESCRIPTION_MAX_BYTES)
   const contactProblem = checkContactEmail(input.contactEmail)
   if (summaryProblem) errors.summary = summaryProblem
   if (descriptionProblem) errors.description = descriptionProblem
@@ -276,18 +288,20 @@ export function buildProblemReport(input: ReportInput): BuildResult {
   if (Object.keys(errors).length > 0) return { ok: false, errors }
 
   const contact = input.contactEmail
+  const syncContext = input.kind === 'problem' ? buildWebSyncContext(input.syncContext) : undefined
   const payload: ProblemReportPayload = {
     schema: 1,
     kind: input.kind,
     surface: 'web',
     summary: normalizeUserText(input.summary),
-    description: normalizeUserText(input.description),
+    description: descriptionBlank ? NO_DESCRIPTION : normalizeUserText(input.description),
+    ...(syncContext && { sync_context: syncContext }),
     ...(validActivityLog(input.activityLog) ? { activity_log: input.activityLog } : {}),
     ...(contact ? { contact_email: contact } : {}),
     ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
   }
   const body = JSON.stringify(payload)
-  if (utf8Bytes(body) > BODY_MAX_BYTES) return { ok: false, errors: { body: 'too_long' } }
+  if (utf8Bytes(body) > BODY_MAX_BYTES) return { ok: false, errors: { body: 'too_long' }, payload }
   return { ok: true, payload, body }
 }
 
@@ -304,6 +318,7 @@ export function formatReportText(payload: ProblemReportPayload): string {
   if (payload.contact_email) lines.push('', `Reply email: ${payload.contact_email}`)
   if (payload.diagnostics) lines.push('', 'Diagnostic info:', formatDiagnostics(payload.diagnostics))
   if (payload.activity_log) lines.push('', 'Recent activity log:', JSON.stringify(payload.activity_log, null, 2))
+  if (payload.sync_context) lines.push('', '--- Sync context ---', JSON.stringify(payload.sync_context, null, 2))
   return lines.join('\n')
 }
 

@@ -123,9 +123,9 @@ export function Header() {
 
       <div className="flex items-center gap-1">
         <SyncIndicator />
-        <div className="hidden sm:flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-1">
-          <Lock className="h-3 w-3 text-emerald-500" />
-          <span className="text-[10px] font-medium text-emerald-500">E2E Encrypted</span>
+        <div className="hidden sm:flex items-center gap-1 rounded-full bg-success-500/10 px-2 py-1">
+          <Lock className="h-3 w-3 text-success-500" />
+          <span className="text-[10px] font-medium text-success-500">E2E Encrypted</span>
         </div>
         <ThemeToggle />
 

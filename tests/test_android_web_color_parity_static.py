@@ -31,6 +31,16 @@ WEB_ROLE_VARIABLES = {
     "semantic_on_surface_variant": "muted",
     "semantic_outline": "border",
 }
+# Settings > Experimental > Appearance (web only, off by default) may restyle these roles,
+# but only at the top level of these exact blocks, which apply only when that choice is
+# stored on <html>. Android mirrors the default look: the canonical :root/.dark values
+# stay the contract, and any other declaration of a role still fails closed.
+WEB_OPT_IN_ROLE_OVERRIDES = {
+    ":root[data-accent]": {"--primary", "--primary-hover"},
+    ":root.dark[data-accent]": {"--primary", "--primary-hover"},
+    ':root:not(.dark)[data-contrast="more"]': {"--foreground", "--muted", "--border"},
+    ':root.dark[data-contrast="more"]': {"--foreground", "--muted", "--border"},
+}
 STATE_ROLES = {
     "semantic_on_primary": ("#0A1018", "#0A1018"),
     "semantic_success": ("#047857", "#34D399"),
@@ -154,7 +164,7 @@ def java_method_body(text: str, signature: str) -> str:
 
 def xml_files() -> list[Path]:
     files = sorted(RES.rglob("*.xml"))
-    assert len(files) == 212, f"expected 212 Android resource XML files, found {len(files)}"
+    assert len(files) == 214, f"expected 214 Android resource XML files, found {len(files)}"
     assert {
         "drawable/ic_dashboard_dismiss.xml", "layout/dialog_task_reminder_dismiss.xml",
         # AppTheme's text colour state lists (disabled rows at 38%).
@@ -184,6 +194,8 @@ def xml_files() -> list[Path]:
         "layout/widget_agenda.xml", "layout/widget_agenda_day.xml",
         "layout/widget_agenda_event.xml", "layout/widget_agenda_message.xml",
         "layout/widget_agenda_preview.xml", "xml/widget_agenda_info.xml",
+        # German string resources; they hold no colors but stay in the scan.
+        "values-de/strings.xml", "values-de/plurals.xml",
     } <= {
         path.relative_to(RES).as_posix() for path in files
     }
@@ -536,17 +548,22 @@ def web_role_variable_values(css: str) -> tuple[dict[str, str], dict[str, str]]:
     dark = canonical_dict(dark_block)
 
     monitored_counts: dict[str, int] = {}
+    opt_in_counts: dict[tuple[str, str], int] = {}
 
-    def walk(block: str) -> None:
+    def walk(block: str, opt_in: set[str] | None = None, selector: str = "") -> None:
         declarations, nested_blocks = _parse_body(block)
         for name, _value in declarations:
-            if name in monitored:
+            if opt_in is not None and name in opt_in:
+                opt_in_counts[(selector, name)] = opt_in_counts.get((selector, name), 0) + 1
+            elif name in monitored:
                 monitored_counts[name] = monitored_counts.get(name, 0) + 1
         for _selector, nested_body in nested_blocks:
             walk(nested_body)
 
-    for _selector, body in top_level_blocks:
-        walk(body)
+    for selector, body in top_level_blocks:
+        walk(body, WEB_OPT_IN_ROLE_OVERRIDES.get(selector), selector)
+
+    assert all(count == 1 for count in opt_in_counts.values()), opt_in_counts
 
     for name in monitored:
         assert monitored_counts.get(name) == 2, (name, monitored_counts.get(name))
@@ -609,6 +626,12 @@ def test_web_role_parser_accepts_formatting_but_rejects_effective_overrides():
         "html:root { --background: 0 0 0\\7d; }",
         "html:root { & { -\\-background: 0 0 0; } }",
         "@media (prefers-color-scheme: dark) { html:root { --background: 0 0 0; } }",
+        ":root[data-accent] { --background: 0 0 0; }",
+        ':root.dark[data-contrast="more"] { --primary: 0 0 0; }',
+        ":root[data-accent], html { --primary: 0 0 0; }",
+        ":root[data-accent] { & { --primary: 0 0 0; } }",
+        ":root[data-accent] { --primary: 0 0 0; }",
+        ":root[data-accen\\74] { --primary: 0 0 0; }",
     )
     for override in overrides:
         try:
@@ -984,13 +1007,22 @@ def test_immutable_assets_and_runtime_ledger_ownership_are_exact():
     for relative, expected in IMMUTABLE_HASHES.items():
         assert sha256((RES / relative).read_bytes()).hexdigest() == expected
     ledger = json.loads(source("android/scripts/focused-runtime-ledger-v1.json"))
-    methods = ledger["tests"] if "tests" in ledger else ledger
-    rendered = json.dumps(methods)
-    for method in ("dayNightRolesRecreateDeterministically", "systemBarProtectionMatchesApiAndInsets", "repeatedInsetDispatchIsIdempotentAndDoesNotMoveContent"):
-        assert method in rendered
+    color_class = "io.silentsuite.sync.ui.ColorParityRuntimeTest"
+    assert sorted(ledger["classes"][color_class]) == [
+        "dayNightRolesRecreateDeterministically",
+        "repeatedInsetDispatchIsIdempotentAndDoesNotMoveContent",
+        "systemBarProtectionMatchesApiAndInsets",
+    ]
+    assert [shard for shard, owners in ledger["shards"].items()
+            if shard.startswith("36:") and color_class in owners] == ["36:status-routes"]
     runner = source("android/scripts/run-focused-runtime-tests.sh")
-    for count in ("293", '"29:account-dashboard": 38', "162", "71"):
-        assert count in runner
+    assert '"29:account-dashboard": 39,' in runner
+    inventory = ledger["classes"]
+    total = sum(len(methods) for methods in inventory.values())
+    assert f'"35:all": {total},' in runner
+    for shard in ("36:status-routes", "36:sibling-routes"):
+        count = sum(len(inventory[owner]) for owner in ledger["shards"][shard])
+        assert f'"{shard}": {count},' in runner
 
 
 def test_credential_free_evidence_and_runtime_routes_are_explicit():
@@ -1114,7 +1146,7 @@ def test_credential_free_evidence_and_runtime_routes_are_explicit():
     assert all(step.get("name") != "Configure required system navigation mode" for step in focused_job["steps"])
     assert "expected_sizes={'29:mixed':1,'29:account-dashboard':39,'29:first-run-setup':20,'29:status-routes':134,'29:sibling-routes':48,'35:all':242,'36:account-dashboard':33,'36:first-run-setup':20,'36:launcher-recovery':7,'36:sibling-routes':48,'36:status-routes':134}" in workflow
     runner_source = source("android/scripts/run-focused-runtime-tests.sh")
-    assert '"29:account-dashboard": 38' in runner_source
+    assert '"29:account-dashboard": 39' in runner_source
 
 
 def test_app_ui_avoids_deprecated_edge_to_edge_window_apis():

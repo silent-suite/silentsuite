@@ -142,7 +142,12 @@ async function readRemotePreferenceItems(accountEpoch: number, generation: numbe
   const collections = await listPreferencesCollections(accountEpoch, generation)
   assertCurrentOperation(accountEpoch, generation)
   if (collections.length === 0) return []
-  return useEtebaseStore.getState().refreshCollection('preferences')
+  const items = await useEtebaseStore.getState().refreshCollection('preferences')
+  assertCurrentOperation(accountEpoch, generation)
+  if (useEtebaseStore.getState().domainLoadState.preferences === 'failed') {
+    throw new Error('Remote preferences could not be read')
+  }
+  return items
 }
 
 export const usePreferencesSyncStore = create<PreferencesSyncState & PreferencesSyncActions>((set, get) => ({

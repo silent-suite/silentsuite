@@ -226,6 +226,23 @@ class FakeEtebaseServer(val baseUrl: String = "https://etebase-fake.invalid/") :
         store(collectionIn, hiddenFromIncremental)
     }
 
+    /** The three encrypted bodies accepted by the existing-install fixture, in original write order. */
+    fun snapshotDiscoveryFixture(personalUid: String, linkedUid: String): ByteArray = synchronized(lock) {
+        val personal = collections.getValue(personalUid)
+        TestMsgPack.encode(listOf(personal.body, personal.items.values.single().body, collections.getValue(linkedUid).body))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun restoreDiscoveryFixture(bytes: ByteArray) = synchronized(lock) {
+        check(collections.isEmpty() && counter == 0L)
+        val bodies = TestMsgPack.decode(bytes) as List<Map<String, Any?>>
+        check(bodies.size == 3)
+        val (personal, event, linked) = bodies
+        store(personal, hiddenFromIncremental = false)
+        check(upload(collections.values.single(), mapOf("items" to listOf(event)), validateEtag = false).first == 200)
+        store(linked, hiddenFromIncremental = false)
+    }
+
     /**
      * As if an invitation to [uid] was just accepted: the collection changes now, but a listing that
      * starts from an earlier cursor does not show it, only one from scratch does. This is the case
@@ -343,13 +360,16 @@ class FakeEtebaseServer(val baseUrl: String = "https://etebase-fake.invalid/") :
                 ),
             ))
         }
+        method == "GET" && path == "invitation/outgoing/" ->
+            200 to TestMsgPack.encode(linkedMapOf("data" to emptyList<Any>(), "iterator" to null, "done" to true))
         method == "POST" && path == "collection/" -> {
             store(TestMsgPack.decode(body!!) as Map<String, Any?>, hiddenFromIncremental = false)
             201 to ByteArray(0)
         }
         method == "POST" && path == "collection/list_multi/" -> {
             val stoken = url.queryParameter("stoken")
-            val page = listCollections(stoken)
+            val types = (TestMsgPack.decode(body!!) as Map<*, *>)["collectionTypes"] as List<*>
+            val page = listCollections(stoken, types)
             stalledCollectionList?.let { stalled("collections", it, page, stoken ?: "f0") } ?: (200 to TestMsgPack.encode(page))
         }
         method == "POST" && ITEM_UPLOAD.matches(path) -> {
@@ -524,10 +544,14 @@ class FakeEtebaseServer(val baseUrl: String = "https://etebase-fake.invalid/") :
      * listing from an earlier "s" cursor leaves out.
      */
     @Suppress("UNCHECKED_CAST")
-    private fun listCollections(stoken: String?): Map<String, Any?> {
+    private fun listCollections(stoken: String?, types: List<*>): Map<String, Any?> {
         val fromScratch = stoken == null || stoken.startsWith("f")
         val since = stoken?.drop(1)?.toLongOrNull()
         val changed = collections.values
+            .filter { stored ->
+                val type = stored.body["collectionType"] as? ByteArray
+                type == null || types.any { it is ByteArray && it.contentEquals(type) }
+            }
             .filter { it.removedAt == null && (since == null || it.changedAt > since) && (fromScratch || !it.hiddenFromIncremental) }
             .sortedBy { it.changedAt }
         val page = changed.take(collectionPageSize)

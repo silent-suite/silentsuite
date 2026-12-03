@@ -192,11 +192,11 @@ export function OnboardingChecklist() {
               >
                 <div className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
                   item.completed
-                    ? 'bg-emerald-500/20'
+                    ? 'bg-success-500/20'
                     : 'bg-[rgb(var(--background))]'
                 }`}>
                   {item.completed ? (
-                    <Check className="h-3 w-3 text-emerald-500" />
+                    <Check className="h-3 w-3 text-success-500" />
                   ) : (
                     <Icon className="h-3 w-3 text-[rgb(var(--muted))]" />
                   )}

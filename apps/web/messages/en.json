@@ -35,7 +35,7 @@
   "SettingsSecurity": {
     "AccountFingerprint": {
       "title": "Account fingerprint",
-      "description": "Compare this fingerprint with Android and the bridge to confirm they are connected to the same encrypted account. It is not a recovery secret. People you share with should compare this fingerprint with you over a separate channel, such as in person or on a call.",
+      "description": "Compare this fingerprint with Android and the bridge to confirm they are connected to the same encrypted account. It is not a recovery secret. People you share with should compare this fingerprint with you over a separate channel, such as in person or through a secure channel.",
       "hidden": "Hidden until revealed",
       "unavailable": "Fingerprint unavailable. Make sure sync has finished initializing, then try again.",
       "reveal": "Reveal fingerprint",
@@ -132,7 +132,7 @@
     "delete": "Delete",
     "deleteNote": "Delete note",
     "deleteConfirmTitle": "Delete note?",
-    "deleteConfirmMessage": "\"{title}\" will be permanently deleted. This cannot be undone.",
+    "deleteConfirmMessage": "\"{title}\" will be deleted. This cannot be undone. The server keeps the note and its earlier versions, encrypted.",
     "notebooks": "Notebooks",
     "notebook": "notebook",
     "addNotebook": "Add notebook",
@@ -185,7 +185,7 @@
     "noNotesInNotebookDescription": "New notes go here while this notebook is selected.",
     "moveFailed": "Could not move note",
     "deleteNotebookTitle": "Delete notebook?",
-    "deleteNotebookMessage": "{count, plural, =0 {\"{name}\" is empty and will be permanently deleted.} one {\"{name}\" and the # note in it will be permanently deleted.} other {\"{name}\" and the # notes in it will be permanently deleted.}} This cannot be undone.",
+    "deleteNotebookMessage": "{count, plural, =0 {\"{name}\" is empty and will be deleted.} one {\"{name}\" and the # note in it will be deleted.} other {\"{name}\" and the # notes in it will be deleted.}} This cannot be undone. {count, plural, =0 {The server keeps the notebook, encrypted.} other {The server keeps the notebook and its notes, encrypted.}}",
     "deleteNotebookUnsaved": "Notebook not deleted: a note in it has changes that are not on the server yet, such as a note marked Not saved. Nothing was deleted.",
     "deleteNotebookChanged": "Notebook not deleted: this browser could not confirm that it shows everything in it. Nothing was deleted.",
     "experimentalWebOnly": "Experimental",
@@ -213,10 +213,27 @@
       "title": "Language",
       "description": "Most of the app is still in English. Italian covers only some screens for now. This choice applies to this browser only and is not synced to your account or other devices.",
       "partialTag": "(partial, experimental)"
-    }
+    },
+      "Appearance": {
+        "title": "Appearance",
+        "description": "Changes how the app looks in this browser only. Your choices are not synced to your account or other devices, and they work with Light, Dark and System. Event and calendar colours and status colours such as synced, warning and error keep their meaning.",
+        "contrastLabel": "Increase contrast",
+        "contrastDescription": "Stronger text, borders and focus outlines.",
+        "accentLabel": "Accent colour",
+        "accents": {
+          "emerald": "Emerald (original)",
+          "cyan": "Cyan",
+          "blue": "Blue",
+          "violet": "Violet",
+          "pink": "Pink",
+          "graphite": "Graphite"
+        },
+        "saveError": "Could not save this setting. Check that browser storage is available and try again."
+      }
   },
   "SettingsReport": {
-    "sendReport": "Send a report",
+    "sendReport": "Report this failure",
+    "unsupportedActivity": "This service rejected the report format. To send without sync details, untick the activity log and press Send. You can also copy or email the full report.",
     "summarySync": "Sync keeps failing",
     "summaryDomain": "Some lists could not be loaded",
     "includeActivity": "Include recent activity log ({count, plural, one {# entry} other {# entries}})",
@@ -234,7 +251,7 @@
     "kindProblem": "Problem",
     "kindFeature": "Feature request",
     "summaryLabel": "Summary",
-    "descriptionLabel": "Description",
+    "descriptionLabel": "Description (optional)",
     "counter": "{count} / {max}",
     "emailLabel": "Reply email (optional)",
     "emailHint": "Only if you want an answer.",

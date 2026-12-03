@@ -17,6 +17,7 @@ import {
   releaseContactOwnerWhenSettled,
   setContactFieldDraft,
   useContactStore,
+  type CreateContactResult,
 } from '@/app/stores/use-contact-store'
 import { useContactListStore } from '@/app/stores/use-contact-list-store'
 import { useLinkedItemSelection } from '@/app/hooks/use-linked-item-selection'
@@ -31,6 +32,7 @@ import { useDomainInitializing } from '@/app/hooks/use-domain-initializing'
 import { isSnapshotApplied, useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
+import { showSuccessToast } from '@/app/stores/use-toast-store'
 import { ContactsEmptyState, SearchEmptyState, ContactDetailEmptyState } from '@/app/components/empty-state'
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
 import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
@@ -61,7 +63,7 @@ function nameColor(name: string): string {
     hash = name.charCodeAt(i) + ((hash << 5) - hash)
   }
   const colors = [
-    'bg-emerald-600', 'bg-blue-600', 'bg-purple-600', 'bg-pink-600',
+    'bg-[#059669]', 'bg-blue-600', 'bg-purple-600', 'bg-pink-600',
     'bg-amber-600', 'bg-cyan-600', 'bg-rose-600', 'bg-indigo-600',
   ]
   return colors[Math.abs(hash) % colors.length]!
@@ -76,7 +78,7 @@ function sortContacts(contacts: Contact[]): Contact[] {
     const display = c.displayName.trim()
     return [family || given || display, family ? given : '', display]
   }
-  const compare = (x: string, y: string) => x.localeCompare(y, undefined, { sensitivity: 'base' })
+  const compare = new Intl.Collator(undefined, { sensitivity: 'base' }).compare
   return [...contacts].sort((a, b) => {
     const ka = keys(a)
     const kb = keys(b)
@@ -289,9 +291,11 @@ function TypeSelector({
 // ── ContactForm (New Contact modal) ──
 
 function ContactForm({
+  accountEpoch,
   onClose,
   onSaved,
 }: {
+  accountEpoch: number
   onClose: () => void
   onSaved: (id: string) => void
 }) {
@@ -301,20 +305,34 @@ function ContactForm({
   const activeListId = useContactListStore((s) => s.activeListId)
   const photoInputRef = useRef<HTMLInputElement>(null)
   const modalRef = useRef<HTMLDivElement>(null)
+  const mounted = useRef(false)
+  const submitting = useRef(false)
+  const retrySave = useRef<(() => Promise<CreateContactResult>) | null>(null)
   const [nameError, setNameError] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [saveProblem, setSaveProblem] = useState<'rejected' | 'uncertain' | null>(null)
+  const fieldsLocked = saving || saveProblem === 'uncertain'
   const t = useTranslations('Labels')
 
   // Focus trap: keep Tab cycling within the modal
   useFocusTrap(modalRef)
 
-  // Close on Escape key
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  const close = useCallback(() => {
+    if (!submitting.current) onClose()
+  }, [onClose])
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') close()
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [onClose])
+  }, [close])
 
   // Only address books the account may write to are offered, and the default is one of them.
   const writableLists = useMemo(() => contactLists.filter(canWriteCollection), [contactLists])
@@ -325,9 +343,9 @@ function ContactForm({
   const canWrite = canWriteAccount && listWritable
 
   useEffect(() => {
-    if (!defaultListId || writableLists.some((list) => list.id === selectedListId)) return
+    if (saving || saveProblem || !defaultListId || writableLists.some((list) => list.id === selectedListId)) return
     setSelectedListId(defaultListId)
-  }, [writableLists, defaultListId, selectedListId])
+  }, [saving, saveProblem, writableLists, defaultListId, selectedListId])
   const [given, setGiven] = useState('')
   const [family, setFamily] = useState('')
   const [prefix, setPrefix] = useState('')
@@ -351,24 +369,24 @@ function ContactForm({
     if (!file) return
     try {
       const dataUrl = await processContactPhoto(file)
-      setPhotoUrl(dataUrl)
+      if (mounted.current && isCurrentAccountEpoch(accountEpoch) && !submitting.current && !retrySave.current) setPhotoUrl(dataUrl)
     } catch (err) {
       console.error('[contacts] Failed to process photo', getSafeErrorDetails(err))
     }
     // Reset so the same file can be re-selected
     e.target.value = ''
-  }, [])
+  }, [accountEpoch])
 
-  const handleSubmit = useCallback(
-    async (e: React.FormEvent) => {
-      e.preventDefault()
-      if (!canWrite) return
-      const displayName = [given, family].filter(Boolean).join(' ') || 'Unnamed Contact'
-      let contact
-      try {
-        // Published only once its item is committed, in the account it was created in.
-        contact = await createContact({
-        displayName,
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    const ownsForm = () => mounted.current && isCurrentAccountEpoch(accountEpoch)
+    if (!ownsForm() || submitting.current || !canWrite || (!given.trim() && !family.trim())) return
+    submitting.current = true
+    setSaving(true)
+    let accepted = false
+    try {
+      const result = await (retrySave.current ? retrySave.current() : createContact({
+        displayName: [given, family].filter(Boolean).join(' ') || 'Unnamed Contact',
         name: { prefix, given, family, suffix },
         phones: phones.filter((p) => p.value.trim()),
         emails: emails.filter((em) => em.value.trim()),
@@ -380,15 +398,28 @@ function ContactForm({
         photoUrl,
         categories,
         listId: selectedListId,
-        })
-      } catch {
-        // Nothing was published; the store already reported the failure.
-        return
+      }))
+      if (!ownsForm()) return
+      if (result.kind === 'saved') {
+        accepted = true
+        onSaved(result.contact.id)
+      } else if (result.kind === 'queued') {
+        accepted = true
+        onClose()
+        showSuccessToast('Contact queued for sync. It will appear after it syncs.')
+      } else {
+        retrySave.current = result.kind === 'uncertain' ? result.retry : null
+        setSaveProblem(result.kind)
       }
-      onSaved(contact.id)
-    },
-    [canWrite, given, family, prefix, suffix, phones, emails, addresses, organization, title, birthday, notes, photoUrl, categories, selectedListId, createContact, onSaved],
-  )
+    } catch {
+      if (ownsForm() && !accepted) setSaveProblem(retrySave.current ? 'uncertain' : 'rejected')
+    } finally {
+      if (!accepted) {
+        submitting.current = false
+        if (ownsForm()) setSaving(false)
+      }
+    }
+  }
 
   // Validate name on blur — show error if both given and family are empty
   const handleNameBlur = useCallback(() => {
@@ -409,24 +440,25 @@ function ContactForm({
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-start md:p-4 md:pt-16">
       {/* Backdrop */}
-      <div className="fixed inset-0" aria-hidden="true" onClick={onClose} />
+      <div className="fixed inset-0" aria-hidden="true" onClick={close} />
       <div ref={modalRef} role="dialog" aria-modal="true" aria-label="New Contact" className="relative w-full max-h-[92vh] overflow-y-auto rounded-t-2xl border-t border-[rgb(var(--border))] bg-[rgb(var(--background))] px-4 pb-8 pt-3 shadow-2xl md:max-w-lg md:rounded-xl md:border md:p-6">
         {/* Drag indicator (mobile) */}
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[rgb(var(--border))] md:hidden" />
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-lg font-semibold text-[rgb(var(--foreground))]">New Contact</h3>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors" aria-label="Close">
+          <button type="button" onClick={close} disabled={saving} className="rounded-lg p-2 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors" aria-label="Close">
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} aria-busy={saving} className="space-y-4">
           {/* Avatar / Photo */}
-          <input type="file" ref={photoInputRef} accept="image/*" onChange={handlePhotoChange} className="hidden" />
+          <input type="file" ref={photoInputRef} accept="image/*" onChange={handlePhotoChange} disabled={fieldsLocked} className="hidden" />
           <div className="flex justify-center pb-2">
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
+              disabled={fieldsLocked}
               className="group relative flex h-20 w-20 items-center justify-center rounded-full bg-emerald-700 text-2xl font-semibold text-white transition-opacity"
               aria-label="Add photo"
             >
@@ -449,7 +481,7 @@ function ContactForm({
           </div>
 
           {/* Name */}
-          <fieldset className="space-y-2">
+          <fieldset disabled={fieldsLocked} className="space-y-2">
             <legend className="text-xs font-medium uppercase tracking-wide text-[rgb(var(--muted))]">Name</legend>
             <div>
               <input
@@ -489,7 +521,7 @@ function ContactForm({
           </fieldset>
 
           {/* Phones */}
-          <fieldset className="space-y-2">
+          <fieldset disabled={fieldsLocked} className="space-y-2">
             <legend className="text-xs font-medium uppercase tracking-wide text-[rgb(var(--muted))]">Phone</legend>
             {phones.map((p, i) => (
               <div key={i} className="flex gap-2">
@@ -502,13 +534,13 @@ function ContactForm({
                 )}
               </div>
             ))}
-            <button type="button" onClick={() => setPhones([...phones, { type: 'cell', value: '' }])} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={() => setPhones([...phones, { type: 'cell', value: '' }])} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add phone
             </button>
           </fieldset>
 
           {/* Emails */}
-          <fieldset className="space-y-2">
+          <fieldset disabled={fieldsLocked} className="space-y-2">
             <legend className="text-xs font-medium uppercase tracking-wide text-[rgb(var(--muted))]">Email</legend>
             {emails.map((em, i) => (
               <div key={i} className="flex gap-2">
@@ -521,13 +553,13 @@ function ContactForm({
                 )}
               </div>
             ))}
-            <button type="button" onClick={() => setEmails([...emails, { type: 'home', value: '' }])} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={() => setEmails([...emails, { type: 'home', value: '' }])} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add email
             </button>
           </fieldset>
 
           {/* Addresses */}
-          <fieldset className="space-y-2">
+          <fieldset disabled={fieldsLocked} className="space-y-2">
             <legend className="text-xs font-medium uppercase tracking-wide text-[rgb(var(--muted))]">Address</legend>
             {addresses.map((a, i) => (
               <div key={i} className="space-y-1.5 rounded-md border border-[rgb(var(--border))] p-2">
@@ -548,20 +580,20 @@ function ContactForm({
                 </div>
               </div>
             ))}
-            <button type="button" onClick={() => setAddresses([...addresses, { type: 'home', street: '', city: '', state: '', postalCode: '', country: '' }])} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={() => setAddresses([...addresses, { type: 'home', street: '', city: '', state: '', postalCode: '', country: '' }])} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add address
             </button>
           </fieldset>
 
           {/* Organization & Title */}
-          <fieldset className="space-y-2">
+          <fieldset disabled={fieldsLocked} className="space-y-2">
             <legend className="text-xs font-medium uppercase tracking-wide text-[rgb(var(--muted))]">Work</legend>
             <input value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="Organization" className={INPUT_CLASS} />
             <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Job title" className={INPUT_CLASS} />
           </fieldset>
 
           {/* Address Book selector — colored pill buttons */}
-          <fieldset className="space-y-2">
+          <fieldset disabled={fieldsLocked} className="space-y-2">
             <legend className="text-xs font-medium uppercase tracking-wide text-[rgb(var(--muted))]">Address Book</legend>
             <div className="flex items-center gap-3">
               <BookUser className="h-4 w-4 shrink-0 text-[rgb(var(--muted))]" />
@@ -590,14 +622,14 @@ function ContactForm({
           </fieldset>
 
           {/* Birthday & Notes */}
-          <fieldset className="space-y-2">
+          <fieldset disabled={fieldsLocked} className="space-y-2">
             <legend className="text-xs font-medium uppercase tracking-wide text-[rgb(var(--muted))]">Personal</legend>
             <BirthdayInput value={birthday} onChange={setBirthday} onYearlessCleared={() => setBirthday('')} />
             <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes" aria-label="Notes" rows={3} className={`${INPUT_CLASS} resize-none`} />
           </fieldset>
 
           {/* Labels / categories */}
-          <fieldset className="space-y-2">
+          <fieldset disabled={fieldsLocked} className="space-y-2">
             <legend className="text-xs font-medium uppercase tracking-wide text-[rgb(var(--muted))]">{t('sectionTitle')}</legend>
             <LabelEditor
               labels={categories}
@@ -607,18 +639,24 @@ function ContactForm({
             />
           </fieldset>
 
-          {/* Actions */}
+          {saveProblem && (
+            <p role="alert" className="text-sm text-[rgb(var(--foreground))]">
+              {saveProblem === 'uncertain'
+                ? 'Couldn’t confirm the save. Retry uses the same details. If you close, check your address book before creating this contact again.'
+                : 'Contact not saved. Your draft is still here. Please try again.'}
+            </p>
+          )}
           <div className="flex gap-3 pt-4">
-            <button type="button" onClick={onClose} className="flex-1 rounded-lg border border-[rgb(var(--border))] px-4 py-2.5 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors md:flex-initial">
+            <button type="button" onClick={close} disabled={saving} className="flex-1 rounded-lg border border-[rgb(var(--border))] px-4 py-2.5 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors md:flex-initial">
               Cancel
             </button>
             <button
               type="submit"
-              disabled={(!given.trim() && !family.trim()) || !canWrite}
+              disabled={saving || (!given.trim() && !family.trim()) || !canWrite}
               className="flex-1 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors md:flex-initial"
               title={!canWriteAccount ? 'Subscription required' : !listWritable ? 'This address book is read-only' : undefined}
             >
-              Save Contact
+              {saving ? 'Saving…' : saveProblem === 'uncertain' ? 'Retry Save' : 'Save Contact'}
             </button>
           </div>
         </form>
@@ -1066,7 +1104,7 @@ function ContactDetail({
           <button
             type="button"
             onClick={onBack}
-            className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-emerald-300 md:hidden"
+            className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-[rgb(var(--accent-link-hover))] md:hidden"
           >
             <ArrowLeft className="h-4 w-4" />
             Back
@@ -1224,7 +1262,7 @@ function ContactDetail({
         <button
           type="button"
           onClick={onBack}
-          className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-emerald-300 md:hidden"
+          className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-[rgb(var(--accent-link-hover))] md:hidden"
         >
           <ArrowLeft className="h-4 w-4" />
           Back
@@ -1234,7 +1272,7 @@ function ContactDetail({
           <button
             type="button"
             onClick={() => setEditing(false)}
-            className="rounded-md px-3 py-1 text-xs font-medium text-emerald-400 hover:text-emerald-300 border border-emerald-500/30"
+            className="rounded-md px-3 py-1 text-xs font-medium text-emerald-400 hover:text-[rgb(var(--accent-link-hover))] border border-emerald-500/30"
           >
             Done
           </button>
@@ -1293,7 +1331,7 @@ function ContactDetail({
             </div>
           ))}
           {canWrite && (
-            <button type="button" onClick={handleAddPhone} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={handleAddPhone} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add phone
             </button>
           )}
@@ -1313,7 +1351,7 @@ function ContactDetail({
             </div>
           ))}
           {canWrite && (
-            <button type="button" onClick={handleAddEmail} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={handleAddEmail} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add email
             </button>
           )}
@@ -1343,7 +1381,7 @@ function ContactDetail({
             </div>
           ))}
           {canWrite && (
-            <button type="button" onClick={handleAddAddress} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={handleAddAddress} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add address
             </button>
           )}
@@ -1427,7 +1465,8 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
   const contactLists = useContactListStore((s) => s.lists)
   const setContactFavorite = useContactStore((s) => s.setContactFavorite)
   const canWriteContact = useContactStore((s) => s.canWriteContact)
-  const [showNewForm, setShowNewForm] = useState(false)
+  const [newFormEpoch, setNewFormEpoch] = useState<number | null>(null)
+  const openNewForm = () => setNewFormEpoch(getAccountEpoch())
   const [collectionSheetOpen, setCollectionSheetOpen] = useState(false)
   const [contactView, setContactView] = useState<'all' | 'favorites'>('all')
   // Experimental map (#50). An open map belongs to the account and setting it was opened under:
@@ -1501,7 +1540,7 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
           </button>
           <button
             type="button"
-            onClick={() => setShowNewForm(true)}
+            onClick={openNewForm}
             disabled={!canWrite}
             className={`flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 max-md:min-h-[44px] text-sm font-medium text-white transition-colors ${!canWrite ? 'opacity-50 cursor-not-allowed' : 'hover:bg-emerald-800'}`}
             title={!canWriteAccount ? 'Subscription required' : !hasWritableList ? 'This address book is read-only' : undefined}
@@ -1545,11 +1584,13 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
       )}
 
       {/* New Contact Form */}
-      {showNewForm && (
+      {newFormEpoch === getAccountEpoch() && (
         <ContactForm
-          onClose={() => setShowNewForm(false)}
+          key={newFormEpoch}
+          accountEpoch={newFormEpoch}
+          onClose={() => setNewFormEpoch(null)}
           onSaved={(id) => {
-            setShowNewForm(false)
+            setNewFormEpoch(null)
             setSelectedId(id)
           }}
         />
@@ -1559,7 +1600,7 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
       {isLoading ? (
         <ContactSkeleton />
       ) : isEmpty ? (
-        <ContactsEmptyState onAddContact={canWrite ? () => setShowNewForm(true) : undefined} />
+        <ContactsEmptyState onAddContact={canWrite ? openNewForm : undefined} />
       ) : isEmptyFavorites ? (
         <div className="flex flex-1 flex-col items-center justify-center text-center">
           <Star className="mb-3 h-10 w-10 text-[rgb(var(--muted))]" />

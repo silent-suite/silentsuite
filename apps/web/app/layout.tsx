@@ -6,6 +6,7 @@ import { DesktopLocaleProvider } from '@/app/providers/desktop-locale-provider'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { getLocale, getMessages } from 'next-intl/server'
 import { AuthProvider } from '@/app/providers/auth-provider'
+import { APPEARANCE_INIT_SCRIPT } from '@/app/lib/appearance'
 import './globals.css'
 
 const NextIntlClientProvider = isDesktopBundle ? DesktopLocaleProvider : WebLocaleProvider
@@ -48,6 +49,8 @@ export default async function RootLayout({
   return (
     <html lang={locale} className={interVariables} suppressHydrationWarning>
       <body className="font-sans">
+        {/* Stored appearance (Settings > Experimental) before the first paint. */}
+        <script dangerouslySetInnerHTML={{ __html: APPEARANCE_INIT_SCRIPT }} />
         <NextIntlClientProvider messages={messages}>
           <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
             <AuthProvider>

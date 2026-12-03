@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as Etebase from 'etebase';
 import { describe, expect, it } from 'vitest';
+import { encodeReplicaFrame } from './external-caldav-client';
 
 import {
   decodeReplicaHeader,
@@ -89,6 +90,15 @@ describe('external CalDAV wire v1', () => {
       expect(operationWireBlock(record, epoch, currentVersion, vector.capabilities ?? allowAll)).toBe(expected);
     }
   });
+
+  it.each(['control', 'event', 'placeholder', 'pending', 'ack', 'create', 'delete'])(
+    'encodes the shared %s frame byte for byte', name => {
+      const vector = vectors.records.find(record => record.name === name)!;
+      const raw = frame(vector);
+      const record = decodeReplicaRecord(replica, vector.uid, raw)!;
+      expect(Buffer.from(encodeReplicaFrame(record.meta, bodyBytes(vector.body)))).toEqual(raw);
+    },
+  );
 
   it('reads the exact frame through the real SDK binary content getters', async () => {
     await Etebase.ready;

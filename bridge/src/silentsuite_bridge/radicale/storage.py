@@ -32,9 +32,11 @@ from radicale.storage import (
     ComponentNotFoundError,
 )
 
-from .. import config, external_dav
+from .. import birthdays, config, external_dav, sync_reports
 from ..local_cache import (
+    DavUnresolvedItemsError,
     DoesNotExist,
+    SessionSuperseded,
     dav_collection_state_hash,
     db,
     ensure_dav_href,
@@ -56,6 +58,7 @@ from ..local_cache.models import (
 )
 from ..privacy_logging import BoundedDiagnosticError, bounded_exception_class
 from ..web import REAUTH_REQUIRED, log_sync_event, update_status
+from .creds import CREDENTIALS_LOCK
 from .etesync_cache import etesync_for_user, forget_etesync_user
 
 logger = logging.getLogger("silentsuite-bridge.storage")
@@ -90,6 +93,8 @@ class SyncThread(threading.Thread):
         self._done_syncing = threading.Event()
         self._done_syncing.set()
         self._generation_condition = threading.Condition()
+        self._report_lock = threading.RLock()
+        self._visible_generation = 0
         self._next_generation = 0
         self._requested_generation = None
         self._active_generation = None
@@ -104,6 +109,7 @@ class SyncThread(threading.Thread):
         self.last_sync_duration = None
 
     def force_sync(self, *, deadline=None, after_generation=None):
+        owner = sync_reports.capture(self.user)
         with self._generation_condition:
             if self._stop_sync.is_set():
                 self._next_generation += 1
@@ -145,6 +151,7 @@ class SyncThread(threading.Thread):
             self._requested_generation = generation
             self._generation_statuses[generation] = {
                 "generation": generation,
+                "_report_owner": owner,
                 "state": "pending",
                 "started_at": None,
                 "completed_at": None,
@@ -212,9 +219,7 @@ class SyncThread(threading.Thread):
         return status["state"] == "succeeded"
 
     def generation_status(self, generation):
-        with self._generation_condition:
-            status = self._generation_statuses.get(generation)
-            return self._generation_status_snapshot(status)
+        return self.generation_status_for_handle(self.generation_handle(generation))
 
     def generation_handle(self, generation):
         """Return a stable in-process handle retained by dashboard requests."""
@@ -222,8 +227,12 @@ class SyncThread(threading.Thread):
             return self._generation_statuses.get(generation)
 
     def generation_status_for_handle(self, status):
-        with self._generation_condition:
-            return self._generation_status_snapshot(status)
+        with self._report_lock:
+            with self._generation_condition:
+                snapshot = self._generation_status_snapshot(status)
+                report = self._publish_timeout(status)
+            self._persist_report(report)
+            return snapshot
 
     def _generation_status_snapshot(self, status):
         if (
@@ -237,7 +246,7 @@ class SyncThread(threading.Thread):
                 "completed_at": status["deadline"],
                 "error_code": "SyncTimeout",
             })
-        return dict(status) if status is not None else None
+        return {key: value for key, value in status.items() if not key.startswith("_")} if status is not None else None
 
     def wait_for_generation(self, generation, timeout=None):
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -248,7 +257,7 @@ class SyncThread(threading.Thread):
                     return False
                 self._generation_status_snapshot(status)
                 if status["state"] in {"succeeded", "failed", "timed_out"}:
-                    return True
+                    break
                 caller_remaining = (
                     None if deadline is None else deadline - time.monotonic()
                 )
@@ -265,8 +274,10 @@ class SyncThread(threading.Thread):
                         else min(remaining, wall_remaining)
                     )
                 self._generation_condition.wait(remaining)
+        return True
 
     def _begin_generation(self):
+        owner = sync_reports.capture(self.user)
         with self._generation_condition:
             self._force_sync.clear()
             generation = self._requested_generation
@@ -275,6 +286,7 @@ class SyncThread(threading.Thread):
                 generation = self._next_generation
                 self._generation_statuses[generation] = {
                     "generation": generation,
+                    "_report_owner": owner,
                     "state": "pending",
                     "started_at": None,
                     "completed_at": None,
@@ -285,6 +297,7 @@ class SyncThread(threading.Thread):
             self._active_generation = generation
             started_at = time.time()
             status = self._generation_statuses[generation]
+            self._generation_status_snapshot(status)
             if status["state"] != "timed_out":
                 status.update({
                     "state": "running",
@@ -334,42 +347,92 @@ class SyncThread(threading.Thread):
             for expired in terminal[:-_GENERATION_STATUS_RETENTION]:
                 del self._generation_statuses[expired]
 
+    def _persist_report(self, observation, *, recovered_services=(), recovered_start=None):
+        if observation is not None:
+            sync_reports.record(
+                self.user, observation.owner, observation.at, observation.fields,
+                recovered_services=recovered_services, recovered_start=recovered_start,
+            )
+
+    def _publish_failure(self, status, report, message):
+        if not self._stop_sync.is_set() and status["generation"] >= self._visible_generation:
+            self._visible_generation = status["generation"]
+            update_status("error", error=status["error_code"], account=self.user, sync_failure=report)
+            log_sync_event("error", message)
+
+    def _publish_timeout(self, status):
+        if status is None or status["state"] != "timed_out" or status.get("_timeout_published"):
+            return None
+        status["_timeout_published"] = True
+        report = self._terminal_report(status, "dashboard_wait", "timeout")
+        self._publish_failure(status, report, "Sync timed out")
+        return report
+
+    def _publish_late_refusal(self, status, completed_at, started_at, stage, service, progress):
+        owner = status.get("_report_owner")
+        with CREDENTIALS_LOCK:
+            if not sync_reports.generation_current(self.user, owner):
+                return
+            with self._generation_condition:
+                if self._stop_sync.is_set() or status["generation"] < self._visible_generation:
+                    return
+                refusal = {
+                    **status, "completed_at": completed_at, "started_at": started_at,
+                    "error_code": REAUTH_REQUIRED,
+                }
+                report = self._terminal_report(
+                    refusal, stage, "reauth_required", service=service, progress=progress,
+                )
+                self._publish_failure(refusal, report, "Sync failed")
+        self._persist_report(report)
+
+    def _terminal_report(self, status, stage, reason=None, **details):
+        owner = status.get("_report_owner")
+        if owner is None:
+            return None
+        at = status["completed_at"]
+        fields = {"kind": "failed" if reason else "recovered", "stage": stage}
+        if reason is not None:
+            fields["reason"] = reason
+        duration = sync_reports.duration_bucket(status["started_at"], at)
+        if duration is not None:
+            fields["duration"] = duration
+        fields.update({key: value for key, value in details.items() if value is not None})
+        try:
+            sync_reports.validate_entry({**fields, "hours_ago": 0}, history=True)
+        except ValueError:
+            return None
+        return sync_reports.Observation(owner, at, fields)
+
     def run(self):
         while not self._stop_sync.is_set():
             generation, started_at = self._begin_generation()
             state = "failed"
             error_code = None
+            reason = None
+            stage = "session"
+            service = unresolved = progress = None
             successful_collections = None
+            etesync = None
             try:
                 if self._stop_sync.is_set():
                     break
                 with etesync_for_user(self.user) as (etesync, _):
                     if self._stop_sync.is_set():
                         break
+                    with self._generation_condition:
+                        status = self._generation_statuses[generation]
+                        owner = status.get("_report_owner")
+                        if owner is not None and getattr(etesync, "_report_generation", None) != owner.generation:
+                            status["_report_owner"] = None
                     self.is_syncing = True
                     self.sync_started_at = started_at
                     etesync.sync()
-                    completed_at = time.time()
-                    self.last_sync_duration = completed_at - self.sync_started_at
                     self.is_syncing = False
                     with self._generation_condition:
-                        status = self._generation_status_snapshot(
-                            self._generation_statuses[generation]
-                        )
-                    if self._stop_sync.is_set():
-                        state = "failed"
-                        error_code = "SyncStopped"
-                        logger.info("Sync returned after account worker stopped")
-                    elif status["state"] == "timed_out":
-                        state = "timed_out"
-                        error_code = "SyncTimeout"
-                        logger.warning("Sync returned after its generation deadline")
-                        update_status("error", error="SyncTimeout", account=self.user)
-                        log_sync_event("error", "Sync timed out")
-                    else:
-                        state = "succeeded"
-                        logger.debug("Sync completed for configured account")
-                    if state == "succeeded":
+                        status = self._generation_status_snapshot(self._generation_statuses[generation])
+                    if not self._stop_sync.is_set() and status["state"] != "timed_out":
+                        stage = "collection_sync"
                         collections = {"calendars": 0, "contacts": 0, "tasks": 0}
                         for col in etesync.list():
                             if col.col_type == "etebase.vevent":
@@ -378,66 +441,65 @@ class SyncThread(threading.Thread):
                                 collections["contacts"] += 1
                             elif col.col_type == "etebase.vtodo":
                                 collections["tasks"] += 1
-                        with self._generation_condition:
-                            status = self._generation_status_snapshot(
-                                self._generation_statuses[generation]
-                            )
-                            if self._stop_sync.is_set():
-                                state = "failed"
-                                error_code = "SyncStopped"
-                            elif status["state"] == "timed_out":
-                                state = "timed_out"
-                                error_code = "SyncTimeout"
-                                update_status(
-                                    "error", error="SyncTimeout", account=self.user
-                                )
-                                log_sync_event("error", "Sync timed out")
-                            else:
-                                successful_collections = collections
-            except Exception as e:
-                if self._stop_sync.is_set():
-                    state = "failed"
-                    error_code = "SyncStopped"
-                    logger.info("Stopped account sync discarded its late result")
-                else:
-                    state = "failed"
-                    error_code = (
-                        REAUTH_REQUIRED
-                        if is_session_refused(e)
-                        else bounded_exception_class(e)
-                    )
-                    logger.warning(
-                        "Sync failed for configured account (%s)",
-                        error_code,
-                    )
-                    update_status("error", error=error_code, account=self.user)
-                    log_sync_event("error", "Sync failed")
+                        state = "succeeded"
+                        successful_collections = collections
+            except SessionSuperseded as exc:
+                error_code = bounded_exception_class(exc)
+            except Exception as exc:
+                error_code = REAUTH_REQUIRED if is_session_refused(exc) else bounded_exception_class(exc)
+                reason = "reauth_required" if error_code == REAUTH_REQUIRED else "other"
+                if etesync is not None:
+                    if stage == "session":
+                        stage = getattr(etesync, "sync_report_stage", None)
+                        if not isinstance(stage, str):
+                            stage = "collection_sync"
+                        service = getattr(etesync, "sync_report_service", None)
+                        if not isinstance(service, str):
+                            service = None
+                    if getattr(etesync, "sync_report_progress", None) is True:
+                        progress = "confirmed"
+                if isinstance(exc, DavUnresolvedItemsError):
+                    stage, reason = "dav_reconcile", "unresolved_dav_items"
+                    service, unresolved = exc.service, exc.unresolved
             finally:
                 completed_at = time.time()
                 if self.sync_started_at is not None:
                     self.last_sync_duration = completed_at - self.sync_started_at
                 self.is_syncing = False
-                with self._generation_condition:
-                    self._complete_generation(
-                        generation,
-                        state,
-                        completed_at,
-                        error_code,
+                with self._report_lock:
+                    with self._generation_condition:
+                        self._complete_generation(generation, state, completed_at, error_code)
+                        final = self._generation_statuses[generation]
+                        report = None
+                        if final["state"] == "timed_out":
+                            report = self._publish_timeout(final)
+                        elif final["error_code"] == "SyncStopped":
+                            report = self._terminal_report(final, "dashboard_wait", "stopped")
+                        elif final["state"] == "succeeded":
+                            self.last_sync = completed_at
+                            report = self._terminal_report(final, "dav_reconcile")
+                            if generation >= self._visible_generation:
+                                self._visible_generation = generation
+                                update_status("connected", collections=successful_collections, account=self.user)
+                                log_sync_event("sync", "Synced account")
+                        elif reason is not None:
+                            report = self._terminal_report(
+                                final, stage, reason, service=service, unresolved=unresolved, progress=progress,
+                            )
+                            logger.warning("Sync failed for configured account (%s)", error_code)
+                            self._publish_failure(final, report, "Sync failed")
+                    services = {
+                        service for key, service in (("calendars", "calendar"),
+                                                     ("contacts", "contacts"), ("tasks", "tasks"))
+                        if successful_collections and successful_collections[key]
+                    }
+                    self._persist_report(
+                        report, recovered_services=services, recovered_start=started_at,
                     )
-                    final_status = self._generation_status_snapshot(
-                        self._generation_statuses.get(generation)
-                    )
-                    if (
-                        final_status["state"] == "succeeded"
-                        and successful_collections is not None
-                    ):
-                        self.last_sync = completed_at
-                        update_status(
-                            "connected",
-                            collections=successful_collections,
-                            account=self.user,
+                    if final["state"] == "timed_out" and reason == "reauth_required":
+                        self._publish_late_refusal(
+                            final, completed_at, started_at, stage, service, progress,
                         )
-                        log_sync_event("sync", "Synced account")
 
             if self._stop_sync.is_set():
                 break
@@ -811,6 +873,17 @@ class CollectionDeleteNotAllowed(PermissionError):
     """A DAV client asked to delete a whole collection this account does not administer."""
 
 
+_GENERATED_ONLY_TOKEN_MARK = "birthdays-generated."
+
+
+def _is_generated_item(item):
+    """Whether a cached item is a generated birthday; an item that cannot be read is not."""
+    try:
+        return birthdays.is_generated_birthday_item(item.item.content)
+    except Exception:  # noqa: BLE001 - left out of an active Birthdays calendar's listing
+        return False
+
+
 class Collection(BaseCollection):
     """Radicale collection backed by an Etebase collection via local cache."""
 
@@ -821,6 +894,11 @@ class Collection(BaseCollection):
         attributes = _get_attributes_from_path(path)
         self.etesync = self._storage.etesync
         self.external = None
+        # An active Birthdays calendar presents generated birthdays only; any other item it
+        # still stores keeps its bytes but is left out of every DAV read. A retired one
+        # (Birthdays turned off) is absent for DAV reads; its stored bytes stay untouched.
+        self.generated_only = False
+        self.hidden = False
         if len(attributes) == 2:
             self.is_fake = False
             self.uid = resolve_dav_collection_uid(config.dav_account(attributes[0]), attributes[-1])
@@ -834,6 +912,14 @@ class Collection(BaseCollection):
             if col_type in ("etebase.vevent", config.EXTERNAL_CALENDAR_TYPE):
                 self.meta_mappings = MetaMappingCalendar()
                 self.content_suffix = ".ics"
+                self.generated_only = (
+                    col_type == "etebase.vevent"
+                    and birthdays.is_managed_collection(getattr(self.collection, "col", None))
+                )
+                self.hidden = (
+                    col_type == "etebase.vevent"
+                    and birthdays.is_retired_birthdays_collection(getattr(self.collection, "col", None))
+                )
             elif col_type == "etebase.vtodo":
                 self.meta_mappings = MetaMappingTaskList()
                 self.content_suffix = ".ics"
@@ -933,11 +1019,20 @@ class Collection(BaseCollection):
                     "CacheSyncTokenIntegrityError"
                 ) from None
         self._prune_sync_history()
+        # Tokens for an active Birthdays calendar's generated-only view carry their own form,
+        # so a token issued for the unfiltered view (before that filter existed) is unknown
+        # and the client resyncs fully, dropping items the view no longer shows. The stored
+        # token value never contains ".", so neither form can match the other.
+        if self.generated_only:
+            token_prefix += _GENERATED_ONLY_TOKEN_MARK
         token = token_prefix + current_token_row.token
 
         if not old_token:
             return token, initial_hrefs
         if not old_token.startswith(token_prefix):
+            if self.generated_only:
+                logger.info("DAV sync token unknown; client must full-resync")
+                raise ValueError("unknown sync token")
             raise ValueError("invalid sync token")
         old_token_value = old_token[len(token_prefix):]
         token_row = DavSyncToken.get_or_none(
@@ -990,6 +1085,22 @@ class Collection(BaseCollection):
 
     def _sanitize_href_mappings(self):
         cache_col = self.collection.cache_col
+        # Both callers hold an IMMEDIATE transaction. A safe, unique mapping
+        # already satisfies ensure_dav_href, including for retained tombstones.
+        mapped_hrefs = (
+            HrefMapper.select(HrefMapper.href)
+            .join(ItemEntity)
+            .where(ItemEntity.collection == cache_col)
+            .tuples()
+        )
+        seen = set()
+        for (href,) in mapped_hrefs.iterator():
+            if not is_safe_dav_href(href) or href in seen:
+                break
+            seen.add(href)
+        else:
+            return
+
         replaced = False
         for cache_item in cache_col.items:
             mapper = HrefMapper.get_or_none(HrefMapper.content == cache_item)
@@ -1072,6 +1183,8 @@ class Collection(BaseCollection):
             yield from self.external.list_hrefs()
             return
         for item in self.collection.list():
+            if self.generated_only and not _is_generated_item(item):
+                continue
             remote_identity = item.cache_item.remote_uid or str(item.item.uid)
             href = item.meta.get("dav_href")
             if not is_safe_dav_href(href):
@@ -1147,6 +1260,8 @@ class Collection(BaseCollection):
 
         # Reading decrypts the item: backend and decryption failures propagate.
         stored_content = etesync_item.content
+        if self.generated_only and not birthdays.is_generated_birthday_item(stored_content):
+            return None
         try:
             item = vobject.readOne(stored_content)
 
@@ -1495,6 +1610,8 @@ class Storage(BaseStorage):
                 item = attributes.pop()
                 path = "/".join(attributes)
                 collection = Collection(self, path)
+                if collection.hidden:
+                    return
                 result = collection._get(item)
                 if result is not None:
                     yield result
@@ -1504,6 +1621,10 @@ class Storage(BaseStorage):
         except (pw.OperationalError, external_dav.DavResult):
             raise
         except Exception:
+            return
+
+        # A turned-off Birthdays calendar answers like a calendar that does not exist.
+        if collection.hidden:
             return
 
         yield collection
@@ -1517,6 +1638,9 @@ class Storage(BaseStorage):
         elif len(attributes) == 1:
             for journal in self.etesync.list():
                 if journal.col_type not in config.DAV_DISCOVERY_TYPES:
+                    continue
+                # A turned-off Birthdays calendar is not listed (and its own URL answers 404).
+                if birthdays.is_retired_birthdays_collection(journal.col):
                     continue
                 try:
                     child_path = dav_collection_path(config.dav_account(attributes[0]), journal.uid)

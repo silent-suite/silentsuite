@@ -956,11 +956,11 @@ class PendingNotesStoreMoveTest {
 
     @Test fun `a moved copy deleted on this device keeps nothing, and the original's delete goes all the same`() {
         movedAndLanded(editorOnCopy = true)
-        // The user deletes the landed copy, and the write that would make the original's delete a plain one fails, so that
-        // delete still names the copy.
+        // The user deletes the landed copy, built on its landed record, and the write that would make the original's delete a
+        // plain one fails, so that delete still names the copy.
         PendingNotesStore.beforeRenameForTesting = { if (it.name == "n1.note") throw IOException("rename failed") }
         assertEquals(PendingNotesStore.NoteDelete.Recorded, store.deleteNote("copy1", "b2", null, null, discardConfirmed = false,
-            revision = "d-copy1", deleted = blob("deleted copy1")))
+            revision = "d-copy1", deleted = blob("deleted copy1"), landedRevision = "srv-c"))
         PendingNotesStore.beforeRenameForTesting = null
         val delete = entry("n1")
         assertEquals(copyMove, delete.move)
