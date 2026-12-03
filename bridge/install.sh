@@ -232,6 +232,7 @@ setup_autostart() {
 }
 
 dashboard_ready() {
+    [ -n "$DASHBOARD_URL" ] || return 1
     attempt=0
     while [ "$attempt" -lt 10 ]; do
         if command -v curl >/dev/null 2>&1; then
@@ -270,8 +271,6 @@ main() {
     install_binary
     ensure_path
 
-    DASHBOARD_URL="http://localhost:37358/.web/"
-
     LOGGED_IN=false
     if prompt_yn "Log in to SilentSuite now?"; then
         step "Launching..."
@@ -288,6 +287,20 @@ main() {
 
     step "Setting up auto-start..."
     setup_autostart
+    DASHBOARD_URL=""
+    DASHBOARD_HINT=""
+    if "${INSTALL_DIR}/${BINARY_NAME}" --help | grep -q -F -- '--dashboard-url'; then
+        if DASHBOARD_URL=$("${INSTALL_DIR}/${BINARY_NAME}" --dashboard-url); then
+            DASHBOARD_HINT="No dashboard is available for this listener profile."
+        else
+            DASHBOARD_URL=""
+            DASHBOARD_HINT="The Bridge could not resolve its dashboard URL."
+        fi
+    else
+        # Older releases have no read-only way to resolve the active profile.
+        DASHBOARD_URL="http://localhost:37358/.web/"
+    fi
+
     BRIDGE_READY=false
     if dashboard_ready; then
         BRIDGE_READY=true
@@ -297,16 +310,24 @@ main() {
     fi
     if [ "$BRIDGE_READY" = true ]; then
         info "Bridge dashboard is answering: ${DASHBOARD_URL}"
-    else
+    elif [ -n "$DASHBOARD_URL" ]; then
         warn "Bridge startup was not confirmed. Check the messages above, or run: ${BINARY_NAME} --no-tray"
+    else
+        info "$DASHBOARD_HINT"
     fi
 
     # Print status and dashboard URL
     step "Setup complete!"
     printf "\n  ${GREEN}Bridge installed.${NC}\n"
-    printf "  Dashboard: ${BLUE}${DASHBOARD_URL}${NC}\n"
+    if [ -n "$DASHBOARD_URL" ]; then
+        printf "  Dashboard: ${BLUE}${DASHBOARD_URL}${NC}\n"
+    fi
     if [ "$LOGGED_IN" = false ]; then
-        printf "  Sign in:   on the dashboard, or run ${BLUE}${BINARY_NAME} --login${NC}\n"
+        if [ -n "$DASHBOARD_URL" ]; then
+            printf "  Sign in:   on the dashboard, or run ${BLUE}${BINARY_NAME} --login${NC}\n"
+        else
+            printf "  Sign in:   run ${BLUE}${BINARY_NAME} --login${NC}\n"
+        fi
     fi
     printf "  Full docs: ${BLUE}https://docs.silentsuite.io/bridge${NC}\n\n"
 }
