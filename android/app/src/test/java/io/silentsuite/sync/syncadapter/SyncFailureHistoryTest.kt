@@ -26,9 +26,9 @@ class SyncFailureHistoryTest {
 
     private val status = Storage()
     private val history = Storage()
-    private val account = Account("private-user@example.invalid", "synthetic")
-    private val owner = requireNotNull(SyncStatusStore.exactIdentityOf("synthetic", "private-user@example.invalid", "gen-a"))
-    private val replacement = requireNotNull(SyncStatusStore.exactIdentityOf("synthetic", "private-user@example.invalid", "gen-b"))
+    private val accountName = "private-user@example.invalid"
+    private val owner = requireNotNull(SyncStatusStore.exactIdentityOf("synthetic", accountName, "gen-a"))
+    private val replacement = requireNotNull(SyncStatusStore.exactIdentityOf("synthetic", accountName, "gen-b"))
     private var owners: ReportOwners? = ReportOwners(setOf(owner), true)
     private var failEnumeration = false
     private var now = 5_000_000L
@@ -77,7 +77,7 @@ class SyncFailureHistoryTest {
         val ambiguous = snapshot(Service.NOTES).json()
         assertTrue(ambiguous.contains("\"request_started\": \"unknown\""))
         listOf("private-request", "private-parent", "private-child", "private-notes", "private-follow-up",
-            owner.storageKey, account.name, now.toString(), "duration").forEach {
+            owner.storageKey, accountName, now.toString(), "duration").forEach {
             assertFalse(ambiguous, ambiguous.contains(it))
         }
     }

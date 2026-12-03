@@ -218,10 +218,10 @@ internal class SyncFailureHistory(private val storage: SyncStatusStore.Storage) 
             val id = parseUuid(fields[0]) ?: return null
             val at = fields[1].toLongOrNull()?.takeIf { it >= 0 } ?: return null
             val revision = fields[2].toLongOrNull()?.takeIf { it >= 0 } ?: return null
-            val service = parseEnum<Service>(fields[3]) ?: return null
-            val stage = parseEnum<Stage>(fields[4]) ?: return null
-            val reason = if (fields[5].isEmpty()) null else parseEnum<FailureCategory>(fields[5]) ?: return null
-            val started = if (fields[6].isEmpty()) null else parseEnum<Started>(fields[6]) ?: return null
+            val service = parseEnum(Service.entries, fields[3]) ?: return null
+            val stage = parseEnum(Stage.entries, fields[4]) ?: return null
+            val reason = if (fields[5].isEmpty()) null else parseEnum(FailureCategory.entries, fields[5]) ?: return null
+            val started = if (fields[6].isEmpty()) null else parseEnum(Started.entries, fields[6]) ?: return null
             val observation = Observation(service, stage, reason, started)
             val recoveredFailure = fields.getOrNull(7)?.takeIf { it.isNotEmpty() }?.let {
                 parseUuid(it) ?: return null
@@ -233,7 +233,7 @@ internal class SyncFailureHistory(private val storage: SyncStatusStore.Storage) 
         fun parseUuid(raw: String): UUID? =
             runCatching { UUID.fromString(raw) }.getOrNull()?.takeIf { it.toString() == raw }
 
-        private inline fun <reified T : Enum<T>> parseEnum(raw: String) =
-            enumValues<T>().firstOrNull { it.name == raw }
+        private fun <T : Enum<T>> parseEnum(entries: List<T>, raw: String) =
+            entries.firstOrNull { it.name == raw }
     }
 }
