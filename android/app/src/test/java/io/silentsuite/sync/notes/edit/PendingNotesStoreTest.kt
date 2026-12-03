@@ -2350,15 +2350,18 @@ class PendingNotesStoreTest {
         assertEquals(1, Regex("""\bisDirectory\b""").findAll(code).count())
         assertEquals(1, Regex("""!level\.mkdir\(\) && !level\.isDirectory\)""").findAll(code).count())
         // The presence check is asked only where a check that failed cannot pass for an absence: isPresent and
-        // syncRemoval, which throw on UNKNOWN, seven decisions that need ABSENT (a recovery problem stays; shownGone,
+        // syncRemoval, which throw on UNKNOWN, eight decisions that need ABSENT (a recovery problem stays; shownGone,
         // for a clear and for a count of nothing; a file a discard permit names holds back; storeDirectories, for a
         // notes-pending that holds no store; a removal check's store folder that cannot be listed, which it never
         // takes for gone; a count's check that its listing holds the counter, where a failed check counts the
         // counter as there; a delete's check that a create has no landed record, where a failed check counts the
-        // note as on the server), and createDirectory, which makes a level not shown PRESENT and lets mkdir decide.
+        // note as on the server, and the same check for the wording of its confirmation, landedAbsent), and
+        // createDirectory, which makes a level not shown PRESENT and lets mkdir decide.
         assertFalse(Regex("""==\s*Presence\.PRESENT\b|\bPresence\.PRESENT\s*==""").containsMatchIn(code))
-        assertEquals(11, Regex("""\bpresenceOf\(""").findAll(code).count())
+        assertEquals(12, Regex("""\bpresenceOf\(""").findAll(code).count())
         assertEquals(1, Regex("""e\.sent\.isEmpty\(\) && presenceOf\(landedFile\(e\.noteUid\)\) == Presence\.ABSENT""")
+            .findAll(code).count())
+        assertEquals(1, Regex("""locked \{ presenceOf\(landedFile\(noteUid\)\) == Presence\.ABSENT \}""")
             .findAll(code).count())
         assertEquals(2, Regex("""\bwhen \(presenceOf\(""").findAll(code).count())
         assertEquals(4, Regex("""\) != Presence\.ABSENT\b""").findAll(code).count())
@@ -2367,7 +2370,7 @@ class PendingNotesStoreTest {
             .findAll(code).count())
         assertEquals(1, Regex("""SEQUENCE !in names && presenceOf\(File\(dir, SEQUENCE\)\) != Presence\.ABSENT""")
             .findAll(code).count())
-        assertEquals("no other test for ABSENT", 7, Regex("""[=!]=\s*Presence\.ABSENT\b""").findAll(code).count())
+        assertEquals("no other test for ABSENT", 8, Regex("""[=!]=\s*Presence\.ABSENT\b""").findAll(code).count())
         assertEquals(2, Regex("""\) != Presence\.PRESENT\b""").findAll(code).count())
         // Nothing deletes recursively, which follows a link to a directory: a clear removes the files one at a time,
         // as a discard does, and returns only on its own check that the directory is gone.

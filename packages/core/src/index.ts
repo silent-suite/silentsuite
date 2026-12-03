@@ -82,7 +82,7 @@ export type {
 } from './etebase/sharing.js';
 
 // Sync engine
-export { SyncEngine } from './etebase/sync.js';
+export { SyncEngine, SyncPageDeferred, type SyncPageConsumer } from './etebase/sync.js';
 export type { StokenAdvanceEvent } from './etebase/sync.js';
 
 // Calendar event model
@@ -242,3 +242,8 @@ export type {
 } from './birthdays/birthday-calendar.js';
 
 export { WINDOWS_TO_IANA } from './utils/windows-zones.js';
+
+export { EXTERNAL_CALDAV_TYPE, decodeUnfoldedCalendar, readReplicaRecord } from './etebase/external-caldav-wire.js';
+export type { ReplicaRecord, TemporalValue } from './etebase/external-caldav-wire.js';
+export { readReplicaCalendar, projectReplicaEvent, prepareReplicaIntent, reviewReplicaOperation, projectPendingUpdate, operationFrame } from './etebase/external-caldav-client.js';
+export type { ReplicaEvent, ReplicaOperation, ReplicaSnapshot } from './etebase/external-caldav-client.js';

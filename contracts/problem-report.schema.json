@@ -7,6 +7,47 @@
   "additionalProperties": false,
   "required": ["schema", "kind", "surface", "summary", "description"],
   "properties": {
+    "sync_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "failure"
+          ]
+        },
+        {
+          "required": [
+            "history"
+          ]
+        }
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "failure": {
+          "$ref": "#/$defs/syncObservation",
+          "properties": {
+            "kind": {
+              "const": "failed"
+            },
+            "count": false
+          }
+        },
+        "history": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/syncObservation"
+          }
+        }
+      }
+    },
     "schema": { "const": 1 },
     "kind": { "enum": ["problem", "feature"] },
     "surface": { "enum": ["web", "android", "bridge"] },
@@ -54,6 +95,104 @@
   },
   "allOf": [
     {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "feature"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "sync_context": false
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "sync_context"
+        ],
+        "properties": {
+          "surface": {
+            "const": "web"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "sync_context": {
+            "properties": {
+              "failure": {
+                "$ref": "#/$defs/webSyncObservation"
+              },
+              "history": {
+                "items": {
+                  "$ref": "#/$defs/webSyncObservation"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "sync_context"
+        ],
+        "properties": {
+          "surface": {
+            "const": "android"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "sync_context": {
+            "properties": {
+              "failure": {
+                "$ref": "#/$defs/androidSyncObservation"
+              },
+              "history": {
+                "items": {
+                  "$ref": "#/$defs/androidSyncObservation"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "sync_context"
+        ],
+        "properties": {
+          "surface": {
+            "const": "bridge"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "sync_context": {
+            "properties": {
+              "failure": {
+                "$ref": "#/$defs/bridgeSyncObservation"
+              },
+              "history": {
+                "items": {
+                  "$ref": "#/$defs/bridgeSyncObservation"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "if": { "properties": { "surface": { "enum": ["android", "bridge"] } } },
       "then": { "properties": { "activity_log": { "properties": { "entries": { "items": {
         "properties": { "code": { "$ref": "#/$defs/commonActivityCode" } }
@@ -82,6 +221,320 @@
     }
   ],
   "$defs": {
+    "bridgeSyncObservation": {
+      "properties": {
+        "stage": {
+          "enum": [
+            "session",
+            "collection_list",
+            "collection_sync",
+            "dav_reconcile",
+            "dashboard_wait"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "unresolved_dav_items",
+            "timeout",
+            "reauth_required",
+            "stopped",
+            "other"
+          ]
+        },
+        "request_started": false
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "const": "unresolved_dav_items"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "dav_reconcile"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "unresolved": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "const": "timeout"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "dashboard_wait"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "androidSyncObservation": {
+      "properties": {
+        "stage": {
+          "enum": [
+            "scheduled",
+            "running",
+            "status_check"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "network",
+            "authentication",
+            "permission",
+            "provider",
+            "storage",
+            "configuration",
+            "setup_required",
+            "parent_refresh",
+            "child_removed",
+            "interrupted",
+            "unknown"
+          ]
+        },
+        "unresolved": false
+      },
+      "required": [
+        "service"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "const": "interrupted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "duration": false
+            }
+          },
+          "else": {
+            "properties": {
+              "request_started": false
+            }
+          }
+        }
+      ]
+    },
+    "webSyncObservation": {
+      "properties": {
+        "stage": {
+          "enum": [
+            "session",
+            "discovery",
+            "download",
+            "apply",
+            "sync"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "session_failed",
+            "discovery_failed",
+            "download_failed",
+            "apply_failed",
+            "other"
+          ]
+        },
+        "request_started": false,
+        "unresolved": false
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "const": "session_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "session"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "const": "discovery_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "discovery"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "const": "download_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "download"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "const": "apply_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stage": {
+                "const": "apply"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "syncObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "hours_ago",
+        "stage"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "failed",
+            "recovered"
+          ]
+        },
+        "hours_ago": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 167
+        },
+        "stage": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "service": {
+          "enum": [
+            "calendar",
+            "contacts",
+            "tasks",
+            "notes"
+          ]
+        },
+        "request_started": {
+          "enum": [
+            "yes",
+            "no",
+            "unknown"
+          ]
+        },
+        "duration": {
+          "enum": [
+            "under_10s",
+            "under_1m",
+            "under_5m",
+            "over_5m"
+          ]
+        },
+        "progress": {
+          "const": "confirmed"
+        },
+        "unresolved": {
+          "enum": [
+            "one",
+            "two_to_five",
+            "six_or_more"
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 255
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "properties": {
+              "reason": false,
+              "request_started": false,
+              "progress": false,
+              "unresolved": false
+            }
+          }
+        }
+      ]
+    },
     "commonActivityCode": { "enum": ["sync_failed", "sync_recovered"] },
     "webActivityCode": {
       "enum": ["sync_failed", "sync_recovered", "sync_init_failed", "calendar_load_failed", "contacts_load_failed", "tasks_load_failed", "notes_load_failed"]

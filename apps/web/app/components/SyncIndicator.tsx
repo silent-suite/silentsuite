@@ -14,7 +14,7 @@ import type { SyncStatus } from '@silentsuite/core'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 
 const dotStyles: Record<SyncStatus, string> = {
-  synced: 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]',
+  synced: 'bg-success-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]',
   syncing: 'bg-amber-400',
   offline: 'bg-gray-400',
   error: 'bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.5)]',

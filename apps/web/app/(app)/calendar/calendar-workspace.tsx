@@ -8,6 +8,7 @@ import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { formatDate, startOfWeek, getWeekNumber } from '@/app/lib/date'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
+import { useShownCalendars, useShownEventsOf } from '@/app/lib/birthday-calendar/shown'
 import { useDomainInitializing } from '@/app/hooks/use-domain-initializing'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { PullToRefresh } from '@/app/components/PullToRefresh'
@@ -17,6 +18,8 @@ import { CalendarGrid, type SlotClickEvent, type EventClickInfo } from './compon
 import { AgendaView } from './components/AgendaView'
 import { EventDialog } from './components/EventDialog'
 import { FloatingAddButton } from './components/FloatingAddButton'
+import { useConnectedCalendars } from '@/app/stores/connected-calendars'
+import { ConnectedCalendarStatus } from './components/ConnectedCalendarStatus'
 import { CalendarTimezoneNote } from './components/CalendarTimezoneNote'
 import { resolveUserTimezone } from '@/app/lib/tz'
 import { logCalendarPaintTiming } from '@/app/lib/sync-timing'
@@ -159,7 +162,11 @@ interface CreateDialogState {
 function CalendarPageBody() {
   const t = useTranslations('Collections')
   const canWrite = useAuthStore((s) => s.canWrite())
-  const events = useCalendarStore((s) => s.events)
+  const nativeEvents = useCalendarStore((s) => s.events)
+  const connected = useConnectedCalendars()
+  // Keep the connected replica events while hiding retired Birthdays calendars and
+  // non-generated events from an active Birthdays calendar.
+  const events = useShownEventsOf(useMemo(() => [...nativeEvents, ...connected.events], [nativeEvents, connected.events]))
   const isLoading = useDomainInitializing('calendar') && events.length === 0
   const currentView = useCalendarStore((s) => s.currentView)
   const currentDate = useCalendarStore((s) => s.currentDate)
@@ -169,7 +176,8 @@ function CalendarPageBody() {
   const setCurrentDate = useCalendarStore((s) => s.setCurrentDate)
   const selectedEventId = useCalendarStore((s) => s.selectedEventId)
   const setSelectedEvent = useCalendarStore((s) => s.setSelectedEvent)
-  const calendars = useCalendarListStore((s) => s.calendars)
+  const shownNativeCalendars = useShownCalendars()
+  const calendars = useMemo(() => [...shownNativeCalendars, ...connected.calendars], [shownNativeCalendars, connected.calendars])
   const dateFormat = usePreferencesStore((s) => s.dateFormat)
   const timeFormat = usePreferencesStore((s) => s.timeFormat)
   const defaultTimezonePref = usePreferencesStore((s) => s.defaultTimezone)
@@ -301,7 +309,12 @@ function CalendarPageBody() {
   const setSearchQuery = useCalendarStore((s) => s.setSearchQuery)
   // getFilteredEvents builds a new array for a non-empty query; shallow comparison keeps the
   // selected snapshot stable while its events are unchanged, so typing a search cannot loop.
-  const filteredEvents = useCalendarStore(useShallow((s) => s.getFilteredEvents()))
+  const nativeResults = useCalendarStore(useShallow((s) => s.getFilteredEvents()))
+  const filteredEvents = useShownEventsOf(useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    return [...nativeResults, ...connected.events.filter(event => [event.title, event.location, event.description, ...(event.categories ?? [])]
+      .some(text => text?.toLowerCase().includes(query)))]
+  }, [nativeResults, connected.events, searchQuery]))
   const calendarColors = useMemo(() => {
     const colors = new Map<string, string>()
     for (const calendar of calendars) colors.set(calendar.id, calendar.color)
@@ -546,6 +559,8 @@ function CalendarPageBody() {
         </div>
       </div>
 
+      <ConnectedCalendarStatus />
+
       {/* Content */}
       {isLoading ? (
         <CalendarSkeleton />
@@ -670,6 +685,7 @@ function CalendarPageBody() {
       {/* Edit event dialog (GNOME-style centered modal) */}
       {selectedEvent && (
         <EventDialog
+          key={selectedEvent.id}
           mode="edit"
           event={selectedEvent}
           instanceDate={eventInstanceDate}

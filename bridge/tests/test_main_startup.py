@@ -69,6 +69,29 @@ def test_radicale_runtime_is_pinned_to_the_server_adapter_contract():
     assert version("Radicale") == "3.9.2"
 
 
+@pytest.mark.parametrize(
+    "listener,ssl_enabled,expected",
+    [
+        ({"host": "127.0.0.1", "port": 45123}, False, "http://127.0.0.1:45123/.web/\n"),
+        ({"host": "::1", "port": 45123}, True, "https://[::1]:45123/.web/\n"),
+        (None, False, ""),
+    ],
+)
+def test_print_dashboard_url_is_read_only(monkeypatch, capsys, listener, ssl_enabled, expected):
+    monkeypatch.setattr(sys, "argv", ["silentsuite-bridge", "--dashboard-url"])
+    monkeypatch.setattr(config, "validate_network_config", MagicMock())
+    monkeypatch.setattr(config, "requested_dashboard_listener", lambda: listener)
+    monkeypatch.setattr(config, "SSL_ENABLED", ssl_enabled)
+    ensure_data_dir = MagicMock()
+    monkeypatch.setattr(config, "ensure_data_dir", ensure_data_dir)
+    with pytest.raises(SystemExit) as exit_info:
+        bridge_main.main()
+
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out == expected
+    ensure_data_dir.assert_not_called()
+
+
 def test_optional_log_file_falls_back_without_disclosing_requested_path(tmp_path, monkeypatch, caplog):
     requested = tmp_path / "unavailable" / "private-log-name"
     data = tmp_path / "profile"

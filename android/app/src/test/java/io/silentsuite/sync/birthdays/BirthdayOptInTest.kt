@@ -5,7 +5,6 @@ import android.content.ContextWrapper
 import io.silentsuite.sync.log.Logger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -13,17 +12,24 @@ import java.util.logging.Handler
 import java.util.logging.LogRecord
 
 /**
- * The experimental per-account Birthdays opt-in. It is off unless the account row holds exactly "true", and
- * a failed read is off too. While off, a maintenance trigger ([BirthdayMaintenance.run]) and an explicit
- * turn ([BirthdayMaintenance.turn]) stop at their entry: no slot, no ownership check, no engine run.
+ * The account-wide Birthdays setting is the synced calendar marker itself; no per-device or per-account flag is kept.
+ * A passive maintenance run ([BirthdayMaintenance.run]) starts its reads only while this account's cached calendar list
+ * holds a calendar this user is Admin of whose content is the active marker ([birthdaysOnInCache]); absent, retired,
+ * unreadable or non-Admin calendars, and a cache that cannot be read at all, are off. The explicit Settings switch is
+ * the only way to turn it on or off.
  *
- * On the JVM the platform stubs answer every call with a default, so the account manager here is null and
- * reading the opt-in fails; both entry points must treat that as off.
+ * On the JVM the platform stubs answer every call with a default, so the account's settings and cache cannot be read
+ * here; the maintenance entry point must treat that as off.
  */
 class BirthdayOptInTest {
     private val main = File("src/main")
     private val context = ContextWrapper(null)
     private val account = Account("birthdays-opt-in@example.invalid", "io.silentsuite.sync")
+
+    private val active = "{\"type\":\"silentsuite.birthdays\",\"v\":1,\"state\":\"active\"}".toByteArray(Charsets.UTF_8)
+    private val retired = "{\"type\":\"silentsuite.birthdays\",\"v\":1,\"state\":\"retired\"}".toByteArray(Charsets.UTF_8)
+
+    private fun calendar(admin: Boolean, content: ByteArray) = CachedCalendar({ admin }, { content })
 
     private fun logged(block: () -> Unit): List<String> {
         val lines = mutableListOf<String>()
@@ -41,56 +47,78 @@ class BirthdayOptInTest {
         return lines
     }
 
-    @Test fun aMaintenanceTriggerStopsAtItsEntryWhileTheOptInCannotBeReadAsOn() {
+    @Test fun aMaintenanceTriggerStopsAtItsEntryWhileTheCacheCannotBeRead() {
         val lines = logged { BirthdayMaintenance.run(context, account, null, "address-book sync") }
-        assertEquals("only the opt-in skip is logged; no pass started", listOf("Birthdays after the address-book sync skipped (off)"), lines)
+        assertEquals("only the gate's skip is logged; no pass started", listOf("Birthdays after the address-book sync skipped (off)"), lines)
     }
 
-    @Test fun anExplicitTurnStopsAtItsEntryWhileTheOptInCannotBeReadAsOn() {
-        for (on in listOf(true, false)) {
-            var asked = 0
-            var result: BirthdayReconciler.RunResult? = null
-            val lines = logged { result = BirthdayMaintenance.turn(context, account, "generation-1", on) { asked++; true } }
-            val action = if (on) "turn-on" else "turn-off"
-            assertNull("$action does not run", result)
-            assertEquals("$action never asks the caller's ownership check", 0, asked)
-            assertEquals("only the opt-in skip is logged for $action", listOf("Birthdays $action skipped (off)"), lines)
+    @Test fun onlyAnAdminCalendarWithTheActiveMarkerOpensThePassiveGate() {
+        assertTrue("an Admin calendar with the active marker", birthdaysOnInCache(listOf(calendar(true, active))))
+        assertTrue("one qualifying calendar among others", birthdaysOnInCache(listOf(
+            calendar(true, ByteArray(0)), calendar(false, active), calendar(true, active))))
+    }
+
+    @Test fun absentRetiredUnreadableAndNonAdminCalendarsKeepThePassiveGateClosed() {
+        assertFalse("no cached calendar", birthdaysOnInCache(emptyList()))
+        assertFalse("an ordinary calendar", birthdaysOnInCache(listOf(calendar(true, ByteArray(0)))))
+        assertFalse("a retired marker", birthdaysOnInCache(listOf(calendar(true, retired))))
+        assertFalse("an active marker this user is not Admin of", birthdaysOnInCache(listOf(calendar(false, active))))
+        assertFalse("content that is not a marker", birthdaysOnInCache(listOf(calendar(true, "{\"type\":\"other\"}".toByteArray()))))
+        assertFalse("content that is not UTF-8", birthdaysOnInCache(listOf(calendar(true, byteArrayOf(0xff.toByte(), 0xfe.toByte())))))
+        assertFalse("content that cannot be read", birthdaysOnInCache(listOf(CachedCalendar({ true }, { throw IllegalStateException("undecodable") }))))
+        assertFalse("an access level that cannot be read", birthdaysOnInCache(listOf(CachedCalendar({ throw IllegalStateException("undecodable") }, { active }))))
+    }
+
+    @Test fun noFlagIsReadOrWrittenAndOnlyTheSettingsSwitchTurnsTheCalendarOnOrOff() {
+        val sources = File(main, "java").walkTopDown().filter { it.isFile && it.name.endsWith(".kt") }.toList()
+        for (removed in listOf("birthdays_enabled_v1", "KEY_BIRTHDAYS_ENABLED", "birthdaysEnabled(", "writeBirthdaysEnabled")) {
+            assertEquals("nothing uses $removed", emptyList<String>(), sources.filter { it.readText().contains(removed) }.map { it.name })
         }
-    }
-
-    @Test fun theOptInIsOffUnlessStoredAsTrueAndOnlyTheSettingsSwitchWritesIt() {
-        val settings = File(main, "java/io/silentsuite/sync/AccountSettings.kt").readText()
-        assertTrue("absent or any other value reads as off", settings.contains(
-            "accountManager.getUserData(account, KEY_BIRTHDAYS_ENABLED) == \"true\""))
+        // The explicit turn and the read-only check are called from the account Settings switch only.
+        val callers = sources.filter { it.name != "BirthdayMaintenance.kt" }
+            .filter { it.readText().let { text -> text.contains("BirthdayMaintenance.turn(") || text.contains("BirthdayMaintenance.check(") } }
+            .map { it.name }
+        assertEquals(listOf("AppSettingsActivity.kt"), callers)
         val maintenance = File(main, "java/io/silentsuite/sync/birthdays/BirthdayMaintenance.kt").readText()
-        assertTrue(maintenance.contains("AccountSettings.birthdaysEnabled(AccountManager.get(context), main)"))
-        // Nothing turns it on by itself: the only writer outside AccountSettings is the account settings switch.
-        val writers = File(main, "java").walkTopDown().filter { it.isFile && it.name.endsWith(".kt") && it.name != "AccountSettings.kt" }
-            .filter { it.readText().let { text -> text.contains("writeBirthdaysEnabled") || text.contains("KEY_BIRTHDAYS_ENABLED") } }
-            .map { it.name }.toList()
-        assertEquals(listOf("AppSettingsActivity.kt"), writers)
-        val xml = File(main, "res/xml/settings_account.xml").readText()
-        val experimental = xml.substringAfter("@string/settings_experimental_title").substringBefore("</PreferenceCategory>")
-        assertTrue("the switch is in the Experimental category and stores nothing itself",
-            experimental.contains("android:key=\"birthdays_enabled\"") &&
-                experimental.substringAfter("android:key=\"birthdays_enabled\"").substringBefore("/>").contains("android:persistent=\"false\""))
-        val activity = File(main, "java/io/silentsuite/sync/ui/AccountActivity.kt").readText()
-        assertTrue("the Calendars menu offers the actions only while on", activity.contains(
-            "val visible = AccountSettings.birthdaysEnabled(AccountManager.get(this), account)"))
-        assertFalse("the opt-in never removes or retires a calendar by itself",
-            File(main, "java/io/silentsuite/sync/ui/AppSettingsActivity.kt").readText()
-                .substringAfter("\"birthdays_enabled\"").substringBefore("private fun setupSync").contains("BirthdayMaintenance"))
+        val turn = maintenance.substringAfter("fun turn(").substringBefore("fun check(")
+        assertFalse("an explicit turn is not gated by the cached state", turn.contains("optedIn("))
+        val runOnce = maintenance.substringAfter("private fun runOnce(").substringBefore("fun turn(")
+        assertTrue("every passive pass checks the cached gate first", runOnce.contains("if (!optedIn(context, main))"))
     }
 
-    @Test fun theExperimentalSwitchesSayOneSentenceAndBirthdaysNamesItsNextStep() {
+    @Test fun theSwitchIsATopLevelAccountSettingWithATitleOnly() {
+        val xml = File(main, "res/xml/settings_account.xml").readText()
+        val row = xml.substringAfter("android:key=\"birthdays_enabled\"").substringBefore("/>")
+        assertTrue("the switch is present", xml.contains("android:key=\"birthdays_enabled\""))
+        assertTrue("the switch stores nothing itself", row.contains("android:persistent=\"false\""))
+        assertFalse("the switch has no summary", row.contains("android:summary"))
+        val experimental = xml.substringAfter("@string/settings_experimental_title").substringBefore("</PreferenceCategory>")
+        assertFalse("the switch is not in the Experimental category", experimental.contains("birthdays_enabled"))
         val strings = File(main, "res/values/strings.xml").readText()
         fun text(name: String) = strings.substringAfter("<string name=\"$name\">").substringBefore("</string>")
-        for (name in listOf("settings_notes_enabled_summary", "settings_birthdays_enabled_summary", "settings_widgets_enabled_summary")) {
-            assertEquals("$name is one sentence: ${text(name)}", 1, Regex("[.!?](\\s|$)").findAll(text(name)).count())
+        assertEquals("Birthdays calendar", text("settings_birthdays_enabled"))
+        for (gone in listOf("settings_birthdays_enabled_summary", "birthdays_turn_on", "birthdays_turn_off")) {
+            assertFalse("$gone is removed", strings.contains("<string name=\"$gone\">"))
         }
-        // The opt-in only offers the action, so the summary names the card and the exact menu item to tap next.
-        val birthdays = text("settings_birthdays_enabled_summary")
-        assertTrue(birthdays.contains(text("settings_caldav") + " card"))
-        assertTrue(birthdays.contains(text("birthdays_turn_on")))
+    }
+
+    @Test fun theCalendarsMenuOffersNoBirthdaysAction() {
+        val menu = File(main, "res/menu/caldav_actions.xml").readText()
+        assertFalse(menu.contains("birthdays"))
+        val activity = File(main, "java/io/silentsuite/sync/ui/AccountActivity.kt").readText()
+        for (gone in listOf("renderBirthdaysActions", "setBirthdaysActionsEnabled", "switchBirthdays", "birthdaysBusy", "BirthdayMaintenance")) {
+            assertFalse("$gone is removed from the dashboard", activity.contains(gone))
+        }
+    }
+
+    @Test fun aFailedChangeShowsOnlyAShortInlineErrorWithNoToastOrSnackbar() {
+        val settings = File(main, "java/io/silentsuite/sync/ui/AppSettingsActivity.kt").readText()
+        val birthdays = settings.substringAfter("private fun runBirthdays(").substringBefore("private fun webCalendarRow(")
+        assertTrue(birthdays.contains("switch.summary = getString(R.string.settings_birthdays_failed)"))
+        assertFalse(birthdays.contains("Toast"))
+        assertFalse(birthdays.contains("Snackbar"))
+        val strings = File(main, "res/values/strings.xml").readText()
+        val error = strings.substringAfter("<string name=\"settings_birthdays_failed\">").substringBefore("</string>")
+        assertTrue("the error is short: $error", error.isNotEmpty() && error.length <= 60)
     }
 }

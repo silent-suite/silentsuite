@@ -25,12 +25,17 @@ import { useContactStore, resetContactLifecycle } from '../use-contact-store'
 import { useEtebaseStore } from '../use-etebase-store'
 import { useContactListStore } from '../use-contact-list-store'
 import { useAuthStore } from '../use-auth-store'
-import { useExperimentalStore } from '../use-experimental-store'
+import { getAccountEpoch } from '@/app/lib/account-epoch'
+import { useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
 import { TEST_FINGERPRINT } from './offline-queue-store-test-utils'
 
 function contact(id: string): Contact & { revision: string } {
   return { id, uid: id, displayName: 'Alex', name: { prefix: '', given: 'Alex', family: '', suffix: '' }, phones: [], emails: [], addresses: [], organization: '', title: '', notes: '', birthday: '1985-03-15', photoUrl: null, categories: [], listId: 'contacts-1', created_at: new Date(), updated_at: new Date(), revision: 'rev-1' }
 }
+
+/** Whether the account's local data shows an active Birthdays calendar, and its access to it (1 = Admin). */
+let birthdayActive = true
+let birthdayAccess = 1
 
 function account(updateOutcome: 'remote' | 'queued' | 'reject', createdUid: string | null = 'remote-1') {
   const createItem = vi.fn(async (_type: string, _content: string, _tempId?: string, _collectionUid?: string, _meta?: unknown, onCommitted?: (item: any) => void) => {
@@ -43,7 +48,16 @@ function account(updateOutcome: 'remote' | 'queued' | 'reject', createdUid: stri
     return updateOutcome
   })
   const deleteItem = vi.fn(async () => 'remote')
-  useEtebaseStore.setState({ account: {}, accountFingerprint: TEST_FINGERPRINT, itemCache: new Map([['c1', {}]]), createItem, updateItem, deleteItem } as any)
+  useEtebaseStore.setState({
+    account: {},
+    accountFingerprint: TEST_FINGERPRINT,
+    collections: { ...useEtebaseStore.getInitialState().collections, calendar: [{ uid: 'bday-1', accessLevel: birthdayAccess }] },
+    itemCache: new Map([['c1', {}]]),
+    createItem,
+    updateItem,
+    deleteItem,
+  } as any)
+  useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: TEST_FINGERPRINT, activeIds: birthdayActive ? ['bday-1'] : [] } })
 }
 
 const settled = async () => {
@@ -58,7 +72,8 @@ describe('contact store requests Birthdays generation only after server-confirme
     useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
     useContactListStore.setState({ lists: [{ id: 'contacts-1', name: 'Contacts', color: '#fff', visible: true, accessLevel: 2 }], activeListId: 'contacts-1' })
     useAuthStore.setState({ canWrite: () => true } as any)
-    useExperimentalStore.setState({ hydrated: true, notesAccounts: [], birthdayAccounts: [TEST_FINGERPRINT] })
+    birthdayActive = true
+    birthdayAccess = 1
     birthdayMock.scheduleBirthdayReconcile.mockReset()
     toastMock.showErrorToast.mockReset()
   })
@@ -70,8 +85,12 @@ describe('contact store requests Birthdays generation only after server-confirme
     expect(birthdayMock.scheduleBirthdayReconcile).toHaveBeenCalledTimes(1)
   })
 
-  it('requests nothing while the Birthdays experiment is off for the account', async () => {
-    useExperimentalStore.setState({ birthdayAccounts: ['another-account'] })
+  it.each([
+    ['no active Birthdays calendar', false, 1],
+    ['an active Birthdays calendar shared in without Admin access', true, 2],
+  ])('requests nothing with %s', async (_label, active, access) => {
+    birthdayActive = active
+    birthdayAccess = access
     account('remote')
     await expect(useContactStore.getState().updateContact('c1', { birthday: '1985-03-16' })).resolves.toBe(true)
     await settled()
