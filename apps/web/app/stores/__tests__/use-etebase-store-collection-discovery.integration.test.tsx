@@ -465,9 +465,9 @@ describe('useEtebaseStore collection discovery error state', () => {
       return { plan, release: (fail: boolean) => release(fail) }
     }
 
-    async function settleProvider() {
+    async function settleProvider(status: 'synced' | 'error') {
       await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
-      await waitFor(() => expect(useSyncStore.getState().syncStatus).toBe('synced'))
+      await waitFor(() => expect(useSyncStore.getState().syncStatus).toBe(status))
     }
 
     it('a provider disposed during a failing initial discovery registers no watcher and wires no retry engine', async () => {
@@ -491,7 +491,7 @@ describe('useEtebaseStore collection discovery error state', () => {
         expect(unsubscribes).toHaveLength(watchersWhileAlive)
         for (const unsubscribe of unsubscribes) expect(unsubscribe).toHaveBeenCalledTimes(1)
         release(true)
-        await settleProvider()
+        await settleProvider('error')
 
         await useEtebaseStore.getState().reconcileCollections()
 
@@ -511,7 +511,7 @@ describe('useEtebaseStore collection discovery error state', () => {
       await vi.waitFor(() => expect(coreMock.restoreSession).toHaveBeenCalled())
       unmount()
       release(false)
-      await settleProvider()
+      await settleProvider('synced')
 
       expect(engineControl.instances).toHaveLength(1)
       expect(useEtebaseStore.getState().syncEngine).toBe(engineControl.instances[0])
@@ -529,7 +529,7 @@ describe('useEtebaseStore collection discovery error state', () => {
         },
       })
       const { unmount } = render(<SyncProvider><div /></SyncProvider>)
-      await settleProvider()
+      await settleProvider('error')
       failTasks = false
       let releaseStart = () => {}
       engineControl.startGate = new Promise<void>((resolve) => { releaseStart = resolve })
@@ -555,7 +555,7 @@ describe('useEtebaseStore collection discovery error state', () => {
         },
       })
       const { unmount } = render(<StrictMode><SyncProvider><div /></SyncProvider></StrictMode>)
-      await settleProvider()
+      await settleProvider('error')
       failTasks = false
 
       await useEtebaseStore.getState().reconcileCollections()
@@ -572,7 +572,7 @@ describe('useEtebaseStore collection discovery error state', () => {
     it('StrictMode replay wires the startup engine once and unmount releases both handlers', async () => {
       fakeAccount(existingPlan())
       const { unmount } = render(<StrictMode><SyncProvider><div /></SyncProvider></StrictMode>)
-      await settleProvider()
+      await settleProvider('synced')
       const engine = engineControl.instances[0]
       await waitFor(() => expect(engine.onChange).toHaveBeenCalledTimes(1))
       expect(engine.onStatusChange).toHaveBeenCalledTimes(1)

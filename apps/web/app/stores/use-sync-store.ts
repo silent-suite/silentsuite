@@ -30,6 +30,48 @@ async function readQueueCounts(guard: OfflineQueueAccountGuard) {
   return { pendingQueueCount, failedQueueCount, heldQueueCount }
 }
 
+let activeManualSyncEpoch: number | null = null
+let activePollRecovery: { epoch: number; promise: Promise<void> } | null = null
+
+export function runPollRecovery(epoch: number, recover: () => Promise<void>) {
+  if (!useSyncStore.getState().isOnline || activeManualSyncEpoch === epoch || activePollRecovery?.epoch === epoch) return
+  const operation = {
+    epoch,
+    promise: recover().catch((err) => {
+      if (!(err instanceof AccountBoundaryChangedError)) {
+        logger.warn('[sync-store] Background recovery failed', getSafeErrorDetails(err))
+      }
+    }),
+  }
+  activePollRecovery = operation
+  void operation.promise.then(() => {
+    if (activePollRecovery === operation) activePollRecovery = null
+  })
+}
+
+const engineRecoveryReplays = new WeakMap<object, Promise<number>>()
+
+/** The recovered-engine watcher and a full refresh share a single queue replay. */
+export function replayAfterEngineRecovery(engine: object, accountEpoch: number, startupReplay?: Promise<number>) {
+  const existing = engineRecoveryReplays.get(engine)
+  if (existing) return existing
+  const replay = (async () => {
+    try {
+      await startupReplay
+      assertCurrentAccountEpoch(accountEpoch)
+      const store = useSyncStore.getState()
+      if (store.isOnline) return await store.replayOfflineQueue()
+    } catch (err) {
+      if (!(err instanceof AccountBoundaryChangedError)) {
+        logger.warn('[sync-store] Offline queue replay after collection recovery failed', getSafeErrorDetails(err))
+      }
+    }
+    return 0
+  })()
+  engineRecoveryReplays.set(engine, replay)
+  return replay
+}
+
 interface SyncState {
   syncStatus: SyncStatus
   lastSyncedAt: Date | null
@@ -54,7 +96,7 @@ interface SyncActions {
    * Trigger a real sync cycle via the SyncEngine.
    * Falls back to a brief visual indicator if no SyncEngine is available.
    */
-  simulateSyncCycle: () => void
+  simulateSyncCycle: (source?: 'background-recovery') => void
   /** Replay queued offline mutations. Resolves to how many were confirmed remotely. */
   replayOfflineQueue: () => Promise<number>
 }
@@ -216,10 +258,11 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
     }
   },
 
-  simulateSyncCycle: () => {
+  simulateSyncCycle: (source) => {
     const accountEpoch = getAccountEpoch()
     const { isOnline, syncStatus: previousStatus } = get()
-    if (!isOnline) return
+    if (!isOnline || activeManualSyncEpoch === accountEpoch) return
+    activeManualSyncEpoch = accountEpoch
 
     set({ syncStatus: 'syncing' })
 
@@ -228,7 +271,9 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       import('@/app/stores/use-etebase-store'),
       import('@silentsuite/core'),
     ]).then(async ([{ useEtebaseStore }, core]) => {
+      if (activePollRecovery?.epoch === accountEpoch) await activePollRecovery.promise
       assertCurrentAccountEpoch(accountEpoch)
+      if (!get().isOnline) return
       const etebase = useEtebaseStore.getState()
       const accountFingerprint = etebase.accountFingerprint
       if (!etebase.account || !accountFingerprint) throw new AccountBoundaryChangedError()
@@ -242,22 +287,16 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       const reconciledEtebase = useEtebaseStore.getState()
       if (reconciledEtebase.accountFingerprint !== accountFingerprint) throw new AccountBoundaryChangedError()
 
-      // Reconcile started the SyncEngine, so initial collection discovery had
-      // failed and earlier replays could not reach their collections (#748).
-      // Replay once now, before the refresh, so the stores show the result.
-      if (!syncEngineBeforeReconcile && reconciledEtebase.syncEngine) {
-        try {
-          await get().replayOfflineQueue()
-        } catch (err) {
-          assertCurrentAccountEpoch(accountEpoch)
-          logger.warn('[sync-store] Offline queue replay after collection recovery failed', getSafeErrorDetails(err))
-        }
+      // If reconciliation recovered the engine, finish its replay before
+      // reading domain snapshots. Without a provider, this call owns the replay.
+      const engine = reconciledEtebase.syncEngine
+      if (engine && (!syncEngineBeforeReconcile || engineRecoveryReplays.has(engine))) {
+        await replayAfterEngineRecovery(engine, accountEpoch)
         assertCurrentAccountEpoch(accountEpoch)
         if (useEtebaseStore.getState().accountFingerprint !== accountFingerprint) throw new AccountBoundaryChangedError()
       }
 
       // Then run the SyncEngine poll to advance stokens for active collections.
-      const engine = reconciledEtebase.syncEngine
       let pollSucceeded: boolean | 'deferred' | undefined
       let pollStatus: SyncStatus | 'rejected' | undefined
       if (engine) {
@@ -281,8 +320,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       assertCurrentAccountEpoch(accountEpoch)
 
       const { usePreferencesSyncStore } = await import('@/app/stores/use-preferences-sync-store')
-      let partialDomainCount = Object.entries(useEtebaseStore.getState().domainLoadState)
-        .filter(([type, status]) => type !== 'preferences' && status !== 'loaded').length
+      let partialDomainCount = 0
       if (!engine?.appliesSnapshots) {
         // Then refresh every collection of each type from the server
         const [taskItems, contactItems, eventItems, noteItems] = await Promise.all([
@@ -303,8 +341,6 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
         const refreshedEtebase = useEtebaseStore.getState()
         const domainLoadState = refreshedEtebase.domainLoadState
-        partialDomainCount = 0
-
         const tasks = parseRemoteItems('tasks', taskItems, (item) => {
           const task = core.deserializeTask(item.content)
           return { ...task, id: item.uid, listId: item.collectionUid }
@@ -365,6 +401,10 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       // Refresh counts to ensure UI is accurate after sync
       const { pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc } = await readQueueCounts(guard)
       assertCurrentAccountEpoch(guard.accountEpoch)
+      if (engine?.appliesSnapshots) {
+        partialDomainCount = Object.entries(useEtebaseStore.getState().domainLoadState)
+          .filter(([type, status]) => type !== 'preferences' && status !== 'loaded').length
+      }
       if (pollSucceeded === 'deferred') {
         const status = previousStatus === 'syncing' ? engine.getStatus() : previousStatus
         set({ syncStatus: status, pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc,
@@ -393,7 +433,11 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       console.error('[sync-store] Manual sync failed', getSafeErrorDetails(err))
       set({ syncStatus: 'error', error: 'Sync failed' })
       const isOnline = get().isOnline
-      showErrorToast(isOnline ? 'Sync failed. Check your connection.' : 'Sync failed. Retrying...')
+      if (source !== 'background-recovery') {
+        showErrorToast(isOnline ? 'Sync failed. Check your connection.' : 'Sync failed. Retrying...')
+      }
+    }).finally(() => {
+      if (activeManualSyncEpoch === accountEpoch) activeManualSyncEpoch = null
     })
   },
 }))

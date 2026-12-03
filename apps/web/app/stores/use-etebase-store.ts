@@ -168,6 +168,7 @@ export interface InitializeOptions {
    * fast domain (calendar) paint before slower domains finish enumerating.
    */
   onDomainLoaded?: (event: InitialDomainLoadEvent) => boolean | void | Promise<boolean | void>
+  onSuccessfulPoll?: () => void
 }
 
 const UNKNOWN_DOMAIN_LOAD_STATE: DomainLoadState = {
@@ -255,7 +256,7 @@ export class EtebaseTeardownError extends Error {
  * SyncEngine was started. A later successful reconcile for the same epoch
  * starts that engine once; any other epoch ignores it.
  */
-let pendingSyncEngineStartEpoch: number | null = null
+let pendingSyncEngineStart: { accountEpoch: number; onSuccessfulPoll?: () => void } | null = null
 let syncSession: { epoch: number; onEngineReady: NonNullable<InitializeOptions['onEngineReady']>; isActive?: () => boolean; seeds: Map<string, string> } | undefined
 
 /**
@@ -270,6 +271,7 @@ async function startSyncEngine(
   collections: Record<CollectionTypeKey, any[]>,
   accountEpoch: number,
   diagnostics?: RestoreDiagnosticsRecorder,
+  onSuccessfulPoll?: () => void,
 ): Promise<any | null> {
   const session = syncSession?.epoch === accountEpoch ? syncSession : undefined
   const consumer = session ? (await import('../lib/sync-page-consumer')).createWebPageConsumer(core, account, accountEpoch, () => syncSession === session && (session.isActive?.() ?? true)) : undefined
@@ -280,6 +282,7 @@ async function startSyncEngine(
   }, success => {
     recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed')
     requestNoteContactLinkRefresh(accountEpoch)
+    if (success && isCurrentAccountEpoch(accountEpoch)) onSuccessfulPoll?.()
   }, consumer)
 
   try {
@@ -2808,7 +2811,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         diagnostics.failActivePhase(err)
         diagnostics.persist()
         logger.warn('[etebase-store] Collection discovery failed', getSafeErrorDetails(err))
-        pendingSyncEngineStartEpoch = accountEpoch
+        pendingSyncEngineStart = { accountEpoch, onSuccessfulPoll: options?.onSuccessfulPoll }
         const failedState: Partial<DomainLoadState> = {}
         for (const [key] of COLLECTION_DEFINITIONS) failedState[key] = 'failed'
         set((state) => ({
@@ -2923,7 +2926,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       logger.debug(`[etebase-store] Loaded ${totalLoadedItemCount} items into cache`)
 
       // 4. Start SyncEngine
-      const engine = await startSyncEngine(core, account, serverUrl, collections, accountEpoch, diagnostics)
+      const engine = await startSyncEngine(core, account, serverUrl, collections, accountEpoch, diagnostics, options?.onSuccessfulPoll)
       if (!engine) return
       // The boundary can change after the helper's own check; teardown never
       // saw this unpublished engine, so stop it here instead of publishing.
@@ -3184,10 +3187,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
       // Initial discovery failed before the SyncEngine started: start it once
       // now that discovery succeeded for the same account.
-      if (pendingSyncEngineStartEpoch === accountEpoch && !get().syncEngine) {
-        pendingSyncEngineStartEpoch = null
+      const pendingStart = pendingSyncEngineStart
+      if (pendingStart?.accountEpoch === accountEpoch && !get().syncEngine) {
+        pendingSyncEngineStart = null
         try {
-          const engine = await startSyncEngine(core, account, getServerUrl(), activeCollections, accountEpoch)
+          const engine = await startSyncEngine(core, account, getServerUrl(), activeCollections, accountEpoch, undefined, pendingStart.onSuccessfulPoll)
           if (!engine) throw new AccountBoundaryChangedError()
           if (!isCurrentAccountEpoch(accountEpoch)) {
             engine.stop()
@@ -3195,7 +3199,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           }
           set({ syncEngine: engine })
         } catch (err) {
-          if (isCurrentAccountEpoch(accountEpoch) && !get().syncEngine) pendingSyncEngineStartEpoch = accountEpoch
+          if (isCurrentAccountEpoch(accountEpoch) && !get().syncEngine) pendingSyncEngineStart = pendingStart
           throw err
         }
       }
@@ -4894,6 +4898,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   destroy: () => {
     const leaving = getAccountEpoch()
+    pendingSyncEngineStart = null
+    syncSession = undefined
     const epoch = bumpAccountEpoch()
     resetConnectedCalendars()
     resetNoteContactLinks()

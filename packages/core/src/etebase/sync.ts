@@ -46,6 +46,8 @@ export interface PreparedSyncPage {
 export interface SyncPageConsumer {
   needsDomainSnapshot?(type: CollectionType): boolean;
   domainSnapshotApplied?(type: CollectionType): void;
+  /** Report a failed read that still owns the tracked collection. */
+  collectionReadFailed?(type: CollectionType, uid: string): void;
   owns?(type: CollectionType): boolean;
   active?(): boolean;
   /** Capture the local read witness before any network request starts. */
@@ -375,6 +377,22 @@ export class SyncEngine {
     const account = this.account;
     const current = () => !this.isDestroyed && (this.consumer?.active?.() ?? true) && this.account === account &&
       this.trackedCollections.get(tracked.collectionUid) === tracked;
+    try {
+      return await this.readCollectionPages(account, tracked, current, staged);
+    } catch (error) {
+      if (!(error instanceof SyncPageDeferred) && current()) {
+        this.consumer?.collectionReadFailed?.(tracked.collectionType, tracked.collectionUid);
+      }
+      throw error;
+    }
+  }
+
+  private async readCollectionPages(
+    account: Etebase.Account,
+    tracked: TrackedCollection,
+    current: () => boolean,
+    staged?: (PreparedSyncPage & { acknowledge(): void })[],
+  ): Promise<PollResult> {
     const begin = () => this.consumer?.begin(tracked.collectionType, tracked.collectionUid);
     let apply = begin();
     const collectionManager = account.getCollectionManager();
@@ -384,8 +402,8 @@ export class SyncEngine {
       collection = await collectionManager.fetch(tracked.collectionUid);
     } catch (err) {
       if (!current()) return 'deferred';
-      // A missing collection stays tracked with its current stoken. The activity
-      // callback still knows that this poll did not read the collection.
+      // Leave membership reconciliation to the caller. Report the incomplete poll
+      // while allowing sibling collections to keep applying their deltas.
       if (err instanceof Etebase.NotFoundError || (err instanceof Error && err.name === 'NotFoundError')) return false;
       throw err;
     }
