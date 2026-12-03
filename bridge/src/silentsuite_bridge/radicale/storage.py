@@ -58,6 +58,7 @@ from ..local_cache.models import (
 )
 from ..privacy_logging import BoundedDiagnosticError, bounded_exception_class
 from ..web import REAUTH_REQUIRED, log_sync_event, update_status
+from .creds import CREDENTIALS_LOCK
 from .etesync_cache import etesync_for_user, forget_etesync_user
 
 logger = logging.getLogger("silentsuite-bridge.storage")
@@ -367,6 +368,24 @@ class SyncThread(threading.Thread):
         self._publish_failure(status, report, "Sync timed out")
         return report
 
+    def _publish_late_refusal(self, status, completed_at, started_at, stage, service, progress):
+        owner = status.get("_report_owner")
+        with CREDENTIALS_LOCK:
+            if not sync_reports.generation_current(self.user, owner):
+                return
+            with self._generation_condition:
+                if self._stop_sync.is_set() or status["generation"] < self._visible_generation:
+                    return
+                refusal = {
+                    **status, "completed_at": completed_at, "started_at": started_at,
+                    "error_code": REAUTH_REQUIRED,
+                }
+                report = self._terminal_report(
+                    refusal, stage, "reauth_required", service=service, progress=progress,
+                )
+                self._publish_failure(refusal, report, "Sync failed")
+        self._persist_report(report)
+
     def _terminal_report(self, status, stage, reason=None, **details):
         owner = status.get("_report_owner")
         if owner is None:
@@ -477,6 +496,10 @@ class SyncThread(threading.Thread):
                     self._persist_report(
                         report, recovered_services=services, recovered_start=started_at,
                     )
+                    if final["state"] == "timed_out" and reason == "reauth_required":
+                        self._publish_late_refusal(
+                            final, completed_at, started_at, stage, service, progress,
+                        )
 
             if self._stop_sync.is_set():
                 break

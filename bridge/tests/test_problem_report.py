@@ -715,6 +715,19 @@ def test_actual_dav_reconciliation_failure_from_worker_to_report(
     monkeypatch.setattr(world.service, "_retry_unresolved_items", real_retry)
     assert _observe_worker(username)["state"] == "succeeded"
     assert _open_failure(marker)[:2] == (None, None)
+    _, _, dashboard = _get("/.web/")
+    assert b"Report recent failure" in dashboard
+    recovered_marker = _dashboard_failure()
+    assert recovered_marker != marker
+    recent_selection, recent, recent_page = _open_failure(recovered_marker)
+    assert recent["failure"] == failure
+    assert recent["history"][0] == failure
+    assert recent["history"][-1] == {
+        "kind": "recovered", "hours_ago": 0, "stage": "dav_reconcile",
+        "service": "calendar", "duration": "under_10s",
+    }
+    assert _post("/.web/api/report", _guidance_request(recent_selection))[0] == 200
+    assert json.loads(report_state.spy.calls[-1]["data"])["sync_context"] == recent
     status, _, _ = _post("/.web/api/report", _guidance_request(selection))
     assert status == 200
     sent = json.loads(report_state.spy.calls[-1]["data"])
@@ -733,16 +746,27 @@ def test_actual_dav_reconciliation_failure_from_worker_to_report(
     for private in (username, PRIVATE_USER, PRIVATE_SERVER, owner.generation, "private-event-id",
                     "private-unresolved-id", "private-cursor", "private-cache-envelope"):
         assert private not in page
+        assert private not in recent_page
         assert private not in stored
         assert private not in report_state.spy.calls[-1]["data"].decode()
 
-    # Clear remains reachable after recovery. It revokes an already frozen report.
+    # After restart a fresh marker comes from the same retained pair.
+    web_module.forget_account_status(username)
+    assert _open_failure(recovered_marker)[:2] == (None, None)
+    restored_marker = _dashboard_failure()
+    _, restored, _ = _open_failure(restored_marker)
+    assert restored == recent
+
+    # Clear remains reachable after recovery. It revokes already frozen reports.
     _, _, dashboard = _get("/.web/")
     control = re.search(rb'data-report-clear="([^"]+)"', dashboard).group(1).decode()
     assert _post("/.web/api/report/clear", {"selection": control}, csrf_token="invalid")[0] == 403
     assert _post("/.web/api/report/clear", {"selection": control})[0] == 200
     assert _post("/.web/api/report", _guidance_request(selection))[0] == 409
     assert _post("/.web/api/report/context", {"selection": selection})[0] == 409
+    assert _post("/.web/api/report", _guidance_request(recent_selection))[0] == 409
+    assert _open_failure(restored_marker)[:2] == (None, None)
+    assert b"Report recent failure" not in _get("/.web/")[2]
     sync_reports.record(username, owner, time.time(), failure | {"hours_ago": 0})
     assert json.loads(path.read_text())["rows"] == []
 
@@ -777,7 +801,12 @@ def test_worker_observes_failure_stage_without_inspecting_message(
     assert detail not in page
 
 
-def test_manual_dashboard_timeout_before_late_error_stays_exact(monkeypatch, report_state):
+@pytest.mark.parametrize("late_refusal", [False, True])
+def test_manual_dashboard_timeout_preserves_request_and_surfaces_verified_refusal(
+    monkeypatch, report_state, late_refusal,
+):
+    from etebase import etebase_python
+
     _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
     monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
     monkeypatch.setattr(web_module, "_sync_request_timeout", 0.75)
@@ -785,11 +814,21 @@ def test_manual_dashboard_timeout_before_late_error_stays_exact(monkeypatch, rep
     service.list.return_value = []
     _bind_test_session(monkeypatch, PRIVATE_EMAIL, service)
     worker = storage.start_sync_thread(PRIVATE_EMAIL)
-    entered, finish = threading.Event(), threading.Event()
+    entered, finish, refusal_published = threading.Event(), threading.Event(), threading.Event()
+    real_update = storage.update_status
+
+    def observe_status(state, **details):
+        real_update(state, **details)
+        if details.get("error") == web_module.REAUTH_REQUIRED:
+            refusal_published.set()
+
+    monkeypatch.setattr(storage, "update_status", observe_status)
 
     def delayed_failure():
         entered.set()
         assert finish.wait(5)
+        if late_refusal:
+            raise etebase_python.Error("Unauthorized")
         raise RuntimeError("late private failure")
 
     try:
@@ -801,10 +840,10 @@ def test_manual_dashboard_timeout_before_late_error_stays_exact(monkeypatch, rep
         request = json.loads(raw)
         request_id = request["request_id"]
         assert entered.wait(5)
-        # Observe timeout through the actual dashboard polling endpoint.
         threading.Event().wait(max(0, request["deadline"] - time.time()) + 0.01)
         _, _, raw = _get(f"/.web/api/sync/{request_id}")
-        assert json.loads(raw)["state"] == "timed_out"
+        request_before_refusal = json.loads(raw)
+        assert request_before_refusal["state"] == "timed_out"
         marker = _dashboard_failure()
         selection, frozen, _ = _open_failure(marker)
         assert frozen["failure"]["stage"] == "dashboard_wait"
@@ -812,13 +851,28 @@ def test_manual_dashboard_timeout_before_late_error_stays_exact(monkeypatch, rep
         assert frozen["failure"]["duration"] == "under_10s"
 
         finish.set()
-        worker.stop()
-        worker.join(timeout=5)
-        assert _dashboard_failure() == marker
+        if late_refusal:
+            assert refusal_published.wait(5)
+            request_target, = web_module._sync_requests[request_id]["targets"]
+            assert worker.generation_status(request_target["generation"])["error_code"] == "SyncTimeout"
+            assert web_module.REAUTH_REQUIRED_TEXT.encode() in _get("/.web/")[2]
+            refusal_marker = _dashboard_failure()
+            assert refusal_marker != marker
+            assert _open_failure(marker)[:2] == (None, None)
+            refusal_selection, observed, _ = _open_failure(refusal_marker)
+            assert observed["failure"]["reason"] == "reauth_required"
+            assert observed["failure"]["stage"] == "collection_sync"
+            assert [row["reason"] for row in observed["history"]] == ["timeout", "reauth_required"]
+            assert _post("/.web/api/report", _guidance_request(refusal_selection))[0] == 200
+            assert json.loads(report_state.spy.calls[-1]["data"])["sync_context"] == observed
+        else:
+            worker.stop()
+            worker.join(timeout=5)
+            assert _dashboard_failure() == marker
         assert _post("/.web/api/report", _guidance_request(selection))[0] == 200
         assert json.loads(report_state.spy.calls[-1]["data"])["sync_context"] == frozen
         _, _, raw = _get(f"/.web/api/sync/{request_id}")
-        assert json.loads(raw)["state"] == "timed_out"
+        assert json.loads(raw) == request_before_refusal
         web_module._prune_sync_requests(time.time() + web_module._sync_request_terminal_ttl)
         assert _get(f"/.web/api/sync/{request_id}")[0] == 404
     finally:

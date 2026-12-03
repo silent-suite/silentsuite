@@ -217,15 +217,31 @@ def capture(user):
             generation = creds.report_generation(user)
         if generation is None:
             generation = _initialize_legacy_owner(user)
-        if generation is not None:
-            epoch, _, _ = _read(_path(creds, generation), time.time())
-            return Owner(generation, epoch)
     except (OSError, ValueError):
-        pass
-    return None
+        return None
+    if generation is None:
+        return None
+    try:
+        epoch, _, _ = _read(_path(creds, generation), time.time())
+    except (OSError, ValueError):
+        # The credential generation can still establish a current session;
+        # an unavailable clear epoch cannot authorize history or attachments.
+        epoch = ""
+    return Owner(generation, epoch)
+
 
 def _current(creds, user, owner):
     return creds.get_etebase(user) and creds.report_generation(user) == owner.generation
+
+
+def generation_current(user, owner):
+    if owner is None:
+        return False
+    try:
+        with CREDENTIALS_LOCK:
+            return _current(Credentials(), user, owner)
+    except (OSError, ValueError):
+        return False
 
 
 def record(user, owner, at, fields, *, recovered_services=(), recovered_start=None):
@@ -282,19 +298,36 @@ def record(user, owner, at, fields, *, recovered_services=(), recovered_start=No
         return None
 
 
-def owner_with_history(creds, user):
+def _recent_recovery(owner, rows):
+    if len(rows) < 2:
+        return None
+    (failed_at, failed), (recovered_at, recovered) = rows[-2:]
+    if (
+        failed["kind"] != "failed"
+        or recovered["kind"] != "recovered"
+        or failed.get("service") != recovered.get("service")
+        or recovered_at < failed_at
+    ):
+        return None
+    fields = {key: value for key, value in failed.items() if key not in {"count", "hours_ago"}}
+    return Observation(owner, failed_at, fields), recovered_at
+
+
+def dashboard_history(creds, user):
+    """Read the current history owner and any latest matching recovery together."""
     generation = creds.report_generation(user)
     if generation is not None and creds.get_etebase(user):
         try:
             epoch, rows, _ = _read(_path(creds, generation), time.time())
             if rows:
-                return Owner(generation, epoch)
+                owner = Owner(generation, epoch)
+                return owner, _recent_recovery(owner, rows)
         except (OSError, ValueError):
             pass
-    return None
+    return None, None
 
 
-def snapshot(user, observation):
+def snapshot(user, observation, *, recovered_at=None):
     try:
         with CREDENTIALS_LOCK:
             creds = Credentials()
@@ -305,6 +338,8 @@ def snapshot(user, observation):
             epoch, rows, _ = _read(_path(creds, owner.generation), now)
             selected = _decode_row({"at": observation.at, **observation.fields}, now)
             if epoch != owner.clear_epoch or selected is None:
+                return None
+            if recovered_at is not None and _recent_recovery(owner, rows) != (observation, recovered_at):
                 return None
             context = {"version": 1, "failure": validate_entry(selected[1])}
             if rows:

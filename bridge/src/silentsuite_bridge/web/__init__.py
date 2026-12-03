@@ -71,6 +71,13 @@ _REPORT_CLEAR_LIFETIME = 3600
 
 
 @dataclass(frozen=True)
+class ReportFailure:
+    marker: str
+    observation: sync_reports.Observation
+    recovered_at: float | None = None
+
+
+@dataclass(frozen=True)
 class ReportSelection:
     user: str
     owner: sync_reports.Owner
@@ -782,8 +789,10 @@ def update_status(state, error=None, collections=None, account=None, scope=None,
         now = time.strftime("%Y-%m-%d %H:%M:%S")
         if account:
             if state == "error" and sync_failure is not None:
-                _report_failures[account] = (secrets.token_urlsafe(24), sync_failure)
-            else:
+                _report_failures[account] = ReportFailure(secrets.token_urlsafe(24), sync_failure)
+            elif state != "connected" or (
+                (failure := _report_failures.get(account)) is not None and failure.recovered_at is None
+            ):
                 _report_failures.pop(account, None)
             account_states = _bridge_status.setdefault("account_states", {})
             account_state = account_states.setdefault(account, {})
@@ -1829,6 +1838,25 @@ def _render_network_card() -> str:
     return "\n".join(parts)
 
 
+def _recent_failure_link(user, recovery):
+    if recovery is None:
+        return ""
+    observation, recovered_at = recovery
+    with _bridge_status_lock:
+        state = _bridge_status.get("account_states", {}).get(user, {}).get("state")
+        if state == "error":
+            return ""
+        current = _report_failures.get(user)
+        if current is None or (current.observation, current.recovered_at) != recovery:
+            current = ReportFailure(secrets.token_urlsafe(24), observation, recovered_at)
+            _report_failures[user] = current
+    return (
+        '<div class="fingerprint-help">'
+        f'<a href="/.web/report?failure={current.marker}">Report recent failure</a>'
+        '</div>'
+    )
+
+
 def _render_dashboard():
     """Render the dashboard HTML with current status."""
     from .. import __version__
@@ -1996,6 +2024,7 @@ def _render_dashboard():
                 if config.SSL_ENABLED
                 else ""
             )
+            history_owner, recovery = sync_reports.dashboard_history(creds, user)
             error_html = ""
             if user in account_errors:
                 error = account_errors[user]
@@ -2008,18 +2037,19 @@ def _render_dashboard():
                 failure = failures.get(user)
                 if (
                     failure is not None
-                    and creds.report_generation(user) == failure[1].owner.generation
-                    and sync_reports.is_current(user, failure[1].owner)
-                    and 0 <= time.time() - failure[1].at < sync_reports.RETENTION
+                    and creds.report_generation(user) == failure.observation.owner.generation
+                    and sync_reports.is_current(user, failure.observation.owner)
+                    and 0 <= time.time() - failure.observation.at < sync_reports.RETENTION
                 ):
-                    report_url += "?failure=" + failure[0]
+                    report_url += "?failure=" + failure.marker
                 error_html = (
                     '<div class="fingerprint-help">'
                     f'{esc(error_text)} <a href="{report_url}">Report this failure</a>'
                     '</div>'
                 )
+            else:
+                error_html = _recent_failure_link(user, recovery)
             clear_history = ""
-            history_owner = sync_reports.owner_with_history(creds, user)
             if history_owner is not None:
                 control = _remember_report_selection(_report_clear_controls, ReportSelection(
                     user, history_owner, time.time() + _REPORT_CLEAR_LIFETIME,
@@ -2281,19 +2311,20 @@ def _resolve_report_failure(marker):
         return None
     with _bridge_status_lock:
         match = next(
-            ((user, observation) for user, (key, observation) in _report_failures.items() if key == marker),
+            ((user, failure) for user, failure in _report_failures.items() if failure.marker == marker),
             None,
         )
     if match is None:
         return None
-    user, observation = match
-    frozen = sync_reports.snapshot(user, observation)
+    user, failure = match
+    observation = failure.observation
+    frozen = sync_reports.snapshot(user, observation, recovered_at=failure.recovered_at)
     if frozen is None:
         return None
     context, expires = frozen
     with _bridge_status_lock:
         # A newer terminal observation can land during the history read.
-        if _report_failures.get(user, (None,))[0] != marker:
+        if _report_failures.get(user) != failure:
             return None
     return ReportSelection(user, observation.owner, expires, context)
 
