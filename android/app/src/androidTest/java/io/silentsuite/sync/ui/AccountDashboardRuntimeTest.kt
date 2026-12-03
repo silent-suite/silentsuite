@@ -11,6 +11,8 @@ import android.content.Context
 import android.content.DialogInterface
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
@@ -135,7 +137,7 @@ class AccountDashboardRuntimeTest {
                     assertTrue(outgoing.last().contains("(No description provided)"))
                 } finally {
                     reportOnMain { report.finish() }
-                    instrumentation.waitForIdleSync()
+                    waitUntil("report activity destroyed") { reportOnMain { report.isDestroyed } }
                 }
             }
         } finally {
@@ -147,7 +149,12 @@ class AccountDashboardRuntimeTest {
 
     private fun <T> reportOnMain(block: () -> T): T {
         val result = AtomicReference<Result<T>>()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { result.set(runCatching(block)) }
+        val completed = CountDownLatch(1)
+        check(Handler(Looper.getMainLooper()).post {
+            result.set(runCatching(block))
+            completed.countDown()
+        })
+        assertTrue("Report main-thread action did not finish", completed.await(10, TimeUnit.SECONDS))
         return result.get().getOrThrow()
     }
 
