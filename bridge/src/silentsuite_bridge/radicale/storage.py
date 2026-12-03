@@ -93,6 +93,7 @@ class SyncThread(threading.Thread):
         self._done_syncing.set()
         self._generation_condition = threading.Condition()
         self._report_lock = threading.RLock()
+        self._visible_generation = 0
         self._next_generation = 0
         self._requested_generation = None
         self._active_generation = None
@@ -345,21 +346,25 @@ class SyncThread(threading.Thread):
             for expired in terminal[:-_GENERATION_STATUS_RETENTION]:
                 del self._generation_statuses[expired]
 
-    def _persist_report(self, observation, *, recovered_services=()):
+    def _persist_report(self, observation, *, recovered_services=(), recovered_start=None):
         if observation is not None:
             sync_reports.record(
                 self.user, observation.owner, observation.at, observation.fields,
-                recovered_services=recovered_services,
+                recovered_services=recovered_services, recovered_start=recovered_start,
             )
+
+    def _publish_failure(self, status, report, message):
+        if not self._stop_sync.is_set() and status["generation"] >= self._visible_generation:
+            self._visible_generation = status["generation"]
+            update_status("error", error=status["error_code"], account=self.user, sync_failure=report)
+            log_sync_event("error", message)
 
     def _publish_timeout(self, status):
         if status is None or status["state"] != "timed_out" or status.get("_timeout_published"):
             return None
         status["_timeout_published"] = True
         report = self._terminal_report(status, "dashboard_wait", "timeout")
-        if not self._stop_sync.is_set():
-            update_status("error", error="SyncTimeout", account=self.user, sync_failure=report)
-            log_sync_event("error", "Sync timed out")
+        self._publish_failure(status, report, "Sync timed out")
         return report
 
     def _terminal_report(self, status, stage, reason=None, **details):
@@ -454,21 +459,24 @@ class SyncThread(threading.Thread):
                         elif final["state"] == "succeeded":
                             self.last_sync = completed_at
                             report = self._terminal_report(final, "dav_reconcile")
-                            update_status("connected", collections=successful_collections, account=self.user)
-                            log_sync_event("sync", "Synced account")
+                            if generation >= self._visible_generation:
+                                self._visible_generation = generation
+                                update_status("connected", collections=successful_collections, account=self.user)
+                                log_sync_event("sync", "Synced account")
                         elif reason is not None:
                             report = self._terminal_report(
                                 final, stage, reason, service=service, unresolved=unresolved, progress=progress,
                             )
                             logger.warning("Sync failed for configured account (%s)", error_code)
-                            update_status("error", error=error_code, account=self.user, sync_failure=report)
-                            log_sync_event("error", "Sync failed")
+                            self._publish_failure(final, report, "Sync failed")
                     services = {
                         service for key, service in (("calendars", "calendar"),
                                                      ("contacts", "contacts"), ("tasks", "tasks"))
                         if successful_collections and successful_collections[key]
                     }
-                    self._persist_report(report, recovered_services=services)
+                    self._persist_report(
+                        report, recovered_services=services, recovered_start=started_at,
+                    )
 
             if self._stop_sync.is_set():
                 break

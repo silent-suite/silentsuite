@@ -826,6 +826,39 @@ def test_manual_dashboard_timeout_before_late_error_stays_exact(monkeypatch, rep
         storage.stop_sync_thread(PRIVATE_EMAIL)
 
 
+def test_older_inflight_success_does_not_replace_a_queued_timeout(monkeypatch):
+    _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    worker = storage.SyncThread(PRIVATE_EMAIL, daemon=True)
+    service = MagicMock()
+    service.list.return_value = []
+    _bind_test_session(monkeypatch, PRIVATE_EMAIL, service)
+    entered, finish = threading.Event(), threading.Event()
+
+    def inflight_success():
+        entered.set()
+        assert finish.wait(5)
+
+    service.sync.side_effect = inflight_success
+    older = worker.force_sync()
+    worker.start()
+    try:
+        assert entered.wait(5)
+        successor = worker.force_sync(deadline=time.time(), after_generation=older)
+        assert worker.generation_status(successor)["state"] == "timed_out"
+        marker = _dashboard_failure()
+        finish.set()
+        assert worker.wait_for_generation(older, timeout=5)
+        assert worker.generation_status(older)["state"] == "succeeded"
+        assert _dashboard_failure() == marker
+        _, context, _ = _open_failure(marker)
+        assert context["history"] == [context["failure"]]
+    finally:
+        finish.set()
+        worker.stop()
+        worker.join(timeout=5)
+
+
 def test_pending_timeout_reauthentication_and_legacy_generation(monkeypatch):
     creds = Credentials()
     creds.content["users"][PRIVATE_EMAIL] = {"storedSession": "synthetic-old"}

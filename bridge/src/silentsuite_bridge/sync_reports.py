@@ -228,7 +228,7 @@ def _current(creds, user, owner):
     return creds.get_etebase(user) and creds.report_generation(user) == owner.generation
 
 
-def record(user, owner, at, fields, *, recovered_services=()):
+def record(user, owner, at, fields, *, recovered_services=(), recovered_start=None):
     """Append one accepted terminal outcome. Failure of local I/O is optional."""
     if owner is None:
         return None
@@ -251,9 +251,12 @@ def record(user, owner, at, fields, *, recovered_services=()):
                     return None
                 _, entry = decoded
                 if fields["kind"] == "recovered":
-                    if not entries or entries[-1][1]["kind"] != "failed":
+                    if not entries or recovered_start is None:
                         return
-                    service = entries[-1][1].get("service")
+                    failed_at, failure = entries[-1]
+                    if failure["kind"] != "failed" or recovered_start < failed_at:
+                        return
+                    service = failure.get("service")
                     if service is not None:
                         if service not in recovered_services:
                             return
