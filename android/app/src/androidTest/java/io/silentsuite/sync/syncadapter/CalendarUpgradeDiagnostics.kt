@@ -9,18 +9,29 @@ import android.os.Process
 import android.os.SystemClock
 import android.os.UserHandle
 import android.provider.CalendarContract
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 /** Reads only diagnostic evidence for the synthetic upgrade row. Neither dumps nor job IDs are reported. */
-internal class CalendarUpgradeDiagnostics(private val automation: UiAutomation, private val account: Account) {
+internal class CalendarUpgradeDiagnostics(private val account: Account, private val automation: () -> UiAutomation) {
     private val authority = CalendarContract.AUTHORITY
     private val endpoint = " ${account.name}/${account.type} u0 [$authority] "
 
-    internal class Sample(
-        val timestampMs: Long,
-        val pendingBefore: Boolean,
-        val pendingAfter: Boolean,
+    internal class State(
+        val elapsedMs: Long,
+        val wallMs: Long,
+        val master: Boolean,
+        val pending: Boolean,
         val active: Boolean,
         val hourlySchedule: Boolean,
+    ) {
+        fun summary() = "elapsedMs=$elapsedMs, wallMs=$wallMs, master=$master, " +
+            "pending=$pending, active=$active, hourly=$hourlySchedule"
+    }
+
+    internal class Sample(
+        val before: State,
+        val after: State,
         val activeJobs: Set<Int>?,
         val pendingJobs: Set<Int>?,
         val periodicJobs: Set<Int>?,
@@ -28,29 +39,38 @@ internal class CalendarUpgradeDiagnostics(private val automation: UiAutomation, 
         val registeredPeriodic: Set<Int>?,
         val completedJobs: Set<Int>?,
         val cancelledJobs: Set<Int>?,
+        val history: String,
     )
 
-    fun capture(): Sample? = runCatching {
+    fun state(): State? = runCatching {
         // This fixture runs on user 0. Avoid matching another user's endpoint on any other device.
         if (Process.myUserHandle() != UserHandle.getUserHandleForUid(0)) return null
-        val timestamp = SystemClock.elapsedRealtime()
-        val pendingBefore = ContentResolver.isSyncPending(account, authority)
-        val active = ContentResolver.isSyncActive(account, authority)
-        val hourly = ContentResolver.getPeriodicSyncs(account, authority).any { it.period == 3600L && it.extras.isEmpty }
-        val content = readDump("content")
+        State(SystemClock.elapsedRealtime(), System.currentTimeMillis(),
+            ContentResolver.getMasterSyncAutomatically(), ContentResolver.isSyncPending(account, authority),
+            ContentResolver.isSyncActive(account, authority),
+            ContentResolver.getPeriodicSyncs(account, authority).any { it.period == 3600L && it.extras.isEmpty })
+    }.getOrNull()
+
+    fun capture(historySinceMs: Long? = null): Sample? = runCatching {
+        val before = state() ?: return null
+        val content = readDump(if (historySinceMs != null) "content -a" else "content")
         val scheduler = readDump("jobscheduler")
+        val after = state() ?: return null
         val registered = registeredJobs(scheduler)
-        Sample(timestamp, pendingBefore, ContentResolver.isSyncPending(account, authority), active, hourly,
+        Sample(before, after,
             syncJobs(content, "Active Syncs"), syncJobs(content, "Pending Syncs"), syncJobs(content, "Periodic Syncs"),
             registered?.get(false).orEmpty().takeIf { registered != null },
             registered?.get(true).orEmpty().takeIf { registered != null },
             terminalJobs(scheduler, "Recently completed jobs:"),
-            terminalJobs(scheduler, "Recently cancelled jobs:"))
+            terminalJobs(scheduler, "Recently cancelled jobs:"),
+            if (historySinceMs == null) "not-sampled" else history(content, historySinceMs))
     }.getOrNull()
 
     fun report(before: Sample?, after: Sample?): String {
-        val periodicControl = before?.hourlySchedule == true &&
-            before.periodicJobs.orEmpty().intersect(before.registeredPeriodic.orEmpty()).isNotEmpty()
+        val periodicControl = when {
+            before == null || before.periodicJobs == null || before.registeredPeriodic == null -> null
+            else -> before.before.hourlySchedule && before.periodicJobs.intersect(before.registeredPeriodic).isNotEmpty()
+        }
         val terminalSeen = after?.completedJobs.orEmpty() + after?.cancelledJobs.orEmpty()
         val terminalBefore = before?.completedJobs.orEmpty() + before?.cancelledJobs.orEmpty()
         val formerOneOffs = before?.pendingJobs.orEmpty() + before?.activeJobs.orEmpty()
@@ -62,30 +82,81 @@ internal class CalendarUpgradeDiagnostics(private val automation: UiAutomation, 
             after == null -> "unavailable"
             after.activeJobs.orEmpty().isNotEmpty() || after.pendingJobs.orEmpty().isNotEmpty() -> "live-sync-work-observed"
             after.registeredOneOffs.orEmpty().isNotEmpty() -> "registered-one-off-observed"
-            !after.pendingBefore && !after.pendingAfter -> "pending-clear"
-            periodicControl && inventoryComplete && !after.active &&
+            !after.before.pending && !after.after.pending -> "pending-clear"
+            periodicControl == true && inventoryComplete && !after.before.active && !after.after.active &&
                 after.periodicJobs.orEmpty().isEmpty() && after.registeredPeriodic.orEmpty().isEmpty() &&
-                after.pendingBefore && after.pendingAfter && formerOneOffs.isNotEmpty() &&
+                after.before.pending && after.after.pending && formerOneOffs.isNotEmpty() &&
                 priorOneOffsNowTerminal == formerOneOffs.size -> "possible-orphaned-pending-flag"
             else -> "inconclusive"
         }
-        val elapsed = if (before != null && after != null) after.timestampMs - before.timestampMs else null
-        return "calendarUpgrade: hourlyControl=$periodicControl, msBetweenSamples=$elapsed, " +
+        val elapsed = if (before != null && after != null) after.before.elapsedMs - before.before.elapsedMs else null
+        return "calendarUpgrade: hourlyControl=${periodicControl ?: "unavailable"}, msBetweenSamples=$elapsed, " +
             "before={${summary(before)}}, after={${summary(after)}}, " +
             "priorOneOffsNowTerminal=$priorOneOffsNowTerminal, result=$interpretation"
     }
 
-    private fun summary(sample: Sample?): String {
+    fun summary(sample: Sample?): String {
         if (sample == null) return "unavailable"
         val live = sample.pendingJobs.orEmpty() + sample.activeJobs.orEmpty() + sample.periodicJobs.orEmpty()
         val registered = sample.registeredOneOffs?.plus(sample.registeredPeriodic.orEmpty())
-        return "pending=${sample.pendingBefore}/${sample.pendingAfter}, active=${sample.active}, " +
-            "hourly=${sample.hourlySchedule}, syncActive=${sample.activeJobs?.size}, " +
-            "syncPending=${sample.pendingJobs?.size}, syncPeriodic=${sample.periodicJobs?.size}, " +
-            "registeredOneOff=${sample.registeredOneOffs?.size}, registeredPeriodic=${sample.registeredPeriodic?.size}, " +
-            "correlated=${registered?.intersect(live)?.size}, " +
-            "completed=${sample.completedJobs?.size}, cancelled=${sample.cancelledJobs?.size}"
+        return "start={${sample.before.summary()}}, end={${sample.after.summary()}}, syncActive=${count(sample.activeJobs)}, " +
+            "syncPending=${count(sample.pendingJobs)}, syncPeriodic=${count(sample.periodicJobs)}, " +
+            "registeredOneOff=${count(sample.registeredOneOffs)}, registeredPeriodic=${count(sample.registeredPeriodic)}, " +
+            "correlated=${count(registered?.intersect(live))}, " +
+            "completed=${count(sample.completedJobs)}, cancelled=${count(sample.cancelledJobs)}, history=${sample.history}"
     }
+
+    // SyncManager's detailed history is held by system_server and survives replacement of the app.
+    // Match the exact endpoint before classifying. A job ID alone can belong to another account.
+    private fun history(lines: List<String>?, sinceMs: Long): String {
+        if (lines == null || sinceMs <= 0) return "unavailable"
+        val heading = lines.indexOfFirst { it.trim() == "Detailed Sync History" }
+        val end = lines.indexOfFirst { it.trim() == "Observer tree:" }
+        if (heading < 0 || end <= heading) return "unavailable"
+        val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).apply { isLenient = false }
+        val entries = lines.subList(heading + 1, end).filter { HISTORY_LINE.containsMatchIn(it.trimStart()) }
+        if (entries.isEmpty()) return "unavailable"
+        val events = mutableMapOf<String, MutableList<Long>>()
+        val observedStarts = mutableSetOf<Int>()
+        val observedTerminalsAfterStart = mutableSetOf<Int>()
+        for (line in entries) {
+            val row = line.trimStart()
+            val match = HISTORY_LINE.find(row) ?: continue
+            val timestamp = date.parse(match.groupValues[1])?.time ?: return "unavailable"
+            if (timestamp < sinceMs) continue
+            val event = match.groupValues[2]
+            val op = HISTORY_JOB.find(event) ?: continue
+            // A redacted endpoint cannot be attributed to this fixture.
+            if (event.startsWith(" ***/${account.type} u0 [$authority] ", op.range.last)) return "unavailable"
+            if (!event.startsWith(endpoint, op.range.last)) continue
+            val reason = when {
+                event.startsWith("onStartJob()") -> "started"
+                event.startsWith("onStopJob()") -> "scheduler-stopped"
+                event.startsWith("callJobFinished()") && " needsReschedule=true " in event -> "finish-rescheduled"
+                event.startsWith("callJobFinished()") && " needsReschedule=false " in event -> when (event.substringAfterLast(" why=", "")) {
+                    "invalid op state: 5" -> "rejected-sync-disabled"
+                    "invalid op state: 4" -> "rejected-not-syncable"
+                    "invalid op state: 2", "invalid op state: 3" -> "rejected-account"
+                    else -> "finished-other"
+                }
+                event.startsWith("removePeriodicSyncInternalH-canceling: ") -> "periodic-removal"
+                else -> continue
+            }
+            val role = if (" (period=" in event.substring(op.range.last)) "periodic" else "one-off"
+            val job = op.groupValues[1].toIntOrNull() ?: return "unavailable"
+            if (reason == "started") observedStarts.add(job)
+            if (event.startsWith("callJobFinished()") && " needsReschedule=false " in event &&
+                job in observedStarts) observedTerminalsAfterStart.add(job)
+            events.getOrPut("$role/$reason") { mutableListOf() }.add(timestamp)
+        }
+        if (events.isEmpty()) return "no-matching-events"
+        val categories = events.entries.joinToString { (category, times) ->
+            "$category=${times.size}@${times.first()}..${times.last()}"
+        }
+        return "[startedThenTerminal=${observedTerminalsAfterStart.size}, $categories]"
+    }
+
+    private fun count(jobs: Set<Int>?): String = jobs?.size?.toString() ?: "unavailable"
 
     private fun syncJobs(lines: List<String>?, label: String): Set<Int>? {
         if (lines == null) return null
@@ -148,7 +219,7 @@ internal class CalendarUpgradeDiagnostics(private val automation: UiAutomation, 
     }
 
     private fun readDump(service: String): List<String>? = runCatching {
-        val parcel = automation.executeShellCommand("dumpsys -t 2 $service")
+        val parcel = automation().executeShellCommand("dumpsys -t 2 $service")
         ParcelFileDescriptor.AutoCloseInputStream(parcel).bufferedReader().use { reader ->
             val buffer = CharArray(4096)
             val text = StringBuilder()
@@ -164,6 +235,8 @@ internal class CalendarUpgradeDiagnostics(private val automation: UiAutomation, 
 
     private companion object {
         val SYNC_ROW = Regex("""(?:^| - )JobId=(\d+) """)
+        val HISTORY_JOB = Regex("""\bJobId=(\d+) """)
+        val HISTORY_LINE = Regex("""^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})\s+\d+\s+(.+)$""")
         val REGISTERED = Regex("""Registered (\d+) jobs:""")
     }
 }

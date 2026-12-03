@@ -46,6 +46,11 @@ class SystemSyncUpgradeRuntimeTest {
     private val calendar get() = Uri.parse(requireNotNull(prefs.getString("calendar", null)))
 
     @Test fun upgradedRowPreservesExistingSwitchesAndCanPauseCalendar() {
+        val diagnostics = CalendarUpgradeDiagnostics(account) { instrumentation.uiAutomation }
+        val historySince = prefs.getLong(CALENDAR_UPGRADE_HISTORY_SINCE, 0)
+        instrumentation.addResults(Bundle().apply {
+            putString("calendarUpgradeCandidateEntry", diagnostics.summary(diagnostics.capture()))
+        })
         assertTrue(account in manager.getAccountsByType(account.type))
         assertNull(manager.getUserData(account, SystemSyncPolicy.KEY))
         val before = requireNotNull(policy.read(account, generation))
@@ -67,11 +72,13 @@ class SystemSyncUpgradeRuntimeTest {
         assertTrue(ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
         manager.setUserData(account, SystemSyncPolicy.KEY, null)
 
-        val diagnostics = CalendarUpgradeDiagnostics(instrumentation.uiAutomation, account)
         val beforePause = diagnostics.capture()
-        val pause = policy.setMode(account, generation, Type.CALENDAR, Mode.WEB_ONLY)
-        assertTrue(pause in setOf(Result.APPLIED, Result.WAITING))
+        instrumentation.addResults(Bundle().apply {
+            putString("calendarUpgradePrePause", diagnostics.summary(beforePause))
+        })
         try {
+            val pause = policy.setMode(account, generation, Type.CALENDAR, Mode.WEB_ONLY)
+            assertTrue(pause in setOf(Result.APPLIED, Result.WAITING))
             awaitSystemSync("the upgraded calendar pause to settle") {
                 val result = policy.reconcile(account, generation, Type.CALENDAR)
                 assertTrue(result.toString(), result in setOf(Result.APPLIED, Result.WAITING))
@@ -86,12 +93,12 @@ class SystemSyncUpgradeRuntimeTest {
                     "pending=${ContentResolver.isSyncPending(account, authority)}, " +
                     "active=${ContentResolver.isSyncActive(account, authority)}, " +
                     "periodic=${ContentResolver.getPeriodicSyncs(account, authority).size}, waiting=$waiting; " +
-                    diagnostics.report(beforePause, diagnostics.capture()),
+                    diagnostics.report(beforePause, diagnostics.capture(historySince)),
                 failure,
             )
         }
         instrumentation.addResults(Bundle().apply {
-            putString("calendarUpgradeDiagnostics", diagnostics.report(beforePause, diagnostics.capture()))
+            putString("calendarUpgradeDiagnostics", diagnostics.report(beforePause, diagnostics.capture(historySince)))
         })
         assertCalendarStillPresent()
 

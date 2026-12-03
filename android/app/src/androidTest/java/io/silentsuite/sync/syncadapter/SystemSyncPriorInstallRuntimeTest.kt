@@ -21,12 +21,15 @@ import org.junit.Test
  */
 class SystemSyncPriorInstallRuntimeTest {
     @Test fun seedCalendarAndAndroidSwitchesOnThePriorBuild() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = systemSyncFixtureContext()
         val manager = AccountManager.get(context)
         val account = systemSyncFixtureAccount()
         val prefs = context.getSharedPreferences("system_sync_upgrade_fixture", Context.MODE_PRIVATE)
         val previousMaster = ContentResolver.getMasterSyncAutomatically()
-        assertTrue(prefs.edit().putBoolean("master", previousMaster).commit())
+        val historySince = System.currentTimeMillis()
+        assertTrue(prefs.edit().putBoolean("master", previousMaster)
+            .putLong(CALENDAR_UPGRADE_HISTORY_SINCE, historySince).commit())
         ContentResolver.setMasterSyncAutomatically(false)
         assertTrue(manager.addAccountExplicitly(account, null, Bundle().apply {
             putString("version", "2")
@@ -62,19 +65,30 @@ class SystemSyncPriorInstallRuntimeTest {
         ContentResolver.setSyncAutomatically(account, "io.silentsuite.android.addressbooks", false)
         assertTrue(ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
         // Android only creates a new periodic job with both automatic switches on.
+        val diagnostics = CalendarUpgradeDiagnostics(account) { instrumentation.uiAutomation }
+        var hourlyRegistered: CalendarUpgradeDiagnostics.State? = null
         ContentResolver.setMasterSyncAutomatically(true)
         try {
             awaitSystemSync("the predecessor's one-hour calendar schedule") {
                 ContentResolver.addPeriodicSync(account, CalendarContract.AUTHORITY, Bundle(), 3600)
                 ContentResolver.getPeriodicSyncs(account, CalendarContract.AUTHORITY).any { it.period == 3600L }
             }
+            // Read only SDK state here so two dumps do not hold master sync open.
+            hourlyRegistered = diagnostics.state()
         } finally {
             ContentResolver.setMasterSyncAutomatically(false)
+            val masterOff = diagnostics.state()
+            instrumentation.addResults(Bundle().apply {
+                putString("calendarUpgradeHourlyRegistered", hourlyRegistered?.summary() ?: "unavailable")
+                putString("calendarUpgradeMasterOff", masterOff?.summary() ?: "unavailable")
+                putString("calendarUpgradeSeederExit", diagnostics.summary(diagnostics.capture(historySince)))
+            })
         }
     }
 }
 
 internal const val SYSTEM_SYNC_FIXTURE_GENERATION = "system-sync-prior-install"
+internal const val CALENDAR_UPGRADE_HISTORY_SINCE = "calendar_upgrade_history_since"
 internal fun systemSyncFixtureContext(): Context = InstrumentationRegistry.getInstrumentation().targetContext
 internal fun systemSyncFixtureAccount() = Account("system-sync-upgrade@example.invalid", "io.silentsuite.android")
 
