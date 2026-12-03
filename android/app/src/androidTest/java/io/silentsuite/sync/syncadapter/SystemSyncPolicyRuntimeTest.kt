@@ -118,10 +118,29 @@ class SystemSyncPolicyRuntimeTest {
                 assertEquals(Result.APPLIED, policy.reconcile(account, generation, Type.CONTACTS))
                 finish.countDown()
                 heldRun.get(10, TimeUnit.SECONDS)
-                awaitSystemSync("the paused calendar's native work to finish") {
-                    val result = policy.reconcile(account, generation)
-                    assertTrue(result in setOf(Result.APPLIED, Result.WAITING))
-                    result == Result.APPLIED
+                try {
+                    awaitSystemSync("the paused calendar's native work to finish") {
+                        val result = policy.reconcile(account, generation)
+                        assertTrue(result.toString(), result in setOf(Result.APPLIED, Result.WAITING))
+                        result == Result.APPLIED
+                    }
+                } catch (failure: AssertionError) {
+                    val evidence = runCatching {
+                        val targets = mapOf(
+                            "calendar" to (account to CalendarContract.AUTHORITY),
+                            "contacts" to (account to App.addressBooksAuthority),
+                        ) + TaskProvider.TASK_PROVIDERS.associate { it.name to (account to it.authority) }
+                        val snapshot = policy.read(account, generation)
+                        val switches = fixtureSwitches(targets)
+                        val matchedPendingRows = runCatching { pendingFixtureJobs(targets) }.getOrNull()
+                        val pendingAfterDump = targets.mapValues { (_, target) ->
+                            ContentResolver.isSyncPending(target.first, target.second)
+                        }
+                        "master=${ContentResolver.getMasterSyncAutomatically()}, " +
+                            "readable=${snapshot?.readable}, policy=${snapshot?.types}, switches=$switches, " +
+                            "matchedPendingRows=${matchedPendingRows ?: "unavailable"}, pendingAfterDump=$pendingAfterDump"
+                    }.getOrElse { "state unavailable (${it.javaClass.simpleName})" }
+                    throw AssertionError("Aggregate reconcile after the Calendar lease joined: $evidence", failure)
                 }
                 assertTrue(ContentResolver.getPeriodicSyncs(account, CalendarContract.AUTHORITY).isEmpty())
                 assertTrue(context.contentResolver.query(calendar, arrayOf(Calendars._ID), null, null, null)
@@ -314,14 +333,7 @@ class SystemSyncPolicyRuntimeTest {
                     "child-contacts" to (child to ContactsContract.AUTHORITY),
                     "calendar" to (account to CalendarContract.AUTHORITY),
                 ) + TaskProvider.TASK_PROVIDERS.associate { it.name to (account to it.authority) }
-                val switches = targets.mapValues { (_, target) ->
-                    val (row, authority) = target
-                    "syncable=${ContentResolver.getIsSyncable(row, authority)} " +
-                        "automatic=${ContentResolver.getSyncAutomatically(row, authority)} " +
-                        "active=${ContentResolver.isSyncActive(row, authority)} " +
-                        "pending=${ContentResolver.isSyncPending(row, authority)} " +
-                        "periodic=${ContentResolver.getPeriodicSyncs(row, authority).size}"
-                }
+                val switches = fixtureSwitches(targets)
                 val snapshot = policy.read(account, generation)
                 val store = SyncStatusStore(context)
                 val parent = store.identity(account, generation)
@@ -342,6 +354,16 @@ class SystemSyncPolicyRuntimeTest {
             throw AssertionError("Contacts reconcile $phase: $evidence", failure)
         }
     }
+
+    private fun fixtureSwitches(targets: Map<String, Pair<Account, String>>): Map<String, String> =
+        targets.mapValues { (_, target) ->
+            val (row, authority) = target
+            "syncable=${ContentResolver.getIsSyncable(row, authority)} " +
+                "automatic=${ContentResolver.getSyncAutomatically(row, authority)} " +
+                "active=${ContentResolver.isSyncActive(row, authority)} " +
+                "pending=${ContentResolver.isSyncPending(row, authority)} " +
+                "periodic=${ContentResolver.getPeriodicSyncs(row, authority).size}"
+        }
 
     private fun pendingFixtureJobs(targets: Map<String, Pair<Account, String>>): Map<String, Int>? {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
