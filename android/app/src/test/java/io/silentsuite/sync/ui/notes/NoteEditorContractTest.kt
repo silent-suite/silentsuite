@@ -24,8 +24,8 @@ class NoteEditorContractTest {
 
     @Test fun `every store call of the editor runs on the IO dispatcher`() {
         // The functions that call the store, and the only places they are called from.
-        val storeCalls = listOf("store.read(", "store.landed(", "store.notebook(", "store.saveLocal(", "store.editorOpened(",
-            "store.editorClosed(", "store.observe(", "PendingNotesStore.forIdentity(")
+        val storeCalls = listOf("store.read(", "store.landed(", "store.landedRead(", "store.landedAbsent(", "store.notebook(",
+            "store.saveLocal(", "store.editorOpened(", "store.editorClosed(", "store.observe(", "PendingNotesStore.forIdentity(")
         for (call in storeCalls) assertTrue("$call is made", modelCode.contains(call))
         val ioEntries = mapOf(
             "openNote(uid)" to 2,
@@ -147,10 +147,26 @@ class NoteEditorContractTest {
         val read = function("readDelete")
         assertTrue(read.contains("!store.owns(handle, entry.version) -> DeleteStep.Answered(DeleteAnswer.CHANGED)"))
         assertTrue(read.contains("unshown(store, handle, uid, landed) -> DeleteStep.Answered(DeleteAnswer.CHANGED)"))
-        assertEquals(1, Regex("""store\.landed\(uid\)""").findAll(read).count())
+        assertFalse(read.contains("store.landed(uid)"))
+        assertEquals(1, Regex("""val record = store\.landedRead\(uid\)""").findAll(read).count())
         assertTrue(read.indexOf("unshown(store, handle, uid, landed)") in 0 until read.indexOf("baseWithoutEntry(store, uid, landed)"))
+        // With no entry, a landed record that does not decode may hold an upload of this note, a new note's first one
+        // included: it answers that the record cannot be read, never that nothing was saved, and before anything is asked.
+        val undecodable = "record == PendingNotesStore.LandedRead.Undecodable -> DeleteStep.Answered(DeleteAnswer.LANDED_UNREADABLE)"
+        assertTrue(read.indexOf(undecodable) in 0 until
+            read.indexOf("session.newNote && uid == session.pinnedUid && landed == null -> DeleteStep.Answered(DeleteAnswer.NOTHING_SAVED)"))
+        assertTrue(read.indexOf(undecodable) in 0 until read.indexOf("unshown(store, handle, uid, landed)"))
+        // A new note's entry is worded as never synced only while its landed record is shown not to be there, as the store
+        // checks it before it drops such a note; a check that fails words it as synced and still asks.
+        assertTrue(read.contains("!store.hasWaitingMoves(uid) &&\n                                store.landedAbsent(uid)))"))
+        assertEquals(1, Regex("""store\.landedRead\(""").findAll(read).count())
         assertTrue(function("unshown").contains("!store.owns(handle, landed.version)"))
         assertTrue(screen.contains("if (answer == NoteEditorViewModel.DeleteAnswer.CHANGED) model.reload()"))
+        // The landed record is read once, with the delete's base, and handed to the store, which checks it under its lock, so
+        // an upload that lands in between is never taken as one the user saw.
+        assertEquals(1, Regex("""store\.landed\(target\)""").findAll(onIo).count())
+        assertTrue(onIo.indexOf("landed = store.landed(target)") in 0 until onIo.indexOf("baseWithoutEntry(store, target, landed)"))
+        assertTrue(onIo.contains("landedRevision = landed?.revision"))
         // A failed write that left the delete in place is never reported as nothing deleted.
         assertTrue(onIo.contains("e is IOException && deleteIsThere(store, shown.noteUid) -> DeleteAnswer.UNSURE"))
         // A removal that left the note's own entry in place (a replaced original went first) deleted nothing.
@@ -184,6 +200,8 @@ class NoteEditorContractTest {
         assertTrue(function("readDelete").contains("if (entry.move != null) DeleteAnswer.MOVED_AWAY else DeleteAnswer.RECORDED"))
         assertTrue(function("readMove").contains("DeleteAnswer.RECORDED -> MoveAnswer.DELETED"))
         assertTrue(function("readMove").contains("DeleteAnswer.MOVED_AWAY -> MoveAnswer.MOVED_AWAY"))
+        // A landed record that does not decode gets the delete's answer and way out, never "not saved" or "failed".
+        assertTrue(function("readMove").contains("DeleteAnswer.LANDED_UNREADABLE -> MoveAnswer.LANDED_UNREADABLE"))
         val onIo = function("moveOnIo")
         assertTrue(onIo.contains("store.moveNote("))
         // With no entry, the item must be the revision the picker showed, checked before anything is built from it.
