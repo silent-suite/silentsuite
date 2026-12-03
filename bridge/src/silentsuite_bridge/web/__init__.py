@@ -18,11 +18,12 @@ import secrets
 import threading
 import time
 import urllib.parse
-from collections import deque
+from collections import OrderedDict, deque
+from dataclasses import dataclass
 
 from radicale.web import BaseWeb
 
-from .. import config
+from .. import config, sync_reports
 from ..privacy_logging import bounded_exception_class
 from ..radicale.creds import Credentials
 from . import report as _report
@@ -61,6 +62,52 @@ _sync_request_retention = 100
 _sync_request_terminal_ttl = 300
 # Process-local token protects localhost dashboard POSTs from cross-site form/script submissions.
 _dashboard_csrf_token = secrets.token_urlsafe(32)
+_report_failures = {}
+_report_forms = OrderedDict()
+_report_clear_controls = OrderedDict()
+_report_handles_lock = threading.Lock()
+_REPORT_HANDLE_LIMIT = 128
+_REPORT_CLEAR_LIFETIME = 3600
+
+
+@dataclass(frozen=True)
+class ReportSelection:
+    user: str
+    owner: sync_reports.Owner
+    expires: float
+    context: dict | None = None
+
+
+def _remember_report_selection(registry, selection):
+    key = secrets.token_urlsafe(24)
+    with _report_handles_lock:
+        now = time.time()
+        for stale in [key for key, value in registry.items() if value.expires <= now]:
+            del registry[stale]
+        registry[key] = selection
+        if len(registry) > _REPORT_HANDLE_LIMIT:
+            registry.popitem(last=False)
+    return key
+
+
+def _get_report_selection(registry, key):
+    if not isinstance(key, str):
+        return None
+    with _report_handles_lock:
+        selection = registry.get(key)
+        if selection is not None and time.time() >= selection.expires:
+            del registry[key]
+            return None
+        return selection
+
+
+def _selection_current(selection):
+    return (
+        selection is not None
+        and time.time() < selection.expires
+        and sync_reports.is_current(selection.user, selection.owner)
+    )
+
 
 
 def _json_response(status, payload):
@@ -729,11 +776,15 @@ def log_sync_event(event_type, message):
     })
 
 
-def update_status(state, error=None, collections=None, account=None, scope=None):
+def update_status(state, error=None, collections=None, account=None, scope=None, sync_failure=None):
     """Update the bridge status."""
     with _bridge_status_lock:
         now = time.strftime("%Y-%m-%d %H:%M:%S")
         if account:
+            if state == "error" and sync_failure is not None:
+                _report_failures[account] = (secrets.token_urlsafe(24), sync_failure)
+            else:
+                _report_failures.pop(account, None)
             account_states = _bridge_status.setdefault("account_states", {})
             account_state = account_states.setdefault(account, {})
             account_state["state"] = state
@@ -785,6 +836,7 @@ def update_status(state, error=None, collections=None, account=None, scope=None)
 def forget_account_status(account):
     """Remove one account's in-memory dashboard status."""
     with _bridge_status_lock:
+        _report_failures.pop(account, None)
         account_collections = _bridge_status.setdefault("collections_by_account", {})
         account_collections.pop(account, None)
         account_states = _bridge_status.setdefault("account_states", {})
@@ -1142,7 +1194,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 <span class="info-value" id="syncIntervalValue">{{SYNC_INTERVAL_DISPLAY}}</span>
             </div>
 
-            <div class="url-section">
+            <div class="url-section" id="accountManagement">
                 <div class="section-title-row">
                     <h3>Configured Accounts</h3>
                     <button id="addAccountBtn" class="account-action-btn primary">Add / Re-authenticate Account</button>
@@ -1389,6 +1441,26 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     if (copyBtn) copyBtn.disabled = false;
                 }
             }
+            function clearSyncHistory(button) {
+                button.disabled = true;
+                fetch('/.web/api/report/clear', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json', 'X-SilentSuite-CSRF': window.SILENTSUITE_DASHBOARD_CSRF},
+                    body: JSON.stringify({selection: button.dataset.reportClear})
+                }).then(function(response) {
+                    if (!response.ok) throw new Error();
+                    button.hidden = true;
+                    if (typeof BroadcastChannel === 'function') {
+                        var channel = new BroadcastChannel('silentsuite-report-history');
+                        channel.postMessage('cleared');
+                        channel.close();
+                    }
+                    document.getElementById('accountActionStatus').textContent = 'Sync report history cleared.';
+                }).catch(function() {
+                    button.disabled = false;
+                    document.getElementById('accountActionStatus').textContent = 'Could not clear sync report history. Reload the dashboard and try again.';
+                });
+            }
             function pollSyncRequest(requestId, btn) {
                 fetch('/.web/api/sync/' + encodeURIComponent(requestId))
                     .then(function(r) {
@@ -1410,6 +1482,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                             btn.disabled = false;
                             if (data.reauth_required === true) {
                                 setTimeout(function() { location.reload(); }, 750);
+                            } else {
+                                var status = document.getElementById('syncNowStatus');
+                                var link = document.createElement('a');
+                                link.href = '/.web/#accountManagement';
+                                link.textContent = 'See account sync errors';
+                                link.addEventListener('click', function(event) {
+                                    event.preventDefault();
+                                    location.hash = 'accountManagement';
+                                    location.reload();
+                                });
+                                status.replaceChildren(link);
                             }
                         } else {
                             btn.textContent = data.state === 'running' ? 'Syncing...' : 'Queued...';
@@ -1753,6 +1836,7 @@ def _render_dashboard():
     def esc(value):
         return html.escape(str(value))
 
+    sync_reports.prune()
     creds = Credentials()
     users = creds.list_users()
 
@@ -1780,11 +1864,12 @@ def _render_dashboard():
         account_cols = dict(_bridge_status.get("collections_by_account", {}))
         collections_scope = _bridge_status.get("collections_scope") or "all configured accounts"
         status_error = _bridge_status.get("error")
-        reauth_users = {
-            account
+        account_errors = {
+            account: entry.get("error")
             for account, entry in _bridge_status.get("account_states", {}).items()
-            if entry.get("state") == "error" and entry.get("error") == REAUTH_REQUIRED
+            if entry.get("state") == "error"
         }
+        failures = dict(_report_failures)
 
     if not users:
         state = "disconnected"
@@ -1911,17 +1996,42 @@ def _render_dashboard():
                 if config.SSL_ENABLED
                 else ""
             )
-            reauth_html = (
-                '<div style="font-size:13px;color:#f59e0b;margin:6px 0;">'
-                f'{esc(REAUTH_REQUIRED_TEXT)}'
-                '</div>'
-                if user in reauth_users
-                else ""
-            )
+            error_html = ""
+            if user in account_errors:
+                error = account_errors[user]
+                error_text = {
+                    REAUTH_REQUIRED: REAUTH_REQUIRED_TEXT,
+                    "SyncTimeout": "The sync request timed out.",
+                    "DavUnresolvedItemsError": "Some items could not be reconciled with DAV clients.",
+                }.get(error, "This account failed to sync.")
+                report_url = "/.web/report"
+                failure = failures.get(user)
+                if (
+                    failure is not None
+                    and creds.report_generation(user) == failure[1].owner.generation
+                    and sync_reports.is_current(user, failure[1].owner)
+                    and 0 <= time.time() - failure[1].at < sync_reports.RETENTION
+                ):
+                    report_url += "?failure=" + failure[0]
+                error_html = (
+                    '<div class="fingerprint-help">'
+                    f'{esc(error_text)} <a href="{report_url}">Report this failure</a>'
+                    '</div>'
+                )
+            clear_history = ""
+            history_owner = sync_reports.owner_with_history(creds, user)
+            if history_owner is not None:
+                control = _remember_report_selection(_report_clear_controls, ReportSelection(
+                    user, history_owner, time.time() + _REPORT_CLEAR_LIFETIME,
+                ))
+                clear_history = (
+                    f'<button type="button" class="account-action-btn" data-report-clear="{control}" '
+                    'onclick="clearSyncHistory(this)">Clear sync report history</button>'
+                )
             account_html += (
                 '<div class="account-card">'
                 f'<h4>{esc(user)}</h4>'
-                f'{reauth_html}'
+                f'{error_html}'
                 f'<div class="account-meta">Server: <code>{esc(server_url)}</code></div>'
                 f'{fingerprint_html}'
                 f'{dav_url_html}'
@@ -1929,6 +2039,7 @@ def _render_dashboard():
                 '<div class="account-actions">'
                 f'<button class="account-action-btn" data-account="{account_attr}" '
                 f'onclick="changeDavPassword(this)">{dav_password_action}</button>'
+                f'{clear_history}'
                 f'<button class="account-action-btn" data-account="{account_attr}" '
                 'onclick="logoutAccount(this)">Log out locally</button>'
                 f'<button class="account-action-btn danger" data-account="{account_attr}" '
@@ -2165,8 +2276,30 @@ def _script_json(value):
     )
 
 
-def _render_report_page():
-    """Render the report form with the diagnostics snapshot frozen at render time."""
+def _resolve_report_failure(marker):
+    if not marker:
+        return None
+    with _bridge_status_lock:
+        match = next(
+            ((user, observation) for user, (key, observation) in _report_failures.items() if key == marker),
+            None,
+        )
+    if match is None:
+        return None
+    user, observation = match
+    frozen = sync_reports.snapshot(user, observation)
+    if frozen is None:
+        return None
+    context, expires = frozen
+    with _bridge_status_lock:
+        # A newer terminal observation can land during the history read.
+        if _report_failures.get(user, (None,))[0] != marker:
+            return None
+    return ReportSelection(user, observation.owner, expires, context)
+
+
+def _render_report_page(marker=None):
+    """Render the ordinary form, with frozen evidence for an exact current failure."""
     from .. import __version__
 
     diagnostics = _report_diagnostics()
@@ -2180,7 +2313,44 @@ def _render_report_page():
     page = page.replace("{{SUPPORT_EMAIL_JSON}}", _script_json(_report.SUPPORT_EMAIL))
     page = page.replace("{{DIAGNOSTICS_JSON}}", _script_json(diagnostics))
     page = page.replace("{{DIAGNOSTICS_TEXT_JSON}}", _script_json(text))
+    selection = _resolve_report_failure(marker)
+    key = _remember_report_selection(_report_forms, selection) if selection is not None else None
+    context = selection.context if selection is not None else None
+    page = page.replace("{{REPORT_SELECTION}}", _script_json(key))
+    page = page.replace("{{SYNC_CONTEXT}}", _script_json(context))
+    page = page.replace("{{NO_DESCRIPTION}}", _script_json(_report.NO_DESCRIPTION))
+    page = page.replace("{{RELAY_BODY_LIMIT}}", str(_report.MAX_BODY_BYTES))
+    page = page.replace("{{SYNC_FIELDS_CLASS}}", "" if context else "hidden")
+    page = page.replace("{{SYNC_PREVIEW}}", html.escape(_report.preview_text(context)) if context else "")
+    if context is not None:
+        page = page.replace("Description (required, up to 4000 characters)",
+                            "Description (optional, up to 4000 characters)")
+        page = page.replace('id="reportSummary" autocomplete="off"',
+                            'id="reportSummary" autocomplete="off" value="Bridge sync failed"')
     return page
+
+
+def _handle_report_context(environ, *, clear=False):
+    data, error = _read_json_body(environ)
+    if error is not None:
+        return error
+    if not isinstance(data, dict) or set(data) != {"selection"}:
+        return _json_response(400, {"ok": False})
+    key = data["selection"]
+    selection = _get_report_selection(_report_forms, key)
+    if clear and selection is None:
+        selection = _get_report_selection(_report_clear_controls, key)
+    if not _selection_current(selection):
+        return _json_response(409, {"ok": False, "expired": True})
+    if clear:
+        if not sync_reports.clear(selection.user, selection.owner):
+            return _json_response(409, {"ok": False})
+        with _report_handles_lock:
+            for registry in (_report_forms, _report_clear_controls):
+                keys = [key for key, value in registry.items() if value.owner == selection.owner]
+                for key in keys:
+                    del registry[key]
+    return _json_response(200, {"ok": True})
 
 
 def _handle_report_send(environ):
@@ -2202,12 +2372,26 @@ def _handle_report_send(environ):
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return _json_response(400, {"ok": False, "outcome": "invalid", "error": "Invalid JSON"})
+    if not isinstance(data, dict):
+        return _json_response(400, {"ok": False, "outcome": "invalid", "error": "Invalid report."})
+    key = data.pop("selection", None)
+    include_context = data.pop("include_sync_context", False)
+    if type(include_context) is not bool:
+        return _json_response(400, {"ok": False, "outcome": "invalid", "error": "Invalid sync history selection."})
+    selection = _get_report_selection(_report_forms, key)
+    if include_context and not _selection_current(selection):
+        return _json_response(409, {"ok": False, "outcome": "context_expired"})
     try:
-        body = _report.serialize_payload(_report.build_payload(data))
+        body = _report.serialize_payload(_report.build_payload(
+            data, sync_context=selection.context if include_context else None,
+            guided=selection is not None,
+        ))
     except _report.ReportError as exc:
         return _json_response(400, {"ok": False, "outcome": "invalid", "error": str(exc)})
 
-    outcome = _report.send_report(body, transport=_report_transport)
+    outcome = _report.send_report(body, transport=_report_transport, has_sync_context=include_context)
+    if outcome == _report.OUTCOME_UNSUPPORTED_SYNC_CONTEXT:
+        return _json_response(400, {"ok": False, "outcome": outcome})
     if outcome == _report.OUTCOME_SENT:
         return _json_response(200, {"ok": True, "outcome": outcome})
     return _json_response(502, {"ok": False, "outcome": outcome})
@@ -2320,6 +2504,18 @@ REPORT_HTML = r"""<!DOCTYPE html>
                 <pre id="diagnosticsText">{{PREVIEW}}</pre>
             </div>
 
+            <div class="{{SYNC_FIELDS_CLASS}}" id="syncContextFields">
+                <div class="check" style="margin-top:16px;">
+                    <input type="checkbox" id="includeSyncContext" checked>
+                    <label for="includeSyncContext">Include this sync failure and recent sync history</label>
+                </div>
+                <div id="syncContextPreview">
+                    <div class="note">This includes the selected failure and up to one week of sync history for this account.</div>
+                    <pre>{{SYNC_PREVIEW}}</pre>
+                </div>
+                <button type="button" id="clearSyncContext">Clear sync report history</button>
+            </div>
+
             <p class="disclosure">{{DISCLOSURE}} <a href="{{PRIVACY_URL}}" target="_blank" rel="noopener">Privacy policy</a></p>
 
             <div class="actions">
@@ -2327,7 +2523,8 @@ REPORT_HTML = r"""<!DOCTYPE html>
                 <button type="button" id="reportEmail">Email instead</button>
                 <button type="button" id="reportCopy">Copy</button>
             </div>
-            <div class="message" id="reportMessage"></div>
+            <div class="note" role="status" id="reportSize"></div>
+            <div class="message" role="status" id="reportMessage"></div>
         </div>
     </div>
     <script>
@@ -2337,19 +2534,96 @@ REPORT_HTML = r"""<!DOCTYPE html>
             // Frozen when the page was rendered; sent unchanged and shown above.
             var DIAGNOSTICS = {{DIAGNOSTICS_JSON}};
             var DIAGNOSTICS_TEXT = {{DIAGNOSTICS_TEXT_JSON}};
+            var SELECTION = {{REPORT_SELECTION}};
+            var context = {{SYNC_CONTEXT}};
+            var NO_DESCRIPTION = {{NO_DESCRIPTION}};
+            var BODY_LIMIT = {{RELAY_BODY_LIMIT}};
 
             var include = document.getElementById('includeDiagnostics');
             var preview = document.getElementById('diagnosticsPreview');
+            var includeSync = document.getElementById('includeSyncContext');
+            var syncFields = document.getElementById('syncContextFields');
+            var syncPreviewPanel = document.getElementById('syncContextPreview');
+            var clearBtn = document.getElementById('clearSyncContext');
             var sendBtn = document.getElementById('reportSend');
             var message = document.getElementById('reportMessage');
             var diagnosticsTouched = false;
+            var sendLocked = false;
+            var legacyOnly = false;
+            var historyChannel = SELECTION && typeof BroadcastChannel === 'function'
+                ? new BroadcastChannel('silentsuite-report-history') : null;
 
             function kind() {
                 return document.getElementById('kindFeature').checked ? 'feature' : 'problem';
             }
             function field(id) { return document.getElementById(id).value; }
+            function syncIncluded() {
+                return context !== null && kind() === 'problem' && includeSync.checked;
+            }
+            function description() {
+                var value = field('reportDescription');
+                return SELECTION && kind() === 'problem' && /^[ \t\n\r]*$/.test(value) ? NO_DESCRIPTION : value;
+            }
+            function finalBody() {
+                var body = {
+                    schema: 1,
+                    kind: kind(),
+                    surface: 'bridge',
+                    summary: field('reportSummary'),
+                    description: description()
+                };
+                var contact = field('reportContact').trim();
+                if (contact) body.contact_email = contact;
+                if (include.checked) body.diagnostics = DIAGNOSTICS;
+                if (syncIncluded()) body.sync_context = context;
+                return new TextEncoder().encode(JSON.stringify(body));
+            }
             function syncPreview() {
                 preview.classList.toggle('hidden', !include.checked);
+                syncFields.classList.toggle('hidden', context === null || kind() !== 'problem');
+                syncPreviewPanel.classList.toggle('hidden', !syncIncluded());
+                var oversized = finalBody().byteLength > BODY_LIMIT;
+                document.getElementById('reportSize').textContent = oversized
+                    ? 'This report is too large to send. Shorten it or untick an attachment.' : '';
+                sendBtn.disabled = sendLocked || oversized || (legacyOnly && syncIncluded());
+            }
+            function localRequest(action, data) {
+                return fetch('/.web/api/report' + action, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json', 'X-SilentSuite-CSRF': CSRF},
+                    body: JSON.stringify(data)
+                });
+            }
+            function dropContext(text) {
+                context = null;
+                includeSync.checked = false;
+                syncPreviewPanel.querySelector('pre').textContent = '';
+                showMessage(text, false);
+                syncPreview();
+            }
+            function refreshContext() {
+                if (context === null) return;
+                localRequest('/context', {selection: SELECTION}).then(function(response) {
+                    if (response.status === 409) dropContext('This sync history is no longer available.');
+                }).catch(function() {});
+            }
+            if (historyChannel) historyChannel.addEventListener('message', refreshContext);
+            window.addEventListener('focus', refreshContext);
+
+            function withCurrentContext(action) {
+                if (!syncIncluded()) { action(); return; }
+                localRequest('/context', {selection: SELECTION}).then(function(response) {
+                    if (response.status === 409) {
+                        dropContext('This sync history is no longer available. Try again to continue without it.');
+                    } else if (response.ok) {
+                        // Recheck local consent in case the report changed while the request was pending.
+                        action();
+                    } else {
+                        showMessage('Could not check the sync history. Try again or untick it.', true);
+                    }
+                }).catch(function() {
+                    showMessage('Could not check the sync history. Try again or untick it.', true);
+                });
             }
             function showMessage(text, isError) {
                 message.textContent = text;
@@ -2362,33 +2636,53 @@ REPORT_HTML = r"""<!DOCTYPE html>
                     'Summary: ' + field('reportSummary'),
                     '',
                     'Description:',
-                    field('reportDescription')
+                    description()
                 ];
                 var contact = field('reportContact').trim();
                 if (contact) lines.push('', 'Reply email: ' + contact);
                 if (include.checked) lines.push('', 'Diagnostics:', DIAGNOSTICS_TEXT);
+                if (syncIncluded()) lines.push('', '--- Sync context ---', JSON.stringify(context, null, 2));
                 return lines.join('\n');
             }
 
             document.getElementById('kindProblem').addEventListener('change', function() {
-                if (!diagnosticsTouched) { include.checked = true; syncPreview(); }
+                if (!diagnosticsTouched) include.checked = true;
+                syncPreview();
             });
             document.getElementById('kindFeature').addEventListener('change', function() {
-                if (!diagnosticsTouched) { include.checked = false; syncPreview(); }
+                if (!diagnosticsTouched) include.checked = false;
+                includeSync.checked = false;
+                syncPreview();
             });
             include.addEventListener('change', function() {
                 diagnosticsTouched = true;
                 syncPreview();
             });
 
-            document.getElementById('reportEmail').addEventListener('click', function() {
-                var subject = '[Bridge ' + (kind() === 'feature' ? 'feature request' : 'problem') + '] ' + field('reportSummary');
-                window.location.href = 'mailto:' + SUPPORT_EMAIL +
-                    '?subject=' + encodeURIComponent(subject) +
-                    '&body=' + encodeURIComponent(reportText());
+            includeSync.addEventListener('change', syncPreview);
+            document.getElementById('reportForm').addEventListener('input', syncPreview);
+            clearBtn.addEventListener('click', function() {
+                clearBtn.disabled = true;
+                localRequest('/clear', {selection: SELECTION}).then(function(response) {
+                    if (!response.ok) throw new Error();
+                    dropContext('Sync report history cleared.');
+                    if (historyChannel) historyChannel.postMessage('cleared');
+                }).catch(function() {
+                    clearBtn.disabled = false;
+                    showMessage('Could not clear sync report history. Open the report again from the dashboard.', true);
+                });
             });
 
-            document.getElementById('reportCopy').addEventListener('click', function() {
+            document.getElementById('reportEmail').addEventListener('click', function() {
+                withCurrentContext(function() {
+                    var subject = '[Bridge ' + (kind() === 'feature' ? 'feature request' : 'problem') + '] ' + field('reportSummary');
+                    window.location.href = 'mailto:' + SUPPORT_EMAIL +
+                        '?subject=' + encodeURIComponent(subject) +
+                        '&body=' + encodeURIComponent(reportText());
+                });
+            });
+
+            function copyReport() {
                 var text = reportText();
                 function fallback() {
                     var area = document.createElement('textarea');
@@ -2407,37 +2701,46 @@ REPORT_HTML = r"""<!DOCTYPE html>
                 } else {
                     fallback();
                 }
+            }
+
+            document.getElementById('reportCopy').addEventListener('click', function() {
+                withCurrentContext(copyReport);
             });
 
             sendBtn.addEventListener('click', function() {
-                sendBtn.disabled = true;
+                if (sendBtn.disabled) return;
+                sendLocked = true;
+                syncPreview();
                 showMessage('Sending...', false);
                 var request = {
                     kind: kind(),
                     summary: field('reportSummary'),
-                    description: field('reportDescription'),
+                    description: description(),
                     contact_email: field('reportContact').trim(),
-                    diagnostics: include.checked ? DIAGNOSTICS : null
+                    diagnostics: include.checked ? DIAGNOSTICS : null,
+                    selection: SELECTION,
+                    include_sync_context: syncIncluded()
                 };
-                fetch('/.web/api/report', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json', 'X-SilentSuite-CSRF': CSRF},
-                    body: JSON.stringify(request)
-                }).then(function(response) {
-                    return response.json().catch(function() { return {}; });
-                }).then(function(data) {
-                    if (data && data.outcome === 'sent') {
+                localRequest('', request).then(async function(response) {
+                    var data = await response.json();
+                    if (response.status === 200 && data.outcome === 'sent') {
                         document.getElementById('reportForm').classList.add('hidden');
                         document.getElementById('reportThanks').classList.remove('hidden');
-                    } else if (data && data.outcome === 'invalid') {
-                        // Rejected locally before anything was sent.
+                    } else if (response.status === 400 && data.outcome === 'unsupported_sync_context') {
+                        legacyOnly = true;
+                        sendLocked = false;
+                        showMessage('The report service rejected sync history. Copy or Email instead, or untick sync history and press Send again.', true);
+                    } else if (response.status === 409 && data.outcome === 'context_expired') {
+                        sendLocked = false;
+                        dropContext('This sync history is no longer available. Press Send again to continue without it.');
+                    } else if ((response.status === 400 || response.status === 413) && data.outcome === 'invalid') {
+                        sendLocked = false;
                         showMessage(data.error || 'Please check the form.', true);
-                        sendBtn.disabled = false;
                     } else {
-                        // No automatic retry: the relay may already have the report.
-                        showMessage("We couldn't confirm your report was sent. Use Email instead or Copy to send it another way.", true);
+                        throw new Error();
                     }
-                }, function() {
+                    syncPreview();
+                }).catch(function() {
                     showMessage("We couldn't confirm your report was sent. Use Email instead or Copy to send it another way.", true);
                 });
             });
@@ -2471,7 +2774,9 @@ class Web(BaseWeb):
             return _management_page(_render_dashboard())
 
         if path == "/.web/report":
-            return _management_page(_render_report_page())
+            query = urllib.parse.parse_qs(environ.get("QUERY_STRING", ""))
+            marker = query.get("failure", [None])[0]
+            return _management_page(_render_report_page(marker))
 
         # API endpoint for JSON status
         if path == "/.web/api/status":
@@ -2656,6 +2961,11 @@ class Web(BaseWeb):
             if not _has_valid_csrf(environ):
                 return _csrf_error()
             return _handle_birthdays_request(environ)
+
+        if path in ("/.web/api/report/context", "/.web/api/report/clear"):
+            if not _has_valid_csrf(environ):
+                return _csrf_error()
+            return _handle_report_context(environ, clear=path.endswith("/clear"))
 
         # Report a problem: the only route that contacts the report relay.
         if path == "/.web/api/report":
