@@ -116,6 +116,40 @@ class ProblemReportFlowTest {
     }
 
     @Test
+    fun preDeliveryValidationAllowsOneExplicitSendWithoutContext() {
+        server.enqueue(MockResponse().setResponseCode(400).setBody("{\"ok\":false,\"error\":\"invalid\"}"))
+        server.enqueue(MockResponse().setResponseCode(201))
+        val flow = flow()
+        val context = """{"version":1,"failure":{"kind":"failed","hours_ago":0,"stage":"running","reason":"network","service":"calendar"}}"""
+        val extended = ProblemReport.build(ProblemReport.Kind.PROBLEM, "Sync failed", "", "", preview, context, guided = true)
+        val legacy = ProblemReport.build(ProblemReport.Kind.PROBLEM, "Sync failed", "", "", preview, guided = true)
+        assertEquals(State.REJECTED_CONTEXT, flow.send(extended, withContext = true))
+        assertEquals(State.REJECTED_CONTEXT, flow.send(extended, withContext = true))
+        assertEquals(1, server.requestCount)
+        assertEquals(State.SENT, flow.send(legacy))
+        assertEquals(State.SENT, flow.send(legacy))
+        assertEquals(2, server.requestCount)
+        assertEquals(extended, server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertEquals(legacy, server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertTrue(extended.contains("(No description provided)"))
+        assertTrue(ProblemReport.emailBody("", preview, context, guided = true)
+            .endsWith("--- Sync context ---\n$context"))
+    }
+
+    @Test
+    fun unknownValidationResponseDoesNotAllowAnotherSend() {
+        val bodies = listOf("invalid", "{\"ok\":false,\"error\":\"invalid\"}junk",
+            "{\"ok\":false,\"error\":\"invalid\"}" + " ".repeat(256) + "junk")
+        bodies.forEachIndexed { index, response ->
+            server.enqueue(MockResponse().setResponseCode(400).setBody(response))
+            val flow = flow()
+            assertEquals(State.UNCONFIRMED, flow.send(body(), withContext = true))
+            assertEquals(State.UNCONFIRMED, flow.send(body()))
+            assertEquals(index + 1, server.requestCount)
+        }
+    }
+
+    @Test
     fun productionClientUsesTheFixedEndpointNoRedirectsNoRetryAndShortTimeouts() {
         assertEquals("https://silentsuite.io/api/report", ProblemReport.ENDPOINT)
         val client = ProblemReportTransport.newClient()
