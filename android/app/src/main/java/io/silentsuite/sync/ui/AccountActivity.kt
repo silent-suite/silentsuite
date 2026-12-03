@@ -1235,11 +1235,13 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             R.string.dashboard_tasks_destination -> SyncStatusStore.Service.TASKS to R.id.taskdav_report_failure
             else -> SyncStatusStore.Service.NOTES to R.id.notes_report_failure
         }
-        val reportButton = findViewById<View>(reportButtonId)
-        val ref = if (service.model.failure != null) service.status?.let {
+        val reportButton = findViewById<TextView>(reportButtonId)
+        val recovered = service.model.state == AccountDashboardState.SUCCESS
+        val ref = if (service.model.failure != null || recovered) service.status?.let {
             reportStore.reportFailure(reportStore.identity(account, accountCreationId), reportService, it)
         } else null
         reportButton.visibility = if (ref != null) View.VISIBLE else View.GONE
+        reportButton.setText(if (recovered) R.string.report_recent_failure else R.string.report_this_failure)
         reportButton.setOnClickListener {
             if (ref != null && exactAccountStillCurrent()) startActivity(ReportProblemActivity.newIntent(this, ref))
         }

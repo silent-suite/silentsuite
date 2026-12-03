@@ -1078,6 +1078,7 @@
     <string name="linked_provider_version">Provider version\n%1$s</string>
     <string name="linked_device_version">Device proposal\n%1$s</string>
     <string name="report_this_failure">Report this failure</string>
+    <string name="report_recent_failure">Report recent failure</string>
     <string name="report_sync_summary">%1$s sync failed</string>
     <string name="report_sync_description_hint">Description (optional)</string>
     <string name="report_sync_include">Include this sync failure and recent sync history</string>

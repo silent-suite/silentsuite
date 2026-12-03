@@ -104,8 +104,22 @@ class SyncFailureHistoryTest {
         assertNull(restarted.reportSnapshot(locator))
         assertTrue(restarted.reportStillAvailable(SyncFailureHistory.Snapshot.decode(frozen.encode())!!))
         assertFalse(frozen.json().contains("recovered"))
+        val recovered = snapshot(Service.CONTACTS)
+        assertEquals(frozen.failure, recovered.failure)
+        assertTrue(recovered.json().contains("\"kind\": \"recovered\""))
+        val recoveredRef = ref(Service.CONTACTS)!!
+        now += 1
+        begin("contacts-third")
+        assertEquals(ChildWrite.RECORDED, store.recordContactsChild(owner, "contacts-third", child,
+            ChildResult.SUCCESS, null, now))
+        assertEquals(recoveredRef, ref(Service.CONTACTS))
+        assertEquals(1, snapshot(Service.CONTACTS).rows.count { it.observation.reason == null })
         fail(Service.CALENDAR, "later")
         assertTrue(snapshot(Service.CALENDAR).json().contains("\"kind\": \"recovered\""))
+        assertTrue(store.clearReportHistory(recovered))
+        assertNull(ref(Service.CONTACTS))
+        assertNull(restarted.reportSnapshot(recoveredRef))
+        assertFalse(restarted.reportStillAvailable(recovered))
     }
 
     @Test

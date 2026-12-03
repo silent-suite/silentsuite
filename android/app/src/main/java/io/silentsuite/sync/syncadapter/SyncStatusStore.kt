@@ -611,8 +611,9 @@ class SyncStatusStore internal constructor(
                 reportHistory.sweep(now, owners?.takeIf { it.complete }?.verified)
                 val owner = MainIdentity(identity)
                 if (owner in owners?.verified.orEmpty()) {
+                    val priorFailure = current.outcome.reportFailure()?.takeIf { current.terminalResult == TerminalResult.FAILURE }
                     reportHistory.append(owner, SyncFailureHistory.Observation(service, stage, category, interrupted),
-                        terminal.revision, at, now, observedLifecycle)
+                        terminal.revision, at, now, observedLifecycle, priorFailure)
                 }
             }
         }
@@ -627,13 +628,13 @@ class SyncStatusStore internal constructor(
         synchronized(STORE_LOCK) {
             runCatching {
                 if (identity !in currentReportOwners()?.verified.orEmpty() || displayed != status(identity.storageKey, service)) return@synchronized null
-                currentReportFailure(identity, service)
+                currentReportReference(identity, service)
             }.getOrNull()
         }
 
     internal fun reportSnapshot(ref: SyncFailureHistory.Ref): SyncFailureHistory.Snapshot? = synchronized(STORE_LOCK) {
         runCatching {
-            if (ref.owner !in currentReportOwners()?.verified.orEmpty() || currentReportFailure(ref.owner, ref.service) != ref)
+            if (ref.owner !in currentReportOwners()?.verified.orEmpty() || currentReportReference(ref.owner, ref.service) != ref)
                 return@synchronized null
             reportHistory.snapshot(ref, reportClock())
         }.getOrNull()
@@ -658,11 +659,12 @@ class SyncStatusStore internal constructor(
 
     private fun currentReportOwners(): ReportOwners? = runCatching { reportOwners() }.getOrNull()
 
-    private fun currentReportFailure(owner: MainIdentity, service: Service): SyncFailureHistory.Ref? {
+    private fun currentReportReference(owner: MainIdentity, service: Service): SyncFailureHistory.Ref? {
         val current = (readV2(v2RecordKey(owner.storageKey, service), service) as? V2Read.Valid)?.record ?: return null
         val status = status(owner.storageKey, service)
-        if (status.structuralStorageFailure || current.terminalResult != TerminalResult.FAILURE) return null
-        return reportHistory.failure(owner, service, current.revision, current.terminalAt ?: return null, reportClock())
+        if (status.structuralStorageFailure) return null
+        return reportHistory.reference(owner, service, current.revision, current.terminalAt ?: return null,
+            current.terminalResult == TerminalResult.SUCCESS, current.outcome.reportFailure() ?: return null, reportClock())
     }
 
     /** Terminal repair clears both namespaces only after the full atomic commit succeeds. */
@@ -710,7 +712,7 @@ class SyncStatusStore internal constructor(
             record.terminalAt, record.terminalResult, record.requestId, record.requestedAt, record.attemptId,
             record.attemptStartedAt, record.attemptRequestId,
             legacyIncomplete || (service == Service.CONTACTS && record.attemptId != null && pending > 0), pending,
-            reportRevision = record.revision.takeIf { record.terminalResult == TerminalResult.FAILURE })
+            reportRevision = record.revision.takeIf { record.terminalResult != null })
     }
 
     private fun statusOf(outcome: Outcome, service: Service, legacyIncomplete: Boolean = false): Status {
@@ -888,6 +890,9 @@ class SyncStatusStore internal constructor(
     private inline fun <reified T : Enum<T>> nullableEnum(value: String): T? =
         if (value.isEmpty()) null else enumValues<T>().firstOrNull { it.name == value }
     private fun Long?.orEmpty() = this?.toString().orEmpty()
+    private fun Outcome.reportFailure(): SyncFailureHistory.FailedStatus? {
+        return SyncFailureHistory.FailedStatus(failureAt ?: return null, failureCategory ?: return null)
+    }
     private fun Outcome.latestTimestamp() = when {
         successAt == null -> failureAt
         failureAt == null -> successAt

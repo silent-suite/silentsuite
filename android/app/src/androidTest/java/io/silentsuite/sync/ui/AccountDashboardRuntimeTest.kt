@@ -82,8 +82,10 @@ class AccountDashboardRuntimeTest {
                 assertTrue(store.recordRequested(account, setOf(SyncStatusStore.Service.CALENDAR), "runtime-private-request", now - 1_000))
                 assertTrue(store.expireStale(account, SyncStatusStore.Service.CALENDAR, now,
                     platformActive = false, platformPending = false, interruptionAfterMillis = 1))
-            }) { _, account, scenario ->
+            }) { context, account, scenario ->
+                val dashboardRef = AtomicReference<AccountActivity>()
                 scenario.onActivity { activity ->
+                    dashboardRef.set(activity)
                     val report = activity.findViewById<View>(R.id.caldav_report_failure)
                     assertTrue(report.isShown)
                     report.performClick()
@@ -138,6 +140,47 @@ class AccountDashboardRuntimeTest {
                 } finally {
                     reportOnMain { report.finish() }
                     waitUntil("report activity destroyed") { reportOnMain { report.isDestroyed } }
+                }
+
+                val dashboard = dashboardRef.get()
+                val store = SyncStatusStore(context)
+                val service = SyncStatusStore.Service.CALENDAR
+                val retryAt = System.currentTimeMillis()
+                assertTrue(store.beginAttempt(account, service, "runtime-retry", retryAt, null))
+                assertTrue(store.recordSuccess(account, service, "runtime-retry", retryAt))
+                reportOnMain { dashboard.refresh() }
+                waitUntil("report action after recovery") {
+                    reportOnMain {
+                        val action = dashboard.findViewById<TextView>(R.id.caldav_report_failure)
+                        action.isShown && action.text.toString() == context.getString(R.string.report_recent_failure)
+                    }
+                }
+                val recoveredLaunch = instrumentation.addMonitor(ReportProblemActivity::class.java.name, null, false)
+                try {
+                    reportOnMain { dashboard.findViewById<View>(R.id.caldav_report_failure).performClick() }
+                    val recoveredReport =
+                        instrumentation.waitForMonitorWithTimeout(recoveredLaunch, 10_000) as ReportProblemActivity
+                    try {
+                        reportOnMain {
+                            val preview = recoveredReport.findViewById<TextView>(R.id.report_sync_preview).text.toString()
+                            assertTrue(preview.contains("\"failure\":"))
+                            assertTrue(preview.contains("\"reason\": \"interrupted\""))
+                            assertTrue(preview.contains("\"kind\": \"recovered\""))
+                            recoveredReport.findViewById<View>(R.id.report_clear_sync_history).performClick()
+                            assertFalse(recoveredReport.findViewById<View>(R.id.report_sync_preview).isShown)
+                        }
+                        assertEquals(SyncStatusStore.TerminalResult.SUCCESS, store.status(account, service).lastTerminalResult)
+                        assertEquals(2, outgoing.size)
+                    } finally {
+                        reportOnMain { recoveredReport.finish() }
+                        waitUntil("recovered report activity destroyed") { reportOnMain { recoveredReport.isDestroyed } }
+                    }
+                } finally {
+                    instrumentation.removeMonitor(recoveredLaunch)
+                }
+                reportOnMain { dashboard.refresh() }
+                waitUntil("recovered report action cleared") {
+                    reportOnMain { !dashboard.findViewById<View>(R.id.caldav_report_failure).isShown }
                 }
             }
         } finally {

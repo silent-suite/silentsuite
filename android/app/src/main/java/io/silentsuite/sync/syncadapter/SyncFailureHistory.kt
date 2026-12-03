@@ -14,6 +14,8 @@ internal class SyncFailureHistory(private val storage: SyncStatusStore.Storage) 
     enum class Stage { SCHEDULED, RUNNING, STATUS_CHECK }
     enum class Started { YES, NO, UNKNOWN }
 
+    data class FailedStatus(val at: Long, val reason: FailureCategory)
+
     data class Ref(val owner: MainIdentity, val service: Service, val event: UUID)
 
     data class Observation(
@@ -30,7 +32,13 @@ internal class SyncFailureHistory(private val storage: SyncStatusStore.Storage) 
         }
     }
 
-    data class Row(val id: UUID, val at: Long, val revision: Long, val observation: Observation)
+    data class Row(
+        val id: UUID,
+        val at: Long,
+        val revision: Long,
+        val observation: Observation,
+        val recoveredFailure: UUID? = null,
+    )
 
     data class Snapshot(val owner: MainIdentity, val epoch: UUID, val previewedAt: Long, val rows: List<Row>, val failure: Row) {
         fun json(): String = buildString {
@@ -89,30 +97,53 @@ internal class SyncFailureHistory(private val storage: SyncStatusStore.Storage) 
         if (puts.isNotEmpty() || removes.isNotEmpty()) storage.commit(puts, removes)
     }
 
-    fun append(owner: MainIdentity, observation: Observation, revision: Long, at: Long, now: Long, lifecycleIds: Set<String>) {
+    fun append(owner: MainIdentity, observation: Observation, revision: Long, at: Long, now: Long,
+        lifecycleIds: Set<String>, priorFailure: FailedStatus?) {
         if (!observation.valid() || !isFresh(at, now)) return
         val current = read(owner) ?: Record(UUID.randomUUID(), emptySet(), emptyList())
         val scope = observation.service
         if (lifecycleIds.any { correlation(scope, it) in current.cleared }) return
         val retained = current.rows.filter { isFresh(it.at, now) }
-        if (observation.reason == null && retained.lastOrNull { it.observation.service == scope }?.observation?.reason == null)
-            return
-        val next = current.copy(rows = (retained + Row(UUID.randomUUID(), at, revision, observation)).takeLast(MAX_ROWS))
+        val recoveredFailure = if (observation.reason == null) {
+            val previous = retained.lastOrNull { it.observation.service == scope } ?: return
+            if (priorFailure == null || !previous.matches(priorFailure) || previous.revision >= revision) return
+            previous.id
+        } else null
+        val row = Row(UUID.randomUUID(), at, revision, observation, recoveredFailure)
+        val next = current.copy(rows = (retained + row).takeLast(MAX_ROWS))
         storage.commit(puts = mapOf(key(owner) to encode(next)))
     }
 
-    fun failure(owner: MainIdentity, service: Service, revision: Long, at: Long, now: Long): Ref? =
-        read(owner)?.rows?.lastOrNull { it.observation.service == service }?.takeIf {
-            it.observation.reason != null && it.revision == revision && it.at == at && isFresh(it.at, now)
-        }?.let { Ref(owner, service, it.id) }
+    fun reference(owner: MainIdentity, service: Service, revision: Long, at: Long,
+        recovered: Boolean, failure: FailedStatus, now: Long): Ref? {
+        val rows = read(owner)?.rows?.filter { it.observation.service == service && isFresh(it.at, now) } ?: return null
+        val latest = rows.lastOrNull() ?: return null
+        if (!recovered) {
+            if (latest.revision != revision || latest.at != at || !latest.matches(failure)) return null
+        } else {
+            // An ordinary later success still leaves the same last failure in v2 status.
+            val preceding = rows.getOrNull(rows.lastIndex - 1) ?: return null
+            if (latest.observation.reason != null || latest.revision > revision ||
+                (latest.revision == revision && latest.at != at) ||
+                preceding.id != latest.recoveredFailure || !preceding.matches(failure)) return null
+        }
+        return Ref(owner, service, latest.id)
+    }
 
     fun snapshot(ref: Ref, now: Long): Snapshot? {
         val current = read(ref.owner) ?: return null
         val rows = current.rows.filter { isFresh(it.at, now) }
-        val failure = rows.firstOrNull { it.id == ref.event && it.observation.service == ref.service && it.observation.reason != null }
-            ?: return null
+        val serviceRows = rows.filter { it.observation.service == ref.service }
+        val terminalIndex = serviceRows.indexOfFirst { it.id == ref.event }
+        val terminal = serviceRows.getOrNull(terminalIndex) ?: return null
+        val failure = if (terminal.observation.reason != null) terminal
+            else serviceRows.getOrNull(terminalIndex - 1)?.takeIf {
+                it.id == terminal.recoveredFailure && it.observation.reason != null
+            } ?: return null
         return Snapshot(ref.owner, current.epoch, now, rows, failure)
     }
+
+    private fun Row.matches(failure: FailedStatus) = at == failure.at && observation.reason == failure.reason
 
     fun valid(snapshot: Snapshot, now: Long): Boolean =
         now >= snapshot.previewedAt && read(snapshot.owner)?.epoch == snapshot.epoch &&
@@ -177,12 +208,13 @@ internal class SyncFailureHistory(private val storage: SyncStatusStore.Storage) 
         private fun encodeRow(row: Row): String {
             val value = row.observation
             return listOf(row.id, row.at, row.revision, value.service.name, value.stage.name,
-                value.reason?.name.orEmpty(), value.requestStarted?.name.orEmpty()).joinToString("|")
+                value.reason?.name.orEmpty(), value.requestStarted?.name.orEmpty(), row.recoveredFailure?.toString().orEmpty())
+                .joinToString("|")
         }
 
         private fun decodeRow(raw: String): Row? {
             val fields = raw.split('|')
-            if (fields.size != 7) return null
+            if (fields.size !in 7..8) return null
             val id = parseUuid(fields[0]) ?: return null
             val at = fields[1].toLongOrNull()?.takeIf { it >= 0 } ?: return null
             val revision = fields[2].toLongOrNull()?.takeIf { it >= 0 } ?: return null
@@ -191,7 +223,11 @@ internal class SyncFailureHistory(private val storage: SyncStatusStore.Storage) 
             val reason = if (fields[5].isEmpty()) null else parseEnum<FailureCategory>(fields[5]) ?: return null
             val started = if (fields[6].isEmpty()) null else parseEnum<Started>(fields[6]) ?: return null
             val observation = Observation(service, stage, reason, started)
-            return Row(id, at, revision, observation).takeIf { observation.valid() }
+            val recoveredFailure = fields.getOrNull(7)?.takeIf { it.isNotEmpty() }?.let {
+                parseUuid(it) ?: return null
+            }
+            if (recoveredFailure != null && reason != null) return null
+            return Row(id, at, revision, observation, recoveredFailure).takeIf { observation.valid() }
         }
 
         fun parseUuid(raw: String): UUID? =
