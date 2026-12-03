@@ -1,0 +1,27 @@
+{
+  "name": "silentsuite-outbound-caldav-tests",
+  "private": true,
+  "dependencies": {
+    "@msgpack/msgpack": "1.12.2",
+    "dayjs": "1.11.2",
+    "esbuild": "0.28.1",
+    "etebase": "0.43.1",
+    "ical.js": "1.5.0",
+    "ics": "2.37.0",
+    "temporal-polyfill": "0.3.2",
+    "tsdav": "2.0.3",
+    "uuid": "8.3.2",
+    "zod": "4.6.6"
+  },
+  "overrides": {
+    "ics": { "nanoid": "3.3.11" },
+    "cross-fetch": { "node-fetch": "2.6.7" },
+    "etebase": {
+      "@msgpack/msgpack": "1.12.2",
+      "node-fetch": "2.7.0",
+      "libsodium-wrappers": "0.7.6",
+      "urijs": "1.19.11",
+      "ws": "7.5.14"
+    }
+  }
+}

@@ -5,14 +5,22 @@ from asgiref.sync import sync_to_async
 from django.core import exceptions as django_exceptions
 from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Prefetch as OrmPrefetch
+from django.db.models import Q, QuerySet, prefetch_related_objects
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Request, status
 
 from etebase_server.django import models
 from etebase_server.myauth.models import UserType
 
 from ..db_hack import django_db_cleanup_decorator
-from ..dependencies import AuthData, get_auth_data, get_collection, get_collection_queryset, get_item_queryset
+from ..dependencies import (
+    AuthData,
+    current_revision_prefetch,
+    get_auth_data,
+    get_collection,
+    get_collection_queryset,
+    get_item_queryset,
+)
 from ..exceptions import HttpError, PermissionDenied, ValidationError, transform_validation_error
 from ..msgpack import MsgpackRequest, MsgpackResponse, MsgpackRoute
 from ..redis import redisw
@@ -132,8 +140,14 @@ class CollectionOut(CollectionCommon):
     item: CollectionItemOut
 
     @classmethod
-    def from_orm_context(cls: t.Type["CollectionOut"], obj: models.Collection, context: Context) -> "CollectionOut":
-        member: models.CollectionMember = obj.members.get(user=context.user)
+    def from_orm_context(
+        cls: t.Type["CollectionOut"],
+        obj: models.Collection,
+        context: Context,
+        member: t.Optional[models.CollectionMember] = None,
+    ) -> "CollectionOut":
+        if member is None:
+            member = obj.members.get(user=context.user)
         collection_type = member.collectionType
         assert obj.main_item is not None
         ret = cls(
@@ -254,7 +268,16 @@ def collection_list_common(
     )
     new_stoken = new_stoken_obj and new_stoken_obj.uid
     context = Context(user, prefetch)
-    data: t.List[CollectionOut] = [CollectionOut.from_orm_context(item, context) for item in result]
+    prefetch_related_objects(
+        result,
+        OrmPrefetch(
+            "members",
+            queryset=models.CollectionMember.objects.filter(user=user).select_related("collectionType"),
+            to_attr="request_memberships",
+        ),
+        current_revision_prefetch("main_item__revisions"),
+    )
+    data = [CollectionOut.from_orm_context(item, context, item.request_memberships[0]) for item in result]
 
     ret = CollectionListResponse(data=data, stoken=new_stoken, done=done)
 

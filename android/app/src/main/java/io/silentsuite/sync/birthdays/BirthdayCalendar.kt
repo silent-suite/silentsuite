@@ -182,6 +182,14 @@ object BirthdayCalendar {
 
     private const val HEX = "0123456789abcdef"
 
+    private val GENERATED_UID = Regex("ss-bday1-[0-9a-f]{32}")
+
+    /**
+     * Whether [uid] has the generated birthday event form ([eventUid]). An active Birthdays calendar
+     * presents only such events; anything else stored in it stays on the server but is not shown.
+     */
+    fun isGeneratedUid(uid: String?): Boolean = uid != null && GENERATED_UID.matches(uid)
+
     // ---- events ----
 
     /** The comparable fields of a generated event: all-day on the anchor date with an exclusive end, yearly. */

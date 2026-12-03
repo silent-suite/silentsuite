@@ -17,6 +17,7 @@ import logging
 import secrets
 import threading
 import time
+import urllib.parse
 from collections import deque
 
 from radicale.web import BaseWeb
@@ -40,13 +41,6 @@ REAUTH_REQUIRED_TEXT = (
 # Shown next to Sync Now when a sync cannot start.
 SYNC_NO_ACCOUNT_TEXT = "Sign in to an account first."
 SYNC_NOT_RUNNING_TEXT = "Sync isn't running yet. Try again in a moment, or restart the bridge."
-
-# Shown under the Birthdays buttons on each account card (#738).
-BIRTHDAYS_BUTTONS_HELP_TEXT = (
-    "The dashboard does not show whether the Birthdays calendar is on for this account. "
-    "Turn on adds it, or updates it from your contacts. "
-    "Turn off removes the generated birthdays; your own events are kept."
-)
 
 # Global sync log (thread-safe deque)
 _sync_log = deque(maxlen=50)
@@ -72,7 +66,7 @@ _dashboard_csrf_token = secrets.token_urlsafe(32)
 def _json_response(status, payload):
     return (
         status,
-        {"Content-Type": "application/json"},
+        {"Content-Type": "application/json", "Cache-Control": "no-store"},
         json.dumps(payload).encode(),
     )
 
@@ -576,9 +570,26 @@ def _account_mutation_response(action, result):
     })
 
 
+def _handle_birthdays_state_request(environ):
+    """Read-only Birthdays calendar state of one configured account: on, off or unknown."""
+    query = urllib.parse.parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True)
+    values = query.get("username") or [""]
+    username = values[0].strip() if len(values) == 1 else ""
+    if not username:
+        return _json_response(400, {"error": "Account username is required"})
+    try:
+        from .. import birthdays
+
+        state = birthdays.birthdays_state(username)
+    except Exception as exc:  # noqa: BLE001 - never reveal account or request details
+        logger.warning("Birthdays state check failed (%s)", bounded_exception_class(exc))
+        state = None
+    if state not in ("on", "off"):
+        state = "unknown"
+    return _json_response(200, {"state": state})
+
+
 def _handle_birthdays_request(environ):
-    if config.EXPERIMENTAL_BIRTHDAYS is not True:
-        return _json_response(404, {"error": "The experimental Birthdays calendar is turned off in settings"})
     data, error_response = _read_json_body(environ)
     if error_response:
         return error_response
@@ -678,13 +689,35 @@ def _handle_account_login(environ):
 
     log_sync_event("info", "Account added or re-authenticated")
     logger.info("Account added or re-authenticated")
-    return _json_response(200, {
+    response = {
         "ok": True,
         "username": result.username,
         "serverUrl": result.server_url,
         "syncStarted": sync_started,
         "message": message,
-    })
+    }
+    if result.dav_password is not None:
+        response["davPassword"] = result.dav_password
+    return _json_response(200, response)
+
+
+def _handle_dav_password_rotation(environ):
+    from ..accounts import rotate_dav_password
+
+    data, error_response = _read_json_body(environ)
+    if error_response:
+        return error_response
+    username = data.get("username") if isinstance(data, dict) else None
+    if not isinstance(username, str) or not username.strip():
+        return _json_response(400, {"error": "Account username is required"})
+    try:
+        password = rotate_dav_password(username)
+    except OSError:
+        logger.warning("Could not save the new DAV password")
+        return _json_response(500, {"error": "Could not save the new DAV password"})
+    if password is None:
+        return _json_response(404, {"error": "Account is not configured"})
+    return _json_response(200, {"davPassword": password})
 
 
 def log_sync_event(event_type, message):
@@ -1115,6 +1148,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     <button id="addAccountBtn" class="account-action-btn primary">Add / Re-authenticate Account</button>
                 </div>
                 <div id="accountActionStatus" class="account-action-status" role="status"></div>
+                <div id="davPasswordResult" class="login-panel" hidden>
+                    <h4>Save your DAV password</h4>
+                    <p>Save this password now and use it in your calendar and contacts apps. The bridge only shows it when it is generated.</p>
+                    <div class="fingerprint-row">
+                        <code id="davPassword"></code>
+                        <button type="button" class="copy-btn" onclick="copy(event, 'davPassword')">Copy</button>
+                        <button type="button" class="account-action-btn" onclick="finishDavPassword()">Done</button>
+                    </div>
+                </div>
                 <div id="dashboardLoginPanel" class="login-panel {{LOGIN_PANEL_CLASS}}" data-required="{{LOGIN_REQUIRED}}">
                     <h4>{{LOGIN_TITLE}}</h4>
                     <p>{{LOGIN_COPY}}</p>
@@ -1164,12 +1206,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             <div class="fingerprint-help">Apps update as items change or after a re-sync.</div>
         </div>
 
-        <div class="status-card">
-            <h3 style="font-size:14px;color:#888;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.5px;">Experimental</h3>
-            <label style="font-size:13px;color:#ccc;"><input type="checkbox" id="experimentalBirthdays" onchange="updateExperimentalBirthdays(this)"{{EXPERIMENTAL_BIRTHDAYS_CHECKED}}> Birthdays calendar</label>
-            <span id="experimentalBirthdaysStatus" style="font-size:12px;color:#888;margin-left:8px;"></span>
-            <div class="fingerprint-help">Adds a Birthdays calendar made from your contacts. Once this is ticked, turn it on with the Birthdays buttons on each card under Configured Accounts.</div>
-        </div>
+        {{BIRTHDAYS_SETTINGS}}
         <script>
             (function() {
                 var sel = document.getElementById('syncInterval');
@@ -1207,6 +1244,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     panel.classList.add('hidden');
                 }
             }
+            function showDavPassword(password) {
+                document.getElementById('dashboardLoginPanel').classList.add('hidden');
+                var panel = document.getElementById('davPasswordResult');
+                document.getElementById('davPassword').textContent = password;
+                panel.hidden = false;
+                panel.scrollIntoView({block: 'nearest'});
+            }
+            function finishDavPassword() {
+                document.getElementById('davPassword').textContent = '';
+                window.location.replace('/');
+            }
             function submitDashboardLogin(event) {
                 event.preventDefault();
                 var form = document.getElementById('dashboardLoginForm');
@@ -1228,7 +1276,11 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                         setAccountStatus(data.message || 'Account added. Reloading dashboard...', false);
                         var password = document.getElementById('dashboardPassword');
                         if (password) password.value = '';
-                        setTimeout(function() { window.location.href = '/'; }, 900);
+                        if (data.davPassword) {
+                            showDavPassword(data.davPassword);
+                        } else {
+                            setTimeout(function() { window.location.href = '/'; }, 900);
+                        }
                     })
                     .catch(function(error) {
                         setAccountStatus(error.message || 'Account sign-in failed.', true);
@@ -1248,18 +1300,27 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     .then(handleJsonResponse)
                     .then(function(data) {
                         setAccountStatus(data.message || 'Account updated.', false);
-                        setTimeout(function() { location.reload(); }, 900);
+                        if (data.davPassword) {
+                            showDavPassword(data.davPassword);
+                        } else {
+                            setTimeout(function() { location.reload(); }, 900);
+                        }
                     })
                     .catch(function(error) {
                         setAccountStatus(error.message || 'Account update failed.', true);
                         button.disabled = false;
                     });
             }
+            function changeDavPassword(button) {
+                accountAction('/.web/api/accounts/dav-password', button,
+                    'Generate a DAV password for {account}? Update all calendar and contacts apps using this account.');
+            }
             function logoutAccount(button) {
                 accountAction(
                     '/.web/api/accounts/logout',
                     button,
-                    'Log out {account}? Local bridge credentials will be removed, but the local cache is kept so re-login can reuse it.'
+                    'Log out {account} on this computer? Bridge credentials are removed and the local cache is kept. ' +
+                    'Server-session revocation is separate.'
                 );
             }
             function removeAccount(button) {
@@ -1269,31 +1330,44 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     'Remove {account}? This deletes local bridge credentials and that account\\'s local decrypted bridge cache on this computer. Other accounts are not affected.'
                 );
             }
-            function setBirthdays(button) {
-                var account = button.getAttribute('data-birthdays-account');
-                var action = button.getAttribute('data-birthdays-action');
-                if (!account || (action !== 'on' && action !== 'off')) return;
-                if (action === 'off' && !confirm('Turn off the Birthdays calendar for ' + account + '? Generated birthdays are removed; your own events are kept.')) return;
-                button.disabled = true;
-                setAccountStatus('Updating the Birthdays calendar for ' + account + '...', false);
-                fetch('/.web/api/accounts/birthdays', {
-                    method:'POST',
-                    headers:{'Content-Type':'application/json','X-SilentSuite-CSRF': window.SILENTSUITE_DASHBOARD_CSRF},
-                    body: JSON.stringify({username: account, action: action})
+            // Birthdays calendar (Settings): each box shows what the server says. The state is
+            // read fresh (on / off / unknown); unknown leaves the box disabled.
+            function readBirthdays(box) {
+                var account = box.getAttribute('data-birthdays-account');
+                box.disabled = true;
+                return fetch('/.web/api/accounts/birthdays?username=' + encodeURIComponent(account || ''), {
+                    method:'GET',
+                    headers:{'X-SilentSuite-CSRF': window.SILENTSUITE_DASHBOARD_CSRF}
                 })
                     .then(handleJsonResponse)
                     .then(function(data) {
-                        if (data && data.ok === true && data.status === 'done') {
-                            setAccountStatus('Birthdays calendar turned ' + action + ' for ' + account + '.', false);
-                        } else {
-                            var status = (data && data.status) ? data.status : 'failed';
-                            setAccountStatus('Birthdays calendar for ' + account + ' was not changed yet (' + status + '). Try again after the next sync.', true);
+                        return (data && (data.state === 'on' || data.state === 'off')) ? data.state : 'unknown';
+                    }, function() { return 'unknown'; })
+                    .then(function(state) {
+                        box.checked = state === 'on';
+                        box.disabled = state === 'unknown';
+                        return state;
+                    });
+            }
+            function setBirthdaysCalendar(box) {
+                var account = box.getAttribute('data-birthdays-account');
+                var wanted = box.checked ? 'on' : 'off';
+                var st = document.getElementById(box.getAttribute('data-birthdays-status'));
+                if (st) st.textContent = '';
+                box.disabled = true;
+                return fetch('/.web/api/accounts/birthdays', {
+                    method:'POST',
+                    headers:{'Content-Type':'application/json','X-SilentSuite-CSRF': window.SILENTSUITE_DASHBOARD_CSRF},
+                    body: JSON.stringify({username: account, action: wanted})
+                })
+                    .then(handleJsonResponse)
+                    .then(null, function() { return null; })
+                    // Whatever the call returned, show what the server now holds.
+                    .then(function() { return readBirthdays(box); })
+                    .then(function(state) {
+                        if (st && state !== wanted) {
+                            st.textContent = wanted === 'on' ? 'Could not turn it on. Try again.' : 'Could not turn it off. Try again.';
                         }
-                        button.disabled = false;
-                    })
-                    .catch(function(error) {
-                        setAccountStatus(error.message || ('Birthdays calendar update failed for ' + account + '.'), true);
-                        button.disabled = false;
                     });
             }
             function toggleFingerprint(id, button) {
@@ -1452,27 +1526,6 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     })
                     .then(function() { box.disabled = false; });
             }
-            function updateExperimentalBirthdays(box) {
-                var st = document.getElementById('experimentalBirthdaysStatus');
-                var wanted = box.checked;
-                box.disabled = true;
-                st.textContent = 'Saving...';
-                st.style.color = '#888';
-                return fetch('/.web/api/settings', {method:'POST', headers:{'Content-Type':'application/json','X-SilentSuite-CSRF': window.SILENTSUITE_DASHBOARD_CSRF}, body: JSON.stringify({experimentalBirthdays: wanted})})
-                    .then(handleJsonResponse)
-                    .then(function(data) {
-                        box.checked = data.experimentalBirthdays === true;
-                        st.textContent = 'Saved';
-                        // Reload so the account cards show or hide the Birthdays buttons.
-                        setTimeout(function() { location.reload(); }, 750);
-                    })
-                    .catch(function(error) {
-                        box.checked = !wanted;
-                        box.disabled = false;
-                        st.textContent = 'Not saved: ' + ((error && error.message) || 'request failed');
-                        st.style.color = '#ff8a8a';
-                    });
-            }
             // Live sync-status pill. Polls /api/progress every 2s so users see
             // a running sync without waiting for the 30s full-page refresh.
             function pollProgress() {
@@ -1493,6 +1546,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             }
             pollProgress();
             setInterval(pollProgress, 2000);
+            Array.prototype.forEach.call(
+                document.querySelectorAll('#birthdaysSettings input[data-birthdays-account]'),
+                function(box) { readBirthdays(box); }
+            );
             // Bind the 'Add / Re-authenticate Account' button via addEventListener
             // rather than an inline onclick, so the handler does not depend on
             // inline-onclick resolving a global function (the failure mode behind
@@ -1786,19 +1843,22 @@ def _render_dashboard():
         login_copy = "Sign in with your SilentSuite account. Existing accounts stay configured; signing in again refreshes credentials for that account."
         account_html = ""
         for index, user in enumerate(users):
+            dedicated_dav_password = creds.has_dedicated_dav_password(user)
+            dav_password_label = "your Bridge DAV password" if dedicated_dav_password else "your current DAV password"
+            dav_password_action = "Reset DAV password" if dedicated_dav_password else "Generate DAV password"
             # url_id is assigned for EVERY account before any branch so the
             # successful-bind branch (which uses it in the copy button) cannot
             # raise UnboundLocalError when base_url is not None.
             url_id = f"davUrl{index}"
             if base_url is not None:
-                dav_url = f"{base_url}/{user}/"
+                dav_url = config.account_dav_url(base_url, user)
                 dav_url_html = (
                     '<div class="url-box">'
                     '<div>'
                     '<label>CalDAV/CardDAV URL</label>'
                     f'<code id="{url_id}">{esc(dav_url)}</code>'
                     '<div class="fingerprint-help">Username: your SilentSuite email &middot; '
-                    'Password: your SilentSuite password</div>'
+                    f'Password: {dav_password_label}</div>'
                     '</div>'
                     f'<button class="copy-btn" onclick="copy(event, \'{url_id}\')">Copy</button>'
                     '</div>'
@@ -1851,21 +1911,6 @@ def _render_dashboard():
                 if config.SSL_ENABLED
                 else ""
             )
-            birthdays_buttons = (
-                f'<button class="account-action-btn" data-birthdays-account="{account_attr}" '
-                'data-birthdays-action="on" onclick="setBirthdays(this)">Turn on Birthdays calendar</button>'
-                f'<button class="account-action-btn" data-birthdays-account="{account_attr}" '
-                'data-birthdays-action="off" onclick="setBirthdays(this)">Turn off Birthdays calendar</button>'
-                if config.EXPERIMENTAL_BIRTHDAYS is True
-                else ""
-            )
-            # Whether Birthdays is on needs a full server read under the account lock, so the
-            # card keeps both buttons and says what each does instead of showing a state.
-            birthdays_help = (
-                f'<div class="fingerprint-help">{esc(BIRTHDAYS_BUTTONS_HELP_TEXT)}</div>'
-                if config.EXPERIMENTAL_BIRTHDAYS is True
-                else ""
-            )
             reauth_html = (
                 '<div style="font-size:13px;color:#f59e0b;margin:6px 0;">'
                 f'{esc(REAUTH_REQUIRED_TEXT)}'
@@ -1883,12 +1928,12 @@ def _render_dashboard():
                 f'{ssl_note}'
                 '<div class="account-actions">'
                 f'<button class="account-action-btn" data-account="{account_attr}" '
-                'onclick="logoutAccount(this)">Log out</button>'
+                f'onclick="changeDavPassword(this)">{dav_password_action}</button>'
+                f'<button class="account-action-btn" data-account="{account_attr}" '
+                'onclick="logoutAccount(this)">Log out locally</button>'
                 f'<button class="account-action-btn danger" data-account="{account_attr}" '
                 'onclick="removeAccount(this)">Remove account</button>'
-                f'{birthdays_buttons}'
                 '</div>'
-                f'{birthdays_help}'
                 '</div>'
             )
     else:
@@ -1950,10 +1995,39 @@ def _render_dashboard():
     page = page.replace("{{SYNC_INTERVAL}}", str(interval))
     page = page.replace("{{SYNC_INTERVAL_DISPLAY}}", esc(_format_interval(interval)))
     page = page.replace("{{NETWORK_CARD}}", _render_network_card())
-    page = page.replace("{{EXPERIMENTAL_BIRTHDAYS_CHECKED}}", " checked" if config.EXPERIMENTAL_BIRTHDAYS is True else "")
     page = page.replace("{{E2EE_LOCK_PREFIX_CHECKED}}", " checked" if config.E2EE_LOCK_PREFIX else "")
+    # Last, so nothing in it (account names) is taken for another placeholder.
+    page = page.replace("{{BIRTHDAYS_SETTINGS}}", _render_birthdays_settings(users, esc))
 
     return page
+
+
+def _render_birthdays_settings(users, esc):
+    """Settings card with one Birthdays calendar checkbox per configured account.
+
+    Every box starts unticked and disabled; the page reads each account's state from the
+    server and enables the box only when that state is known."""
+    if not users:
+        return ""
+    rows = ""
+    for index, user in enumerate(users):
+        box_id = f"birthdaysCalendar{index}"
+        status_id = f"birthdaysCalendarStatus{index}"
+        rows += (
+            '<div style="margin:4px 0;">'
+            f'<label style="font-size:13px;color:#ccc;"><input type="checkbox" id="{box_id}" '
+            f'data-birthdays-account="{esc(user)}" data-birthdays-status="{status_id}" '
+            f'onchange="setBirthdaysCalendar(this)" disabled> {esc(user)}</label>'
+            f'<span id="{status_id}" role="status" style="font-size:12px;color:#ff8a8a;margin-left:8px;"></span>'
+            '</div>'
+        )
+    return (
+        '<div class="status-card" id="birthdaysSettings">'
+        '<h3 style="font-size:14px;color:#888;margin-bottom:12px;text-transform:uppercase;'
+        'letter-spacing:0.5px;">Birthdays calendar</h3>'
+        f'{rows}'
+        '</div>'
+    )
 
 
 def _network_card() -> dict:
@@ -2382,7 +2456,11 @@ class Web(BaseWeb):
     def __init__(self, configuration):
         super().__init__(configuration)
 
-    def get(self, environ, base_prefix, path, user):
+    def get(self, environ, base_prefix, path, user, *context):
+        response = self._get(environ, path)
+        return (*response, None) if context else response
+
+    def _get(self, environ, path):
         """Serve the dashboard for Radicale's web endpoint."""
         # #720 loopback evidence gate — evidence, then Host, then CSRF
         denial = _check_dashboard_access(environ)
@@ -2509,7 +2587,6 @@ class Web(BaseWeb):
         if path == "/.web/api/settings":
             data = {
                 "syncInterval": config.SYNC_INTERVAL,
-                "experimentalBirthdays": config.EXPERIMENTAL_BIRTHDAYS is True,
                 "e2eeLockPrefix": config.E2EE_LOCK_PREFIX,
             }
             return (
@@ -2518,9 +2595,19 @@ class Web(BaseWeb):
                 json.dumps(data).encode(),
             )
 
+        # Read-only Birthdays calendar state of one account (Settings card)
+        if path == "/.web/api/accounts/birthdays":
+            if not _has_valid_csrf(environ):
+                return _csrf_error()
+            return _handle_birthdays_state_request(environ)
+
         return (404, {}, b"Not found")
 
-    def post(self, environ, base_prefix, path, user):
+    def post(self, environ, base_prefix, path, user, *context):
+        response = self._post(environ, path)
+        return (*response, None) if context else response
+
+    def _post(self, environ, path):
         """Handle POST requests for API endpoints."""
         # #720 loopback evidence gate — evidence, then Host, then CSRF
         denial = _check_dashboard_access(environ)
@@ -2547,6 +2634,11 @@ class Web(BaseWeb):
             if not _has_valid_csrf(environ):
                 return _csrf_error()
             return _handle_account_login(environ)
+
+        if path == "/.web/api/accounts/dav-password":
+            if not _has_valid_csrf(environ):
+                return _csrf_error()
+            return _handle_dav_password_rotation(environ)
 
         # Local account actions
         if path == "/.web/api/accounts/logout":
@@ -2579,8 +2671,6 @@ class Web(BaseWeb):
             if error_response:
                 return error_response
             # Checked before any write so a bad value never leaves a half-applied update.
-            if "experimentalBirthdays" in data and not isinstance(data["experimentalBirthdays"], bool):
-                return _json_response(400, {"error": "experimentalBirthdays must be true or false"})
             if "e2eeLockPrefix" in data and not isinstance(data["e2eeLockPrefix"], bool):
                 return _json_response(400, {"error": "e2eeLockPrefix must be true or false"})
 
@@ -2625,30 +2715,6 @@ class Web(BaseWeb):
 
                 log_sync_event("info", f"Sync interval changed to {_format_interval_exact(new_interval)}")
 
-            if "experimentalBirthdays" in data:
-                enabled = data["experimentalBirthdays"]
-                try:
-                    config.save_settings({"experimentalBirthdays": enabled})
-                except config.SettingsDurabilityError:
-                    return _json_response(
-                        500,
-                        {"error": "settings.json was replaced but not confirmed durable; retry to confirm the Birthdays setting"},
-                    )
-                except config.SettingsLockError:
-                    return _json_response(
-                        503,
-                        {"error": "Another bridge process is updating settings.json; the Birthdays setting was not changed, retry shortly"},
-                    )
-                except (config.SettingsFileError, OSError):
-                    return _json_response(
-                        500,
-                        {"error": "Could not write settings.json; the Birthdays setting was not changed"},
-                    )
-                # Turning off only stops the Bridge's own Birthdays work; calendars already on
-                # the server are left as they are.
-                config.EXPERIMENTAL_BIRTHDAYS = enabled
-                log_sync_event("info", f"Experimental Birthdays calendar turned {'on' if enabled else 'off'}")
-
             if "e2eeLockPrefix" in data:
                 enabled = data["e2eeLockPrefix"]
                 try:
@@ -2673,8 +2739,6 @@ class Web(BaseWeb):
             saved = {"ok": True, "syncInterval": config.SYNC_INTERVAL}
             if "e2eeLockPrefix" in data:
                 saved["e2eeLockPrefix"] = config.E2EE_LOCK_PREFIX
-            if "experimentalBirthdays" in data:
-                saved["experimentalBirthdays"] = config.EXPERIMENTAL_BIRTHDAYS is True
             return (
                 200,
                 {"Content-Type": "application/json"},

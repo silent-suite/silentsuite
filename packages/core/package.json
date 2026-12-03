@@ -17,6 +17,7 @@
     "type-check": "tsc --noEmit"
   },
   "dependencies": {
+    "@msgpack/msgpack": "^1.12.2",
     "etebase": "^0.43.1"
   },
   "devDependencies": {

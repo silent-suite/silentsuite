@@ -10,7 +10,7 @@ const TOAST_DURATION = 5000
 const variantStyles: Record<ToastMessage['variant'], string> = {
   error: 'border-rose-500/30 text-rose-200',
   warning: 'border-amber-500/30 text-amber-200',
-  success: 'border-emerald-500/30 text-emerald-200',
+  success: 'border-success-500/30 text-success-200',
 }
 
 const variantIcons: Record<ToastMessage['variant'], typeof AlertCircle> = {
@@ -22,7 +22,7 @@ const variantIcons: Record<ToastMessage['variant'], typeof AlertCircle> = {
 const iconStyles: Record<ToastMessage['variant'], string> = {
   error: 'text-rose-400',
   warning: 'text-amber-400',
-  success: 'text-emerald-300',
+  success: 'text-success-300',
 }
 
 function ToastItem({ toast }: { toast: ToastMessage }) {

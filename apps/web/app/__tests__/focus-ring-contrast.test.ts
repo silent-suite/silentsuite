@@ -1,15 +1,10 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { globalsCss, resolveTokens } from './theme-tokens'
 
-const globalsCss = readFileSync(join(process.cwd(), 'app/globals.css'), 'utf8')
-
-/** The custom properties declared directly in the first block for `selector`. */
-function tokens(selector: string): Record<string, number[]> {
-  const block = globalsCss.match(new RegExp(`(?:^|\\n)${selector.replace('.', '\\.')}\\s*\\{([^}]*)\\}`))?.[1] ?? ''
-  const found: Record<string, number[]> = {}
-  for (const [, name, value] of block.matchAll(/--([\w-]+):\s*(\d+ \d+ \d+);/g)) found[name] = value.split(' ').map(Number)
-  return found
+/** The resolved colour tokens of the original look: ':root' is light, '.dark' is dark. */
+function tokens(selector: ':root' | '.dark'): Record<string, number[]> {
+  const resolved = resolveTokens({ dark: selector === '.dark' })
+  return Object.fromEntries(Object.entries(resolved).filter(([, value]) => /^\d+ \d+ \d+$/.test(value)).map(([name, value]) => [name, value.split(' ').map(Number)]))
 }
 
 function luminance(rgb: number[]): number {

@@ -14,6 +14,7 @@ import { TEST_FINGERPRINT, resetRealOfflineQueue } from '@/app/stores/__tests__/
 
 const coreMock = vi.hoisted(() => {
   class FakeSyncEngine {
+    constructor(_options: unknown, _observe: unknown, readonly consumer: import('@silentsuite/core').SyncPageConsumer) {}
     trackCollection = vi.fn()
     untrackCollection = vi.fn()
     setStoken = vi.fn()
@@ -59,7 +60,6 @@ import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { useContactStore } from '@/app/stores/use-contact-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
-import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 import { getAccountEpoch } from '@/app/lib/account-epoch'
 import { birthdayMarkerContent } from '@silentsuite/core'
 import { selectManagedBirthdayCalendarIds, useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
@@ -68,6 +68,9 @@ import { SyncProvider } from '../sync-provider'
 vi.setConfig({ testTimeout: 15_000 })
 
 const VCARD = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:alex', 'FN:Alex Example', 'BDAY:1985-03-15', 'END:VCARD'].join('\r\n')
+
+/** This account's own active Birthdays calendar: the setting is on. */
+const ownBirthdays = (accessLevel = 1) => ({ uid: 'bday-1', isDeleted: false, accessLevel, getMeta: () => ({ name: 'Birthdays' }), getContent: async () => birthdayMarkerContent('active') })
 
 function fakeServer(extraCalendars: any[] = []) {
   const makeItem = (uid: string, content: string) => ({
@@ -98,17 +101,6 @@ function fakeServer(extraCalendars: any[] = []) {
   coreMock.restoreSession.mockResolvedValue({ getCollectionManager: () => manager })
 }
 
-function captureChangeHandler() {
-  let handler: ((event: any) => Promise<void>) | null = null
-  useEtebaseStore.setState({
-    onSyncChange: (callback: (event: any) => Promise<void>) => {
-      handler = callback
-      return () => {}
-    },
-  } as never)
-  return () => handler
-}
-
 const reported = (operation: string) =>
   sentryMock.captureException.mock.calls.some(([, context]) => context?.tags?.operation === operation)
 
@@ -123,7 +115,7 @@ describe('SyncProvider requests Birthdays generation after a successful contact 
     useContactStore.setState({ contacts: [] })
     coreMock.restoreSession.mockReset()
     coreMock.getAccountFingerprint.mockReset().mockReturnValue(TEST_FINGERPRINT)
-    useExperimentalStore.setState({ hydrated: true, notesAccounts: [], birthdayAccounts: [TEST_FINGERPRINT] })
+    localStorage.clear()
     birthdayMock.scheduleBirthdayReconcile.mockReset()
     birthdayMock.resetBirthdayProjection.mockReset()
     toastMock.showErrorToast.mockReset()
@@ -131,12 +123,29 @@ describe('SyncProvider requests Birthdays generation after a successful contact 
   })
 
   it('requests a run once the contacts domain has loaded from the server', async () => {
-    fakeServer()
+    fakeServer([ownBirthdays()])
     const { unmount } = render(<SyncProvider><div /></SyncProvider>)
     try {
       await waitFor(() => expect(useEtebaseStore.getState().domainLoadState.contacts).toBe('loaded'))
       await waitFor(() => expect(useContactStore.getState().contacts.map((c) => c.id)).toEqual(['contact-1']))
       await waitFor(() => expect(birthdayMock.scheduleBirthdayReconcile).toHaveBeenCalled())
+    } finally {
+      unmount()
+    }
+  })
+
+  it.each([
+    ['no Birthdays calendar', []],
+    ['an active Birthdays calendar shared in without Admin access', [ownBirthdays(2)]],
+  ])('requests no run with %s, whatever the old experiment flag says', async (_label, calendars) => {
+    localStorage.setItem('silentsuite-experimental-birthdays-v1', JSON.stringify([TEST_FINGERPRINT]))
+    fakeServer(calendars)
+    const { unmount } = render(<SyncProvider><div /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useEtebaseStore.getState().domainLoadState.contacts).toBe('loaded'))
+      await waitFor(() => expect(useContactStore.getState().contacts.map((c) => c.id)).toEqual(['contact-1']))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(birthdayMock.scheduleBirthdayReconcile).not.toHaveBeenCalled()
     } finally {
       unmount()
     }
@@ -162,7 +171,7 @@ describe('SyncProvider requests Birthdays generation after a successful contact 
   })
 
   it('keeps a successful initial contacts load when Birthdays scheduling throws', async () => {
-    fakeServer()
+    fakeServer([ownBirthdays()])
     birthdayMock.scheduleBirthdayReconcile.mockImplementation(() => { throw new Error('birthday chunk failed') })
     const { unmount } = render(<SyncProvider><div /></SyncProvider>)
     try {
@@ -178,16 +187,20 @@ describe('SyncProvider requests Birthdays generation after a successful contact 
   })
 
   it('requests a run after a remote contacts change, and a scheduling failure is not a contacts sync error', async () => {
-    fakeServer()
-    const handler = captureChangeHandler()
+    fakeServer([ownBirthdays()])
     const { unmount } = render(<SyncProvider><div /></SyncProvider>)
     try {
-      await waitFor(() => expect(handler()).not.toBeNull())
+      await waitFor(() => expect(useEtebaseStore.getState().syncEngine).toBeTruthy())
       await waitFor(() => expect(useEtebaseStore.getState().domainLoadState.contacts).toBe('loaded'))
       birthdayMock.scheduleBirthdayReconcile.mockReset()
       birthdayMock.scheduleBirthdayReconcile.mockImplementation(() => { throw new Error('birthday chunk failed') })
 
-      await handler()!({ changeType: 'update', collectionType: 'etebase.vcard', collectionUid: 'contacts-1', itemUids: ['contact-1'] })
+      const engine = useEtebaseStore.getState().syncEngine
+      const apply = engine.consumer.begin('etebase.vcard', 'contacts-1')
+      const row = useEtebaseStore.getState().itemCache.get('contact-1')
+      const prepared = await apply([row], false, () => true)
+      prepared.check()
+      prepared.publish()
 
       await waitFor(() => expect(birthdayMock.scheduleBirthdayReconcile).toHaveBeenCalled())
       expect(useContactStore.getState().contacts.map((c) => c.id)).toEqual(['contact-1'])

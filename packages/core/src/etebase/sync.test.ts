@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { SyncEngine } from './sync.js';
+import { SyncEngine, SyncPageDeferred } from './sync.js';
 import type { SyncStatus, SyncChangeEvent, SyncEngineOptions } from './types.js';
 import { COLLECTION_TYPE_CALENDAR } from './constants.js';
 
@@ -888,4 +888,187 @@ describe('SyncEngine', () => {
       engine.stop();
     });
   });
+});
+
+describe('awaited page application', () => {
+  it('retains the last cursor after rejection and replaces from the complete readable snapshot', async () => {
+    const { account, mockItemManager } = createMockAccount();
+    const apply = vi.fn().mockRejectedValueOnce(new Error('interrupted')).mockResolvedValue(undefined);
+    const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => apply });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    engine.setStoken('col-1', 'initial');
+    mockItemManager.list.mockResolvedValueOnce(createMockListResponse([createMockItem('edited')], 'lost'));
+    // @ts-expect-error partial SDK fixture
+    await engine.start(account);
+    expect(engine.getStoken('col-1')).toBe('initial');
+    mockItemManager.list.mockResolvedValueOnce(createMockListResponse([createMockItem('first')], 'next', false))
+      .mockResolvedValueOnce(createMockListResponse([createMockItem('second')], 'final'));
+    await engine.syncNow();
+    expect(mockItemManager.list.mock.calls.map(([options]) => options.stoken)).toEqual(['initial', undefined, 'next']);
+    expect(apply.mock.calls.map(([items, full]) => [items.map((item: { uid: string }) => item.uid), full]))
+      .toEqual([[['edited'], false], [['first', 'second'], true]]);
+    expect(engine.getStoken('col-1')).toBe('final');
+    engine.stop();
+  });
+
+  it('cannot acknowledge a removed collection after its awaited apply resumes', async () => {
+    const { account } = createMockAccount(createMockListResponse([createMockItem('changed'), createMockItem('removed', true)]));
+    let resume!: () => void;
+    let entered!: () => void;
+    const applying = new Promise<void>(resolve => { entered = resolve; });
+    const pause = new Promise<void>(resolve => { resume = resolve; });
+    const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => async (items, snapshot, current) => {
+      expect(snapshot).toBe(false);
+      expect(items.map(i => i.isDeleted)).toEqual([false, true]);
+      entered();
+      await pause;
+      expect(current()).toBe(false);
+    } });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    engine.setStoken('col-1', 'seed');
+    // @ts-expect-error partial SDK fixture
+    const poll = engine.start(account);
+    await applying;
+    expect(engine.getStoken('col-1')).toBe('seed');
+    engine.untrackCollection('col-1');
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    resume();
+    await poll;
+    expect(engine.getStoken('col-1')).toBeNull();
+    engine.stop();
+  });
+});
+
+describe('snapshot recovery and overlap', () => {
+  it('replaces omissions from an expired history and keeps subsequent unchanged polls incremental', async () => {
+    const {account, mockItemManager} = createMockAccount();
+    const rows = new Set(['deleted-during-gap']);
+    const engine = new SyncEngine(defaultOptions(), undefined, {
+      begin: () => async (items, snapshot) => {
+        if (snapshot) rows.clear();
+        for (const item of items) rows.add(item.uid);
+      },
+    });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    engine.setStoken('col-1', 'expired');
+    mockItemManager.list.mockRejectedValueOnce(new Error('stoken rejected'))
+      .mockResolvedValueOnce(createMockListResponse([createMockItem('readable')], 'fresh'))
+      .mockResolvedValueOnce(createMockListResponse([createMockItem('later')], 'newest'))
+      .mockResolvedValueOnce(createMockListResponse([], 'newest'));
+    // @ts-expect-error partial SDK fixture
+    await engine.start(account);
+    await engine.syncNow();
+    await engine.syncNow();
+    expect([...rows]).toEqual(['readable', 'later']);
+    expect(mockItemManager.list.mock.calls.map(([options]) => options.stoken)).toEqual(['expired', undefined, 'fresh', 'newest']);
+    engine.stop();
+  });
+
+  it('holds every collection in a failed domain until all sibling snapshots succeed', async () => {
+    const { account, mockCollectionManager } = createMockAccount();
+    mockCollectionManager.fetch.mockImplementation(async (uid: string) => ({uid}));
+    let fail = true;
+    mockCollectionManager.getItemManager.mockImplementation(({uid}: {uid: string}) => ({
+      list: async () => {
+        if (uid === 'b' && fail) throw new Error('offline');
+        return createMockListResponse([createMockItem(uid)], 'final-' + uid);
+      },
+    }));
+    const published: string[] = [];
+    let failedDomain = true;
+    const engine = new SyncEngine(defaultOptions(), undefined, {
+      needsDomainSnapshot: () => failedDomain,
+      domainSnapshotApplied: () => { failedDomain = false; },
+      begin: (_type, uid) => async () => ({check() {}, publish() { published.push(uid); }}),
+    });
+    for (const uid of ['a','b']) engine.trackCollection(COLLECTION_TYPE_CALENDAR, uid);
+    // @ts-expect-error partial SDK fixture
+    await engine.start(account);
+    expect(published).toEqual([]);
+    expect(engine.getStoken('a')).toBeNull();
+    fail = false;
+    await engine.syncNow();
+    expect(published.sort()).toEqual(['a','b']);
+    expect(engine.getStoken('a')).toBe('final-a');
+    expect(failedDomain).toBe(false);
+    engine.stop();
+  });
+
+  it('invalidates an older paused apply before manual reconciliation reads again', async () => {
+    const {account} = createMockAccount(createMockListResponse([createMockItem('record')]));
+    let entered!: () => void;
+    let resume!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const pause = new Promise<void>(resolve => { resume = resolve; });
+    const publications: boolean[] = [];
+    const engine = new SyncEngine(defaultOptions(), undefined, {
+      owns: () => true,
+      begin: () => async (_items, full, current) => {
+        if (!full) { entered(); await pause; }
+        return {
+          check() { if (!current()) throw new Error('read superseded'); },
+          publish() { publications.push(full); },
+        };
+      },
+    });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    engine.setStoken('col-1', 'seed');
+    // @ts-expect-error partial SDK fixture
+    const initialResult = vi.fn();
+    const initial = engine.start(account, initialResult);
+    await waiting;
+    const manual = engine.refreshSnapshots();
+    resume();
+    await initial;
+    expect(await manual).toBe(true);
+    expect(publications).toEqual([true]);
+    expect(initialResult).not.toHaveBeenCalled();
+    engine.stop();
+  });
+});
+
+it('defers a whole failed-domain snapshot from zero and preserves a real sibling failure', async () => {
+  const {account, mockCollectionManager} = createMockAccount();
+  let collide = true;
+  let broken = false;
+  const cursors: (string | undefined)[] = [];
+  mockCollectionManager.fetch.mockImplementation(async (uid: string) => ({uid}));
+  mockCollectionManager.getItemManager.mockImplementation(({uid}: {uid: string}) => ({
+    list: async ({stoken}: {stoken?: string}) => {
+      if (uid === 'other' && broken) throw new Error('offline');
+      if (uid !== 'other') cursors.push(stoken);
+      return createMockListResponse([createMockItem(uid)], 'next');
+    },
+  }));
+  const publish = vi.fn();
+  const outcome = vi.fn();
+  const engine = new SyncEngine(defaultOptions(), outcome, {
+    needsDomainSnapshot: type => type === COLLECTION_TYPE_CALENDAR,
+    begin: (_type, uid) => async () => ({
+      check() { if (uid === 'b' && collide) throw new SyncPageDeferred(); },
+      publish() { publish(uid); },
+    }),
+  });
+  for (const uid of ['a','b']) {
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, uid);
+    engine.setStoken(uid, 'old');
+  }
+  engine.trackCollection('etebase.vcard','other');
+  // @ts-expect-error partial SDK fixture
+  await engine.start(account, outcome);
+  expect(outcome).not.toHaveBeenCalled();
+  expect(publish.mock.calls).toEqual([['other']]);
+  expect(engine.getStoken('a')).toBe('old');
+  broken = true;
+  await engine.syncNow();
+  expect(outcome.mock.calls).toEqual([[false]]);
+  expect(engine.getStoken('b')).toBe('old');
+  broken = false;
+  collide = false;
+  await engine.syncNow();
+  expect(cursors).toEqual(Array(6).fill(undefined));
+  expect(engine.getStoken('a')).toBe('next');
+  expect(engine.getStoken('b')).toBe('next');
+  expect(outcome.mock.calls).toEqual([[false], [true]]);
+  engine.stop();
 });

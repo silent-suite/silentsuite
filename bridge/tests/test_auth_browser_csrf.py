@@ -396,8 +396,9 @@ def test_auth_post_does_not_distinguish_unknown_account_from_wrong_password():
     assert login.called
 
 
-def test_auth_success_redirect_does_not_include_email_query():
+def test_auth_post_completes_without_another_browser_request():
     server, thread = _serve_one_auth_request()
+    server.auth_complete = threading.Event()
     etebase = MagicMock()
     etebase.save.return_value = "stored-session"
     try:
@@ -405,8 +406,8 @@ def test_auth_success_redirect_does_not_include_email_query():
             patch("silentsuite_bridge.auth_browser.Account.login", return_value=etebase),
             patch(
                 "silentsuite_bridge.auth_browser.store_authenticated_account",
-                return_value=SimpleNamespace(username="alice@example.com"),
-            ),
+                return_value=SimpleNamespace(username="alice@example.com", dav_password="generated-dav-password"),
+            ) as store,
         ):
             status, payload = _post_auth(server, {
                 "email": "alice@example.com",
@@ -419,7 +420,12 @@ def test_auth_success_redirect_does_not_include_email_query():
         thread.join(timeout=5)
 
     assert status == 200
-    assert payload == {"success": True, "redirect": "/success"}
+    assert payload["success"] is True
+    assert payload["davPassword"] == "generated-dav-password"
+    assert "Login successful" in payload["setupPage"]
+    assert "generated-dav-password" not in payload["setupPage"]
+    assert server.auth_complete.is_set()
+    store.assert_called_once_with("alice@example.com", "stored-session", "https://server.silentsuite.io")
 
 
 def test_auth_persistence_failure_does_not_retain_exception_values(

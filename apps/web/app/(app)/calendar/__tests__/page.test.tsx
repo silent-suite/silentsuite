@@ -205,6 +205,60 @@ describe('CalendarPage calendar visibility', () => {
     expect(mobileAgenda.queryByText('Hidden event')).not.toBeInTheDocument()
   })
 
+  it('keeps a retired Birthdays calendar and its events out of the grid and agenda, whatever its visible flag', async () => {
+    const { getAccountEpoch } = await import('@/app/lib/account-epoch')
+    const { useBirthdayMarkerStore } = await import('@/app/lib/birthday-calendar/markers')
+    storeMock.calendarListState.calendars = [
+      { id: 'visible-cal', name: 'Visible', color: '#10b981', visible: true },
+      { id: 'bday-old', name: 'Old Birthdays', color: '#f59e0b', visible: true },
+    ]
+    storeMock.calendarState.events = [
+      { id: 'visible-event', calendarId: 'visible-cal', title: 'Visible event' },
+      { id: 'old-birthday', calendarId: 'bday-old', title: 'Old birthday' },
+    ] as CalendarEvent[]
+    useEtebaseStore.setState({ accountFingerprint: 'fp-a' })
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: [], retiredIds: ['bday-old'] } })
+    try {
+      renderWithIntl(<CalendarPage />)
+      const desktopGrid = within(screen.getByTestId('desktop-grid'))
+      expect(desktopGrid.getByText('Visible event')).toBeInTheDocument()
+      expect(desktopGrid.queryByText('Old birthday')).not.toBeInTheDocument()
+      const mobileAgenda = within(screen.getByTestId('mobile-agenda'))
+      expect(mobileAgenda.queryByText('Old birthday')).not.toBeInTheDocument()
+    } finally {
+      useBirthdayMarkerStore.setState({ snapshot: null })
+    }
+  })
+
+  it('shows only generated birthdays of an active Birthdays calendar in the grid, agenda and search; an ordinary calendar shows everything', async () => {
+    const { getAccountEpoch } = await import('@/app/lib/account-epoch')
+    const { useBirthdayMarkerStore } = await import('@/app/lib/birthday-calendar/markers')
+    storeMock.calendarListState.calendars = [
+      { id: 'visible-cal', name: 'Birthdays', color: '#10b981', visible: true },
+      { id: 'bday-1', name: 'Birthdays', color: '#f59e0b', visible: true },
+    ]
+    storeMock.calendarState.events = [
+      { id: 'generated', uid: 'ss-bday1-0123456789abcdef0123456789abcdef', calendarId: 'bday-1', title: 'Generated birthday' },
+      { id: 'legacy', uid: 'legacy@example.invalid', calendarId: 'bday-1', title: 'Legacy entry' },
+      { id: 'own', uid: 'own@example.invalid', calendarId: 'visible-cal', title: 'Own entry' },
+      { id: 'own-generated-form', uid: 'ss-bday1-0123456789abcdef0123456789abcdef', calendarId: 'visible-cal', title: 'Own generated-form entry' },
+    ] as CalendarEvent[]
+    useEtebaseStore.setState({ accountFingerprint: 'fp-a' })
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: ['bday-1'], retiredIds: [] } })
+    try {
+      renderWithIntl(<CalendarPage />)
+      for (const testId of ['desktop-grid', 'mobile-agenda']) {
+        const view = within(screen.getByTestId(testId))
+        expect(view.getByText('Generated birthday')).toBeInTheDocument()
+        expect(view.queryByText('Legacy entry')).not.toBeInTheDocument()
+        expect(view.getByText('Own entry')).toBeInTheDocument()
+        expect(view.getByText('Own generated-form entry')).toBeInTheDocument()
+      }
+    } finally {
+      useBirthdayMarkerStore.setState({ snapshot: null })
+    }
+  })
+
   it('keeps hidden calendar events out of the mobile multi-day grids', () => {
     renderWithIntl(<CalendarPage />)
 

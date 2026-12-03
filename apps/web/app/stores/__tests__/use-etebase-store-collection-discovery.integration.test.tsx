@@ -152,6 +152,36 @@ describe('useEtebaseStore collection discovery error state', () => {
     engineControl.onStarted = null
   })
 
+  it.each([
+    ['/contacts', CONTACTS], ['/tasks', TASKS], ['/notes/', NOTES],
+    ['/calendar', CALENDAR], ['/settings', CALENDAR], ['/contacts-archive', CALENDAR],
+  ])('publishes the collection for %s first and loads all remaining collections', async (path, expected) => {
+    const original = window.location.pathname
+    window.history.replaceState({}, '', path)
+    const {account} = fakeAccount({
+      [CALENDAR]: async () => page([collection(CALENDAR)]),
+      [TASKS]: async () => page([collection(TASKS)]),
+      [CONTACTS]: async () => page([collection(CONTACTS)]),
+      [NOTES]: async () => page([collection(NOTES)]),
+    })
+    const seen: string[] = []
+    const manager = account.getCollectionManager()
+    Object.assign(manager, {
+      getItemManager: (col: {uid: string}) => ({
+        list: async () => { seen.push(col.uid); return { data: [], done: true, stoken: 'final' } },
+      }),
+    })
+    const mounted = render(<SyncProvider><div /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
+      expect(seen).toEqual([expected, ...[CALENDAR, TASKS, CONTACTS, NOTES].filter(type => type !== expected)])
+      expect(Object.values(visibleDomainState())).toEqual(['loaded','loaded','loaded','loaded'])
+    } finally {
+      mounted.unmount()
+      window.history.replaceState({}, '', original)
+    }
+  })
+
   it('marks every visible domain failed and reports each terminal domain when a restored discovery page fails', async () => {
     const { create, upload } = fakeAccount({ ...existingPlan(), [TASKS]: async () => { throw serverError() } })
     await enqueue({ type: 'update', collectionType: 'tasks', collectionUid: 'tasks-1', itemUid: 'task-1' }, queueGuard())
@@ -435,9 +465,9 @@ describe('useEtebaseStore collection discovery error state', () => {
       return { plan, release: (fail: boolean) => release(fail) }
     }
 
-    async function settleProvider() {
+    async function settleProvider(status: 'synced' | 'error') {
       await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
-      await waitFor(() => expect(useSyncStore.getState().syncStatus).toBe('synced'))
+      await waitFor(() => expect(useSyncStore.getState().syncStatus).toBe(status))
     }
 
     it('a provider disposed during a failing initial discovery registers no watcher and wires no retry engine', async () => {
@@ -461,7 +491,7 @@ describe('useEtebaseStore collection discovery error state', () => {
         expect(unsubscribes).toHaveLength(watchersWhileAlive)
         for (const unsubscribe of unsubscribes) expect(unsubscribe).toHaveBeenCalledTimes(1)
         release(true)
-        await settleProvider()
+        await settleProvider('error')
 
         await useEtebaseStore.getState().reconcileCollections()
 
@@ -481,7 +511,7 @@ describe('useEtebaseStore collection discovery error state', () => {
       await vi.waitFor(() => expect(coreMock.restoreSession).toHaveBeenCalled())
       unmount()
       release(false)
-      await settleProvider()
+      await settleProvider('synced')
 
       expect(engineControl.instances).toHaveLength(1)
       expect(useEtebaseStore.getState().syncEngine).toBe(engineControl.instances[0])
@@ -489,7 +519,7 @@ describe('useEtebaseStore collection discovery error state', () => {
       expect(engineControl.instances[0].onStatusChange).not.toHaveBeenCalled()
     })
 
-    it('a provider disposed while the retry engine start is pending attaches no handlers', async () => {
+    it('a provider disposed while the retry engine start is pending releases its first-poll handlers', async () => {
       let failTasks = true
       fakeAccount({
         ...existingPlan(),
@@ -499,7 +529,7 @@ describe('useEtebaseStore collection discovery error state', () => {
         },
       })
       const { unmount } = render(<SyncProvider><div /></SyncProvider>)
-      await settleProvider()
+      await settleProvider('error')
       failTasks = false
       let releaseStart = () => {}
       engineControl.startGate = new Promise<void>((resolve) => { releaseStart = resolve })
@@ -511,8 +541,8 @@ describe('useEtebaseStore collection discovery error state', () => {
       await pending
 
       expect(useEtebaseStore.getState().syncEngine).toBe(engineControl.instances[0])
-      expect(engineControl.instances[0].onChange).not.toHaveBeenCalled()
-      expect(engineControl.instances[0].onStatusChange).not.toHaveBeenCalled()
+      expect(engineControl.instances[0].onChange.mock.results[0].value).toHaveBeenCalledTimes(1)
+      expect(engineControl.instances[0].onStatusChange.mock.results[0].value).toHaveBeenCalledTimes(1)
     })
 
     it('StrictMode replay wires a retry engine once and unmount releases both handlers', async () => {
@@ -525,7 +555,7 @@ describe('useEtebaseStore collection discovery error state', () => {
         },
       })
       const { unmount } = render(<StrictMode><SyncProvider><div /></SyncProvider></StrictMode>)
-      await settleProvider()
+      await settleProvider('error')
       failTasks = false
 
       await useEtebaseStore.getState().reconcileCollections()
@@ -542,7 +572,7 @@ describe('useEtebaseStore collection discovery error state', () => {
     it('StrictMode replay wires the startup engine once and unmount releases both handlers', async () => {
       fakeAccount(existingPlan())
       const { unmount } = render(<StrictMode><SyncProvider><div /></SyncProvider></StrictMode>)
-      await settleProvider()
+      await settleProvider('synced')
       const engine = engineControl.instances[0]
       await waitFor(() => expect(engine.onChange).toHaveBeenCalledTimes(1))
       expect(engine.onStatusChange).toHaveBeenCalledTimes(1)

@@ -385,8 +385,6 @@
     <string name="create_addressbook">Adressbuch erstellen</string>
     <string name="create_addressbook_display_name_hint">Mein Adressbuch</string>
     <string name="create_calendar">Kalender erstellen</string>
-    <string name="birthdays_turn_on">Geburtstagskalender einschalten</string>
-    <string name="birthdays_turn_off">Geburtstagskalender ausschalten</string>
     <string name="create_calendar_display_name_hint">Mein Kalender</string>
     <string name="create_tasklist">Aufgabenliste erstellen</string>
     <string name="create_tasklist_display_name_hint">Meine Aufgabenliste</string>
@@ -610,8 +608,8 @@
         <item>Nur WLAN</item>
         <item>WLAN oder mobile Daten</item>
     </string-array>
-    <string name="settings_birthdays_enabled">Geburtstagskalender (experimentell)</string>
-    <string name="settings_birthdays_enabled_summary">Öffne nach dem Einschalten in der Übersicht das Menü der Kalender-Karte und tippe auf „Geburtstagskalender einschalten“, um ihn aus deinen Kontakten zu erstellen.</string>
+    <string name="settings_birthdays_enabled">Geburtstagskalender</string>
+    <string name="settings_birthdays_failed">Die Einstellung konnte nicht geändert werden. Versuche es später erneut.</string>
     <string name="create_notebook">Notizbuch erstellen</string>
     <string name="create_notebook_display_name_hint">Name des Notizbuchs</string>
     <string name="web_calendar_title">Web-Kalender</string>
@@ -747,6 +745,7 @@
     <string name="notes_delete_not_saved">Diese Notiz enthält Text, der nicht gespeichert wurde, daher wurde nichts gelöscht. Kopiere den Text, wenn du ihn behalten möchtest.</string>
     <string name="notes_delete_held">Der nicht synchronisierte Text dieser Notiz wird unter „Nicht synchronisierter Text“ aufbewahrt, daher wurde nichts gelöscht. Verwirf diesen Text zuerst dort.</string>
     <string name="notes_delete_unreadable">Die Änderung dieser Notiz auf diesem Gerät kann nicht gelesen werden, daher wurde nichts gelöscht.</string>
+    <string name="notes_delete_landed_unreadable">SilentSuite kann nicht lesen, was zur letzten synchronisierten Änderung dieser Notiz gespeichert wurde. Deshalb wurde nichts gelöscht. Schließe die Notiz überall, wo sie geöffnet ist. Öffne sie dann erneut und lösche sie.</string>
     <string name="notes_delete_discard_unfinished">Ein Verwerfen von nicht synchronisiertem Text wurde nicht abgeschlossen, daher wurde nichts gelöscht. Schließe es in den Einstellungen unter „Nicht synchronisierte Notizen“ ab.</string>
     <string name="notes_delete_removal_pending">Eine Kontoentfernung wird geprüft, daher wurde nichts gelöscht.</string>
     <string name="notes_delete_failed">Das Löschen konnte auf diesem Gerät nicht gespeichert werden, daher wurde nichts gelöscht.</string>
@@ -928,4 +927,29 @@
     <string name="widget_month_has_events">Hat Termine</string>
     <string name="widget_month_permission">Erlaube den Kalenderzugriff in SilentSuite, um deinen Monat zu sehen.</string>
     <string name="widget_month_unavailable">Öffne SilentSuite, um deine Kalender anzusehen.</string>
+    <string name="linked_archived_draft">Auf dem Gerät gespeicherter Vorschlag</string>
+    <string name="linked_membership_removed">Der Zugriff auf diesen verknüpften Kalender ist beendet</string>
+    <string name="linked_calendar">Verknüpfter Kalender</string>
+    <string name="linked_active">Verbundener Arbeitskalender</string>
+    <string name="linked_device_pending">Auf diesem Gerät gespeichert</string>
+    <string name="linked_provider_pending">Warten auf den Kalenderanbieter</string>
+    <string name="linked_paused">Kalenderverbindung pausiert</string>
+    <string name="linked_conflict">Die Version beim Anbieter unterscheidet sich von der auf diesem Gerät</string>
+    <string name="linked_denied">Der Kalenderanbieter lässt diese Änderung nicht zu</string>
+    <string name="linked_needs_confirmation">Prüfe diese Änderung, bevor du sie an den Anbieter sendest</string>
+    <string name="linked_unsupported">Diese Änderung kann nicht sicher gesendet werden. Deine Bearbeitung ist auf diesem Gerät gespeichert.</string>
+    <string name="linked_confirmed">Bestätigt</string>
+    <string name="linked_previous_proposal">Früherer Vorschlag</string>
+    <string name="linked_keep_provider">Version des Anbieters behalten</string>
+    <string name="linked_discard_draft">Entwurf auf diesem Gerät verwerfen</string>
+    <string name="linked_move">Kalenderwechsel auf diesem Gerät gespeichert</string>
+    <string name="linked_move_detail">Eine Kalender-App hat auf diesem Gerät einen Termin in einen anderen Kalender verschoben. Das Original bleibt im verknüpften Kalender. Du kannst die lokale Kopie im Zielkalender entfernen.</string>
+    <string name="linked_apply_mine">Meine Änderungen auf diese Version anwenden</string>
+    <string name="linked_confirm">Änderung bestätigen</string>
+    <string name="linked_create">Termin erstellen</string>
+    <string name="linked_update">Termin aktualisieren</string>
+    <string name="linked_delete">Termin löschen</string>
+    <string name="linked_refresh">Status aktualisieren</string>
+    <string name="linked_provider_version">Version des Anbieters\n%1$s</string>
+    <string name="linked_device_version">Vorschlag auf diesem Gerät\n%1$s</string>
 </resources>

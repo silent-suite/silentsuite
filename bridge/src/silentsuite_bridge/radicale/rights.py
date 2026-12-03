@@ -23,12 +23,14 @@ logger = logging.getLogger("silentsuite-bridge.rights")
 class Rights(OwnerOnlyRights):
     """Owner-only rights with read-only shared collection write gating."""
 
-    def authorization(self, user: str, path: str) -> str:
+    def authorization(self, user: str, user_groups, path: str | None = None) -> str:
+        if path is None:
+            path, user_groups = user_groups, set()
         sane_path = pathutils.strip_path(path)
         if user and sane_path == "principals":
             return "R"
 
-        permissions = super().authorization(user, path)
+        permissions = super().authorization(user, user_groups, path)
         if "w" not in permissions:
             return permissions
 
@@ -36,11 +38,12 @@ class Rights(OwnerOnlyRights):
         if len(parts) < 2 or not user or parts[0] != user:
             return permissions
 
+        account = config.dav_account(user)
         collection_uid = parts[1]
         linked = False
         try:
-            with etesync_for_user(user, exclusive=False) as (etesync, _):
-                collection = etesync.get(resolve_dav_collection_uid(user, collection_uid))
+            with etesync_for_user(account, exclusive=False) as (etesync, _):
+                collection = etesync.get(resolve_dav_collection_uid(account, collection_uid))
                 linked = getattr(collection, "col_type", None) == config.EXTERNAL_CALENDAR_TYPE
                 if linked:
                     view = external_dav.ExternalDavView(etesync, collection)

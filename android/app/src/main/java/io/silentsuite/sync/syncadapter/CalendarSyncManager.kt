@@ -52,6 +52,24 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         return Constants.NOTIFICATION_CALENDAR_SYNC
     }
 
+    override fun specializedSync(): ProviderOutcome? {
+        val type = io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE
+        if (!localCalendar().linked && cachedCollection.collectionType == Constants.ETEBASE_TYPE_CALENDAR) return null
+        if (!localCalendar().linked || cachedCollection.collectionType != type) return ProviderOutcome.SKIPPED
+        val file = etebaseLocalCache.replicaJournalFile(remote.toString(), accountCreationId, cachedCollection.col.uid)
+        return io.silentsuite.sync.externalcaldav.ReplicaMembership(requireNotNull(file.parentFile)).use { links ->
+            val revision = links.revision(cachedCollection.col.uid)
+            val guard = SyncRunGuard(context, account, accountCreationId) {
+                !Thread.currentThread().isInterrupted && !links.removed(cachedCollection.col.uid) &&
+                    links.revision(cachedCollection.col.uid) == revision
+            }
+            io.silentsuite.sync.externalcaldav.ReplicaJournal(file, itemMgr).use { journal ->
+                io.silentsuite.sync.externalcaldav.ReplicaCalendarSync(localCalendar(), colMgr, itemMgr,
+                    journal, settings.username(), etebase.invitationManager, guard, etebaseLocalCache).run()
+            }
+        }
+    }
+
     /** Whether this calendar is the active Birthdays calendar, as read afresh in [prepare]. */
     private var birthdaysActive = false
 
@@ -64,8 +82,25 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         // hold. It is read afresh before any local change is pushed; a read that fails ends the sync
         // before anything is uploaded, so an unreadable marker never makes the calendar writable.
         val content = colMgr.fetch(cachedCollection.col.uid).content
-        birthdaysActive = BirthdayCalendar.markerState(content) == BirthdayCalendar.MarkerState.ACTIVE
+        val marker = BirthdayCalendar.markerState(content)
+        if (marker == BirthdayCalendar.MarkerState.RETIRED) {
+            // A retired Birthdays calendar is never synced; the calendar list skips it, and this catches a
+            // listing that was not yet up to date. Nothing is downloaded, uploaded or replayed, and local
+            // rows and their flags stay as they are: the calendar is only made read-only and hidden.
+            Logger.log.info("Retired Birthdays calendar: not synced, kept read-only and hidden")
+            localCalendar().updateAccessLevel(cachedCollection.col.accessLevel, birthdays = true)
+            localCalendar().updateRetiredVisibility(true)
+            return false
+        }
+        birthdaysActive = marker == BirthdayCalendar.MarkerState.ACTIVE
         localCalendar().updateAccessLevel(cachedCollection.col.accessLevel, birthdaysActive)
+        // The active Birthdays calendar presents contact birthdays only: a local copy of anything else
+        // stored in it (an older build downloaded every item) is removed. The server keeps its bytes.
+        if (birthdaysActive) {
+            val removed = localCalendar().removeNonGeneratedEvents()
+            if (removed > 0)
+                Logger.log.info("Removed $removed non-birthday events from the active Birthdays calendar")
+        }
         if (birthdaysActive)
             Logger.log.info("Active Birthdays calendar: local changes are restored from the server, never uploaded")
 
@@ -163,6 +198,14 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
             }
 
             val event = events[0]
+            if (birthdaysActive && !BirthdayCalendar.isGeneratedUid(event.uid)) {
+                // Only generated birthdays are shown in the active Birthdays calendar; the item stays on the server.
+                if (local != null) {
+                    Logger.log.info("Removing a non-birthday event from the active Birthdays calendar")
+                    local.delete()
+                }
+                return
+            }
             processEvent(item, event, local)
         } else {
             if (local != null) {
