@@ -879,6 +879,7 @@
     <string name="notes_delete_not_saved">This note has text that was not saved, so nothing was deleted. Copy the text if you want to keep it.</string>
     <string name="notes_delete_held">This note\'s unsynced text is kept in Unsynced text, so nothing was deleted. Discard that text there first.</string>
     <string name="notes_delete_unreadable">This note\'s change on this device can\'t be read, so nothing was deleted.</string>
+    <string name="notes_delete_landed_unreadable">SilentSuite can\'t read its record of this note\'s last synced change, so nothing was deleted. Close this note everywhere it is open, then open it again and delete it.</string>
     <string name="notes_delete_discard_unfinished">A discard of unsynced text did not finish, so nothing was deleted. Finish it in Settings, Unsynced Notes.</string>
     <string name="notes_delete_removal_pending">An account removal is being checked, so nothing was deleted.</string>
     <string name="notes_delete_failed">The delete could not be saved on this device, so nothing was deleted.</string>

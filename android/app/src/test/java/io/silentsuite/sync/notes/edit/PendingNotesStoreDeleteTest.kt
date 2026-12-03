@@ -11,12 +11,14 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 /**
  * The user's delete of one note in the pending store ([PendingNotesStore.deleteNote]) and what every other store path
@@ -38,6 +40,7 @@ class PendingNotesStoreDeleteTest {
 
     @After fun reset() {
         PendingNotesStore.beforeRemoveForTesting = null
+        PendingNotesStore.beforeReadForTesting = null
         PendingNotesStore.presenceForTesting = null
         PendingNotesDiscardPermits.onReadForTesting = null
         PendingNotesStore.resetForTesting()
@@ -58,10 +61,14 @@ class PendingNotesStoreDeleteTest {
 
     private fun digest(e: PendingEntry) = PendingNotesStore.digestOf(e.blob)
 
-    /** The user's delete as the note screen sends it: [shown] is the entry it showed, or null for none. */
+    /**
+     * The user's delete as the note screen sends it: [shown] is the entry it showed, or null for none, and [landed] the
+     * revision of the landed record it read when it built the delete, or null for none.
+     */
     private fun PendingNotesStore.delete(uid: String, shown: PendingEntry?, discard: Boolean = shown != null,
-                                         revision: String = "del-$uid", notebookCopy: ByteArray? = null) =
-        deleteNote(uid, "b1", shown?.version, shown?.let { digest(it) }, discard, revision, blob("deleted $uid"), notebookCopy)
+                                         revision: String = "del-$uid", notebookCopy: ByteArray? = null, landed: String? = null) =
+        deleteNote(uid, "b1", shown?.version, shown?.let { digest(it) }, discard, revision, blob("deleted $uid"), notebookCopy,
+            landedRevision = landed)
 
     private fun permitsOf(s: PendingNotesStore) = PendingNotesDiscardPermits(File(s.dir.parentFile!!, PendingNotesDiscardPermits.ROOT),
         {}, atomicMove, PendingNotesStore.nioPresence)
@@ -93,7 +100,7 @@ class PendingNotesStoreDeleteTest {
         val sent = store.beginSend("n1")!!
         assertEquals(SendOutcome.Done, store.completeSend("n1", sent.version, "s1", blob("landed")))
         assertNotNull(store.landed("n1"))
-        assertEquals(NoteDelete.Recorded, store.delete("n1", shown = null))
+        assertEquals(NoteDelete.Recorded, store.delete("n1", shown = null, landed = "s1"))
         val e = entry("n1")
         assertFalse("not a create once it landed", e.isCreate)
         assertTrue("the landed revision counts as ours on a 409: ${e.sent}", "s1" in e.sent)
@@ -115,6 +122,110 @@ class PendingNotesStoreDeleteTest {
         assertFalse("nor its upload", store.owns(showing, landed.version))
         assertTrue(store.owns(writing, landed.version))
         assertTrue(store.owns(loaded, landed.version))
+    }
+
+    @Test fun `a second editor's save that lands between the editor's read and the delete answers Changed, and nothing goes over it`() {
+        // Two editors on n1, which has no entry and no landed record. The deleting one read no landed record and built its
+        // delete on r1, the revision it showed.
+        store.editorOpened("n1")
+        val second = store.editorOpened("n1")
+        // Before the delete takes the store lock, the second editor's save lands as r2.
+        saved(store.saveLocal(second, "n1", "b1", "r1", blob("typed in the second editor"), isCreate = false))
+        val sent = store.beginSend("n1")!!
+        assertEquals(SendOutcome.Done, store.completeSend("n1", sent.version, "r2", blob("r2 on the server")))
+        assertEquals(Read.Missing, store.read("n1"))
+        val outcome = store.deleteNote("n1", "b1", null, null, false, "r1", blob("deleted r1"), landedRevision = null)
+        // Recorded, the delete would count r2 as ours and, on the 409, rebase over r2: a save the user never saw.
+        assertEquals("r2 is newer than what the editor showed", NoteDelete.Changed(Read.Missing), outcome)
+        assertEquals("no delete is written, so no run deletes r2", Read.Missing, store.read("n1"))
+        assertEquals("r2", store.landed("n1")?.revision)
+        // Asked again over r2, the delete is recorded on r2, the revision the editor shows now.
+        assertEquals(NoteDelete.Recorded, store.deleteNote("n1", "b1", null, null, false, "r2", blob("deleted r2"),
+            landedRevision = "r2"))
+        assertEquals("r2", entry("n1").revision)
+        assertTrue("r2" in entry("n1").sent)
+    }
+
+    @Test fun `a landed record the editor read that is gone when the delete takes the lock answers Changed`() {
+        val editor = store.editorOpened("n1")
+        saved(store.saveLocal(editor, "n1", "b1", "r1", blob("mine"), isCreate = false))
+        val sent = store.beginSend("n1")!!
+        assertEquals(SendOutcome.Done, store.completeSend("n1", sent.version, "s1", blob("landed")))
+        // The editor read s1 and built its delete on it; the record goes before the delete takes the lock.
+        store.clearLanded("n1")
+        assertEquals(NoteDelete.Changed(Read.Missing), store.delete("n1", shown = null, revision = "s1", landed = "s1"))
+        assertEquals("nothing written", Read.Missing, store.read("n1"))
+    }
+
+    @Test fun `a delete built on a fetched revision newer than this device's landed upload goes ahead while that record is unchanged`() {
+        // The editor saved, its upload landed as s1, and a later run fetched s3 from another device, which the clean editor
+        // shows: the delete is built on s3, with the landed record s1 there.
+        val editor = store.editorOpened("n1")
+        saved(store.saveLocal(editor, "n1", "b1", "r1", blob("mine"), isCreate = false))
+        val sent = store.beginSend("n1")!!
+        assertEquals(SendOutcome.Done, store.completeSend("n1", sent.version, "s1", blob("landed")))
+        assertEquals("a record that landed after the delete was built", NoteDelete.Changed(Read.Missing),
+            store.delete("n1", shown = null, revision = "s3", landed = null))
+        assertEquals(Read.Missing, store.read("n1"))
+        assertEquals(NoteDelete.Recorded, store.delete("n1", shown = null, revision = "s3", landed = "s1"))
+        assertEquals("the delete names what it was built on", "s3", entry("n1").revision)
+        assertTrue("s1" in entry("n1").sent)
+    }
+
+    @Test fun `a landed record that does not decode or cannot be read when the delete takes the lock deletes nothing`() {
+        store.editorOpened("n1")
+        // Another note's save writes the store's counter, so no version is rebuilt from the files and the delete's own check
+        // is what reads the record.
+        saved(store.saveLocal("n9", "b1", "r9", blob("another note"), isCreate = false))
+        File(dir, "n1.landed").writeBytes("not a landed record".toByteArray())
+        assertEquals("a record that does not decode is not taken for none, nor for another upload", NoteDelete.LandedUnreadable,
+            store.delete("n1", shown = null))
+        assertEquals("nor for the one the screen read", NoteDelete.LandedUnreadable, store.delete("n1", shown = null, landed = "s1"))
+        assertEquals(Read.Missing, store.read("n1"))
+        assertArrayEquals("the record stays as it is", "not a landed record".toByteArray(), File(dir, "n1.landed").readBytes())
+        // A delete whose screen showed an entry that is gone answers that the note changed, whatever record is there.
+        assertEquals(NoteDelete.Changed(Read.Missing), store.deleteNote("n1", "b1", 1L, "digest", true, "r1", blob("deleted")))
+        PendingNotesStore.beforeReadForTesting = { if (it.name == "n1.landed") throw IOException("could not read n1.landed") }
+        assertThrows(IOException::class.java) { store.delete("n1", shown = null) }
+        PendingNotesStore.beforeReadForTesting = null
+        assertEquals("nothing written", Read.Missing, store.read("n1"))
+    }
+
+    @Test fun `the note screen's landed read tells a record that does not decode from none, and one it cannot read fails`() {
+        val editor = store.editorOpened("n1")
+        assertEquals("shown not to be there", PendingNotesStore.LandedRead.None, store.landedRead("n1"))
+        saved(store.saveLocal(editor, "n1", "b1", "r1", blob("mine"), isCreate = true))
+        val sent = store.beginSend("n1")!!
+        assertEquals(SendOutcome.Done, store.completeSend("n1", sent.version, "s1", blob("landed")))
+        assertEquals("s1", (store.landedRead("n1") as PendingNotesStore.LandedRead.Found).record.revision)
+        // A new note's first upload landed, and its record no longer decodes: never taken for none, which landed() answers.
+        File(dir, "n1.landed").writeBytes("not a landed record".toByteArray())
+        assertNull(store.landed("n1"))
+        assertEquals(PendingNotesStore.LandedRead.Undecodable, store.landedRead("n1"))
+        PendingNotesStore.beforeReadForTesting = { if (it.name == "n1.landed") throw IOException("could not read n1.landed") }
+        assertThrows(IOException::class.java) { store.landedRead("n1") }
+        PendingNotesStore.beforeReadForTesting = null
+        File(dir, "n1.landed").delete()
+        PendingNotesStore.presenceForTesting = { f -> if (f.name == "n1.landed") PendingNotesStore.Presence.UNKNOWN else null }
+        assertThrows("a check that cannot tell is not none", IOException::class.java) { store.landedRead("n1") }
+        PendingNotesStore.presenceForTesting = null
+        assertEquals(PendingNotesStore.LandedRead.None, store.landedRead("n1"))
+    }
+
+    @Test fun `the confirmation's check for no landed record counts one that does not decode or cannot be checked as there`() {
+        val editor = store.editorOpened("n1")
+        assertTrue(store.landedAbsent("n1"))
+        saved(store.saveLocal(editor, "n1", "b1", "r1", blob("mine"), isCreate = true))
+        val sent = store.beginSend("n1")!!
+        assertEquals(SendOutcome.Done, store.completeSend("n1", sent.version, "s1", blob("landed")))
+        assertFalse(store.landedAbsent("n1"))
+        File(dir, "n1.landed").writeBytes("not a landed record".toByteArray())
+        assertFalse("a record that does not decode is there", store.landedAbsent("n1"))
+        File(dir, "n1.landed").delete()
+        PendingNotesStore.presenceForTesting = { f -> if (f.name == "n1.landed") PendingNotesStore.Presence.UNKNOWN else null }
+        assertFalse("a check that cannot tell counts as there, and throws nothing", store.landedAbsent("n1"))
+        PendingNotesStore.presenceForTesting = null
+        assertTrue(store.landedAbsent("n1"))
     }
 
     @Test fun `a delete that showed an entry finds none and writes nothing`() {
