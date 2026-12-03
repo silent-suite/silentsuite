@@ -360,6 +360,8 @@ class FakeEtebaseServer(val baseUrl: String = "https://etebase-fake.invalid/") :
                 ),
             ))
         }
+        method == "GET" && path == "invitation/outgoing/" ->
+            200 to TestMsgPack.encode(linkedMapOf("data" to emptyList<Any>(), "iterator" to null, "done" to true))
         method == "POST" && path == "collection/" -> {
             store(TestMsgPack.decode(body!!) as Map<String, Any?>, hiddenFromIncremental = false)
             201 to ByteArray(0)

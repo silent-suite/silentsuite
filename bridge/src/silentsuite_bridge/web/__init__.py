@@ -1313,7 +1313,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 accountAction(
                     '/.web/api/accounts/logout',
                     button,
-                    'Log out {account}? Local bridge credentials will be removed, but the local cache is kept so re-login can reuse it.'
+                    'Log out {account} on this computer? Bridge credentials are removed and the local cache is kept. ' +
+                    'Server-session revocation is separate.'
                 );
             }
             function removeAccount(button) {
@@ -1942,7 +1943,7 @@ def _render_dashboard():
                 f'<button class="account-action-btn" data-account="{account_attr}" '
                 f'onclick="changeDavPassword(this)">{dav_password_action}</button>'
                 f'<button class="account-action-btn" data-account="{account_attr}" '
-                'onclick="logoutAccount(this)">Log out</button>'
+                'onclick="logoutAccount(this)">Log out locally</button>'
                 f'<button class="account-action-btn danger" data-account="{account_attr}" '
                 'onclick="removeAccount(this)">Remove account</button>'
                 f'{birthdays_buttons}'

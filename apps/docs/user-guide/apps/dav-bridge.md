@@ -247,11 +247,13 @@ Use the matching account email and Bridge DAV password in your calendar or conta
 
 You can add or re-authenticate accounts from the dashboard with **Add / Re-authenticate Account**. It shows the dashboard sign-in form and starts syncing the account after login succeeds; you do not need to restart the bridge.
 
-To remove only the local login/session for one account while keeping its local cache for future re-login:
+To sign out on this computer and keep the local cache for a future sign-in, choose **Log out locally** in the dashboard or run:
 
 ```bash
 silentsuite-bridge --logout work@example.com
 ```
+
+The server session remains valid until it expires or is revoked separately.
 
 To fully remove one account's local bridge data, including its decrypted local cache:
 
