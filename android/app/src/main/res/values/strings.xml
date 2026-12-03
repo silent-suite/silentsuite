@@ -445,8 +445,6 @@
     <string name="create_addressbook">Create address book</string>
     <string name="create_addressbook_display_name_hint">My address book</string>
     <string name="create_calendar">Create calendar</string>
-    <string name="birthdays_turn_on">Turn on Birthdays calendar</string>
-    <string name="birthdays_turn_off">Turn off Birthdays calendar</string>
     <string name="create_calendar_display_name_hint">My calendar</string>
     <string name="create_tasklist">Create task list</string>
     <string name="create_tasklist_display_name_hint">My task list</string>
@@ -711,8 +709,8 @@
         <item>WIFI_ONLY</item>
         <item>ANY_NETWORK</item>
     </string-array>
-    <string name="settings_birthdays_enabled">Birthdays calendar (experimental)</string>
-    <string name="settings_birthdays_enabled_summary">After switching this on, open the menu on the dashboard’s Calendar card and tap Turn on Birthdays calendar to make it from your contacts.</string>
+    <string name="settings_birthdays_enabled">Birthdays calendar</string>
+    <string name="settings_birthdays_failed">Couldn’t change this. Try again later.</string>
     <string name="create_notebook">Create notebook</string>
     <string name="create_notebook_display_name_hint">Notebook name</string>
     <string name="web_calendar_title">Web calendar</string>
@@ -1054,4 +1052,29 @@
     <string name="widget_month_preview_thu" translatable="false">T</string>
     <string name="widget_month_preview_fri" translatable="false">F</string>
     <string name="widget_month_preview_sat" translatable="false">S</string>
+    <string name="linked_archived_draft">Saved device proposal</string>
+    <string name="linked_membership_removed">Access to this linked calendar ended</string>
+    <string name="linked_calendar">Linked calendar</string>
+    <string name="linked_active">Connected work calendar</string>
+    <string name="linked_device_pending">Saved on this device</string>
+    <string name="linked_provider_pending">Waiting for the calendar provider</string>
+    <string name="linked_paused">Calendar connection paused</string>
+    <string name="linked_conflict">The provider and device versions differ</string>
+    <string name="linked_denied">The calendar provider does not allow this change</string>
+    <string name="linked_needs_confirmation">Review this change before sending it to the provider</string>
+    <string name="linked_unsupported">This change cannot be sent safely. Your edit is on this device.</string>
+    <string name="linked_confirmed">Confirmed</string>
+    <string name="linked_previous_proposal">Previous proposal</string>
+    <string name="linked_keep_provider">Keep provider version</string>
+    <string name="linked_discard_draft">Discard device draft</string>
+    <string name="linked_move">Calendar move kept on this device</string>
+    <string name="linked_move_detail">A calendar app moved an event to another calendar on this device. The original stays in the linked calendar. You can remove the local copy in the destination calendar.</string>
+    <string name="linked_apply_mine">Apply my changes to this version</string>
+    <string name="linked_confirm">Confirm this change</string>
+    <string name="linked_create">Create event</string>
+    <string name="linked_update">Update event</string>
+    <string name="linked_delete">Delete event</string>
+    <string name="linked_refresh">Refresh status</string>
+    <string name="linked_provider_version">Provider version\n%1$s</string>
+    <string name="linked_device_version">Device proposal\n%1$s</string>
 </resources>

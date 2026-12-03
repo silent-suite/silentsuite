@@ -50,7 +50,7 @@ try {
         });
         // Keep npm packages intact, including tsdav's transitive HTTP stack.
         // Resolve them from the isolated lock directory even for product sources.
-        plugin.onResolve({ filter: /^(dayjs(\/.*)?|etebase|ical\.js|ics|temporal-polyfill|tsdav|uuid|zod)$/ }, ({ path }) => ({
+        plugin.onResolve({ filter: /^(@msgpack\/msgpack|dayjs(\/.*)?|etebase|ical\.js|ics|temporal-polyfill|tsdav|uuid|zod)$/ }, ({ path }) => ({
           path: modules.resolve(path),
           external: true,
         }));

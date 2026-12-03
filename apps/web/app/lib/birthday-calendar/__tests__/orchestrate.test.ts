@@ -353,3 +353,32 @@ describe('birthday post-check orchestrator', () => {
     expect(epochLists).toBe(1)
   })
 })
+
+describe('passive run without fresh consent (C4)', () => {
+  it('a retired-only account ends skipped with zero writes', async () => {
+    const writes: string[] = []
+    const transport: BirthdayTransport = {
+      async listInventory() {
+        return {
+          complete: true,
+          inventoryToken: 'inv',
+          collections: [{ uid: 'cal-r', kind: 'calendar', accessLevel: 'admin', content: '{"type":"silentsuite.birthdays","v":1,"state":"retired"}', members: ['me'], membersComplete: true, rootRevision: 'r', root: {} }],
+        }
+      },
+      async listItems() {
+        return { complete: true, stoken: 's', items: [] }
+      },
+      async applyChanges(input) {
+        writes.push(input.collectionUid)
+        return 'saved'
+      },
+      async retireCalendar(input) {
+        writes.push(`retire:${input.collectionUid}`)
+        return { kind: 'retired', rootRevision: 'n', root: {} }
+      },
+    }
+    const result = await runBirthdayCalendar({ accountKey: 'retired-only', username: 'me', gates: gates(), transport })
+    expect(result).toMatchObject({ status: 'skipped', reason: 'feature-off' })
+    expect(writes).toEqual([])
+  })
+})

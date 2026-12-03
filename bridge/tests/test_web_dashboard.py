@@ -1220,7 +1220,6 @@ def test_dashboard_lock_setting_saves_reloads_and_renders(tmp_path, monkeypatch,
     settings_file.write_text(json.dumps({"syncInterval": 900}), encoding="utf-8")
     monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
     monkeypatch.setattr(config, "E2EE_LOCK_PREFIX", not enabled)
-    monkeypatch.setattr(config, "EXPERIMENTAL_BIRTHDAYS", config.EXPERIMENTAL_BIRTHDAYS)
     body = json.dumps({"e2eeLockPrefix": enabled}).encode()
     web = Web.__new__(Web)
 
@@ -2662,3 +2661,223 @@ def test_dashboard_rejects_non_ascii_csrf_header():
     status, _, _ = Web.__new__(Web).post(environ, "", "/.web/api/accounts/login", None)
 
     assert status == 403
+
+
+# ---------------------------------------------------------------------------
+# Birthdays calendar: a Settings card with one checkbox per configured account
+# ---------------------------------------------------------------------------
+
+
+def _two_account_dashboard(tmp_path, monkeypatch, users=("alice@example.com", "bob@example.com")):
+    _reset_status()
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda _creds, username: f"fingerprint for {username}")
+    creds = Credentials()
+    for user in users:
+        creds.set_etebase(user, f"{user}-session", "https://server.test")
+    creds.save()
+    return _render_dashboard()
+
+
+def _birthdays_card(html):
+    start = html.index('<div class="status-card" id="birthdaysSettings">')
+    return html[start:html.index('<script>', start)]
+
+
+def test_dashboard_birthdays_settings_card_has_one_checkbox_per_account(tmp_path, monkeypatch):
+    html = _two_account_dashboard(tmp_path, monkeypatch)
+
+    card = _birthdays_card(html)
+    assert ">Birthdays calendar</h3>" in card
+    assert card.count('<input type="checkbox"') == 2
+    for index, user in enumerate(("alice@example.com", "bob@example.com")):
+        # Unticked and disabled until the page has read the account's state from the server.
+        assert (f'<input type="checkbox" id="birthdaysCalendar{index}" data-birthdays-account="{user}" '
+                f'data-birthdays-status="birthdaysCalendarStatus{index}" '
+                f'onchange="setBirthdaysCalendar(this)" disabled> {user}</label>') in card
+        assert f'<span id="birthdaysCalendarStatus{index}" role="status"' in card
+    # No helper text, no Experimental card, no old global checkbox.
+    assert "fingerprint-help" not in card
+    assert "Experimental" not in html
+    assert "experimentalBirthdays" not in html
+    assert "updateExperimentalBirthdays" not in html
+
+
+def test_dashboard_account_cards_have_no_birthdays_controls(tmp_path, monkeypatch):
+    html = _two_account_dashboard(tmp_path, monkeypatch)
+
+    assert not hasattr(web_module, "BIRTHDAYS_BUTTONS_HELP_TEXT")
+    assert "Turn on Birthdays calendar" not in html
+    assert "Turn off Birthdays calendar" not in html
+    assert "data-birthdays-action" not in html
+    assert "setBirthdays(" not in html
+    assert "confirm('Turn off the Birthdays calendar" not in html
+    assert "Birthdays calendar turned" not in html
+    # Each account card ends right after its Log out / Remove account actions.
+    assert html.count('Remove account</button></div></div>') == 2
+    # The only Birthdays controls are the two Settings checkboxes.
+    assert html.count("data-birthdays-account=") == _birthdays_card(html).count("data-birthdays-account=") == 2
+
+
+def test_dashboard_birthdays_card_escapes_account_names(tmp_path, monkeypatch):
+    username = "evil\"'<account@example.com"
+    html = _two_account_dashboard(tmp_path, monkeypatch, users=(username,))
+
+    card = _birthdays_card(html)
+    assert 'data-birthdays-account="evil&quot;&#x27;&lt;account@example.com"' in card
+    assert "disabled> evil&quot;&#x27;&lt;account@example.com</label>" in card
+    assert username not in html
+
+
+def test_dashboard_without_accounts_has_no_birthdays_card(tmp_path, monkeypatch):
+    _reset_status()
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+
+    html = _render_dashboard()
+
+    assert 'id="birthdaysSettings"' not in html
+    assert "{{BIRTHDAYS_SETTINGS}}" not in html
+
+
+def _birthdays_state_get(query, csrf=True, host=_LOCAL_HOST):
+    environ = _get_environ(host=host)
+    environ["QUERY_STRING"] = query
+    if csrf:
+        environ["HTTP_X_SILENTSUITE_CSRF"] = _dashboard_csrf_token
+    return Web.__new__(Web).get(environ, "", "/.web/api/accounts/birthdays", None)
+
+
+@pytest.mark.parametrize("state, shown", [("on", "on"), ("off", "off"), ("unknown", "unknown"),
+                                          ("pending", "unknown"), (None, "unknown")])
+def test_birthdays_state_route_reports_on_off_or_unknown(monkeypatch, state, shown):
+    from silentsuite_bridge import birthdays
+
+    calls = []
+    monkeypatch.setattr(birthdays, "birthdays_state", lambda username: calls.append(username) or state)
+
+    status, _headers, body = _birthdays_state_get("username=alice%40example.com")
+
+    assert status == 200
+    assert json.loads(body) == {"state": shown}
+    assert calls == ["alice@example.com"]
+
+
+def test_birthdays_state_route_failure_is_unknown_without_details(monkeypatch):
+    from silentsuite_bridge import birthdays
+
+    def boom(username):
+        raise RuntimeError("private detail " + username)
+
+    monkeypatch.setattr(birthdays, "birthdays_state", boom)
+
+    status, _headers, body = _birthdays_state_get("username=alice%40example.com")
+
+    assert status == 200
+    assert json.loads(body) == {"state": "unknown"}
+    assert b"alice" not in body
+
+
+@pytest.mark.parametrize("query", ["", "username=", "username=%20", "username=a%40x&username=b%40x"])
+def test_birthdays_state_route_needs_exactly_one_username(monkeypatch, query):
+    from silentsuite_bridge import birthdays
+
+    calls = []
+    monkeypatch.setattr(birthdays, "birthdays_state", lambda username: calls.append(username) or "on")
+
+    status, _headers, _body = _birthdays_state_get(query)
+
+    assert status == 400
+    assert calls == []
+
+
+def test_birthdays_state_route_requires_csrf_and_local_access(monkeypatch):
+    from silentsuite_bridge import birthdays
+
+    calls = []
+    monkeypatch.setattr(birthdays, "birthdays_state", lambda username: calls.append(username) or "on")
+
+    status, _headers, body = _birthdays_state_get("username=alice%40example.com", csrf=False)
+    assert status == 403
+    assert json.loads(body)["error"] == "Invalid dashboard CSRF token"
+
+    status, _headers, _body = _birthdays_state_get("username=alice%40example.com", host="evil.example.com")
+    assert status == 404
+    assert calls == []
+
+
+def test_birthdays_state_route_reads_under_the_exclusive_account_session(monkeypatch):
+    """The real state read: same exclusive per-account session as turn on/off, no writes."""
+    from tests.test_birthdays import USERNAME, _account, _configured_account
+
+    calendar, account = _account()
+    service, calls = _configured_account(monkeypatch, account)
+
+    status, _headers, body = _birthdays_state_get("username=" + USERNAME.replace("@", "%40"))
+
+    assert status == 200
+    assert json.loads(body) == {"state": "on"}
+    assert calls == [{"user": USERNAME, "exclusive": True, "read_only": True}]
+    account.col_mgr.transaction.assert_not_called()
+    account.col_mgr.create.assert_not_called()
+    service.sync_collection_list.assert_not_called()
+
+
+def test_birthdays_post_works_without_any_birthdays_setting(monkeypatch):
+    """The old global switch is gone: the route no longer answers 404, and CSRF still comes first."""
+    from silentsuite_bridge import birthdays
+
+    calls = []
+    monkeypatch.setattr(birthdays, "set_dashboard_birthdays",
+                        lambda username, act: calls.append((username, act)) or {"status": "done"})
+    body = json.dumps({"username": "alice@example.com", "action": "on"}).encode()
+
+    status, _headers, response = Web.__new__(Web).post(
+        _post_environ(body=body), "", "/.web/api/accounts/birthdays", None)
+    assert status == 403
+    assert calls == []
+
+    status, _headers, response = Web.__new__(Web).post(
+        _post_environ(body=body, csrf_token=_dashboard_csrf_token), "", "/.web/api/accounts/birthdays", None)
+    assert status == 200
+    assert json.loads(response) == {"ok": True, "status": "done"}
+    assert calls == [("alice@example.com", "on")]
+
+
+@pytest.mark.parametrize("value", [True, False, "yes"])
+def test_settings_route_neither_accepts_nor_returns_experimental_birthdays(tmp_path, monkeypatch, value):
+    settings_file = _isolated_settings(tmp_path, monkeypatch)
+    body = json.dumps({"experimentalBirthdays": value}).encode()
+    web = Web.__new__(Web)
+
+    status, _headers, response = web.post(
+        _post_environ(body=body, csrf_token=_dashboard_csrf_token), "", "/.web/api/settings", None)
+
+    assert status == 200
+    assert "experimentalBirthdays" not in json.loads(response)
+    assert not settings_file.exists()
+    assert not hasattr(config, "EXPERIMENTAL_BIRTHDAYS")
+    status, _headers, response = web.get(_get_environ(), "", "/.web/api/settings", None)
+    assert status == 200
+    assert "experimentalBirthdays" not in json.loads(response)
+
+
+def test_old_experimental_birthdays_value_is_ignored_and_preserved(tmp_path, monkeypatch):
+    settings_file = _isolated_settings(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    monkeypatch.setattr(config, "E2EE_LOCK_PREFIX", config.E2EE_LOCK_PREFIX)
+    settings_file.write_text(json.dumps({"syncInterval": 300, "experimentalBirthdays": True}), encoding="utf-8")
+    before = settings_file.read_bytes()
+
+    config.load_settings()
+
+    # No migration write, and no global Birthdays switch comes back from the old value.
+    assert settings_file.read_bytes() == before
+    assert not hasattr(config, "EXPERIMENTAL_BIRTHDAYS")
+    status, _headers, response = Web.__new__(Web).get(_get_environ(), "", "/.web/api/settings", None)
+    assert "experimentalBirthdays" not in json.loads(response)
+    html = _render_dashboard()
+    assert "Experimental" not in html
+
+    status, _headers, _response = _post_interval(60)
+    assert status == 200
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == {"syncInterval": 60, "experimentalBirthdays": True}
