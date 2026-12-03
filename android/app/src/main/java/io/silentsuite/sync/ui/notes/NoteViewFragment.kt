@@ -455,6 +455,7 @@ class NoteViewFragment : Fragment(), NotesSyncCoordinator.Listener {
             NoteEditorViewModel.DeleteAnswer.NOT_SAVED -> R.string.notes_delete_not_saved
             NoteEditorViewModel.DeleteAnswer.HELD -> R.string.notes_delete_held
             NoteEditorViewModel.DeleteAnswer.UNREADABLE -> R.string.notes_delete_unreadable
+            NoteEditorViewModel.DeleteAnswer.LANDED_UNREADABLE -> R.string.notes_delete_landed_unreadable
             NoteEditorViewModel.DeleteAnswer.DISCARD_UNFINISHED -> R.string.notes_delete_discard_unfinished
             NoteEditorViewModel.DeleteAnswer.REMOVAL_PENDING -> R.string.notes_delete_removal_pending
             NoteEditorViewModel.DeleteAnswer.FAILED -> R.string.notes_delete_failed
