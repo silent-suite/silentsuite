@@ -1,19 +1,22 @@
 import http.client
+import os
 import ssl
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+import msgpack
 import pytest
-from etebase import Account as EtebaseAccount
-from etebase import Client
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from silentsuite_bridge import etebase_transport
 from tests.test_listener_isolation import _generate_localhost_certificate, _has_openssl
 
 
 @pytest.mark.skipif(not _has_openssl(), reason="openssl required to generate test certificates")
-def test_relay_presents_client_identity_and_verifies_upstream(tmp_path, monkeypatch):
+def test_relay_presents_client_identity_and_verifies_upstream(tmp_path):
     server_dir = tmp_path / "server"
     client_dir = tmp_path / "client"
     server_dir.mkdir()
@@ -22,12 +25,6 @@ def test_relay_presents_client_identity_and_verifies_upstream(tmp_path, monkeypa
     client_cert, client_key = _generate_localhost_certificate(client_dir)
 
     class SyncServer(BaseHTTPRequestHandler):
-        def do_GET(self):
-            assert self.connection.getpeercert()
-            assert self.path == "/sync/api/v1/authentication/is_etebase/"
-            self.send_response(200)
-            self.end_headers()
-
         def do_POST(self):
             assert self.connection.getpeercert()
             assert self.path == "/sync/api/v1/collection/list_multi/?limit=3"
@@ -48,7 +45,8 @@ def test_relay_presents_client_identity_and_verifies_upstream(tmp_path, monkeypa
     listeners = [upstream]
 
     def request(tls, *, valid_path=True):
-        relay, relay_url = etebase_transport._start_relay(("127.0.0.1", upstream.server_port, "/sync"), tls)
+        relay, (relay_url, _) = etebase_transport._bind_relay(("127.0.0.1", upstream.server_port, "/sync"), tls)
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
         listeners.append(relay)
         address = urlsplit(relay_url)
         path = address.path if valid_path else "/other/"
@@ -71,14 +69,6 @@ def test_relay_presents_client_identity_and_verifies_upstream(tmp_path, monkeypa
         tls.load_cert_chain(client_cert, client_key)
         assert request(tls, valid_path=False)[0] == 404
         assert request(tls) == (201, b"reply")
-        relay, relay_url = etebase_transport._start_relay(("127.0.0.1", upstream.server_port, "/sync"), tls)
-        listeners.append(relay)
-        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
-        monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
-        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-        monkeypatch.setenv("no_proxy", "127.0.0.1")
-        assert EtebaseAccount.is_etebase_server(Client("test", relay_url))
-
         unknown_server = ssl.create_default_context(cafile=client_cert)
         unknown_server.load_cert_chain(client_cert, client_key)
         assert request(unknown_server)[0] == 502
@@ -88,33 +78,158 @@ def test_relay_presents_client_identity_and_verifies_upstream(tmp_path, monkeypa
             listener.server_close()
 
 
-def test_relay_does_not_replace_the_persisted_server_url(monkeypatch):
+def test_restore_never_retargets_legacy_session(monkeypatch):
     enrolled = "https://sync.example.test/sync/"
-    relay = "http://127.0.0.1:4321/capability/"
-    monkeypatch.setattr(etebase_transport, "_relay_url", lambda url: relay if url == enrolled else None)
+    other = "https://other.example.test/"
+
+    def unexpected_relay(_url):
+        pytest.fail("A legacy session must not be sent to a relay")
+
+    monkeypatch.setattr(etebase_transport, "_relay", unexpected_relay)
 
     class Account:
-        def __init__(self, url):
-            self.url = url
+        @staticmethod
+        def restore(client, session, key):
+            assert client == enrolled
+            assert key is None
+            return session  # The native SDK retains the endpoint in its own session.
 
-        @classmethod
-        def login(cls, client, username, password):
-            assert client == relay
-            return cls(client)
+    assert etebase_transport.restore(Account, lambda _, url: url, enrolled, other) == other
 
-        @classmethod
-        def restore(cls, client, session, key):
-            assert client == session
-            return cls(session)
 
-        def force_server_url(self, url):
-            self.url = url
+@pytest.mark.skipif(not _has_openssl(), reason="openssl required to generate test certificates")
+def test_real_sdk_signs_in_with_mtls_and_syncs_after_bridge_restart(tmp_path):
+    server_dir, client_dir, data_dir = (tmp_path / name for name in ("server", "client", "data"))
+    for directory in (server_dir, client_dir, data_dir):
+        directory.mkdir()
+    server_cert, server_key = _generate_localhost_certificate(server_dir)
+    client_cert, client_key = _generate_localhost_certificate(client_dir)
+    user = {}
+    events = []
+    errors = []
+    username, password = "fixture@example.test", "fixture-password"
 
-    def client(_agent, url):
-        return url
+    class SyncServer(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            try:
+                self.handle_etebase_request()
+            except Exception as exc:
+                errors.append(exc)
+                self.send_error(500)
 
-    account = etebase_transport.login(Account, client, enrolled, "fixture", "fixture")
-    assert account.url == enrolled
-    assert etebase_transport.restore(Account, client, enrolled, account.url).url == relay
-    other = "https://other.example.test/"
-    assert etebase_transport.restore(Account, client, other, other).url == other
+        def reply(self, body, status=200):
+            payload = msgpack.packb(body, use_bin_type=True)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/msgpack")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def handle_etebase_request(self):
+            assert self.connection.getpeercert(binary_form=True) == ssl.PEM_cert_to_DER_cert(client_cert.read_text())
+            host = self.headers["Host"]
+            assert host == f"localhost:{self.server.server_port}"
+            request = urlsplit(self.path)
+            assert request.path.startswith("/sync/api/v1/")
+            endpoint = request.path.removeprefix("/sync/api/v1/")
+            body = msgpack.unpackb(self.rfile.read(int(self.headers["Content-Length"])), raw=False)
+            events.append(endpoint)
+            if endpoint == "authentication/login_challenge/":
+                assert body == {"username": username}
+                if not user:
+                    return self.reply({"detail": "User not properly init"}, 401)
+                user["challenge"] = os.urandom(32)
+                return self.reply({"salt": user["salt"], "challenge": user["challenge"], "version": 1})
+            if endpoint == "authentication/signup/":
+                user.update(body)
+            elif endpoint == "authentication/login/":
+                Ed25519PublicKey.from_public_bytes(user["loginPubkey"]).verify(body["signature"], body["response"])
+                assert msgpack.unpackb(body["response"], raw=False) == {
+                    "username": username, "challenge": user.pop("challenge"), "host": "localhost", "action": "login",
+                }
+            elif endpoint == "collection/list_multi/":
+                assert self.headers["Authorization"] == "Token fixture"
+                return self.reply({"data": [], "done": True, "stoken": "fixture-stoken"})
+            else:
+                raise AssertionError(f"Unexpected operation: {endpoint}")
+            return self.reply({
+                "token": "fixture",
+                "user": {
+                    "username": username, "email": username,
+                    "pubkey": user["pubkey"], "encryptedContent": user["encryptedContent"],
+                },
+            })
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), SyncServer) as upstream:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(server_cert, server_key)
+        tls.load_verify_locations(cafile=client_cert)
+        tls.verify_mode = ssl.CERT_REQUIRED
+        upstream.socket = tls.wrap_socket(upstream.socket, server_side=True)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        server_url = f"https://localhost:{upstream.server_port}/sync/"
+        env = {
+            **os.environ,
+            "SILENTSUITE_DATA_DIR": str(data_dir),
+            "SILENTSUITE_BRIDGE_MTLS_SERVER_URL": server_url,
+            "SILENTSUITE_BRIDGE_MTLS_CERT": str(client_cert),
+            "SILENTSUITE_BRIDGE_MTLS_KEY": str(client_key),
+            "SSL_CERT_FILE": str(server_cert),
+            "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1",
+            "HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1",
+            "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
+        }
+
+        def bridge(code):
+            # conftest mocks Etebase in pytest. Each independent Bridge process
+            # imports the installed native package and has its own relay.
+            result = subprocess.run(
+                [sys.executable, "-c", code, server_url, username, password],
+                env=env, capture_output=True, text=True, timeout=45,
+            )
+            assert result.returncode == 0, (result.stderr, errors)
+
+        try:
+            bridge("""
+import sys
+from silentsuite_bridge.auth_browser import authenticate_and_store_account
+
+url, username, password = sys.argv[1:]
+# Provision a synthetic fixture account via the SDK's uninitialized-user
+# flow, then do an actual signed login before persisting the tested session.
+for _ in range(2):
+    authenticate_and_store_account(username, password, url)
+""")
+            assert events[:4] == [
+                "authentication/login_challenge/", "authentication/signup/",
+                "authentication/login_challenge/", "authentication/login/",
+            ]
+            for _ in range(2):
+                bridge("""
+import sys
+from etebase import Account, Client
+from silentsuite_bridge.etebase_transport import restore
+from silentsuite_bridge.local_cache import Etebase
+from silentsuite_bridge.radicale.creds import Credentials
+
+url, username, _ = sys.argv[1:]
+creds = Credentials()
+assert creds.get_server_url(username) == url
+session = creds.get_etebase(username)
+for other in (url.replace("localhost", "127.0.0.1"), url.replace("/sync/", "/other/")):
+    try:
+        restore(Account, Client, other, session)
+    except ValueError as exc:
+        assert "different server" in str(exc)
+    else:
+        raise AssertionError("Repointed session was accepted")
+service = Etebase(username, session, url)
+service.sync()
+assert service.user.stoken == "fixture-stoken"
+""")
+            assert events[4:] == ["collection/list_multi/", "collection/list_multi/"]
+            assert not errors
+        finally:
+            upstream.shutdown()
+            thread.join()

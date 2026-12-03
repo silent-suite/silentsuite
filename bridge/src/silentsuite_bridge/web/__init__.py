@@ -22,7 +22,7 @@ from collections import deque
 
 from radicale.web import BaseWeb
 
-from .. import config
+from .. import config, etebase_transport
 from ..privacy_logging import bounded_exception_class
 from ..radicale.creds import Credentials
 from . import report as _report
@@ -822,7 +822,7 @@ def _account_fingerprint(creds, username):
     try:
         from etebase import Account, Client, pretty_fingerprint
 
-        account = Account.restore(Client("silentsuite-bridge", server_url), stored_session, None)
+        account = etebase_transport.restore(Account, Client, server_url, stored_session, offline=True)
         return pretty_fingerprint(account.get_invitation_manager().pubkey)
     except Exception as exc:
         logger.warning(

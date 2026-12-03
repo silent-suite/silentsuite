@@ -52,7 +52,7 @@ silentsuite-bridge
 
 Set the equivalent environment variables for the Bridge process on Windows or in a service manager. Use a PEM certificate chain and an unencrypted PEM private key readable only by the account that runs the Bridge. Set `SSL_CERT_FILE` to a PEM CA bundle if needed to verify the upstream server certificate.
 
-The Bridge's Etebase SDK connects through a private listener on loopback, and the Bridge presents the client identity on its upstream HTTPS connection. Keep `127.0.0.1` in `NO_PROXY`. If your environment also sets lowercase `no_proxy`, add it there too. These settings apply to one sync server URL per Bridge process. Your local CalDAV/CardDAV client continues to use its Bridge credentials.
+The Bridge's Etebase SDK connects through a private listener on loopback, and the Bridge presents the client identity on its upstream HTTPS connection. Keep `127.0.0.1` in `NO_PROXY`. If your environment also sets lowercase `no_proxy`, add it there too. These settings apply to one sync server URL per Bridge process. Your local CalDAV/CardDAV client continues to use its Bridge credentials. If you enable mTLS for a previously configured Bridge account, sign in again using the enrolled server URL. Bridge keeps that session tied to the server it authenticated to; changing the server URL is not a way to move an existing session.
 
 ## Web app
 

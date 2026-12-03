@@ -65,7 +65,7 @@ def manual_login():
     print("Authenticating with server...")
 
     try:
-        etebase = etebase_transport.login(Account, Client, config.ETEBASE_SERVER_URL, username, password)
+        stored_session = etebase_transport.login_session(Account, Client, config.ETEBASE_SERVER_URL, username, password)
     except Exception:
         print("Error: Authentication failed.")
         sys.exit(1)
@@ -76,7 +76,7 @@ def manual_login():
     try:
         result = store_authenticated_account(
             username,
-            etebase.save(None),
+            stored_session,
             config.ETEBASE_SERVER_URL,
         )
     except Exception:

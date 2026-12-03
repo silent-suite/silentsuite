@@ -114,13 +114,13 @@ def authenticate_and_store_account(email, password, server_url=None):
         raise ValueError("Email and password are required.")
 
     try:
-        etebase = etebase_transport.login(Account, Client, server_url, email, password)
+        stored_session = etebase_transport.login_session(Account, Client, server_url, email, password)
     except Exception as exc:
         raise AuthenticationError(_auth_error_message(exc)) from exc
 
     result = store_authenticated_account(
         email,
-        etebase.save(None),
+        stored_session,
         server_url,
     )
     # Update the process default only after account validation and persistence.
