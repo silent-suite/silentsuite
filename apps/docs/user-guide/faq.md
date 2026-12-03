@@ -80,4 +80,6 @@ A Linux server with Docker, 1 GB RAM minimum, a domain name, and a reverse proxy
 
 ### Can one account use both a self-hosted server and the hosted service?
 
-No. An account belongs to a single server, which you pick when you sign up. To move later, export from one and import into the other.
+No. An account belongs to a single server, which you pick when you sign up. To move later, use the web app: on the old server, export each calendar, task list, and address book under **Settings → Export**, then import each file under **Settings → Import** on the new one.
+
+SilentSuite cannot import notes, so notes do not move this way. Before you leave the old server, export your notebooks as Markdown files under **Settings → Export** to keep a copy ([Notes](./notes.md#export)). To have a note on the new server, [turn on Notes](./notes.md#turn-on-notes) there, [create the note](./notes.md#create-a-note), type its title, and paste in the text that follows the header at the top of its file.

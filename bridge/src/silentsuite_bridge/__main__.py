@@ -31,7 +31,9 @@ logger = logging.getLogger("silentsuite-bridge")
 _ACCOUNT_ACTION_FLAGS = (
     "--login",
     "--manual-login",
+    "--external-calendar",
     "--list-accounts",
+    "--reset-dav-password",
     "--logout",
     "--remove-account",
 )
@@ -39,14 +41,14 @@ _RADICALE_SERVER_APPLICATION_LOCK = threading.Lock()
 
 # Every option main() reads. Keep in step with the handlers below and --help.
 _FLAG_OPTIONS = frozenset({
-    "--help", "-h", "--version", "--check-update", "--self-update",
-    "--login", "--manual-login", "--list-accounts", "--install-autostart",
+    "--help", "-h", "--version", "--dashboard-url", "--check-update", "--self-update",
+    "--login", "--manual-login", "--list-accounts", "--external-calendar", "--install-autostart",
     "--remove-autostart", "--no-tray", "--background",
     "--background-child",  # internal: the windowless copy --background starts
     "--setup-macos-apple-accounts", "--replace-existing",
 })
 _VALUE_OPTIONS = frozenset({
-    "--server", "--logout", "--remove-account", "--dns-san", "--ip-san",
+    "--server", "--logout", "--remove-account", "--reset-dav-password", "--dns-san", "--ip-san",
 })
 
 
@@ -75,6 +77,19 @@ def _unknown_option(args):
     return None
 
 
+class BridgeLogFileHandler(logging.FileHandler):
+    """Append to a log file, creating it with owner-only permissions."""
+
+    def _open(self):
+        return open(
+            self.baseFilename,
+            self.mode,
+            encoding=self.encoding,
+            errors=self.errors,
+            opener=lambda path, flags: os.open(path, flags, 0o600),
+        )
+
+
 def configure_logging():
     """Set up logging for the bridge."""
     log_format = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
@@ -82,14 +97,28 @@ def configure_logging():
 
     handlers = [logging.StreamHandler(sys.stderr)]
 
+    log_warning = None
     if config.LOG_FILE:
-        handlers.append(logging.FileHandler(config.LOG_FILE))
+        try:
+            handlers.append(BridgeLogFileHandler(config.LOG_FILE, encoding="utf-8"))
+        except OSError:
+            from .windows_background import default_log_file
+
+            fallback = default_log_file()
+            try:
+                os.makedirs(config.DATA_DIR, mode=0o700, exist_ok=True)
+                handlers.append(BridgeLogFileHandler(fallback, encoding="utf-8"))
+                log_warning = "Configured log file unavailable; writing to the data directory instead"
+            except OSError:
+                log_warning = "Log files unavailable; writing to standard error instead"
 
     logging.basicConfig(
         level=log_level,
         format=log_format,
         handlers=handlers,
     )
+    if log_warning:
+        logger.warning(log_warning)
 
     # Dependency DEBUG records can include SQL parameters, URLs, headers,
     # account identifiers, sync tokens, and DAV metadata. They must not inherit
@@ -121,6 +150,10 @@ def build_radicale_configuration():
     web_type = "silentsuite_bridge.web" if config.is_dashboard_enabled() else "none"
     server_cfg = {
         "hosts": config.SERVER_HOSTS,
+        # The SQL-backed Bridge supports punctuation in account identifiers.
+        # Radicale still checks control characters and safe principal components.
+        "validate_user_value": "none",
+        "validate_path_value": "none",
     }
     if config.SSL_ENABLED:
         server_cfg["ssl"] = True
@@ -873,7 +906,7 @@ def setup_macos_apple_accounts(dns_names=(), ip_addresses=(), replace_existing=F
         print(f"       - Server Address: localhost (or 127.0.0.1), Port: {config.LISTEN_PORT}")
         print("       - Use SSL: checked")
         print("       - User Name: your account email")
-        print("       - Password: your account password")
+        print("       - Password: your Bridge DAV password")
         print("       - Server Path: /your@email.com/ (or the dashboard DAV URL)")
         print("  5. If CalDAV fails, add CardDAV first to trigger certificate trust,")
         print("     then retry CalDAV.")
@@ -988,6 +1021,10 @@ def run_server():
     # Start account workers without blocking DAV/dashboard startup on provider I/O.
     _start_sync_threads()
 
+    from .external_host import start_polling
+
+    stop_external = start_polling()
+
     # Start system tray (non-blocking)
     tray = None
     if "--no-tray" not in sys.argv:
@@ -1010,12 +1047,14 @@ def run_server():
             if tray:
                 tray.update_state("error", "Bridge crashed")
         sys.exit(1)
+    finally:
+        stop_external.set()
 
 
 def _serve_radicale_with_bridge_application(configuration, shutdown_socket=None) -> None:
     """Run Radicale once with the Bridge's adapted server stack.
 
-    Radicale 3.2.3 reads Application, RequestHandler, ParallelHTTPServer, and
+    Radicale reads Application, RequestHandler, ParallelHTTPServer, and
     ParallelHTTPSServer as module globals at call time (see serve() lines
     266-310).  This wrapper replaces all four with bridge-owned subclasses,
     resets the ListenerRegistry, and passes ``shutdown_socket`` through to
@@ -1190,12 +1229,16 @@ def main():
         print("Options:")
         print("  --help, -h            Show this help message and exit")
         print("  --version             Show version and exit")
+        print("  --dashboard-url       Print the configured loopback dashboard URL and exit")
         print("  --check-update        Check for a newer release (no mutation)")
         print("  --self-update         Download, verify, and install the latest")
         print("                        release (requires a frozen release binary)")
         print("  --login               Add or re-authenticate an account")
         print("  --list-accounts       List configured bridge accounts")
-        print("  --logout ACCOUNT      Remove local credentials; keep cache")
+        print("  --reset-dav-password ACCOUNT")
+        print("                        Generate a replacement DAV password for that account")
+        print("  --external-calendar   Connect or manage a work calendar on this Bridge")
+        print("  --logout ACCOUNT      Sign out locally and keep the local cache")
         print("  --remove-account ACCOUNT")
         print("                        Remove credentials plus that account's cache")
         print("  --server URL          Etebase server URL (for self-hosters)")
@@ -1235,6 +1278,14 @@ def main():
         print("  SILENTSUITE_BRIDGE_SSL_KEY   Path to the SSL private key file")
         sys.exit(0)
 
+    if "--external-calendar" in sys.argv:
+        if sys.argv[1:] != ["--external-calendar"]:
+            print("Run --external-calendar on its own. Enter credentials at the prompt.", file=sys.stderr)
+            sys.exit(2)
+        from .external_host import cli
+
+        sys.exit(cli())
+
     unknown = _unknown_option(sys.argv[1:])
     if unknown is not None:
         print(f"Unknown option {unknown}. Run silentsuite-bridge --help.", file=sys.stderr)
@@ -1243,6 +1294,18 @@ def main():
     # Handle --version before any side effects
     if "--version" in sys.argv:
         print(f"SilentSuite Bridge v{__version__}")
+        sys.exit(0)
+
+    if "--dashboard-url" in sys.argv:
+        try:
+            config.validate_network_config()
+        except config.NetworkConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        listener = config.requested_dashboard_listener()
+        if listener is not None:
+            base_url = config.listener_base_url(listener["host"], listener["port"])
+            print(f"{base_url}/.web/")
         sys.exit(0)
 
     # Reject contradictory update flags
@@ -1394,6 +1457,15 @@ def main():
                 print(f"- {user} (remove with: silentsuite-bridge --remove-account {user})")
         sys.exit(0)
 
+    if "--reset-dav-password" in sys.argv:
+        idx = sys.argv.index("--reset-dav-password")
+        if idx + 1 >= len(sys.argv) or sys.argv[idx + 1].startswith("--"):
+            print("Error: --reset-dav-password requires an account argument")
+            sys.exit(1)
+        from .auth_cli import reset_dav_password
+
+        sys.exit(reset_dav_password(sys.argv[idx + 1]))
+
     if "--logout" in sys.argv:
         idx = sys.argv.index("--logout")
         if idx + 1 >= len(sys.argv) or sys.argv[idx + 1].startswith("--"):
@@ -1404,7 +1476,8 @@ def main():
 
         result = logout_account(sys.argv[idx + 1])
         if result.existed:
-            print(f"Logged out {result.username}. Local cache was retained.")
+            print(f"Logged out {result.username} on this computer. Local cache was retained.")
+            print("The server session remains valid until it expires or is revoked separately.")
             if not result.sync_stopped:
                 print("Warning: sync thread is still shutting down; no duplicate will be started.")
         else:

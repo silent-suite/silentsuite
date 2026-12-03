@@ -6,20 +6,59 @@
   --background: 252 253 255;
   --surface: 243 245 249;
   --foreground: 17 27 39;
+  --muted: 71 85 105;
+  --border: 200 210 222;
+  /* Accent scale. The original look is stock emerald; Settings > Experimental can
+     store another preset per browser, which sets data-accent on <html> (see
+     app/lib/appearance.ts). Every preset shade has the same relative luminance as
+     the emerald shade, and the opted-in mappings below route the colours that carry
+     meaning (lines, solid teal buttons, teal text) through tested roles. */
+  --accent-50: 236 253 245;
+  --accent-100: 209 250 229;
+  --accent-200: 167 243 208;
+  --accent-300: 110 231 183;
+  --accent-400: 52 211 153;
+  --accent-500: 16 185 129;
+  --accent-600: 5 150 105;
+  --accent-700: 4 120 87;
+  --accent-800: 6 95 70;
+  --accent-900: 6 78 59;
+  --accent-950: 2 44 34;
+  /* Brand fill. These literal values are the Android parity contract
+     (tests/test_android_web_color_parity_static.py); a chosen preset moves them with
+     its scale in the :root[data-accent] blocks. */
   --primary: 16 185 129;
   --primary-hover: 5 150 105;
   /* Focus outlines: at least 3:1 on --background and --surface (WCAG 1.4.11). */
-  --focus-ring: 5 150 105;
-  --muted: 71 85 105;
-  --border: 200 210 222;
+  --focus-ring: var(--accent-600);
   /* Accessible brand roles (web only; --primary stays the Android-parity brand fill).
-     --primary-text: green text and icons, 4.5:1 or more on the page and light tints.
-     --primary-strong: solid green fill behind white text (5.48:1).
+     --primary-text: accent text and icons, 4.5:1 or more on the page and light tints.
+     --primary-strong: solid accent fill behind white text (5.48:1 for emerald).
      --danger-text: red text, 4.5:1 or more on the page and light tints. */
-  --primary-text: 4 120 87;
-  --primary-strong: 4 120 87;
-  --primary-strong-hover: 6 95 70;
+  --primary-text: var(--accent-700);
+  --primary-strong: var(--accent-700);
+  --primary-strong-hover: var(--accent-800);
   --danger-text: 185 28 28;
+  /* Status green (synced, done, success). Fixed: it keeps its meaning under every accent. */
+  --success: 16 185 129;
+  --success-text: 4 120 87;
+  /* Utilities that switch to tested roles once an appearance is chosen; see the
+     :root[data-accent], :root[data-contrast] block. Originally they are the scale. */
+  --accent-line-300: var(--accent-300);
+  --accent-line-400: var(--accent-400);
+  --accent-line-500: var(--accent-500);
+  --accent-line-600: var(--accent-600);
+  --accent-line-700: var(--accent-700);
+  --accent-solid: var(--accent-500);
+  --accent-solid-hover: var(--accent-600);
+  --accent-text-700: var(--accent-700);
+  --accent-link-hover: var(--accent-300);
+  --accent-soft-alpha: 0.8;
+  --accent-teal-text-400: var(--accent-400);
+  --accent-teal-text-500: var(--accent-500);
+  --accent-teal-text-600: var(--accent-600);
+  /* Raised to 1 by Increase contrast so faded separators become solid. */
+  --line-alpha-floor: 0;
   color-scheme: light;
 }
 
@@ -27,16 +66,159 @@
   --background: 10 16 24;
   --surface: 17 27 39;
   --foreground: 217 223 232;
-  --primary: 52 211 153;
-  --primary-hover: 16 185 129;
-  --focus-ring: 52 211 153;
   --muted: 163 179 201;
   --border: 37 53 73;
-  --primary-text: 52 211 153;
-  --primary-strong: 4 120 87;
-  --primary-strong-hover: 6 95 70;
+  --primary: 52 211 153;
+  --primary-hover: 16 185 129;
+  --focus-ring: var(--accent-400);
+  --primary-text: var(--accent-400);
+  --primary-strong: var(--accent-700);
+  --primary-strong-hover: var(--accent-800);
   --danger-text: 248 113 113;
+  --success: 52 211 153;
+  --success-text: 52 211 153;
   color-scheme: dark;
+}
+
+:root[data-accent="cyan"] {
+  --accent-50: 239 251 255;
+  --accent-100: 215 247 255;
+  --accent-200: 169 238 255;
+  --accent-300: 93 225 255;
+  --accent-400: 7 204 238;
+  --accent-500: 3 178 208;
+  --accent-600: 3 145 168;
+  --accent-700: 3 115 135;
+  --accent-800: 3 92 107;
+  --accent-900: 1 75 89;
+  --accent-950: 1 42 51;
+}
+
+:root[data-accent="blue"] {
+  --accent-50: 246 250 255;
+  --accent-100: 233 241 255;
+  --accent-200: 214 228 254;
+  --accent-300: 186 210 254;
+  --accent-400: 151 187 254;
+  --accent-500: 112 162 255;
+  --accent-600: 77 129 227;
+  --accent-700: 59 102 186;
+  --accent-800: 49 82 144;
+  --accent-900: 41 67 117;
+  --accent-950: 22 37 67;
+}
+
+:root[data-accent="violet"] {
+  --accent-50: 250 248 254;
+  --accent-100: 242 239 255;
+  --accent-200: 230 223 255;
+  --accent-300: 214 202 255;
+  --accent-400: 195 175 255;
+  --accent-500: 175 145 255;
+  --accent-600: 145 113 221;
+  --accent-700: 116 88 180;
+  --accent-800: 91 71 140;
+  --accent-900: 74 59 113;
+  --accent-950: 42 33 65;
+}
+
+:root[data-accent="pink"] {
+  --accent-50: 255 247 249;
+  --accent-100: 255 236 242;
+  --accent-200: 255 217 230;
+  --accent-300: 255 192 215;
+  --accent-400: 255 157 196;
+  --accent-500: 254 115 175;
+  --accent-600: 209 90 143;
+  --accent-700: 170 70 114;
+  --accent-800: 133 57 90;
+  --accent-900: 108 49 74;
+  --accent-950: 62 26 41;
+}
+
+:root[data-accent="graphite"] {
+  --accent-50: 246 249 255;
+  --accent-100: 231 242 255;
+  --accent-200: 216 229 244;
+  --accent-300: 199 211 226;
+  --accent-400: 177 188 203;
+  --accent-500: 152 163 178;
+  --accent-600: 122 132 147;
+  --accent-700: 96 106 120;
+  --accent-800: 74 84 97;
+  --accent-900: 59 69 82;
+  --accent-950: 30 39 50;
+}
+
+/* A chosen preset moves the brand fill with its scale (same shades as the original). */
+:root[data-accent] {
+  --primary: var(--accent-500);
+  --primary-hover: var(--accent-600);
+}
+
+:root.dark[data-accent] {
+  --primary: var(--accent-400);
+  --primary-hover: var(--accent-500);
+}
+
+/* Any stored appearance choice: lines use the focus ring, the solid teal buttons use
+   the strong shades behind their white text, and teal text uses the text role. */
+:root[data-accent],
+:root[data-contrast] {
+  --accent-line-300: var(--focus-ring);
+  --accent-line-400: var(--focus-ring);
+  --accent-line-500: var(--focus-ring);
+  --accent-line-600: var(--focus-ring);
+  --accent-line-700: var(--focus-ring);
+  --accent-solid: var(--accent-700);
+  --accent-solid-hover: var(--accent-800);
+  --accent-teal-text-400: var(--primary-text);
+  --accent-teal-text-500: var(--primary-text);
+  --accent-teal-text-600: var(--primary-text);
+}
+
+/* Soft (80 %) accent text becomes solid once an appearance is chosen. */
+:root[data-accent],
+:root[data-contrast] {
+  --accent-soft-alpha: 1;
+}
+
+/* A chosen preset on the light theme: accent text one shade darker, so it keeps 4.5:1
+   on the 15-20 % accent tints used behind it (the original look is unchanged). */
+:root:not(.dark)[data-accent] {
+  --primary-text: var(--accent-800);
+}
+
+/* Any choice on the light theme: the darkest accent text and the light hover text of
+   links move below the text role, so they keep 4.5:1 on light pages and tints. */
+:root:not(.dark)[data-accent],
+:root:not(.dark)[data-contrast] {
+  --accent-text-700: var(--accent-900);
+  --accent-link-hover: var(--accent-900);
+}
+
+/* Increase contrast. Page backgrounds stay as they are (event chip text is chosen
+   against them in app/lib/readable-text-color.ts); text, borders and roles get stronger. */
+:root:not(.dark)[data-contrast="more"] {
+  --foreground: 0 0 0;
+  --muted: 51 65 85;
+  --border: 100 116 139;
+  --focus-ring: var(--accent-700);
+  --primary-text: var(--accent-800);
+  --danger-text: 153 27 27;
+  --success-text: 6 95 70;
+  --line-alpha-floor: 1;
+}
+
+:root.dark[data-contrast="more"] {
+  --foreground: 255 255 255;
+  --muted: 226 232 240;
+  --border: 100 116 139;
+  --focus-ring: var(--accent-300);
+  --primary-text: var(--accent-300);
+  --danger-text: 252 165 165;
+  --success-text: 110 231 183;
+  --line-alpha-floor: 1;
 }
 
 /* Schedule-X calendar theme overrides */
@@ -104,7 +286,7 @@
    3. WEEK VIEW – Day headers row
    --------------------------------------------------------------------------- */
 .sx-silentsuite-calendar .sx__week-header {
-  border-bottom: 1px solid rgb(var(--border) / 0.4);
+  border-bottom: 1px solid rgb(var(--border) / max(0.4, var(--line-alpha-floor)));
   background: rgb(var(--background));
   padding: 8px 0 6px;
 }
@@ -197,7 +379,7 @@
 }
 
 .sx-silentsuite-calendar .sx__time-grid-day {
-  border-left: 1px solid rgb(var(--border) / 0.2);
+  border-left: 1px solid rgb(var(--border) / max(0.2, var(--line-alpha-floor)));
 }
 
 .sx-silentsuite-calendar .sx__time-grid-day:first-child {
@@ -205,52 +387,52 @@
 }
 
 .sx-silentsuite-calendar .sx__week-grid .sx__time-grid-day .sx__time-grid-day-hours {
-  border-color: rgb(var(--border) / 0.15);
+  border-color: rgb(var(--border) / max(0.15, var(--line-alpha-floor)));
 }
 
 .sx-silentsuite-calendar .sx__time-grid-day__hour-line,
 .sx-silentsuite-calendar .sx__week-grid hr,
 .sx-silentsuite-calendar .sx__time-grid-day [class*="hour"] {
-  border-color: rgb(var(--border) / 0.15) !important;
+  border-color: rgb(var(--border) / max(0.15, var(--line-alpha-floor))) !important;
 }
 
 .sx-silentsuite-calendar .sx__week-grid *:not(.sx__time-grid-event):not(.sx__time-grid-event-inner):not(.sx__current-time-indicator) {
-  border-color: rgb(var(--border) / 0.15);
+  border-color: rgb(var(--border) / max(0.15, var(--line-alpha-floor)));
 }
 
 /* Light mode: more visible gridlines */
 :root .sx-silentsuite-calendar .sx__time-grid-day__hour-line,
 :root .sx-silentsuite-calendar .sx__week-grid hr,
 :root .sx-silentsuite-calendar .sx__time-grid-day [class*="hour"] {
-  border-color: rgb(var(--border) / 0.4) !important;
+  border-color: rgb(var(--border) / max(0.4, var(--line-alpha-floor))) !important;
 }
 
 :root .sx-silentsuite-calendar .sx__week-grid *:not(.sx__time-grid-event):not(.sx__time-grid-event-inner):not(.sx__current-time-indicator) {
-  border-color: rgb(var(--border) / 0.4);
+  border-color: rgb(var(--border) / max(0.4, var(--line-alpha-floor)));
 }
 
 :root .sx-silentsuite-calendar .sx__week-grid td,
 :root .sx-silentsuite-calendar .sx__week-grid th,
 :root .sx-silentsuite-calendar .sx__month-grid-wrapper td,
 :root .sx-silentsuite-calendar .sx__month-grid-wrapper th {
-  border-color: rgb(var(--border) / 0.4);
+  border-color: rgb(var(--border) / max(0.4, var(--line-alpha-floor)));
 }
 
 :root .sx-silentsuite-calendar .sx__month-grid-day {
-  border: 1px solid rgb(var(--border) / 0.4);
+  border: 1px solid rgb(var(--border) / max(0.4, var(--line-alpha-floor)));
 }
 
 :root .sx-silentsuite-calendar .sx__time-grid-day {
-  border-left: 1px solid rgb(var(--border) / 0.35);
+  border-left: 1px solid rgb(var(--border) / max(0.35, var(--line-alpha-floor)));
 }
 
 /* Half-hour indicator lines */
 .sx-silentsuite-calendar .sx__time-grid-day .sx__time-grid-day-half-hour-line {
-  border-bottom: 1px dashed rgb(var(--border) / 0.1);
+  border-bottom: 1px dashed rgb(var(--border) / max(0.1, var(--line-alpha-floor)));
 }
 
 :root .sx-silentsuite-calendar .sx__time-grid-day .sx__time-grid-day-half-hour-line {
-  border-bottom: 1px dashed rgb(var(--border) / 0.2);
+  border-bottom: 1px dashed rgb(var(--border) / max(0.2, var(--line-alpha-floor)));
 }
 
 /* ---------------------------------------------------------------------------
@@ -259,7 +441,7 @@
 .sx-silentsuite-calendar .sx__time-axis {
   width: 52px;
   min-width: 52px;
-  border-right: 1px solid rgb(var(--border) / 0.15);
+  border-right: 1px solid rgb(var(--border) / max(0.15, var(--line-alpha-floor)));
   background: rgb(var(--background));
 }
 
@@ -403,7 +585,7 @@
 }
 
 .sx-silentsuite-calendar .sx__month-grid-day {
-  border: 1px solid rgb(var(--border) / 0.15);
+  border: 1px solid rgb(var(--border) / max(0.15, var(--line-alpha-floor)));
   padding: 4px;
   min-height: 90px;
   background: rgb(var(--background));
@@ -566,12 +748,12 @@
 .sx-silentsuite-calendar .sx__week-grid th,
 .sx-silentsuite-calendar .sx__month-grid-wrapper td,
 .sx-silentsuite-calendar .sx__month-grid-wrapper th {
-  border-color: rgb(var(--border) / 0.15);
+  border-color: rgb(var(--border) / max(0.15, var(--line-alpha-floor)));
 }
 
 .sx-silentsuite-calendar .sx__week-header .sx__all-day-events,
 .sx-silentsuite-calendar [class*="all-day"] {
-  border-bottom: 1px solid rgb(var(--border) / 0.25);
+  border-bottom: 1px solid rgb(var(--border) / max(0.25, var(--line-alpha-floor)));
   padding: 2px 0;
 }
 
@@ -630,18 +812,18 @@
 }
 
 .dark .sx-silentsuite-calendar .sx__week-grid *:not(.sx__time-grid-event):not(.sx__time-grid-event-inner):not(.sx__current-time-indicator) {
-  border-color: rgb(var(--border) / 0.25);
+  border-color: rgb(var(--border) / max(0.25, var(--line-alpha-floor)));
 }
 
 .dark .sx-silentsuite-calendar .sx__week-grid td,
 .dark .sx-silentsuite-calendar .sx__week-grid th,
 .dark .sx-silentsuite-calendar .sx__month-grid-wrapper td,
 .dark .sx-silentsuite-calendar .sx__month-grid-wrapper th {
-  border-color: rgb(var(--border) / 0.25);
+  border-color: rgb(var(--border) / max(0.25, var(--line-alpha-floor)));
 }
 
 .dark .sx-silentsuite-calendar .sx__month-grid-day {
-  border: 1px solid rgb(var(--border) / 0.25);
+  border: 1px solid rgb(var(--border) / max(0.25, var(--line-alpha-floor)));
 }
 
 /* ---------------------------------------------------------------------------

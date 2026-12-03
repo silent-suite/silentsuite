@@ -13,6 +13,7 @@ import {
   reconcileAnonymousPaymentSessionRecovery,
 } from '@/app/lib/billing-v2'
 import StripePaymentForm from '@/app/components/stripe-payment-form'
+import { referralBenefitCopy } from '@/app/lib/annual-offer-presentation'
 import { AnnualTermsSummary, annualCardSubmitLabel } from '../components/annual-confirmation-summary'
 import { retireSignupPaymentCheckpoints } from '../use-signup-navigation'
 import { PaymentBackModal } from '../components/payment-back-modal'
@@ -396,6 +397,7 @@ export default function PendingPaymentRecovery({ onReleased }: { onReleased?: ()
     return <div className="space-y-3">
       {payable && <div className="space-y-4">
         <AnnualTermsSummary disclosure={payable.disclosure} />
+        {payable.referralDays === 30 && <p className="text-sm">{referralBenefitCopy(payable)}</p>}
         {payable.provider === 'stripe' && payable.clientSecret
           ? <StripePaymentForm key={payable.providerObjectId} clientSecret={payable.clientSecret} mode={payable.disclosure.kind === 'card_trial' ? 'setup' : 'payment'} submitLabel={annualCardSubmitLabel(payable.disclosure)} selectedInterval="annual" onSuccess={() => { setPayable(undefined); void loadCurrentFlow() }} />
           : payable.checkoutUrl && <a href={payable.checkoutUrl} onClick={() => saveSignupStateForRedirect('annual')} className="block rounded-md border p-3 text-center">Continue this cryptocurrency payment</a>}
@@ -415,8 +417,8 @@ export default function PendingPaymentRecovery({ onReleased }: { onReleased?: ()
     return (
       <div className="mx-auto max-w-md space-y-6">
         <SignupRecoveryWarning />
-        <div className="flex items-center gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-4">
-          <Check className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <div className="flex items-center gap-3 rounded-lg border border-success-500/20 bg-success-500/5 p-4">
+          <Check className="h-5 w-5 shrink-0 text-success-600 dark:text-success-400" />
           <div>
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Continue account setup</p>
             <p className="text-xs text-[rgb(var(--muted))]">One last step - set up your vault.</p>
@@ -470,8 +472,8 @@ export default function PendingPaymentRecovery({ onReleased }: { onReleased?: ()
     return (
       <div className="mx-auto max-w-md space-y-6">
         <SignupRecoveryWarning />
-        <div className="flex items-center gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-4">
-          <Check className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <div className="flex items-center gap-3 rounded-lg border border-success-500/20 bg-success-500/5 p-4">
+          <Check className="h-5 w-5 shrink-0 text-success-600 dark:text-success-400" />
           <div>
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Continue account setup</p>
             <p className="text-xs text-[rgb(var(--muted))]">One last account step before your vault setup.</p>
@@ -496,7 +498,7 @@ export default function PendingPaymentRecovery({ onReleased }: { onReleased?: ()
       <SignupRecoveryWarning />
       <CheckoutReturnAnalytics outcome="pending" paymentMethod="btcpay" />
       <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/10">
-        {state === 'settled' ? <Check className="h-7 w-7 text-emerald-400" /> : isWaiting ? <Loader2 className="h-7 w-7 animate-spin text-amber-300" /> : <AlertTriangle className="h-7 w-7 text-amber-300" />}
+        {state === 'settled' ? <Check className="h-7 w-7 text-success-400" /> : isWaiting ? <Loader2 className="h-7 w-7 animate-spin text-amber-300" /> : <AlertTriangle className="h-7 w-7 text-amber-300" />}
       </div>
       <div className="space-y-2">
         <h1 className="text-xl font-semibold text-[rgb(var(--foreground))]">

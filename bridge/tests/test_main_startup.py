@@ -1,6 +1,7 @@
 """Tests for bridge startup account decisions."""
 
 import logging
+import os
 import sys
 import threading
 from contextlib import contextmanager
@@ -65,7 +66,67 @@ def test_initial_status_check_reports_partial_account_failure(monkeypatch):
 
 
 def test_radicale_runtime_is_pinned_to_the_server_adapter_contract():
-    assert version("Radicale") == "3.2.3"
+    assert version("Radicale") == "3.9.2"
+
+
+@pytest.mark.parametrize(
+    "listener,ssl_enabled,expected",
+    [
+        ({"host": "127.0.0.1", "port": 45123}, False, "http://127.0.0.1:45123/.web/\n"),
+        ({"host": "::1", "port": 45123}, True, "https://[::1]:45123/.web/\n"),
+        (None, False, ""),
+    ],
+)
+def test_print_dashboard_url_is_read_only(monkeypatch, capsys, listener, ssl_enabled, expected):
+    monkeypatch.setattr(sys, "argv", ["silentsuite-bridge", "--dashboard-url"])
+    monkeypatch.setattr(config, "validate_network_config", MagicMock())
+    monkeypatch.setattr(config, "requested_dashboard_listener", lambda: listener)
+    monkeypatch.setattr(config, "SSL_ENABLED", ssl_enabled)
+    ensure_data_dir = MagicMock()
+    monkeypatch.setattr(config, "ensure_data_dir", ensure_data_dir)
+    with pytest.raises(SystemExit) as exit_info:
+        bridge_main.main()
+
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out == expected
+    ensure_data_dir.assert_not_called()
+
+
+def test_optional_log_file_falls_back_without_disclosing_requested_path(tmp_path, monkeypatch, caplog):
+    requested = tmp_path / "unavailable" / "private-log-name"
+    data = tmp_path / "profile"
+    monkeypatch.setattr(config, "LOG_FILE", str(requested))
+    monkeypatch.setattr(config, "DATA_DIR", str(data))
+    configure = MagicMock()
+    monkeypatch.setattr(logging, "basicConfig", configure)
+
+    bridge_main.configure_logging()
+
+    console, fallback = configure.call_args.kwargs["handlers"]
+    try:
+        assert isinstance(console, logging.StreamHandler)
+        assert fallback.baseFilename == str(data / "bridge.log")
+        if os.name == "posix":
+            assert (data / "bridge.log").stat().st_mode & 0o777 == 0o600
+    finally:
+        fallback.close()
+    assert "writing to the data directory" in caplog.text
+    assert str(requested) not in caplog.text
+
+
+def test_logging_keeps_console_when_both_files_are_unavailable(tmp_path, monkeypatch, caplog):
+    unavailable = tmp_path / "regular-file"
+    unavailable.touch()
+    monkeypatch.setattr(config, "LOG_FILE", str(unavailable / "bridge.log"))
+    monkeypatch.setattr(config, "DATA_DIR", str(unavailable))
+    configure = MagicMock()
+    monkeypatch.setattr(logging, "basicConfig", configure)
+
+    bridge_main.configure_logging()
+
+    (console,) = configure.call_args.kwargs["handlers"]
+    assert isinstance(console, logging.StreamHandler)
+    assert "writing to standard error" in caplog.text
 
 
 def test_debug_logging_does_not_enable_sensitive_dependency_diagnostics(monkeypatch):

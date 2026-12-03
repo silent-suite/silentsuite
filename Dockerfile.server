@@ -12,11 +12,9 @@ FROM python:3.12-alpine@sha256:e064671ca452259bab50e8e2c7bd896e39e9a343bb06ca252
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 ENV PIP_NO_CACHE_DIR=1
 
-# No apk layer: every runtime dependency resolves to a pure-Python or
-# musllinux wheel, so nothing is compiled here and no Alpine repository is
-# consulted. --require-hashes pins the exact bytes of every distribution and
-# --only-binary=:all: forbids the sdist fallback that would reintroduce a
-# toolchain and mutable source resolution.
+# Every Python dependency resolves to a pure-Python or musllinux wheel, so
+# nothing is compiled here. --require-hashes pins the exact bytes of every
+# distribution, and --only-binary=:all: forbids the sdist fallback.
 #
 # server/requirements.txt also records the manylinux x86_64 hashes the glibc CI
 # runner needs. That cannot widen this build: pip's supported tags under musl
@@ -26,18 +24,40 @@ ENV PIP_NO_CACHE_DIR=1
 COPY server/requirements.txt /requirements.txt
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r /requirements.txt
 
+# Alpine 3.24 fixes CVE-2026-107494 in OpenSSL 3.5.10-r0 and CVE-2026-140044 in
+# BusyBox 1.37.0-r32. Keep the signed packages in a separate stage until the
+# official Python base includes the fixes.
+FROM scratch AS alpine-apks
+ADD --checksum=sha256:5aa726009dd00e4b0f07cc78b8ed7310c02dd628e2cc093cd8d2af577538b88b https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-1.37.0-r32.apk /amd64/busybox.apk
+ADD --checksum=sha256:d07c503fd58968b3246c37a03084f053e58aaa81e7317a89983e603e93c30b8b https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r32.apk /amd64/busybox-binsh.apk
+ADD --checksum=sha256:4e3079af6bfb7ff406283fca446100744543defdbae4baa61b1787028e4d7739 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ssl_client-1.37.0-r32.apk /amd64/ssl_client.apk
+ADD --checksum=sha256:4d83ddbbfb98473a7a203abcef0388a1ded210d9e08d9605cc3efb1f5904c817 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.10-r0.apk /amd64/libcrypto3.apk
+ADD --checksum=sha256:f854b75592662f5cf4057386deda2af70b88cf24c688ab516c45bb08039534a4 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.10-r0.apk /amd64/libssl3.apk
+ADD --checksum=sha256:eaeb4010d202044699cf0d58dcf4359bc05091d30cc32f1697daa984a7ec1d00 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/busybox-1.37.0-r32.apk /arm64/busybox.apk
+ADD --checksum=sha256:532756e34e7416f67a49a95823a37930657edb122b59c43f4c30488558ad52c5 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/busybox-binsh-1.37.0-r32.apk /arm64/busybox-binsh.apk
+ADD --checksum=sha256:35ae2327d35ec12592ee3e46718dbcb42cac665ec16a1b0b430c331cd4628a97 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/ssl_client-1.37.0-r32.apk /arm64/ssl_client.apk
+ADD --checksum=sha256:98038bb712e8e3e9c89e892760c509c4ae2f48a8052d5a5d10973b69c0379ee2 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libcrypto3-3.5.10-r0.apk /arm64/libcrypto3.apk
+ADD --checksum=sha256:48f49e5943321632c10d331fe6b27e4e5340df1573f5ee3a42fbe37b63311dc4 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libssl3-3.5.10-r0.apk /arm64/libssl3.apk
+
 # --- Production stage ---
 FROM python:3.12-alpine@sha256:e064671ca452259bab50e8e2c7bd896e39e9a343bb06ca25234adf6fe18d0fc7
 
+ARG TARGETARCH
 ARG VCS_REF
 LABEL org.opencontainers.image.revision=$VCS_REF
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 ENV PYTHONUNBUFFERED=1
 
+# Let apk verify Alpine signatures and record the upgrades in its package DB.
+RUN --network=none --mount=type=bind,from=alpine-apks,source=/,target=/mnt/apks \
+    apk add --no-network --repositories-file /dev/null \
+    "/mnt/apks/${TARGETARCH}/busybox.apk" "/mnt/apks/${TARGETARCH}/busybox-binsh.apk" \
+    "/mnt/apks/${TARGETARCH}/ssl_client.apk" \
+    "/mnt/apks/${TARGETARCH}/libcrypto3.apk" "/mnt/apks/${TARGETARCH}/libssl3.apk"
+
 # Copy installed packages from builder. The musllinux wheels vendor their own
-# shared libraries (libpq, libffi, libsodium), so the runtime stage needs no
-# Alpine packages either.
+# shared libraries (libpq, libffi, libsodium).
 COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 

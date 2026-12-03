@@ -37,10 +37,12 @@ vi.mock('@/app/stores/use-task-store', () => ({ useTaskStore: selectorStore({ ta
 vi.mock('@/app/stores/use-contact-list-store', () => ({ useContactListStore: selectorStore({ lists: lists.contactLists }) }))
 vi.mock('@/app/stores/use-contact-store', () => ({ useContactStore: selectorStore({ contacts: [] }) }))
 vi.mock('@/app/stores/use-etebase-store', () => ({
-  useEtebaseStore: selectorStore({ deleteCollection: vi.fn(), deleteItemsInCollection: vi.fn() }),
+  useEtebaseStore: selectorStore({ accountFingerprint: 'fp-a', deleteCollection: vi.fn(), deleteItemsInCollection: vi.fn() }),
 }))
 
 import ImportPage from '../page'
+import { getAccountEpoch } from '@/app/lib/account-epoch'
+import { useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
 
 describe('Manage imported data', () => {
   it('offers Delete only on collections this user administers', () => {
@@ -56,6 +58,27 @@ describe('Manage imported data', () => {
     for (const name of ['Shared calendar', 'Shared tasks', 'Shared contacts']) {
       const row = screen.getByText(name).closest('div.rounded-md') as HTMLElement
       expect(row.textContent).not.toMatch(/Delete (calendar|task list|address book)/)
+    }
+  })
+
+  it('never offers clearing or deleting a Birthdays calendar, active or retired; an ordinary "Birthdays" calendar keeps both', () => {
+    const extra = [
+      { id: 'bday-1', name: 'Active Birthdays', color: '#f59e0b', visible: true, accessLevel: 1 },
+      { id: 'bday-old', name: 'Retired Birthdays', color: '#f59e0b', visible: true, accessLevel: 1 },
+      { id: 'cal-named', name: 'Birthdays', color: '#ef4444', visible: true, accessLevel: 1 },
+    ]
+    lists.calendars.push(...extra)
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: ['bday-1'], retiredIds: ['bday-old'] } })
+    try {
+      render(<ImportPage />)
+      expect(screen.queryByText('Active Birthdays')).toBeNull()
+      expect(screen.queryByText('Retired Birthdays')).toBeNull()
+      const row = screen.getByText('Birthdays').closest('div.rounded-md') as HTMLElement
+      expect(row.textContent).toMatch(/Clear events/)
+      expect(row.textContent).toMatch(/Delete calendar/)
+    } finally {
+      lists.calendars.splice(-extra.length)
+      useBirthdayMarkerStore.setState({ snapshot: null })
     }
   })
 })

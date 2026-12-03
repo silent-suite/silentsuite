@@ -4,7 +4,9 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import Link from 'next/link'
 import { MailPlus, RefreshCcw, ShieldCheck, Users } from 'lucide-react'
 import type { CollectionAccessLevel } from '@silentsuite/core'
+import { ExternalSharingLink } from '@/app/lib/outbound-caldav/settings-entry'
 import { isManagedBirthdayCalendar, useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
+import { useHiddenCalendarIds } from '@/app/lib/birthday-calendar/shown'
 import {
   useEtebaseStore,
   type IncomingInvitationView,
@@ -212,6 +214,7 @@ export default function SharingSettingsPage() {
   const submitInFlight = useRef(false)
   const currentUsername = (account as any)?.user?.username ?? (account as any)?.username ?? null
   const managedCalendarIds = useManagedBirthdayCalendarIds()
+  const hiddenCalendarIds = useHiddenCalendarIds()
   // Live identity at the moment of the action, so a stale card or open dialog cannot share it.
   const isManagedCard = (card: CollectionCard) => card.type === 'calendar' && isManagedBirthdayCalendar(card.uid)
 
@@ -219,6 +222,8 @@ export default function SharingSettingsPage() {
     const cards: CollectionCard[] = []
     for (const type of ['calendar', 'tasks', 'contacts', 'notes'] as const) {
       collections[type].forEach((collection, index) => {
+        // A retired Birthdays calendar is hidden everywhere, here too.
+        if (type === 'calendar' && hiddenCalendarIds.includes(collection.uid)) return
         cards.push({
           type,
           uid: collection.uid,
@@ -228,7 +233,7 @@ export default function SharingSettingsPage() {
       })
     }
     return cards
-  }, [collections])
+  }, [collections, hiddenCalendarIds])
 
   function dismissPendingInvite() {
     const current = pendingInviteRef.current
@@ -466,6 +471,8 @@ export default function SharingSettingsPage() {
           <Link href="/settings/security" className="underline text-[rgb(var(--primary-text))]">Settings → Security</Link>.
         </p>
       </div>
+
+      <ExternalSharingLink />
 
       {message && (
         <div className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 text-sm text-[rgb(var(--foreground))]">

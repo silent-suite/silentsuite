@@ -100,8 +100,8 @@ export default function AuthLayout({
             </span>
           </div>
           <div className="mt-2 sm:mt-3 flex items-center gap-1.5">
-            <ShieldCheck className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-            <p className="text-sm font-medium text-emerald-500">
+            <ShieldCheck className="h-4 w-4 text-success-500" aria-hidden="true" />
+            <p className="text-sm font-medium text-success-500">
               End-to-End Encrypted Productivity
             </p>
           </div>

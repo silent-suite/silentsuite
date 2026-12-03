@@ -27,10 +27,10 @@ def _run_main(argv, monkeypatch):
 def test_list_accounts_prints_all_accounts(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
     accounts.store_authenticated_account(
-        "alice@example.com", "password", "alice-session", "https://server-a.test",
+        "alice@example.com", "alice-session", "https://server-a.test",
     )
     accounts.store_authenticated_account(
-        "bob@example.com", "password", "bob-session", "https://server-b.test",
+        "bob@example.com", "bob-session", "https://server-b.test",
     )
 
     code = _run_main(["--list-accounts"], monkeypatch)
@@ -531,7 +531,7 @@ def test_list_accounts_shows_signed_out_accounts_with_local_copy(
 
     monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
     accounts.store_authenticated_account(
-        "alice@example.com", "password", "alice-session", "https://server-a.test",
+        "alice@example.com", "alice-session", "https://server-a.test",
     )
     User.create(username="alice@example.com")
     User.create(username="bob@example.com")
@@ -554,7 +554,7 @@ def test_list_accounts_survives_corrupt_cache(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
     accounts.store_authenticated_account(
-        "alice@example.com", "password", "alice-session", "https://server-a.test",
+        "alice@example.com", "alice-session", "https://server-a.test",
     )
     corrupt = tmp_path / "bridge_data.db"
     corrupt.write_bytes(b"not a sqlite database" * 100)

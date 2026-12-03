@@ -32,6 +32,7 @@ internal object DeviceImporter {
     fun destinationCalendar(account: Account, provider: ContentProviderClient, collectionUid: String): Destination<LocalCalendar> {
         val calendar = LocalCalendar.findByName(account, provider, LocalCalendar.Factory, collectionUid)
             ?: return Destination.Missing
+        if (calendar.linked) return Destination.ReadOnly
         val accessLevel = provider.query(calendar.calendarSyncURI(), arrayOf(Calendars.CALENDAR_ACCESS_LEVEL), null, null, null)
             ?.use { if (it.moveToFirst() && !it.isNull(0)) it.getInt(0) else null }
         return if (DeviceImport.calendarWritable(accessLevel)) Destination.Ready(calendar) else Destination.ReadOnly

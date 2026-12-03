@@ -96,6 +96,10 @@ function defaultTaskListId(): string | undefined {
  * acknowledged (queued offline or failed).
  */
 const savingCreates = new Map<string, Promise<string | null>>()
+export function isPendingTaskCreate(id: string): boolean {
+  return savingCreates.has(id)
+}
+
 
 /**
  * The id to sync an edit or delete under. A task edited while its create is

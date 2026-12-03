@@ -28,7 +28,7 @@ overrides:
   postcss: ^8.5.18
   sharp: 0.35.5
   '@babel/plugin-transform-modules-systemjs': ^7.29.4
-  ws: ^7.5.11
+  ws: ^7.5.14
   vitepress>vite: 6.4.5
   '@sentry/nextjs@10.75.2>rollup': 4.60.3
 
@@ -220,6 +220,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@msgpack/msgpack':
+        specifier: ^1.12.2
+        version: 1.12.2
       etebase:
         specifier: ^0.43.1
         version: 0.43.1(patch_hash=ed9318d4a1ed8315fbdae808f01f5af710a05dbe7de8dd571352a77a16119601)
@@ -4305,7 +4308,7 @@ packages:
   isomorphic-ws@4.0.1:
     resolution: {integrity: sha512-BhBvN2MBpWTaSHdWRb/bwdZJ1WaehQ2L1KngkCkfLUGF0mAWAT1sQUQacEmQ0jXkFw/czDXPNQSL5u2/Krsz1w==}
     peerDependencies:
-      ws: ^7.5.11
+      ws: ^7.5.14
 
   iterator.prototype@1.1.5:
     resolution: {integrity: sha512-H0dkQoCa3b2VEeKQBOxFph+JAbcrQdE7KC0UkqwpLmv2EC4P41QXP+rqo9wYodACiG5/WM5s9oDApTU8utwj9g==}
@@ -5987,8 +5990,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@7.5.11:
-    resolution: {integrity: sha512-zS54Oen9bITtp7kp2XM3AydrCIq1D+HwJOuH+c+e4LfpL/lotP5osijd+UoMnxwAam1GN8R4KtLAyIrIcBNpiA==}
+  ws@7.5.14:
+    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -9773,12 +9776,12 @@ snapshots:
       '@msgpack/msgpack': 1.12.2
       '@types/urijs': 1.19.26
       argon2-webworker: 0.1.1
-      isomorphic-ws: 4.0.1(ws@7.5.11)
+      isomorphic-ws: 4.0.1(ws@7.5.14)
       libsodium-wrappers: 0.7.6
       node-fetch: 2.7.0
       reconnecting-websocket: 4.4.0
       urijs: 1.19.11
-      ws: 7.5.11
+      ws: 7.5.14
     transitivePeerDependencies:
       - bufferutil
       - encoding
@@ -10246,9 +10249,9 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  isomorphic-ws@4.0.1(ws@7.5.11):
+  isomorphic-ws@4.0.1(ws@7.5.14):
     dependencies:
-      ws: 7.5.11
+      ws: 7.5.14
 
   iterator.prototype@1.1.5:
     dependencies:
@@ -12485,7 +12488,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@7.5.11: {}
+  ws@7.5.14: {}
 
   xml-name-validator@5.0.0: {}
 

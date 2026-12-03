@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import {
   Search, ArrowLeft, Phone, Mail, MapPin, Building2, Cake,
   StickyNote, User, WifiOff, Plus, Trash2, X, Pencil, Camera, BookUser, List, Folder, Tag, Star,
 } from 'lucide-react'
+import { NoteContactLinkRow, UnavailableNoteContactLinkRow } from '@/app/components/NoteContactLinkRow'
 import { LabelEditor, LabelChips } from '@/app/components/LabelEditor'
 import {
   beginContactPhoto,
@@ -19,6 +20,14 @@ import {
   type CreateContactResult,
 } from '@/app/stores/use-contact-store'
 import { useContactListStore } from '@/app/stores/use-contact-list-store'
+import { useLinkedItemSelection } from '@/app/hooks/use-linked-item-selection'
+import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
+import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { useLinkedNotes, useNoteContactLinkStore } from '@/app/stores/use-note-contact-link-store'
+import { useNotebookStore } from '@/app/stores/use-notebook-store'
+import { usePreferencesStore } from '@/app/stores/use-preferences-store'
+import { formatDate } from '@/app/lib/date'
+import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useDomainInitializing } from '@/app/hooks/use-domain-initializing'
 import { isSnapshotApplied, useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
@@ -31,6 +40,8 @@ import { useFocusTrap } from '@/app/lib/use-focus-trap'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { canWriteCollection, defaultWritableListId } from '@/app/lib/collection-access'
+import { ContactsMap } from '@/app/components/ContactsMap'
+import { useContactsMapMode } from '@/app/hooks/use-contacts-map-mode'
 import type { Contact } from '@silentsuite/core'
 
 // ── Helpers ──
@@ -52,7 +63,7 @@ function nameColor(name: string): string {
     hash = name.charCodeAt(i) + ((hash << 5) - hash)
   }
   const colors = [
-    'bg-emerald-600', 'bg-blue-600', 'bg-purple-600', 'bg-pink-600',
+    'bg-[#059669]', 'bg-blue-600', 'bg-purple-600', 'bg-pink-600',
     'bg-amber-600', 'bg-cyan-600', 'bg-rose-600', 'bg-indigo-600',
   ]
   return colors[Math.abs(hash) % colors.length]!
@@ -67,7 +78,7 @@ function sortContacts(contacts: Contact[]): Contact[] {
     const display = c.displayName.trim()
     return [family || given || display, family ? given : '', display]
   }
-  const compare = (x: string, y: string) => x.localeCompare(y, undefined, { sensitivity: 'base' })
+  const compare = new Intl.Collator(undefined, { sensitivity: 'base' }).compare
   return [...contacts].sort((a, b) => {
     const ka = keys(a)
     const kb = keys(b)
@@ -523,7 +534,7 @@ function ContactForm({
                 )}
               </div>
             ))}
-            <button type="button" onClick={() => setPhones([...phones, { type: 'cell', value: '' }])} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={() => setPhones([...phones, { type: 'cell', value: '' }])} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add phone
             </button>
           </fieldset>
@@ -542,7 +553,7 @@ function ContactForm({
                 )}
               </div>
             ))}
-            <button type="button" onClick={() => setEmails([...emails, { type: 'home', value: '' }])} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={() => setEmails([...emails, { type: 'home', value: '' }])} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add email
             </button>
           </fieldset>
@@ -569,7 +580,7 @@ function ContactForm({
                 </div>
               </div>
             ))}
-            <button type="button" onClick={() => setAddresses([...addresses, { type: 'home', street: '', city: '', state: '', postalCode: '', country: '' }])} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={() => setAddresses([...addresses, { type: 'home', street: '', city: '', state: '', postalCode: '', country: '' }])} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add address
             </button>
           </fieldset>
@@ -674,6 +685,60 @@ function DetailSection({
       </div>
       <div className="space-y-1.5">{children}</div>
     </div>
+  )
+}
+
+function ContactLinkedNotes({ contactId }: { contactId: string }) {
+  const t = useTranslations('NoteContactLinks')
+  const notesT = useTranslations('Notes')
+  const locale = useLocale()
+  const dateFormat = usePreferencesStore((state) => state.dateFormat)
+  const rows = useLinkedNotes(contactId)
+  const notebooks = useNotebookStore((state) => state.lists)
+  const isError = useNoteContactLinkStore((state) => state.status === 'error')
+  const refresh = useNoteContactLinkStore((state) => state.refresh)
+  const visibleNotebookIds = useMemo(() => new Set(notebooks.filter((notebook) => notebook.visible).map((notebook) => notebook.id)), [notebooks])
+  const visibleRows = rows.filter((row) => visibleNotebookIds.has(row.collectionId)).sort((a, b) => {
+    if (!a.item || !b.item) return Number(!a.item) - Number(!b.item) || a.id.localeCompare(b.id)
+    const aTime = a.item.updated_at.getTime()
+    const bTime = b.item.updated_at.getTime()
+    const aDate = Number.isFinite(aTime) ? aTime : -Infinity
+    const bDate = Number.isFinite(bTime) ? bTime : -Infinity
+    return bDate - aDate || a.id.localeCompare(b.id)
+  })
+  if (!visibleRows.length && !isError) return null
+
+  return (
+    <DetailSection icon={<StickyNote className="h-4 w-4" aria-hidden="true" />} title={t('linkedNotes')}>
+      {visibleRows.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5" aria-label={t('linkedNotes')}>
+          {visibleRows.map((row) => {
+            if (!row.item) return <UnavailableNoteContactLinkRow key={row.linkKey} item="notes" linkKey={row.linkKey} />
+            const date = row.item.updated_at
+            const edited = Number.isFinite(date.getTime()) ? {
+              iso: date.toISOString(),
+              label: t('editedDate', { date: formatDate(date, dateFormat, { year: 'numeric', month: 'short', day: 'numeric' }, locale) }),
+            } : undefined
+            return (
+              <NoteContactLinkRow
+                key={row.id}
+                noteId={row.id}
+                contactId={contactId}
+                item="notes"
+                label={row.item.title.trim() || notesT('untitled')}
+                edited={edited}
+              />
+            )
+          })}
+        </ul>
+      )}
+      {isError && (
+        <div className="flex items-center gap-2 text-sm">
+          <span role="status">{t('loadFailed')}</span>
+          <button type="button" className="touch-target rounded-lg px-2 text-[rgb(var(--primary-text))] underline focus-visible:ring-2" onClick={() => void refresh()}>{t('reloadLinks')}</button>
+        </div>
+      )}
+    </DetailSection>
   )
 }
 
@@ -874,6 +939,7 @@ function ContactDetail({
   const [editing, setEditing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const t = useTranslations('Labels')
+  const notesEnabled = useNotesEnabled()
   // This detail owns its late results only while it is mounted for this contact.
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -1038,7 +1104,7 @@ function ContactDetail({
           <button
             type="button"
             onClick={onBack}
-            className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-emerald-300 md:hidden"
+            className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-[rgb(var(--accent-link-hover))] md:hidden"
           >
             <ArrowLeft className="h-4 w-4" />
             Back
@@ -1164,6 +1230,7 @@ function ContactDetail({
               )}
             </DetailSection>
           )}
+          {notesEnabled && <ContactLinkedNotes contactId={contact.id} />}
           {contact.categories && contact.categories.length > 0 && (
             <DetailSection icon={<Tag className="h-4 w-4" />} title={t('sectionTitle')}>
               <LabelChips labels={contact.categories} />
@@ -1195,7 +1262,7 @@ function ContactDetail({
         <button
           type="button"
           onClick={onBack}
-          className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-emerald-300 md:hidden"
+          className="flex items-center gap-1 px-1 py-2 text-sm text-emerald-400 hover:text-[rgb(var(--accent-link-hover))] md:hidden"
         >
           <ArrowLeft className="h-4 w-4" />
           Back
@@ -1205,7 +1272,7 @@ function ContactDetail({
           <button
             type="button"
             onClick={() => setEditing(false)}
-            className="rounded-md px-3 py-1 text-xs font-medium text-emerald-400 hover:text-emerald-300 border border-emerald-500/30"
+            className="rounded-md px-3 py-1 text-xs font-medium text-emerald-400 hover:text-[rgb(var(--accent-link-hover))] border border-emerald-500/30"
           >
             Done
           </button>
@@ -1264,7 +1331,7 @@ function ContactDetail({
             </div>
           ))}
           {canWrite && (
-            <button type="button" onClick={handleAddPhone} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={handleAddPhone} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add phone
             </button>
           )}
@@ -1284,7 +1351,7 @@ function ContactDetail({
             </div>
           ))}
           {canWrite && (
-            <button type="button" onClick={handleAddEmail} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={handleAddEmail} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add email
             </button>
           )}
@@ -1314,7 +1381,7 @@ function ContactDetail({
             </div>
           ))}
           {canWrite && (
-            <button type="button" onClick={handleAddAddress} className="text-xs text-emerald-400 hover:text-emerald-300">
+            <button type="button" onClick={handleAddAddress} className="text-xs text-emerald-400 hover:text-[rgb(var(--accent-link-hover))]">
               + Add address
             </button>
           )}
@@ -1376,13 +1443,20 @@ function ContactSkeleton() {
 // ── Page ──
 
 export default function ContactsPage() {
+  const fingerprint = useEtebaseStore((state) => state.accountFingerprint)
+  return <ContactsPageBody key={fingerprint} fingerprint={fingerprint} />
+}
+
+function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
   const t = useTranslations('Collections')
+  const linksT = useTranslations('NoteContactLinks')
   const canWriteAccount = useAuthStore((s) => s.canWrite())
   // A new contact needs an address book the account may write to.
   const hasWritableList = useContactListStore((s) => s.lists.some(canWriteCollection))
   const canWrite = canWriteAccount && hasWritableList
   const contacts = useContactStore((s) => s.contacts)
-  const isLoading = useDomainInitializing('contacts') && contacts.length === 0
+  const initializing = useDomainInitializing('contacts')
+  const isLoading = initializing && contacts.length === 0
   // The total shows only once this account's loaded server contacts reached the store,
   // never while loading or after a failed load.
   const contactCountKnown = useDomainSnapshotStore((s) => isSnapshotApplied(s.appliedEpoch, 'contacts'))
@@ -1391,11 +1465,21 @@ export default function ContactsPage() {
   const contactLists = useContactListStore((s) => s.lists)
   const setContactFavorite = useContactStore((s) => s.setContactFavorite)
   const canWriteContact = useContactStore((s) => s.canWriteContact)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [newFormEpoch, setNewFormEpoch] = useState<number | null>(null)
   const openNewForm = () => setNewFormEpoch(getAccountEpoch())
   const [collectionSheetOpen, setCollectionSheetOpen] = useState(false)
   const [contactView, setContactView] = useState<'all' | 'favorites'>('all')
+  // Experimental map (#50). An open map belongs to the account and setting it was opened under:
+  // any change of either closes it during render, so a stale map is never painted.
+  const mapMode = useContactsMapMode()
+  const mapViewKey = `${fingerprint ?? ''}:${mapMode !== 'off'}`
+  const [mapOpen, setMapOpen] = useState(false)
+  const [mapOpenedUnder, setMapOpenedUnder] = useState(mapViewKey)
+  if (mapOpenedUnder !== mapViewKey) {
+    setMapOpenedUnder(mapViewKey)
+    setMapOpen(false)
+  }
+  const showMap = mapOpen && mapMode !== 'off' && mapOpenedUnder === mapViewKey
 
   // Filter contacts by visible lists
   const visibleListIds = useMemo(() => new Set(contactLists.filter(l => l.visible).map(l => l.id)), [contactLists])
@@ -1403,6 +1487,8 @@ export default function ContactsPage() {
     () => contacts.filter((c) => visibleListIds.has(c.listId ?? 'default')),
     [contacts, visibleListIds],
   )
+  const showUnavailableContact = useCallback(() => showErrorToast(linksT('openContactFailed')), [linksT])
+  const [selectedId, setSelectedId] = useLinkedItemSelection('contacts', fingerprint, listFilteredContacts, initializing, showUnavailableContact)
   const viewFilteredContacts = useMemo(
     () => contactView === 'favorites' ? listFilteredContacts.filter((contact) => contact.favorite === true) : listFilteredContacts,
     [contactView, listFilteredContacts],
@@ -1481,6 +1567,21 @@ export default function ContactsPage() {
           </button>
         ))}
       </div>
+      {mapMode !== 'off' && (
+        <div className="inline-flex w-fit rounded-lg bg-[rgb(var(--surface))] p-1" role="group" aria-label="Contact display">
+          {([false, true] as const).map((map) => (
+            <button
+              key={map ? 'map' : 'list'}
+              type="button"
+              aria-pressed={showMap === map}
+              onClick={() => setMapOpen(map)}
+              className={`min-h-11 rounded-md px-3 text-sm ${showMap === map ? 'bg-emerald-700 text-white' : 'text-[rgb(var(--muted))]'}`}
+            >
+              {map ? 'Map' : 'List'}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* New Contact Form */}
       {newFormEpoch === getAccountEpoch() && (
@@ -1510,8 +1611,20 @@ export default function ContactsPage() {
         <SearchEmptyState query={searchQuery} />
       ) : (
         <div className="flex flex-1 gap-4 overflow-hidden">
-          {/* Contact list */}
+          {showMap ? (
+            // The map takes the list's place only; an open contact detail beside it stays mounted.
+            <div
+              key="map"
+              className={selectedContact
+                ? 'hidden flex-1 overflow-y-auto md:block md:max-w-xs md:flex-none md:border-r md:border-[rgb(var(--border))] md:pr-4 xl:max-w-sm'
+                : 'flex-1 overflow-y-auto'}
+            >
+              <ContactsMap key={`${fingerprint ?? ''}:${mapMode}`} contacts={filtered} showCities={mapMode === 'cities'} />
+            </div>
+          ) : (
+          /* Contact list */
           <div
+            key="list"
             className={`flex-1 overflow-y-auto space-y-0.5 md:max-w-xs xl:max-w-sm md:flex-none md:border-r md:border-[rgb(var(--border))] md:pr-4 ${
               selectedContact ? 'hidden md:block' : ''
             }`}
@@ -1527,6 +1640,7 @@ export default function ContactsPage() {
               />
             ))}
           </div>
+          )}
 
           {/* Detail panel */}
           {selectedContact ? (
@@ -1539,7 +1653,7 @@ export default function ContactsPage() {
                 onDeleted={(id) => setSelectedId((current) => (current === id ? null : current))}
               />
             </div>
-          ) : (
+          ) : showMap ? null : (
             <div className="hidden flex-1 md:flex">
               <ContactDetailEmptyState />
             </div>

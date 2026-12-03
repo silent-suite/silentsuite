@@ -1,0 +1,23 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//example.invalid//Synthetic CalDAV Fixtures//EN
+X-EXAMPLE-CALENDAR-STATE:retained
+BEGIN:VEVENT
+UID:scheduling-event@example.invalid
+DTSTAMP:20260301T120000Z
+DTSTART:20260325T150000Z
+DTEND:20260325T153000Z
+SEQUENCE:2
+SUMMARY:Workshop planning
+DESCRIPTION:Bring a draft agenda and a list of open questions for the team
+  to review before the workshop.
+ORGANIZER;CN=Alex Organizer:mailto:organizer@example.invalid
+ATTENDEE;CN=Robin Guest;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:
+ mailto:guest@example.invalid
+X-EXAMPLE-EVENT-STATE;X-EXAMPLE-SOURCE="team,calendar":retained
+BEGIN:VALARM
+ACTION:AUDIO
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT
+END:VCALENDAR

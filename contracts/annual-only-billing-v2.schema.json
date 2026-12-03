@@ -33,17 +33,17 @@
     "OfferRequest": {
       "type": "object", "additionalProperties": false,
       "required": ["contractVersion", "email", "requestId"],
-      "properties": { "contractVersion": { "const": 2 }, "email": { "$ref": "#/$defs/Email" }, "requestId": { "$ref": "#/$defs/Uuid" } }
+      "properties": { "emailOwnershipToken": { "type": "string", "minLength": 1, "maxLength": 4096 }, "contractVersion": { "const": 2 }, "email": { "$ref": "#/$defs/Email" }, "requestId": { "$ref": "#/$defs/Uuid" } }
     },
     "OfferResponse": {
       "type": "object", "additionalProperties": false,
       "required": ["contractVersion", "requestId", "offer"],
-      "properties": { "contractVersion": { "const": 2 }, "requestId": { "$ref": "#/$defs/Uuid" }, "offer": { "$ref": "#/$defs/Offer" } }
+      "properties": { "referralDays": { "enum": [0, 30] }, "contractVersion": { "const": 2 }, "requestId": { "$ref": "#/$defs/Uuid" }, "offer": { "$ref": "#/$defs/Offer" } }
     },
     "OfferPreviewResponse": {
       "type": "object", "additionalProperties": false,
       "required": ["contractVersion", "requestId", "offer", "accountTermsProfile", "accountDisclosures"],
-      "properties": {
+      "properties": { "referralDays": { "enum": [0, 30] },
         "contractVersion": { "const": 2 }, "requestId": { "$ref": "#/$defs/Uuid" }, "offer": { "$ref": "#/$defs/Offer" },
         "accountTermsProfile": { "const": "account_confirmation_rules_v1" },
         "accountDisclosures": { "type": "object", "additionalProperties": false, "required": ["stripe"], "properties": { "stripe": { "$ref": "#/$defs/Disclosure" }, "btcpay": { "$ref": "#/$defs/Disclosure" } } }
@@ -52,7 +52,7 @@
     "EmailProofRequest": {
       "type": "object", "additionalProperties": false,
       "required": ["contractVersion", "email", "requestId"],
-      "properties": { "contractVersion": { "const": 2 }, "email": { "$ref": "#/$defs/Email" }, "requestId": { "$ref": "#/$defs/Uuid" } }
+      "properties": { "referralCode": { "type": "string", "pattern": "^[A-Z2-7]{16}$", "maxLength": 16 }, "contractVersion": { "const": 2 }, "email": { "$ref": "#/$defs/Email" }, "requestId": { "$ref": "#/$defs/Uuid" } }
     },
     "EmailProofConsume": {
       "type": "object", "additionalProperties": false,
@@ -62,7 +62,7 @@
     "EmailProofResponse": {
       "type": "object", "additionalProperties": false,
       "required": ["contractVersion", "emailOwnershipToken", "expiresAt"],
-      "properties": { "contractVersion": { "const": 2 }, "emailOwnershipToken": { "type": "string", "minLength": 1 }, "expiresAt": { "$ref": "#/$defs/Timestamp" } }
+      "properties": { "referralDays": { "enum": [0, 30] }, "contractVersion": { "const": 2 }, "emailOwnershipToken": { "type": "string", "minLength": 1 }, "expiresAt": { "$ref": "#/$defs/Timestamp" } }
     },
     "ActivateRequest": {
       "type": "object", "additionalProperties": false,
@@ -95,7 +95,7 @@
     "ActivateResponse": {
       "type": "object", "additionalProperties": false,
       "required": ["contractVersion", "checkoutIntentToken", "expiresAt", "disclosure"],
-      "properties": { "contractVersion": { "const": 2 }, "checkoutIntentToken": { "type": "string", "minLength": 1 }, "expiresAt": { "$ref": "#/$defs/Timestamp" }, "disclosure": { "$ref": "#/$defs/Disclosure" } }
+      "properties": { "referralDays": { "enum": [0, 30] }, "referralEntitlementEndsAt": { "$ref": "#/$defs/Timestamp" }, "contractVersion": { "const": 2 }, "checkoutIntentToken": { "type": "string", "minLength": 1 }, "expiresAt": { "$ref": "#/$defs/Timestamp" }, "disclosure": { "$ref": "#/$defs/Disclosure" } }
     },
     "ProvisionRequest": {
       "type": "object", "additionalProperties": false,
@@ -122,13 +122,13 @@
     "AuthenticatedBtcpayFlowResponse": { "type": "object", "additionalProperties": false, "required": ["contractVersion", "kind", "authorityId", "checkoutUrl", "invoiceId", "invoiceLookupToken"], "properties": { "contractVersion": { "const": 2 }, "kind": { "const": "btcpay" }, "authorityId": { "$ref": "#/$defs/Uuid" }, "checkoutUrl": { "type": "string", "format": "uri", "pattern": "^https://" }, "invoiceId": { "type": "string", "minLength": 1 }, "invoiceLookupToken": { "type": "string", "minLength": 1 } } },
     "AuthenticatedFlowResumeRequest": { "type": "object", "additionalProperties": false, "required": ["contractVersion", "authorityId"], "properties": { "contractVersion": { "const": 2 }, "authorityId": { "$ref": "#/$defs/Uuid" } } },
     "AuthenticatedFlowResumeResponse": { "oneOf": [
-      { "type": "object", "additionalProperties": false, "required": ["contractVersion", "kind", "authorityId", "clientSecret", "disclosure"], "properties": { "contractVersion": { "const": 2 }, "kind": { "const": "stripe" }, "authorityId": { "$ref": "#/$defs/Uuid" }, "clientSecret": { "type": "string", "minLength": 1 }, "disclosure": { "$ref": "#/$defs/Disclosure" } } },
-      { "type": "object", "additionalProperties": false, "required": ["contractVersion", "kind", "authorityId", "checkoutUrl", "invoiceId", "invoiceLookupToken", "disclosure"], "properties": { "contractVersion": { "const": 2 }, "kind": { "const": "btcpay" }, "authorityId": { "$ref": "#/$defs/Uuid" }, "checkoutUrl": { "type": "string", "format": "uri", "pattern": "^https://" }, "invoiceId": { "type": "string", "minLength": 1 }, "invoiceLookupToken": { "type": "string", "minLength": 1 }, "disclosure": { "$ref": "#/$defs/Disclosure" } } }
+      { "type": "object", "additionalProperties": false, "required": ["contractVersion", "kind", "authorityId", "clientSecret", "disclosure"], "properties": { "contractVersion": { "const": 2 }, "kind": { "const": "stripe" }, "authorityId": { "$ref": "#/$defs/Uuid" }, "clientSecret": { "type": "string", "minLength": 1 }, "disclosure": { "$ref": "#/$defs/Disclosure" }, "referralDays": { "enum": [30] }, "referralEntitlementEndsAt": { "$ref": "#/$defs/Timestamp" } } },
+      { "type": "object", "additionalProperties": false, "required": ["contractVersion", "kind", "authorityId", "checkoutUrl", "invoiceId", "invoiceLookupToken", "disclosure"], "properties": { "contractVersion": { "const": 2 }, "kind": { "const": "btcpay" }, "authorityId": { "$ref": "#/$defs/Uuid" }, "checkoutUrl": { "type": "string", "format": "uri", "pattern": "^https://" }, "invoiceId": { "type": "string", "minLength": 1 }, "invoiceLookupToken": { "type": "string", "minLength": 1 }, "disclosure": { "$ref": "#/$defs/Disclosure" }, "referralDays": { "enum": [30] }, "referralEntitlementEndsAt": { "$ref": "#/$defs/Timestamp" } } }
     ] },
     "Problem": { "type": "object", "additionalProperties": false, "required": ["type", "title", "status", "detail", "instance"], "properties": { "type": { "type": "string", "format": "uri" }, "title": { "type": "string" }, "status": { "type": "integer" }, "detail": { "type": "string" }, "instance": { "type": "string" } } },
     "PaymentSessionRecoveryRequest": { "type": "object", "additionalProperties": false, "required": ["contractVersion", "email", "requestKey", "recoverySecret"], "properties": { "contractVersion": { "const": 2 }, "email": { "$ref": "#/$defs/Email" }, "requestKey": { "$ref": "#/$defs/Uuid" }, "recoverySecret": { "type": "string", "minLength": 43, "maxLength": 128 }, "switchingProfile": { "const": "v1" } } },
     "PaymentSessionCancelRequest": {"type":"object","additionalProperties":false,"required":["contractVersion","email","requestKey","recoverySecret"],"properties":{"contractVersion":{"const":2},"email":{"$ref":"#/$defs/Email"},"requestKey":{"$ref":"#/$defs/Uuid"},"recoverySecret":{"type":"string","minLength":43,"maxLength":128},"switchingProfile":{"const":"v1"},"confirmNoBitcoinSent":{"type":"boolean"}}},
-    "PaymentSessionRecoveryResponse": {"type":"object","additionalProperties":false,"required":["contractVersion","state","flow"],"properties":{"contractVersion":{"const":2},"state":{"enum":["open","confirmed","closed","released"]},"flow":{"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,"required":["provider","status"],"properties":{"provider":{"enum":["stripe","btcpay"]},"status":{"type":"string"}}}]},"release":{"type":"object","additionalProperties":false,"required":["requestKey","provider","providerObjectId"],"properties":{"requestKey":{"$ref":"#/$defs/Uuid"},"provider":{"enum":["stripe","btcpay"]},"providerObjectId":{"type":["string","null"],"minLength":1}}},"continuation":{"type":"object","additionalProperties":false,"required":["requestKey","provider","providerObjectId","disclosure"],"properties":{"requestKey":{"$ref":"#/$defs/Uuid"},"provider":{"enum":["stripe","btcpay"]},"providerObjectId":{"type":"string","minLength":1},"disclosure":{"$ref":"#/$defs/Disclosure"},"clientSecret":{"type":"string","minLength":1},"checkoutUrl":{"$ref":"#/$defs/HttpUrl"}},"oneOf":[{"required":["clientSecret"],"properties":{"provider":{"const":"stripe"}}},{"required":["checkoutUrl"],"properties":{"provider":{"const":"btcpay"}}}]}},"allOf":[{"if":{"properties":{"state":{"const":"released"}}},"then":{"required":["release"],"not":{"required":["continuation"]}},"else":{"not":{"required":["release"]}}},{"if":{"required":["continuation"]},"then":{"properties":{"state":{"const":"open"}}}}]},
+    "PaymentSessionRecoveryResponse": {"type":"object","additionalProperties":false,"required":["contractVersion","state","flow"],"properties":{"contractVersion":{"const":2},"state":{"enum":["open","confirmed","closed","released"]},"flow":{"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,"required":["provider","status"],"properties":{"provider":{"enum":["stripe","btcpay"]},"status":{"type":"string"}}}]},"release":{"type":"object","additionalProperties":false,"required":["requestKey","provider","providerObjectId"],"properties":{"requestKey":{"$ref":"#/$defs/Uuid"},"provider":{"enum":["stripe","btcpay"]},"providerObjectId":{"type":["string","null"],"minLength":1}}},"continuation":{"type":"object","additionalProperties":false,"required":["requestKey","provider","providerObjectId","disclosure"],"properties":{"requestKey":{"$ref":"#/$defs/Uuid"},"provider":{"enum":["stripe","btcpay"]},"providerObjectId":{"type":"string","minLength":1},"disclosure":{"$ref":"#/$defs/Disclosure"},"referralDays":{"enum":[0,30]},"referralEntitlementEndsAt":{"$ref":"#/$defs/Timestamp"},"clientSecret":{"type":"string","minLength":1},"checkoutUrl":{"$ref":"#/$defs/HttpUrl"}},"oneOf":[{"required":["clientSecret"],"properties":{"provider":{"const":"stripe"}}},{"required":["checkoutUrl"],"properties":{"provider":{"const":"btcpay"}}}]}},"allOf":[{"if":{"properties":{"state":{"const":"released"}}},"then":{"required":["release"],"not":{"required":["continuation"]}},"else":{"not":{"required":["release"]}}},{"if":{"required":["continuation"]},"then":{"properties":{"state":{"const":"open"}}}}]},
     "Paths": { "type": "object", "additionalProperties": false, "required": ["emailProofRequest", "emailProofConsume", "anonymousOffer", "anonymousActivate", "authenticatedOffer", "authenticatedActivate", "provision", "paymentSession", "finalize", "authenticatedPaymentFlow", "paymentSessionCurrent", "paymentSessionReconcile", "paymentSessionCancel"], "properties": { "emailProofRequest": { "const": "/auth/signup-email-verifications/v2" }, "emailProofConsume": { "const": "/auth/signup-email-verifications/v2/consume" }, "anonymousOffer": { "const": "/auth/offers/v2" }, "anonymousActivate": { "const": "/auth/offers/v2/activate" }, "authenticatedOffer": { "const": "/subscription/offers/v2" }, "authenticatedActivate": { "const": "/subscription/offers/v2/activate" }, "provision": { "const": "/auth/provision/v2" }, "paymentSession": { "const": "/auth/signup/payment-session/v2" }, "finalize": { "const": "/auth/signup/finalize-payment/v2" }, "authenticatedPaymentFlow": { "const": "/subscription/payment-flows/v2" }, "authenticatedPaymentFlowResume": { "const": "/subscription/payment-flows/v2/resume" }, "paymentSessionCurrent": { "const": "/auth/signup/payment-session/v2/current" }, "paymentSessionReconcile": { "const": "/auth/signup/payment-session/v2/reconcile" }, "paymentSessionCancel": { "const": "/auth/signup/payment-session/v2/cancel" } } }
   }
 }

@@ -131,12 +131,11 @@ class BirthdayChildContactSyncRuntimeTest {
                 ContentResolver.getIsSyncable(main, App.addressBooksAuthority))
             AccountSettings.setUserData(manager, main, URI(fake.baseUrl), username)
             check(AccountSettings.writeVerified(manager, main, AccountSettings.KEY_CREATION_ID, generation))
-            // The experimental Birthdays calendar is a per-account opt-in, off by default.
-            check(AccountSettings.writeBirthdaysEnabled(manager, main, true))
             AccountSettings(context, main).etebaseSession = session
             assertEquals("the main account's stored username is the SDK user", username, AccountSettings(context, main).username())
 
-            // The local cache, as a collection listing fills it, and the real child address book.
+            // The local cache, as a collection listing fills it, and the real child address book. The listing also
+            // publishes the Admin calendar with the active marker, which is what turns Birthdays on for this account.
             val settings = AccountSettings(context, main)
             HttpClient.Builder(context, settings).setForeground(false).build().use {
                 CollectionListRefresh.run(context, main, settings, it.okHttpClient, forceRefresh = true, creationId = generation)

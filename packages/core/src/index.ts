@@ -22,6 +22,7 @@ export {
   COLLECTION_TYPE_NOTES,
   COLLECTION_TYPE_PREFERENCES,
   COLLECTION_TYPE_LABEL_INDEX,
+  COLLECTION_TYPE_NOTE_CONTACT_LINKS,
 } from './etebase/constants.js';
 export type { CollectionType } from './etebase/constants.js';
 
@@ -82,7 +83,7 @@ export type {
 } from './etebase/sharing.js';
 
 // Sync engine
-export { SyncEngine } from './etebase/sync.js';
+export { SyncEngine, SyncPageDeferred, type SyncPageConsumer } from './etebase/sync.js';
 export type { StokenAdvanceEvent } from './etebase/sync.js';
 
 // Calendar event model
@@ -124,6 +125,10 @@ export {
   deserializeNote,
 } from './models/note.js';
 export type { Note } from './models/note.js';
+
+export { noteContactPairKey } from './models/note-contact-link.js';
+export type { NoteContactPair, NoteContactRef } from './models/note-contact-link.js';
+export { createNoteContactLinkTransport } from './etebase/note-contact-links.js';
 
 // Model types
 export type { DateRange, Priority, SortOrder } from './models/types.js';
@@ -238,3 +243,8 @@ export type {
 } from './birthdays/birthday-calendar.js';
 
 export { WINDOWS_TO_IANA } from './utils/windows-zones.js';
+
+export { EXTERNAL_CALDAV_TYPE, decodeUnfoldedCalendar, readReplicaRecord } from './etebase/external-caldav-wire.js';
+export type { ReplicaRecord, TemporalValue } from './etebase/external-caldav-wire.js';
+export { readReplicaCalendar, projectReplicaEvent, prepareReplicaIntent, reviewReplicaOperation, projectPendingUpdate, operationFrame } from './etebase/external-caldav-client.js';
+export type { ReplicaEvent, ReplicaOperation, ReplicaSnapshot } from './etebase/external-caldav-client.js';

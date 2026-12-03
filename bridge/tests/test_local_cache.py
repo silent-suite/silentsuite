@@ -632,9 +632,9 @@ class TestSyncLogic:
         mock_account.get_collection_manager.return_value = mock_col_mgr
 
         # Setup mock col for cache_load
-        mock_col = MagicMock()
-        mock_col.deleted = False
+        mock_col = MagicMock(deleted=False, stoken="collection-token")
         mock_col_mgr.cache_load.return_value = mock_col
+        mock_col_mgr.cache_save.return_value = b"uploaded-collection"
 
         with patch("silentsuite_bridge.local_cache.Etebase._init_db"):
             etebase = Etebase.__new__(Etebase)
@@ -653,6 +653,7 @@ class TestSyncLogic:
                 uid="dirty-col",
                 eb_col=b"\x00" * 8,
                 dirty=True,
+                new=True,
             )
 
             etebase.push_collection_list()
@@ -667,7 +668,8 @@ class TestSyncLogic:
         MockAccount.restore.return_value = mock_account
         mock_col_mgr = MagicMock()
         mock_account.get_collection_manager.return_value = mock_col_mgr
-        mock_col_mgr.cache_load.return_value = MagicMock(deleted=False)
+        mock_col_mgr.cache_load.return_value = MagicMock(deleted=False, stoken="collection-token")
+        mock_col_mgr.cache_save.return_value = b"uploaded-collection"
 
         with patch("silentsuite_bridge.local_cache.Etebase._init_db"):
             etebase = Etebase.__new__(Etebase)
@@ -709,7 +711,8 @@ class TestSyncLogic:
         MockAccount.restore.return_value = mock_account
         mock_col_mgr = MagicMock()
         mock_account.get_collection_manager.return_value = mock_col_mgr
-        mock_col_mgr.cache_load.return_value = MagicMock(deleted=False)
+        mock_col_mgr.cache_load.return_value = MagicMock(deleted=False, stoken="collection-token")
+        mock_col_mgr.cache_save.return_value = b"uploaded-collection"
         guard = MagicMock()
         guard.__enter__.return_value = False
         guard.__exit__.return_value = False
@@ -758,24 +761,6 @@ class TestSyncLogic:
             CollectionEntity.dirty | CollectionEntity.new
         ))
         assert len(dirty) == 1
-
-    def test_push_collection_list_code_clears_new_flag(self, mem_db, user):
-        """Verify push_collection_list clears both dirty AND new flags.
-
-        We test the save logic directly because push_collection_list
-        re-enters the db proxy context which complicates in-memory DB tests.
-        The key assertion: the code path sets collection.new = False.
-        """
-        import inspect
-
-        from silentsuite_bridge.local_cache import Etebase
-
-        source = inspect.getsource(Etebase.push_collection_list)
-        # The compare-and-swap must clear both flags only if the row is unchanged.
-        assert "new=False" in source and "dirty=False" in source, (
-            "push_collection_list must atomically clear both flags after upload"
-        )
-        assert "CollectionEntity.update(dirty=False, new=False)" in source
 
     @patch("silentsuite_bridge.local_cache.Account")
     @patch("silentsuite_bridge.local_cache.Client")
@@ -1057,6 +1042,8 @@ def test_same_cache_path_reuses_one_database_proxy_object(tmp_path):
     first.username = "first@example.com"
     first._init_db(str(db_path))
     first_database = first._database
+    with first_database.connection_context():
+        assert {"externaldavalias", "externaldavsubmission", "externaldavtoken"} <= set(first_database.get_tables())
 
     second = Etebase.__new__(Etebase)
     second.username = "second@example.com"
@@ -1309,11 +1296,12 @@ def test_v1_cache_is_migrated_additively_without_bumping_legacy_version(tmp_path
         [LegacyConfig, LegacyUser, LegacyCollection, LegacyItem, LegacyHref]
     )
     LegacyConfig.create(db_version=1)
-    legacy_user = LegacyUser.create(username="legacy@example.com")
+    legacy_user = LegacyUser.create(username="legacy@example.com", stoken="native-only-cursor")
     legacy_collection = LegacyCollection.create(
         local_user=legacy_user,
         uid="contacts",
         eb_col=b"legacy-collection",
+        local_stoken="contacts-cursor",
     )
     legacy_item = LegacyItem.create(
         collection=legacy_collection,
@@ -1329,19 +1317,29 @@ def test_v1_cache_is_migrated_additively_without_bumping_legacy_version(tmp_path
 
     migrated_collection = CollectionEntity.get(uid="contacts")
     migrated_item = ItemEntity.get(uid="contact-1")
+    assert etebase.user.stoken is None
+    assert migrated_collection.local_stoken == "contacts-cursor"
+    assert migrated_collection.eb_col == b"legacy-collection"
+    assert migrated_item.eb_item == b"legacy-item"
     assert migrated_collection.dav_revision == 0
     assert migrated_item.remote_uid is None
     assert HrefMapper.get_by_id(migrated_item.id).href == "contact-1.vcf"
     assert models.Config.get().db_version == 1
     assert {
         migration.name for migration in models.SchemaMigration.select()
-    } == {"dav-revision-v1", "dav-revision-chain-v3"}
-    assert "davrevision" in etebase._database.get_tables()
+    } == {"dav-revision-v1", "dav-revision-chain-v3", "external-calendar-list-v1"}
+    assert {"davrevision", "externaldavalias", "externaldavsubmission", "externaldavtoken"} <= set(
+        etebase._database.get_tables()
+    )
     unresolved_columns = {
         column.name
         for column in etebase._database.get_columns("davunresolveditem")
     }
     assert {"reason", "local_item_id"} <= unresolved_columns
+    User.update(stoken="expanded-list-cursor").where(User.id == etebase.user.id).execute()
+    etebase._database.close()
+    etebase._init_db(str(cache_path))
+    assert etebase.user.stoken == "expanded-list-cursor"
 
 
 def test_revision_ledger_activation_rolls_back_marker_when_token_deletion_fails(
