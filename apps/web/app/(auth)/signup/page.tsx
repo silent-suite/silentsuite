@@ -298,7 +298,7 @@ function PasswordStrength({ password }: { password: string }) {
                   ? 'bg-red-500'
                   : metCount === 3
                     ? 'bg-yellow-500'
-                    : 'bg-[rgb(var(--primary))]'
+                    : 'bg-[rgb(var(--success))]'
                 : 'bg-[rgb(var(--border))]'
             }`}
           />
@@ -309,7 +309,7 @@ function PasswordStrength({ password }: { password: string }) {
           <li
             key={check.label}
             className={`flex items-center gap-1.5 text-xs ${
-              check.met ? 'text-[rgb(var(--primary-text))]' : 'text-[rgb(var(--muted))]'
+              check.met ? 'text-[rgb(var(--success-text))]' : 'text-[rgb(var(--muted))]'
             }`}
           >
             {check.met ? (
@@ -771,7 +771,7 @@ function CryptoPaymentPanel({
         </>
       ) : status === 'settled' ? (
         <div className="space-y-4 text-center">
-          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-emerald-700 dark:text-emerald-300">
+          <div className="rounded-lg border border-success-500/30 bg-success-500/10 p-4 text-sm text-success-700 dark:text-success-300">
             Payment confirmed for your {annualOfferPlanLabel(annualOffer)}. Account and vault setup still need to finish.
           </div>
         </div>

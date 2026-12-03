@@ -57,3 +57,57 @@ describe('deleteCollection access', () => {
     expect(coreMock.deleteCollection).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('whole-collection actions refuse a Birthdays calendar (active or retired)', () => {
+  beforeEach(async () => {
+    coreMock.deleteCollection.mockReset().mockResolvedValue(undefined)
+    toastMock.showErrorToast.mockReset()
+    const { getAccountEpoch } = await import('@/app/lib/account-epoch')
+    const { useBirthdayMarkerStore } = await import('@/app/lib/birthday-calendar/markers')
+    useEtebaseStore.setState({
+      account: {},
+      accountFingerprint: 'fp-a',
+      collections: {
+        calendar: [collection('bday-1', 1), collection('bday-old', 1), collection('cal-named', 1), collection('cal-own', 1)],
+        tasks: [], contacts: [], notes: [],
+      },
+      domainLoadState: { calendar: 'loaded', tasks: 'loaded', contacts: 'loaded', notes: 'loaded' },
+      itemCache: new Map(),
+      itemCollectionMap: new Map(),
+    } as any)
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: ['bday-1'], retiredIds: ['bday-old'] } })
+  })
+
+  it.each(['bday-1', 'bday-old'])('refuses deleting or clearing %s and sends nothing', async (uid) => {
+    await expect(useEtebaseStore.getState().deleteCollection('calendar', uid)).resolves.toBe(false)
+    await expect(useEtebaseStore.getState().deleteItemsInCollection('calendar', uid)).resolves.toBe(0)
+    expect(coreMock.deleteCollection).not.toHaveBeenCalled()
+    expect(toastMock.showErrorToast).toHaveBeenCalledWith(expect.stringMatching(/Birthdays calendar is managed in Settings/))
+    expect(useEtebaseStore.getState().collections.calendar.map((c: any) => c.uid)).toContain(uid)
+  })
+
+  it.each([
+    ['default', 'active'],
+    ['all', 'active'],
+    ['default', 'retired'],
+    ['all', 'retired'],
+  ])('refuses the %s alias when it resolves to the %s Birthdays calendar', async (alias, state) => {
+    const calendars = useEtebaseStore.getState().collections.calendar as any[]
+    const first = state === 'active' ? 'bday-1' : 'bday-old'
+    useEtebaseStore.setState({
+      collections: { ...useEtebaseStore.getState().collections, calendar: [...calendars.filter((c) => c.uid === first), ...calendars.filter((c) => c.uid !== first)] },
+      itemCache: new Map([['item-1', { delete: vi.fn() }]]),
+      itemCollectionMap: new Map([['item-1', first]]),
+    } as any)
+    await expect(useEtebaseStore.getState().deleteCollection('calendar', alias)).resolves.toBe(false)
+    await expect(useEtebaseStore.getState().deleteItemsInCollection('calendar', alias)).resolves.toBe(0)
+    expect(coreMock.deleteCollection).not.toHaveBeenCalled()
+    expect(toastMock.showErrorToast).toHaveBeenCalledWith(expect.stringMatching(/Birthdays calendar is managed in Settings/))
+    expect(useEtebaseStore.getState().itemCollectionMap.get('item-1')).toBe(first)
+  })
+
+  it('still deletes an ordinary calendar named "Birthdays"', async () => {
+    await expect(useEtebaseStore.getState().deleteCollection('calendar', 'cal-named')).resolves.toBe(true)
+    expect(coreMock.deleteCollection).toHaveBeenCalledTimes(1)
+  })
+})

@@ -8,6 +8,7 @@ import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { formatDate, startOfWeek, getWeekNumber } from '@/app/lib/date'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
+import { useShownCalendars, useShownEventsOf } from '@/app/lib/birthday-calendar/shown'
 import { useDomainInitializing } from '@/app/hooks/use-domain-initializing'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { PullToRefresh } from '@/app/components/PullToRefresh'
@@ -163,7 +164,9 @@ function CalendarPageBody() {
   const canWrite = useAuthStore((s) => s.canWrite())
   const nativeEvents = useCalendarStore((s) => s.events)
   const connected = useConnectedCalendars()
-  const events = useMemo(() => [...nativeEvents, ...connected.events], [nativeEvents, connected.events])
+  // Keep the connected replica events while hiding retired Birthdays calendars and
+  // non-generated events from an active Birthdays calendar.
+  const events = useShownEventsOf(useMemo(() => [...nativeEvents, ...connected.events], [nativeEvents, connected.events]))
   const isLoading = useDomainInitializing('calendar') && events.length === 0
   const currentView = useCalendarStore((s) => s.currentView)
   const currentDate = useCalendarStore((s) => s.currentDate)
@@ -173,8 +176,8 @@ function CalendarPageBody() {
   const setCurrentDate = useCalendarStore((s) => s.setCurrentDate)
   const selectedEventId = useCalendarStore((s) => s.selectedEventId)
   const setSelectedEvent = useCalendarStore((s) => s.setSelectedEvent)
-  const nativeCalendars = useCalendarListStore((s) => s.calendars)
-  const calendars = useMemo(() => [...nativeCalendars, ...connected.calendars], [nativeCalendars, connected.calendars])
+  const shownNativeCalendars = useShownCalendars()
+  const calendars = useMemo(() => [...shownNativeCalendars, ...connected.calendars], [shownNativeCalendars, connected.calendars])
   const dateFormat = usePreferencesStore((s) => s.dateFormat)
   const timeFormat = usePreferencesStore((s) => s.timeFormat)
   const defaultTimezonePref = usePreferencesStore((s) => s.defaultTimezone)
@@ -307,11 +310,11 @@ function CalendarPageBody() {
   // getFilteredEvents builds a new array for a non-empty query; shallow comparison keeps the
   // selected snapshot stable while its events are unchanged, so typing a search cannot loop.
   const nativeResults = useCalendarStore(useShallow((s) => s.getFilteredEvents()))
-  const filteredEvents = useMemo(() => {
+  const filteredEvents = useShownEventsOf(useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
     return [...nativeResults, ...connected.events.filter(event => [event.title, event.location, event.description, ...(event.categories ?? [])]
       .some(text => text?.toLowerCase().includes(query)))]
-  }, [nativeResults, connected.events, searchQuery])
+  }, [nativeResults, connected.events, searchQuery]))
   const calendarColors = useMemo(() => {
     const colors = new Map<string, string>()
     for (const calendar of calendars) colors.set(calendar.id, calendar.color)

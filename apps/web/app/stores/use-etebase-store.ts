@@ -9,7 +9,14 @@ import { normalizeServerUrl } from '@/app/lib/server-url'
 import { canDeleteCollection, canWriteCollection } from '@/app/lib/collection-access'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
 import { noteContactLinkMoveCommitted, requestNoteContactLinkRefresh, resetNoteContactLinks } from '@/app/lib/note-contact-links/trigger'
-import { projectBirthdayMarkers, resetBirthdayMarkers } from '@/app/lib/birthday-calendar/markers'
+import {
+  isBirthdayProjectionReady,
+  projectBirthdayMarkers,
+  resetBirthdayMarkers,
+  selectManagedBirthdayCalendarIds,
+  selectRetiredBirthdayCalendarIds,
+  useBirthdayMarkerStore,
+} from '@/app/lib/birthday-calendar/markers'
 import type {
   CollectionAccessLevel,
   CollectionType,
@@ -2008,6 +2015,15 @@ function getCollectionColor(collection: any): string | undefined {
   }
 }
 
+const BIRTHDAY_COLLECTION_MESSAGE = 'The Birthdays calendar is managed in Settings and can\u2019t be cleared or deleted here.'
+
+/** A calendar with a readable Birthdays marker (active or retired). Only the explicit Birthdays setting writes to it. */
+function isMarkedBirthdayCalendar(collectionUid: string, accountEpoch: number, accountFingerprint: string | null): boolean {
+  const snapshot = useBirthdayMarkerStore.getState().snapshot
+  return selectManagedBirthdayCalendarIds(snapshot, accountEpoch, accountFingerprint).includes(collectionUid)
+    || selectRetiredBirthdayCalendarIds(snapshot, accountEpoch, accountFingerprint).includes(collectionUid)
+}
+
 function getCollectionAccessLevel(collection: any): number | undefined {
   return typeof collection?.accessLevel === 'number' ? collection.accessLevel : undefined
 }
@@ -2035,6 +2051,19 @@ async function hydrateListStores(
     }, collections.calendar)
     assertCurrentAccountEpoch(accountEpoch)
   }
+  // Saved with the list, so the next page load hides a Birthdays calendar until its marker is read.
+  const markers = useBirthdayMarkerStore.getState().snapshot
+  const markersRead = isBirthdayProjectionReady(markers, accountEpoch, fingerprint)
+  const activeIds = selectManagedBirthdayCalendarIds(markers, accountEpoch, fingerprint)
+  const retiredIds = selectRetiredBirthdayCalendarIds(markers, accountEpoch, fingerprint)
+  const unreadableIds = markersRead ? markers?.unreadableIds ?? [] : []
+  // A marker that could not be read is saved as unknown, so the next page load waits for it.
+  const birthdayMarkerOf = (uid: string) => (
+    !markersRead ? undefined
+      : activeIds.includes(uid) ? 'active' as const
+        : retiredIds.includes(uid) ? 'retired' as const
+          : unreadableIds.includes(uid) ? 'unknown' as const : 'none' as const
+  )
 
   calendarListStore.useCalendarListStore.getState().replaceCalendarsFromRemote(
     collections.calendar.map((collection, index) => ({
@@ -2043,6 +2072,7 @@ async function hydrateListStores(
       color: getCollectionColor(collection) || calendarListStore.DEFAULT_CALENDAR_COLORS[index % calendarListStore.DEFAULT_CALENDAR_COLORS.length],
       visible: true,
       accessLevel: getCollectionAccessLevel(collection),
+      birthdayMarker: birthdayMarkerOf(collection.uid),
     })),
   )
   taskListStore.useTaskListStore.getState().replaceListsFromRemote(
@@ -2976,6 +3006,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       showErrorToast(`Only an admin of this shared ${collectionDisplayName(type)} can delete it.`)
       return false
     }
+    // Check the resolved collection: 'default' and 'all' name the first real calendar.
+    if (type === 'calendar' && isMarkedBirthdayCalendar(collection.uid, accountEpoch, accountFingerprint)) {
+      showErrorToast(BIRTHDAY_COLLECTION_MESSAGE)
+      return false
+    }
 
     try {
       const core = await import('@silentsuite/core')
@@ -3492,6 +3527,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     if (!isDomainLoadedForBulkMutation(domainLoadState, type)) {
       showErrorToast(incompleteLoadMessage())
       logger.warn(`[etebase-store] Refusing to clear ${type} collection before domain load completes`)
+      return 0
+    }
+    // Check the resolved collection: 'default' and 'all' name the first real calendar.
+    if (type === 'calendar' && isMarkedBirthdayCalendar(collection.uid, accountEpoch, accountFingerprint)) {
+      showErrorToast(BIRTHDAY_COLLECTION_MESSAGE)
       return 0
     }
     // Notes and contacts clear only proved, unprotected snapshot members (#744 §9).

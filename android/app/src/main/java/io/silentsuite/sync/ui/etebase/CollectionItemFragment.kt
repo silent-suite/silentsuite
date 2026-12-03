@@ -24,6 +24,7 @@ import io.silentsuite.sync.CachedCollection
 import io.silentsuite.sync.CachedItem
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.R
+import io.silentsuite.sync.birthdays.BirthdayCollections
 import io.silentsuite.sync.resource.*
 import io.silentsuite.sync.ui.BaseActivity
 import io.silentsuite.sync.utils.EventEmailInvitation
@@ -148,8 +149,11 @@ class CollectionItemFragment : Fragment() {
         val cachedCol = collectionModel.value
         val readOnlyContacts = cachedCol != null && cachedCol.collectionType == Constants.ETEBASE_TYPE_ADDRESS_BOOK &&
             cachedCol.col.accessLevel == CollectionAccessLevel.ReadOnly
+        // Nothing is restored into a Birthdays calendar, active or retired.
+        val birthdays = cachedCol != null && cachedCol.collectionType == Constants.ETEBASE_TYPE_CALENDAR &&
+            !BirthdayCollections.allowsCollectionActions(cachedCol.col)
         menu.setGroupVisible(R.id.journal_item_menu_restore,
-            cachedCol?.collectionType in RESTORABLE_TYPES && !readOnlyContacts && ::cachedItem.isInitialized)
+            cachedCol?.collectionType in RESTORABLE_TYPES && !readOnlyContacts && !birthdays && ::cachedItem.isInitialized)
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -193,6 +197,8 @@ class CollectionItemFragment : Fragment() {
         if (!::cachedItem.isInitialized) return
         val result = when (cachedCol.collectionType) {
             Constants.ETEBASE_TYPE_CALENDAR -> {
+                // Never offered for a Birthdays calendar (onCreateOptionsMenu); refused here too.
+                if (!BirthdayCollections.allowsCollectionActions(cachedCol.col)) return
                 val provider = context.contentResolver.acquireContentProviderClient(CalendarContract.CONTENT_URI)
                         ?: return
                 try {

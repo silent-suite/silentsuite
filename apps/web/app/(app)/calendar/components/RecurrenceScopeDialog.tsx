@@ -67,7 +67,7 @@ export function RecurrenceScopeDialog({
 
   const isDelete = mode === 'delete'
   const title = isDelete ? 'Delete recurring event' : 'Edit recurring event'
-  const focusRing = 'focus:outline-none focus:ring-2 focus:ring-emerald-500/80 focus:ring-offset-2 focus:ring-offset-[rgb(var(--background))]'
+  const focusRing = 'focus:outline-none focus:ring-2 focus:ring-emerald-500/[var(--accent-soft-alpha)] focus:ring-offset-2 focus:ring-offset-[rgb(var(--background))]'
 
   return (
     <>
