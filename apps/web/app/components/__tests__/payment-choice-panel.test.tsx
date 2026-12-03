@@ -118,6 +118,32 @@ afterEach(() => {
 })
 
 describe('PaymentChoicePanel direct progression with terms before choice', () => {
+  it.each([30, 0])('checks the referred trial member’s terms before starting payment (activation returns %i days)', async days => {
+    vi.mocked(fetch).mockImplementation(async input => {
+      const { path } = route(input)
+      if (path === '/subscription/payment-flows/current') return response({ flow: null })
+      if (path === '/subscription/offers/v2') return response({ ...previewOffer, referralDays: 30 })
+      if (path === '/subscription/offers/v2/activate') return response({
+        contractVersion: 2, checkoutIntentToken: signedCheckoutIntent, expiresAt: '2027-01-01T00:00:00Z',
+        disclosure: cardDisclosure(), referralDays: days,
+      })
+      if (path === '/subscription/payment-flows/v2') return response({
+        contractVersion: 2, kind: 'stripe', authorityId: serverFlowId, clientSecret: 'pi_test',
+      })
+      return response({}, false)
+    })
+    renderPanel()
+    expect(await screen.findByText(/invitation adds 30 days/i)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /continue to card payment/i }))
+    if (days === 30) {
+      expect(await screen.findByTestId('stripe-payment-form')).toHaveAttribute('data-submit-label', 'Pay €36.00')
+      expect(screen.getByText(/invitation adds 30 days/i)).toBeVisible()
+    } else {
+      expect(await screen.findByText(UNAVAILABLE)).toBeVisible()
+      expect(called('/subscription/payment-flows/v2')).toHaveLength(0)
+    }
+  })
+
   it('uses matching primary choices without the rejected payment boilerplate', async () => {
     const BitcoinPanel = await bitcoinEnabledPanel()
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
@@ -469,17 +495,19 @@ describe('PaymentChoicePanel owned-flow recovery without a fresh offer', () => {
   })
 
   it('takes every resumed card amount from the frozen historical disclosure, never today\'s offer', async () => {
-    const historical = { ...ownedCard, planId: 'standard_annual', amount: '48.00', disclosure: cardDisclosure(4800, 400) }
+    const historical = { ...ownedCard, referralDays: 30, planId: 'standard_annual', amount: '48.00', disclosure: cardDisclosure(4800, 400) }
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const { path, preview } = route(input)
       if (path === '/subscription/payment-flows/current') return response({ flow: historical })
       if (path === '/subscription/offers/v2') return response(preview ? previewOffer : annualOffer)
-      if (path === '/subscription/payment-flows/v2/resume') return response({ contractVersion: 2, kind: 'stripe', authorityId: serverFlowId, clientSecret: 'pi_resumed', disclosure: cardDisclosure(4800, 400) })
+      if (path === '/subscription/payment-flows/v2/resume') return response({ contractVersion: 2, kind: 'stripe', authorityId: serverFlowId, clientSecret: 'pi_resumed', referralDays: 30, disclosure: cardDisclosure(4800, 400) })
       return response({}, false)
     })
     renderPanel()
+    expect(await screen.findByText(/invitation adds 30 days/i)).toBeVisible()
     fireEvent.click(await screen.findByRole('button', { name: /resume card payment/i }))
     expect(await screen.findByTestId('stripe-payment-form')).toHaveAttribute('data-submit-label', 'Pay €48.00')
+    expect(screen.getByText(/invitation adds 30 days/i)).toBeVisible()
     expect(screen.getByText('Amount due').nextSibling).toHaveTextContent('€48.00')
     expect(screen.queryByText(/€36\.00/)).not.toBeInTheDocument()
     expect(screen.queryByText(/Early Adopter|Standard Plan|early_annual|standard_annual/)).not.toBeInTheDocument()

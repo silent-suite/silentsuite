@@ -1,4 +1,5 @@
 import * as Etebase from 'etebase';
+import { COLLECTION_TYPE_NOTE_CONTACT_LINKS } from './constants.js';
 import type { CollectionAccessLevel as SilentSuiteAccessLevel } from './types.js';
 
 export type SharingAccessLevel = SilentSuiteAccessLevel | Etebase.CollectionAccessLevel;
@@ -202,6 +203,9 @@ export async function inviteToCollection(
   accessLevel: SharingAccessLevel,
 ): Promise<void> {
   const pubkey = copySharingPublicKey(confirmedPubkey);
+  if (collection.getCollectionType() === COLLECTION_TYPE_NOTE_CONTACT_LINKS) {
+    throw new Error('Private link collections cannot be shared');
+  }
   const invitationManager = account.getInvitationManager();
   await invitationManager.invite(collection, username, pubkey, normalizeAccessLevel(accessLevel));
 }

@@ -206,6 +206,10 @@ function untilBeforeOccurrence(master: CalendarEvent, instanceDate: Date): strin
  * acknowledged item UID, or null when the create was not acknowledged (queued offline or failed).
  */
 const savingCreates = new Map<string, Promise<string | null>>()
+export function isPendingCalendarCreate(id: string): boolean {
+  return savingCreates.has(id)
+}
+
 const confirmedCreates = new WeakMap<CalendarEvent, { revision: string; id: string; calendarId?: string; epoch: number }>()
 
 /** Mark a create of `tempId` as pending; call the result once the local id was replaced. */
@@ -572,6 +576,10 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
       const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
       const refreshSource = async (calendarId: string | undefined) => {
         const live = useEtebaseStore.getState()
+        if (live.syncEngine?.appliesSnapshots) {
+          await live.syncEngine.refreshSnapshots(['etebase.vevent'])
+          return
+        }
         if (live.domainLoadState?.calendar === 'failed') await live.refreshCollection('calendar')
         else await live.refreshCollection('calendar', calendarId)
         assertGuard()

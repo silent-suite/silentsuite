@@ -8,12 +8,14 @@ import { useSyncStore } from '@/app/stores/use-sync-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { useTaskStore } from '@/app/stores/use-task-store'
 import { useContactStore } from '@/app/stores/use-contact-store'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 import { useNoteStore } from '@/app/stores/use-note-store'
+import { startNoteContactLinkSession } from '@/app/stores/use-note-contact-link-store'
 import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-store'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import {
@@ -91,7 +93,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const etebaseIsInitialized = useEtebaseStore((s) => s.isInitialized)
 
   const accountFingerprint = useEtebaseStore(s => s.accountFingerprint)
-
+  const notesEnabled = useNotesEnabled()
   const didInit = useRef(false)
   const engineWiring = useRef<{ disposed: boolean; dispose: () => void } | null>(null)
 
@@ -114,6 +116,10 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     document.addEventListener('visibilitychange', discover)
     return () => document.removeEventListener('visibilitychange', discover)
   }, [etebaseIsInitialized, accountFingerprint])
+
+  useEffect(() => {
+    if (notesEnabled) return startNoteContactLinkSession()
+  }, [notesEnabled])
 
   // 2. Initialize Etebase + load data + wire sync
   useEffect(() => {
@@ -153,15 +159,27 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
         // Restore session, create/fetch collections, and enumerate items. The
         // onDomainLoaded hook fires once per visible domain as soon as that
-        // domain reaches a terminal state, so calendar deserializes and paints
+        // domain reaches a terminal state, so the requested domain can paint
         // before slower tasks/contacts finish. This replaces the old
         // post-initialize all-domain load, so no domain is replaced twice.
         const etebaseStartedAt = nowMs()
+        const path = window.location.pathname.replace(/\/$/, '')
+        const firstDomain = path === '/contacts' ? 'contacts' : path === '/tasks' ? 'tasks' : path === '/notes' ? 'notes' : undefined
         await etebaseInitialize({
+          firstDomain,
+          isActive: () => !wiring.disposed,
+          onEngineReady: (engine) => {
+            if (wiring.disposed || !isCurrentAccountEpoch(accountEpoch)) return
+            unsubChange?.()
+            unsubStatus?.()
+            unsubChange = wireChangeHandler(engine)
+            unsubStatus = engine.onStatusChange((status: SyncStatus, restored?: boolean) => publishEngineStatus(status, restored))
+          },
           onDomainLoaded: async (event) => {
-            await loadDomainIntoStore(event.type)
+            const applied = await loadDomainIntoStore(event.type)
             assertCurrentAccountEpoch(accountEpoch)
             updatePartialLoadFlag()
+            return applied
           },
         })
         assertCurrentAccountEpoch(accountEpoch)
@@ -170,7 +188,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
         // Wire SyncEngine change events
         const changeHandlerStartedAt = nowMs()
-        if (!wiring.disposed) unsubChange = wireChangeHandler()
+        if (!wiring.disposed && !unsubChange) unsubChange = wireChangeHandler()
         safeLogSyncTiming('wire-change-handler', changeHandlerStartedAt, { status: unsubChange ? 'ok' : 'skipped' })
 
         // Supporting metadata only: no passive writes and no visible restore blocking.
@@ -188,7 +206,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
         // Wire SyncEngine status
         const statusHandlerStartedAt = nowMs()
-        if (!wiring.disposed) unsubStatus = wireStatusHandler()
+        if (!wiring.disposed && !unsubStatus) unsubStatus = wireStatusHandler()
         safeLogSyncTiming('wire-status-handler', statusHandlerStartedAt, { status: unsubStatus ? 'ok' : 'skipped' })
         if (!wiring.disposed && (!unsubChange || !unsubStatus)) watchForRecoveredSyncEngine()
 
@@ -242,6 +260,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         const items = await useEtebaseStore.getState().fetchAllItems(type, accountEpoch)
         assertCurrentAccountEpoch(accountEpoch)
         let domainItemCount = 0
+        let applied = false
         if (useEtebaseStore.getState().domainLoadState[type] === 'loaded') {
           const core = await import('@silentsuite/core')
           assertCurrentAccountEpoch(accountEpoch)
@@ -283,6 +302,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
             useDomainSnapshotStore.getState().markApplied('calendar', accountEpoch)
             logger.log(`[sync-provider] Loaded ${events.length} calendar events from server`)
           }
+          applied = true
         }
         const countField = type === 'tasks' ? 'taskCount' : type === 'contacts' ? 'contactCount' : type === 'notes' ? 'noteCount' : 'eventCount'
         safeLogSyncTiming(TIMING_PHASE_BY_TYPE[type], startedAt, {
@@ -290,6 +310,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
           itemCount: items.length,
           [countField]: domainItemCount,
         })
+        return applied
       } catch (err) {
         if (err instanceof AccountBoundaryChangedError) return
         safeLogSyncTiming(TIMING_PHASE_BY_TYPE[type], startedAt, { source: 'server', status: 'failed', errorCategory: 'deserialize' })
@@ -297,9 +318,10 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    function wireChangeHandler(): (() => void) | null {
+    function wireChangeHandler(engine?: { onChange: ReturnType<typeof useEtebaseStore.getState>['onSyncChange'] }): (() => void) | null {
       const etebase = useEtebaseStore.getState()
-      return etebase.onSyncChange(async (event) => {
+      const subscribe = engine ? engine.onChange.bind(engine) : etebase.onSyncChange
+      return subscribe(async (event) => {
         if (!isCurrentAccountEpoch(accountEpoch)) return
         logger.log('[sync-provider] Sync change:', event.changeType, event.collectionType, event.itemUids.length, 'items')
 
@@ -362,9 +384,10 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       })
     }
 
-    function publishEngineStatus(status: SyncStatus) {
+    function publishEngineStatus(status: SyncStatus, restored = false) {
       if (!isCurrentAccountEpoch(accountEpoch)) return
       setSyncStatus(status)
+      if (restored) return
       if (status === 'synced') {
         setLastSynced(new Date())
         setError(null)

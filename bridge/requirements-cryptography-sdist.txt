@@ -1,0 +1,2 @@
+# Intel macOS source input for scripts/build_intel_cryptography.sh.
+cryptography==50.0.2 --hash=sha256:7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5

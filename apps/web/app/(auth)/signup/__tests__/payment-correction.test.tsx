@@ -5,6 +5,10 @@ import PendingPaymentPage from '../pending-payment/page'
 import AuthLayout from '../../layout'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 
+vi.mock('@/app/lib/hosted-referrals', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/hosted-referrals')>(),
+  referralsAvailable: vi.fn(async () => false),
+}))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/signup' }))
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'dark', setTheme: vi.fn() }) }))
 vi.mock('../commercial-funnel-analytics', () => ({ CheckoutReturnAnalytics: () => null, trackInPageCheckoutReturned: vi.fn(), createSignupStepRecorder: () => () => undefined, signupStepFor: () => null }))

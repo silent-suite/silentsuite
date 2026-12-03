@@ -1,6 +1,7 @@
 'use client'
 
 import { create } from 'zustand'
+import { resetNoteContactLinks } from '@/app/lib/note-contact-links/trigger'
 import { flushSync } from 'react-dom'
 import { isSelfHosted, isCustomServer } from '@/app/lib/self-hosted'
 import { classifyEndedHistory, parseAccountNotice, type AccountNotice, type EndedHistory } from '@/app/lib/account-notice'
@@ -1078,6 +1079,7 @@ async function resetInMemoryAccountState(
 ): Promise<boolean> {
   // Invalidate every account-scoped async publisher before clearing snapshots.
   owner.epoch = bumpAccountEpoch()
+  resetNoteContactLinks()
   owner.etebaseDestroyed = false
   try {
     const [

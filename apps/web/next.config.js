@@ -89,6 +89,16 @@ const nextConfig = {
     }
     // The Notes preview's worker has no `document`; see the file.
     config.plugins.push(plainDecodeEntityPlugin(webpack))
+    if (androidBundle && isServer) {
+      // Next discovers routes concurrently, then injects client entries in the
+      // order it visits the server routes. Fix that order before either graph
+      // is built: webpack resolves module ID collisions by traversal order.
+      const getEntries = config.entry
+      config.entry = async () => {
+        const entries = await getEntries()
+        return Object.fromEntries(Object.keys(entries).sort().map((name) => [name, entries[name]]))
+      }
+    }
     if (androidBundle && !isServer) config.plugins.push(require('./android-bundle/webpack-inventory.cjs'))
     return config
   },
@@ -109,6 +119,9 @@ const pwaConfig = withPWA({
   extendDefaultRuntimeCaching: true,
   workboxOptions: {
     importScripts: ['/sw-cache-cleanup.js', '/notification-worker.js'],
+    // next-pwa's own defaults (an explicit list replaces them), plus the contacts map data,
+    // which is cached when first used instead of on install.
+    exclude: [/\/_next\/static\/.*(?<!\.p)\.woff2/, /\.map$/, /^manifest.*\.js$/, /contacts-map-(?:countries|cities)\./],
     runtimeCaching: runtimeCachingBeforeDefaults,
   },
 })(withNextIntl(nextConfig))
