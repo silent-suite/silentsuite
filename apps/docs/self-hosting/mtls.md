@@ -80,3 +80,9 @@ handle {
 ```
 
 Install the client identity in the browser or operating system certificate store, then open `https://sync.example.com` and select that identity if prompted.
+
+### iPhone and iPad
+
+Install the device's PKCS#12 client identity (`.p12` or `.pfx`) through a configuration profile or device management. Open your self-hosted URL in Safari and select the identity if prompted. Safari can access identities installed this way. [Apple's certificate deployment guide](https://support.apple.com/guide/deployment/distribute-certificates-depcdc9a6a3f/web) · [Apple's Safari client identity guidance](https://developer.apple.com/forums/thread/757401)
+
+This gives you browser access to SilentSuite. Native iOS Calendar, Contacts, and Reminders sync is [outside the current iOS support](../user-guide/apps/ios.md). Client certificate selection in the Home Screen web app has not been verified.
