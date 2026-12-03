@@ -402,7 +402,30 @@ describe('etebase birthday transport', () => {
   // INTENDED-RED (plan3 F3): every run deletes generated leftovers in EACH retired calendar the user
   // can write to. C3's Admin/exactly-self rule is for the ACTIVE destination only. Runs the real
   // adapter under the real reconcile; the stand-ins are the SDK collection and item managers.
-  it('F3: a shared ReadWrite retired calendar loses only its generated event, fenced on its own root', async () => {
+  it('C4: without a qualifying active calendar, a shared ReadWrite retired calendar holding a generated event gets no write', async () => {
+    const GENERATED = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//SilentSuite//Birthdays v1//EN\r\nBEGIN:VEVENT\r\n'
+      + 'UID:ss-bday1-c8970a5b3457981540f4ee428f84a1f4\r\nDTSTAMP:19720101T000000Z\r\nDTSTART;VALUE=DATE:19720315\r\n'
+      + 'DTEND;VALUE=DATE:19720316\r\nRRULE:FREQ=YEARLY\r\nSUMMARY:\u{1F382} Alex Example\r\nTRANSP:TRANSPARENT\r\n'
+      + 'END:VEVENT\r\nEND:VCALENDAR\r\n'
+    const ALEX = 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Alex Example\r\nBDAY:1985-03-15\r\nEND:VCARD\r\n'
+    const retired = collection({ uid: 'cal-retired', type: 'etebase.vevent', accessLevel: 2, content: birthdayMarkerContent('retired'), items: [[{ uid: 'gen-r', content: GENERATED }]] })
+    retired.memberManager.list.mockReset()
+    retired.memberManager.list.mockRejectedValue(Object.assign(new Error('forbidden'), { name: 'PermissionDeniedError' }))
+    // Stale consent: an active calendar this account administers, now shared with someone else.
+    const stale = collection({ uid: 'cal-stale', type: 'etebase.vevent', accessLevel: 1, content: birthdayMarkerContent('active'), members: [[{ username: 'me' }, { username: 'bob' }]] })
+    const book = collection({ uid: 'book-1', type: 'etebase.vcard', accessLevel: 1, items: [[{ uid: 'c1', content: ALEX }]] })
+    const transport = createEtebaseBirthdayTransport(account([stale, retired, book]), gates())
+
+    const result = await reconcileBirthdays({ accountKey: 'acct', username: 'me', gates: gates(), transport })
+
+    expect(result).toMatchObject({ status: 'skipped', reason: 'feature-off' })
+    for (const entry of [stale, retired, book]) {
+      expect(entry.transaction).not.toHaveBeenCalled()
+      expect(entry.create).not.toHaveBeenCalled()
+    }
+  })
+
+  it('F3: with a qualifying active calendar, a shared ReadWrite retired calendar loses only its generated event, fenced on its own root', async () => {
     // Events vector 1's canonical text (contracts/birthday-calendar/v1-vectors.json).
     const GENERATED = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//SilentSuite//Birthdays v1//EN\r\nBEGIN:VEVENT\r\n'
       + 'UID:ss-bday1-c8970a5b3457981540f4ee428f84a1f4\r\nDTSTAMP:19720101T000000Z\r\nDTSTART;VALUE=DATE:19720315\r\n'
@@ -435,7 +458,8 @@ describe('etebase birthday transport', () => {
     retired.memberManager.list.mockReset()
     retired.memberManager.list.mockRejectedValue(Object.assign(new Error('forbidden'), { name: 'PermissionDeniedError' }))
     const book = collection({ uid: 'book-1', type: 'etebase.vcard', accessLevel: 2, items: [[{ uid: 'c1', content: ALEX }]] })
-    const transport = createEtebaseBirthdayTransport(account([retired, book]), gates())
+    const active = collection({ uid: 'cal-active', type: 'etebase.vevent', accessLevel: 1, content: birthdayMarkerContent('active') })
+    const transport = createEtebaseBirthdayTransport(account([active, retired, book]), gates())
 
     // Preconditions, through the real adapter: what the reconcile will see.
     const inventory = await transport.listInventory()
@@ -444,7 +468,7 @@ describe('etebase birthday transport', () => {
     expect(listedRetired?.accessLevel).toBe('readWrite')
     expect(parseBirthdayMarker(listedRetired?.content ?? null)).toBe('retired')
     expect(listedRetired?.rootRevision).toBe('etag-cal-retired')
-    expect(inventory.collections.some((entry) => entry.kind === 'calendar' && parseBirthdayMarker(entry.content) === 'active')).toBe(false)
+    expect(inventory.collections.filter((entry) => entry.kind === 'calendar' && parseBirthdayMarker(entry.content) === 'active').map((entry) => entry.uid)).toEqual(['cal-active'])
 
     const result = await reconcileBirthdays({ accountKey: 'acct', username: 'me', gates: gates(), transport })
 
@@ -465,5 +489,34 @@ describe('etebase birthday transport', () => {
     expect(book.transaction).not.toHaveBeenCalled()
     expect(book.create).not.toHaveBeenCalled()
     expect(result.status).toBe('done')
+  })
+})
+
+describe('read and write gates', () => {
+  it('lists without write access, but never writes without it', async () => {
+    const active = collection({ uid: 'cal-a', type: 'etebase.vevent', accessLevel: 1, content: birthdayMarkerContent('active'), items: [[{ uid: 'gen', content: 'x' }]] })
+    const readOnly: BirthdayGates = { ...gates(), canWrite: () => false }
+    const transport = createEtebaseBirthdayTransport(account([active]), readOnly)
+
+    const inventory = await transport.listInventory()
+    expect(inventory.complete).toBe(true)
+    expect(inventory.collections.map((entry) => [entry.uid, entry.members, entry.membersComplete])).toEqual([['cal-a', ['me'], true]])
+    const items = await transport.listItems('cal-a')
+    expect(items.complete).toBe(true)
+
+    const listed = inventory.collections[0]!
+    await expect(transport.applyChanges({
+      collectionUid: 'cal-a', rootRevision: listed.rootRevision, root: listed.root, changes: [{ op: 'remove', itemUid: 'gen' }],
+    })).rejects.toBeInstanceOf(BirthdayTransportGateError)
+    await expect(transport.createBirthdayCalendar!({ name: 'Birthdays', content: '{}' })).rejects.toBeInstanceOf(BirthdayTransportGateError)
+    expect(active.transaction).not.toHaveBeenCalled()
+  })
+
+  it('still stops listing offline or for another account', async () => {
+    const active = collection({ uid: 'cal-a', type: 'etebase.vevent', accessLevel: 1, content: birthdayMarkerContent('active') })
+    const offline = createEtebaseBirthdayTransport(account([active]), { ...gates(), canWrite: () => false, isOnline: () => false })
+    await expect(offline.listInventory()).resolves.toMatchObject({ complete: false })
+    const stale = createEtebaseBirthdayTransport(account([active]), { ...gates(() => false), canWrite: () => false })
+    await expect(stale.listInventory()).resolves.toMatchObject({ complete: false })
   })
 })

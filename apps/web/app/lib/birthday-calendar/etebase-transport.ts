@@ -87,12 +87,22 @@ interface AccountLike {
   }
 }
 
+/** Write paths: same account, write access, online. */
 function gateClosed(gates: BirthdayGates): boolean {
-  return !gates.isCurrentEpoch() || !gates.canWrite() || !gates.isOnline()
+  return readGateClosed(gates) || !gates.canWrite()
+}
+
+/** Listing needs no write access, so a read-only account can still check its Birthdays state. */
+function readGateClosed(gates: BirthdayGates): boolean {
+  return !gates.isCurrentEpoch() || !gates.isOnline()
 }
 
 function assertGate(gates: BirthdayGates): void {
   if (gateClosed(gates)) throw new BirthdayTransportGateError()
+}
+
+function assertReadGate(gates: BirthdayGates): void {
+  if (readGateClosed(gates)) throw new BirthdayTransportGateError()
 }
 
 function isNamed(err: unknown, name: string): boolean {
@@ -134,10 +144,10 @@ async function pageUntilDone<T>(
   first: () => Promise<ListPage<T>>,
   next: (stoken: string) => Promise<ListPage<T>>,
 ): Promise<{ complete: true; token: string | null; rows: T[] } | { complete: false }> {
-  assertGate(gates)
+  assertReadGate(gates)
   const seen = new Set<string>()
   let page = await first()
-  assertGate(gates)
+  assertReadGate(gates)
   const byKey = new Map<string, T>()
   const keyOf = (row: T, index: number) => {
     const uid = (row as { uid?: string }).uid
@@ -154,9 +164,9 @@ async function pageUntilDone<T>(
     if (!stoken || seen.has(stoken)) return { complete: false }
     seen.add(stoken)
     pages += 1
-    assertGate(gates)
+    assertReadGate(gates)
     page = await next(stoken)
-    assertGate(gates)
+    assertReadGate(gates)
     take(page.data ?? [])
   }
   // A finished listing of a collection with no items has no stoken: the server
@@ -174,7 +184,7 @@ export function createEtebaseBirthdayTransport(account: AccountLike, gates: Birt
     async listInventory() {
       collections.clear()
       items.clear()
-      if (gateClosed(gates)) return { complete: false, inventoryToken: null, collections: [] }
+      if (readGateClosed(gates)) return { complete: false, inventoryToken: null, collections: [] }
       const manager = account.getCollectionManager()
       const types = [COLLECTION_TYPE_CALENDAR, COLLECTION_TYPE_CONTACTS]
       const listed = await pageUntilDone(
@@ -187,12 +197,12 @@ export function createEtebaseBirthdayTransport(account: AccountLike, gates: Birt
       const result: BirthdayListedCollection[] = []
       for (const collection of listed.rows) {
         if (collection.isDeleted) continue
-        assertGate(gates)
+        assertReadGate(gates)
         const type = collection.getCollectionType()
         const kind = type === COLLECTION_TYPE_CALENDAR ? 'calendar' : type === COLLECTION_TYPE_CONTACTS ? 'address-book' : null
         if (!kind) continue
         const content = await readText(collection)
-        assertGate(gates)
+        assertReadGate(gates)
         let members: string[] = []
         let membersComplete = true
         if (kind === 'calendar' && collection.accessLevel === ACCESS_ADMIN && content !== null) {
@@ -219,7 +229,7 @@ export function createEtebaseBirthdayTransport(account: AccountLike, gates: Birt
     async listItems(collectionUid) {
       const collection = collections.get(collectionUid)
       if (!collection) return { complete: false, stoken: null, items: [] }
-      if (gateClosed(gates)) return { complete: false, stoken: null, items: [] }
+      if (readGateClosed(gates)) return { complete: false, stoken: null, items: [] }
       const manager = account.getCollectionManager().getItemManager(collection)
       const listed = await pageUntilDone(
         gates,
@@ -233,9 +243,9 @@ export function createEtebaseBirthdayTransport(account: AccountLike, gates: Birt
           items.delete(`${collectionUid}/${item.uid}`)
           continue
         }
-        assertGate(gates)
+        assertReadGate(gates)
         const content = await readText(item)
-        assertGate(gates)
+        assertReadGate(gates)
         items.set(`${collectionUid}/${item.uid}`, item)
         rows.push({ itemUid: item.uid, content, revision: savedRevisionOf(item as never) ?? '' })
       }
@@ -295,7 +305,7 @@ export function createEtebaseBirthdayTransport(account: AccountLike, gates: Birt
     },
 
     async checkSourceTokens(tokens) {
-      if (gateClosed(gates)) return { complete: false, inventoryChanged: false, changedBooks: [] }
+      if (readGateClosed(gates)) return { complete: false, inventoryChanged: false, changedBooks: [] }
       const manager = account.getCollectionManager()
       const types = [COLLECTION_TYPE_CALENDAR, COLLECTION_TYPE_CONTACTS]
       let inventoryChanged = false
@@ -312,7 +322,7 @@ export function createEtebaseBirthdayTransport(account: AccountLike, gates: Birt
       }
       const changedBooks: string[] = []
       for (const book of tokens.books) {
-        if (gateClosed(gates)) return { complete: false, inventoryChanged, changedBooks }
+        if (readGateClosed(gates)) return { complete: false, inventoryChanged, changedBooks }
         const collection = collections.get(book.bookUid)
         if (!collection) return { complete: false, inventoryChanged, changedBooks }
         try {
@@ -368,14 +378,14 @@ async function listMembers(
   while (!done) {
     pages += 1
     if (pages > MAX_PAGES) return { complete: false, members }
-    assertGate(gates)
+    assertReadGate(gates)
     let page: { data: Array<{ username: string }>; iterator?: string | null; done?: boolean }
     try {
       page = await manager.list(iterator ? { iterator } : undefined)
     } catch {
       return { complete: false, members }
     }
-    assertGate(gates)
+    assertReadGate(gates)
     members.push(...(page.data ?? []).map((member) => member.username))
     if (page.done === true) {
       done = true

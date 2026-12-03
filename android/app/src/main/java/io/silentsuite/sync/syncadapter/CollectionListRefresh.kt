@@ -3,6 +3,8 @@ package io.silentsuite.sync.syncadapter
 import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.Context
+import io.silentsuite.sync.externalcaldav.ReplicaMembership
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.etebase.client.FetchOptions
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.Constants
@@ -71,6 +73,11 @@ internal object CollectionListRefresh {
         val fetchKey = "${account.name}\u0000${creationId.orEmpty()}"
         synchronized(refreshLocks.getOrPut(fetchKey) { Any() }) {
             guard.check()
+            val directory = etebaseLocalCache.replicaDirectory(requireNotNull(settings.uri?.toHttpUrlOrNull()).toString(), creationId)
+            val colMgr by lazy { EtebaseLocalCache.getEtebase(context, httpClient, settings).collectionManager }
+            fun retireConfirmed(links: ReplicaMembership) = links.retireIfPermitted(context, account) { colMgr }
+            // Replay accepted evidence even when the next network listing fails or is suppressed.
+            guard.write(etebaseLocalCache) { ReplicaMembership(directory).use(::retireConfirmed) }
             val manager = AccountManager.get(context)
             if (forceRefresh) {
                 // Reuse the durable discovery policy: until a full listing completes, its type
@@ -93,8 +100,6 @@ internal object CollectionListRefresh {
             }
             guard.check()
 
-            val etebase = EtebaseLocalCache.getEtebase(context, httpClient, settings)
-            val colMgr = etebase.collectionManager
             if (discoveryChanged) {
                 Logger.log.info("Full collection discovery is pending; running a full collection list refresh")
             }
@@ -123,12 +128,16 @@ internal object CollectionListRefresh {
                         guard.write(etebaseLocalCache) {
                             if (etebaseLocalCache.collectionWrites() != writesBefore) return@write
                             written = true
-                            for (col in colList.data) {
-                                etebaseLocalCache.collectionSet(colMgr, col)
-                            }
-
-                            for (col in colList.removedMemberships) {
-                                etebaseLocalCache.collectionUnset(colMgr, col.uid())
+                            ReplicaMembership(directory).use { links ->
+                                for (col in colList.data) {
+                                    links.listed(colMgr, col)
+                                    etebaseLocalCache.collectionSet(colMgr, col)
+                                }
+                                for (col in colList.removedMemberships) {
+                                    links.confirmRemoval(etebaseLocalCache, colMgr, col.uid())
+                                    etebaseLocalCache.collectionUnset(colMgr, col.uid())
+                                }
+                                if (colList.removedMemberships.isNotEmpty() || colList.data.isNotEmpty()) retireConfirmed(links)
                             }
 
                             colList.stoken?.let { etebaseLocalCache.saveStoken(it) }

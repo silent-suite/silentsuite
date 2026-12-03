@@ -49,7 +49,7 @@ describe('SyncIndicator', () => {
     render(<SyncIndicator />)
     const dot = screen.getByRole('status')
     expect(dot).toHaveAttribute('aria-label', 'Sync status: synced')
-    expect(dot.className).toContain('bg-emerald-500')
+    expect(dot.className).toContain('bg-success-500')
   })
 
   it('offers a report after two failed attempts and hides the link offline, after recovery and for a new account', () => {

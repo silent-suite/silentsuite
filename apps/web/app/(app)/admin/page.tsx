@@ -60,8 +60,8 @@ function SelfHostedAdmin() {
       <div className="flex flex-col gap-3 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
           <div className="flex items-center gap-2">
-            <span className={`h-2.5 w-2.5 rounded-full ${ok ? 'bg-emerald-500' : status === 'checking' ? 'animate-pulse bg-[rgb(var(--muted))]' : 'bg-red-400'}`} />
-            <span className={`text-xs font-medium ${ok ? 'text-emerald-500' : status === 'checking' ? 'text-[rgb(var(--muted))]' : 'text-red-400'}`}>
+            <span className={`h-2.5 w-2.5 rounded-full ${ok ? 'bg-success-500' : status === 'checking' ? 'animate-pulse bg-[rgb(var(--muted))]' : 'bg-red-400'}`} />
+            <span className={`text-xs font-medium ${ok ? 'text-success-500' : status === 'checking' ? 'text-[rgb(var(--muted))]' : 'text-red-400'}`}>
               {ok ? 'Server responded' : status === 'checking' ? 'Checking...' : 'Server unreachable'}
             </span>
           </div>
