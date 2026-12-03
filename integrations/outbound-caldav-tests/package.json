@@ -2,6 +2,7 @@
   "name": "silentsuite-outbound-caldav-tests",
   "private": true,
   "dependencies": {
+    "@msgpack/msgpack": "1.12.2",
     "dayjs": "1.11.2",
     "esbuild": "0.28.1",
     "etebase": "0.43.1",
