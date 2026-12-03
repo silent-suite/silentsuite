@@ -4,6 +4,7 @@ import ContactsPage from '../page'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import type { Contact } from '@silentsuite/core'
 import type { ContactList } from '@/app/stores/use-contact-list-store'
+import type { CreateContactResult } from '@/app/stores/use-contact-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useExperimentalStore, type ContactsMapMode } from '@/app/stores/use-experimental-store'
 import { useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
@@ -15,7 +16,7 @@ const storeMock = vi.hoisted(() => ({
     contacts: [] as Contact[],
     searchQuery: '',
     setSearchQuery: vi.fn(),
-    createContact: vi.fn(),
+    createContact: vi.fn<() => Promise<CreateContactResult>>(),
     updateContact: vi.fn(),
     deleteContact: vi.fn(),
     setContactFavorite: vi.fn(),
@@ -305,10 +306,10 @@ describe('contacts map on the Contacts page', () => {
 
   it('opens a contact saved from the map view, as from the list', async () => {
     setMode('account-a', 'countries')
-    const grace = person('grace', 'Grace', [address('DE', '', 'G')])
+    const grace = { ...person('grace', 'Grace', [address('DE', '', 'G')]), revision: null }
     storeMock.contactState.createContact.mockImplementation(async () => {
       storeMock.contactState.contacts = [...contacts, grace]
-      return grace
+      return { kind: 'saved', contact: grace }
     })
     renderWithIntl(<ContactsPage />)
     await openMap()
