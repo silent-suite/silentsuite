@@ -52,7 +52,6 @@ class SyncStatusStore internal constructor(
         val pendingChildren: Int = 0,
         /** A malformed record or failed write overrides otherwise usable historical evidence. */
         val structuralStorageFailure: Boolean = false,
-        internal val reportRevision: Long? = null,
     )
 
     data class MainIdentity internal constructor(internal val storageKey: String)
@@ -711,8 +710,7 @@ class SyncStatusStore internal constructor(
         return Status(record.outcome.successAt, record.outcome.failureAt, record.outcome.failureCategory,
             record.terminalAt, record.terminalResult, record.requestId, record.requestedAt, record.attemptId,
             record.attemptStartedAt, record.attemptRequestId,
-            legacyIncomplete || (service == Service.CONTACTS && record.attemptId != null && pending > 0), pending,
-            reportRevision = record.revision.takeIf { record.terminalResult != null })
+            legacyIncomplete || (service == Service.CONTACTS && record.attemptId != null && pending > 0), pending)
     }
 
     private fun statusOf(outcome: Outcome, service: Service, legacyIncomplete: Boolean = false): Status {

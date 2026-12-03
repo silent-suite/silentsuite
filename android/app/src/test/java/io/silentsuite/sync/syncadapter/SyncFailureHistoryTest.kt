@@ -99,7 +99,7 @@ class SyncFailureHistoryTest {
         assertEquals(ChildWrite.REJECTED, store.recordContactsChild(owner, "contacts-first", child,
             ChildResult.FAILURE, FailureCategory.PROVIDER, now))
         assertEquals(ChildWrite.RECORDED, store.recordContactsChild(owner, "contacts-second", child,
-            ChildResult.SUCCESS, null, now))
+            ChildResult.SUCCESS, timestamp = now))
         val restarted = store()
         assertNull(restarted.reportSnapshot(locator))
         assertTrue(restarted.reportStillAvailable(SyncFailureHistory.Snapshot.decode(frozen.encode())!!))
@@ -111,7 +111,7 @@ class SyncFailureHistoryTest {
         now += 1
         begin("contacts-third")
         assertEquals(ChildWrite.RECORDED, store.recordContactsChild(owner, "contacts-third", child,
-            ChildResult.SUCCESS, null, now))
+            ChildResult.SUCCESS, timestamp = now))
         assertEquals(recoveredRef, ref(Service.CONTACTS))
         assertEquals(1, snapshot(Service.CONTACTS).rows.count { it.observation.reason == null })
         fail(Service.CALENDAR, "later")
