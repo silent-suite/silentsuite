@@ -17,6 +17,7 @@ import io.silentsuite.sync.CachedCollection
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.R
 import io.silentsuite.sync.birthdays.BirthdayCalendar
+import io.silentsuite.sync.birthdays.BirthdayCollections
 import io.silentsuite.sync.dataexport.AndroidDataExporter
 import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.ui.BaseActivity
@@ -189,27 +190,33 @@ class ViewCollectionFragment : Fragment() {
         val fixture = runtimeFixture(requireContext(), requireIdentity())
         val type = fixture?.type ?: requireIdentity().collectionType
         val notebook = type == Constants.ETEBASE_TYPE_NOTES
-        // An active Birthdays calendar offers neither import nor member management (plan2 §4, plan3 §1).
-        val activeBirthdays = fixture == null && type == Constants.ETEBASE_TYPE_CALENDAR && !loadedCalendarIsOrdinary()
-        menu.findItem(R.id.on_import)?.isVisible = !notebook && !activeBirthdays
+        val calendar = if (fixture == null && type == Constants.ETEBASE_TYPE_CALENDAR) loadedCalendar() else LoadedCalendar.ORDINARY
+        // A Birthdays calendar (active or retired) offers no import and no edit or delete; an active one
+        // no member management either (plan2 §4, plan3 §1).
+        menu.findItem(R.id.on_edit)?.isVisible = calendar == LoadedCalendar.ORDINARY
+        menu.findItem(R.id.on_import)?.isVisible = !notebook && calendar == LoadedCalendar.ORDINARY
         menu.findItem(R.id.on_export)?.isVisible = !notebook
-        menu.findItem(R.id.on_manage_members)?.isVisible = !activeBirthdays
+        menu.findItem(R.id.on_manage_members)?.isVisible = calendar == LoadedCalendar.ORDINARY || calendar == LoadedCalendar.RETIRED
     }
 
+    private enum class LoadedCalendar { ORDINARY, ACTIVE, RETIRED, UNKNOWN }
+
     /**
-     * Whether the loaded calendar is known not to be an active Birthdays calendar: its content can be read and is
-     * not the active marker, as for an ordinary or a retired calendar. Before the model is loaded, or when its
-     * content cannot be read, this is false, so the two controls stay hidden until the menu is prepared again
-     * with a readable model.
+     * The loaded calendar's Birthdays marker. Before the model is loaded, or when its content cannot be read, it is
+     * UNKNOWN, so the controls above stay hidden until the menu is prepared again with a readable model.
      */
-    private fun loadedCalendarIsOrdinary(): Boolean {
-        val loaded = collectionModel.value ?: return false
+    private fun loadedCalendar(): LoadedCalendar {
+        val loaded = collectionModel.value ?: return LoadedCalendar.UNKNOWN
         val content = try {
             loaded.col.content
         } catch (e: EtebaseException) {
-            return false
+            return LoadedCalendar.UNKNOWN
         }
-        return BirthdayCalendar.markerState(content) != BirthdayCalendar.MarkerState.ACTIVE
+        return when (BirthdayCalendar.markerState(content)) {
+            null -> LoadedCalendar.ORDINARY
+            BirthdayCalendar.MarkerState.ACTIVE -> LoadedCalendar.ACTIVE
+            BirthdayCalendar.MarkerState.RETIRED -> LoadedCalendar.RETIRED
+        }
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -223,6 +230,11 @@ class ViewCollectionFragment : Fragment() {
 
         when (item.itemId) {
             R.id.on_edit -> {
+                // Never offered for a Birthdays calendar; refused here too, in case the menu was older.
+                if (cachedCollection.collectionType == Constants.ETEBASE_TYPE_CALENDAR &&
+                    !BirthdayCollections.allowsCollectionActions(cachedCollection.col)) {
+                    return true
+                }
                 if (cachedCollection.col.accessLevel == CollectionAccessLevel.Admin) {
                     parentFragmentManager.commit {
                         replace(R.id.fragment_container, EditCollectionFragment.newInstance(requireIdentity(), false))
@@ -366,7 +378,10 @@ class ViewCollectionFragment : Fragment() {
                         check(collection.col.uid == uid && !collection.col.isDeleted &&
                             collection.collectionType == identity.collectionType)
                         val itemMgr = holder.colMgr.getItemManager(collection.col)
-                        cache.itemList(itemMgr, uid, withDeleted = false).map { it.content }
+                        val contents = cache.itemList(itemMgr, uid, withDeleted = false).map { it.content }
+                        // The active Birthdays calendar exports generated birthdays only, as it shows them.
+                        if (collection.collectionType != Constants.ETEBASE_TYPE_CALENDAR) contents
+                        else BirthdayCollections.presentedItems(BirthdayCollections.marker(collection.col), contents) { it }
                     }
                     ensureActive()
                     if (!identity.validate(applicationContext)) return@withContext false

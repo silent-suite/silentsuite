@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { contactsMapModeFor, isBirthdaysEnabledFor, planningDispositionFor, planningDurationFor, useExperimentalStore } from '../use-experimental-store'
+import * as experimental from '../use-experimental-store'
+import { contactsMapModeFor, planningDispositionFor, planningDurationFor, useExperimentalStore } from '../use-experimental-store'
 
 const key = 'silentsuite-experimental-v1'
 const birthdaysKey = 'silentsuite-experimental-birthdays-v1'
@@ -7,7 +8,7 @@ const birthdaysKey = 'silentsuite-experimental-birthdays-v1'
 beforeEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
-  useExperimentalStore.setState({ hydrated: false, notesAccounts: [], birthdayAccounts: [] })
+  useExperimentalStore.setState({ hydrated: false, notesAccounts: [] })
 })
 
 describe('experimental preferences', () => {
@@ -17,7 +18,7 @@ describe('experimental preferences', () => {
     useExperimentalStore.getState().setNotesEnabled('account-a', true)
     useExperimentalStore.getState().setNotesEnabled('account-b', true)
     useExperimentalStore.getState().setNotesEnabled('account-a', false)
-    useExperimentalStore.setState({ hydrated: false, notesAccounts: [], birthdayAccounts: [] })
+    useExperimentalStore.setState({ hydrated: false, notesAccounts: [] })
     useExperimentalStore.getState().hydrate()
     expect(useExperimentalStore.getState().notesAccounts).toEqual(['account-b'])
   })
@@ -46,42 +47,19 @@ describe('experimental preferences', () => {
     expect(useExperimentalStore.getState().notesAccounts).toEqual([])
   })
 
-  it('keeps the Birthdays choice per account under its own key, off by default', () => {
-    expect(isBirthdaysEnabledFor('account-a')).toBe(false)
-    useExperimentalStore.getState().setBirthdaysEnabled('account-a', true)
-    useExperimentalStore.getState().setBirthdaysEnabled('account-b', true)
-    useExperimentalStore.getState().setBirthdaysEnabled('account-b', false)
-    expect(localStorage.getItem(key)).toBeNull()
-    expect(JSON.parse(localStorage.getItem(birthdaysKey)!)).toEqual(['account-a'])
-    useExperimentalStore.setState({ hydrated: false, notesAccounts: [], birthdayAccounts: [] })
-    expect(isBirthdaysEnabledFor('account-a')).toBe(true)
-    expect(isBirthdaysEnabledFor('account-b')).toBe(false)
-    expect(isBirthdaysEnabledFor(null)).toBe(false)
-    expect(useExperimentalStore.getState().notesAccounts).toEqual([])
-  })
-
-  it('does not change Notes when Birthdays is toggled, or Birthdays when Notes is', () => {
-    localStorage.setItem(key, '["account-a"]')
+  it('has no Birthdays flag any more and leaves an old stored value untouched', () => {
+    localStorage.setItem(birthdaysKey, '["account-a"]')
+    localStorage.setItem(key, '["account-b"]')
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    const remove = vi.spyOn(Storage.prototype, 'removeItem')
     useExperimentalStore.getState().hydrate()
-    useExperimentalStore.getState().setBirthdaysEnabled('account-b', true)
-    useExperimentalStore.getState().setNotesEnabled('account-a', false)
-    expect(localStorage.getItem(key)).toBe('[]')
-    expect(localStorage.getItem(birthdaysKey)).toBe('["account-b"]')
-  })
-
-  it.each(['not-json', 'true', '{}', '[true]', '["account-a", null]', '[""]'])('fails closed for malformed Birthdays storage %s', (value) => {
-    localStorage.setItem(birthdaysKey, value)
-    localStorage.setItem(key, '["account-a"]')
-    expect(isBirthdaysEnabledFor('account-a')).toBe(false)
-    expect(useExperimentalStore.getState()).toMatchObject({ hydrated: true, notesAccounts: ['account-a'], birthdayAccounts: [] })
-  })
-
-  it('keeps Birthdays off when storage cannot be read, and does not claim a failed write succeeded', () => {
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
-    expect(isBirthdaysEnabledFor('account-a')).toBe(false)
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked') })
-    expect(() => useExperimentalStore.getState().setBirthdaysEnabled('account-a', true)).toThrow()
-    expect(isBirthdaysEnabledFor('account-a')).toBe(false)
+    useExperimentalStore.getState().setNotesEnabled('account-b', false)
+    expect(useExperimentalStore.getState()).not.toHaveProperty('birthdayAccounts')
+    expect(useExperimentalStore.getState()).not.toHaveProperty('setBirthdaysEnabled')
+    expect(experimental).not.toHaveProperty('isBirthdaysEnabledFor')
+    expect(localStorage.getItem(birthdaysKey)).toBe('["account-a"]')
+    expect(write.mock.calls.every(([written]) => written !== birthdaysKey)).toBe(true)
+    expect(remove).not.toHaveBeenCalled()
   })
 
   it('keeps the planning view off and its disposition non-destructive by default, per account', () => {

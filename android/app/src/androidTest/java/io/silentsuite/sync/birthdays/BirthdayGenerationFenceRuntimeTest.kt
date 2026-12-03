@@ -91,7 +91,8 @@ class BirthdayGenerationFenceRuntimeTest {
         var primary: Throwable? = null
         try {
             // Server side, through the pinned SDK: one private active Birthdays calendar holding a
-            // generated leftover and an ordinary event, and no address book at all.
+            // generated leftover and an ordinary event, and no address book at all. Its active marker is what turns
+            // Birthdays on: the sync's collection refresh publishes it to the account's cache before the hook runs.
             val colMgr = server.collectionManager
             val calendar = colMgr.create(Constants.ETEBASE_TYPE_CALENDAR, ItemMetadata().apply { this.name = "Birthdays" }, MARKER_ACTIVE)
             colMgr.upload(calendar)
@@ -108,8 +109,6 @@ class BirthdayGenerationFenceRuntimeTest {
             HttpClient.testInterceptor = fake
             check(manager.addAccountExplicitly(Account(name, type), null, Bundle().apply {
                 putString(AccountSettings.KEY_CREATION_ID, oldGeneration)
-                // The experimental Birthdays calendar is a per-account opt-in, off by default.
-                putString(AccountSettings.KEY_BIRTHDAYS_ENABLED, "true")
             }))
             val original = checkNotNull(currentRow(name, type)) { "the original row is listed" }
             assertEquals("the original row carries its generation from creation", oldGeneration,
@@ -154,8 +153,6 @@ class BirthdayGenerationFenceRuntimeTest {
             assertTrue("the original generation's row was removed", removeExactGeneration(name, type, oldGeneration))
             check(manager.addAccountExplicitly(Account(name, type), null, Bundle().apply {
                 putString(AccountSettings.KEY_CREATION_ID, newGeneration)
-                // The experimental Birthdays calendar is a per-account opt-in, off by default.
-                putString(AccountSettings.KEY_BIRTHDAYS_ENABLED, "true")
                 putString(AccountSettings.KEY_SETTINGS_VERSION, AccountSettings.CURRENT_VERSION.toString())
             }))
             val replacement = checkNotNull(currentRow(name, type)) { "the replacement row is listed" }
@@ -272,7 +269,8 @@ class BirthdayGenerationFenceRuntimeTest {
         val holds = ArrayList<FakeEtebaseServer.Hold>()
         var primary: Throwable? = null
         try {
-            // Server side, through the pinned SDK: the parent hook's fixture.
+            // Server side, through the pinned SDK: the parent hook's fixture. Its active marker turns Birthdays on once
+            // the sync's collection refresh has published it to the account's cache.
             val colMgr = server.collectionManager
             val calendar = colMgr.create(Constants.ETEBASE_TYPE_CALENDAR, ItemMetadata().apply { this.name = "Birthdays" }, MARKER_ACTIVE)
             colMgr.upload(calendar)
@@ -290,8 +288,6 @@ class BirthdayGenerationFenceRuntimeTest {
             HttpClient.testInterceptor = fake
             check(manager.addAccountExplicitly(Account(name, type), null, Bundle().apply {
                 putString(AccountSettings.KEY_CREATION_ID, generation)
-                // The experimental Birthdays calendar is a per-account opt-in, off by default.
-                putString(AccountSettings.KEY_BIRTHDAYS_ENABLED, "true")
             }))
             val row = checkNotNull(currentRow(name, type)) { "the account row is listed" }
             assertEquals("the row carries its generation from creation", generation,

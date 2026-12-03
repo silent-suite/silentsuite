@@ -11,7 +11,9 @@ import { createEventsServicePlugin } from '@schedule-x/events-service'
 import { createCurrentTimePlugin } from '@schedule-x/current-time'
 import { useTheme } from 'next-themes'
 import { useCalendarStore, type CalendarView } from '@/app/stores/use-calendar-store'
-import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
+import { isConnectedId } from '@/app/lib/connected-calendar-id'
+import { useConnectedCalendars } from '@/app/stores/connected-calendars'
+import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
 import { isManagedBirthdayCalendar } from '@/app/lib/birthday-calendar/session'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
@@ -271,12 +273,13 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
   // Ref to prevent feedback loops between store↔Schedule-X sync
   const isSyncingToSxRef = useRef(false)
 
-  const calendars = useCalendarListStore((s) => s.calendars)
+  const calendars = useShownCalendars()
+  const connectedCalendars = useConnectedCalendars(s => s.calendars)
   const calendarColors = useMemo(() => {
     const map = new Map<string, string>()
-    for (const cal of calendars) map.set(cal.id, cal.color)
+    for (const cal of [...calendars, ...connectedCalendars]) map.set(cal.id, cal.color)
     return map
-  }, [calendars])
+  }, [calendars, connectedCalendars])
 
   const [eventsPlugin] = useState(() => createEventsServicePlugin())
   // Draws the "now" line in today's column, in the calendar's configured timezone.
@@ -1031,7 +1034,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
         )
         if (!event) return
         // A generated birthday is read-only: no move or resize gesture starts.
-        if (isManagedBirthdayCalendar(event.calendarId)) return
+        if (isManagedBirthdayCalendar(event.calendarId) || isConnectedId(event.calendarId)) return
 
         if (isNearBottom) {
           // Phase 3: Start potential resize
@@ -1492,7 +1495,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
         getTimeFromY,
       )
       if (!event) return
-      if (isManagedBirthdayCalendar(event.calendarId)) return
+      if (isManagedBirthdayCalendar(event.calendarId) || isConnectedId(event.calendarId)) return
 
       const startX = touch.clientX
       const startY = touch.clientY
@@ -1778,7 +1781,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
             <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 leading-none truncate">
               {dragMovePreview.title}
             </span>
-            <span className="text-[10px] font-medium text-emerald-600/80 dark:text-emerald-400/80 leading-none">
+            <span className="text-[10px] font-medium text-emerald-600/[var(--accent-soft-alpha)] dark:text-emerald-400/[var(--accent-soft-alpha)] leading-none">
               {dragMovePreview.timeLabel}
             </span>
           </div>

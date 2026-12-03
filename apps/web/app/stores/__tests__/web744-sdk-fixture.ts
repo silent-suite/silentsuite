@@ -36,6 +36,7 @@ export function respond(status: number, body: unknown) {
  * was deleted; only a supplied main-item dependency does that.
  */
 export class ReferenceServer {
+  constructor(private accessLevel = 2) {}
   offline = false
   /** After the next 409, every later request fails like an unreachable server. */
   offlineAfterConflict = false
@@ -110,7 +111,7 @@ export class ReferenceServer {
       const wanted = (type: any) => (body.collectionTypes ?? []).some((candidate: any) => Buffer.from(candidate).equals(Buffer.from(type)))
       const data = [...this.collections.values()]
         .filter((col) => wanted(col.collectionType))
-        .map((col) => ({ item: col.main, collectionType: col.collectionType, collectionKey: col.collectionKey, accessLevel: 2, stoken: String(this.stoken) }))
+        .map((col) => ({ item: col.main, collectionType: col.collectionType, collectionKey: col.collectionKey, accessLevel: this.accessLevel, stoken: String(this.stoken) }))
       return respond(200, { data, stoken: String(this.stoken), done: true })
     }
     if (parts[0] === 'api' && parts[1] === 'v1' && parts[2] === 'collection' && parts[3]) {
@@ -118,7 +119,7 @@ export class ReferenceServer {
       if (!col) return respond(404, { detail: 'Not found.' })
       const rest = parts.slice(4)
       if (method === 'get' && rest.length === 0) {
-        return respond(200, { item: col.main, collectionType: col.collectionType, collectionKey: col.collectionKey, accessLevel: 2, stoken: String(this.stoken) })
+        return respond(200, { item: col.main, collectionType: col.collectionType, collectionKey: col.collectionKey, accessLevel: this.accessLevel, stoken: String(this.stoken) })
       }
       if (method === 'get' && rest.length === 1 && rest[0] === 'item') {
         return respond(200, { data: [...col.items.values()], stoken: String(this.stoken), done: true })

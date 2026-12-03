@@ -15,13 +15,14 @@ const mockCalendarListState = {
 }
 
 const mockEtebaseState = {
+  accountFingerprint: null,
   createCollection: vi.fn(),
   deleteCollection: vi.fn(),
   updateCollectionMeta,
 }
 
 vi.mock('@/app/stores/use-calendar-list-store', () => ({
-  useCalendarListStore: () => mockCalendarListState,
+  useCalendarListStore: <T,>(selector?: (s: typeof mockCalendarListState) => T) => (selector ? selector(mockCalendarListState) : mockCalendarListState),
 }))
 
 vi.mock('@/app/stores/use-etebase-store', () => ({
