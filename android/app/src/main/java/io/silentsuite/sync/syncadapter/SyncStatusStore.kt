@@ -4,6 +4,7 @@ import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.Context
 import io.silentsuite.sync.AccountSettings
+import io.silentsuite.sync.App
 import io.silentsuite.sync.resource.LocalAddressBook
 import java.security.MessageDigest
 import java.util.UUID
@@ -16,6 +17,9 @@ class SyncStatusStore internal constructor(
     private val storage: Storage,
     private val mainAccountKey: (Account) -> String = { hashIdentity(it.type, it.name, null) },
     private val childAccountKey: (Account) -> String? = { hashIdentity(it.type, it.name, null) },
+    reportStorage: Storage = storage,
+    private val reportOwners: () -> ReportOwners? = { null },
+    private val reportClock: () -> Long = System::currentTimeMillis,
 ) {
     enum class Service { CALENDAR, CONTACTS, TASKS, NOTES }
     enum class FailureCategory {
@@ -53,10 +57,15 @@ class SyncStatusStore internal constructor(
     data class MainIdentity internal constructor(internal val storageKey: String)
     data class ChildIdentity internal constructor(internal val storageKey: String)
 
+    internal data class ReportOwners(val verified: Set<MainIdentity>, val complete: Boolean)
+
     interface Storage {
         fun get(key: String): String?
+        fun keys(): Set<String> = emptySet()
         fun commit(puts: Map<String, String> = emptyMap(), removes: Set<String> = emptySet()): Boolean
     }
+
+    private val reportHistory = SyncFailureHistory(reportStorage)
 
     private data class Outcome(
         val successAt: Long? = null,
@@ -102,6 +111,12 @@ class SyncStatusStore internal constructor(
                 .getUserData(account, LocalAddressBook.USER_DATA_CREATION_ID)
                 ?.takeIf(::isSafeOpaqueId)
                 ?.let { hashIdentity(account.type, account.name, it) }
+        },
+        reportStorage = PreferencesStorage(context.applicationContext, "sync_failure_reports"),
+        reportOwners = {
+            val manager = AccountManager.get(context.applicationContext)
+            val identities = manager.getAccountsByType(App.accountType).map { exactIdentity(context, it) }
+            ReportOwners(identities.filterNotNull().toSet(), complete = identities.none { it == null })
         },
     )
 
@@ -532,8 +547,13 @@ class SyncStatusStore internal constructor(
         // correlation or unsafe evidence; boolean callers therefore keep their success semantics.
         if (platformActive || platformPending || age(now, lifecycleAt) < interruptionAfterMillis)
             return MutationResult.RECORDED
+        val started = when {
+            current.attemptId == null -> SyncFailureHistory.Started.NO
+            current.requestId == null || current.requestId == current.attemptRequestId -> SyncFailureHistory.Started.YES
+            else -> SyncFailureHistory.Started.UNKNOWN
+        }
         return recordTerminal(identity.storageKey, service, current.attemptId, null, TerminalResult.FAILURE, FailureCategory.INTERRUPTED, now,
-            requireAttempt = current.attemptId != null)
+            requireAttempt = current.attemptId != null, interrupted = started)
     }
 
     @Synchronized
@@ -549,11 +569,13 @@ class SyncStatusStore internal constructor(
         }
         val committed = storage.commit(removes = removes)
         if (committed) (v1 + v2).forEach { failedWrites.remove(it) } else persistFaults(v1 + v2)
+        runCatching { reportHistory.remove(identity) }
         committed
     }
 
     private fun recordTerminal(identity: String, service: Service, attemptId: String?, repairRequestId: String?, result: TerminalResult,
-        category: FailureCategory?, timestamp: Long, requireAttempt: Boolean = attemptId != null): MutationResult {
+        category: FailureCategory?, timestamp: Long, requireAttempt: Boolean = attemptId != null,
+        interrupted: SyncFailureHistory.Started? = null): MutationResult {
         requireValidTimestamp(timestamp)
         val current = readOrLegacy(identity, service)
         if (!requireAttempt && attemptId == null && current.attemptId != null) return MutationResult.REJECTED
@@ -583,7 +605,79 @@ class SyncStatusStore internal constructor(
         else Outcome(failureAt = shadowAt(at, readV1(v1Key, service)),
             failureCategory = if (category == FailureCategory.INTERRUPTED) FailureCategory.UNKNOWN else category)
         val v1Value = if (service == Service.CONTACTS) encodeLegacyContacts(shadow) else encodeOutcome(shadow)
-        return commitTerminalResult(mapOf(v2Key to encodeV2(terminal), v1Key to v1Value), v1Key, v2Key)
+        val observedLifecycle = when {
+            repairingFailedAdmission -> emptySet()
+            attemptId != null && attemptId == current.attemptId -> setOfNotNull(attemptId, current.attemptRequestId)
+            interrupted != null -> setOfNotNull(current.requestId)
+            else -> emptySet()
+        }
+        val recorded = commitTerminalResult(mapOf(v2Key to encodeV2(terminal), v1Key to v1Value), v1Key, v2Key)
+        if (recorded == MutationResult.RECORDED && observedLifecycle.isNotEmpty()) {
+            val stage = when (interrupted) {
+                null -> SyncFailureHistory.Stage.RUNNING
+                SyncFailureHistory.Started.NO -> SyncFailureHistory.Stage.SCHEDULED
+                else -> SyncFailureHistory.Stage.STATUS_CHECK
+            }
+            runCatching {
+                val owners = currentReportOwners()
+                val now = reportClock()
+                reportHistory.sweep(now, owners?.takeIf { it.complete }?.verified)
+                val owner = MainIdentity(identity)
+                if (owner in owners?.verified.orEmpty()) {
+                    val priorFailure = current.outcome.reportFailure()?.takeIf { current.terminalResult == TerminalResult.FAILURE }
+                    reportHistory.append(owner, SyncFailureHistory.Observation(service, stage, category, interrupted),
+                        terminal.revision, at, now, observedLifecycle, priorFailure)
+                }
+            }
+        }
+        return recorded
+    }
+
+    internal fun sweepReportHistory() = synchronized(STORE_LOCK) {
+        runCatching { reportHistory.sweep(reportClock(), currentReportOwners()?.takeIf { it.complete }?.verified) }
+    }
+
+    internal fun reportFailure(identity: MainIdentity, service: Service, displayed: Status): SyncFailureHistory.Ref? =
+        synchronized(STORE_LOCK) {
+            runCatching {
+                if (identity !in currentReportOwners()?.verified.orEmpty() || displayed != status(identity.storageKey, service)) return@synchronized null
+                currentReportReference(identity, service)
+            }.getOrNull()
+        }
+
+    internal fun reportSnapshot(ref: SyncFailureHistory.Ref): SyncFailureHistory.Snapshot? = synchronized(STORE_LOCK) {
+        runCatching {
+            if (ref.owner !in currentReportOwners()?.verified.orEmpty() || currentReportReference(ref.owner, ref.service) != ref)
+                return@synchronized null
+            reportHistory.snapshot(ref, reportClock())
+        }.getOrNull()
+    }
+
+    internal fun reportStillAvailable(snapshot: SyncFailureHistory.Snapshot): Boolean = synchronized(STORE_LOCK) {
+        runCatching {
+            snapshot.owner in currentReportOwners()?.verified.orEmpty() && reportHistory.valid(snapshot, reportClock())
+        }.getOrDefault(false)
+    }
+
+    internal fun clearReportHistory(snapshot: SyncFailureHistory.Snapshot): Boolean = synchronized(STORE_LOCK) {
+        runCatching {
+            if (!reportStillAvailable(snapshot)) return@synchronized false
+            val active = Service.values().flatMap { service ->
+                val current = readOrLegacy(snapshot.owner.storageKey, service)
+                listOfNotNull(current.attemptId, current.requestId).map { SyncFailureHistory.correlation(service, it) }
+            }.toSet()
+            reportHistory.clear(snapshot.owner, active)
+        }.getOrDefault(false)
+    }
+
+    private fun currentReportOwners(): ReportOwners? = runCatching { reportOwners() }.getOrNull()
+
+    private fun currentReportReference(owner: MainIdentity, service: Service): SyncFailureHistory.Ref? {
+        val current = (readV2(v2RecordKey(owner.storageKey, service), service) as? V2Read.Valid)?.record ?: return null
+        val status = status(owner.storageKey, service)
+        if (status.structuralStorageFailure) return null
+        return reportHistory.reference(owner, service, current.revision, current.terminalAt ?: return null,
+            current.terminalResult == TerminalResult.SUCCESS, current.outcome.reportFailure() ?: return null, reportClock())
     }
 
     /** Terminal repair clears both namespaces only after the full atomic commit succeeds. */
@@ -808,6 +902,9 @@ class SyncStatusStore internal constructor(
     private inline fun <reified T : Enum<T>> nullableEnum(value: String): T? =
         if (value.isEmpty()) null else enumValues<T>().firstOrNull { it.name == value }
     private fun Long?.orEmpty() = this?.toString().orEmpty()
+    private fun Outcome.reportFailure(): SyncFailureHistory.FailedStatus? {
+        return SyncFailureHistory.FailedStatus(failureAt ?: return null, failureCategory ?: return null)
+    }
     private fun Outcome.latestTimestamp() = when {
         successAt == null -> failureAt
         failureAt == null -> successAt
@@ -902,8 +999,9 @@ class SyncStatusStore internal constructor(
             .joinToString("") { "%02x".format(it) }
     }
 
-    private class PreferencesStorage(context: Context) : Storage {
-        private val preferences = context.getSharedPreferences("sync_status_v1", Context.MODE_PRIVATE)
+    private class PreferencesStorage(context: Context, name: String = "sync_status_v1") : Storage {
+        private val preferences = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        override fun keys() = preferences.all.keys
         override fun get(key: String) = preferences.getString(key, null)
         override fun commit(puts: Map<String, String>, removes: Set<String>): Boolean {
             val editor = preferences.edit()

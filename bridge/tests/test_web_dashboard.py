@@ -1344,6 +1344,10 @@ const cases = [
     for (const [data, label, reloads] of cases) {
         let reloaded = 0;
         global.location = {reload: () => { reloaded += 1; }};
+        global.document = {
+            getElementById: () => ({replaceChildren: (link) => assert.equal(link.textContent, 'See account sync errors')}),
+            createElement: () => ({addEventListener: () => {}}),
+        };
         global.setTimeout = (fn) => { fn(); };
         global.fetch = async (url) => {
             assert.equal(url, '/.web/api/sync/request-1');

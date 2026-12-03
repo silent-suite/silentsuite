@@ -45,6 +45,10 @@ class EteSyncCache:
                     if isinstance(etesync, Etebase) and (
                         etesync.stored_session == self.creds.get_etebase(user)
                     ):
+                        etesync._report_generation = (
+                            self.creds.report_generation(user)
+                            if etesync.remote_url == self.creds.get_server_url(user) else None
+                        )
                         return etesync, False
                     del self._etesync_cache[user]
             else:
@@ -59,6 +63,7 @@ class EteSyncCache:
                 )
 
             etesync = Etebase(user, stored_session, remote_url)
+            etesync._report_generation = self.creds.report_generation(user)
             self._bind_epoch(user, etesync)
             self._etesync_cache[user] = etesync
             return etesync, True

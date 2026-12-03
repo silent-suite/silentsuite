@@ -166,6 +166,12 @@ def test_unix_installer_does_not_claim_autostart_when_install_autostart_fails(tm
 LIFECYCLE_BINARY = r'''#!/bin/sh
 printf '%s\n' "${1:-}" >> "$LIFECYCLE_LOG"
 case "${1:-}" in
+    --help)
+        [ "$PROFILE_SUPPORTED" = 1 ] && echo '  --dashboard-url'
+        ;;
+    --dashboard-url)
+        printf '%s\n' "$PROFILE_URL"
+        ;;
     --login)
         [ "$LOGIN_OK" = 1 ] || exit 1
         : > "$ACCOUNT_FILE"
@@ -188,7 +194,7 @@ exit 0
 '''
 
 
-def lifecycle_installer(tmp_path, *, login, autostart, responder, fallback):
+def lifecycle_installer(tmp_path, *, login, autostart, responder, fallback, profile_url=None):
     fake_bin = installer_path(tmp_path, verifier="sha256sum")
     (fake_bin / "sleep").unlink()
     executable(fake_bin / "sleep", "#!/bin/sh\nexit 0\n")
@@ -197,8 +203,9 @@ def lifecycle_installer(tmp_path, *, login, autostart, responder, fallback):
     source = source.replace(
         'case "$url" in\n',
         '''case "$url" in
-    http://localhost:37358*|http://127.0.0.1:37358*)
-        printf 'probe\\n' >> "$PROBE_LOG"
+    http://localhost:*|http://127.0.0.1:*|https://\\[::1\\]:*)
+        printf '%s\\n' "$url" >> "$PROBE_LOG"
+        [ "$url" = "$EXPECTED_PROBE_URL" ] || exit 22
         [ -f "$READY_FILE" ] || exit 7
         printf 'ready\\n'
         exit 0
@@ -221,6 +228,8 @@ def lifecycle_installer(tmp_path, *, login, autostart, responder, fallback):
         "LOGIN_OK": "1" if login == "ok" else "0",
         "AUTOSTART_OK": str(int(autostart)), "SERVICE_ANSWERS": str(int(responder)),
         "FALLBACK_OK": str(int(fallback)),
+        "PROFILE_SUPPORTED": str(int(profile_url is not None)), "PROFILE_URL": profile_url or "",
+        "EXPECTED_PROBE_URL": "http://localhost:37358/.web/" if profile_url is None else profile_url,
         "LIFECYCLE_LOG": str(tmp_path / "calls"), "FALLBACK_LOG": str(tmp_path / "fallbacks"),
         "PROBE_LOG": str(tmp_path / "probes"), "READY_FILE": str(tmp_path / "ready"),
         "ACCOUNT_FILE": str(tmp_path / "account"), "SERVICE_ACCOUNT": str(tmp_path / "service-account"),
@@ -285,3 +294,25 @@ def test_unix_installer_orders_login_and_one_observed_start(tmp_path, login, aut
     # and never promises a background service it did not observe.
     assert ("Sign in:" in result.stdout) == (login != "ok"), result.stdout
     assert "runs in the background" not in result.stdout
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:45123/.web/", "https://[::1]:45123/.web/"])
+def test_unix_installer_probes_and_displays_the_profile_dashboard(tmp_path, url):
+    result = lifecycle_installer(tmp_path, login="ok", autostart=True,
+                                 responder=True, fallback=False, profile_url=url)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "probes").read_text().splitlines() == [url]
+    assert f"Bridge dashboard is answering: {url}" in result.stdout
+    assert "37358" not in result.stdout
+
+
+def test_unix_installer_skips_dashboard_probe_for_remote_only_profile(tmp_path):
+    result = lifecycle_installer(tmp_path, login="ok", autostart=True,
+                                 responder=False, fallback=False, profile_url="")
+
+    assert result.returncode == 0, result.stderr
+    assert "No dashboard is available for this listener profile." in result.stdout
+    assert "37358" not in result.stdout
+    assert not (tmp_path / "probes").exists()
+    assert not (tmp_path / "fallbacks").exists()

@@ -6,6 +6,7 @@
  * messages, URLs, hostnames or account data. Anything unmapped becomes "other".
  */
 
+import { buildWebSyncContext, type WebSyncContext } from './web-sync-context'
 import { APP_VERSION_RE, validActivityLog, type ActivityLog } from './activity-log'
 import { REPORT_RELAY_URL } from '@/app/lib/config'
 
@@ -69,6 +70,7 @@ export interface ProblemReportPayload {
   summary: string
   description: string
   contact_email?: string
+  sync_context?: WebSyncContext
   activity_log?: ActivityLog
   diagnostics?: WebDiagnostics
 }
@@ -263,13 +265,14 @@ export interface ReportInput {
   summary: string
   description: string
   contactEmail: string
+  syncContext?: WebSyncContext
   activityLog?: ActivityLog | null
   diagnostics: WebDiagnostics | null
 }
 
 export type BuildResult =
   | { ok: true; payload: ProblemReportPayload; body: string }
-  | { ok: false; errors: { summary?: TextProblem; description?: TextProblem; contactEmail?: 'invalid'; body?: 'too_long' } }
+  | { ok: false; errors: { summary?: TextProblem; description?: TextProblem; contactEmail?: 'invalid'; body?: 'too_long' }; payload?: ProblemReportPayload }
 
 export function buildProblemReport(input: ReportInput): BuildResult {
   const errors: Extract<BuildResult, { ok: false }>['errors'] = {}
@@ -285,18 +288,20 @@ export function buildProblemReport(input: ReportInput): BuildResult {
   if (Object.keys(errors).length > 0) return { ok: false, errors }
 
   const contact = input.contactEmail
+  const syncContext = input.kind === 'problem' ? buildWebSyncContext(input.syncContext) : undefined
   const payload: ProblemReportPayload = {
     schema: 1,
     kind: input.kind,
     surface: 'web',
     summary: normalizeUserText(input.summary),
     description: descriptionBlank ? NO_DESCRIPTION : normalizeUserText(input.description),
+    ...(syncContext && { sync_context: syncContext }),
     ...(validActivityLog(input.activityLog) ? { activity_log: input.activityLog } : {}),
     ...(contact ? { contact_email: contact } : {}),
     ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
   }
   const body = JSON.stringify(payload)
-  if (utf8Bytes(body) > BODY_MAX_BYTES) return { ok: false, errors: { body: 'too_long' } }
+  if (utf8Bytes(body) > BODY_MAX_BYTES) return { ok: false, errors: { body: 'too_long' }, payload }
   return { ok: true, payload, body }
 }
 
@@ -313,6 +318,7 @@ export function formatReportText(payload: ProblemReportPayload): string {
   if (payload.contact_email) lines.push('', `Reply email: ${payload.contact_email}`)
   if (payload.diagnostics) lines.push('', 'Diagnostic info:', formatDiagnostics(payload.diagnostics))
   if (payload.activity_log) lines.push('', 'Recent activity log:', JSON.stringify(payload.activity_log, null, 2))
+  if (payload.sync_context) lines.push('', '--- Sync context ---', JSON.stringify(payload.sync_context, null, 2))
   return lines.join('\n')
 }
 
