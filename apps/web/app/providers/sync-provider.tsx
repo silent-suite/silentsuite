@@ -89,6 +89,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const etebaseInitialize = useEtebaseStore((s) => s.initialize)
 
   const accountFingerprint = useEtebaseStore(s => s.accountFingerprint)
+  const etebaseIsInitialized = useEtebaseStore((s) => s.isInitialized)
   const notesEnabled = useNotesEnabled()
   const didInit = useRef(false)
   const engineWiring = useRef<{ disposed: boolean; dispose: () => void } | null>(null)
