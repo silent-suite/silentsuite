@@ -4,9 +4,11 @@ package io.silentsuite.sync.syncadapter
 import android.Manifest
 import android.accounts.Account
 import android.accounts.AccountManager
+import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.CalendarContract
@@ -65,8 +67,8 @@ class SystemSyncPolicyRuntimeTest {
         assertTrue(ContentResolver.getPeriodicSyncs(account, CalendarContract.AUTHORITY).isEmpty())
     }
 
-    @Test fun pausingWaitsForAnAdmittedRunAndKeepsCalendarRowsAndSiblingWidgets() = withAccount { account ->
-        withAccount { sibling ->
+    @Test fun pausingWaitsForAnAdmittedRunAndKeepsCalendarRowsAndSiblingWidgets() {
+        withCalendarLeaseAccounts { account, sibling ->
             assertTrue(AccountSettings.writeWidgetsEnabled(manager, account, true))
             assertTrue(AccountSettings.writeWidgetsEnabled(manager, sibling, true))
             val calendar = requireNotNull(context.contentResolver.insert(calendarSyncUri(account), ContentValues().apply {
@@ -399,6 +401,32 @@ class SystemSyncPolicyRuntimeTest {
         .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
         .appendQueryParameter(Calendars.ACCOUNT_NAME, account.name)
         .appendQueryParameter(Calendars.ACCOUNT_TYPE, account.type).build()
+
+    private inline fun withCalendarLeaseAccounts(run: (Account, Account) -> Unit) {
+        val packages = context.packageManager
+        val adapter = ComponentName(context, TasksOrgSyncAdapterService::class.java)
+        val previous = packages.getComponentEnabledSetting(adapter)
+        val wasRegistered = tasksOrgAdapterRegistered()
+        try {
+            // Account creation can queue TasksOrg initialization even with master sync off and
+            // no TasksOrg provider. Keep that unrelated work out of the Calendar lease fixture.
+            packages.setComponentEnabledSetting(adapter, PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP)
+            awaitSystemSync("the TasksOrg adapter to leave the synthetic fixture") {
+                !tasksOrgAdapterRegistered()
+            }
+            withAccount { account -> withAccount { sibling -> run(account, sibling) } }
+        } finally {
+            packages.setComponentEnabledSetting(adapter, previous, PackageManager.DONT_KILL_APP)
+            awaitSystemSync("the TasksOrg adapter registration to be restored") {
+                tasksOrgAdapterRegistered() == wasRegistered
+            }
+        }
+    }
+
+    private fun tasksOrgAdapterRegistered(): Boolean = ContentResolver.getSyncAdapterTypes().any {
+        it.accountType == App.accountType && it.authority == TaskProvider.ProviderName.TasksOrg.authority
+    }
 
     private inline fun withAccount(run: (Account) -> Unit) {
         val account = Account("system-policy-${System.nanoTime()}@example.invalid", App.accountType)
