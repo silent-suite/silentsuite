@@ -102,3 +102,17 @@ A client also holds every case to these rules without listing them: no element t
 A change to what is shown is a change to this page and to the vectors in the same pull request, and bumps `version` only when an existing case changes meaning. Adding a case does not.
 
 The Android workflow runs on `android/**`, not on `contracts/**`. No Android test reads these vectors yet, so a change to them alone misses nothing today. The Android reading-view change adds that reader, and adds `contracts/notes-markdown/**` to the workflow's path filters in the same pull request.
+
+## Format changes
+
+No note carries a format marker today, and neither client reads one. Both read a note's Markdown and its `type`, `name` and `mtime`. They keep the metadata fields they do not know when they save or move a note, but a copy they make after a conflict gets only `name` and `mtime`. These rules change nothing a client does now; they bind the first change that needs a marker.
+
+A format change is a change to what a note stores that a client without it could lose or break by saving the note, such as a metadata field whose value must match the body (a list of the files a note uses, for example). A change only to how a body is shown is a profile change (above) and needs no marker. Neither the profile's version at the top of this page nor the `version` field of the vectors file is a note's format.
+
+The marker will be a number in the item metadata. A note without it is in the format this page describes. The marker is not the item `type`: the Etebase notes spec tells clients to skip items that have a type, and both clients do, so such a note would disappear from every current client instead of opening read-only.
+
+1. **Upgrades never rewrite notes.** A client that learns a new format converts no existing note, not when the app updates, syncs or opens one. A save raises a note's marker only when the note now holds something its current format cannot, so a note that uses nothing new stays editable in every client. A copy made from a note, such as a conflict copy, carries that note's marker and every field its format ties to the text.
+2. **A newer marker opens the note read-only.** A client that meets a marker newer than it knows, or one it cannot read, shows the note under this profile, says that the note uses a newer format than this version of the app reads, and never saves or moves it. Clients older than the marker cannot follow this rule: they edit such a note as if it had none and keep the marker, but a conflict copy they make of it has no marker. So the reader is in a release of every SilentSuite client before any client writes a marker, and the proposal (rule 3) says what an older client's edit and conflict copy do to a note in the new format.
+3. **Format changes go to etebase-docs first.** Each one starts as a pull request to the [Etebase notes type spec](https://github.com/etesync/etebase-docs/blob/master/docs/type-specs/notes.md), so EteSync Notes and other Etebase clients can learn it. No SilentSuite client writes a new format before that proposal is open, and the SilentSuite pull request links it.
+
+The first format change brings that reader to both clients, with a shared test vector: a note with a newer marker, which each client must open read-only.
