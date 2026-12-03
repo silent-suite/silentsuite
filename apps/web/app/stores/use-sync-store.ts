@@ -276,6 +276,10 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
         }
       }
 
+      const { refreshConnectedCalendars } = await import('./connected-calendars')
+      await refreshConnectedCalendars()
+      assertCurrentAccountEpoch(accountEpoch)
+
       const { usePreferencesSyncStore } = await import('@/app/stores/use-preferences-sync-store')
       let partialDomainCount = Object.entries(useEtebaseStore.getState().domainLoadState)
         .filter(([type, status]) => type !== 'preferences' && status !== 'loaded').length

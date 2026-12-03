@@ -1,5 +1,7 @@
 'use client'
 
+import { isConnectedId } from '@/app/lib/connected-calendar-id'
+import { resetConnectedCalendars } from './connected-calendars'
 import { recordSyncOutcome } from '@/app/lib/sync-activity'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
@@ -2763,6 +2765,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const accountFingerprint = core.getAccountFingerprint(account)
       diagnostics.completePhase('restoreSession')
       assertCurrentAccountEpoch(accountEpoch)
+      resetConnectedCalendars()
       set({ account, accountFingerprint })
       establishLogoutGeneration(logoutGenerationAtStart)
       logger.debug('[etebase-store] Session restored')
@@ -3639,6 +3642,15 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     assertOfflineQueueAccountGuard(guard, get())
     const { account, collections, itemCache, itemCollectionMap } = get()
     if (!account) throw new ReplayNotConfirmedError('Replay requires an active Etebase account')
+
+    if (entry.type === 'replica-intent') {
+      const { replayConnectedIntent } = await import('./connected-calendars')
+      assertOfflineQueueAccountGuard(guard, get())
+      return replayConnectedIntent(entry, guard)
+    }
+    if (entry.collectionType === 'calendar' && [entry.collectionUid, entry.targetCollectionUid, entry.itemUid, entry.tempId].some(isConnectedId)) {
+      throw new ReplayNotConfirmedError('Connected calendars require an encrypted provider operation.')
+    }
 
     const requireCollection = (uid: string | undefined, role: string) => {
       if (!uid) throw new ReplayNotConfirmedError(`Replay requires a ${role} collection UID`)
@@ -4883,6 +4895,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
   destroy: () => {
     const leaving = getAccountEpoch()
     const epoch = bumpAccountEpoch()
+    resetConnectedCalendars()
     resetNoteContactLinks()
     resetBirthdayMarkers(leaving)
     void import('@/app/lib/birthday-calendar/session').then(({ resetBirthdayProjection }) => {
