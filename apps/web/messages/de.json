@@ -221,7 +221,8 @@
     }
   },
   "SettingsReport": {
-    "sendReport": "Bericht senden",
+    "sendReport": "Diesen Fehler melden",
+    "unsupportedActivity": "Der Dienst hat das Format der Meldung abgelehnt. Wenn du sie ohne Synchronisierungsdetails senden möchtest, entferne das Häkchen beim Aktivitätsprotokoll und klicke auf „Senden“. Du kannst die vollständige Meldung auch kopieren oder per E-Mail senden.",
     "summarySync": "Synchronisierung schlägt wiederholt fehl",
     "summaryDomain": "Einige Listen konnten nicht geladen werden",
     "includeActivity": "Aktuelles Aktivitätsprotokoll anhängen ({count, plural, one {# Eintrag} other {# Einträge}})",

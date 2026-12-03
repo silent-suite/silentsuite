@@ -952,4 +952,15 @@
     <string name="linked_refresh">Status aktualisieren</string>
     <string name="linked_provider_version">Version des Anbieters\n%1$s</string>
     <string name="linked_device_version">Vorschlag auf diesem Gerät\n%1$s</string>
+    <string name="report_this_failure">Diesen Fehler melden</string>
+    <string name="report_recent_failure">Letzten Fehler melden</string>
+    <string name="report_sync_summary">Synchronisierung fehlgeschlagen (%1$s)</string>
+    <string name="report_sync_description_hint">Beschreibung (optional)</string>
+    <string name="report_sync_include">Diesen Fehler und den letzten Synchronisierungsverlauf anhängen</string>
+    <string name="report_sync_clear">Verlauf der Synchronisierungsberichte löschen</string>
+    <string name="report_sync_cleared">Der Verlauf der Synchronisierungsberichte wurde gelöscht.</string>
+    <string name="report_sync_clear_failed">Der Verlauf der Synchronisierungsberichte konnte nicht gelöscht werden.</string>
+    <string name="report_sync_unavailable">Die Synchronisierungsdetails sind nicht mehr verfügbar. Prüfe die Meldung, bevor du sie teilst.</string>
+    <string name="report_sync_rejected">Der Meldedienst hat die Synchronisierungsdetails abgelehnt. Du kannst die Meldung kopieren oder per E-Mail senden. Wenn du sie ohne diese Details senden möchtest, entferne das Häkchen beim Synchronisierungsverlauf und tippe erneut auf „Senden“.</string>
+    <string name="report_problem_error_body">Die Meldung ist zu groß zum Senden. Kürze den Text oder entferne das Häkchen bei einem Anhang.</string>
 </resources>
