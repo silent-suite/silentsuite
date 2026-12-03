@@ -1,7 +1,7 @@
 name: Desktop fixture tests
 on:
   pull_request:
-    paths: &inputs
+    paths:
       - desktop/**
       - apps/web/**
       - packages/**
@@ -10,7 +10,14 @@ on:
       - pnpm-lock.yaml
       - .github/workflows/desktop.yml
   push:
-    paths: *inputs
+    paths:
+      - desktop/**
+      - apps/web/**
+      - packages/**
+      - server/**
+      - patches/**
+      - pnpm-lock.yaml
+      - .github/workflows/desktop.yml
 permissions:
   contents: read
 

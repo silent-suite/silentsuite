@@ -28,9 +28,12 @@ cleanup() {
   trap - EXIT
   trap '' HUP INT TERM
   if [[ $trust_state != untouched ]]; then
-    if ! output=$(run_trust_command remove-trusted-cert -d "$ca_cert" 2>&1); then
+    if output=$(run_trust_command remove-trusted-cert -d "$ca_cert" 2>&1); then
+      :
+    else
+      local remove_status=$?
       if [[ $trust_state != attempted || $output != 'SecTrustSettingsRemoveTrustSettings: The specified item could not be found in the keychain.' ]]; then
-        printf '%s\n' "$output" >&2
+        printf 'Removing the fixture CA from admin trust returned %s. %s\n' "$remove_status" "$output" >&2
         cleanup_failed=1
       fi
     fi
