@@ -10,7 +10,7 @@ import sys
 
 from etebase import Account, Client
 
-from . import config
+from . import config, etebase_transport
 from .accounts import rotate_dav_password, store_authenticated_account
 
 logger = logging.getLogger("silentsuite-bridge.auth")
@@ -65,8 +65,7 @@ def manual_login():
     print("Authenticating with server...")
 
     try:
-        client = Client("silentsuite-bridge", config.ETEBASE_SERVER_URL)
-        etebase = Account.login(client, username, password)
+        etebase = etebase_transport.login(Account, Client, config.ETEBASE_SERVER_URL, username, password)
     except Exception:
         print("Error: Authentication failed.")
         sys.exit(1)

@@ -317,6 +317,10 @@
     <string name="login_email_address_error">Valid email required</string>
     <string name="login_password">Password</string>
     <string name="login_custom_server">Server URL</string>
+    <string name="login_client_certificate_optional">Client certificate (optional)</string>
+    <string name="login_client_certificate_selected">Client certificate: %1$s</string>
+    <string name="login_choose_client_certificate">Choose client certificate</string>
+    <string name="login_clear_client_certificate">Remove client certificate</string>
     <string name="login_custom_server_error">Invalid URL found, did you forget to include https://?</string>
     <string name="login_toggle_advanced">Use a custom server</string>
     <string name="login_custom_server_collapsed">Custom server settings, collapsed</string>

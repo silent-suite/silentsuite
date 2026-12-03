@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from etebase import Account, Client
 from etebase import etebase_python as _etebase_sdk
 
-from . import config
+from . import config, etebase_transport
 from .accounts import store_authenticated_account
 from .privacy_logging import log_bounded_failure
 
@@ -114,8 +114,7 @@ def authenticate_and_store_account(email, password, server_url=None):
         raise ValueError("Email and password are required.")
 
     try:
-        client = Client("silentsuite-bridge", server_url)
-        etebase = Account.login(client, email, password)
+        etebase = etebase_transport.login(Account, Client, server_url, email, password)
     except Exception as exc:
         raise AuthenticationError(_auth_error_message(exc)) from exc
 

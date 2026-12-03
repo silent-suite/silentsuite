@@ -17,7 +17,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.TextView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.etebase.client.Client
+import io.silentsuite.sync.EtebaseClientCertificates
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.R
@@ -88,7 +88,7 @@ open class ChangeEncryptionPasswordActivity : BaseActivity() {
                     passwordChangeOverride?.let { return@withContext it(this@ChangeEncryptionPasswordActivity, old_password, new_password) }
                     HttpClient.Builder(this@ChangeEncryptionPasswordActivity).setForeground(true).build().use { httpClient ->
                         Logger.log.info("Loging in with old password")
-                        val client = Client.create(httpClient.okHttpClient, settings.uri?.toString())
+                        val client = EtebaseClientCertificates.client(applicationContext, httpClient.okHttpClient, settings.uri?.toString())
                         val etebase = com.etebase.client.Account.login(client, account.name, old_password)
                         Logger.log.info("Login successful")
 

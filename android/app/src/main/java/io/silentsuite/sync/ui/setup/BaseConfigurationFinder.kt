@@ -9,8 +9,8 @@ package io.silentsuite.sync.ui.setup
 
 import android.content.Context
 import com.etebase.client.Account
-import com.etebase.client.Client
 import io.silentsuite.sync.Constants
+import io.silentsuite.sync.EtebaseClientCertificates
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.log.Logger
 import java.net.URI
@@ -25,7 +25,7 @@ class BaseConfigurationFinder(protected val context: Context, protected val cred
         var etebaseSession: String? = null
         HttpClient.Builder(context).build().use { httpClient ->
             try {
-                val client = Client.create(httpClient.okHttpClient, uri.toString())
+                val client = EtebaseClientCertificates.client(context, httpClient.okHttpClient, uri.toString())
                 val etebase = Account.login(client, credentials.userName, credentials.password)
                 etebaseSession = etebase.save(null)
             } catch (e: java.lang.Exception) {

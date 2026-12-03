@@ -10,7 +10,6 @@ package io.silentsuite.sync
 
 import android.content.Context
 import android.os.Build
-import android.security.KeyChain
 import at.bitfire.cert4android.CustomCertManager
 import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.ui.settings.AppPreferences
@@ -21,9 +20,7 @@ import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
-import java.net.Socket
 import java.security.KeyStore
-import java.security.Principal
 import java.util.*
 import java.util.concurrent.TimeUnit
 import java.util.logging.Level
@@ -83,7 +80,6 @@ class HttpClient private constructor(
             networkLogging: Boolean = true
     ) {
         private var certManager: CustomCertManager? = null
-        private var certificateAlias: String? = null
 
         private val orig = sharedClient.newBuilder()
 
@@ -203,49 +199,9 @@ class HttpClient private constructor(
             val hostnameVerifier = certManager?.hostnameVerifier(OkHostnameVerifier)
                     ?: OkHostnameVerifier
 
-            var keyManager: KeyManager? = null
-            certificateAlias?.let { alias ->
-                try {
-                    val context = requireNotNull(context)
-
-                    // get provider certificate and private key
-                    val certs = KeyChain.getCertificateChain(context, alias) ?: return@let
-                    val key = KeyChain.getPrivateKey(context, alias) ?: return@let
-                    logger.fine("Using provider certificate $alias for authentication (chain length: ${certs.size})")
-
-                    // create Android KeyStore (performs key operations without revealing secret data to SilentSuite)
-                    val keyStore = KeyStore.getInstance("AndroidKeyStore")
-                    keyStore.load(null)
-
-                    // create KeyManager
-                    keyManager = object: X509ExtendedKeyManager() {
-                        override fun getServerAliases(p0: String?, p1: Array<out Principal>?): Array<String>? = null
-                        override fun chooseServerAlias(p0: String?, p1: Array<out Principal>?, p2: Socket?) = null
-
-                        override fun getClientAliases(p0: String?, p1: Array<out Principal>?) =
-                                arrayOf(alias)
-
-                        override fun chooseClientAlias(p0: Array<out String>?, p1: Array<out Principal>?, p2: Socket?) =
-                                alias
-
-                        override fun getCertificateChain(forAlias: String?) =
-                                certs.takeIf { forAlias == alias }
-
-                        override fun getPrivateKey(forAlias: String?) =
-                                key.takeIf { forAlias == alias }
-                    }
-
-                    // HTTP/2 doesn't support client certificates (yet)
-                    // see https://tools.ietf.org/html/draft-ietf-httpbis-http2-secondary-certs-04
-                    orig.protocols(listOf(Protocol.HTTP_1_1))
-                } catch (e: Exception) {
-                    logger.log(Level.SEVERE, "Couldn't set up provider certificate authentication", e)
-                }
-            }
-
             val sslContext = SSLContext.getInstance("TLS")
             sslContext.init(
-                    if (keyManager != null) arrayOf(keyManager) else null,
+                    null,
                     arrayOf(trustManager),
                     null)
             orig.sslSocketFactory(sslContext.socketFactory, trustManager)
