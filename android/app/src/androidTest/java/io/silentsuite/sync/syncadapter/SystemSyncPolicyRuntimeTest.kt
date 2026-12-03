@@ -402,30 +402,68 @@ class SystemSyncPolicyRuntimeTest {
         .appendQueryParameter(Calendars.ACCOUNT_NAME, account.name)
         .appendQueryParameter(Calendars.ACCOUNT_TYPE, account.type).build()
 
-    private inline fun withCalendarLeaseAccounts(run: (Account, Account) -> Unit) {
+    private fun withCalendarLeaseAccounts(run: (Account, Account) -> Unit) {
         val packages = context.packageManager
-        val adapter = ComponentName(context, TasksOrgSyncAdapterService::class.java)
-        val previous = packages.getComponentEnabledSetting(adapter)
-        val wasRegistered = tasksOrgAdapterRegistered()
+        val adapters = listOf(
+            ComponentName(context, TasksSyncAdapterService::class.java),
+            ComponentName(context, TasksOrgSyncAdapterService::class.java),
+        )
+        val previousStates = adapters.associateWith(packages::getComponentEnabledSetting)
+        val previousRegistrations = registeredTaskAuthorities()
+        val previousMaster = ContentResolver.getMasterSyncAutomatically()
+        var failure: Throwable? = null
         try {
-            // Account creation can queue TasksOrg initialization even with master sync off and
-            // no TasksOrg provider. Keep that unrelated work out of the Calendar lease fixture.
-            packages.setComponentEnabledSetting(adapter, PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                PackageManager.DONT_KILL_APP)
-            awaitSystemSync("the TasksOrg adapter to leave the synthetic fixture") {
-                !tasksOrgAdapterRegistered()
+            // Account creation can queue Tasks initialization even with master sync off and
+            // neither Tasks provider installed. Keep that unrelated work out of this lease fixture.
+            ContentResolver.setMasterSyncAutomatically(false)
+            for (adapter in adapters) {
+                packages.setComponentEnabledSetting(adapter, PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP)
+            }
+            awaitSystemSync("both Tasks adapters to leave the synthetic fixture") {
+                registeredTaskAuthorities().isEmpty()
             }
             withAccount { account -> withAccount { sibling -> run(account, sibling) } }
+        } catch (problem: Throwable) {
+            failure = problem
+            throw problem
         } finally {
-            packages.setComponentEnabledSetting(adapter, previous, PackageManager.DONT_KILL_APP)
-            awaitSystemSync("the TasksOrg adapter registration to be restored") {
-                tasksOrgAdapterRegistered() == wasRegistered
+            val cleanupFailures = mutableListOf<Throwable>()
+            fun restore(step: () -> Unit) {
+                runCatching(step).exceptionOrNull()?.let(cleanupFailures::add)
+            }
+            for ((adapter, state) in previousStates) {
+                restore {
+                    packages.setComponentEnabledSetting(adapter, state, PackageManager.DONT_KILL_APP)
+                    check(packages.getComponentEnabledSetting(adapter) == state) {
+                        "A Tasks adapter component setting was not restored"
+                    }
+                }
+            }
+            restore {
+                awaitSystemSync("both Tasks adapter registrations to be restored") {
+                    registeredTaskAuthorities() == previousRegistrations
+                }
+            }
+            restore {
+                ContentResolver.setMasterSyncAutomatically(previousMaster)
+                awaitSystemSync("the original master sync setting to be restored") {
+                    ContentResolver.getMasterSyncAutomatically() == previousMaster
+                }
+            }
+            val primary = failure ?: cleanupFailures.firstOrNull()
+            if (primary != null) {
+                cleanupFailures.filter { it !== primary }.forEach(primary::addSuppressed)
+                if (failure == null) throw primary
             }
         }
     }
 
-    private fun tasksOrgAdapterRegistered(): Boolean = ContentResolver.getSyncAdapterTypes().any {
-        it.accountType == App.accountType && it.authority == TaskProvider.ProviderName.TasksOrg.authority
+    private fun registeredTaskAuthorities(): Set<String> {
+        val authorities = TaskProvider.TASK_PROVIDERS.map { it.authority }.toSet()
+        return ContentResolver.getSyncAdapterTypes()
+            .filter { it.accountType == App.accountType && it.authority in authorities }
+            .map { it.authority }.toSet()
     }
 
     private inline fun withAccount(run: (Account) -> Unit) {
