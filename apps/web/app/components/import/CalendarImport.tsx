@@ -471,9 +471,9 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
       )}
 
       {importedCount !== null && (
-        <div className="flex flex-col items-center gap-3 rounded-lg bg-[rgb(var(--primary))]/10 p-6">
-          <CheckCircle2 className="h-10 w-10 text-[rgb(var(--primary-text))]" />
-          <p className="text-sm font-medium text-[rgb(var(--primary-text))]">
+        <div className="flex flex-col items-center gap-3 rounded-lg bg-[rgb(var(--success))]/10 p-6">
+          <CheckCircle2 className="h-10 w-10 text-[rgb(var(--success-text))]" />
+          <p className="text-sm font-medium text-[rgb(var(--success-text))]">
             {importedCount} events imported
           </p>
         </div>

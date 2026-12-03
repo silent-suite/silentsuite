@@ -317,7 +317,7 @@ export default function AccountPage() {
                   {preferencesSyncStatus === 'syncing' ? 'Syncing preferences...' : 'Sync account preferences'}
                 </button>
                 {preferencesSyncStatus === 'synced' && (
-                  <p className="text-xs text-emerald-700 dark:text-emerald-300">Preferences synced.</p>
+                  <p className="text-xs text-success-700 dark:text-success-300">Preferences synced.</p>
                 )}
                 {preferencesSyncStatus === 'failed' && (
                   <p className="text-xs text-rose-300">Could not sync preferences. Check your connection and try again.</p>
