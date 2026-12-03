@@ -84,6 +84,16 @@ def get_collection(
     return get_object_or_404(queryset, uid=collection_uid)
 
 
+def current_revision_prefetch(lookup: str) -> Prefetch:
+    current_revisions = models.CollectionItemRevision.objects.filter(current=True).prefetch_related(
+        Prefetch(
+            "chunks_relation",
+            queryset=models.RevisionChunkRelation.objects.select_related("chunk"),
+        )
+    )
+    return Prefetch(lookup, queryset=current_revisions, to_attr="_prefetched_current_revisions")
+
+
 def build_item_queryset(collection: models.Collection) -> QuerySet:
     """Queryset for items in a collection, with the per-item revision +
     chunk graph prefetched.
@@ -97,20 +107,10 @@ def build_item_queryset(collection: models.Collection) -> QuerySet:
     `to_attr` puts the filtered current revisions on `_prefetched_current_revisions`
     so `CollectionItem.content` can read it without a separate filter query.
     """
-    current_revisions = models.CollectionItemRevision.objects.filter(current=True).prefetch_related(
-        Prefetch(
-            "chunks_relation",
-            queryset=models.RevisionChunkRelation.objects.select_related("chunk"),
-        )
-    )
     return models.CollectionItem.objects.filter(
         collection__pk=collection.pk, revisions__current=True
     ).prefetch_related(
-        Prefetch(
-            "revisions",
-            queryset=current_revisions,
-            to_attr="_prefetched_current_revisions",
-        )
+        current_revision_prefetch("revisions")
     )
 
 

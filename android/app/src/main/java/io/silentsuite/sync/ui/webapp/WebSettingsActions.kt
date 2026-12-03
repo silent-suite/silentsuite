@@ -24,6 +24,8 @@ import io.silentsuite.sync.App
 import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.R
 import io.silentsuite.sync.billing.BillingManager
+import io.silentsuite.sync.birthdays.BirthdayMaintenance
+import io.silentsuite.sync.birthdays.BirthdayReconciler
 import io.silentsuite.sync.notes.NotesNetworkPolicy
 import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy
@@ -41,6 +43,8 @@ import io.silentsuite.sync.utils.TaskProviderHandling
 import io.silentsuite.sync.widgets.WidgetSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -181,8 +185,35 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                     done(AccountSettings.writeNotesAutomaticNetwork(manager, account, request.notesNetwork()))
                 WebSettingsProtocol.Operation.setNotesSyncNowNetwork ->
                     done(AccountSettings.writeNotesSyncNowNetwork(manager, account, request.notesNetwork()))
-                WebSettingsProtocol.Operation.setBirthdaysEnabled ->
-                    done(AppSettingsActivity.setNativeBirthdaysEnabled(activity, account, row.creationId, request.enabled))
+                WebSettingsProtocol.Operation.readBirthdaysState -> {
+                    activity.lifecycleScope.launch {
+                        if (!allowed()) return@launch
+                        val state = runInterruptible(Dispatchers.IO) {
+                            AppSettingsActivity.readNativeBirthdays(activity, account, row.creationId) {
+                                runBlocking(Dispatchers.Main.immediate) { allowed() }
+                            }
+                        }
+                        if (allowed()) complete(JSONObject().put("enabled", when (state) {
+                            BirthdayMaintenance.State.ON -> true
+                            BirthdayMaintenance.State.OFF -> false
+                            BirthdayMaintenance.State.UNKNOWN -> JSONObject.NULL
+                        }), null)
+                    }
+                }
+                WebSettingsProtocol.Operation.setBirthdaysEnabled -> {
+                    activity.lifecycleScope.launch {
+                        if (!allowed()) return@launch
+                        val confirmed = runInterruptible(Dispatchers.IO) {
+                            val stillWanted = { runBlocking(Dispatchers.Main.immediate) { allowed() } }
+                            val outcome = AppSettingsActivity.setNativeBirthdaysEnabled(
+                                activity, account, row.creationId, request.enabled, stillWanted)
+                            val state = AppSettingsActivity.readNativeBirthdays(activity, account, row.creationId, stillWanted)
+                            outcome == BirthdayReconciler.RunStatus.DONE ||
+                                state == if (request.enabled) BirthdayMaintenance.State.ON else BirthdayMaintenance.State.OFF
+                        }
+                        if (allowed()) done(confirmed)
+                    }
+                }
                 WebSettingsProtocol.Operation.setWidgetsEnabled -> {
                     confirm(R.string.settings_widgets_enabled,
                         activity.getString(R.string.web_settings_account_scope, row.name) + "\n\n" +
@@ -431,7 +462,6 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
             .put("notesEnabled", AccountSettings.notesEnabled(manager, account))
             .put("notesAutomaticNetwork", notes.automatic.wire())
             .put("notesSyncNowNetwork", notes.syncNow.wire())
-            .put("birthdaysEnabled", AccountSettings.birthdaysEnabled(manager, account))
             .put("widgetsEnabled", AccountSettings.widgetsEnabled(manager, account))
             .put("calendarWidgetsAvailable", states.getJSONObject("calendar").getString("availability") == "ready")
             .put("integrations", states)

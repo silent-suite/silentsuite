@@ -143,7 +143,7 @@ export default function MobileSettingsPage() {
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--background))] p-3 text-center">
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Android</p>
-            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">Available now</p>
+            <p className="text-xs font-medium text-success-700 dark:text-success-300">Available now</p>
           </div>
           <div className="rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--background))] p-3 text-left space-y-1">
             <p className="text-sm font-medium text-[rgb(var(--foreground))] text-center">iOS</p>

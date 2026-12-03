@@ -85,6 +85,10 @@ function installCalendarAccount(options: {
     itemCollectionMap: new Map(),
     syncEngine: null,
   } as any)
+  // A loaded session: markers read. Tests that mark calendars replace this snapshot.
+  if (useBirthdayMarkerStore.getState().snapshot === null) {
+    useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'c3a-calendar-import', activeIds: [], retiredIds: [] } })
+  }
   return { created, batchCalls }
 }
 
@@ -106,11 +110,12 @@ describe('C3a CalendarImport reports only acknowledged events and retries only t
     useCalendarListStore.setState({ calendars: [{ id: 'cal-work', name: 'Work', color: '#123456', visible: true }], defaultCalendarId: 'cal-work' })
     toastMock.showErrorToast.mockReset()
     onImportComplete.mockReset()
+    useBirthdayMarkerStore.setState({ snapshot: null })
   })
 
   describe('#738 never imports into a managed Birthdays calendar', () => {
     const markManaged = (uids: string[]) => useBirthdayMarkerStore.setState({
-      snapshot: { epoch: getAccountEpoch(), fingerprint: 'c3a-calendar-import', activeIds: uids },
+      snapshot: { epoch: getAccountEpoch(), fingerprint: 'c3a-calendar-import', activeIds: uids, retiredIds: [] },
     })
     afterEach(() => useBirthdayMarkerStore.setState({ snapshot: null }))
 
@@ -127,6 +132,42 @@ describe('C3a CalendarImport reports only acknowledged events and retries only t
       await dropFiles([ics('Work', ['Event one', 'Event two'])])
 
       expect(screen.queryByText('Birthdays')).toBeNull()
+      fireEvent.click(await screen.findByRole('button', { name: 'Import 2 events' }))
+      await waitFor(() => expect(onImportComplete).toHaveBeenCalledWith(2))
+      expect(account.batchCalls).toEqual([{ collectionUid: 'cal-work', summaries: ['Event one', 'Event two'], outcome: 'ok' }])
+    })
+
+    it('does not offer or default to a retired Birthdays calendar either', async () => {
+      useCalendarListStore.setState({
+        calendars: [
+          { id: 'bday-old', name: 'Old Birthdays', color: '#f59e0b', visible: true },
+          { id: 'cal-work', name: 'Work', color: '#123456', visible: true },
+        ],
+        defaultCalendarId: 'bday-old',
+      })
+      const account = installCalendarAccount({ existing: [{ uid: 'bday-old', name: 'Old Birthdays' }, { uid: 'cal-work', name: 'Work' }] })
+      useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'c3a-calendar-import', activeIds: [], retiredIds: ['bday-old'] } })
+      await dropFiles([ics('Work', ['Event one', 'Event two'])])
+
+      expect(screen.queryByText('Old Birthdays')).toBeNull()
+      fireEvent.click(await screen.findByRole('button', { name: 'Import 2 events' }))
+      await waitFor(() => expect(onImportComplete).toHaveBeenCalledWith(2))
+      expect(account.batchCalls).toEqual([{ collectionUid: 'cal-work', summaries: ['Event one', 'Event two'], outcome: 'ok' }])
+    })
+
+    it('falls back from a retired default past a read-only shared calendar to a writable one', async () => {
+      useCalendarListStore.setState({
+        calendars: [
+          { id: 'bday-old', name: 'Old Birthdays', color: '#f59e0b', visible: true, accessLevel: 1 },
+          { id: 'cal-shared', name: 'Shared', color: '#3b82f6', visible: true, accessLevel: 0 },
+          { id: 'cal-work', name: 'Work', color: '#123456', visible: true, accessLevel: 2 },
+        ],
+        defaultCalendarId: 'bday-old',
+      })
+      const account = installCalendarAccount({ existing: [{ uid: 'bday-old', name: 'Old Birthdays' }, { uid: 'cal-shared', name: 'Shared' }, { uid: 'cal-work', name: 'Work' }] })
+      useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'c3a-calendar-import', activeIds: [], retiredIds: ['bday-old'] } })
+      await dropFiles([ics('Work', ['Event one', 'Event two'])])
+
       fireEvent.click(await screen.findByRole('button', { name: 'Import 2 events' }))
       await waitFor(() => expect(onImportComplete).toHaveBeenCalledWith(2))
       expect(account.batchCalls).toEqual([{ collectionUid: 'cal-work', summaries: ['Event one', 'Event two'], outcome: 'ok' }])

@@ -6,8 +6,11 @@ import android.content.ContentResolver
 import android.content.Context
 import android.os.Bundle
 import android.provider.CalendarContract
+import com.etebase.client.Collection
+import com.etebase.client.CollectionAccessLevel
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
+import io.silentsuite.sync.Constants
 import io.silentsuite.sync.EtebaseLocalCache
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.log.Logger
@@ -43,6 +46,26 @@ internal fun birthdayOwnership(
 }
 
 /**
+ * One cached calendar as the passive gate reads it ([birthdaysOnInCache]): whether this user is Admin of it, and its
+ * own content (the Birthdays marker). Either read may throw; that calendar then does not count.
+ */
+internal class CachedCalendar(val admin: () -> Boolean, val content: () -> ByteArray)
+
+/**
+ * The passive Birthdays gate (C4), pure: whether this account's cached calendar list holds a calendar this user is
+ * Admin of whose content is the active marker. An empty list, a retired or other marker, a calendar that is not
+ * Admin, and a calendar whose access or content cannot be read do not count. It only decides whether a passive run
+ * starts its reads; the run itself writes only with a qualifying calendar in its own fresh read.
+ */
+internal fun birthdaysOnInCache(calendars: List<CachedCalendar>): Boolean = calendars.any { calendar ->
+    try {
+        calendar.admin() && BirthdayCalendar.markerState(calendar.content()) == BirthdayCalendar.MarkerState.ACTIVE
+    } catch (e: Exception) {
+        false
+    }
+}
+
+/**
  * One Birthdays maintenance run for a main account, after an address-book refresh or sync (G2 §2.1). The
  * row is re-selected now and its own generation must resolve to the identity the run was admitted for;
  * otherwise nothing runs. Legacy rows without a generation are left alone. While it runs, the engine asks
@@ -52,6 +75,9 @@ internal fun birthdayOwnership(
  * logged.
  */
 internal object BirthdayMaintenance {
+    /** What the Settings switch shows: the account's Birthdays calendar as the server says now ([check]). */
+    enum class State { ON, OFF, UNKNOWN }
+
     /** The run of one main account in progress in this process, and whether one more pass was asked for meanwhile. */
     private class Slot {
         var pending = false
@@ -70,8 +96,8 @@ internal object BirthdayMaintenance {
      * its own admitted identity, and returns at once; the running caller then runs exactly one more pass for all such
      * triggers before it finishes. Every pass is [runOnce], with its own ownership and gate checks. An interrupted
      * caller starts no further pass. The slot is released in the same locked step that finds nothing pending, so a
-     * trigger is never coalesced into a run that has already decided to stop. Nothing runs while the account has the
-     * experimental Birthdays calendar turned off ([optedIn]).
+     * trigger is never coalesced into a run that has already decided to stop. Nothing runs while this account's cached
+     * calendar list holds no active Birthdays calendar it is Admin of ([optedIn]); each pass checks that again first.
      */
     fun run(context: Context, main: Account, admitted: SyncStatusStore.MainIdentity?, trigger: String) {
         if (!optedIn(context, main)) {
@@ -125,14 +151,26 @@ internal object BirthdayMaintenance {
     }
 
     /**
-     * Whether [main] has the experimental Birthdays calendar turned on (AccountSettings.birthdaysEnabled). Absent is
-     * off, and any failure to read it, including getting the account manager, is off.
+     * Whether a passive run of [main] may start its reads (C4): this account's own collection cache, read locally with
+     * no request, holds a calendar this user is Admin of whose content is the active marker ([birthdaysOnInCache]).
+     * The account's settings, session or cache that cannot be read are off.
      */
     private fun optedIn(context: Context, main: Account): Boolean = try {
-        AccountSettings.birthdaysEnabled(AccountManager.get(context), main)
+        val settings = AccountSettings(context, main)
+        val cache = EtebaseLocalCache.getInstance(context, main.name)
+        synchronized(cache) {
+            // Restoring the stored session sends nothing; the transport is only needed to build the SDK client.
+            HttpClient.Builder(context, settings).setForeground(false).build().use { httpClient ->
+                val colMgr = EtebaseLocalCache.getEtebase(context, httpClient.okHttpClient, settings).collectionManager
+                birthdaysOnInCache(cache.collections(colMgr, type = Constants.ETEBASE_TYPE_CALENDAR).map(::cachedCalendar))
+            }
+        }
     } catch (e: Exception) {
         false
     }
+
+    private fun cachedCalendar(collection: Collection) =
+        CachedCalendar({ collection.accessLevel == CollectionAccessLevel.Admin }, { collection.content })
 
     /** Releases the slot of [key] if it is still [mine], and wakes any turn waiting for it. */
     private fun release(key: Pair<String, String>, mine: Slot) {
@@ -146,6 +184,10 @@ internal object BirthdayMaintenance {
 
     private fun runOnce(context: Context, main: Account, admitted: SyncStatusStore.MainIdentity?, trigger: String) {
         try {
+            if (!optedIn(context, main)) {
+                Logger.log.info("Birthdays after the $trigger skipped (off)")
+                return
+            }
             val manager = AccountManager.get(context)
             val row = manager.getAccountsByType(App.accountType).singleOrNull { it.name == main.name && it.type == main.type }
             val creationId = row?.let { manager.getUserData(it, AccountSettings.KEY_CREATION_ID) }?.takeIf { it.isNotBlank() }
@@ -158,7 +200,7 @@ internal object BirthdayMaintenance {
                 SystemSyncPolicy.runWanted() &&
                     SystemSyncPolicy(context).allowsIntegration(row, SystemSyncPolicy.Type.CONTACTS) &&
                     ExactAccountRouting.validate(row, creationId, App.accountType, manager) != null &&
-                    optedIn(context, row) && !Thread.currentThread().isInterrupted
+                    !Thread.currentThread().isInterrupted
             }
             if (!gate()) {
                 Logger.log.info("Birthdays after the $trigger skipped (stopped)")
@@ -191,15 +233,11 @@ internal object BirthdayMaintenance {
      * The turn shares [run]'s one slot per main account in this process (plan2 §2 step 10). It is never coalesced
      * or dropped: it waits until the slot is free and checks its gate only after taking it. An interrupt while it
      * waits returns null without taking the slot. Maintenance triggers that arrive while it runs ask for one more
-     * pass, which runs as [runOnce] before the turn returns; the turn still returns its own result. While the account
-     * has the experimental Birthdays calendar turned off ([optedIn]), it returns null at once.
+     * pass, which runs as [runOnce] before the turn returns; the turn still returns its own result. The turn is the
+     * explicit Settings action: no cached state gates it, and only the engine's own fresh read decides what it writes.
      */
     fun turn(context: Context, main: Account, creationId: String, on: Boolean, stillWanted: () -> Boolean): BirthdayReconciler.RunResult? {
         val action = if (on) "turn-on" else "turn-off"
-        if (!optedIn(context, main)) {
-            Logger.log.info("Birthdays $action skipped (off)")
-            return null
-        }
         return SystemSyncPolicy(context).runContactsWriter(main, creationId) {
             turnWithAdmission(context, main, creationId, on, action, stillWanted)
         }
@@ -241,7 +279,7 @@ internal object BirthdayMaintenance {
             val gate = {
                 stillWanted() && SystemSyncPolicy.runWanted() &&
                     ExactAccountRouting.validate(main, creationId, App.accountType, manager) != null &&
-                    optedIn(context, main) && !Thread.currentThread().isInterrupted
+                    !Thread.currentThread().isInterrupted
             }
             if (!gate()) {
                 Logger.log.info("Birthdays $action skipped (stopped)")
@@ -265,6 +303,37 @@ internal object BirthdayMaintenance {
             Logger.log.warning("Birthdays $action did not run (${e.javaClass.simpleName})")
             null
         }
+    }
+
+    /**
+     * The read-only state check behind the Settings switch, for exactly the main account [main] at the generation
+     * [creationId] the caller holds; [stillWanted] is the caller's own ownership check. It reads the inventory and the
+     * member lists fresh ([BirthdayReconciler.state], the same C3 qualification a turn uses) and sends no write. The
+     * gate (that check, the exact generation still being the listed row's, an uninterrupted thread) is asked before
+     * the session is opened, before every request and once more after the read, so an answer read while the account
+     * was replaced is never reported. [State.UNKNOWN] whenever the gate fails, the read does not finish or anything
+     * fails. It takes no slot: a maintenance pass never changes whether the account has a qualifying calendar. Never
+     * throws; logs only an outcome or an exception class.
+     */
+    fun check(context: Context, main: Account, creationId: String, stillWanted: () -> Boolean): State = try {
+        val manager = AccountManager.get(context)
+        val gate = {
+            stillWanted() && ExactAccountRouting.validate(main, creationId, App.accountType, manager) != null &&
+                !Thread.currentThread().isInterrupted
+        }
+        if (!gate()) {
+            State.UNKNOWN
+        } else {
+            val on = withOwnedSession(context, main) { settings, _, etebase -> BirthdayReconciler.state(etebase, settings.username(), gate) }
+            when {
+                on == null || !gate() -> State.UNKNOWN
+                on == true -> State.ON
+                else -> State.OFF
+            }
+        }
+    } catch (e: Exception) {
+        Logger.log.info("Birthdays state check did not run (${e.javaClass.simpleName})")
+        State.UNKNOWN
     }
 
     /** This account's settings, a background transport and its Etebase session from the stored session, for [block] only. */

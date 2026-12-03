@@ -99,6 +99,10 @@ function defaultTaskListId(): string | undefined {
 const savingCreates = new Map<string, Promise<string | null>>()
 // A later optimistic edit can be based on an earlier edit that also failed.
 const refusedTaskEdits = new WeakMap<Task, Task>()
+export function isPendingTaskCreate(id: string): boolean {
+  return savingCreates.has(id)
+}
+
 
 /**
  * The id to sync an edit or delete under. A task edited while its create is

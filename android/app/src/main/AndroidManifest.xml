@@ -276,6 +276,8 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".externalcaldav.ReplicaStatusActivity" android:exported="false" />
+
         <activity
             android:name=".ui.etebase.CollectionActivity"
             android:exported="false"

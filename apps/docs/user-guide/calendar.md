@@ -58,6 +58,22 @@ Recurring events are supported using the standard iCalendar recurrence rules (`R
 
 When you edit or delete one occurrence of a recurring event, SilentSuite asks which events the change applies to: **This event**, **This and all future events**, or **All events**.
 
+## Birthdays Calendar
+
+SilentSuite can show your contacts' birthdays in a calendar named Birthdays. It is off until you turn it on, and the choice applies to the whole account:
+
+- Web app: **Settings → Account → Birthdays calendar**.
+- Android app: the account's **Settings → Birthdays calendar**.
+- Bridge: the **Birthdays calendar** card in the dashboard, with one checkbox per account.
+
+Turn it on in one place and your other devices show it after their next sync.
+
+The Birthdays calendar is read-only. To change a birthday, edit the contact. In the web app, a birthday's details show **Open contact** when the contact can be found, or a link to **Contacts** when it can't.
+
+When you turn it off, the calendar disappears from SilentSuite, from the Bridge's calendar list and from the phone's calendar list. A desktop calendar app that already subscribed to it may keep its own copy until you remove the calendar there. On Android, changes made in a turned-off Birthdays calendar on the phone are not uploaded.
+
+A calendar you created yourself and named "Birthdays" is an ordinary calendar. The setting never touches it.
+
 ## Sharing
 
 You can share a calendar with another SilentSuite account from **Settings → Sharing** in the web app. The same page shares task lists, address books, and notebooks.

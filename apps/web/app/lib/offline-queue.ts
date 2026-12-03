@@ -3,11 +3,12 @@
  * Catches failed Etebase mutations when offline, persists them,
  * and replays them in FIFO order when connectivity returns.
  */
+import { isConnectedId } from './connected-calendar-id'
 import { logger } from '@/app/lib/logger'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 
 type CollectionTypeKey = 'calendar' | 'tasks' | 'contacts' | 'notes' | 'preferences'
-type MutationType = 'create' | 'update' | 'delete' | 'move' | 'sealed-update'
+type MutationType = 'create' | 'update' | 'delete' | 'move' | 'sealed-update' | 'replica-intent'
 
 export interface QueueEntry {
   id: string
@@ -284,6 +285,9 @@ async function enqueueInternal(
   guard: OfflineQueueAccountGuard,
 ): Promise<string> {
   assertGuard(guard)
+  if (entry.collectionType === 'calendar' && [entry.collectionUid, entry.targetCollectionUid, entry.itemUid, entry.tempId].some(isConnectedId)) {
+    throw new OfflineQueueRefusedError('Connected calendars require an encrypted provider operation.')
+  }
   // Try compaction first
   const compactedId = await compact(entry, guard)
   assertGuard(guard)

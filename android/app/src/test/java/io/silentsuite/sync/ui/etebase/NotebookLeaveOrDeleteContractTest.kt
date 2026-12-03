@@ -152,8 +152,10 @@ class NotebookLeaveOrDeleteContractTest {
         val withApplication = "identity.validate(applicationContext)"
         val guard = "if (loadingModel.isLoading) return\n"
         val upload = "uploadCollection(identity, applicationContext, col)"
+        // The sixth identity read is the Birthdays guard (editsBirthdaysCalendar), which keeps a Birthdays calendar
+        // from being saved or deleted; it is outside the Notes code and checks no account.
         assertEquals("EditCollectionFragment.kt",
-            mapOf(identity to 5, withScreen to 3, withApplication to 8, guard to 2, upload to 2),
+            mapOf(identity to 6, withScreen to 3, withApplication to 8, guard to 2, upload to 2),
             counts(edit, listOf(identity, withScreen, withApplication, guard, upload)))
         assertEquals("CollectionMembersFragment.kt", mapOf(identity to 7, withScreen to 6, withApplication to 4),
             counts(members, listOf(identity, withScreen, withApplication)))

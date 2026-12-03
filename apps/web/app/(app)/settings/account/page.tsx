@@ -13,6 +13,7 @@ import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import type { DayBoundaryHour, DefaultReminder } from '@silentsuite/core'
 import { ChangeLoginEmail } from '@/app/(app)/settings/account/change-login-email'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { BirthdaysSetting } from './birthdays-setting'
 
 interface AccountDetails {
   id: string
@@ -318,7 +319,7 @@ export default function AccountPage() {
                   {preferencesSyncStatus === 'syncing' ? 'Syncing preferences...' : 'Sync account preferences'}
                 </button>
                 {preferencesSyncStatus === 'synced' && (
-                  <p className="text-xs text-emerald-700 dark:text-emerald-300">Preferences synced.</p>
+                  <p className="text-xs text-success-700 dark:text-success-300">Preferences synced.</p>
                 )}
                 {preferencesSyncStatus === 'failed' && (
                   <p className="text-xs text-rose-300">Could not sync preferences. Check your connection and try again.</p>
@@ -326,6 +327,10 @@ export default function AccountPage() {
               </div>
             </div>
           </section>
+
+          {!isAndroidBundle && <section className="rounded-lg border border-[rgb(var(--border))] p-4">
+            <BirthdaysSetting />
+          </section>}
         </>
       )}
     </div>

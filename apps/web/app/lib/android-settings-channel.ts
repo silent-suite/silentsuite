@@ -27,6 +27,7 @@ export interface AndroidSettingsArgs {
   readPresentation: NoArgs
   readDeviceSettings: NoArgs
   readAccountSettings: NoArgs
+  readBirthdaysState: NoArgs
   openSyncOverview: NoArgs
   openAccountPicker: NoArgs
   addAccount: NoArgs
@@ -93,6 +94,7 @@ export const androidSettingsReadResults = {
     logToFile: z.boolean(),
     verboseLogging: z.boolean(),
   }).strict(),
+  readBirthdaysState: z.object({ enabled: z.boolean().nullable() }).strict(),
   readAccountSettings: z.object({
     matchesBoundAccount: z.boolean(),
     useWebHome: z.boolean(),
@@ -102,7 +104,6 @@ export const androidSettingsReadResults = {
     notesEnabled: z.boolean(),
     notesAutomaticNetwork: z.enum(notesNetworkPolicies),
     notesSyncNowNetwork: z.enum(notesNetworkPolicies),
-    birthdaysEnabled: z.boolean(),
     widgetsEnabled: z.boolean(),
     calendarWidgetsAvailable: z.boolean(),
     integrations: z.object({ calendar: integration, contacts: integration, tasks: integration }).strict(),

@@ -1,5 +1,7 @@
 'use client'
 
+import { isConnectedId } from '@/app/lib/connected-calendar-id'
+import { resetConnectedCalendars } from './connected-calendars'
 import { recordSyncOutcome } from '@/app/lib/sync-activity'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
@@ -7,7 +9,14 @@ import { normalizeServerUrl } from '@/app/lib/server-url'
 import { canDeleteCollection, canWriteCollection } from '@/app/lib/collection-access'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
 import { noteContactLinkMoveCommitted, requestNoteContactLinkRefresh, resetNoteContactLinks } from '@/app/lib/note-contact-links/trigger'
-import { projectBirthdayMarkers, resetBirthdayMarkers } from '@/app/lib/birthday-calendar/markers'
+import {
+  isBirthdayProjectionReady,
+  projectBirthdayMarkers,
+  resetBirthdayMarkers,
+  selectManagedBirthdayCalendarIds,
+  selectRetiredBirthdayCalendarIds,
+  useBirthdayMarkerStore,
+} from '@/app/lib/birthday-calendar/markers'
 import type {
   CollectionAccessLevel,
   CollectionType,
@@ -152,12 +161,16 @@ export interface InitialDomainLoadEvent {
 }
 
 export interface InitializeOptions {
+  firstDomain?: InitialVisibleDomainKey
+  isActive?: () => boolean
+  onEngineReady?: (engine: InstanceType<EtebaseCore['SyncEngine']>) => void
   /**
    * Called after each visible domain reaches a terminal ('loaded'/'failed')
    * state and the store's maps + domainLoadState have been published. Lets a
    * fast domain (calendar) paint before slower domains finish enumerating.
    */
-  onDomainLoaded?: (event: InitialDomainLoadEvent) => void | Promise<void>
+  onDomainLoaded?: (event: InitialDomainLoadEvent) => boolean | void | Promise<boolean | void>
+  onSuccessfulPoll?: () => void
 }
 
 const UNKNOWN_DOMAIN_LOAD_STATE: DomainLoadState = {
@@ -249,7 +262,8 @@ export class EtebaseTeardownError extends Error {
  * SyncEngine was started. A later successful reconcile for the same epoch
  * starts that engine once; any other epoch ignores it.
  */
-let pendingSyncEngineStartEpoch: number | null = null
+let pendingSyncEngineStart: { accountEpoch: number; onSuccessfulPoll?: () => void } | null = null
+let syncSession: { epoch: number; onEngineReady: NonNullable<InitializeOptions['onEngineReady']>; isActive?: () => boolean; seeds: Map<string, string> } | undefined
 
 /**
  * Construct, track, and start the SyncEngine for discovered collections.
@@ -263,14 +277,19 @@ async function startSyncEngine(
   collections: Record<CollectionTypeKey, any[]>,
   accountEpoch: number,
   diagnostics?: RestoreDiagnosticsRecorder,
+  onSuccessfulPoll?: () => void,
 ): Promise<any | null> {
+  const session = syncSession?.epoch === accountEpoch ? syncSession : undefined
+  const consumer = session ? (await import('../lib/sync-page-consumer')).createWebPageConsumer(core, account, accountEpoch, () => syncSession === session && (session.isActive?.() ?? true)) : undefined
+  assertCurrentAccountEpoch(accountEpoch)
   const engine = new core.SyncEngine({
     serverUrl,
     pollIntervalMs: 30_000,
   }, success => {
     recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed')
     requestNoteContactLinkRefresh(accountEpoch)
-  })
+    if (success && isCurrentAccountEpoch(accountEpoch)) onSuccessfulPoll?.()
+  }, consumer)
 
   try {
     return await trackAndStartSyncEngine(engine, account, collections, accountEpoch, diagnostics)
@@ -300,6 +319,11 @@ async function trackAndStartSyncEngine(
     collectionCount: COLLECTION_DEFINITIONS.reduce((count, [key]) => count + collections[key].length, 0),
   })
 
+  if (syncSession?.epoch === accountEpoch) {
+    for (const [uid, token] of syncSession.seeds) engine.setStoken(uid, token)
+    syncSession.seeds.clear()
+    syncSession.onEngineReady(engine)
+  }
   diagnostics?.startPhase('syncEngineStart')
   await engine.start(account, diagnostics ? (success: boolean) => {
     if (!success) recordSyncOutcome(accountEpoch, 'sync_init_failed')
@@ -348,7 +372,8 @@ async function loadInitialDomainItems(
     itemCollectionMap: Map<string, string>
   },
   accountEpoch: number,
-): Promise<{ itemCount: number; pageCount: number }> {
+): Promise<{ itemCount: number; pageCount: number; seeds: Map<string, string> }> {
+  const seeds = new Map<string, string>()
   let itemCount = 0
   let pageCount = 0
 
@@ -358,7 +383,7 @@ async function loadInitialDomainItems(
     const nextStoken = nextItemPageStoken()
 
     while (!done) {
-      if (!androidDomainVisible(key)) return { itemCount, pageCount }
+      if (!androidDomainVisible(key)) return { itemCount, pageCount, seeds }
       const response = await core.listItems(account, collection, stoken)
       assertCurrentAccountEpoch(accountEpoch)
       pageCount += 1
@@ -373,11 +398,12 @@ async function loadInitialDomainItems(
         itemCount += 1
       }
       done = response.done
+      if (done && response.stoken) seeds.set(collection.uid, response.stoken)
       if (!done) stoken = nextStoken(response)
     }
   }
 
-  return { itemCount, pageCount }
+  return { itemCount, pageCount, seeds }
 }
 
 function buildInitialDomainPublish(
@@ -2019,6 +2045,15 @@ function getCollectionColor(collection: any): string | undefined {
   }
 }
 
+const BIRTHDAY_COLLECTION_MESSAGE = 'The Birthdays calendar is managed in Settings and can\u2019t be cleared or deleted here.'
+
+/** A calendar with a readable Birthdays marker (active or retired). Only the explicit Birthdays setting writes to it. */
+function isMarkedBirthdayCalendar(collectionUid: string, accountEpoch: number, accountFingerprint: string | null): boolean {
+  const snapshot = useBirthdayMarkerStore.getState().snapshot
+  return selectManagedBirthdayCalendarIds(snapshot, accountEpoch, accountFingerprint).includes(collectionUid)
+    || selectRetiredBirthdayCalendarIds(snapshot, accountEpoch, accountFingerprint).includes(collectionUid)
+}
+
 function getCollectionAccessLevel(collection: any): number | undefined {
   return typeof collection?.accessLevel === 'number' ? collection.accessLevel : undefined
 }
@@ -2046,6 +2081,19 @@ async function hydrateListStores(
     }, collections.calendar)
     assertCurrentAccountEpoch(accountEpoch)
   }
+  // Saved with the list, so the next page load hides a Birthdays calendar until its marker is read.
+  const markers = useBirthdayMarkerStore.getState().snapshot
+  const markersRead = isBirthdayProjectionReady(markers, accountEpoch, fingerprint)
+  const activeIds = selectManagedBirthdayCalendarIds(markers, accountEpoch, fingerprint)
+  const retiredIds = selectRetiredBirthdayCalendarIds(markers, accountEpoch, fingerprint)
+  const unreadableIds = markersRead ? markers?.unreadableIds ?? [] : []
+  // A marker that could not be read is saved as unknown, so the next page load waits for it.
+  const birthdayMarkerOf = (uid: string) => (
+    !markersRead ? undefined
+      : activeIds.includes(uid) ? 'active' as const
+        : retiredIds.includes(uid) ? 'retired' as const
+          : unreadableIds.includes(uid) ? 'unknown' as const : 'none' as const
+  )
 
   calendarListStore.useCalendarListStore.getState().replaceCalendarsFromRemote(
     collections.calendar.map((collection, index) => ({
@@ -2054,6 +2102,7 @@ async function hydrateListStores(
       color: getCollectionColor(collection) || calendarListStore.DEFAULT_CALENDAR_COLORS[index % calendarListStore.DEFAULT_CALENDAR_COLORS.length],
       visible: true,
       accessLevel: getCollectionAccessLevel(collection),
+      birthdayMarker: birthdayMarkerOf(collection.uid),
     })),
   )
   taskListStore.useTaskListStore.getState().replaceListsFromRemote(
@@ -2744,6 +2793,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   initialize: async (options?: InitializeOptions) => {
     const accountEpoch = getAccountEpoch()
+    syncSession = options?.onEngineReady ? { epoch: accountEpoch, onEngineReady: options.onEngineReady, isActive: options.isActive, seeds: new Map() } : undefined
     const serverUrl = getServerUrl()
     const diagnostics = new RestoreDiagnosticsRecorder({
       source: 'restore',
@@ -2782,6 +2832,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const accountFingerprint = core.getAccountFingerprint(account)
       diagnostics.completePhase('restoreSession')
       assertCurrentAccountEpoch(accountEpoch)
+      resetConnectedCalendars()
       set({ account, accountFingerprint })
       establishLogoutGeneration(logoutGenerationAtStart)
       logger.debug('[etebase-store] Session restored')
@@ -2824,7 +2875,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         diagnostics.failActivePhase(err)
         diagnostics.persist()
         logger.warn('[etebase-store] Collection discovery failed', getSafeErrorDetails(err))
-        pendingSyncEngineStartEpoch = accountEpoch
+        pendingSyncEngineStart = { accountEpoch, onSuccessfulPoll: options?.onSuccessfulPoll }
         const failedState: Partial<DomainLoadState> = {}
         for (const [key] of COLLECTION_DEFINITIONS) {
           if (androidDomainVisible(key)) failedState[key] = 'failed'
@@ -2862,20 +2913,26 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       // 3. Load items from each visible collection into the cache, one domain
       // at a time. After each domain reaches a terminal state we publish that
       // domain into the current live maps and notify the caller, so a fast
-      // domain (calendar comes first in COLLECTION_DEFINITIONS) can paint
+      // domain can paint
       // before slower domains finish enumerating without later stale snapshots
       // overwriting user mutations made during that exposed window.
       let totalLoadedItemCount = 0
 
       const domainLoadState = unknownDomainLoadState()
 
-      for (const [key] of COLLECTION_DEFINITIONS) {
+      const firstDomain = options?.firstDomain
+      const loadOrder = firstDomain
+        ? [...COLLECTION_DEFINITIONS.filter(([key]) => key === firstDomain),
+           ...COLLECTION_DEFINITIONS.filter(([key]) => key !== firstDomain)]
+        : COLLECTION_DEFINITIONS
+      for (const [key] of loadOrder) {
         if (!androidDomainVisible(key)) continue
         const phase = `listItems:${key}` as const
         diagnostics.startPhase(phase)
         const typedCollections = collections[key]
         let itemCount = 0
         let pageCount = 0
+        let seeds: Map<string, string> | undefined
         let status: InitialDomainLoadStatus
         const loadedMaps = {
           itemCache: new Map<string, any>(),
@@ -2889,6 +2946,12 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             itemTypeMap: loadedMaps.itemTypeMap,
             itemCollectionMap: loadedMaps.itemCollectionMap,
           }, accountEpoch)
+          if (!androidDomainVisible(key)) {
+            diagnostics.completePhase(phase, { collectionType: key, collectionCount: typedCollections.length,
+              itemCount: counts.itemCount, pageCount: counts.pageCount })
+            continue
+          }
+          seeds = counts.seeds
           itemCount = counts.itemCount
           pageCount = counts.pageCount
           totalLoadedItemCount += itemCount
@@ -2915,7 +2978,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         assertCurrentAccountEpoch(accountEpoch)
         set((state) => buildInitialDomainPublish(state, key, loadedMaps, domainLoadState, status))
 
-        await options?.onDomainLoaded?.({
+        const applied = await options?.onDomainLoaded?.({
           type: key,
           status,
           itemCount,
@@ -2923,12 +2986,20 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           collectionCount: typedCollections.length,
         })
         assertCurrentAccountEpoch(accountEpoch)
+        if (syncSession?.epoch === accountEpoch) {
+          if (applied && seeds) {
+            for (const [uid, token] of seeds) syncSession.seeds.set(uid, token)
+          } else if (status === 'loaded' && !applied) {
+            domainLoadState[key] = 'failed'
+            set(state => ({ domainLoadState: { ...state.domainLoadState, [key]: 'failed' } }))
+          }
+        }
       }
 
       logger.debug(`[etebase-store] Loaded ${totalLoadedItemCount} items into cache`)
 
       // 4. Start SyncEngine
-      const engine = await startSyncEngine(core, account, serverUrl, collections, accountEpoch, diagnostics)
+      const engine = await startSyncEngine(core, account, serverUrl, collections, accountEpoch, diagnostics, options?.onSuccessfulPoll)
       if (!engine) return
       // The boundary can change after the helper's own check; teardown never
       // saw this unpublished engine, so stop it here instead of publishing.
@@ -3009,6 +3080,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
     if (!canDeleteCollection(collection)) {
       showErrorToast(`Only an admin of this shared ${collectionDisplayName(type)} can delete it.`)
+      return false
+    }
+    // Check the resolved collection: 'default' and 'all' name the first real calendar.
+    if (type === 'calendar' && isMarkedBirthdayCalendar(collection.uid, accountEpoch, accountFingerprint)) {
+      showErrorToast(BIRTHDAY_COLLECTION_MESSAGE)
       return false
     }
 
@@ -3139,9 +3215,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const previousCollections = get().collections
       const activeCollections = await ensureCollectionsForAccount(account, core, accountEpoch)
       assertCurrentAccountEpoch(accountEpoch)
-      const newItemCache = new Map(get().itemCache)
-      const newItemTypeMap = new Map(get().itemTypeMap)
-      const newItemCollectionMap = new Map(get().itemCollectionMap)
+      const removedCollections = new Set<string>()
       const cleanupPromises: Promise<unknown>[] = []
       let removedCollectionCount = 0
 
@@ -3159,8 +3233,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           if (!activeUids.has(collection.uid)) removedUids.add(collection.uid)
         }
 
-        for (const [itemUid, mappedCollectionUid] of newItemCollectionMap.entries()) {
-          if (newItemTypeMap.get(itemUid) === type && !activeUids.has(mappedCollectionUid)) {
+        for (const [itemUid, mappedCollectionUid] of get().itemCollectionMap.entries()) {
+          if (get().itemTypeMap.get(itemUid) === type && !activeUids.has(mappedCollectionUid)) {
             removedUids.add(mappedCollectionUid)
           }
         }
@@ -3169,12 +3243,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           assertCurrentAccountEpoch(accountEpoch)
           removedCollectionCount++
           untrackCollectionWithSyncEngine(syncEngine, collectionUid)
-          for (const [itemUid, mappedCollectionUid] of Array.from(newItemCollectionMap.entries())) {
-            if (mappedCollectionUid !== collectionUid) continue
-            newItemCache.delete(itemUid)
-            newItemTypeMap.delete(itemUid)
-            newItemCollectionMap.delete(itemUid)
-          }
+          removedCollections.add(collectionUid)
           cleanupPromises.push(removeQueuedMutationsForCollection(type, collectionUid, true, accountEpoch, accountFingerprint))
           cleanupPromises.push(removeItemsFromDomainStore(type, collectionUid, undefined, accountEpoch))
         }
@@ -3194,23 +3263,32 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       }
 
       assertCurrentAccountEpoch(accountEpoch)
-      set((state) => ({
-        collections: activeCollections,
-        itemCache: newItemCache,
-        itemTypeMap: newItemTypeMap,
-        itemCollectionMap: newItemCollectionMap,
-        domainLoadState: { ...state.domainLoadState, ...emptyDomainState },
-      }))
+      set(state => {
+        const itemCache = new Map(state.itemCache)
+        const itemTypeMap = new Map(state.itemTypeMap)
+        const itemCollectionMap = new Map(state.itemCollectionMap)
+        for (const [uid, owner] of itemCollectionMap) {
+          if (!removedCollections.has(owner)) continue
+          itemCache.delete(uid)
+          itemTypeMap.delete(uid)
+          itemCollectionMap.delete(uid)
+        }
+        return {
+          collections: activeCollections, itemCache, itemTypeMap, itemCollectionMap,
+          domainLoadState: { ...state.domainLoadState, ...emptyDomainState },
+        }
+      })
       await Promise.all(cleanupPromises)
       assertCurrentAccountEpoch(accountEpoch)
       await hydrateListStores(activeCollections, accountEpoch)
 
       // Initial discovery failed before the SyncEngine started: start it once
       // now that discovery succeeded for the same account.
-      if (pendingSyncEngineStartEpoch === accountEpoch && !get().syncEngine) {
-        pendingSyncEngineStartEpoch = null
+      const pendingStart = pendingSyncEngineStart
+      if (pendingStart?.accountEpoch === accountEpoch && !get().syncEngine) {
+        pendingSyncEngineStart = null
         try {
-          const engine = await startSyncEngine(core, account, getServerUrl(), activeCollections, accountEpoch)
+          const engine = await startSyncEngine(core, account, getServerUrl(), activeCollections, accountEpoch, undefined, pendingStart.onSuccessfulPoll)
           if (!engine) throw new AccountBoundaryChangedError()
           if (!isCurrentAccountEpoch(accountEpoch)) {
             engine.stop()
@@ -3218,7 +3296,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           }
           set({ syncEngine: engine })
         } catch (err) {
-          if (isCurrentAccountEpoch(accountEpoch) && !get().syncEngine) pendingSyncEngineStartEpoch = accountEpoch
+          if (isCurrentAccountEpoch(accountEpoch) && !get().syncEngine) pendingSyncEngineStart = pendingStart
           throw err
         }
       }
@@ -3552,6 +3630,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       logger.warn(`[etebase-store] Refusing to clear ${type} collection before domain load completes`)
       return 0
     }
+    // Check the resolved collection: 'default' and 'all' name the first real calendar.
+    if (type === 'calendar' && isMarkedBirthdayCalendar(collection.uid, accountEpoch, accountFingerprint)) {
+      showErrorToast(BIRTHDAY_COLLECTION_MESSAGE)
+      return 0
+    }
     // Notes and contacts clear only proved, unprotected snapshot members (#744 §9).
     if (type === 'notes' || type === 'contacts') {
       try {
@@ -3660,6 +3743,15 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     assertOfflineQueueAccountGuard(guard, get())
     const { account, collections, itemCache, itemCollectionMap } = get()
     if (!account) throw new ReplayNotConfirmedError('Replay requires an active Etebase account')
+
+    if (entry.type === 'replica-intent') {
+      const { replayConnectedIntent } = await import('./connected-calendars')
+      assertOfflineQueueAccountGuard(guard, get())
+      return replayConnectedIntent(entry, guard)
+    }
+    if (entry.collectionType === 'calendar' && [entry.collectionUid, entry.targetCollectionUid, entry.itemUid, entry.tempId].some(isConnectedId)) {
+      throw new ReplayNotConfirmedError('Connected calendars require an encrypted provider operation.')
+    }
 
     const requireCollection = (uid: string | undefined, role: string) => {
       if (!uid) throw new ReplayNotConfirmedError(`Replay requires a ${role} collection UID`)
@@ -4910,7 +5002,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   destroy: () => {
     const leaving = getAccountEpoch()
+    pendingSyncEngineStart = null
+    syncSession = undefined
     const epoch = bumpAccountEpoch()
+    resetConnectedCalendars()
     resetNoteContactLinks()
     resetBirthdayMarkers(leaving)
     void import('@/app/lib/birthday-calendar/session').then(({ resetBirthdayProjection }) => {

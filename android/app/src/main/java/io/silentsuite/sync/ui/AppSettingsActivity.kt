@@ -36,6 +36,8 @@ import io.silentsuite.sync.Constants
 import io.silentsuite.sync.InvalidAccountException
 import io.silentsuite.sync.R
 import io.silentsuite.sync.billing.BillingManager
+import io.silentsuite.sync.birthdays.BirthdayMaintenance
+import io.silentsuite.sync.birthdays.BirthdayReconciler
 import io.silentsuite.sync.notes.NotesNetworkPolicy
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
@@ -54,6 +56,7 @@ import io.silentsuite.sync.ui.webapp.offer
 import io.silentsuite.sync.ui.webapp.sameAccount
 import io.silentsuite.sync.utils.HintManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.silentsuite.sync.ui.settings.ProxySettingsValidation
@@ -119,11 +122,11 @@ class AppSettingsActivity : BaseActivity() {
         internal fun newRecoverContactsIntent(context: Context, account: Account, creationId: String): Intent =
             newIntent(context, account, creationId).putExtra(EXTRA_RECOVER_CONTACTS, true)
 
-        internal fun setNativeBirthdaysEnabled(context: Context, account: Account, creationId: String, enabled: Boolean): Boolean {
-            val manager = AccountManager.get(context)
-            if (ExactAccountRouting.validate(account, creationId, App.accountType, manager) == null) return false
-            return AccountSettings.writeBirthdaysEnabled(manager, account, enabled)
-        }
+        internal fun readNativeBirthdays(context: Context, account: Account, creationId: String, stillWanted: () -> Boolean) =
+            BirthdayMaintenance.check(context, account, creationId, stillWanted)
+
+        internal fun setNativeBirthdaysEnabled(context: Context, account: Account, creationId: String, enabled: Boolean,
+            stillWanted: () -> Boolean) = BirthdayMaintenance.turn(context, account, creationId, enabled, stillWanted)?.status
 
         internal fun setNativeNotesEnabled(context: Context, account: Account, creationId: String, enabled: Boolean): Boolean {
             val appContext = context.applicationContext
@@ -443,6 +446,11 @@ class AppSettingsActivity : BaseActivity() {
         private val keptCalendarPreferences = mutableListOf<Preference>()
         /** The open "Remove saved network?" dialog, for the runtime tests. */
         @VisibleForTesting internal var savedNetworkDialog: AlertDialog? = null
+        /** The Birthdays switch's state check, or its turn and the check after it, while one runs. */
+        private var birthdaysWork: Job? = null
+
+        /** Whether the Birthdays switch's state check or turn is still running, for the runtime tests. */
+        @VisibleForTesting internal val birthdaysBusy: Boolean get() = birthdaysWork?.isActive == true
 
         override fun onDestroyView() {
             // A plain dialog does not survive recreation; close it rather than leak its window.
@@ -550,16 +558,14 @@ class AppSettingsActivity : BaseActivity() {
                 { if (it == NotesNetworkPolicy.Allowed.WIFI_ONLY) R.string.settings_notes_sync_now_network_wifi
                   else R.string.settings_notes_sync_now_network_any })
             requirePreference<SwitchPreferenceCompat>("birthdays_enabled").apply {
-                isEnabled = account != null
-                isChecked = account != null && AccountSettings.birthdaysEnabled(AccountManager.get(requireContext()), account)
+                // Disabled until the state check has answered; the change listener never flips the switch itself.
+                isEnabled = false
                 setOnPreferenceChangeListener { _, value ->
-                    // Revalidate the retained generation immediately before the account-scoped write. Only the
-                    // opt-in is stored; turning it off leaves any Birthdays calendar on the server as it is.
-                    val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
-                    val creationId = host.selectedCreationId ?: return@setOnPreferenceChangeListener false
-                    setNativeBirthdaysEnabled(requireContext(), exact, creationId, value as Boolean)
+                    runBirthdays(value as Boolean)
+                    false
                 }
             }
+            if (account != null) runBirthdays(null)
             requirePreference<SwitchPreferenceCompat>("widgets_enabled").apply {
                 isEnabled = account != null
                 isChecked = account != null && AccountSettings.widgetsEnabled(AccountManager.get(requireContext()), account)
@@ -572,6 +578,54 @@ class AppSettingsActivity : BaseActivity() {
                     true
                 }
             }
+        }
+
+        /**
+         * Settings → Birthdays calendar, for the exact account and generation this screen holds. With [asked] null it
+         * only reads the state ([BirthdayMaintenance.check], read-only); otherwise it first turns the calendar on or off
+         * ([BirthdayMaintenance.turn]) and then always reads the state again, whatever the turn returned. Both run off
+         * the main thread with the screen's own exact-generation check; the switch stays disabled meanwhile, and the
+         * result is shown only while this screen is attached and its account still current ([showBirthdays]).
+         */
+        private fun runBirthdays(asked: Boolean?) {
+            if (birthdaysBusy) return
+            val switch = findPreference<SwitchPreferenceCompat>("birthdays_enabled") ?: return
+            // Revalidated before any work; a replaced account finishes the screen.
+            val exact = exactSelectedAccount() ?: return
+            val creationId = host.selectedCreationId ?: return
+            val appContext = requireContext().applicationContext
+            val manager = AccountManager.get(appContext)
+            val stillWanted = { ExactAccountRouting.validate(exact, creationId, App.accountType, manager) != null }
+            switch.isEnabled = false
+            birthdaysWork = lifecycleScope.launch {
+                val (outcome, state) = withContext(Dispatchers.IO) {
+                    val turned = asked?.let { setNativeBirthdaysEnabled(appContext, exact, creationId, it, stillWanted) }
+                    turned to readNativeBirthdays(appContext, exact, creationId, stillWanted)
+                }
+                showBirthdays(switch, asked, outcome, state)
+            }
+        }
+
+        /**
+         * Shows what the state check read (C5): checked for on, unchecked for off, and enabled only then; unknown leaves
+         * the switch disabled. A known state clears an earlier error. After a turn that did not end done, a state other
+         * than the one asked for shows the short error as the switch's summary until the next known state; `pending`
+         * alone never reads as on.
+         */
+        private fun showBirthdays(switch: SwitchPreferenceCompat, asked: Boolean?, outcome: BirthdayReconciler.RunStatus?,
+            state: BirthdayMaintenance.State) {
+            if (!isAdded || exactSelectedAccount() == null) return
+            val on = when (state) {
+                BirthdayMaintenance.State.ON -> true
+                BirthdayMaintenance.State.OFF -> false
+                BirthdayMaintenance.State.UNKNOWN -> null
+            }
+            if (on != null) switch.isChecked = on
+            switch.isEnabled = on != null
+            if (asked != null && outcome != BirthdayReconciler.RunStatus.DONE && on != asked)
+                switch.summary = getString(R.string.settings_birthdays_failed)
+            else if (on != null)
+                switch.summary = null
         }
 
         private fun webCalendarRow(): ExactAccountIdentity? {

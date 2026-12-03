@@ -71,7 +71,7 @@ class SystemSyncUpgradeRuntimeTest {
         assertTrue(pause in setOf(Result.APPLIED, Result.WAITING))
         try {
             awaitSystemSync("the upgraded calendar pause to settle") {
-                val result = policy.reconcile(account, generation)
+                val result = policy.reconcile(account, generation, Type.CALENDAR)
                 assertTrue(result.toString(), result in setOf(Result.APPLIED, Result.WAITING))
                 result == Result.APPLIED
             }

@@ -24,7 +24,7 @@ const integration = { mode: 'both', availability: 'ready', automatic: true } as 
 const account: AndroidAccountSettings = {
   matchesBoundAccount: true, useWebHome: false, activeConsent: true, hasEarlierWebData: false,
   notesEditor: 'native', notesEnabled: false, notesAutomaticNetwork: 'wifiOnly', notesSyncNowNetwork: 'any',
-  birthdaysEnabled: false, widgetsEnabled: false, calendarWidgetsAvailable: true,
+  widgetsEnabled: false, calendarWidgetsAvailable: true,
   integrations: { calendar: integration, contacts: integration, tasks: integration },
   syncInterval: -1, syncWifiOnly: false, hasLegacyWifiNetwork: false,
   canRecoverDeletedContacts: false, hasUnsyncedNotes: false, canRemoveAccount: true,
@@ -68,6 +68,24 @@ describe('Android Settings', () => {
     render(<AndroidSettingsControls experimental />)
     expect(screen.getByRole('group', { name: 'Notes' })).toHaveAttribute('id', 'notes')
     expect(screen.getByRole('button', { name: 'Enable web Notes' })).toBeDisabled()
+  })
+
+  it('keeps other controls available while Birthdays waits for its server state', async () => {
+    const bridge = new FakeBridge(command => {
+      if (command.operation === 'readBirthdaysState') return
+      const result = command.operation === 'readDeviceSettings' ? device : account
+      bridge.reply({ version: 1, id: command.id, ok: true, result })
+    })
+    install(bridge)
+    render(<AndroidSettingsControls experimental />)
+
+    const birthdays = screen.getByRole('checkbox', { name: 'Birthdays calendar' })
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Home screen widgets' })).toBeEnabled())
+    expect(birthdays).toBeDisabled()
+    const request = bridge.commands.find(command => command.operation === 'readBirthdaysState')!
+    bridge.reply({ version: 1, id: request.id, ok: true, result: { enabled: true } })
+    await waitFor(() => expect(birthdays).toBeChecked())
+    expect(birthdays).toBeEnabled()
   })
 
   it('negotiates bound snapshots and rereads native state after a typed write', async () => {

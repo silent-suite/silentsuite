@@ -36,11 +36,11 @@ function SettingsGroup({ title, children, id }: { title: string; children: React
   )
 }
 
-function Toggle({ label, checked, onChange }: { label: string; checked?: boolean; onChange: (enabled: boolean) => void }) {
+function Toggle({ label, checked, disabled, onChange }: { label: string; checked?: boolean; disabled?: boolean; onChange: (enabled: boolean) => void }) {
   return (
     <label className="flex min-h-11 items-center justify-between gap-4 text-sm">
       {label}
-      <input type="checkbox" checked={checked ?? false} onChange={event => onChange(event.target.checked)} className="h-5 w-5 accent-emerald-500" />
+      <input type="checkbox" disabled={disabled} checked={checked ?? false} onChange={event => onChange(event.target.checked)} className="h-5 w-5 accent-emerald-500" />
     </label>
   )
 }
@@ -77,6 +77,7 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
   const clientRef = useRef<AndroidSettingsClient | null>(null)
   const changing = useRef(false)
   const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null)
+  const [birthdaysEnabled, setBirthdaysEnabled] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [proxyHost, setProxyHost] = useState('')
@@ -91,6 +92,14 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
       if (changing.current) return
       const request = ++read
       const epoch = getAccountEpoch()
+      const currentRead = () => clientRef.current === client && request === read && !changing.current && isCurrentAccountEpoch(epoch)
+      if (experimental) {
+        void client.request({ operation: 'readBirthdaysState', args: {} }).then(({ enabled }) => {
+          if (currentRead()) setBirthdaysEnabled(enabled)
+        }, () => {
+          if (currentRead()) setBirthdaysEnabled(null)
+        })
+      }
       try {
         const next = await readSettings(client)
         if (clientRef.current === client && request === read && !changing.current && isCurrentAccountEpoch(epoch)) {
@@ -108,7 +117,7 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
       window.removeEventListener('focus', refresh)
       client.close()
     }
-  }, [])
+  }, [experimental])
 
   const run = async (command: AndroidSettingsCommand) => {
     const client = clientRef.current
@@ -144,12 +153,19 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
         })
       } else {
         await client.request(command)
+        if (command.operation === 'setBirthdaysEnabled' && stillCurrent()) setBirthdaysEnabled(command.args.enabled)
         await updateSnapshot()
       }
     } catch (failure) {
       if (!stillCurrent()) return
       const code = failure instanceof AndroidSettingsError ? failure.code : 'failed'
       if (code === 'stale') setSnapshot(null)
+      if (command.operation === 'setBirthdaysEnabled' && code !== 'stale') {
+        setBirthdaysEnabled(null)
+        void client.request({ operation: 'readBirthdaysState', args: {} }).then(({ enabled }) => {
+          if (stillCurrent()) setBirthdaysEnabled(enabled)
+        }, () => undefined)
+      }
       if (code !== 'cancelled') setError(code === 'unavailable' ? 'This control is unavailable in this Android build.' : 'Android could not complete that change.')
     } finally {
       changing.current = false
@@ -181,7 +197,8 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
               {action('Enable web Notes', { operation: 'beginNotesHandoff', args: { owner: 'web' } }, true)}
             </SettingsGroup>
             <SettingsGroup title="Calendar extras">
-              <Toggle label="Birthdays calendar" checked={account?.birthdaysEnabled} onChange={enabled => void run({ operation: 'setBirthdaysEnabled', args: { enabled } })} />
+              <Toggle label="Birthdays calendar" checked={birthdaysEnabled ?? undefined} disabled={birthdaysEnabled == null} onChange={enabled => void run({ operation: 'setBirthdaysEnabled', args: { enabled } })} />
+              {birthdaysEnabled === null && <p role="status" className="text-sm text-[rgb(var(--muted))]">Birthdays state is unavailable.</p>}
               <Toggle label="Home screen widgets" checked={account?.widgetsEnabled} onChange={enabled => void run({ operation: 'setWidgetsEnabled', args: { enabled } })} />
               {account && !account.calendarWidgetsAvailable && <p className="text-sm text-[rgb(var(--muted))]">Widgets require Calendar sync to Android and calendar permission.</p>}
             </SettingsGroup>

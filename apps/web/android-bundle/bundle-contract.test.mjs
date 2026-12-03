@@ -117,7 +117,9 @@ test('the Android webpack resolver replaces browser-only Settings imports', asyn
   const stub = join(webDir, 'android-bundle', 'hidden-settings.tsx')
 
   for (const modulePath of [
+    'app/(app)/settings/account/birthdays-setting',
     'app/(app)/settings/account/change-login-email',
+    'app/(app)/settings/experimental/appearance-setting',
     'app/(app)/settings/experimental/browser-experiments',
     'app/(app)/settings/security/delete-account-section',
     'app/lib/outbound-caldav/mount',

@@ -12,9 +12,8 @@ import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
-import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
-import { selectQualifyingBirthdayCalendarIds, useBirthdayMarkerStore } from '../markers'
+import { selectManagedBirthdayCalendarIds, selectQualifyingBirthdayCalendarIds, useBirthdayMarkerStore } from '../markers'
 import {
   enableBirthdayCalendarFromSession,
   managedBirthdayCalendarIds,
@@ -23,7 +22,7 @@ import {
 } from '../session'
 
 const GENERATED = birthdayEventContent({ uid: 'ss-bday1-c8970a5b3457981540f4ee428f84a1f4', name: 'Alex Example', month: 3, day: 15 })
-const markedCollection = (uid: string) => ({ uid, isDeleted: false, getMeta: () => ({ name: 'Birthdays' }), getContent: async () => birthdayMarkerContent('active') })
+const markedCollection = (uid: string) => ({ uid, isDeleted: false, accessLevel: 1, getMeta: () => ({ name: 'Birthdays' }), getContent: async () => birthdayMarkerContent('active') })
 
 function signIn(username: string, fingerprint: string, calendars: unknown[] = []) {
   const account = { user: { username } }
@@ -42,6 +41,8 @@ function signIn(username: string, fingerprint: string, calendars: unknown[] = []
     refreshCollection,
     fetchAllItems,
   } as never)
+  // The local marker projection a collection load would publish for these calendars.
+  useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint, activeIds: (calendars as Array<{ uid: string }>).map((calendar) => calendar.uid).sort() } })
   return { account, reconcileCollections, refreshCollection, fetchAllItems }
 }
 
@@ -57,7 +58,6 @@ describe('Birthdays session refresh and account scoping (#738)', () => {
     vi.useFakeTimers()
     useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
     useCalendarStore.setState({ events: [] })
-    useExperimentalStore.setState({ hydrated: true, birthdayAccounts: ['fp-a', 'fp-b'] })
     useBirthdayMarkerStore.setState({ snapshot: null })
     useAuthStore.setState({ canWrite: () => true } as never)
     useSyncStore.setState({ isOnline: true } as never)
@@ -159,7 +159,7 @@ describe('Birthdays session refresh and account scoping (#738)', () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     expect(live.reconcileCollections).not.toHaveBeenCalled()
-    expect(useBirthdayMarkerStore.getState().snapshot).toBeNull()
+    expect(selectManagedBirthdayCalendarIds(useBirthdayMarkerStore.getState().snapshot, getAccountEpoch(), 'fp-b')).toEqual([])
     expect(useCalendarStore.getState().events).toEqual([])
   })
 

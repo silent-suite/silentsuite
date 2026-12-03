@@ -132,13 +132,18 @@ class WebAppActivityRuntimeTest {
     // neither needed nor touched: the test removes only the rows it added.
     private val added = LinkedHashMap<Account, String?>()
 
+    private var previousNotesToggleEffect: ((Context, Account, String, Boolean) -> Unit)? = null
+
     @Before
     fun setUp() {
+        previousNotesToggleEffect = AppSettingsActivity.notesToggleEffectOverride
+        AppSettingsActivity.notesToggleEffectOverride = { _, _, _, _ -> }
         WebAppActivity.assetsOverride = instrumentation.context.assets
     }
 
     @After
     fun tearDown() {
+        AppSettingsActivity.notesToggleEffectOverride = previousNotesToggleEffect
         WebHomeGateOverride.forceOff = false
         WebAppActivity.requestObserverForTesting = null
         WebSettingsActions.beforeAccountReadForTesting = null
@@ -788,34 +793,36 @@ class WebAppActivityRuntimeTest {
             }
             awaitPage(scenario, SETTINGS_TITLE)
             val release = await("the real main-frame finish held by the test") { finished.get() }
-            assertEquals("unavailable", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getString("error"))
-            assertFalse(AccountSettings.birthdaysEnabled(manager, account))
+            assertEquals("unavailable", settingsCommand(scenario, "setNotesEnabled", """{"enabled":true}""").getString("error"))
+            assertFalse(AccountSettings.notesEnabled(manager, account))
             scenario.onActivity {
                 holding.set(false)
                 release()
             }
             awaitSettings(scenario)
             val id = UUID.randomUUID().toString()
-            val duplicate = settingsMessage(id, "setBirthdaysEnabled", """{"enabled":true,"enabled":false}""")
+            val duplicate = settingsMessage(id, "setNotesEnabled", """{"enabled":true,"enabled":false}""")
             assertNull(WebSettingsProtocol.decode(duplicate))
             assertNull(WebSettingsProtocol.decode(settingsMessage(id, "readDeviceSettings", "{}") + " ".repeat(4096)))
-            assertNull(WebSettingsProtocol.decode(settingsMessage(id, "setBirthdaysEnabled", """{"enabled":TRUE}""")))
-            assertEquals("invalid", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":"true"}""").getString("error"))
-            assertEquals("invalid", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true,"account":"sibling"}""").getString("error"))
+            assertNull(WebSettingsProtocol.decode(settingsMessage(id, "setNotesEnabled", """{"enabled":TRUE}""")))
+            assertEquals("invalid", settingsCommand(scenario, "setNotesEnabled", """{"enabled":"true"}""").getString("error"))
+            assertEquals("invalid", settingsCommand(scenario, "setNotesEnabled", """{"enabled":true,"account":"sibling"}""").getString("error"))
             assertEquals("invalid", settingsCommand(scenario, "openArbitraryIntent").getString("error"))
             assertSystemSyncModeReadback(scenario, account, sibling)
-            assertFalse(AccountSettings.birthdaysEnabled(manager, account))
-            assertTrue(settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getBoolean("ok"))
-            assertTrue(settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getBoolean("birthdaysEnabled"))
-            assertTrue(AccountSettings.birthdaysEnabled(manager, account))
-            assertFalse(AccountSettings.birthdaysEnabled(manager, sibling))
+            assertTrue(settingsCommand(scenario, "readBirthdaysState").getJSONObject("result").isNull("enabled"))
+            assertEquals("failed", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getString("error"))
+            assertFalse(AccountSettings.notesEnabled(manager, account))
+            assertTrue(settingsCommand(scenario, "setNotesEnabled", """{"enabled":true}""").getBoolean("ok"))
+            assertTrue(settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getBoolean("notesEnabled"))
+            assertTrue(AccountSettings.notesEnabled(manager, account))
+            assertFalse(AccountSettings.notesEnabled(manager, sibling))
             evaluate(scenario, "history.pushState(null, '', '/calendar/'); true")
             await("the WebView reports the new same-document route") {
                 url(scenario)?.takeIf { it == "$ORIGIN/calendar/" }
             }
             assertFalse(settingsCommand(scenario, "readPresentation").getJSONObject("result").getBoolean("calendar"))
-            assertEquals("unavailable", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":false}""").getString("error"))
-            assertTrue(AccountSettings.birthdaysEnabled(manager, account))
+            assertEquals("unavailable", settingsCommand(scenario, "setNotesEnabled", """{"enabled":false}""").getString("error"))
+            assertTrue(AccountSettings.notesEnabled(manager, account))
         }
     }
 
@@ -895,7 +902,7 @@ class WebAppActivityRuntimeTest {
                 true.takeIf { evaluateOrNull(scenario, "document.title") == "unverified document" }
             }
             assertEquals("unavailable",
-                settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getString("error"))
+                settingsCommand(scenario, "setNotesEnabled", """{"enabled":true}""").getString("error"))
             loadSettings(scenario)
 
             val certificate = HeldCertificate.Builder().commonName("127.0.0.1")
@@ -924,9 +931,9 @@ class WebAppActivityRuntimeTest {
             scenario.onActivity { checkNotNull(it.webViewForTesting).loadUrl("$ORIGIN/never-bundled/") }
             awaitPage(scenario, NOT_FOUND_TITLE)
             assertSettingsWriteRefused(scenario)
-            assertFalse(AccountSettings.birthdaysEnabled(manager, account))
+            assertFalse(AccountSettings.notesEnabled(manager, account))
             loadSettings(scenario)
-            assertTrue(settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getBoolean("ok"))
+            assertTrue(settingsCommand(scenario, "setNotesEnabled", """{"enabled":true}""").getBoolean("ok"))
         }
     }
 
@@ -952,7 +959,7 @@ class WebAppActivityRuntimeTest {
                 val view = checkNotNull(activity.webViewForTesting)
                 view.webViewClient = SettingsClientFixture(view.webViewClient).apply { allowFixtureFrame = true }
             }
-            val raw = settingsMessage(UUID.randomUUID().toString(), "setBirthdaysEnabled", """{"enabled":true}""")
+            val raw = settingsMessage(UUID.randomUUID().toString(), "setNotesEnabled", """{"enabled":true}""")
             evaluate(scenario, """
                 (() => {
                     window.addEventListener('message', e => { window.fixtureFrameStatus = e.data })
@@ -979,7 +986,7 @@ class WebAppActivityRuntimeTest {
             assertEquals(404, await("unknown app-origin resource returned locally") {
                 evaluateOrNull(scenario, "window.fixtureMissingStatus") as? Int
             })
-            assertFalse(settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getBoolean("birthdaysEnabled"))
+            assertFalse(settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getBoolean("notesEnabled"))
             assertNull(evaluate(scenario, "document.getElementById('channel-test-frame').contentWindow.fixtureFrameReply"))
         }
         assertTrue(seen.any { it.first == "/settings/android/" })
@@ -1052,7 +1059,7 @@ class WebAppActivityRuntimeTest {
                     val night = it.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
                     opposite.set(if (night == Configuration.UI_MODE_NIGHT_YES) "light" else "dark")
                 }
-                assertTrue(settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getBoolean("ok"))
+                assertTrue(settingsCommand(scenario, "setNotesEnabled", """{"enabled":true}""").getBoolean("ok"))
                 WebSettingsChannel.replyObserverForTesting = { replies.add(it) }
                 WebSettingsActions.beforeAccountReadForTesting = {
                     entered.countDown()
@@ -1072,7 +1079,7 @@ class WebAppActivityRuntimeTest {
                 awaitPage(scenario, SETTINGS_TITLE)
                 val snapshot = awaitSettings(scenario)
                 assertEquals(opposite.get(), snapshot.getString("theme"))
-                assertTrue(settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getBoolean("birthdaysEnabled"))
+                assertTrue(settingsCommand(scenario, "readAccountSettings").getJSONObject("result").getBoolean("notesEnabled"))
                 assertFalse("the old document receives no reply", heldId in replies)
                 evaluate(scenario, "window.addEventListener('focus', e => { if (!e.isTrusted) window.fixtureRefresh = true }); true")
                 scenario.moveToState(Lifecycle.State.STARTED)
@@ -2149,7 +2156,7 @@ class WebAppActivityRuntimeTest {
 
     private fun assertSettingsWriteRefused(scenario: ActivityScenario<WebAppActivity>) {
         if (evaluate(scenario, "typeof window.silentSuiteAndroidSettings") != "undefined")
-            assertEquals("unavailable", settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":true}""").getString("error"))
+            assertEquals("unavailable", settingsCommand(scenario, "setNotesEnabled", """{"enabled":true}""").getString("error"))
     }
 
     /** Allows only test fixture traffic, then delegates the actual admission and navigation callbacks. */

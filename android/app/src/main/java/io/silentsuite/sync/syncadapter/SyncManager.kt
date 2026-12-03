@@ -70,7 +70,7 @@ internal class UploadRun {
 abstract class SyncManager<T: LocalResource<*>>
 constructor(protected val context: Context, protected val account: Account, protected val settings: AccountSettings, protected val extras: Bundle, protected val authority: String, protected val syncResult: SyncResult, journalUid: String, protected val serviceType: CollectionInfo.Type, accountName: String): Closeable {
 
-    private val accountCreationId = AccountManager.get(context)
+    protected val accountCreationId = AccountManager.get(context)
         .getUserData(account, AccountSettings.KEY_CREATION_ID)
         ?.takeIf { it.isNotBlank() }
 
@@ -149,6 +149,7 @@ constructor(protected val context: Context, protected val account: Account, prot
         try {
             SystemSyncPolicy.checkRun()
             Logger.log.info("Sync phase: " + context.getString(syncPhase))
+            specializedSync()?.let { return it }
             if (!prepare()) {
                 Logger.log.info("No reason to synchronize, aborting")
                 return ProviderOutcome.SKIPPED
@@ -333,6 +334,8 @@ constructor(protected val context: Context, protected val account: Account, prot
      * shall be continued, false = synchronization can be skipped
      */
     @Throws(ContactsStorageException::class, CalendarStorageException::class)
+    protected open fun specializedSync(): ProviderOutcome? = null
+
     protected open fun prepare(): Boolean {
         return true
     }

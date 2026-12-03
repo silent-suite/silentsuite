@@ -89,7 +89,9 @@ const nextConfig = {
         '@sentry/nextjs$': path.join(__dirname, 'android-bundle', 'sentry-stub.js'),
         // Next resolves tsconfig paths before webpack applies these aliases.
         ...Object.fromEntries([
+          'app/(app)/settings/account/birthdays-setting',
           'app/(app)/settings/account/change-login-email',
+          'app/(app)/settings/experimental/appearance-setting',
           'app/(app)/settings/experimental/browser-experiments',
           'app/(app)/settings/security/delete-account-section',
           'app/lib/outbound-caldav/mount',
@@ -103,6 +105,16 @@ const nextConfig = {
     }
     // The Notes preview's worker has no `document`; see the file.
     config.plugins.push(plainDecodeEntityPlugin(webpack))
+    if (androidBundle && isServer) {
+      // Next discovers routes concurrently, then injects client entries in the
+      // order it visits the server routes. Fix that order before either graph
+      // is built: webpack resolves module ID collisions by traversal order.
+      const getEntries = config.entry
+      config.entry = async () => {
+        const entries = await getEntries()
+        return Object.fromEntries(Object.keys(entries).sort().map((name) => [name, entries[name]]))
+      }
+    }
     if (androidBundle && !isServer) config.plugins.push(require('./android-bundle/webpack-inventory.cjs'))
     return config
   },
