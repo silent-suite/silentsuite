@@ -75,21 +75,23 @@ describe('sync restore diagnostics', () => {
     expect(raw).not.toContain('login-session-secret')
   })
 
-  it('exposes copy UI only on preview/local or explicit syncDebug opt-in', () => {
+  it.each([
+    ['localhost', true],
+    ['127.0.0.1', true],
+    ['localhost.example.test', false],
+    ['127.0.0.1.example.test', false],
+    ['previewapp.silentsuite.io', false],
+    ['app.silentsuite.io', false],
+  ])('exposes copy UI by default on %s: %s', (hostname, expected) => {
     vi.stubGlobal('window', {
-      location: { hostname: 'app.silentsuite.io', search: '' },
+      location: { hostname, search: '' },
       localStorage,
       sessionStorage,
     })
-    expect(shouldExposeRestoreDiagnostics()).toBe(false)
+    expect(shouldExposeRestoreDiagnostics()).toBe(expected)
+  })
 
-    vi.stubGlobal('window', {
-      location: { hostname: 'previewapp.silentsuite.io', search: '' },
-      localStorage,
-      sessionStorage,
-    })
-    expect(shouldExposeRestoreDiagnostics()).toBe(true)
-
+  it('exposes copy UI on production with explicit syncDebug opt-in', () => {
     vi.stubGlobal('window', {
       location: { hostname: 'app.silentsuite.io', search: '?syncDebug=1' },
       localStorage,
