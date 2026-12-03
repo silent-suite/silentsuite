@@ -1237,7 +1237,7 @@ def main():
         print("  --reset-dav-password ACCOUNT")
         print("                        Generate a replacement DAV password for that account")
         print("  --external-calendar   Connect or manage a work calendar on this Bridge")
-        print("  --logout ACCOUNT      Remove local credentials; keep cache")
+        print("  --logout ACCOUNT      Sign out locally and keep the local cache")
         print("  --remove-account ACCOUNT")
         print("                        Remove credentials plus that account's cache")
         print("  --server URL          Etebase server URL (for self-hosters)")
@@ -1463,7 +1463,8 @@ def main():
 
         result = logout_account(sys.argv[idx + 1])
         if result.existed:
-            print(f"Logged out {result.username}. Local cache was retained.")
+            print(f"Logged out {result.username} on this computer. Local cache was retained.")
+            print("The server session remains valid until it expires or is revoked separately.")
             if not result.sync_stopped:
                 print("Warning: sync thread is still shutting down; no duplicate will be started.")
         else:
