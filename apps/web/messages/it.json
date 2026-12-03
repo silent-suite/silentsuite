@@ -221,7 +221,8 @@
       }
   },
   "SettingsReport": {
-    "sendReport": "Invia una segnalazione",
+    "sendReport": "Segnala questo errore",
+    "unsupportedActivity": "Il servizio ha rifiutato il formato della segnalazione. Per inviarla senza i dettagli di sincronizzazione, deseleziona il registro attività e premi Invia. Puoi anche copiare o inviare via email la segnalazione completa.",
     "summarySync": "La sincronizzazione continua a non riuscire",
     "summaryDomain": "Impossibile caricare alcuni elenchi",
     "includeActivity": "Includi il registro delle attività recenti ({count, plural, one {# voce} other {# voci}})",
