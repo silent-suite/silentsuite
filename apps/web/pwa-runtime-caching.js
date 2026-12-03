@@ -13,6 +13,20 @@ const crossOriginNetworkOnly = {
   method: 'GET',
 }
 
+// Match the paths the native server sees after URL decoding on self-hosted installs.
+const outboundCalDAVNetworkOnly = {
+  urlPattern: ({ sameOrigin, url }) => {
+    if (!sameOrigin) return false
+    try {
+      return /^\/(?:api\/v1\/outbound-caldav|outbound-caldav|\.well-known\/caldav)(?:\/|$)/.test(decodeURIComponent(url.pathname))
+    } catch {
+      return false
+    }
+  },
+  handler: 'NetworkOnly',
+  method: 'GET',
+}
+
 const GOOGLE_API_URL = /^https:\/\/(?:www|people)\.googleapis\.com\//
 
 const googleApiNetworkOnly = {
@@ -51,5 +65,11 @@ module.exports = {
   GOOGLE_API_URL,
   MICROSOFT_GRAPH_URL,
   CONTACTS_MAP_DATA_CHUNK,
-  runtimeCachingBeforeDefaults: [crossOriginNetworkOnly, googleApiNetworkOnly, microsoftGraphNetworkOnly, contactsMapDataCacheFirst],
+  runtimeCachingBeforeDefaults: [
+    crossOriginNetworkOnly,
+    outboundCalDAVNetworkOnly,
+    googleApiNetworkOnly,
+    microsoftGraphNetworkOnly,
+    contactsMapDataCacheFirst,
+  ],
 }

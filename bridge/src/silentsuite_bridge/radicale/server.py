@@ -312,7 +312,7 @@ def _build_bridge_https_server_class(upstream_class, registry: ListenerRegistry)
             _print_bound(self.server_address, ssl=True)
 
         def finish_request_locked(self, request, client_address):
-            """Replace the pinned Radicale 3.2.3 handshake step.
+            """Replace the pinned Radicale handshake step.
 
             Upstream ``ParallelHTTPSServer.finish_request_locked`` runs
             ``do_handshake()``, routes any failure through ``handle_error``

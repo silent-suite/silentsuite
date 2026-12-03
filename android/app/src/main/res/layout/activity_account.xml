@@ -230,6 +230,15 @@
                                     android:visibility="gone" />
                             </LinearLayout>
                             <com.google.android.material.button.MaterialButton
+                                android:id="@+id/caldav_report_failure"
+                                style="@style/Widget.AppTheme.Material3.Button.Text"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="end"
+                                android:layout_marginEnd="@dimen/spacing_16"
+                                android:text="@string/report_this_failure"
+                                android:visibility="gone" />
+                            <com.google.android.material.button.MaterialButton
                                 android:id="@+id/caldav_open"
                                 style="@style/Widget.AppTheme.Material3.Button.Text"
                                 android:layout_width="wrap_content"
@@ -287,6 +296,15 @@
                                     android:layout_height="wrap_content"
                                     android:visibility="gone" />
                             </LinearLayout>
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/carddav_report_failure"
+                                style="@style/Widget.AppTheme.Material3.Button.Text"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="end"
+                                android:layout_marginEnd="@dimen/spacing_16"
+                                android:text="@string/report_this_failure"
+                                android:visibility="gone" />
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/carddav_open"
                                 style="@style/Widget.AppTheme.Material3.Button.Text"
@@ -346,6 +364,15 @@
                                     android:visibility="gone" />
                             </LinearLayout>
                             <com.google.android.material.button.MaterialButton
+                                android:id="@+id/taskdav_report_failure"
+                                style="@style/Widget.AppTheme.Material3.Button.Text"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="end"
+                                android:layout_marginEnd="@dimen/spacing_16"
+                                android:text="@string/report_this_failure"
+                                android:visibility="gone" />
+                            <com.google.android.material.button.MaterialButton
                                 android:id="@+id/taskdav_open"
                                 style="@style/Widget.AppTheme.Material3.Button.Text"
                                 android:layout_width="wrap_content"
@@ -375,6 +402,15 @@
                                 </LinearLayout>
                                 <ProgressBar android:id="@+id/notes_refreshing" style="?android:attr/progressBarStyleSmall" android:layout_width="wrap_content" android:layout_height="wrap_content" android:visibility="gone" />
                             </LinearLayout>
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/notes_report_failure"
+                                style="@style/Widget.AppTheme.Material3.Button.Text"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="end"
+                                android:layout_marginEnd="@dimen/spacing_16"
+                                android:text="@string/report_this_failure"
+                                android:visibility="gone" />
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/notes_open"
                                 style="@style/Widget.AppTheme.Material3.Button.Text"

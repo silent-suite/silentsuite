@@ -72,16 +72,18 @@ class _Sink(logging.Handler):
 
 @pytest.fixture
 def sink():
-    logger = logging.getLogger("radicale")
-    previous_level = logger.level
+    loggers = [logging.getLogger(name) for name in ("radicale", "silentsuite-bridge.dav")]
+    previous_levels = [logger.level for logger in loggers]
     handler = _Sink()
-    logger.addHandler(handler)
-    logger.setLevel(logging.DEBUG)
+    for logger in loggers:
+        logger.addHandler(handler)
+        logger.setLevel(logging.DEBUG)
     try:
         yield handler
     finally:
-        logger.setLevel(previous_level)
-        logger.removeHandler(handler)
+        for logger, level in zip(loggers, previous_levels):
+            logger.setLevel(level)
+            logger.removeHandler(handler)
 
 
 @pytest.fixture
@@ -268,7 +270,7 @@ def test_unlisted_method_is_reported_without_its_name(app, sink):
 
 
 def test_request_failure_reports_method_without_exception_text(
-    app, sink, monkeypatch
+    app, sink, monkeypatch, caplog
 ):
     def fail(_path, _user):
         raise RuntimeError(FAILURE_TEXT)
@@ -287,6 +289,8 @@ def test_request_failure_reports_method_without_exception_text(
         ],
     )
     _assert_private_values_absent(sink, errors)
+    assert FAILURE_TEXT not in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 def test_exception_stack_and_extra_fields_never_reach_a_sink(sink):

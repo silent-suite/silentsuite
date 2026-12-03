@@ -170,6 +170,7 @@ a = Analysis(
         "radicale.auth.none",
         "radicale.auth.htpasswd",
         "radicale.config",
+        "radicale.group.none",
         "radicale.hook",
         "radicale.hook.none",
         "radicale.httputils",
@@ -184,10 +185,12 @@ a = Analysis(
         "radicale.rights.owner_write",
         "radicale.rights.authenticated",
         "radicale.server",
+        "radicale.sharing.none",
         "radicale.storage",
         "radicale.storage.multifilesystem",
         "radicale.web",
         "radicale.web.internal",
+        "radicale.web.none",
         "radicale.xmlutils",
 
         # SilentSuite Bridge — Radicale plugins (referenced by string in config)

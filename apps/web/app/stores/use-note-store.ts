@@ -1037,7 +1037,7 @@ interface NoteActions {
    * as saved: a row read before this page's own write of the note landed is replaced by
    * this page's saved row, or left out for a note this page deleted.
    */
-  syncFromRemote: (notes: StoredNote[]) => StoredNote[]
+  syncFromRemote: (notes: StoredNote[], touched?: ReadonlySet<string>) => StoredNote[]
 }
 
 /** The starred notebook when it is shown and writable, else the first such notebook by name. */
@@ -1353,7 +1353,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
       return canWriteNotebook(notebook)
     },
 
-    syncFromRemote: (remoteNotes) => {
+    syncFromRemote: (remoteNotes, touched) => {
       const shown = new Map(get().notes.map((n) => [n.id, n]))
       const rows: StoredNote[] = []
       const saved: StoredNote[] = []
@@ -1386,7 +1386,18 @@ export const useNoteStore = create<NoteState & NoteActions>()(
         if (!isCurrentAccountEpoch(entry.accountEpoch)) reopenedHeldRows.delete(id)
         else if (!listed.has(id) && getHeldNoteDraft(id)) reopened.push(entry.row)
       }
-      set({ notes: [...rows, ...kept, ...reopened], syncStatus: 'synced' })
+      let next = [...rows, ...kept, ...reopened]
+      if (touched) {
+        const incoming = new Map(next.map(row => [row.id, row]))
+        const merged: StoredNote[] = []
+        for (const old of get().notes) {
+          if (!touched.has(old.id)) merged.push(old)
+          else if (incoming.has(old.id)) merged.push(incoming.get(old.id)!)
+          incoming.delete(old.id)
+        }
+        next = merged.concat(Array.from(incoming.values()))
+      }
+      set({ notes: next, syncStatus: 'synced' })
       return saved
     },
   }),

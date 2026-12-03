@@ -122,6 +122,49 @@ def test_sync_repairs_duplicate_collection_hrefs_before_inventory(mem_db, user):
     assert all(local_cache_module.is_safe_dav_href(href) for href in hrefs)
 
 
+def test_clean_sanitizer_reads_only_this_collections_mapped_hrefs(mem_db, user):
+    collection = _carddav_collection(mem_db, user)
+    cache_col = collection.collection.cache_col
+    second = ItemEntity.create(collection=cache_col, uid="second", eb_item=b"second")
+    HrefMapper.create(content=second, href="second.vcf")
+    unmapped = ItemEntity.create(collection=cache_col, uid="unmapped", eb_item=b"unmapped")
+
+    other = CollectionEntity.create(local_user=user, uid="other", eb_col=b"other")
+    foreign = ItemEntity.create(collection=other, uid="foreign", eb_item=b"foreign")
+    HrefMapper.create(content=foreign, href="contact-1.vcf")
+
+    statements = []
+    with mem_db.atomic("IMMEDIATE"):
+        mem_db.connection().set_trace_callback(statements.append)
+        try:
+            collection._sanitize_href_mappings()
+        finally:
+            mem_db.connection().set_trace_callback(None)
+    assert len(statements) == 1
+    assert statements[0].lstrip().upper().startswith("SELECT")
+    assert "eb_item" not in statements[0].lower()
+    assert HrefMapper.get_or_none(content=unmapped) is None
+
+
+def test_sanitizer_repairs_collision_with_a_retained_tombstone(mem_db, user):
+    collection = _carddav_collection(mem_db, user)
+    old_token, _ = collection.sync(None)
+    tombstone = ItemEntity.create(
+        collection=collection.collection.cache_col, uid="deleted", eb_item=b"deleted", deleted=True
+    )
+    HrefMapper.create(content=tombstone, href="contact-1.vcf")
+
+    with pytest.raises(ValueError, match="unknown sync token"):
+        collection.sync(old_token)
+    new_token, inventory = collection.sync(None)
+    assert new_token != old_token
+    assert HrefMapper.get(content=tombstone).href == "contact-1.vcf"
+    repaired_href = HrefMapper.get(HrefMapper.content != tombstone).href
+    assert repaired_href != "contact-1.vcf"
+    assert local_cache_module.is_safe_dav_href(repaired_href)
+    assert list(inventory) == [repaired_href]
+
+
 def test_concurrent_initial_reports_are_serialized(mem_db, user, monkeypatch):
     collection = _carddav_collection(mem_db, user)
     active = 0

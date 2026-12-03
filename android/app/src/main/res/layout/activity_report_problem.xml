@@ -110,6 +110,35 @@
                 android:textIsSelectable="true" />
         </LinearLayout>
 
+        <LinearLayout
+            android:id="@+id/report_sync_section"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_12"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <CheckBox
+                android:id="@+id/report_include_sync_context"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/report_sync_include" />
+
+            <TextView
+                android:id="@+id/report_sync_preview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textIsSelectable="true" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/report_clear_sync_history"
+                style="@style/Widget.AppTheme.Material3.Button.Text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/report_sync_clear" />
+        </LinearLayout>
+
         <TextView
             android:id="@+id/report_disclosure"
             android:layout_width="match_parent"
@@ -133,6 +162,14 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/spacing_12"
             android:accessibilityLiveRegion="polite"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/report_size_warning"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:text="@string/report_problem_error_body"
             android:visibility="gone" />
 
         <ProgressBar

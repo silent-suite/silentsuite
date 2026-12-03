@@ -2058,6 +2058,227 @@ class NotesSyncBoundaryRuntimeTest {
         assertSucceeded(status(account, "gen-move-lost"))
     }
 
+    /**
+     * A delete meets a save of this device that landed after the editor read the note: a second editor's save is made and
+     * synced right before the delete reaches the store. The delete deletes nothing and says the note changed, the editor
+     * shows the newer text, and asked again the delete goes over that text. Then a delete that finds the record of a note's
+     * last synced change unreadable deletes nothing and says so, and once the note is closed and opened again it deletes:
+     * found by the store under its lock, after the confirmation, and found before anything is asked for a new note whose
+     * first upload landed, where Delete never says that nothing was saved and Move gives the same answer.
+     */
+    @Test fun aDeleteMeetingAnUploadThatLandedMeanwhileOrAnUnreadableRecordOfOneDeletesNothingAndSaysWhy() {
+        val generation = "gen-delete-landed"
+        val account = newAccount(generation)
+        val identity = ExactAccountIdentity(account.type, account.name, generation)
+        val notebook = uploadNotebook("Work")
+        val note = uploadNote(notebook, "Plan", "First draft", mtime = 1_000L)
+        val other = uploadNote(notebook, "List", "Milk", mtime = 1_500L)
+        syncNow(account, generation)
+        val store = pending(account, generation)
+        // Only the case's own manual runs send: the runs a save or a delete asks for are automatic and wait for Wi-Fi.
+        pinNetwork(NotesNetworkPolicy.Connection.OTHER)
+        var created: String? = null
+        try {
+            ActivityScenario.launch<NotesActivity>(NotesActivity.newIntent(context, account, generation)).use { scenario ->
+                awaitSettled(identity)
+                openEditor(scenario, "Work", note.uid)
+                // A save made in a second editor lands while this one, clean, still shows the older text: the save is made
+                // while a run is under way (held at its listing), and that run sends it and is then held at its fetch of the
+                // notes, so this editor, which loads again once a run ends, has not loaded it. Delete asks nothing over
+                // text this editor never showed: it says the note changed and loads the note again.
+                val secondEditor = store.editorOpened(note.uid)
+                try {
+                    val listing = fake.hold("POST", LIST)
+                    startManualRun(account, generation)
+                    listing.awaitArrival()
+                    val listedAt = SystemClock.uptimeMillis()
+                    // The run's request made this clean editor load again; that load is over before the save below.
+                    afterQueuedEditorSteps(scenario)
+                    editLocally(account, generation, notebook, note.uid, "Plan", "Saved in a second editor", mtime = 1_800L)
+                    fake.touchItems(notebook)
+                    val fetch = fake.hold("GET", Regex("collection/$notebook/item/"))
+                    release(listing, listedAt)
+                    fetch.awaitArrival()
+                    val heldAt = SystemClock.uptimeMillis()
+                    assertEquals("the run sent the save", PendingNotesStore.Read.Missing, store.read(note.uid))
+                    val landedSave = checkNotNull(store.landed(note.uid)) { "the save landed while editors are open" }
+                    assertEquals("this editor still shows the older text", "First draft", onEditor(scenario) { it.editorModel.core.body })
+                    chooseDeleteFromMenu(scenario)
+                    waitUntil("the delete to answer") {
+                        deleteDialog(scenario)?.isShowing == true ||
+                            onEditor(scenario) { it.renderedDeleteMessage } == context.getString(R.string.notes_delete_changed)
+                    }
+                    assertNull("Delete asked over the landed save ${landedSave.revision} at version ${landedSave.version} while this " +
+                        "editor shows '${onEditor(scenario) { it.editorModel.core.body }}'", deleteDialog(scenario))
+                    assertEquals("nothing recorded", PendingNotesStore.Read.Missing, store.read(note.uid))
+                    release(fetch, heldAt)
+                    awaitSettled(identity)
+                    waitUntil("the editor to show the save") { onEditor(scenario) { it.editorModel.core.body } == "Saved in a second editor" }
+                    assertFalse("nothing deleted on the server", itemManager(notebook).fetch(note.uid).isDeleted)
+
+                    // The second editor saves again, and this one still shows the text before it: the pending entry is
+                    // not this editor's text either, so Delete asks nothing over it, not even its discard, and loads it.
+                    // The loads the answer above and the run's end asked for are over before the save.
+                    afterQueuedEditorSteps(scenario)
+                    editLocally(account, generation, notebook, note.uid, "Plan", "Saved again in a second editor", mtime = 1_900L)
+                    val pendingThere = (store.read(note.uid) as PendingNotesStore.Read.Present).entry
+                    assertEquals("Saved in a second editor", onEditor(scenario) { it.editorModel.core.body })
+                    chooseDeleteFromMenu(scenario)
+                    // The message is the one above again, so the answer is told by the load that follows it.
+                    waitUntil("the delete to answer") {
+                        deleteDialog(scenario)?.isShowing == true ||
+                            onEditor(scenario) { it.editorModel.core.body } == "Saved again in a second editor"
+                    }
+                    assertNull("Delete asked over the pending save at version ${pendingThere.version} while this editor showed " +
+                        "'Saved in a second editor'", deleteDialog(scenario))
+                    assertEquals(context.getString(R.string.notes_delete_changed), onEditor(scenario) { it.renderedDeleteMessage })
+                    assertEquals("nothing recorded or discarded", pendingThere, (store.read(note.uid) as PendingNotesStore.Read.Present).entry)
+                    syncNow(account, generation)
+                } finally {
+                    store.editorClosed(secondEditor)
+                }
+                assertEquals("Saved again in a second editor", itemManager(notebook).fetch(note.uid).contentString)
+
+                chooseDelete(scenario)
+                // After the editor read the note for the delete, and before the delete reaches the store, a save of this
+                // device made in a second editor lands in a run.
+                var landedThere: String? = null
+                NoteEditorViewModel.beforeDeleteForTesting = {
+                    NoteEditorViewModel.beforeDeleteForTesting = null
+                    val second = store.editorOpened(note.uid)
+                    try {
+                        editLocally(account, generation, notebook, note.uid, "Plan", "Typed in a second editor", mtime = 2_000L)
+                        syncNow(account, generation)
+                        landedThere = store.landed(note.uid)?.revision
+                    } finally {
+                        store.editorClosed(second)
+                    }
+                }
+                answerDelete(scenario)
+                // The message is the one the first step showed too, so the answer is told by the delete step ending, or by
+                // a delete written over the save.
+                waitUntil("the delete to answer") {
+                    landedThere != null && (store.read(note.uid) is PendingNotesStore.Read.Present || onEditor(scenario) {
+                        !it.editorModel.deleting && it.renderedDeleteMessage == context.getString(R.string.notes_delete_changed)
+                    } == true)
+                }
+                val written = (store.read(note.uid) as? PendingNotesStore.Read.Present)?.entry
+                assertNull("a delete was written over the save that landed after the editor read the note ($landedThere): " +
+                    "${written?.state}, sent ${written?.sent}", written)
+                assertEquals(context.getString(R.string.notes_delete_changed), onEditor(scenario) { it.renderedDeleteMessage })
+                val saved = itemManager(notebook).fetch(note.uid)
+                assertEquals("the second editor's save is on the server", false to "Typed in a second editor",
+                    saved.isDeleted to saved.contentString)
+                assertEquals("and landed while the editor was open", saved.etag, landedThere)
+                assertEquals("nothing recorded", PendingNotesStore.Read.Missing, store.read(note.uid))
+                waitUntil("the editor to show the newer text") {
+                    onEditor(scenario) { it.editorModel.core.body } == "Typed in a second editor"
+                }
+
+                // Asked again over the text it shows now, the delete is recorded with that save's revision as its own.
+                chooseDelete(scenario)
+                answerDelete(scenario)
+                waitUntil("the note to leave the list") { noteList(scenario)?.renderedNotes?.map { it.uid } == listOf(other.uid) }
+                val recorded = (store.read(note.uid) as PendingNotesStore.Read.Present).entry
+                assertEquals(PendingEntry.State.DELETE, recorded.state)
+                assertTrue("the landed save counts as ours: ${recorded.sent}", saved.etag in recorded.sent)
+                val since = fake.requests.size
+                syncNow(account, generation)
+                assertEquals("one upload: the delete, on the revision shown", 1, uploads(since).size)
+                assertTrue("deleted on the server", itemManager(notebook).fetch(note.uid).isDeleted)
+
+                // The record of the other note's last synced change stops decoding while its editor is open, after the
+                // confirmation was asked: the store finds it under its lock.
+                showNote(scenario, other.uid)
+                waitUntil("the editor to show") { onEditor(scenario) { it.editing } == true }
+                val record = File(store.dir, "${other.uid}.landed")
+                chooseDelete(scenario)
+                record.writeBytes("not a landed record".toByteArray())
+                answerDelete(scenario)
+                waitUntil("the delete to answer that the record can't be read") {
+                    onEditor(scenario) { it.renderedDeleteMessage } == context.getString(R.string.notes_delete_landed_unreadable)
+                }
+                assertEquals("nothing recorded", PendingNotesStore.Read.Missing, store.read(other.uid))
+                assertEquals("the editor stays open", true, onEditor(scenario) { it.editing })
+                assertFalse("nothing deleted on the server", itemManager(notebook).fetch(other.uid).isDeleted)
+
+                // Closed and opened again, as the message says: the record goes with its editor, and the delete is recorded.
+                scenario.onActivity { it.onSupportNavigateUp() }
+                waitUntil("the note list") { noteList(scenario) != null }
+                // Names only: the editor closes on another thread, so the record can go between a listing and a read.
+                waitUntil("the record to go with its editor") { record.name !in namesIn(store.dir) }
+                showNote(scenario, other.uid)
+                waitUntil("the editor to show again") { onEditor(scenario) { it.editing } == true }
+                chooseDelete(scenario)
+                answerDelete(scenario)
+                waitUntil("the other note to leave the list") { noteList(scenario)?.renderedNotes?.isEmpty() == true }
+                assertEquals(PendingEntry.State.DELETE, (store.read(other.uid) as PendingNotesStore.Read.Present).entry.state)
+
+                // A new note's first upload lands in a run that is still under way (held at its fetch of the notes), so the
+                // editor has not loaded the note again, and its record then does not decode. Delete says the record can't be
+                // read, never that nothing was saved, and asks nothing; Move says the same; the editor stays open.
+                waitUntil("New note to show") { noteList(scenario)?.offersNewNote == true }
+                scenario.onActivity { it.findViewById<View>(R.id.notes_new_note).performClick() }
+                waitUntil("the editor of a new note") { onEditor(scenario) { it.editing } == true }
+                val listing = fake.hold("POST", LIST)
+                startManualRun(account, generation)
+                listing.awaitArrival()
+                val listedAt = SystemClock.uptimeMillis()
+                // Saved while the run is under way, so no load the run's request asked for comes after the save.
+                scenario.onActivity { it.findViewById<EditText>(R.id.note_body_edit).append("Written in a new note") }
+                assertTrue(awaitSave(scenario, "the new note to be saved") is SaveResult.Saved)
+                val newUid = checkNotNull(onEditor(scenario) { it.editorModel.noteUid })
+                created = newUid
+                fake.touchItems(notebook)
+                val fetch = fake.hold("GET", Regex("collection/$notebook/item/"))
+                release(listing, listedAt)
+                fetch.awaitArrival()
+                val heldAt = SystemClock.uptimeMillis()
+                assertEquals("the run sent the new note", PendingNotesStore.Read.Missing, store.read(newUid))
+                val createdRecord = File(store.dir, "$newUid.landed")
+                assertNotNull("its first upload landed while the editor is open", store.landed(newUid))
+                createdRecord.writeBytes("not a landed record".toByteArray())
+                chooseDeleteFromMenu(scenario)
+                waitUntil("the delete to answer") {
+                    noteList(scenario) != null || deleteDialog(scenario)?.isShowing == true || onEditor(scenario) {
+                        it.renderedDeleteMessage == context.getString(R.string.notes_delete_landed_unreadable)
+                    } == true
+                }
+                assertNull("the screen closed as if nothing of the new note had been saved", noteList(scenario))
+                assertNull("Delete asked over a record it cannot read", deleteDialog(scenario))
+                assertEquals("the editor stays open", true, onEditor(scenario) { it.editing })
+                chooseMoveFromMenu(scenario)
+                waitUntil("the move to answer") {
+                    moveDialog(scenario)?.isShowing == true || onEditor(scenario) { it.renderedMoveMessage } != null
+                }
+                assertEquals(context.getString(R.string.notes_move_landed_unreadable), onEditor(scenario) { it.renderedMoveMessage })
+                assertEquals("nothing recorded", PendingNotesStore.Read.Missing, store.read(newUid))
+                release(fetch, heldAt)
+                awaitSettled(identity)
+                assertEquals("the new note is on the server", false to "Written in a new note",
+                    itemManager(notebook).fetch(newUid).let { it.isDeleted to it.contentString })
+
+                // Closed and opened again, as the message says: the record goes with its editor, and the delete is recorded.
+                scenario.onActivity { it.onSupportNavigateUp() }
+                waitUntil("the note list") { noteList(scenario) != null }
+                waitUntil("the new note's record to go with its editor") { createdRecord.name !in namesIn(store.dir) }
+                showNote(scenario, newUid)
+                waitUntil("the editor to show the new note again") { onEditor(scenario) { it.editing } == true }
+                chooseDelete(scenario)
+                answerDelete(scenario)
+                waitUntil("the new note to leave the list") { noteList(scenario)?.renderedNotes?.isEmpty() == true }
+                assertEquals(PendingEntry.State.DELETE, (store.read(newUid) as PendingNotesStore.Read.Present).entry.state)
+            }
+        } finally {
+            NoteEditorViewModel.beforeDeleteForTesting = null
+        }
+        syncNow(account, generation)
+        assertEquals("the two notes and the new one", setOf(note.uid, other.uid, checkNotNull(created)), fake.itemUids(notebook))
+        assertTrue("all three deleted on the server", fake.itemUids(notebook).all { itemManager(notebook).fetch(it).isDeleted })
+        assertTrue("nothing is left waiting", pendingHeaders(account, generation).isEmpty())
+        assertSucceeded(status(account, generation))
+    }
+
     @Test fun aChangeInANotebookNowReadOnlyIsHeldWithoutAnUpload() {
         val account = newAccount("gen-readonly")
         val notebook = uploadNotebook("Shared")
@@ -5727,6 +5948,25 @@ class NotesSyncBoundaryRuntimeTest {
             chosen
         }
         waitUntil("the delete confirmation to show") { deleteDialog(scenario)?.isShowing == true }
+    }
+
+    /**
+     * Returns once every step the note editor queued before now has ended, a load included: its steps run one at a time,
+     * in order, so a Delete chosen now shows its confirmation only after them. The confirmation is canceled.
+     */
+    private fun afterQueuedEditorSteps(scenario: ActivityScenario<NotesActivity>) {
+        chooseDelete(scenario)
+        answerDelete(scenario, positive = false)
+        waitUntil("the confirmation to close") { deleteDialog(scenario) == null }
+    }
+
+    /** Chooses Delete note in the editor's toolbar, once it is offered, without waiting for a confirmation. */
+    private fun chooseDeleteFromMenu(scenario: ActivityScenario<NotesActivity>) {
+        waitUntil("Delete note to be offered and chosen") {
+            var chosen = false
+            scenario.onActivity { chosen = actionBar(it).menu.performIdentifierAction(R.id.note_delete, 0) }
+            chosen
+        }
     }
 
     /** The delete confirmation (or the separate discard) while it is open; null otherwise. On the main thread. */

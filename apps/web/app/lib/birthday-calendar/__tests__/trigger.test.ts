@@ -8,36 +8,74 @@ vi.mock('@/app/lib/birthday-calendar/session', () => {
 
 import { getAccountEpoch } from '@/app/lib/account-epoch'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
-import { useExperimentalStore } from '@/app/stores/use-experimental-store'
+import { useBirthdayMarkerStore } from '../markers'
 import { requestBirthdayReconcile } from '../trigger'
+
+const ADMIN = 1
+const READ_WRITE = 2
 
 const settled = async () => {
   await vi.dynamicImportSettled()
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+function account(calendars: Array<{ uid: string; accessLevel: number }>, activeIds: string[], fingerprint = 'fp-a') {
+  useEtebaseStore.setState({
+    accountFingerprint: 'fp-a',
+    collections: { ...useEtebaseStore.getInitialState().collections, calendar: calendars },
+  } as never)
+  useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint, activeIds } })
+}
+
 beforeEach(() => {
   localStorage.clear()
   session.scheduleBirthdayReconcile.mockReset()
-  useEtebaseStore.setState({ accountFingerprint: 'fp-a' })
-  useExperimentalStore.setState({ hydrated: false, notesAccounts: [], birthdayAccounts: [] })
+  useBirthdayMarkerStore.setState({ snapshot: null })
 })
 
-describe('requestBirthdayReconcile experiment gate', () => {
-  it('does nothing and loads no Birthdays session code while the experiment is off', async () => {
-    requestBirthdayReconcile(getAccountEpoch())
-    localStorage.setItem('silentsuite-experimental-birthdays-v1', '["fp-b"]')
-    useExperimentalStore.setState({ hydrated: false })
+describe('requestBirthdayReconcile account gate', () => {
+  it('loads no Birthdays session code without an active Birthdays calendar', async () => {
+    account([{ uid: 'cal-1', accessLevel: ADMIN }], [])
     requestBirthdayReconcile(getAccountEpoch())
     await settled()
     expect(session.loads).toBe(0)
     expect(session.scheduleBirthdayReconcile).not.toHaveBeenCalled()
   })
 
-  it('reads the stored choice for the current account and schedules a run when on', async () => {
+  it('ignores the old per-browser experiment flag', async () => {
     localStorage.setItem('silentsuite-experimental-birthdays-v1', '["fp-a"]')
+    account([{ uid: 'cal-1', accessLevel: ADMIN }], [])
+    requestBirthdayReconcile(getAccountEpoch())
+    await settled()
+    expect(session.loads).toBe(0)
+    expect(localStorage.getItem('silentsuite-experimental-birthdays-v1')).toBe('["fp-a"]')
+  })
+
+  it('does not run for an active Birthdays calendar shared in without Admin access', async () => {
+    account([{ uid: 'bday-shared', accessLevel: READ_WRITE }], ['bday-shared'])
+    requestBirthdayReconcile(getAccountEpoch())
+    await settled()
+    expect(session.loads).toBe(0)
+  })
+
+  it('does not run on another account’s marker projection', async () => {
+    account([{ uid: 'bday-1', accessLevel: ADMIN }], ['bday-1'], 'fp-other')
+    requestBirthdayReconcile(getAccountEpoch())
+    await settled()
+    expect(session.loads).toBe(0)
+  })
+
+  it('schedules a run when this account administers an active Birthdays calendar', async () => {
+    account([{ uid: 'bday-1', accessLevel: ADMIN }], ['bday-1'])
     requestBirthdayReconcile(getAccountEpoch())
     await settled()
     expect(session.scheduleBirthdayReconcile).toHaveBeenCalledTimes(1)
+  })
+
+  it('does nothing for a stale account epoch', async () => {
+    account([{ uid: 'bday-1', accessLevel: ADMIN }], ['bday-1'])
+    requestBirthdayReconcile(getAccountEpoch() - 1)
+    await settled()
+    expect(session.scheduleBirthdayReconcile).not.toHaveBeenCalled()
   })
 })

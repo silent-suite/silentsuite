@@ -32,14 +32,14 @@ const PRIORITY_ORDER: Record<Priority, number> = {
 }
 
 const PRIORITY_COLORS: Record<Priority, string> = {
-  low: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/30 dark:text-emerald-300',
+  low: 'bg-success-100 text-success-800 dark:bg-success-500/30 dark:text-success-300',
   medium: 'bg-amber-100 text-amber-800 dark:bg-amber-500/30 dark:text-amber-300',
   high: 'bg-orange-100 text-orange-800 dark:bg-orange-500/30 dark:text-orange-300',
   urgent: 'bg-red-100 text-red-800 dark:bg-red-500/30 dark:text-red-300',
 }
 
 const PRIORITY_DOT_COLORS: Record<Priority, string> = {
-  low: 'bg-emerald-500 dark:bg-emerald-400',
+  low: 'bg-success-500 dark:bg-success-400',
   medium: 'bg-amber-500 dark:bg-amber-400',
   high: 'bg-orange-500 dark:bg-orange-400',
   urgent: 'bg-red-500 dark:bg-red-400',
@@ -208,7 +208,7 @@ function TaskQuickAdd() {
 // ── TaskDialog (full task creation/edit form) ──
 
 const PRIORITY_BUTTON_ACTIVE: Record<Priority, string> = {
-  low: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/30 dark:text-emerald-300',
+  low: 'bg-success-100 text-success-800 dark:bg-success-500/30 dark:text-success-300',
   medium: 'bg-amber-100 text-amber-800 dark:bg-amber-500/30 dark:text-amber-300',
   high: 'bg-orange-100 text-orange-800 dark:bg-orange-500/30 dark:text-orange-300',
   urgent: 'bg-red-100 text-red-800 dark:bg-red-500/30 dark:text-red-300',
@@ -809,7 +809,7 @@ function TaskItem({ task, onEdit }: { task: Task; onEdit: (task: Task) => void }
           <span
             className={`flex h-5 w-5 items-center justify-center rounded-full border-2 ${
               task.completed
-                ? 'border-emerald-500 bg-emerald-500'
+                ? 'border-emerald-500 bg-[rgb(var(--accent-solid))]'
                 : 'border-[rgb(var(--muted))]/50 hover:border-emerald-500'
             }`}
           >
