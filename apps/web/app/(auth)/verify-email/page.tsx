@@ -60,8 +60,8 @@ export default function VerifyEmailPage() {
       {state === 'success' && (
         <>
           <div className="flex justify-center">
-            <div className="w-16 h-16 rounded-full bg-emerald-500/10 flex items-center justify-center">
-              <CheckCircle className="w-8 h-8 text-emerald-500" />
+            <div className="w-16 h-16 rounded-full bg-success-500/10 flex items-center justify-center">
+              <CheckCircle className="w-8 h-8 text-success-500" />
             </div>
           </div>
           <div className="space-y-2">

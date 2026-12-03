@@ -2,7 +2,7 @@ import type { SyncPageConsumer } from '@silentsuite/core'
 import type * as Core from '@silentsuite/core'
 import { getAll as getQueuedMutations } from './offline-queue'
 import { captureOfflineQueueAccountGuard } from './offline-queue-account'
-import { assertCurrentAccountEpoch } from './account-epoch'
+import { assertCurrentAccountEpoch, isCurrentAccountEpoch } from './account-epoch'
 import { useEtebaseStore } from '../stores/use-etebase-store'
 import { useContactStore } from '../stores/use-contact-store'
 import { useNoteStore } from '../stores/use-note-store'
@@ -10,6 +10,7 @@ import { useSyncStore } from '../stores/use-sync-store'
 import { isPendingTaskCreate, useTaskStore } from '../stores/use-task-store'
 import { isPendingCalendarCreate, useCalendarStore } from '../stores/use-calendar-store'
 import { requestBirthdayReconcile } from './birthday-calendar/trigger'
+import { recordWebSyncStep } from './sync-activity'
 import { useDomainSnapshotStore } from '../stores/use-domain-snapshot-store'
 
 /** Replace the touched rows in their original positions; append new remote rows. */
@@ -115,9 +116,22 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
     }
     return index.get(collectionUid) ?? new Map<string, Witness>()
   }
+  function publishDomainStatus(domain: Domain, status: 'loaded' | 'failed') {
+    useEtebaseStore.setState(s => ({ domainLoadState: { ...s.domainLoadState, [domain]: status } }))
+    const statuses = useEtebaseStore.getState().domainLoadState
+    const failed = Array.from(domains.values()).filter(d => statuses[d] === 'failed').length
+    useSyncStore.getState().setPartialLoad(failed > 0, failed)
+  }
+
   return {
     active,
     owns: type => domains.has(type),
+    observeStage(type, stage, succeeded, startedAt) {
+      const domain = domains.get(type)
+      if (domain && useEtebaseStore.getState().account === account) {
+        recordWebSyncStep(epoch, stage, succeeded ? 'recovered' : 'failed', startedAt, domain)
+      }
+    },
     needsDomainSnapshot: type => {
       const domain = domains.get(type)
       return !!domain && useEtebaseStore.getState().domainLoadState[domain] !== 'loaded'
@@ -126,11 +140,15 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
       const domain = domains.get(type)
       if (!domain) return
       assertCurrentAccountEpoch(epoch)
-      useEtebaseStore.setState(s => ({ domainLoadState: { ...s.domainLoadState, [domain]: 'loaded' } }))
-      const statuses = useEtebaseStore.getState().domainLoadState
-      const failed = Array.from(domains.values()).filter(d => statuses[d] === 'failed').length
-      useSyncStore.getState().setPartialLoad(failed > 0, failed)
+      publishDomainStatus(domain, 'loaded')
       if (domain !== 'notes') useDomainSnapshotStore.getState().markApplied(domain, epoch)
+    },
+    collectionReadFailed(type, collectionUid) {
+      const domain = domains.get(type)
+      if (!domain || !active() || !isCurrentAccountEpoch(epoch)) return
+      const state = useEtebaseStore.getState()
+      if (state.account !== account || !state.collections[domain].some(c => c.uid === collectionUid)) return
+      if (state.domainLoadState[domain] !== 'failed') publishDomainStatus(domain, 'failed')
     },
     begin(type, collectionUid) {
       const domain = domains.get(type)

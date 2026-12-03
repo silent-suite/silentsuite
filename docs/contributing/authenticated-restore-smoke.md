@@ -1,10 +1,10 @@
 # Authenticated restore smoke probe
 
-Use this recipe after preview or production deploys that could affect web login, encrypted-session restore, Etebase item listing, or SyncEngine startup. It proves the authenticated restore path, not just CI, image build, or unauthenticated deploy health.
+Use this recipe for changes that could affect web login, encrypted-session restore, Etebase item listing, or SyncEngine startup. Run it against an isolated test fixture. The production recipe requires separate approval.
 
 ## What this proves and does not prove
 
-A passing smoke proves that an already-authenticated browser can restore its encrypted Etebase session, list the visible calendar/tasks/contacts/notes collections and items, track collections, and start SyncEngine in the deployed app.
+A passing smoke proves that an already-authenticated browser can restore its encrypted Etebase session, list the visible calendar/tasks/contacts/notes collections and items, track collections, and start SyncEngine in the build under test.
 
 It does **not** prove every event/task/contact is semantically correct. It does not inspect plaintext PIM. It does not replace focused server route contract tests, unit tests, CI, or later end-to-end automation.
 
@@ -31,28 +31,28 @@ Production smoke is mutation-free only when the account is already initialized. 
 - Use a browser profile approved for the smoke account.
 - Keep raw diagnostics in a temporary local file outside the repo and delete it after generating the report.
 
-## Preview smoke recipe
+## Local smoke recipe
 
-1. Wait until the target change is merged to protected `main` and the shared preview deploy has completed. PR image builds do not deploy the shared preview. An optional manually dispatched preview may deploy an identified exact PR head; record that PR number and full SHA with the smoke evidence so it is not mistaken for the shared `main` preview.
-2. Open the deployed preview with restore diagnostics enabled:
+1. Build the web app from the revision under test with `pnpm --filter @silentsuite/web build`. Set `NEXT_PUBLIC_ETEBASE_SERVER_URL` and `NEXT_PUBLIC_BILLING_API_URL` at build time to the isolated fixture endpoints. For a hosted-mode build, use HTTPS for fixture APIs on other origins so the app's content security policy allows those requests. Serve the build through the fixture and use a disposable browser profile and a synthetic account. Check that the browser uses the fixture APIs before signing in. Record the full commit SHA, the fixture mode, and any differences from hosted TLS, proxy routing, or authentication.
+2. Open the local app's calendar route. For example, with the fixture app on port 3000:
 
    ```text
-   https://previewapp.silentsuite.io/calendar?syncDebug=1
+   http://localhost:3000/calendar?syncDebug=1
    ```
 
    If the change also needs privacy-safe startup timing evidence, explicitly opt in for that run:
 
    ```text
-   https://previewapp.silentsuite.io/calendar?syncDebug=1&syncTiming=1
+   http://localhost:3000/calendar?syncDebug=1&syncTiming=1
    ```
 
-   Timing output is console-only and explicit-opt-in only outside local development. Do not enable it for general preview browsing.
+   Timing output goes to the console. Enable it only for the run that needs it.
 
 3. Sign in only if no valid session exists.
 4. Hard reload once after login so the saved encrypted-session restore path runs.
 5. Wait until the app reaches a steady state and the sync indicator is not actively syncing.
 6. Copy restore diagnostics:
-   - Prefer the debug-gated **Copy diagnostics** button in the sync indicator.
+   - Open **Settings → Security** and use **Copy diagnostics** in the **Restore diagnostics** section. If the hostname requires explicit opt-in, add `?syncDebug=1` to the Settings URL as well.
    - If the button is unavailable, use the console fallback:
 
      ```js
@@ -79,7 +79,7 @@ Production smoke is mutation-free only when the account is already initialized. 
 
 ## Production smoke recipe
 
-Production smoke has the same steps as preview, but with stricter gates:
+Use these gates for an authenticated restore check on production:
 
 1. Get explicit owner approval for the production smoke.
 2. Use only an approved, already-initialized internal/test account or a user-approved account.
@@ -91,14 +91,14 @@ Production smoke has the same steps as preview, but with stricter gates:
    https://app.silentsuite.io/calendar?syncDebug=1
    ```
 
-6. Copy diagnostics and generate the report as in the preview recipe.
+6. Hard reload once with the approved session active and wait for sync to settle. Follow steps 6–8 of the local recipe to copy diagnostics and generate the report.
 7. Share only the redacted report.
 
 `?syncDebug=1` is an intentional user/operator opt-in for this slice. It may expose redacted self-account metadata such as phase timings, counts, hostnames, and safe error categories. It must never expose secrets, raw identifiers, plaintext PIM, raw errors, or unknown stored fields.
 
 ## Optional sync timing capture
 
-For changes that instrument startup timing, add `syncTiming=1` to the smoke URL for that single run or set `localStorage.setItem('silentsuite:syncTiming', 'true')` before reload. Timing is not auto-enabled on preview or production.
+For changes that instrument startup timing, add `syncTiming=1` to the smoke URL for that single run or set `localStorage.setItem('silentsuite:syncTiming', 'true')` before reload. Production timing requires explicit opt-in.
 
 Capture only console lines beginning with `[silentsuite-sync-timing]`. Before sharing timing evidence, confirm it contains only phase names, durations, counts, booleans, status/source labels, and safe error categories. Do not share credentials, cookies, tokens, session blobs, item IDs, collection IDs, stokens, raw browser storage, raw errors, plaintext PIM, or full URLs with paths/query strings.
 
@@ -134,11 +134,11 @@ After Slice 4, one failed visible domain load must not make sibling domains look
 - the sync indicator uses a warning affordance instead of reporting a fully healthy synced state;
 - no raw errors, phase names, tokens, collection IDs, item IDs, plaintext PIM, or request details are shown.
 
-Use this as a non-destructive smoke after preview deploys that touch domain item loading:
+Run this check on the isolated fixture after changes that touch domain item loading:
 
 ```text
 Partial-load warning check: PASS|FAIL
-environment: preview|local
+environment: local
 app reached shell: yes|no
 healthy sibling data preserved: yes|no
 partial-load banner shown: yes|no
@@ -177,9 +177,9 @@ Paste reports in this shape:
 
 ```text
 Authenticated restore smoke: PASS|FAIL
-environment: preview|production|local
-appHost: previewapp.silentsuite.io|app.silentsuite.io
-commitOrDeploy: <short sha / PR / deploy identifier if known>
+environment: local|production
+appHost: <hostname only>
+commitOrDeploy: <full commit SHA or approved production deploy identifier>
 timestamp: <UTC timestamp>
 failedPhase: null|<phase>
 phases:
@@ -212,7 +212,7 @@ It requires no secrets and no stored credentials. It uses a controlled local mut
 
 ### Recipe
 
-1. Start from a healthy state: sign in on preview with an approved test account and confirm the positive smoke passes (`failedPhase: null`, and **no** restore-blocked banner is visible).
+1. Start from a healthy state in the isolated fixture. Sign in with its synthetic account and confirm the positive smoke passes (`failedPhase: null` and no restore-blocked banner).
 2. Force a blocked local session using DevTools, choosing one:
    - Remove or scramble the local `etebase_session` entry in the browser's encrypted secure storage (Application → IndexedDB / storage), then reload; or
    - Open the app in a fresh browser profile that still has a valid billing cookie/session but no local `etebase_session`, then load `/calendar`.
@@ -232,7 +232,7 @@ It requires no secrets and no stored credentials. It uses a controlled local mut
 
 ```text
 Restore-blocked negative check: PASS|FAIL
-environment: preview|local
+environment: local
 trigger: missing-session|corrupt-session|fresh-profile
 banner shown while blocked: yes|no
 banner copy privacy-safe (no error/phase/ID/PIM): yes|no

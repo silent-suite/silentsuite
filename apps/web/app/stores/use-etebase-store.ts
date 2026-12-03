@@ -1,13 +1,22 @@
 'use client'
 
-import { recordSyncOutcome } from '@/app/lib/sync-activity'
+import { isConnectedId } from '@/app/lib/connected-calendar-id'
+import { resetConnectedCalendars } from './connected-calendars'
+import { recordSyncOutcome, recordWebSyncStep } from '@/app/lib/sync-activity'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { normalizeServerUrl } from '@/app/lib/server-url'
 import { canDeleteCollection, canWriteCollection } from '@/app/lib/collection-access'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
 import { noteContactLinkMoveCommitted, requestNoteContactLinkRefresh, resetNoteContactLinks } from '@/app/lib/note-contact-links/trigger'
-import { projectBirthdayMarkers, resetBirthdayMarkers } from '@/app/lib/birthday-calendar/markers'
+import {
+  isBirthdayProjectionReady,
+  projectBirthdayMarkers,
+  resetBirthdayMarkers,
+  selectManagedBirthdayCalendarIds,
+  selectRetiredBirthdayCalendarIds,
+  useBirthdayMarkerStore,
+} from '@/app/lib/birthday-calendar/markers'
 import type {
   CollectionAccessLevel,
   CollectionType,
@@ -159,6 +168,7 @@ export interface InitializeOptions {
    * fast domain (calendar) paint before slower domains finish enumerating.
    */
   onDomainLoaded?: (event: InitialDomainLoadEvent) => boolean | void | Promise<boolean | void>
+  onSuccessfulPoll?: () => void
 }
 
 const UNKNOWN_DOMAIN_LOAD_STATE: DomainLoadState = {
@@ -246,7 +256,7 @@ export class EtebaseTeardownError extends Error {
  * SyncEngine was started. A later successful reconcile for the same epoch
  * starts that engine once; any other epoch ignores it.
  */
-let pendingSyncEngineStartEpoch: number | null = null
+let pendingSyncEngineStart: { accountEpoch: number; onSuccessfulPoll?: () => void } | null = null
 let syncSession: { epoch: number; onEngineReady: NonNullable<InitializeOptions['onEngineReady']>; isActive?: () => boolean; seeds: Map<string, string> } | undefined
 
 /**
@@ -261,6 +271,7 @@ async function startSyncEngine(
   collections: Record<CollectionTypeKey, any[]>,
   accountEpoch: number,
   diagnostics?: RestoreDiagnosticsRecorder,
+  onSuccessfulPoll?: () => void,
 ): Promise<any | null> {
   const session = syncSession?.epoch === accountEpoch ? syncSession : undefined
   const consumer = session ? (await import('../lib/sync-page-consumer')).createWebPageConsumer(core, account, accountEpoch, () => syncSession === session && (session.isActive?.() ?? true)) : undefined
@@ -271,6 +282,7 @@ async function startSyncEngine(
   }, success => {
     recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed')
     requestNoteContactLinkRefresh(accountEpoch)
+    if (success && isCurrentAccountEpoch(accountEpoch)) onSuccessfulPoll?.()
   }, consumer)
 
   try {
@@ -2006,6 +2018,15 @@ function getCollectionColor(collection: any): string | undefined {
   }
 }
 
+const BIRTHDAY_COLLECTION_MESSAGE = 'The Birthdays calendar is managed in Settings and can\u2019t be cleared or deleted here.'
+
+/** A calendar with a readable Birthdays marker (active or retired). Only the explicit Birthdays setting writes to it. */
+function isMarkedBirthdayCalendar(collectionUid: string, accountEpoch: number, accountFingerprint: string | null): boolean {
+  const snapshot = useBirthdayMarkerStore.getState().snapshot
+  return selectManagedBirthdayCalendarIds(snapshot, accountEpoch, accountFingerprint).includes(collectionUid)
+    || selectRetiredBirthdayCalendarIds(snapshot, accountEpoch, accountFingerprint).includes(collectionUid)
+}
+
 function getCollectionAccessLevel(collection: any): number | undefined {
   return typeof collection?.accessLevel === 'number' ? collection.accessLevel : undefined
 }
@@ -2033,6 +2054,19 @@ async function hydrateListStores(
     }, collections.calendar)
     assertCurrentAccountEpoch(accountEpoch)
   }
+  // Saved with the list, so the next page load hides a Birthdays calendar until its marker is read.
+  const markers = useBirthdayMarkerStore.getState().snapshot
+  const markersRead = isBirthdayProjectionReady(markers, accountEpoch, fingerprint)
+  const activeIds = selectManagedBirthdayCalendarIds(markers, accountEpoch, fingerprint)
+  const retiredIds = selectRetiredBirthdayCalendarIds(markers, accountEpoch, fingerprint)
+  const unreadableIds = markersRead ? markers?.unreadableIds ?? [] : []
+  // A marker that could not be read is saved as unknown, so the next page load waits for it.
+  const birthdayMarkerOf = (uid: string) => (
+    !markersRead ? undefined
+      : activeIds.includes(uid) ? 'active' as const
+        : retiredIds.includes(uid) ? 'retired' as const
+          : unreadableIds.includes(uid) ? 'unknown' as const : 'none' as const
+  )
 
   calendarListStore.useCalendarListStore.getState().replaceCalendarsFromRemote(
     collections.calendar.map((collection, index) => ({
@@ -2041,6 +2075,7 @@ async function hydrateListStores(
       color: getCollectionColor(collection) || calendarListStore.DEFAULT_CALENDAR_COLORS[index % calendarListStore.DEFAULT_CALENDAR_COLORS.length],
       visible: true,
       accessLevel: getCollectionAccessLevel(collection),
+      birthdayMarker: birthdayMarkerOf(collection.uid),
     })),
   )
   taskListStore.useTaskListStore.getState().replaceListsFromRemote(
@@ -2209,6 +2244,15 @@ function collectionDisplayName(type: CollectionTypeKey): string {
  */
 export type CreateItemRefusal = 'queue-refused' | 'failed'
 
+type PreparedItem = Awaited<ReturnType<typeof import('@silentsuite/core').prepareItem>>
+
+/** An unconfirmed New Contact send can only be retried with its original item and book. */
+export interface ContactCreateAttempt {
+  unconfirmed?: { item: PreparedItem; collectionUid: string }
+}
+
+const CONTACT_CREATE_TIMEOUT_MS = 60_000
+
 function itemSaveNoun(type: CollectionTypeKey): string {
   if (type === 'calendar') return 'event'
   if (type === 'tasks') return 'task'
@@ -2250,12 +2294,16 @@ export class FileImportTimeoutError extends Error {
 }
 
 /** Rejects after `ms`; the underlying request is left to finish on its own. */
-function withFileImportTimeout<T>(request: Promise<T>, ms = FILE_IMPORT_TIMEOUT_MS): Promise<T> {
+function withRequestTimeout<T>(request: Promise<T>, ms: number, error: Error): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new FileImportTimeoutError()), ms)
+    timer = setTimeout(() => reject(error), ms)
   })
   return Promise.race([request, timeout]).finally(() => clearTimeout(timer))
+}
+
+function withFileImportTimeout<T>(request: Promise<T>): Promise<T> {
+  return withRequestTimeout(request, FILE_IMPORT_TIMEOUT_MS, new FileImportTimeoutError())
 }
 
 /** A refusal the server made in full: its batch transaction did not commit, and resending
@@ -2443,6 +2491,8 @@ interface EtebaseActions {
       onRefused?: (reason: CreateItemRefusal) => void
       /** Called once when the create was queued for replay instead of created now. The call still resolves null. */
       onQueued?: () => void
+      /** New Contact only. Holds the exact prepared item when a send may have committed. */
+      contactAttempt?: ContactCreateAttempt
     },
   ) => Promise<string | null>
 
@@ -2694,6 +2744,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   initialize: async (options?: InitializeOptions) => {
     const accountEpoch = getAccountEpoch()
+    const sessionStartedAt = Date.now()
     syncSession = options?.onEngineReady ? { epoch: accountEpoch, onEngineReady: options.onEngineReady, isActive: options.isActive, seeds: new Map() } : undefined
     const serverUrl = getServerUrl()
     const diagnostics = new RestoreDiagnosticsRecorder({
@@ -2733,6 +2784,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const accountFingerprint = core.getAccountFingerprint(account)
       diagnostics.completePhase('restoreSession')
       assertCurrentAccountEpoch(accountEpoch)
+      resetConnectedCalendars()
       set({ account, accountFingerprint })
       establishLogoutGeneration(logoutGenerationAtStart)
       logger.debug('[etebase-store] Session restored')
@@ -2758,8 +2810,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         logger.warn('[etebase-store] Cache fingerprint check failed', err)
       }
 
+      recordWebSyncStep(accountEpoch, 'session', 'recovered', sessionStartedAt)
+
       // 2. Discover existing collections. Only core domains get automatic defaults;
       // the first Notes notebook is created by the explicit Experimental opt-in.
+      const discoveryStartedAt = Date.now()
       diagnostics.startPhase('ensureCollections')
       let collections: Record<CollectionTypeKey, any[]>
       try {
@@ -2768,6 +2823,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) {
           throw new AccountBoundaryChangedError()
         }
+        recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt)
         // The session restored fine; only discovery failed (offline or server).
         // Report every visible domain as failed through the per-domain contract
         // so the existing Retry path can recover, without publishing any partial
@@ -2775,7 +2831,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         diagnostics.failActivePhase(err)
         diagnostics.persist()
         logger.warn('[etebase-store] Collection discovery failed', getSafeErrorDetails(err))
-        pendingSyncEngineStartEpoch = accountEpoch
+        pendingSyncEngineStart = { accountEpoch, onSuccessfulPoll: options?.onSuccessfulPoll }
         const failedState: Partial<DomainLoadState> = {}
         for (const [key] of COLLECTION_DEFINITIONS) failedState[key] = 'failed'
         set((state) => ({
@@ -2796,6 +2852,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         return
       }
       assertCurrentAccountEpoch(accountEpoch)
+      recordWebSyncStep(accountEpoch, 'discovery', 'recovered', discoveryStartedAt)
       diagnostics.completePhase('ensureCollections', {
         collectionCount: COLLECTION_DEFINITIONS.reduce((count, [key]) => count + collections[key].length, 0),
       })
@@ -2826,6 +2883,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         const phase = `listItems:${key}` as const
         diagnostics.startPhase(phase)
         const typedCollections = collections[key]
+        const downloadStartedAt = Date.now()
         let itemCount = 0
         let pageCount = 0
         let seeds: Map<string, string> | undefined
@@ -2848,6 +2906,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           totalLoadedItemCount += itemCount
           domainLoadState[key] = 'loaded'
           status = 'loaded'
+          if (typedCollections.length) recordWebSyncStep(accountEpoch, 'download', 'recovered', downloadStartedAt, key)
           diagnostics.completePhase(phase, {
             collectionType: key,
             collectionCount: typedCollections.length,
@@ -2860,6 +2919,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           }
           domainLoadState[key] = 'failed'
           status = 'failed'
+          recordWebSyncStep(accountEpoch, 'download', 'failed', downloadStartedAt, key)
           diagnostics.failActivePhase(err)
           logger.warn(`[etebase-store] Failed to load ${key} items`, getSafeErrorDetails(err))
         }
@@ -2869,13 +2929,25 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         assertCurrentAccountEpoch(accountEpoch)
         set((state) => buildInitialDomainPublish(state, key, loadedMaps, domainLoadState, status))
 
-        const applied = await options?.onDomainLoaded?.({
-          type: key,
-          status,
-          itemCount,
-          pageCount,
-          collectionCount: typedCollections.length,
-        })
+        const applyStartedAt = Date.now()
+        let applied: boolean | void
+        try {
+          applied = await options?.onDomainLoaded?.({
+            type: key,
+            status,
+            itemCount,
+            pageCount,
+            collectionCount: typedCollections.length,
+          })
+        } catch (error) {
+          if (!(error instanceof AccountBoundaryChangedError) && status === 'loaded') {
+            recordWebSyncStep(accountEpoch, 'apply', 'failed', applyStartedAt, key)
+          }
+          throw error
+        }
+        if (status === 'loaded' && typeof applied === 'boolean') {
+          recordWebSyncStep(accountEpoch, 'apply', applied ? 'recovered' : 'failed', applyStartedAt, key)
+        }
         assertCurrentAccountEpoch(accountEpoch)
         if (syncSession?.epoch === accountEpoch) {
           if (applied && seeds) {
@@ -2890,7 +2962,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       logger.debug(`[etebase-store] Loaded ${totalLoadedItemCount} items into cache`)
 
       // 4. Start SyncEngine
-      const engine = await startSyncEngine(core, account, serverUrl, collections, accountEpoch, diagnostics)
+      const engine = await startSyncEngine(core, account, serverUrl, collections, accountEpoch, diagnostics, options?.onSuccessfulPoll)
       if (!engine) return
       // The boundary can change after the helper's own check; teardown never
       // saw this unpublished engine, so stop it here instead of publishing.
@@ -2913,6 +2985,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       // is recoverable by re-unlocking. Offline errors and post-restore
       // listing/sync failures are NOT unlock cases (Slice 3 territory).
       const failedPhase = diagnostics.snapshot().failedPhase
+      if ((failedPhase === 'sessionRead' || failedPhase === 'restoreSession') &&
+          logoutGenerationAtStart === readLogoutGeneration()) {
+        recordWebSyncStep(accountEpoch, 'session', 'failed', sessionStartedAt)
+      }
       const isSessionRestoreFailure =
         !isOfflineError(err) && (failedPhase === 'sessionRead' || failedPhase === 'restoreSession')
       set({ isInitialized: true, restoreBlocked: isSessionRestoreFailure })
@@ -2971,6 +3047,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
     if (!canDeleteCollection(collection)) {
       showErrorToast(`Only an admin of this shared ${collectionDisplayName(type)} can delete it.`)
+      return false
+    }
+    // Check the resolved collection: 'default' and 'all' name the first real calendar.
+    if (type === 'calendar' && isMarkedBirthdayCalendar(collection.uid, accountEpoch, accountFingerprint)) {
+      showErrorToast(BIRTHDAY_COLLECTION_MESSAGE)
       return false
     }
 
@@ -3080,7 +3161,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       const core = await import('@silentsuite/core')
       const previousCollections = get().collections
-      const activeCollections = await ensureCollectionsForAccount(account, core, accountEpoch)
+      const discoveryStartedAt = Date.now()
+      const activeCollections = await ensureCollectionsForAccount(account, core, accountEpoch).catch(error => {
+        if (!(error instanceof AccountBoundaryChangedError)) {
+          recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt)
+        }
+        throw error
+      })
+      recordWebSyncStep(accountEpoch, 'discovery', 'recovered', discoveryStartedAt)
       assertCurrentAccountEpoch(accountEpoch)
       const removedCollections = new Set<string>()
       const cleanupPromises: Promise<unknown>[] = []
@@ -3146,10 +3234,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
       // Initial discovery failed before the SyncEngine started: start it once
       // now that discovery succeeded for the same account.
-      if (pendingSyncEngineStartEpoch === accountEpoch && !get().syncEngine) {
-        pendingSyncEngineStartEpoch = null
+      const pendingStart = pendingSyncEngineStart
+      if (pendingStart?.accountEpoch === accountEpoch && !get().syncEngine) {
+        pendingSyncEngineStart = null
         try {
-          const engine = await startSyncEngine(core, account, getServerUrl(), activeCollections, accountEpoch)
+          const engine = await startSyncEngine(core, account, getServerUrl(), activeCollections, accountEpoch, undefined, pendingStart.onSuccessfulPoll)
           if (!engine) throw new AccountBoundaryChangedError()
           if (!isCurrentAccountEpoch(accountEpoch)) {
             engine.stop()
@@ -3157,7 +3246,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           }
           set({ syncEngine: engine })
         } catch (err) {
-          if (isCurrentAccountEpoch(accountEpoch) && !get().syncEngine) pendingSyncEngineStartEpoch = accountEpoch
+          if (isCurrentAccountEpoch(accountEpoch) && !get().syncEngine) pendingSyncEngineStart = pendingStart
           throw err
         }
       }
@@ -3491,6 +3580,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       logger.warn(`[etebase-store] Refusing to clear ${type} collection before domain load completes`)
       return 0
     }
+    // Check the resolved collection: 'default' and 'all' name the first real calendar.
+    if (type === 'calendar' && isMarkedBirthdayCalendar(collection.uid, accountEpoch, accountFingerprint)) {
+      showErrorToast(BIRTHDAY_COLLECTION_MESSAGE)
+      return 0
+    }
     // Notes and contacts clear only proved, unprotected snapshot members (#744 §9).
     if (type === 'notes' || type === 'contacts') {
       try {
@@ -3599,6 +3693,15 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     assertOfflineQueueAccountGuard(guard, get())
     const { account, collections, itemCache, itemCollectionMap } = get()
     if (!account) throw new ReplayNotConfirmedError('Replay requires an active Etebase account')
+
+    if (entry.type === 'replica-intent') {
+      const { replayConnectedIntent } = await import('./connected-calendars')
+      assertOfflineQueueAccountGuard(guard, get())
+      return replayConnectedIntent(entry, guard)
+    }
+    if (entry.collectionType === 'calendar' && [entry.collectionUid, entry.targetCollectionUid, entry.itemUid, entry.tempId].some(isConnectedId)) {
+      throw new ReplayNotConfirmedError('Connected calendars require an encrypted provider operation.')
+    }
 
     const requireCollection = (uid: string | undefined, role: string) => {
       if (!uid) throw new ReplayNotConfirmedError(`Replay requires a ${role} collection UID`)
@@ -3977,51 +4080,77 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     const { account, collections, accountFingerprint } = get()
     const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
     if (!offlineQueueGuard) return null
-    const collection = resolveCollection(collections, type, collectionUid)
+    const contactAttempt = options?.contactAttempt
+    const retry = contactAttempt?.unconfirmed
+    const collection = resolveCollection(collections, type, retry?.collectionUid ?? collectionUid)
     if (!collection) {
       logger.warn(`[etebase-store] Cannot create item: no ${type} collection`)
       return null
     }
+    if (contactAttempt && !canWriteCollection(collection)) return null
 
+    const queueCreate = async () => {
+      const queueTempId = tempId ?? `pending-${Date.now()}`
+      try {
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        await enqueue({ type: 'create', collectionType: type, collectionUid: collection.uid, content, tempId: queueTempId }, offlineQueueGuard)
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        logger.warn(`[etebase-store] Offline — queued create for ${type} (tempId: ${queueTempId})`)
+        options?.onQueued?.()
+      } catch (queueErr) {
+        if (!isCurrentAccountEpoch(accountEpoch) || queueErr instanceof AccountBoundaryChangedError) return null
+        console.error('[etebase-store] Failed to enqueue create', getSafeErrorDetails(queueErr))
+        if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)} for offline sync. Please try again.`)
+        options?.onRefused?.(queueErr instanceof Error && queueErr.name === 'OfflineQueueRefusedError' ? 'queue-refused' : 'failed')
+      }
+      return null
+    }
+
+    let dispatched = retry
     try {
+      if (contactAttempt && !navigator.onLine) return retry ? null : queueCreate()
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
-      const item = await core.createItem(account, collection, content, meta)
+      let item: PreparedItem
+      if (contactAttempt) {
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        const manager = account.getCollectionManager().getItemManager(collection)
+        item = retry?.item ?? await core.prepareItem(manager, content, meta)
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        if (!navigator.onLine) return retry ? null : queueCreate()
+        dispatched = { item, collectionUid: collection.uid }
+        // A late send can acknowledge this revision, but cannot overwrite a newer one.
+        await withRequestTimeout(manager.transaction([item]), CONTACT_CREATE_TIMEOUT_MS, new Error('Contact create timed out'))
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+      } else {
+        item = await core.createItem(account, collection, content, meta)
+      }
       assertCurrentAccountEpoch(accountEpoch)
-      // Cache the item for future update/delete
-      const itemCache = new Map(get().itemCache)
-      const itemTypeMap = new Map(get().itemTypeMap)
-      const itemCollectionMap = new Map(get().itemCollectionMap)
-      itemCache.set(item.uid, item)
-      itemTypeMap.set(item.uid, type)
-      itemCollectionMap.set(item.uid, collection.uid)
-      set({ itemCache, itemTypeMap, itemCollectionMap })
+      // Sync may have seen an unconfirmed contact before the retry settled.
+      if (!contactAttempt || !get().itemCache.has(item.uid)) {
+        const itemCache = new Map(get().itemCache)
+        const itemTypeMap = new Map(get().itemTypeMap)
+        const itemCollectionMap = new Map(get().itemCollectionMap)
+        itemCache.set(item.uid, item)
+        itemTypeMap.set(item.uid, type)
+        itemCollectionMap.set(item.uid, collection.uid)
+        set({ itemCache, itemTypeMap, itemCollectionMap })
+      }
       // The committed SDK object, still under the account the item was created in.
       assertCurrentAccountEpoch(accountEpoch)
       onCommitted?.(item)
       return item.uid
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return null
-      if (isOfflineError(err)) {
-        const queueTempId = tempId ?? `pending-${Date.now()}`
-        try {
-          assertOfflineQueueAccountGuard(offlineQueueGuard, get())
-          await enqueue({ type: 'create', collectionType: type, collectionUid: collection.uid, content, tempId: queueTempId }, offlineQueueGuard)
-          assertOfflineQueueAccountGuard(offlineQueueGuard, get())
-          logger.warn(`[etebase-store] Offline — queued create for ${type} (tempId: ${queueTempId})`)
-          options?.onQueued?.()
-        } catch (queueErr) {
-          if (!isCurrentAccountEpoch(accountEpoch) || queueErr instanceof AccountBoundaryChangedError) return null
-          console.error('[etebase-store] Failed to enqueue create', getSafeErrorDetails(queueErr))
-          if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)} for offline sync. Please try again.`)
-          // The queue names its refusal by class name; this file does not import the class.
-          options?.onRefused?.(queueErr instanceof Error && queueErr.name === 'OfflineQueueRefusedError' ? 'queue-refused' : 'failed')
-        }
-      } else {
-        console.error(`[etebase-store] Failed to create ${type} item`, getSafeErrorDetails(err))
-        if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)}. Please try again.`)
-        options?.onRefused?.('failed')
+      if (contactAttempt && dispatched && (retry || !isDefinitiveRefusal(err))) {
+        contactAttempt.unconfirmed = dispatched
+        logger.warn('[etebase-store] Contact create unconfirmed', getSafeErrorDetails(err))
+        return null
       }
+      if ((!contactAttempt || !dispatched) && isOfflineError(err)) return queueCreate()
+      console.error(`[etebase-store] Failed to create ${type} item`, getSafeErrorDetails(err))
+      if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)}. Please try again.`)
+      options?.onRefused?.('failed')
       return null
     }
   },
@@ -4734,6 +4863,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   refreshCollection: async (type: CollectionTypeKey, collectionUid?: string, report?: { unreadable: number }) => {
     const accountEpoch = getAccountEpoch()
+    const startedAt = Date.now()
+    const service = type === 'preferences' ? undefined : type
     const { account, collections, accountFingerprint } = get()
     const targetCollections = collectionUid
       ? [resolveCollection(collections, type, collectionUid)].filter(Boolean)
@@ -4826,12 +4957,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         domainLoadState: { ...state.domainLoadState, [type]: nextDomainStatus },
       }))
 
+      if (service && !collectionUid) recordWebSyncStep(accountEpoch, 'download', 'recovered', startedAt, service)
       logger.debug(`[etebase-store] Refreshed ${type}: ${allResults.length} items`)
       return allResults
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
       if (err instanceof AccountBoundaryChangedError) throw err
       assertCurrentAccountEpoch(accountEpoch)
+      if (service) recordWebSyncStep(accountEpoch, 'download', 'failed', startedAt, service)
       console.error(`[etebase-store] Failed to refresh ${type}`, getSafeErrorDetails(err))
       assertCurrentAccountEpoch(accountEpoch)
       set((state) => ({ domainLoadState: { ...state.domainLoadState, [type]: 'failed' } }))
@@ -4842,7 +4975,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   destroy: () => {
     const leaving = getAccountEpoch()
+    pendingSyncEngineStart = null
+    syncSession = undefined
     const epoch = bumpAccountEpoch()
+    resetConnectedCalendars()
     resetNoteContactLinks()
     resetBirthdayMarkers(leaving)
     void import('@/app/lib/birthday-calendar/session').then(({ resetBirthdayProjection }) => {

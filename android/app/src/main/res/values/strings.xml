@@ -125,8 +125,8 @@
     <string name="account_synchronize_now">Sync now</string>
     <string name="account_synchronizing_now">Synchronizing now</string>
     <string name="account_show_fingerprint">Verify encryption fingerprint</string>
-    <string name="account_delete_confirmation_title">Sign out?</string>
-    <string name="account_delete_confirmation_text">Local copies of your contacts, calendars and tasks will be removed from this device. Your data on the server is safe.</string>
+    <string name="account_delete_confirmation_title">Sign out on this device?</string>
+    <string name="account_delete_confirmation_text">This removes local copies of your contacts, calendars and tasks. Your server data is kept. Revoking the server session is a separate action.</string>
     <string name="account_sign_out_failed">Couldn’t sign out. Your account and local data were preserved.</string>
     <string name="account_sign_out_cleanup_failed">The account was signed out, but local cleanup didn’t finish.</string>
     <string name="account_tasks_not_showing">Task app needed. Android does not include a built-in task provider. Install Tasks.org or OpenTasks to create and sync tasks.</string>
@@ -445,8 +445,6 @@
     <string name="create_addressbook">Create address book</string>
     <string name="create_addressbook_display_name_hint">My address book</string>
     <string name="create_calendar">Create calendar</string>
-    <string name="birthdays_turn_on">Turn on Birthdays calendar</string>
-    <string name="birthdays_turn_off">Turn off Birthdays calendar</string>
     <string name="create_calendar_display_name_hint">My calendar</string>
     <string name="create_tasklist">Create task list</string>
     <string name="create_tasklist_display_name_hint">My task list</string>
@@ -711,8 +709,8 @@
         <item>WIFI_ONLY</item>
         <item>ANY_NETWORK</item>
     </string-array>
-    <string name="settings_birthdays_enabled">Birthdays calendar (experimental)</string>
-    <string name="settings_birthdays_enabled_summary">After switching this on, open the menu on the dashboard’s Calendar card and tap Turn on Birthdays calendar to make it from your contacts.</string>
+    <string name="settings_birthdays_enabled">Birthdays calendar</string>
+    <string name="settings_birthdays_failed">Couldn’t change this. Try again later.</string>
     <string name="create_notebook">Create notebook</string>
     <string name="create_notebook_display_name_hint">Notebook name</string>
     <string name="web_calendar_title">Web calendar</string>
@@ -852,6 +850,7 @@
     <string name="notes_delete_not_saved">This note has text that was not saved, so nothing was deleted. Copy the text if you want to keep it.</string>
     <string name="notes_delete_held">This note\'s unsynced text is kept in Unsynced text, so nothing was deleted. Discard that text there first.</string>
     <string name="notes_delete_unreadable">This note\'s change on this device can\'t be read, so nothing was deleted.</string>
+    <string name="notes_delete_landed_unreadable">SilentSuite can\'t read its record of this note\'s last synced change, so nothing was deleted. Close this note everywhere it is open, then open it again and delete it.</string>
     <string name="notes_delete_discard_unfinished">A discard of unsynced text did not finish, so nothing was deleted. Finish it in Settings, Unsynced Notes.</string>
     <string name="notes_delete_removal_pending">An account removal is being checked, so nothing was deleted.</string>
     <string name="notes_delete_failed">The delete could not be saved on this device, so nothing was deleted.</string>
@@ -884,7 +883,7 @@
     <string name="notes_sign_out_unsynced_title">Unsynced Notes changes</string>
     <string name="notes_sign_out_unsynced_unreadable">This device may hold Notes changes that have not synced, and they could not be counted. Sync now tries to send them first. It may not run on this network, and it can fail. If you sign out without syncing, they are removed from this device and cannot be recovered.</string>
     <string name="notes_sign_out_without_syncing">Sign out without syncing</string>
-    <string name="notes_discard_title">Discard unsynced changes?</string>
+    <string name="notes_discard_title">Discard unsynced changes and sign out on this device?</string>
     <string name="notes_discard_unreadable">The unsynced Notes changes on this device could not be counted. All of them will be deleted from this device when you sign out. This cannot be undone.</string>
     <string name="notes_discard_and_sign_out">Discard and sign out</string>
     <string name="notes_sync_now_notes_off">Notes is off for this account. Turn it on in Settings to sync these changes.</string>
@@ -1078,4 +1077,15 @@
     <string name="linked_refresh">Refresh status</string>
     <string name="linked_provider_version">Provider version\n%1$s</string>
     <string name="linked_device_version">Device proposal\n%1$s</string>
+    <string name="report_this_failure">Report this failure</string>
+    <string name="report_recent_failure">Report recent failure</string>
+    <string name="report_sync_summary">%1$s sync failed</string>
+    <string name="report_sync_description_hint">Description (optional)</string>
+    <string name="report_sync_include">Include this sync failure and recent sync history</string>
+    <string name="report_sync_clear">Clear sync report history</string>
+    <string name="report_sync_cleared">Sync report history cleared.</string>
+    <string name="report_sync_clear_failed">Couldn’t clear sync report history.</string>
+    <string name="report_sync_unavailable">Sync context is no longer available. Review the report before sharing.</string>
+    <string name="report_sync_rejected">The report service rejected the sync context. You can copy or email the report, or untick sync context and press Send again.</string>
+    <string name="report_problem_error_body">This report is too large to send. Shorten it or untick an attachment.</string>
 </resources>

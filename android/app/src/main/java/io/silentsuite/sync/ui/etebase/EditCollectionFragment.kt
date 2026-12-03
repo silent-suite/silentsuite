@@ -20,6 +20,7 @@ import com.etebase.client.exceptions.EtebaseException
 import io.silentsuite.sync.CachedCollection
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.R
+import io.silentsuite.sync.birthdays.BirthdayCollections
 import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.notes.edit.NoteMetaCodec
 import io.silentsuite.sync.notes.edit.UnsyncedNotes
@@ -87,6 +88,8 @@ class EditCollectionFragment : Fragment() {
             }
             updateTitle()
             initUi(view)
+            // Save and Delete are hidden for a Birthdays calendar, which is only known once it loads.
+            requireActivity().invalidateOptionsMenu()
         }
     }
 
@@ -202,6 +205,27 @@ class EditCollectionFragment : Fragment() {
         }
     }
 
+    override fun onPrepareOptionsMenu(menu: Menu) {
+        super.onPrepareOptionsMenu(menu)
+        if (!editsBirthdaysCalendar()) return
+        menu.findItem(R.id.on_delete)?.isVisible = false
+        menu.findItem(R.id.on_save)?.isVisible = false
+    }
+
+    /**
+     * Whether this screen edits a calendar that is not known to be ordinary: a Birthdays calendar (active or
+     * retired), one whose content cannot be read, or one not loaded yet. Such a calendar is never edited or
+     * deleted here, also on a screen Android restored.
+     */
+    private fun editsBirthdaysCalendar(): Boolean {
+        if (isCreating) return false
+        val identity = CollectionLifecycleIdentity.from(arguments) ?: return false
+        if (identity.collectionType != Constants.ETEBASE_TYPE_CALENDAR || runtimeFixture(requireContext(), identity) != null)
+            return false
+        val loaded = collectionModel.value ?: return true
+        return !BirthdayCollections.allowsCollectionActions(loaded.col)
+    }
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.on_delete -> {
@@ -220,6 +244,8 @@ class EditCollectionFragment : Fragment() {
             askBeforeNotebookDelete(identity)
             return
         }
+        // A Birthdays calendar is never deleted here (the Notes branch above is for notebooks only).
+        if (editsBirthdaysCalendar()) return
         val meta = cachedCollection.meta
         val name = meta.name
 
@@ -241,6 +267,7 @@ class EditCollectionFragment : Fragment() {
             return
         }
         if (loadingModel.isLoading) return
+        if (editsBirthdaysCalendar()) return
         loadingModel.setLoading(true)
         val applicationContext = requireContext().applicationContext
         lifecycleScope.launch {
@@ -249,6 +276,9 @@ class EditCollectionFragment : Fragment() {
                     if (!identity.validate(applicationContext)) return@withContext false
                     // Delete a copy, so a delete that fails leaves the screen's collection as it was for a Save.
                     val onScreen = cachedCollection.col
+                    // A Birthdays calendar is never deleted here.
+                    if (cachedCollection.collectionType == Constants.ETEBASE_TYPE_CALENDAR &&
+                        !BirthdayCollections.allowsCollectionActions(onScreen)) return@withContext false
                     val colMgr = model.value!!.colMgr
                     val col = colMgr.cacheLoad(colMgr.cacheSave(onScreen))
                     val meta = col.meta
@@ -529,6 +559,7 @@ class EditCollectionFragment : Fragment() {
             saveFixtureCollection(identity)
             return
         }
+        if (editsBirthdaysCalendar()) return
 
         val view = requireView()
         val name = view.findViewById<EditText>(R.id.display_name).text.toString()
@@ -550,6 +581,7 @@ class EditCollectionFragment : Fragment() {
 
         loadingModel.setLoading(true)
         val applicationContext = requireContext().applicationContext
+        var refused = false
         lifecycleScope.launch {
             try {
                 val colUid = withContext(Dispatchers.IO) {
@@ -567,6 +599,13 @@ class EditCollectionFragment : Fragment() {
                     }
                     if (col.uid != onScreen.uid || col.collectionType != cachedCollection.collectionType) {
                         throw CollectionMetadataWriteException("The server returned a different collection. Refresh and try again.")
+                    }
+                    // The server's current content decides: a calendar that is a Birthdays calendar there is never
+                    // changed here, also from a screen Android restored with an older copy.
+                    if (!isCreating && col.collectionType == Constants.ETEBASE_TYPE_CALENDAR &&
+                        !BirthdayCollections.allowsCollectionActions(col)) {
+                        refused = true
+                        return@withContext null
                     }
                     when (val merged = NoteMetaCodec.mergeCollection(col.getMetaRaw(), name, description, mtime, color)) {
                         is NoteMetaCodec.Merge.Merged -> {
@@ -593,7 +632,7 @@ class EditCollectionFragment : Fragment() {
                     col.uid
                 }
                 if (colUid == null) {
-                    activity?.finish()
+                    if (!refused) activity?.finish()
                     return@launch
                 }
                 // This ViewModel is already initialized for the same UID, so loadCollection() is a no-op.
