@@ -76,7 +76,7 @@ function sortContacts(contacts: Contact[]): Contact[] {
     const display = c.displayName.trim()
     return [family || given || display, family ? given : '', display]
   }
-  const compare = (x: string, y: string) => x.localeCompare(y, undefined, { sensitivity: 'base' })
+  const compare = new Intl.Collator(undefined, { sensitivity: 'base' }).compare
   return [...contacts].sort((a, b) => {
     const ka = keys(a)
     const kb = keys(b)
