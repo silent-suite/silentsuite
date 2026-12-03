@@ -150,12 +150,15 @@ export interface InitialDomainLoadEvent {
 }
 
 export interface InitializeOptions {
+  firstDomain?: InitialVisibleDomainKey
+  isActive?: () => boolean
+  onEngineReady?: (engine: InstanceType<EtebaseCore['SyncEngine']>) => void
   /**
    * Called after each visible domain reaches a terminal ('loaded'/'failed')
    * state and the store's maps + domainLoadState have been published. Lets a
    * fast domain (calendar) paint before slower domains finish enumerating.
    */
-  onDomainLoaded?: (event: InitialDomainLoadEvent) => void | Promise<void>
+  onDomainLoaded?: (event: InitialDomainLoadEvent) => boolean | void | Promise<boolean | void>
   onSuccessfulPoll?: () => void
 }
 
@@ -245,6 +248,7 @@ export class EtebaseTeardownError extends Error {
  * starts that engine once; any other epoch ignores it.
  */
 let pendingSyncEngineStart: { accountEpoch: number; onSuccessfulPoll?: () => void } | null = null
+let syncSession: { epoch: number; onEngineReady: NonNullable<InitializeOptions['onEngineReady']>; isActive?: () => boolean; seeds: Map<string, string> } | undefined
 
 /**
  * Construct, track, and start the SyncEngine for discovered collections.
@@ -260,6 +264,9 @@ async function startSyncEngine(
   diagnostics?: RestoreDiagnosticsRecorder,
   onSuccessfulPoll?: () => void,
 ): Promise<any | null> {
+  const session = syncSession?.epoch === accountEpoch ? syncSession : undefined
+  const consumer = session ? (await import('../lib/sync-page-consumer')).createWebPageConsumer(core, account, accountEpoch, () => syncSession === session && (session.isActive?.() ?? true)) : undefined
+  assertCurrentAccountEpoch(accountEpoch)
   const engine = new core.SyncEngine({
     serverUrl,
     pollIntervalMs: 30_000,
@@ -267,7 +274,7 @@ async function startSyncEngine(
     recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed')
     requestNoteContactLinkRefresh(accountEpoch)
     if (success && isCurrentAccountEpoch(accountEpoch)) onSuccessfulPoll?.()
-  })
+  }, consumer)
 
   try {
     return await trackAndStartSyncEngine(engine, account, collections, accountEpoch, diagnostics)
@@ -297,6 +304,11 @@ async function trackAndStartSyncEngine(
     collectionCount: COLLECTION_DEFINITIONS.reduce((count, [key]) => count + collections[key].length, 0),
   })
 
+  if (syncSession?.epoch === accountEpoch) {
+    for (const [uid, token] of syncSession.seeds) engine.setStoken(uid, token)
+    syncSession.seeds.clear()
+    syncSession.onEngineReady(engine)
+  }
   diagnostics?.startPhase('syncEngineStart')
   await engine.start(account, diagnostics ? (success: boolean) => {
     if (!success) recordSyncOutcome(accountEpoch, 'sync_init_failed')
@@ -345,7 +357,8 @@ async function loadInitialDomainItems(
     itemCollectionMap: Map<string, string>
   },
   accountEpoch: number,
-): Promise<{ itemCount: number; pageCount: number }> {
+): Promise<{ itemCount: number; pageCount: number; seeds: Map<string, string> }> {
+  const seeds = new Map<string, string>()
   let itemCount = 0
   let pageCount = 0
 
@@ -369,11 +382,12 @@ async function loadInitialDomainItems(
         itemCount += 1
       }
       done = response.done
+      if (done && response.stoken) seeds.set(collection.uid, response.stoken)
       if (!done) stoken = nextStoken(response)
     }
   }
 
-  return { itemCount, pageCount }
+  return { itemCount, pageCount, seeds }
 }
 
 function buildInitialDomainPublish(
@@ -2683,6 +2697,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   initialize: async (options?: InitializeOptions) => {
     const accountEpoch = getAccountEpoch()
+    syncSession = options?.onEngineReady ? { epoch: accountEpoch, onEngineReady: options.onEngineReady, isActive: options.isActive, seeds: new Map() } : undefined
     const serverUrl = getServerUrl()
     const diagnostics = new RestoreDiagnosticsRecorder({
       source: 'restore',
@@ -2798,19 +2813,25 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       // 3. Load items from each visible collection into the cache, one domain
       // at a time. After each domain reaches a terminal state we publish that
       // domain into the current live maps and notify the caller, so a fast
-      // domain (calendar comes first in COLLECTION_DEFINITIONS) can paint
+      // domain can paint
       // before slower domains finish enumerating without later stale snapshots
       // overwriting user mutations made during that exposed window.
       let totalLoadedItemCount = 0
 
       const domainLoadState = unknownDomainLoadState()
 
-      for (const [key] of COLLECTION_DEFINITIONS) {
+      const firstDomain = options?.firstDomain
+      const loadOrder = firstDomain
+        ? [...COLLECTION_DEFINITIONS.filter(([key]) => key === firstDomain),
+           ...COLLECTION_DEFINITIONS.filter(([key]) => key !== firstDomain)]
+        : COLLECTION_DEFINITIONS
+      for (const [key] of loadOrder) {
         const phase = `listItems:${key}` as const
         diagnostics.startPhase(phase)
         const typedCollections = collections[key]
         let itemCount = 0
         let pageCount = 0
+        let seeds: Map<string, string> | undefined
         let status: InitialDomainLoadStatus
         const loadedMaps = {
           itemCache: new Map<string, any>(),
@@ -2824,6 +2845,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             itemTypeMap: loadedMaps.itemTypeMap,
             itemCollectionMap: loadedMaps.itemCollectionMap,
           }, accountEpoch)
+          seeds = counts.seeds
           itemCount = counts.itemCount
           pageCount = counts.pageCount
           totalLoadedItemCount += itemCount
@@ -2850,7 +2872,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         assertCurrentAccountEpoch(accountEpoch)
         set((state) => buildInitialDomainPublish(state, key, loadedMaps, domainLoadState, status))
 
-        await options?.onDomainLoaded?.({
+        const applied = await options?.onDomainLoaded?.({
           type: key,
           status,
           itemCount,
@@ -2858,6 +2880,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           collectionCount: typedCollections.length,
         })
         assertCurrentAccountEpoch(accountEpoch)
+        if (syncSession?.epoch === accountEpoch) {
+          if (applied && seeds) {
+            for (const [uid, token] of seeds) syncSession.seeds.set(uid, token)
+          } else if (status === 'loaded' && !applied) {
+            domainLoadState[key] = 'failed'
+            set(state => ({ domainLoadState: { ...state.domainLoadState, [key]: 'failed' } }))
+          }
+        }
       }
 
       logger.debug(`[etebase-store] Loaded ${totalLoadedItemCount} items into cache`)
@@ -3055,9 +3085,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const previousCollections = get().collections
       const activeCollections = await ensureCollectionsForAccount(account, core, accountEpoch)
       assertCurrentAccountEpoch(accountEpoch)
-      const newItemCache = new Map(get().itemCache)
-      const newItemTypeMap = new Map(get().itemTypeMap)
-      const newItemCollectionMap = new Map(get().itemCollectionMap)
+      const removedCollections = new Set<string>()
       const cleanupPromises: Promise<unknown>[] = []
       let removedCollectionCount = 0
 
@@ -3070,8 +3098,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           if (!activeUids.has(collection.uid)) removedUids.add(collection.uid)
         }
 
-        for (const [itemUid, mappedCollectionUid] of newItemCollectionMap.entries()) {
-          if (newItemTypeMap.get(itemUid) === type && !activeUids.has(mappedCollectionUid)) {
+        for (const [itemUid, mappedCollectionUid] of get().itemCollectionMap.entries()) {
+          if (get().itemTypeMap.get(itemUid) === type && !activeUids.has(mappedCollectionUid)) {
             removedUids.add(mappedCollectionUid)
           }
         }
@@ -3080,12 +3108,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           assertCurrentAccountEpoch(accountEpoch)
           removedCollectionCount++
           syncEngine?.untrackCollection(collectionUid)
-          for (const [itemUid, mappedCollectionUid] of Array.from(newItemCollectionMap.entries())) {
-            if (mappedCollectionUid !== collectionUid) continue
-            newItemCache.delete(itemUid)
-            newItemTypeMap.delete(itemUid)
-            newItemCollectionMap.delete(itemUid)
-          }
+          removedCollections.add(collectionUid)
           cleanupPromises.push(removeQueuedMutationsForCollection(type, collectionUid, true, accountEpoch, accountFingerprint))
           cleanupPromises.push(removeItemsFromDomainStore(type, collectionUid, undefined, accountEpoch))
         }
@@ -3105,13 +3128,21 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       }
 
       assertCurrentAccountEpoch(accountEpoch)
-      set((state) => ({
-        collections: activeCollections,
-        itemCache: newItemCache,
-        itemTypeMap: newItemTypeMap,
-        itemCollectionMap: newItemCollectionMap,
-        domainLoadState: { ...state.domainLoadState, ...emptyDomainState },
-      }))
+      set(state => {
+        const itemCache = new Map(state.itemCache)
+        const itemTypeMap = new Map(state.itemTypeMap)
+        const itemCollectionMap = new Map(state.itemCollectionMap)
+        for (const [uid, owner] of itemCollectionMap) {
+          if (!removedCollections.has(owner)) continue
+          itemCache.delete(uid)
+          itemTypeMap.delete(uid)
+          itemCollectionMap.delete(uid)
+        }
+        return {
+          collections: activeCollections, itemCache, itemTypeMap, itemCollectionMap,
+          domainLoadState: { ...state.domainLoadState, ...emptyDomainState },
+        }
+      })
       await Promise.all(cleanupPromises)
       assertCurrentAccountEpoch(accountEpoch)
       await hydrateListStores(activeCollections, accountEpoch)
@@ -4816,6 +4847,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
   destroy: () => {
     const leaving = getAccountEpoch()
     pendingSyncEngineStart = null
+    syncSession = undefined
     const epoch = bumpAccountEpoch()
     resetNoteContactLinks()
     resetBirthdayMarkers(leaving)

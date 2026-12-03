@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
-import { StrictMode } from 'react'
+import { StrictMode, useLayoutEffect } from 'react'
+import { useContactStore } from '@/app/stores/use-contact-store'
 import { act, render, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { enqueue, getAll } from '@/app/lib/offline-queue'
@@ -15,7 +16,7 @@ import { TEST_FINGERPRINT, queueGuard, resetRealOfflineQueue } from '@/app/store
 // another page load. SyncProvider, the Etebase store, the sync store and the
 // offline queue (fake-indexeddb) are real. Only the session restore, fingerprint,
 // live SyncEngine and the Etebase SDK account (the transport boundary) are fakes.
-const engineControl = vi.hoisted(() => ({ instances: [] as any[] }))
+const engineControl = vi.hoisted(() => ({ instances: [] as any[], real: false }))
 const coreMock = vi.hoisted(() => {
   class FakeSyncEngine {
     trackCollection = vi.fn()
@@ -43,10 +44,18 @@ const coreMock = vi.hoisted(() => {
 const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn() }))
 const sentryMock = vi.hoisted(() => ({ captureException: vi.fn() }))
 
-vi.mock('@silentsuite/core', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@silentsuite/core')>(),
-  ...coreMock,
-}))
+vi.mock('@silentsuite/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@silentsuite/core')>()
+  return {
+    ...actual, ...coreMock,
+    deserializeContact: vi.fn(actual.deserializeContact),
+    SyncEngine: class {
+      constructor(...args: ConstructorParameters<typeof actual.SyncEngine>) {
+        return engineControl.real ? new actual.SyncEngine(...args) : new coreMock.SyncEngine(args[0], args[1]!)
+      }
+    },
+  }
+})
 vi.mock('@/app/lib/secure-storage', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/app/lib/secure-storage')>(),
   secureGet: vi.fn(async () => 'raw-session'),
@@ -199,6 +208,7 @@ describe('SyncProvider network initialization with a queued offline change (#748
     toastMock.showErrorToast.mockReset()
     sentryMock.captureException.mockReset()
     engineControl.instances.length = 0
+    engineControl.real = false
   })
 
   it('control: a healthy initialization replays the queued change during startup', async () => {
@@ -224,7 +234,8 @@ describe('SyncProvider network initialization with a queued offline change (#748
     }
   })
 
-  it('replays the queued change once the transport recovers after a failed initial collection discovery', async () => {
+  it.each([false, true])('replays the queued change after discovery recovers (real engine %s)', async (real) => {
+    engineControl.real = real
     const server = fakeServer()
     server.transport.reachable = false
     const onLine = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
@@ -267,8 +278,11 @@ describe('SyncProvider network initialization with a queued offline change (#748
       expect(useSyncStore.getState().isOnline).toBe(true)
       expect(useEtebaseStore.getState().collections.tasks.map((entry: any) => entry.uid)).toEqual(['tasks-1'])
       expect(useEtebaseStore.getState().itemCache.has('task-1')).toBe(true)
-      expect(engineControl.instances).toHaveLength(1)
-      expect(engineControl.instances[0].start).toHaveBeenCalledTimes(1)
+      if (real) expect(useEtebaseStore.getState().syncEngine?.appliesSnapshots).toBe(true)
+      else {
+        expect(engineControl.instances).toHaveLength(1)
+        expect(engineControl.instances[0].start).toHaveBeenCalledTimes(1)
+      }
       expect(server.create).not.toHaveBeenCalled()
       expect(sentryMock.captureException).not.toHaveBeenCalled()
 
@@ -279,6 +293,7 @@ describe('SyncProvider network initialization with a queued offline change (#748
       }, { timeout: 3_000 })
       expect(useSyncStore.getState().pendingQueueCount).toBe(0)
     } finally {
+      useEtebaseStore.getState().syncEngine?.stop()
       unmount()
       onLine.mockRestore()
     }
@@ -393,6 +408,30 @@ describe('SyncProvider network initialization with a queued offline change (#748
     }
   })
 
+  it('recovers a failed initial calendar snapshot and preference read on the next real engine poll', async () => {
+    engineControl.real = true
+    const server = fakeServer()
+    server.setCalendarEvent()
+    server.transport.failedCollections.add('calendar-1')
+    server.transport.failedCollections.add('preferences-1')
+    const { unmount } = render(<SyncProvider><div /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
+      await waitFor(() => expect(usePreferencesSyncStore.getState().status).toBe('failed'))
+      expect(useSyncStore.getState()).toMatchObject({ partialLoad: true, partialLoadDomainCount: 1 })
+      expect(useCalendarStore.getState().events).toEqual([])
+
+      server.transport.failedCollections.clear()
+      await act(() => useEtebaseStore.getState().syncEngine.syncNow())
+      await waitFor(() => expect(usePreferencesSyncStore.getState().status).toBe('ready'))
+      expect(useSyncStore.getState()).toMatchObject({ partialLoad: false, partialLoadDomainCount: 0 })
+      expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
+    } finally {
+      unmount()
+      useEtebaseStore.getState().syncEngine?.stop()
+    }
+  })
+
   it('recovers failed calendar and preference reads on a successful poll without change events', async () => {
     const server = fakeServer()
     server.setCalendarEvent()
@@ -430,4 +469,116 @@ describe('SyncProvider network initialization with a queued offline change (#748
     }
   })
 
+})
+
+function ContactTitle({ painted }: { painted: (name: string) => void }) {
+  const name = useContactStore(s => s.contacts.find(c => c.id === '500')?.displayName ?? '')
+  useLayoutEffect(() => { painted(name) }, [name, painted])
+  return <output>{name}</output>
+}
+
+describe('real engine and provider over an in-memory SDK server', () => {
+  it('starts from the last snapshot page, applies a between-snapshot edit and only parses the next changed row', async () => {
+    await resetRealOfflineQueue()
+    await resetDataCache()
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    useSyncStore.setState(useSyncStore.getInitialState(), true)
+    useContactStore.setState({contacts: []})
+    engineControl.real = true
+    const core = await import('@silentsuite/core')
+    const parse = vi.mocked(core.deserializeContact)
+    parse.mockClear()
+    const counts = { full: 0, content: 0 }
+    const contact = (id: number, title: string) => ({
+      uid: String(id), isDeleted: false, etag: title, encryptedItem: {lastEtag: title},
+      getMeta: () => ({}), getContent: async () => {
+        counts.content++
+        return ['BEGIN:VCARD', 'VERSION:3.0', 'FN:' + title, 'N:' + title + ';;;;', 'END:VCARD'].join('\r\n')
+      },
+    })
+    const rows = Array.from({length: 1000}, (_, i) => contact(i, 'Original ' + i))
+    const types = [CALENDAR, TASKS, CONTACTS, NOTES]
+    let revision = 0
+    let pollStart = 0
+    const bookCursors: (string | undefined)[] = []
+    const makeCollection = (uid: string) => ({uid, getMeta: () => ({name: uid})})
+    const manager = {
+      list: async (type: string) => ({data: types.includes(type) ? [makeCollection(type)] : [], done: true}),
+      fetch: async (uid: string) => makeCollection(uid),
+      getItemManager: (col: {uid: string}) => ({
+        list: async ({stoken}: {stoken?: string}) => {
+          if (col.uid !== CONTACTS) return {data: [], stoken: 'empty', done: true}
+          bookCursors.push(stoken)
+          if (!stoken) {
+            counts.full++
+            return {data: rows.slice(0, 500), stoken: 'next-page', done: false}
+          }
+          if (stoken === 'next-page') {
+            const last = rows.slice(500)
+            // The other client edits the book after this response has been composed.
+            const baselineRevision = revision
+            if (revision === 0) {
+              rows[500] = contact(500, 'Between snapshot and poll')
+              revision = 1
+            }
+            return {data: last, stoken: 'rev' + baselineRevision, done: true}
+          }
+          pollStart = performance.now()
+          return {data: stoken === 'rev' + revision ? [] : [rows[500]], stoken: 'rev' + revision, done: true}
+        },
+      }),
+    }
+    coreMock.restoreSession.mockResolvedValue({getCollectionManager: () => manager})
+    coreMock.getAccountFingerprint.mockReturnValue(TEST_FINGERPRINT)
+    const commits = new Map<string, number>()
+    const painted = (name: string) => { commits.set(name, performance.now()) }
+    const mounted = render(<SyncProvider><ContactTitle painted={painted}/></SyncProvider>)
+    try {
+      await waitFor(() => expect(mounted.getByText('Between snapshot and poll')).toBeTruthy())
+      await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
+      expect(bookCursors).toEqual([undefined, 'next-page', 'rev0'])
+      expect(parse).toHaveBeenCalledTimes(1001)
+      const engine = useEtebaseStore.getState().syncEngine!
+      const full = counts.full
+      const samples = []
+      const timed = process.env.SS_SYNC_TIMING === '1'
+      for (let i = 0; i < (timed ? 3 : 1); i++) {
+        const name = 'Second client edit ' + i
+        const content = counts.content
+        parse.mockClear()
+        const edited = performance.now()
+        rows[500] = contact(500, name)
+        revision++
+        if (timed) {
+          await waitFor(() => expect(mounted.getByText(name)).toBeTruthy(), {timeout: 35000, interval: 100})
+        } else {
+          await act(async () => { await engine.syncNow() })
+          expect(mounted.getByText(name)).toBeTruthy()
+        }
+        expect(counts.full).toBe(full)
+        expect(counts.content - content).toBe(1)
+        expect(parse).toHaveBeenCalledTimes(1)
+        samples.push({pollToDomMs: commits.get(name)! - pollStart, secondClientToDomMs: commits.get(name)! - edited})
+      }
+      if (timed) process.stdout.write('SYNC_DOM_TIMINGS ' + JSON.stringify(samples) + '\n')
+      await act(async () => { await engine.syncNow() })
+      expect(parse).toHaveBeenCalledTimes(1)
+      expect(counts.full).toBe(full)
+      engine.stop()
+      mounted.unmount()
+      useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+      useContactStore.setState({contacts: []})
+      const priorLists = bookCursors.length
+      const next = render(<SyncProvider><ContactTitle painted={painted}/></SyncProvider>)
+      try {
+        await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
+        expect(bookCursors.slice(priorLists)).toEqual([undefined, 'next-page', 'rev' + revision])
+        expect(counts.full).toBe(full + 1)
+      } finally { next.unmount() }
+    } finally {
+      useEtebaseStore.getState().syncEngine?.stop()
+      mounted.unmount()
+      engineControl.real = false
+    }
+  }, 110000)
 })
