@@ -188,7 +188,7 @@ export default function BitcoinPaymentPanel({
       </div>
 
       {status === 'settled' ? (
-        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4 text-center text-sm text-emerald-700 dark:text-emerald-300">
+        <div className="rounded-lg border border-success-500/30 bg-success-500/10 p-4 text-center text-sm text-success-700 dark:text-success-300">
           {settledMessage}
         </div>
       ) : status === 'expired' ? (

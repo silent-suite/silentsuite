@@ -88,6 +88,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
   const etebaseInitialize = useEtebaseStore((s) => s.initialize)
 
+  const accountFingerprint = useEtebaseStore(s => s.accountFingerprint)
   const notesEnabled = useNotesEnabled()
   const didInit = useRef(false)
   const engineWiring = useRef<{ disposed: boolean; dispose: () => void } | null>(null)
@@ -97,6 +98,20 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     const cleanup = initializeSync()
     return cleanup
   }, [initializeSync])
+
+  useEffect(() => {
+    if (!etebaseIsInitialized || !accountFingerprint) return
+    const epoch = getAccountEpoch()
+    function discover() {
+      if (!navigator.onLine || document.visibilityState === 'hidden' || !isCurrentAccountEpoch(epoch)) return
+      void import('@/app/stores/connected-calendars').then(({ refreshConnectedCalendars }) => {
+        if (isCurrentAccountEpoch(epoch)) return refreshConnectedCalendars()
+      }).catch(() => undefined)
+    }
+    discover()
+    document.addEventListener('visibilitychange', discover)
+    return () => document.removeEventListener('visibilitychange', discover)
+  }, [etebaseIsInitialized, accountFingerprint])
 
   useEffect(() => {
     if (notesEnabled) return startNoteContactLinkSession()
@@ -376,6 +391,15 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
         const collectionType = event.collectionType
         const etebase = useEtebaseStore.getState()
+        if (collectionType === 'silentsuite.external.vevent.v1') {
+          const { refreshConnectedCalendars } = await import('@/app/stores/connected-calendars')
+          if (isCurrentAccountEpoch(accountEpoch)) {
+            try { await refreshConnectedCalendars() } catch (error) {
+              if (isCurrentAccountEpoch(accountEpoch)) reportSyncError('refresh connected calendars', error)
+            }
+          }
+          return
+        }
         const domain = visibleDomains.get(collectionType)
         if (domain) {
           // A single collection read cannot certify a previously failed domain.

@@ -82,8 +82,25 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         // hold. It is read afresh before any local change is pushed; a read that fails ends the sync
         // before anything is uploaded, so an unreadable marker never makes the calendar writable.
         val content = colMgr.fetch(cachedCollection.col.uid).content
-        birthdaysActive = BirthdayCalendar.markerState(content) == BirthdayCalendar.MarkerState.ACTIVE
+        val marker = BirthdayCalendar.markerState(content)
+        if (marker == BirthdayCalendar.MarkerState.RETIRED) {
+            // A retired Birthdays calendar is never synced; the calendar list skips it, and this catches a
+            // listing that was not yet up to date. Nothing is downloaded, uploaded or replayed, and local
+            // rows and their flags stay as they are: the calendar is only made read-only and hidden.
+            Logger.log.info("Retired Birthdays calendar: not synced, kept read-only and hidden")
+            localCalendar().updateAccessLevel(cachedCollection.col.accessLevel, birthdays = true)
+            localCalendar().updateRetiredVisibility(true)
+            return false
+        }
+        birthdaysActive = marker == BirthdayCalendar.MarkerState.ACTIVE
         localCalendar().updateAccessLevel(cachedCollection.col.accessLevel, birthdaysActive)
+        // The active Birthdays calendar presents contact birthdays only: a local copy of anything else
+        // stored in it (an older build downloaded every item) is removed. The server keeps its bytes.
+        if (birthdaysActive) {
+            val removed = localCalendar().removeNonGeneratedEvents()
+            if (removed > 0)
+                Logger.log.info("Removed $removed non-birthday events from the active Birthdays calendar")
+        }
         if (birthdaysActive)
             Logger.log.info("Active Birthdays calendar: local changes are restored from the server, never uploaded")
 
@@ -181,6 +198,14 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
             }
 
             val event = events[0]
+            if (birthdaysActive && !BirthdayCalendar.isGeneratedUid(event.uid)) {
+                // Only generated birthdays are shown in the active Birthdays calendar; the item stays on the server.
+                if (local != null) {
+                    Logger.log.info("Removing a non-birthday event from the active Birthdays calendar")
+                    local.delete()
+                }
+                return
+            }
             processEvent(item, event, local)
         } else {
             if (local != null) {

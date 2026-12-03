@@ -5,20 +5,41 @@
  * awaited, so a birthday failure (or a chunk that fails to load) cannot turn a
  * successful contact sync, save or initialization into a failure.
  *
- * Birthdays is an experimental opt-in: while it is off for the current account
- * this does nothing and no Birthdays session code is loaded.
+ * The account's own Birthdays calendar is the setting: unless the marker
+ * projection shows an active Birthdays calendar this account administers, this
+ * does nothing and no Birthdays session code is loaded.
  */
-import { isCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
-import { isBirthdaysEnabledFor } from '@/app/stores/use-experimental-store'
+import { selectManagedBirthdayCalendarIds, useBirthdayMarkerStore } from './markers'
+
+/** Etebase CollectionAccessLevel.Admin. */
+const ACCESS_ADMIN = 1
+
+/**
+ * Whether the current account's local data shows an active Birthdays calendar it
+ * administers. Only decides whether a passive run starts its reads; the run itself
+ * needs a fresh qualifying calendar before it writes.
+ */
+export function hasAdministeredActiveBirthdayCalendar(): boolean {
+  try {
+    const { accountFingerprint, collections } = useEtebaseStore.getState()
+    const active = selectManagedBirthdayCalendarIds(useBirthdayMarkerStore.getState().snapshot, getAccountEpoch(), accountFingerprint)
+    if (active.length === 0) return false
+    return (collections?.calendar ?? []).some((collection: { uid?: unknown; accessLevel?: unknown; isDeleted?: unknown }) => (
+      typeof collection?.uid === 'string'
+      && active.includes(collection.uid)
+      && collection.accessLevel === ACCESS_ADMIN
+      && !collection.isDeleted
+    ))
+  } catch {
+    return false
+  }
+}
 
 export function requestBirthdayReconcile(accountEpoch: number): void {
   if (!isCurrentAccountEpoch(accountEpoch)) return
-  try {
-    if (!isBirthdaysEnabledFor(useEtebaseStore.getState().accountFingerprint)) return
-  } catch {
-    return
-  }
+  if (!hasAdministeredActiveBirthdayCalendar()) return
   void import('./session')
     .then(({ scheduleBirthdayReconcile }) => {
       if (isCurrentAccountEpoch(accountEpoch)) scheduleBirthdayReconcile()

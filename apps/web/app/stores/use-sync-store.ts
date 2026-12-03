@@ -315,6 +315,10 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
         }
       }
 
+      const { refreshConnectedCalendars } = await import('./connected-calendars')
+      await refreshConnectedCalendars()
+      assertCurrentAccountEpoch(accountEpoch)
+
       const { usePreferencesSyncStore } = await import('@/app/stores/use-preferences-sync-store')
       let partialDomainCount = 0
       if (!engine?.appliesSnapshots) {

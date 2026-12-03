@@ -8,7 +8,7 @@ import { splitCalendarItem, generateRetainedComponent, foldRetainedLine, topLeve
 import { useTaskStore } from '@/app/stores/use-task-store'
 import { useContactStore } from '@/app/stores/use-contact-store'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
-import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
+import { useShownCalendars, useShownEventsOf } from '@/app/lib/birthday-calendar/shown'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useContactListStore } from '@/app/stores/use-contact-list-store'
 import { useNotebookStore } from '@/app/stores/use-notebook-store'
@@ -243,9 +243,11 @@ export default function ExportPage() {
   const tNotes = useTranslations('Notes')
   const tasks = useTaskStore((s) => s.tasks)
   const contacts = useContactStore((s) => s.contacts)
-  const events = useCalendarStore((s) => s.events)
+  // What the user sees is what exports: nothing from a hidden Birthdays calendar, and only
+  // generated birthdays from an active one.
+  const events = useShownEventsOf(useCalendarStore((s) => s.events))
 
-  const calendars = useCalendarListStore((s) => s.calendars)
+  const calendars = useShownCalendars()
   const taskLists = useTaskListStore((s) => s.lists)
   const contactLists = useContactListStore((s) => s.lists)
 
