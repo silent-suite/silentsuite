@@ -67,6 +67,8 @@ class SystemSyncUpgradeRuntimeTest {
         assertTrue(ContentResolver.getSyncAutomatically(account, CalendarContract.AUTHORITY))
         manager.setUserData(account, SystemSyncPolicy.KEY, null)
 
+        val diagnostics = CalendarUpgradeDiagnostics(instrumentation.uiAutomation, account)
+        val beforePause = diagnostics.capture()
         val pause = policy.setMode(account, generation, Type.CALENDAR, Mode.WEB_ONLY)
         assertTrue(pause in setOf(Result.APPLIED, Result.WAITING))
         try {
@@ -83,10 +85,14 @@ class SystemSyncUpgradeRuntimeTest {
                     "automatic=${ContentResolver.getSyncAutomatically(account, authority)}, " +
                     "pending=${ContentResolver.isSyncPending(account, authority)}, " +
                     "active=${ContentResolver.isSyncActive(account, authority)}, " +
-                    "periodic=${ContentResolver.getPeriodicSyncs(account, authority).size}, waiting=$waiting",
+                    "periodic=${ContentResolver.getPeriodicSyncs(account, authority).size}, waiting=$waiting; " +
+                    diagnostics.report(beforePause, diagnostics.capture()),
                 failure,
             )
         }
+        instrumentation.addResults(Bundle().apply {
+            putString("calendarUpgradeDiagnostics", diagnostics.report(beforePause, diagnostics.capture()))
+        })
         assertCalendarStillPresent()
 
         // This hosted row came from the predecessor just like the Calendar row.
