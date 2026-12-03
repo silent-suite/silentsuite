@@ -10,7 +10,9 @@ import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
+import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
 import { useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
+import { BirthdayContactLink } from './BirthdayContactLink'
 import { RecurrencePicker } from './RecurrencePicker'
 import { RecurrenceScopeDialog, type RecurrenceScope } from './RecurrenceScopeDialog'
 import type { CalendarEvent, DateFormat, VAlarm } from '@silentsuite/core'
@@ -457,7 +459,7 @@ export function EventDialog({
   }, [dateFormat])
 
   // Calendar selection
-  const listedCalendars = useCalendarListStore((s) => s.calendars)
+  const listedCalendars = useShownCalendars()
   // Only ordinary calendars can be chosen (or defaulted to) for a user event.
   const calendarLists = useMemo(
     () => listedCalendars.filter((calendar) => !managedCalendarIds.includes(calendar.id)),
@@ -1000,7 +1002,7 @@ export function EventDialog({
 
   const canSave = title.trim().length > 0 && !startDateError && !endDateError
   const datePlaceholder = dateFormatExample(dateFormat)
-  const focusRing = 'focus:outline-none focus:ring-2 focus:ring-emerald-500/80 focus:ring-offset-2 focus:ring-offset-[rgb(var(--background))]'
+  const focusRing = 'focus:outline-none focus:ring-2 focus:ring-emerald-500/[var(--accent-soft-alpha)] focus:ring-offset-2 focus:ring-offset-[rgb(var(--background))]'
   const fieldClass = `min-h-11 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3.5 py-2.5 text-sm text-[rgb(var(--foreground))] shadow-sm shadow-black/5 transition-colors placeholder:text-[rgb(var(--muted))] hover:border-emerald-500/40 focus:border-emerald-500 ${focusRing}`
   const compactFieldClass = `min-h-10 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 py-2 text-sm text-[rgb(var(--foreground))] shadow-sm shadow-black/5 transition-colors hover:border-emerald-500/40 focus:border-emerald-500 ${focusRing}`
   const disabledClass = !canWrite ? 'opacity-60 cursor-not-allowed' : ''
@@ -1079,9 +1081,10 @@ export function EventDialog({
           <div className="flex-1 overflow-y-auto overscroll-contain">
             <div className="flex flex-col gap-4 px-4 py-5 sm:px-6 sm:py-6">
               {isManagedEvent && (
-                <p className="rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-2 text-sm text-[rgb(var(--muted))]">
-                  This birthday comes from your contacts. Edit the contact to change it.
-                </p>
+                <div className="space-y-1 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-2 text-sm text-[rgb(var(--muted))]">
+                  <p>This birthday comes from your contacts. Edit the contact to change it.</p>
+                  <BirthdayContactLink eventUid={event?.uid ?? ''} />
+                </div>
               )}
               {/* Details */}
               <section className={`${sectionClass} space-y-4`}>

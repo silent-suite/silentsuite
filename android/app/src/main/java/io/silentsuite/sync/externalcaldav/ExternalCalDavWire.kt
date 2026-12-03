@@ -131,7 +131,7 @@ internal object ExternalCalDavWire {
     }
 
     /** A fold can split a UTF-8 character, so remove folds at the byte boundary. */
-    private fun decodeUnfoldedCalendar(bytes: ByteArray): String {
+    internal fun calendarText(bytes: ByteArray): String {
         var unfolded: ByteArray? = null
         var start = 0
         var length = 0
@@ -152,7 +152,7 @@ internal object ExternalCalDavWire {
     /** Check component framing while keeping the original octets for the fidelity parser. */
     private fun calendarEnvelope(bytes: ByteArray, createUid: String? = null) {
         val root = if (createUid == null) "VCALENDAR" else "VEVENT"
-        val lines = decodeUnfoldedCalendar(bytes).replace("\r\n", "\n").removeSuffix("\n").splitToSequence('\n')
+        val lines = calendarText(bytes).replace("\r\n", "\n").removeSuffix("\n").splitToSequence('\n')
         val stack = mutableListOf<String>()
         val createFields = mutableSetOf<String>()
         var events = 0
@@ -269,7 +269,8 @@ internal object ExternalCalDavWire {
         }
     }
 
-    fun decodeReplicaRecord(replica: ReplicaHeader, uid: String, raw: ByteArray): Record? {
+    fun decodeReplicaRecord(replica: ReplicaHeader, uid: String, raw: ByteArray,
+        malformedCalendar: ((Map<String, Any?>) -> Unit)? = null): Record? {
         if (!uidPattern.matches(uid) || raw.size !in 5..(4 + MAX_HEADER + MAX_RESOURCE)) return null
         return rejectMalformed {
             val headerLength = ByteBuffer.wrap(raw).int
@@ -289,7 +290,10 @@ internal object ExternalCalDavWire {
                     "pending" -> wireRequire(meta["providerVersion"] == null && bytes.isEmpty())
                     "live", "deleted" -> {
                         wireRequire(matches(meta["providerVersion"], uuidPattern))
-                        calendarEnvelope(bytes)
+                        if (rejectMalformed { calendarEnvelope(bytes); true } != true) {
+                            malformedCalendar?.invoke(meta)
+                            return@rejectMalformed null
+                        }
                     }
                     else -> throw IllegalArgumentException()
                 }
@@ -319,9 +323,10 @@ internal object ExternalCalDavWire {
         return decodeReplicaHeader(COLLECTION_TYPE, collection.content)
     }
 
-    fun readReplicaRecord(replica: ReplicaHeader, item: Item): Record? {
+    fun readReplicaRecord(replica: ReplicaHeader, item: Item,
+        malformedCalendar: ((Map<String, Any?>) -> Unit)? = null): Record? {
         if (item.isDeleted) return null
-        return decodeReplicaRecord(replica, item.uid, item.content)
+        return decodeReplicaRecord(replica, item.uid, item.content, malformedCalendar)
     }
 
     fun isListedEvent(record: Record?, currentEpoch: Int): Boolean =

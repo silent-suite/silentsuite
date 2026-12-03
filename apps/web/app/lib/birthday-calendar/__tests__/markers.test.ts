@@ -8,6 +8,7 @@ import {
   selectManagedBirthdayCalendarIds,
   publishBirthdayQualifying,
   selectQualifyingBirthdayCalendarIds,
+  selectRetiredBirthdayCalendarIds,
   useBirthdayMarkerStore,
   type MarkedCollection,
   type QualifyingInventory,
@@ -35,6 +36,27 @@ describe('Birthdays marker projection (#738)', () => {
     ])
     expect(useBirthdayMarkerStore.getState().snapshot).toMatchObject({ epoch: 1, fingerprint: 'fp-a', activeIds: ['cal-a', 'cal-z'] })
     expect(selectManagedBirthdayCalendarIds(useBirthdayMarkerStore.getState().snapshot, 1, 'fp-a')).toEqual(['cal-a', 'cal-z'])
+  })
+
+  it('records readable retired markers as hidden; unreadable content, no marker or a "Birthdays" name stay shown', async () => {
+    await projectBirthdayMarkers(scope(1, 'fp-a'), [
+      marked('cal-r2', birthdayMarkerContent('retired')),
+      marked('cal-active', birthdayMarkerContent('active')),
+      marked('cal-r1', birthdayMarkerContent('retired')),
+      marked('cal-unreadable', new Error('decrypt failed')),
+      marked('Birthdays', ''),
+      { uid: 'cal-no-content' },
+    ])
+    const snapshot = useBirthdayMarkerStore.getState().snapshot
+    expect(selectRetiredBirthdayCalendarIds(snapshot, 1, 'fp-a')).toEqual(['cal-r1', 'cal-r2'])
+    expect(selectRetiredBirthdayCalendarIds(snapshot, 1, 'fp-b')).toBe(NO_BIRTHDAY_CALENDARS)
+    expect(selectRetiredBirthdayCalendarIds(snapshot, 2, 'fp-a')).toBe(NO_BIRTHDAY_CALENDARS)
+
+    // A calendar turned off later is published as retired on the next projection.
+    await projectBirthdayMarkers(scope(1, 'fp-a'), [marked('cal-active', birthdayMarkerContent('retired')), marked('cal-r1', birthdayMarkerContent('retired'))])
+    const next = useBirthdayMarkerStore.getState().snapshot
+    expect(next?.activeIds).toEqual([])
+    expect(selectRetiredBirthdayCalendarIds(next, 1, 'fp-a')).toEqual(['cal-active', 'cal-r1'])
   })
 
   describe('qualifying consent (verified single-member Admin), separate from managed read-only identity', () => {

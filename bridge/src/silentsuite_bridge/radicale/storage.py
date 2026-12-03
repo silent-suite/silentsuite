@@ -32,7 +32,7 @@ from radicale.storage import (
     ComponentNotFoundError,
 )
 
-from .. import config, external_dav
+from .. import birthdays, config, external_dav
 from ..local_cache import (
     DoesNotExist,
     dav_collection_state_hash,
@@ -811,6 +811,17 @@ class CollectionDeleteNotAllowed(PermissionError):
     """A DAV client asked to delete a whole collection this account does not administer."""
 
 
+_GENERATED_ONLY_TOKEN_MARK = "birthdays-generated."
+
+
+def _is_generated_item(item):
+    """Whether a cached item is a generated birthday; an item that cannot be read is not."""
+    try:
+        return birthdays.is_generated_birthday_item(item.item.content)
+    except Exception:  # noqa: BLE001 - left out of an active Birthdays calendar's listing
+        return False
+
+
 class Collection(BaseCollection):
     """Radicale collection backed by an Etebase collection via local cache."""
 
@@ -821,6 +832,11 @@ class Collection(BaseCollection):
         attributes = _get_attributes_from_path(path)
         self.etesync = self._storage.etesync
         self.external = None
+        # An active Birthdays calendar presents generated birthdays only; any other item it
+        # still stores keeps its bytes but is left out of every DAV read. A retired one
+        # (Birthdays turned off) is absent for DAV reads; its stored bytes stay untouched.
+        self.generated_only = False
+        self.hidden = False
         if len(attributes) == 2:
             self.is_fake = False
             self.uid = resolve_dav_collection_uid(config.dav_account(attributes[0]), attributes[-1])
@@ -834,6 +850,14 @@ class Collection(BaseCollection):
             if col_type in ("etebase.vevent", config.EXTERNAL_CALENDAR_TYPE):
                 self.meta_mappings = MetaMappingCalendar()
                 self.content_suffix = ".ics"
+                self.generated_only = (
+                    col_type == "etebase.vevent"
+                    and birthdays.is_managed_collection(getattr(self.collection, "col", None))
+                )
+                self.hidden = (
+                    col_type == "etebase.vevent"
+                    and birthdays.is_retired_birthdays_collection(getattr(self.collection, "col", None))
+                )
             elif col_type == "etebase.vtodo":
                 self.meta_mappings = MetaMappingTaskList()
                 self.content_suffix = ".ics"
@@ -933,11 +957,20 @@ class Collection(BaseCollection):
                     "CacheSyncTokenIntegrityError"
                 ) from None
         self._prune_sync_history()
+        # Tokens for an active Birthdays calendar's generated-only view carry their own form,
+        # so a token issued for the unfiltered view (before that filter existed) is unknown
+        # and the client resyncs fully, dropping items the view no longer shows. The stored
+        # token value never contains ".", so neither form can match the other.
+        if self.generated_only:
+            token_prefix += _GENERATED_ONLY_TOKEN_MARK
         token = token_prefix + current_token_row.token
 
         if not old_token:
             return token, initial_hrefs
         if not old_token.startswith(token_prefix):
+            if self.generated_only:
+                logger.info("DAV sync token unknown; client must full-resync")
+                raise ValueError("unknown sync token")
             raise ValueError("invalid sync token")
         old_token_value = old_token[len(token_prefix):]
         token_row = DavSyncToken.get_or_none(
@@ -990,6 +1023,22 @@ class Collection(BaseCollection):
 
     def _sanitize_href_mappings(self):
         cache_col = self.collection.cache_col
+        # Both callers hold an IMMEDIATE transaction. A safe, unique mapping
+        # already satisfies ensure_dav_href, including for retained tombstones.
+        mapped_hrefs = (
+            HrefMapper.select(HrefMapper.href)
+            .join(ItemEntity)
+            .where(ItemEntity.collection == cache_col)
+            .tuples()
+        )
+        seen = set()
+        for (href,) in mapped_hrefs.iterator():
+            if not is_safe_dav_href(href) or href in seen:
+                break
+            seen.add(href)
+        else:
+            return
+
         replaced = False
         for cache_item in cache_col.items:
             mapper = HrefMapper.get_or_none(HrefMapper.content == cache_item)
@@ -1072,6 +1121,8 @@ class Collection(BaseCollection):
             yield from self.external.list_hrefs()
             return
         for item in self.collection.list():
+            if self.generated_only and not _is_generated_item(item):
+                continue
             remote_identity = item.cache_item.remote_uid or str(item.item.uid)
             href = item.meta.get("dav_href")
             if not is_safe_dav_href(href):
@@ -1147,6 +1198,8 @@ class Collection(BaseCollection):
 
         # Reading decrypts the item: backend and decryption failures propagate.
         stored_content = etesync_item.content
+        if self.generated_only and not birthdays.is_generated_birthday_item(stored_content):
+            return None
         try:
             item = vobject.readOne(stored_content)
 
@@ -1495,6 +1548,8 @@ class Storage(BaseStorage):
                 item = attributes.pop()
                 path = "/".join(attributes)
                 collection = Collection(self, path)
+                if collection.hidden:
+                    return
                 result = collection._get(item)
                 if result is not None:
                     yield result
@@ -1504,6 +1559,10 @@ class Storage(BaseStorage):
         except (pw.OperationalError, external_dav.DavResult):
             raise
         except Exception:
+            return
+
+        # A turned-off Birthdays calendar answers like a calendar that does not exist.
+        if collection.hidden:
             return
 
         yield collection
@@ -1517,6 +1576,9 @@ class Storage(BaseStorage):
         elif len(attributes) == 1:
             for journal in self.etesync.list():
                 if journal.col_type not in config.DAV_DISCOVERY_TYPES:
+                    continue
+                # A turned-off Birthdays calendar is not listed (and its own URL answers 404).
+                if birthdays.is_retired_birthdays_collection(journal.col):
                     continue
                 try:
                     child_path = dav_collection_path(config.dav_account(attributes[0]), journal.uid)

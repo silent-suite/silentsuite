@@ -78,8 +78,9 @@ object BirthdayReconciler {
      * - the source (C2): every listed address book at any access level, every item fully paged.
      * A listing that does not finish, or content that cannot be decrypted or is not UTF-8, ends the
      * pass with [RunStatus.SKIPPED] and nothing written: it is never evidence that something is gone.
-     * Without an active or a writable retired calendar the pass is [RunStatus.SKIPPED]; a calendar is
-     * never created or adopted by its name.
+     * This is the passive run (after a sync or refresh): without a qualifying active calendar in this
+     * fresh read it is [RunStatus.SKIPPED] "no-active-calendar" with nothing written, retired calendars
+     * included (C4). A calendar is never created or adopted by its name.
      *
      * Then, in this order:
      * - F2/F4: each other active calendar is retired with a conditional calendar update
@@ -121,10 +122,19 @@ object BirthdayReconciler {
      * checks bound what a run sends after it is told to stop; they are no cancellation or atomicity
      * guarantee.
      */
-    fun reconcile(etebase: com.etebase.client.Account, username: String, mayContinue: () -> Boolean = { true }): RunResult {
+    fun reconcile(etebase: com.etebase.client.Account, username: String, mayContinue: () -> Boolean = { true }): RunResult =
+        reconcileRun(etebase, username, mayContinue, passive = true)
+
+    /**
+     * [reconcile]'s run. A [passive] run writes nothing without a qualifying active calendar; the turn-on's own
+     * fill ([enable]) keeps its existing rule, under which a pass with only writable retired calendars still
+     * removes their generated items.
+     */
+    private fun reconcileRun(etebase: com.etebase.client.Account, username: String, mayContinue: () -> Boolean,
+        passive: Boolean): RunResult {
         val written = LinkedHashSet<String>()
         return try {
-            passes(etebase.collectionManager, username, written, mayContinue)
+            passes(etebase.collectionManager, username, written, mayContinue, passive)
         } catch (e: Stopped) {
             Logger.log.info("Birthdays reconcile stopped at a request boundary")
             RunResult(RunStatus.PENDING, written.sorted(), "stopped")
@@ -142,8 +152,8 @@ object BirthdayReconciler {
      * inventory and the C3 qualification are read fresh and completely, exactly as a reconcile pass reads
      * them. Only when no calendar qualifies is ONE new calendar created: named "Birthdays", its content the
      * active marker. An ordinary calendar of that name, a received one, or an active one without Admin
-     * access or with another member is never adopted. The calendar is then filled by [reconcile], whose
-     * pass verifies its membership before any write. An unreadable calendar or an incomplete listing ends
+     * access or with another member is never adopted. The calendar is then filled by a [reconcile] run
+     * (without its passive rule), whose pass verifies its membership before any write. An unreadable calendar or an incomplete listing ends
      * the run with nothing created. A create whose outcome is unknown ends it [RunStatus.PENDING]
      * "create-outcome-unknown", recorded in [RunResult.written], and is not sent again in this run.
      * [mayContinue] is asked as in [reconcile], and before the create. Never throws.
@@ -172,7 +182,7 @@ object BirthdayReconciler {
             RunResult(RunStatus.DONE, written.sorted())
         }
         if (prepared.status != RunStatus.DONE) return prepared
-        val filled = reconcile(etebase, username, mayContinue)
+        val filled = reconcileRun(etebase, username, mayContinue, passive = false)
         return RunResult(filled.status, (written + filled.written).sorted(), filled.reason)
     }
 
@@ -207,6 +217,24 @@ object BirthdayReconciler {
             for ((calendar, items) in leftovers) commitFenced(colMgr.getItemManager(calendar), calendar, items, written, mayContinue)
             RunResult(RunStatus.DONE, written.sorted())
         }
+    }
+
+    /**
+     * The read-only state check for the Settings switch, for the account [etebase], signed in as the SDK user
+     * [username]: true when a calendar qualifies under C3 now (the active marker, Admin, a complete member list
+     * that is exactly [username]), false when none does. The collection inventory and the member lists are read
+     * fresh and completely, exactly as [enable] and [disable] read them. Null (unknown) when a listing does not
+     * finish, a calendar cannot be read, [mayContinue] answers false before a request, or anything fails. Sends
+     * no write. Never throws.
+     */
+    fun state(etebase: com.etebase.client.Account, username: String, mayContinue: () -> Boolean = { true }): Boolean? = try {
+        if (!mayContinue()) throw Stopped()
+        val colMgr = etebase.collectionManager
+        val inventory = readInventory(colMgr, mayContinue)
+        destinations(colMgr, inventory.calendars, username, mayContinue).first.isNotEmpty()
+    } catch (e: Exception) {
+        Logger.log.info("Birthdays state not known (${e.javaClass.simpleName})")
+        null
     }
 
     /** How a turn-on or turn-off step ends, as [reconcile] ends its runs; a conflict is left for a later run. */
@@ -272,11 +300,11 @@ object BirthdayReconciler {
      * atomicity is claimed: a later change is left to the next trigger.
      */
     private fun passes(colMgr: CollectionManager, username: String, written: MutableSet<String>,
-        mayContinue: () -> Boolean): RunResult {
+        mayContinue: () -> Boolean, passive: Boolean): RunResult {
         var reruns = 0
         while (true) {
             val (result, source) = try {
-                pass(colMgr, username, written, mayContinue)
+                pass(colMgr, username, written, mayContinue, passive)
             } catch (e: Conflict) {
                 // The server rejected a fenced write: a calendar changed after this pass read it.
                 // Nothing of the old pass is reused or resent; a fresh full pass reads and plans again
@@ -300,7 +328,7 @@ object BirthdayReconciler {
     }
 
     private fun pass(colMgr: CollectionManager, username: String, written: MutableSet<String>,
-        mayContinue: () -> Boolean): Pair<RunResult, SourceRead> {
+        mayContinue: () -> Boolean, passive: Boolean): Pair<RunResult, SourceRead> {
         // C1: before the pass sends anything, reruns included.
         if (!mayContinue()) throw Stopped()
         val inventory = readInventory(colMgr, mayContinue)
@@ -309,7 +337,9 @@ object BirthdayReconciler {
 
         // C3 for the active destinations and F3 for repair, read as [destinations] reads them.
         val (active, retired) = destinations(colMgr, calendars, username, mayContinue)
-        if (active.isEmpty() && retired.isEmpty()) throw Stop(RunStatus.SKIPPED, "no-active-calendar")
+        // C4: a passive pass writes only with a qualifying active calendar in this fresh read; without one it
+        // writes nothing at all, not even the cleanup of retired calendars.
+        if (active.isEmpty() && (passive || retired.isEmpty())) throw Stop(RunStatus.SKIPPED, "no-active-calendar")
         // F4: the active calendar with the smallest uid stays canonical; the others are retired.
         active.sortBy { it.uid }
         val canonical = active.firstOrNull()
@@ -392,7 +422,7 @@ object BirthdayReconciler {
             commitFenced(colMgr.getItemManager(calendar), calendar, deletes, written, mayContinue)
         }
         if (canonical == null || itemMgr == null) {
-            // No active calendar: repair only, and nothing is generated anywhere.
+            // No active calendar (only in the turn-on's fill): repair only, and nothing is generated anywhere.
             return (if (written.isEmpty()) RunResult(RunStatus.SKIPPED, emptyList(), "no-active-calendar")
             else RunResult(RunStatus.DONE, written.sorted())) to source
         }

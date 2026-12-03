@@ -18,9 +18,10 @@ import android.provider.CalendarContract
 import android.provider.CalendarContract.*
 import at.bitfire.ical4android.*
 import com.etebase.client.CollectionAccessLevel
-import com.etebase.client.exceptions.EtebaseException
 import io.silentsuite.sync.CachedCollection
+import io.silentsuite.sync.Constants
 import io.silentsuite.sync.birthdays.BirthdayCalendar
+import io.silentsuite.sync.birthdays.BirthdayCollections
 import io.silentsuite.sync.log.Logger
 
 import io.silentsuite.sync.resource.LocalEvent.Companion.COLUMN_UID
@@ -33,6 +34,19 @@ class LocalCalendar private constructor(
         provider: ContentProviderClient,
         id: Long
 ): AndroidCalendar<LocalEvent>(account, provider, LocalEvent.Factory, id), LocalCollection<LocalEvent> {
+
+    var linked = false
+        private set
+
+    override fun populate(info: ContentValues) {
+        super.populate(info)
+        val marker = if (info.containsKey(Calendars.CAL_SYNC3)) info.getAsString(Calendars.CAL_SYNC3)
+            else provider.query(calendarSyncURI(), arrayOf(Calendars.CAL_SYNC3), null, null, null)?.use {
+                if (!it.moveToFirst()) throw CalendarStorageException("Calendar is no longer available")
+                it.getString(0)
+            }
+        linked = marker == io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE
+    }
 
     companion object {
         val defaultColor = -0x743cb6     // light green 500 - should be "8BC349"?
@@ -76,6 +90,12 @@ class LocalCalendar private constructor(
          */
         const val TIME_ZONE_REREAD = "system-zone-rules-1"
 
+        /**
+         * The VISIBLE value a retired Birthdays calendar had before it was hidden here
+         * ([updateRetiredVisibility]); null while it is not hidden by this app.
+         */
+        val COLUMN_HIDDEN_VISIBLE = Calendars.CAL_SYNC5
+
         fun create(account: Account, provider: ContentProviderClient, cachedCollection: CachedCollection): Uri {
             val values = valuesFromCachedCollection(cachedCollection, true)
 
@@ -104,7 +124,13 @@ class LocalCalendar private constructor(
             if (withColor)
                 values.put(Calendars.CALENDAR_COLOR, parseColorOrNull(meta.color) ?: defaultColor)
 
-            putAccessLevel(values, col.accessLevel, cachedBirthdaysActive(cachedCollection))
+            if (cachedCollection.collectionType == io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE) {
+                values.put(Calendars.CAL_SYNC3, cachedCollection.collectionType)
+                values.put(Calendars.IS_PRIMARY, 0)
+                values.put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_READ)
+                values.put(Calendars.CAN_MODIFY_TIME_ZONE, 0)
+                values.put(Calendars.CAN_ORGANIZER_RESPOND, 0)
+            } else putAccessLevel(values, col.accessLevel, cachedMarker(cachedCollection) != null)
 
             values.put(Calendars.ALLOWED_REMINDERS, Reminders.METHOD_ALERT)
             values.put(Calendars.ALLOWED_AVAILABILITY, StringUtils.join(intArrayOf(Reminders.AVAILABILITY_TENTATIVE, Reminders.AVAILABILITY_FREE, Reminders.AVAILABILITY_BUSY), ","))
@@ -113,12 +139,12 @@ class LocalCalendar private constructor(
         }
 
         /**
-         * Read-only for a read-only collection and for the active Birthdays calendar, whose events
-         * are generated from contacts: calendar apps then offer no edits, and the calendar sync
-         * restores any change made anyway instead of uploading it.
+         * Read-only for a read-only collection and for a Birthdays calendar, whose events are
+         * generated from contacts: calendar apps then offer no edits. The calendar sync restores any
+         * change made anyway to the active one instead of uploading it, and never syncs a retired one.
          */
-        private fun putAccessLevel(values: ContentValues, collectionAccess: CollectionAccessLevel, birthdaysActive: Boolean) {
-            if (collectionAccess == CollectionAccessLevel.ReadOnly || birthdaysActive)
+        private fun putAccessLevel(values: ContentValues, collectionAccess: CollectionAccessLevel, birthdays: Boolean) {
+            if (collectionAccess == CollectionAccessLevel.ReadOnly || birthdays)
                 values.put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_READ)
             else {
                 values.put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_OWNER)
@@ -128,31 +154,31 @@ class LocalCalendar private constructor(
         }
 
         /**
-         * Whether the cached collection's own content is the active Birthdays marker. Content the
-         * cache does not hold reads as not active here; the calendar sync reads the marker afresh
-         * before it pushes anything and corrects the access level ([updateAccessLevel]).
+         * The Birthdays marker of the cached collection's own content. Content the cache does not
+         * hold reads as no marker here; the calendar sync reads the marker afresh before it pushes
+         * anything and corrects the access level ([updateAccessLevel]).
          */
-        private fun cachedBirthdaysActive(cachedCollection: CachedCollection): Boolean = try {
-            BirthdayCalendar.markerState(cachedCollection.col.content) == BirthdayCalendar.MarkerState.ACTIVE
-        } catch (e: EtebaseException) {
-            false
-        }
+        internal fun cachedMarker(cachedCollection: CachedCollection): BirthdayCalendar.MarkerState? =
+            BirthdayCollections.marker(cachedCollection.col)
     }
 
     override val url: String?
         get() = name
 
-    fun update(cachedCollection: CachedCollection, updateColor: Boolean) =
-            update(valuesFromCachedCollection(cachedCollection, updateColor))
+    fun update(cachedCollection: CachedCollection, updateColor: Boolean) {
+        update(valuesFromCachedCollection(cachedCollection, updateColor))
+        if (cachedCollection.collectionType == Constants.ETEBASE_TYPE_CALENDAR)
+            updateRetiredVisibility(cachedMarker(cachedCollection) == BirthdayCalendar.MarkerState.RETIRED)
+    }
 
     /**
      * Brings the provider's access level in line with the collection's access and whether it is
-     * the active Birthdays calendar, as read by the calendar sync. Writes only on a change.
+     * a Birthdays calendar (active or retired), as read by the calendar sync. Writes only on a change.
      */
     @Throws(CalendarStorageException::class)
-    fun updateAccessLevel(collectionAccess: CollectionAccessLevel, birthdaysActive: Boolean) {
+    fun updateAccessLevel(collectionAccess: CollectionAccessLevel, birthdays: Boolean) {
         val values = ContentValues()
-        putAccessLevel(values, collectionAccess, birthdaysActive)
+        putAccessLevel(values, collectionAccess, birthdays)
         val current = try {
             provider.query(syncAdapterURI(ContentUris.withAppendedId(Calendars.CONTENT_URI, id)),
                     arrayOf(Calendars.CALENDAR_ACCESS_LEVEL), null, null, null)?.use { cursor ->
@@ -162,6 +188,38 @@ class LocalCalendar private constructor(
             throw CalendarStorageException("Couldn't read the calendar's access level", e)
         }
         if (current != values.getAsInteger(Calendars.CALENDAR_ACCESS_LEVEL))
+            update(values)
+    }
+
+    /**
+     * A retired Birthdays calendar is hidden in calendar apps: VISIBLE becomes 0 and the value it
+     * had is kept in [COLUMN_HIDDEN_VISIBLE]. Once the calendar no longer reads as retired, that
+     * value comes back, but only while the row still has the 0 written here, so a choice made in a
+     * calendar app since is kept. Nothing else of the calendar or its events changes. Writes only on
+     * a change.
+     */
+    @Throws(CalendarStorageException::class)
+    fun updateRetiredVisibility(retired: Boolean) {
+        val (visible, recorded) = try {
+            provider.query(calendarSyncURI(), arrayOf(Calendars.VISIBLE, COLUMN_HIDDEN_VISIBLE), null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return
+                (if (cursor.isNull(0)) null else cursor.getInt(0)) to cursor.getString(1)
+            } ?: return
+        } catch (e: RemoteException) {
+            throw CalendarStorageException("Couldn't read the calendar's visibility", e)
+        }
+        val values = ContentValues()
+        if (retired) {
+            if (recorded == null)
+                values.put(COLUMN_HIDDEN_VISIBLE, (visible ?: 1).toString())
+            if (visible != 0)
+                values.put(Calendars.VISIBLE, 0)
+        } else if (recorded != null) {
+            if (visible == 0)
+                values.put(Calendars.VISIBLE, recorded.toIntOrNull() ?: 1)
+            values.putNull(COLUMN_HIDDEN_VISIBLE)
+        }
+        if (values.size() > 0)
             update(values)
     }
 
@@ -176,13 +234,80 @@ class LocalCalendar private constructor(
         update(ContentValues(1).apply { put(COLUMN_TIME_ZONE_REREAD, TIME_ZONE_REREAD) })
     }
 
+    /** Replacing a complete series is one provider transaction. A concurrent edit aborts it. */
+    internal fun replaceLinkedIfClean(row: LocalEvent?, replacement: LocalEvent?, allowDeleted: Boolean = false,
+        retiredSource: String? = null, retiredDeleted: List<Long> = emptyList()) {
+        require(linked || (retiredSource != null && row != null && replacement == null))
+        val batch = BatchOperation(provider, atomic = true)
+        val events = eventsSyncURI()
+        if (row != null) {
+            val rowId = requireNotNull(row.id).toString()
+            val args = arrayOf(id.toString(), rowId, rowId)
+            val series = "${Events.CALENDAR_ID}=? AND (${Events._ID}=? OR ${Events.ORIGINAL_ID}=?)"
+            val changed = if (allowDeleted) "${Events.DIRTY}!=0" else "(${Events.DIRTY}!=0 OR ${Events.DELETED}!=0)"
+            batch.enqueue(BatchOperation.CpoBuilder.newAssert(events, 0).withSelection("$series AND $changed", args))
+            batch.enqueue(BatchOperation.CpoBuilder.newAssert(events, 1).withSelection(
+                "${Events.CALENDAR_ID}=? AND ${Events._ID}=?", arrayOf(id.toString(), rowId)))
+            if (retiredSource != null) {
+                assertRetiringMaster(batch, rowId, retiredSource)
+                batch.enqueue(BatchOperation.CpoBuilder.newAssert(events, retiredDeleted.size)
+                    .withSelection("$series AND ${Events.DELETED}!=0", args))
+                if (retiredDeleted.isNotEmpty())
+                    batch.enqueue(BatchOperation.CpoBuilder.newAssert(events, retiredDeleted.size).withSelection(
+                        "$series AND ${Events.DELETED}!=0 AND ${Events._ID} IN (${retiredDeleted.joinToString(",")})", args))
+            }
+            batch.enqueue(BatchOperation.CpoBuilder.newDelete(events).withSelection(series, args))
+        }
+        replacement?.let {
+            batch.enqueue(BatchOperation.CpoBuilder.newAssert(events, 0).withSelection(
+                "${Events.CALENDAR_ID}=? AND ${Events._SYNC_ID}=?", arrayOf(id.toString(), requireNotNull(it.fileName))))
+            it.addOrUpdateRows(batch)
+        }
+        batch.commit()
+    }
+
+    internal fun claimLinkedChanges(master: Long, retiredSource: String? = null) {
+        require(linked || retiredSource != null)
+        val series = "${Events.CALENDAR_ID}=? AND (${Events._ID}=? OR ${Events.ORIGINAL_ID}=?) AND ${Events.DIRTY}!=0"
+        val args = arrayOf(id.toString(), master.toString(), master.toString())
+        if (retiredSource == null) {
+            provider.update(eventsSyncURI(), ContentValues().apply { put(Events.DIRTY, 0) }, series, args)
+        } else {
+            val batch = BatchOperation(provider, atomic = true)
+            assertRetiringMaster(batch, master.toString(), retiredSource)
+            batch.enqueue(BatchOperation.CpoBuilder.newUpdate(eventsSyncURI()).withValue(Events.DIRTY, 0).withSelection(series, args))
+            batch.commit()
+        }
+    }
+
+    private fun assertRetiringMaster(batch: BatchOperation, row: String, source: String) {
+        val origin = if (linked && name == source) "($nativeOrigin OR ${LocalEvent.COLUMN_LINKED_ORIGIN}=?)"
+            else "${LocalEvent.COLUMN_LINKED_ORIGIN}=?"
+        batch.enqueue(BatchOperation.CpoBuilder.newAssert(eventsSyncURI(), 1).withSelection(
+            "${Events._ID}=? AND ${Events.CALENDAR_ID}=? AND $origin", arrayOf(row, id.toString(), "linked-v1:$source")))
+    }
+
+    // Some calendar apps move an existing row across calendars in place. Its replica marker
+    // survives that move. An ordinary calendar must never serialize it into an unrelated item.
+    private val nativeOrigin get() = "(${LocalEvent.COLUMN_LINKED_ORIGIN} IS NULL OR ${LocalEvent.COLUMN_LINKED_ORIGIN} NOT LIKE 'linked-v1:%')"
+
+    // A row moved in place still carries its source collection's marker. Its new
+    // calendar does not own it, even when the destination is another linked calendar.
+    internal fun linkedMasters() = queryEvents(
+        "${Events.ORIGINAL_ID} IS NULL AND ($nativeOrigin OR ${LocalEvent.COLUMN_LINKED_ORIGIN}=?)",
+        arrayOf("linked-v1:$name"))
+
+    internal fun hasMovedLinkedRows(): Boolean = provider.query(eventsSyncURI(), arrayOf(Events._ID),
+        "${LocalEvent.COLUMN_LINKED_ORIGIN}=? AND ${Events.CALENDAR_ID}!=? AND ${Events.DELETED}=0 AND ${Events.ORIGINAL_ID} IS NULL",
+        arrayOf("linked-v1:$name", id.toString()), null)?.use { it.moveToFirst() } == true
+
     override fun findDeleted() =
-            queryEvents("${Events.DELETED}!=0 AND ${Events.ORIGINAL_ID} IS NULL", null)
+            queryEvents("$nativeOrigin AND ${Events.DELETED}!=0 AND ${Events.ORIGINAL_ID} IS NULL", null)
 
     override fun findDirty(limit: Int?): List<LocalEvent> {
         val sortOrder = if (limit != null) "${Events._ID} ASC LIMIT $limit" else null
         return queryEvents(
-            "${pendingUpload(Events.DIRTY, LocalEvent.COLUMN_UPLOAD)} AND ${Events.DELETED}=0 AND ${Events.ORIGINAL_ID} IS NULL",
+            "$nativeOrigin AND ${pendingUpload(Events.DIRTY, LocalEvent.COLUMN_UPLOAD)} AND ${Events.DELETED}=0 AND ${Events.ORIGINAL_ID} IS NULL",
             arrayOf(UPLOAD_MARKER_PATTERN), sortOrder,
         )
     }
@@ -195,7 +320,7 @@ class LocalCalendar private constructor(
             ?: throw CalendarStorageException("Couldn't read pending calendar changes")
 
     override fun findWithoutFileName(): List<LocalEvent>
-            = queryEvents(Events._SYNC_ID + " IS NULL AND " + Events.ORIGINAL_ID + " IS NULL", null)
+            = queryEvents("$nativeOrigin AND " + Events._SYNC_ID + " IS NULL AND " + Events.ORIGINAL_ID + " IS NULL", null)
 
     override fun findAll(): List<LocalEvent>
             = queryEvents(null, null)
@@ -203,9 +328,42 @@ class LocalCalendar private constructor(
     override fun findByUid(uid: String): LocalEvent?
         = queryEvents(COLUMN_UID + " =? ", arrayOf(uid)).firstOrNull()
 
-    override fun findByFilename(filename: String): LocalEvent?
-        = queryEvents(Events._SYNC_ID + " =? ", arrayOf(filename)).firstOrNull()
+    override fun findByFilename(filename: String): LocalEvent? {
+        val own = if (linked) "($nativeOrigin OR ${LocalEvent.COLUMN_LINKED_ORIGIN}=?)" else nativeOrigin
+        val args = if (linked) arrayOf(filename, "linked-v1:$name") else arrayOf(filename)
+        return queryEvents("${Events._SYNC_ID}=? AND $own", args).firstOrNull()
+    }
 
+    /**
+     * Removes this calendar's events whose UID is not the generated birthday form, with their exception
+     * rows, for the active Birthdays calendar, which presents contact birthdays only. Its local changes
+     * are never uploaded and the server keeps every item, so nothing is lost. Returns how many were removed.
+     */
+    @Throws(CalendarStorageException::class)
+    fun removeNonGeneratedEvents(): Int {
+        val ids = try {
+            provider.query(syncAdapterURI(Events.CONTENT_URI), arrayOf(Events._ID, COLUMN_UID),
+                    "${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_ID} IS NULL", arrayOf(id.toString()), null)?.use { cursor ->
+                val found = mutableListOf<Long>()
+                while (cursor.moveToNext())
+                    if (!BirthdayCalendar.isGeneratedUid(cursor.getString(1)))
+                        found += cursor.getLong(0)
+                found
+            } ?: throw CalendarStorageException("Couldn't read the calendar's events")
+        } catch (e: RemoteException) {
+            throw CalendarStorageException("Couldn't read the calendar's events", e)
+        }
+        for (eventId in ids) {
+            val batch = BatchOperation(provider)
+            batch.enqueue(BatchOperation.CpoBuilder.newDelete(syncAdapterURI(Events.CONTENT_URI))
+                    .withSelection("${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_ID}=?", arrayOf(id.toString(), eventId.toString())))
+            batch.enqueue(BatchOperation.CpoBuilder.newDelete(syncAdapterURI(ContentUris.withAppendedId(Events.CONTENT_URI, eventId))))
+            batch.commit()
+        }
+        return ids.size
+    }
+
+    /** Only this calendar's exception rows: another calendar's, such as a retired one's, stay as they are. */
     fun processDirtyExceptions() {
         // process deleted exceptions
         Logger.log.info("Processing deleted exceptions")
@@ -213,7 +371,8 @@ class LocalCalendar private constructor(
             provider.query(
                     syncAdapterURI(Events.CONTENT_URI),
                     arrayOf(Events._ID, Events.ORIGINAL_ID, LocalEvent.COLUMN_SEQUENCE),
-                    Events.DELETED + "!=0 AND " + Events.ORIGINAL_ID + " IS NOT NULL", null, null)?.use { cursor ->
+                    "$nativeOrigin AND ${Events.CALENDAR_ID}=? AND ${Events.DELETED}!=0 AND ${Events.ORIGINAL_ID} IS NOT NULL",
+                    arrayOf(id.toString()), null)?.use { cursor ->
                 while (cursor.moveToNext()) {
                     Logger.log.fine("Found deleted exception, removing; then re-schuling original event")
                     val id = cursor.getLong(0)
@@ -250,7 +409,8 @@ class LocalCalendar private constructor(
             provider.query(
                     syncAdapterURI(Events.CONTENT_URI),
                     arrayOf(Events._ID, Events.ORIGINAL_ID, LocalEvent.COLUMN_SEQUENCE),
-                    Events.DIRTY + "!=0 AND " + Events.ORIGINAL_ID + " IS NOT NULL", null, null)?.use { cursor ->
+                    "$nativeOrigin AND ${Events.CALENDAR_ID}=? AND ${Events.DIRTY}!=0 AND ${Events.ORIGINAL_ID} IS NOT NULL",
+                    arrayOf(id.toString()), null)?.use { cursor ->
                 while (cursor.moveToNext()) {
                     Logger.log.fine("Found dirty exception, increasing SEQUENCE to re-schedule")
                     val id = cursor.getLong(0)

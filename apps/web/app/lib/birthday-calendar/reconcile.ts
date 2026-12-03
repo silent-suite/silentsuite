@@ -202,6 +202,11 @@ async function reconcileOnce(input: {
     return marker === 'retired' && (calendar.accessLevel === 'admin' || calendar.accessLevel === 'readWrite')
   })
 
+  // Writes need fresh consent: without an active calendar this account owns alone, the run
+  // ends here with no writes, including none to retired calendars. Only the explicit turn-off
+  // cleans retired calendars without one.
+  if (!destinations.some((calendar) => parseBirthdayMarker(calendar.content) === 'active')) return skipped('feature-off')
+
   const sourceTokens: BirthdaySourceTokens = { inventoryToken: inventory.inventoryToken, books: [] }
   const sourceBooks: Array<{ bookUid: string; complete: boolean; items: Array<{ itemUid: string; content: string | null }> }> = []
   for (const book of books) {

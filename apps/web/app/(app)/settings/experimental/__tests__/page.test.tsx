@@ -26,7 +26,7 @@ function renderSettings() {
 beforeEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
-  useExperimentalStore.setState({ hydrated: false, notesAccounts: [], birthdayAccounts: [], planningAccounts: [], planningDispositions: {}, planningDurations: {}, contactsMapModes: {} })
+  useExperimentalStore.setState({ hydrated: false, notesAccounts: [], planningAccounts: [], planningDispositions: {}, planningDurations: {}, contactsMapModes: {} })
   calls.reconcile.mockReset()
   useEtebaseStore.setState({ accountFingerprint: 'account-a', isInitialized: true, restoreBlocked: false, collections: { calendar: [], tasks: [], contacts: [], notes: [], preferences: [] }, domainLoadState: { calendar: 'loaded', tasks: 'loaded', contacts: 'loaded', notes: 'loaded', preferences: 'unknown' } })
   calls.canWrite.mockReturnValue(true)
@@ -119,44 +119,14 @@ describe('Experimental Notes opt-in', () => {
   })
 })
 
-describe('Experimental Birthdays calendar opt-in', () => {
-  const birthdaysSwitch = () => screen.getByRole('switch', { name: 'Birthdays calendar' })
-
-  it('is off by default; turning it on asks for a run, turning it off only stops future runs', () => {
-    renderSettings()
-    expect(birthdaysSwitch()).not.toBeChecked()
-    expect(screen.getByText(/Adds a Birthdays calendar made from your contacts/)).toBeInTheDocument()
-    fireEvent.click(birthdaysSwitch())
-    expect(birthdaysSwitch()).toBeChecked()
-    expect(useExperimentalStore.getState().birthdayAccounts).toEqual(['account-a'])
-    expect(calls.reconcile).toHaveBeenCalledTimes(1)
-    fireEvent.click(birthdaysSwitch())
-    expect(birthdaysSwitch()).not.toBeChecked()
-    expect(useExperimentalStore.getState().birthdayAccounts).toEqual([])
-    expect(calls.reconcile).toHaveBeenCalledTimes(1)
-    expect(useExperimentalStore.getState().notesAccounts).toEqual([])
-    expect(calls.create).not.toHaveBeenCalled()
-  })
-
-  it('restores per account and is unavailable without an account', () => {
+describe('Birthdays calendar is no longer experimental', () => {
+  it('shows no Birthdays switch or text and never asks for a run, even with the old flag stored', () => {
     localStorage.setItem('silentsuite-experimental-birthdays-v1', '["account-a"]')
     renderSettings()
-    expect(birthdaysSwitch()).toBeChecked()
-    expect(screen.getByRole('switch', { name: 'Enable Notes' })).not.toBeChecked()
-    act(() => { bumpAccountEpoch(); useEtebaseStore.setState({ accountFingerprint: null }) })
-    expect(birthdaysSwitch()).not.toBeChecked()
-    expect(birthdaysSwitch()).toBeDisabled()
-    act(() => useEtebaseStore.setState({ accountFingerprint: 'account-b' }))
-    expect(birthdaysSwitch()).not.toBeChecked()
-  })
-
-  it('reports storage failures without turning the experiment on', async () => {
-    renderSettings()
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked') })
-    fireEvent.click(birthdaysSwitch())
-    await screen.findByRole('alert')
-    expect(birthdaysSwitch()).not.toBeChecked()
+    expect(screen.queryByRole('switch', { name: /birthdays/i })).toBeNull()
+    expect(screen.queryByText(/birthdays/i)).toBeNull()
     expect(calls.reconcile).not.toHaveBeenCalled()
+    expect(localStorage.getItem('silentsuite-experimental-birthdays-v1')).toBe('["account-a"]')
   })
 })
 

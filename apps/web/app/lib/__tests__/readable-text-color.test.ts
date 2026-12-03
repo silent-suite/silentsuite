@@ -1,6 +1,5 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { resolveTokens } from '@/app/__tests__/theme-tokens'
 import { CHIP_SURFACES, contrastRatio, DARK_TEXT, LIGHT_TEXT, readableTextColor } from '../readable-text-color'
 
 /** Independent alpha blend of #rrggbbaa over an opaque #rrggbb, for checking the picks. */
@@ -64,11 +63,11 @@ describe('readableTextColor', () => {
 })
 
 function tokens(block: ':root' | '.dark'): Record<string, string> {
-  const css = readFileSync(join(process.cwd(), 'app/globals.css'), 'utf8')
-  const body = css.match(new RegExp(`^${block.replace('.', '\\.')} \\{([^}]*)\\}`, 'm'))?.[1] ?? ''
-  const entries = [...body.matchAll(/--([a-z-]+):\s*(\d+) (\d+) (\d+);/g)].map(
-    ([, name, r, g, b]) => [name!, `#${[r, g, b].map((v) => Number(v).toString(16).padStart(2, '0')).join('')}`],
-  )
+  const resolved = resolveTokens({ dark: block === '.dark' })
+  const entries = Object.entries(resolved).flatMap(([name, value]) => {
+    const rgb = /^(\d+) (\d+) (\d+)$/.exec(value)
+    return rgb ? [[name, `#${rgb.slice(1).map((v) => Number(v).toString(16).padStart(2, '0')).join('')}`]] : []
+  })
   return Object.fromEntries(entries)
 }
 

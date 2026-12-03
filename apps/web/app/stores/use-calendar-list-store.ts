@@ -10,6 +10,13 @@ export interface CalendarList {
   visible: boolean
   /** Etebase access: 0 read-only, 1 admin, 2 read/write. Missing fails closed. */
   accessLevel?: number
+  /**
+   * What this calendar's Birthdays marker read as when it was last listed: 'none' for an
+   * ordinary calendar, 'unknown' for a list saved before this was recorded. Kept with the
+   * saved list so a reload never paints a Birthdays calendar before its marker is read
+   * again. Missing means a calendar added in this tab (ordinary).
+   */
+  birthdayMarker?: 'none' | 'active' | 'retired' | 'unknown'
 }
 
 export const DEFAULT_CALENDAR_COLORS = [
@@ -112,6 +119,19 @@ export const useCalendarListStore = create<CalendarListState>()(
     }),
     {
       name: 'silentsuite-calendar-lists',
+      // Version 1 records each calendar's Birthdays marker. An older saved list could hold a
+      // Birthdays calendar turned off since: its calendars wait for the marker read.
+      version: 1,
+      migrate: (persisted, version) => {
+        const state = persisted as Partial<CalendarListState> | null
+        if (version >= 1 || !state || !Array.isArray(state.calendars)) return state as CalendarListState
+        return {
+          ...state,
+          calendars: state.calendars.map((calendar) => (
+            calendar.id === 'default' ? calendar : { ...calendar, birthdayMarker: 'unknown' as const }
+          )),
+        } as CalendarListState
+      },
       // Decrypted names stay in the tab when this device is not remembered.
       storage: createJSONStorage(() => tabScopedStateStorage),
     },

@@ -103,7 +103,7 @@ export default function ImportListSelector({
                   type="button"
                   onClick={() => setNewColor(color)}
                   className={`h-5 w-5 rounded-full transition-all ${
-                    newColor === color ? 'ring-2 ring-offset-1 ring-[rgb(var(--primary))]' : ''
+                    newColor === color ? 'ring-2 ring-offset-1 ring-[rgb(var(--accent-line-500))] dark:ring-[rgb(var(--accent-line-400))]' : ''
                   }`}
                   style={{ backgroundColor: color }}
                   aria-label={`Select color ${color}`}
