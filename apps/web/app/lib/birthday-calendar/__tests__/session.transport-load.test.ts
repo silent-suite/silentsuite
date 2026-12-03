@@ -13,7 +13,7 @@ vi.mock('../lifecycle', () => ({
 }))
 
 /**
- * Fresh modules for a signed-in, opted-in account, with the transport module held
+ * Fresh modules for a signed-in account with its own active Birthdays calendar, with the transport module held
  * unloaded until release(), so the account can change while a run waits for it.
  */
 async function sessionWithHeldTransport() {
@@ -30,12 +30,17 @@ async function sessionWithHeldTransport() {
   const { bumpAccountEpoch } = await import('@/app/lib/account-epoch')
   const { useAuthStore } = await import('@/app/stores/use-auth-store')
   const { useEtebaseStore } = await import('@/app/stores/use-etebase-store')
-  const { useExperimentalStore } = await import('@/app/stores/use-experimental-store')
   const { useSyncStore } = await import('@/app/stores/use-sync-store')
-  useEtebaseStore.setState({ account: { user: { username: 'me' } }, accountFingerprint: 'fp-1' } as never)
+  const { getAccountEpoch } = await import('@/app/lib/account-epoch')
+  const { useBirthdayMarkerStore } = await import('../markers')
+  useEtebaseStore.setState({
+    account: { user: { username: 'me' } },
+    accountFingerprint: 'fp-1',
+    collections: { ...useEtebaseStore.getInitialState().collections, calendar: [{ uid: 'bday-1', accessLevel: 1 }] },
+  } as never)
   useAuthStore.setState({ canWrite: () => true } as never)
   useSyncStore.setState({ isOnline: true } as never)
-  useExperimentalStore.setState({ hydrated: true, birthdayAccounts: ['fp-1'] })
+  useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-1', activeIds: ['bday-1'] } })
   return { session, bumpAccountEpoch, release }
 }
 

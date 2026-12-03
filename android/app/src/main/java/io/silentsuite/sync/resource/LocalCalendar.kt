@@ -18,9 +18,10 @@ import android.provider.CalendarContract
 import android.provider.CalendarContract.*
 import at.bitfire.ical4android.*
 import com.etebase.client.CollectionAccessLevel
-import com.etebase.client.exceptions.EtebaseException
 import io.silentsuite.sync.CachedCollection
+import io.silentsuite.sync.Constants
 import io.silentsuite.sync.birthdays.BirthdayCalendar
+import io.silentsuite.sync.birthdays.BirthdayCollections
 import io.silentsuite.sync.log.Logger
 
 import io.silentsuite.sync.resource.LocalEvent.Companion.COLUMN_UID
@@ -89,6 +90,12 @@ class LocalCalendar private constructor(
          */
         const val TIME_ZONE_REREAD = "system-zone-rules-1"
 
+        /**
+         * The VISIBLE value a retired Birthdays calendar had before it was hidden here
+         * ([updateRetiredVisibility]); null while it is not hidden by this app.
+         */
+        val COLUMN_HIDDEN_VISIBLE = Calendars.CAL_SYNC5
+
         fun create(account: Account, provider: ContentProviderClient, cachedCollection: CachedCollection): Uri {
             val values = valuesFromCachedCollection(cachedCollection, true)
 
@@ -123,7 +130,7 @@ class LocalCalendar private constructor(
                 values.put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_READ)
                 values.put(Calendars.CAN_MODIFY_TIME_ZONE, 0)
                 values.put(Calendars.CAN_ORGANIZER_RESPOND, 0)
-            } else putAccessLevel(values, col.accessLevel, cachedBirthdaysActive(cachedCollection))
+            } else putAccessLevel(values, col.accessLevel, cachedMarker(cachedCollection) != null)
 
             values.put(Calendars.ALLOWED_REMINDERS, Reminders.METHOD_ALERT)
             values.put(Calendars.ALLOWED_AVAILABILITY, StringUtils.join(intArrayOf(Reminders.AVAILABILITY_TENTATIVE, Reminders.AVAILABILITY_FREE, Reminders.AVAILABILITY_BUSY), ","))
@@ -132,12 +139,12 @@ class LocalCalendar private constructor(
         }
 
         /**
-         * Read-only for a read-only collection and for the active Birthdays calendar, whose events
-         * are generated from contacts: calendar apps then offer no edits, and the calendar sync
-         * restores any change made anyway instead of uploading it.
+         * Read-only for a read-only collection and for a Birthdays calendar, whose events are
+         * generated from contacts: calendar apps then offer no edits. The calendar sync restores any
+         * change made anyway to the active one instead of uploading it, and never syncs a retired one.
          */
-        private fun putAccessLevel(values: ContentValues, collectionAccess: CollectionAccessLevel, birthdaysActive: Boolean) {
-            if (collectionAccess == CollectionAccessLevel.ReadOnly || birthdaysActive)
+        private fun putAccessLevel(values: ContentValues, collectionAccess: CollectionAccessLevel, birthdays: Boolean) {
+            if (collectionAccess == CollectionAccessLevel.ReadOnly || birthdays)
                 values.put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_READ)
             else {
                 values.put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_OWNER)
@@ -147,31 +154,31 @@ class LocalCalendar private constructor(
         }
 
         /**
-         * Whether the cached collection's own content is the active Birthdays marker. Content the
-         * cache does not hold reads as not active here; the calendar sync reads the marker afresh
-         * before it pushes anything and corrects the access level ([updateAccessLevel]).
+         * The Birthdays marker of the cached collection's own content. Content the cache does not
+         * hold reads as no marker here; the calendar sync reads the marker afresh before it pushes
+         * anything and corrects the access level ([updateAccessLevel]).
          */
-        private fun cachedBirthdaysActive(cachedCollection: CachedCollection): Boolean = try {
-            BirthdayCalendar.markerState(cachedCollection.col.content) == BirthdayCalendar.MarkerState.ACTIVE
-        } catch (e: EtebaseException) {
-            false
-        }
+        internal fun cachedMarker(cachedCollection: CachedCollection): BirthdayCalendar.MarkerState? =
+            BirthdayCollections.marker(cachedCollection.col)
     }
 
     override val url: String?
         get() = name
 
-    fun update(cachedCollection: CachedCollection, updateColor: Boolean) =
-            update(valuesFromCachedCollection(cachedCollection, updateColor))
+    fun update(cachedCollection: CachedCollection, updateColor: Boolean) {
+        update(valuesFromCachedCollection(cachedCollection, updateColor))
+        if (cachedCollection.collectionType == Constants.ETEBASE_TYPE_CALENDAR)
+            updateRetiredVisibility(cachedMarker(cachedCollection) == BirthdayCalendar.MarkerState.RETIRED)
+    }
 
     /**
      * Brings the provider's access level in line with the collection's access and whether it is
-     * the active Birthdays calendar, as read by the calendar sync. Writes only on a change.
+     * a Birthdays calendar (active or retired), as read by the calendar sync. Writes only on a change.
      */
     @Throws(CalendarStorageException::class)
-    fun updateAccessLevel(collectionAccess: CollectionAccessLevel, birthdaysActive: Boolean) {
+    fun updateAccessLevel(collectionAccess: CollectionAccessLevel, birthdays: Boolean) {
         val values = ContentValues()
-        putAccessLevel(values, collectionAccess, birthdaysActive)
+        putAccessLevel(values, collectionAccess, birthdays)
         val current = try {
             provider.query(syncAdapterURI(ContentUris.withAppendedId(Calendars.CONTENT_URI, id)),
                     arrayOf(Calendars.CALENDAR_ACCESS_LEVEL), null, null, null)?.use { cursor ->
@@ -181,6 +188,38 @@ class LocalCalendar private constructor(
             throw CalendarStorageException("Couldn't read the calendar's access level", e)
         }
         if (current != values.getAsInteger(Calendars.CALENDAR_ACCESS_LEVEL))
+            update(values)
+    }
+
+    /**
+     * A retired Birthdays calendar is hidden in calendar apps: VISIBLE becomes 0 and the value it
+     * had is kept in [COLUMN_HIDDEN_VISIBLE]. Once the calendar no longer reads as retired, that
+     * value comes back, but only while the row still has the 0 written here, so a choice made in a
+     * calendar app since is kept. Nothing else of the calendar or its events changes. Writes only on
+     * a change.
+     */
+    @Throws(CalendarStorageException::class)
+    fun updateRetiredVisibility(retired: Boolean) {
+        val (visible, recorded) = try {
+            provider.query(calendarSyncURI(), arrayOf(Calendars.VISIBLE, COLUMN_HIDDEN_VISIBLE), null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return
+                (if (cursor.isNull(0)) null else cursor.getInt(0)) to cursor.getString(1)
+            } ?: return
+        } catch (e: RemoteException) {
+            throw CalendarStorageException("Couldn't read the calendar's visibility", e)
+        }
+        val values = ContentValues()
+        if (retired) {
+            if (recorded == null)
+                values.put(COLUMN_HIDDEN_VISIBLE, (visible ?: 1).toString())
+            if (visible != 0)
+                values.put(Calendars.VISIBLE, 0)
+        } else if (recorded != null) {
+            if (visible == 0)
+                values.put(Calendars.VISIBLE, recorded.toIntOrNull() ?: 1)
+            values.putNull(COLUMN_HIDDEN_VISIBLE)
+        }
+        if (values.size() > 0)
             update(values)
     }
 
@@ -295,6 +334,36 @@ class LocalCalendar private constructor(
         return queryEvents("${Events._SYNC_ID}=? AND $own", args).firstOrNull()
     }
 
+    /**
+     * Removes this calendar's events whose UID is not the generated birthday form, with their exception
+     * rows, for the active Birthdays calendar, which presents contact birthdays only. Its local changes
+     * are never uploaded and the server keeps every item, so nothing is lost. Returns how many were removed.
+     */
+    @Throws(CalendarStorageException::class)
+    fun removeNonGeneratedEvents(): Int {
+        val ids = try {
+            provider.query(syncAdapterURI(Events.CONTENT_URI), arrayOf(Events._ID, COLUMN_UID),
+                    "${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_ID} IS NULL", arrayOf(id.toString()), null)?.use { cursor ->
+                val found = mutableListOf<Long>()
+                while (cursor.moveToNext())
+                    if (!BirthdayCalendar.isGeneratedUid(cursor.getString(1)))
+                        found += cursor.getLong(0)
+                found
+            } ?: throw CalendarStorageException("Couldn't read the calendar's events")
+        } catch (e: RemoteException) {
+            throw CalendarStorageException("Couldn't read the calendar's events", e)
+        }
+        for (eventId in ids) {
+            val batch = BatchOperation(provider)
+            batch.enqueue(BatchOperation.CpoBuilder.newDelete(syncAdapterURI(Events.CONTENT_URI))
+                    .withSelection("${Events.CALENDAR_ID}=? AND ${Events.ORIGINAL_ID}=?", arrayOf(id.toString(), eventId.toString())))
+            batch.enqueue(BatchOperation.CpoBuilder.newDelete(syncAdapterURI(ContentUris.withAppendedId(Events.CONTENT_URI, eventId))))
+            batch.commit()
+        }
+        return ids.size
+    }
+
+    /** Only this calendar's exception rows: another calendar's, such as a retired one's, stay as they are. */
     fun processDirtyExceptions() {
         // process deleted exceptions
         Logger.log.info("Processing deleted exceptions")
