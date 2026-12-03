@@ -246,7 +246,9 @@ describe('#744 the contact store saves through the captured record base', () => 
   it('#744 publishes created and imported contacts with the revision of their committed items', async () => {
     const { account, collection } = await shownSavedContact()
 
-    const created = await useContactStore.getState().createContact({ displayName: 'Created 744', name: { given: 'Created 744' }, listId: collection.uid })
+    const result = await useContactStore.getState().createContact({ displayName: 'Created 744', name: { given: 'Created 744' }, listId: collection.uid })
+    if (result.kind !== 'saved') throw new Error('Expected confirmed contact')
+    const created = result.contact
     const imported = await useContactStore.getState().importContacts([{ displayName: 'Imported 744', name: { given: 'Imported 744' }, listId: collection.uid }])
     const importedRecord = useContactStore.getState().contacts.find((contact) => contact.displayName === 'Imported 744') as any
     const manager = account.getCollectionManager().getItemManager(collection)
@@ -422,18 +424,21 @@ describe('#744 the contact store saves through the captured record base', () => 
       .toEqual(['Refused org 744', false, 'refused'])
   })
 
-  it('#744 publishes a created contact under an explicit temp identity before commit, then its own revision', async () => {
+  it('publishes a newly created contact only after commit, with its own server revision', async () => {
     const { account, collection } = await shownSavedContact()
     const write = server.holdNext(isItemWrite)
     const creating = useContactStore.getState().createContact({ displayName: 'Pending 744', name: { given: 'Pending 744' }, listId: collection.uid })
     await write.arrived
-    const pending: any = useContactStore.getState().contacts.find((contact) => contact.displayName === 'Pending 744')
+    const pending = useContactStore.getState().contacts.find((contact) => contact.displayName === 'Pending 744')
     write.release(false)
-    const created = await creating
+    expect(pending).toBeUndefined()
+    const result = await creating
+    if (result.kind !== 'saved') throw new Error('Expected confirmed contact')
+    const created = result.contact
     const serverItem = await account.getCollectionManager().getItemManager(collection).fetch(created.id)
 
     // 744 wired boundary
-    expect([pending?.revision, pending?.id === created.id, stored(created.id).revision]).toEqual([null, false, serverItem.etag])
+    expect(stored(created.id).revision).toBe(serverItem.etag)
 
     expect(useContactStore.getState().contacts.filter((contact) => contact.displayName === 'Pending 744')).toHaveLength(1)
   })

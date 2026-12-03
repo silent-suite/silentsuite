@@ -2,7 +2,7 @@
 
 import { create } from 'zustand'
 import type { Contact, SyncStatus } from '@silentsuite/core'
-import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { useEtebaseStore, type ContactCreateAttempt } from '@/app/stores/use-etebase-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { AccountBoundaryChangedError, getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
@@ -42,6 +42,12 @@ interface NewContact {
  */
 export type StoredContact = Contact & { revision: string | null }
 
+export type CreateContactResult =
+  | { kind: 'saved'; contact: StoredContact }
+  | { kind: 'queued' }
+  | { kind: 'rejected' }
+  | { kind: 'uncertain'; retry: () => Promise<CreateContactResult> }
+
 /** What the selected detail shows for a contact's unsettled draft (#744 §10). */
 export type ContactSaveState = 'pending' | 'queued' | 'refused'
 
@@ -55,8 +61,8 @@ interface ContactState {
 }
 
 interface ContactActions {
-  /** Creates the contact in Etebase first and only then publishes it, in its origin account only. */
-  createContact: (contact: NewContact) => Promise<StoredContact>
+  /** Publishes only a server-confirmed create, in its origin account. */
+  createContact: (contact: NewContact) => Promise<CreateContactResult>
   /** Resolves true once the edit is saved remotely or sealed into custody. */
   updateContact: (id: string, patch: Partial<Contact>) => Promise<boolean>
   canWriteContact: (contact: Contact) => boolean
@@ -653,41 +659,43 @@ export const useContactStore = create<ContactState & ContactActions>()(
       fileImport: null,
 
       createContact: async (newContact: NewContact) => {
-        if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
-        // The origin account is fixed before the first await.
-        const accountEpoch = getAccountEpoch()
-        // Published at once under an explicit temp identity with no revision (#744 §8).
-        const tempId = crypto.randomUUID()
-        const pending: StoredContact = { ...buildContact(newContact, tempId, new Date()), revision: null }
-        pendingCreates.set(tempId, { accountEpoch, record: pending })
-        set((state) => ({ contacts: [...state.contacts, pending] }))
-        const etebase = useEtebaseStore.getState()
-        if (!etebase.account) return pending
-        let itemUid: string | null = null
-        let committedRevision: string | null = null
-        try {
-          const { serializeContact, savedRevisionOf } = await import('@silentsuite/core')
-          if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
-          itemUid = await etebase.createItem('contacts', serializeContact(pending), tempId, pending.listId, undefined, (item) => {
-            // Content and revision come from the same committed SDK object.
-            if (isCurrentAccountEpoch(accountEpoch)) committedRevision = savedRevisionOf(item)
+        const guard = captureOfflineQueueAccountGuard(useEtebaseStore.getState())
+        if (!guard || !useAuthStore.getState().canWrite()) return { kind: 'rejected' }
+        const draft = buildContact(newContact, crypto.randomUUID(), new Date())
+        const { serializeContact, savedRevisionOf } = await import('@silentsuite/core')
+        const content = serializeContact(draft)
+        const attempt: ContactCreateAttempt = {}
+
+        const persist = async (): Promise<CreateContactResult> => {
+          const etebase = useEtebaseStore.getState()
+          assertOfflineQueueAccountGuard(guard, etebase)
+          const unresolved = (): CreateContactResult => attempt.unconfirmed
+            ? { kind: 'uncertain', retry: persist }
+            : { kind: 'rejected' }
+          if (!useAuthStore.getState().canWrite()) return unresolved()
+
+          let queued = false
+          let revision: string | null = null
+          const itemUid = await etebase.createItem('contacts', content, draft.id, draft.listId, undefined, (item) => {
+            revision = savedRevisionOf(item)
+          }, {
+            contactAttempt: attempt,
+            suppressErrorToast: true,
+            onQueued: () => { queued = true },
           })
-        } catch (err) {
-          if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) throw new AccountBoundaryChangedError()
-          console.error('[contact-store] Failed to sync new contact to Etebase', getSafeErrorDetails(err))
-          showErrorToast('Failed to save contact. Please try again.')
-        } finally {
-          if (pendingCreates.get(tempId)?.record === pending) pendingCreates.delete(tempId)
+          assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+          if (!itemUid) return queued ? { kind: 'queued' } : unresolved()
+
+          const synced = get().contacts.find((contact) => contact.id === itemUid)
+          const contact: StoredContact = synced ?? { ...draft, id: itemUid, revision }
+          if (!synced) set((state) => ({ contacts: [...state.contacts, contact] }))
+          assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+          void useLabelSuggestionsStore.getState().recordUsage('contacts', draft.categories ?? [])
+          requestBirthdayReconcile(guard.accountEpoch)
+          return { kind: 'saved', contact }
         }
-        // Never published into the account that replaced the origin.
-        if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
-        // Uncommitted: the temp record stays local, and its id is never treated as a server identity.
-        if (!itemUid) return pending
-        const contact: StoredContact = { ...pending, id: itemUid, revision: committedRevision }
-        set((state) => ({ contacts: state.contacts.map((record) => (record === pending ? contact : record)) }))
-        void useLabelSuggestionsStore.getState().recordUsage('contacts', contact.categories ?? [])
-        requestBirthdayReconcile(accountEpoch)
-        return contact
+
+        return persist()
       },
 
       updateContact: async (id: string, patch: Partial<Contact>) => {

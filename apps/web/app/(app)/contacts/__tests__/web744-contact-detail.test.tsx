@@ -55,7 +55,7 @@ const harness = vi.hoisted(() => {
   }
 })
 
-const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn() }))
+const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn(), showSuccessToast: vi.fn() }))
 const build = vi.hoisted(() => ({ android: false }))
 vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
@@ -75,21 +75,24 @@ vi.mock('@/app/components/MobileCollectionSheet', () => ({
 }))
 
 import ContactsPage from '../page'
-import { _resetForTests as resetOfflineQueue } from '@/app/lib/offline-queue'
+import { _resetForTests as resetOfflineQueue, _setEncryptedQueuePersistenceAvailableForTests, getAll } from '@/app/lib/offline-queue'
 import { _resetForTests as resetDataCache } from '@/app/lib/data-cache'
-import { bumpAccountEpoch } from '@/app/lib/account-epoch'
+import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { deserializeContact, serializeContact } from '@silentsuite/core'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import * as contactStore from '@/app/stores/use-contact-store'
 import { useContactStore } from '@/app/stores/use-contact-store'
 import { useContactListStore } from '@/app/stores/use-contact-list-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
+import { useSyncStore } from '@/app/stores/use-sync-store'
 import {
   EtebaseRequest,
+  FINGERPRINT,
   ReferenceServer,
   deleteDatabase,
   installContactAccount,
   makeSavedContact,
+  respond,
 } from '@/app/stores/__tests__/web744-sdk-fixture'
 
 vi.setConfig({ testTimeout: 20_000 })
@@ -153,6 +156,7 @@ describe('#744 the rendered contact detail saves only through its captured recor
   let server: ReferenceServer
 
   beforeEach(async () => {
+    toastMock.showSuccessToast.mockClear()
     await resetOfflineQueue()
     await resetDataCache()
     await deleteDatabase('silentsuite-offline-queue')
@@ -199,6 +203,249 @@ describe('#744 the rendered contact detail saves only through its captured recor
     } as any)
     return { account, collection, item, other }
   }
+
+  function openNewContact() {
+    renderContactsPage()
+    fireEvent.click(ui().getByRole('button', { name: 'New Contact' }))
+    const dialog = ui().getByRole('dialog', { name: 'New Contact' })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Given name' }), { target: { value: 'New Person' } })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Notes' }), { target: { value: 'Remember this draft' } })
+    return within(dialog).getByRole('button', { name: 'Save Contact' })
+  }
+
+  const isItemWrite = (method: string, path: string) => method === 'post' && /\/item\/(batch|transaction)\/?$/.test(path)
+  const activeQueue = () => getAll({ accountEpoch: getAccountEpoch(), accountFingerprint: FINGERPRINT })
+
+  async function refreshContacts() {
+    const items = await useEtebaseStore.getState().refreshCollection('contacts')
+    const contacts = items.map((item) => ({
+      ...deserializeContact(item.content), id: item.uid, listId: item.collectionUid, revision: item.revision,
+    }))
+    act(() => useContactStore.getState().syncFromRemote(contacts))
+    return contacts
+  }
+
+  it('keeps the New Contact draft visible across a rejected save and the next sync', async () => {
+    await seedContacts()
+    const original = useContactStore.getState().contacts
+    EtebaseRequest.default = (url: string, options: { method: string }) => (
+      isItemWrite(options.method, new URL(url).pathname)
+        ? Promise.resolve(respond(403, { code: 'permission_denied', detail: 'Synthetic refusal' }))
+        : server.handle(url, options)
+    )
+    const save = openNewContact()
+    fireEvent.click(save)
+    await settle()
+    expect(useContactStore.getState().contacts).toEqual(original)
+    act(() => useContactStore.getState().syncFromRemote(original))
+
+    const draft = within(ui().getByRole('dialog', { name: 'New Contact' }))
+    expect(draft.getByRole('textbox', { name: 'Given name' })).toHaveValue('New Person')
+    expect(draft.getByRole('textbox', { name: 'Given name' })).toBeEnabled()
+    expect(draft.getByRole('textbox', { name: 'Notes' })).toHaveValue('Remember this draft')
+    expect(draft.getByText(/^Contact not saved/)).toHaveAttribute('role', 'alert')
+
+    EtebaseRequest.default = (url: string, options: unknown) => server.handle(url, options)
+    fireEvent.change(draft.getByRole('textbox', { name: 'Notes' }), { target: { value: 'Corrected draft' } })
+    fireEvent.click(draft.getByRole('button', { name: 'Save Contact' }))
+    await settle()
+    expect(ui().queryByRole('dialog', { name: 'New Contact' })).toBeNull()
+    expect(useContactStore.getState().contacts.find((contact) => contact.displayName === 'New Person')?.notes).toBe('Corrected draft')
+  })
+
+  it('commits only one New Contact when Save and form submit are repeated in flight', async () => {
+    const { account, collection } = await seedContacts()
+    const original = useContactStore.getState().contacts
+    const write = server.holdNext(isItemWrite)
+    const save = openNewContact() as HTMLButtonElement
+    fireEvent.click(save)
+    await write.arrived
+    try {
+      expect(save).toBeDisabled()
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(ui().getByRole('dialog', { name: 'New Contact' })).toBeInTheDocument()
+      fireEvent.click(save)
+      fireEvent.submit(save.form!)
+      await settle()
+    } finally {
+      write.release(false)
+    }
+    await settle()
+
+    const response = await account.getCollectionManager().getItemManager(collection).list()
+    expect(response.data).toHaveLength(original.length + 1)
+    expect(useContactStore.getState().contacts.filter((contact) => contact.displayName === 'New Person')).toHaveLength(1)
+    expect(ui().queryByRole('dialog', { name: 'New Contact' })).toBeNull()
+  })
+
+  it('retries a lost reply using the same item and preserves the contact that sync already published', async () => {
+    const { collection, account } = await seedContacts()
+    let loseReply = true
+    let refuseReply = false
+    EtebaseRequest.default = async (url: string, options: { method: string }) => {
+      const isWrite = isItemWrite(options.method, new URL(url).pathname)
+      if (refuseReply && isWrite) return respond(403, { code: 'permission_denied', detail: 'Synthetic refusal' })
+      const response = await server.handle(url, options)
+      if (loseReply && isWrite) {
+        loseReply = false
+        throw new TypeError('Network request failed after commit')
+      }
+      return response
+    }
+    const save = openNewContact()
+    fireEvent.click(save)
+    await settle()
+
+    const draft = within(ui().getByRole('dialog', { name: 'New Contact' }))
+    expect(draft.getByText(/^Couldn’t confirm/)).toHaveAttribute('role', 'alert')
+    expect(draft.getByRole('textbox', { name: 'Given name' })).toBeDisabled()
+    expect(draft.getByRole('textbox', { name: 'Notes' })).toHaveValue('Remember this draft')
+    expect(draft.getByRole('button', { name: 'Address book 744' })).toBeDisabled()
+    expect(await activeQueue()).toHaveLength(0)
+    const [first] = server.transactions
+    const uid = first!.items[0]!.uid
+    const refreshed = await refreshContacts()
+    const synced = refreshed.find((contact) => contact.id === uid)
+    const sdkItem = useEtebaseStore.getState().itemCache.get(uid)
+    expect(synced?.notes).toBe('Remember this draft')
+    expect(synced?.revision).toBe(first!.items[0]!.content.uid)
+
+    refuseReply = true
+    fireEvent.click(draft.getByRole('button', { name: 'Retry Save' }))
+    await settle()
+    expect(draft.getByText(/^Couldn’t confirm/)).toBeInTheDocument()
+    expect(draft.getByRole('textbox', { name: 'Notes' })).toBeDisabled()
+
+    refuseReply = false
+    fireEvent.click(draft.getByRole('button', { name: 'Retry Save' }))
+    await settle()
+    expect(server.transactions).toHaveLength(2)
+    expect(server.transactions[1]!.items[0]).toMatchObject({ uid, content: { uid: first!.items[0]!.content.uid } })
+    expect(useEtebaseStore.getState().itemCache.get(uid)).toBe(sdkItem)
+    expect(useContactStore.getState().contacts.filter((contact) => contact.uid === synced!.uid)).toEqual([synced])
+    expect((await account.getCollectionManager().getItemManager(collection).list()).data).toHaveLength(refreshed.length)
+    expect(ui().queryByRole('dialog', { name: 'New Contact' })).toBeNull()
+  })
+
+  it.each(['edit', 'delete'])('times out a stalled save without letting its late request undo a later %s', async (change) => {
+    const { account, collection } = await seedContacts()
+    const first = server.holdNext(isItemWrite)
+    const save = openNewContact()
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        fireEvent.click(save)
+        await first.arrived
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      } finally {
+        vi.useRealTimers()
+      }
+
+      const draft = within(ui().getByRole('dialog', { name: 'New Contact' }))
+      expect(draft.getByText(/^Couldn’t confirm/)).toHaveAttribute('role', 'alert')
+      expect(draft.getByRole('textbox', { name: 'Given name' })).toHaveValue('New Person')
+      expect(draft.getByRole('button', { name: 'Close' })).toBeEnabled()
+      fireEvent.click(draft.getByRole('button', { name: 'Retry Save' }))
+      await settle()
+
+      const uid = server.transactions[0]!.items[0]!.uid
+      const manager = account.getCollectionManager().getItemManager(collection)
+      const peer = await manager.fetch(uid)
+      if (change === 'delete') peer.delete()
+      else await peer.setContent(contactVcard('peer-edited', 'Edited after retry'))
+      await manager.transaction([peer])
+      const laterRevision = peer.etag
+
+      first.release(false)
+      await settle()
+      const late = server.transactions[2]!.items[0]
+      expect(late).toMatchObject({ uid, content: { uid: server.transactions[0]!.items[0]!.content.uid } })
+      const current = await manager.fetch(uid)
+      expect(current.etag).toBe(laterRevision)
+      expect(current.isDeleted).toBe(change === 'delete')
+      expect(await activeQueue()).toHaveLength(0)
+    } finally {
+      first.release(false)
+    }
+  })
+
+  it('waits for a timed-out Android create before changing Contacts integration', async () => {
+    build.android = true
+    const { changeAndroidIntegration } = await import('@/app/lib/android-presentation')
+    await seedContacts()
+    const held = server.holdNext(isItemWrite)
+    const save = openNewContact()
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        fireEvent.click(save)
+        await held.arrived
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      } finally {
+        vi.useRealTimers()
+      }
+
+      const draft = within(ui().getByRole('dialog', { name: 'New Contact' }))
+      expect(draft.getByText(/^Couldn’t confirm the save/)).toHaveAttribute('role', 'alert')
+      const change = vi.fn(async () => {})
+      const pending = changeAndroidIntegration('contacts', change)
+      await settle()
+      expect(change).not.toHaveBeenCalled()
+      held.release(false)
+      await pending
+      expect(change).toHaveBeenCalledOnce()
+    } finally {
+      held.release(false)
+    }
+  })
+
+  it('does not send a stale New Contact draft after the account changes', async () => {
+    await seedContacts()
+    const save = openNewContact()
+    bumpAccountEpoch()
+    fireEvent.click(save)
+    await settle()
+    expect(server.transactions).toHaveLength(0)
+    expect(useContactStore.getState().contacts.every((contact) => contact.displayName !== 'New Person')).toBe(true)
+  })
+
+  it.each([false, true])('gives offline saves a truthful outcome when queue admission is %s', async (admitted) => {
+    const { collection } = await seedContacts()
+    const original = useContactStore.getState().contacts
+    _setEncryptedQueuePersistenceAvailableForTests(admitted)
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    const save = openNewContact()
+    try {
+      fireEvent.click(save)
+      await settle()
+    } finally {
+      online.mockRestore()
+    }
+    expect(server.transactions).toHaveLength(0)
+    expect(useContactStore.getState().contacts).toEqual(original)
+    if (!admitted) {
+      const draft = within(ui().getByRole('dialog', { name: 'New Contact' }))
+      expect(draft.getByRole('textbox', { name: 'Notes' })).toHaveValue('Remember this draft')
+      expect(draft.getByText(/^Contact not saved/)).toHaveAttribute('role', 'alert')
+      expect(await activeQueue()).toHaveLength(0)
+      expect(toastMock.showSuccessToast).not.toHaveBeenCalled()
+      return
+    }
+
+    expect(ui().queryByRole('dialog', { name: 'New Contact' })).toBeNull()
+    expect(toastMock.showSuccessToast).toHaveBeenCalledWith(expect.stringContaining('queued for sync'))
+    const queued = await activeQueue()
+    expect(queued).toHaveLength(1)
+    expect(queued[0]).toMatchObject({ type: 'create', collectionType: 'contacts', collectionUid: collection.uid })
+    expect(await refreshContacts()).toHaveLength(original.length)
+    await act(async () => { expect(await useSyncStore.getState().replayOfflineQueue()).toBe(1) })
+    const refreshed = await refreshContacts()
+    expect(refreshed).toHaveLength(original.length + 1)
+    expect(refreshed.find((contact) => contact.displayName === 'New Person')).toMatchObject({
+      listId: collection.uid, notes: 'Remember this draft',
+    })
+    expect(await activeQueue()).toHaveLength(0)
+  })
 
   it('keeps hidden components through visible name and address edits', async () => {
     const source = contactVcard('vcard-base-744', BASE_GIVEN).replace(/^N:.*$/m, `N:;${BASE_GIVEN};Quinlan,James;;`).replace('END:VCARD', 'ADR;TYPE=home:PO Box 123;Apartment 4;Main Street;;;;\r\nEND:VCARD')
