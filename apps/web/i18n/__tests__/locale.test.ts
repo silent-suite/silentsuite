@@ -5,9 +5,10 @@ describe('resolveLocale', () => {
   it('accepts exactly the allowlisted locales', () => {
     expect(resolveLocale('en')).toBe('en')
     expect(resolveLocale('it')).toBe('it')
+    expect(resolveLocale('de')).toBe('de')
   })
 
-  it.each(['de', 'IT', 'it ', '', undefined, null, 42])('falls back to English for %j', (value) => {
+  it.each(['fr', 'DE', 'de-DE', 'IT', 'it ', '', undefined, null, 42])('falls back to English for %j', (value) => {
     expect(resolveLocale(value)).toBe('en')
   })
 })

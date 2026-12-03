@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import en from '../../messages/en.json'
 import it_ from '../../messages/it.json'
+import de from '../../messages/de.json'
 
 const cookieState = vi.hoisted(() => ({ value: undefined as string | undefined, names: [] as string[] }))
 
@@ -46,6 +47,14 @@ describe('i18n request config locale cookie', () => {
     expect(config.locale).toBe('it')
     expect(config.messages.Navigation.calendar).toBe(it_.Navigation.calendar)
     expect(config.messages.Notes.deleteNotebookMessage).toBe(it_.Notes.deleteNotebookMessage)
+  })
+
+  it('uses German messages when the cookie selects it', async () => {
+    cookieState.value = 'de'
+    const config = await resolveConfig()
+    expect(config.locale).toBe('de')
+    expect(config.messages.Navigation.calendar).toBe(de.Navigation.calendar)
+    expect(config.messages.Notes.deleteNotebookMessage).toBe(de.Notes.deleteNotebookMessage)
   })
 
   it.each([
