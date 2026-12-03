@@ -278,6 +278,21 @@ describe('recent activity on the report form', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(JSON.parse(relayCalls()[0]![1]!.body as string)).not.toHaveProperty('activity_log'))
   })
+  it('counts included sync details when there are no activity log rows', async () => {
+    const failure = { kind: 'failed', hours_ago: 1, stage: 'apply', reason: 'apply_failed', service: 'notes' }
+    const recovery = { kind: 'recovered', hours_ago: 0, stage: 'apply', service: 'notes', count: 1 }
+    activity.selected.mockReturnValue(failure)
+    activity.access.mockResolvedValue({ ...recent, log: { version: 1, entries: [] }, history: [recovery] })
+
+    renderWithIntl(<ReportProblemPage />)
+    const checkbox = await screen.findByRole('checkbox', { name: 'Include recent activity log (2 entries)' })
+    expect(checkbox).toBeChecked()
+    expect(screen.getByLabelText('Activity log that will be included')).toHaveTextContent('apply_failed')
+    fireEvent.click(checkbox)
+    expect(checkbox).not.toBeChecked()
+    expect(screen.queryByLabelText('Activity log that will be included')).toBeNull()
+  })
+
   it('freezes the selected failure, copies it after a legacy rejection and sends again only after opt-out', async () => {
     const failure = { kind: 'failed', hours_ago: 0, stage: 'apply', reason: 'apply_failed', service: 'notes' }
     activity.selected.mockReturnValue(failure)

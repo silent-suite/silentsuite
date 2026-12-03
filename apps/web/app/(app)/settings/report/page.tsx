@@ -404,7 +404,7 @@ export default function ReportProblemPage() {
             <input type="checkbox" checked={includeActivity}
               disabled={!hasActivity || activityStatus === 'clearing'}
               onChange={event => setIncludeActivity(event.target.checked)} />
-            {t('includeActivity', { count: activity?.log.entries.length ?? 0 })}
+            {t('includeActivity', { count: activityCount })}
           </label>
           <p className="text-xs">{t('timestampHint')}</p>
           {includeActivity && activity && (

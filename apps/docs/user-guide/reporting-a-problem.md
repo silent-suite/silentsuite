@@ -50,7 +50,13 @@ If you open the form from a sync or loading warning and the log has entries, the
 
 Where available, open **Report this failure** from a sync or loading error. The report can show which step failed, the service involved when known, and recent recovery. It can also show what the app observed before sync stopped, such as whether Android began the scheduled attempt. The form shows what it will include. Untick the sync details to leave them out.
 
-The app keeps up to 32 sync observations per account on your device. It can include observations from the last seven days and removes expired entries during use. Clear the history in **Report a problem**. On the web app, the activity log control also covers these details.
+On Android and Bridge, **Report recent failure** is available while the failure is still in the local history after a successful retry. The report can show both the failure and the recovery.
+
+The app keeps up to 32 sync observations per account on your device. It can include observations from the last seven days and removes expired entries during use.
+
+- Web. Open **Report a problem** and choose **Clear log** to clear the activity log and sync details.
+- Android. Open the report from **Report this failure** or **Report recent failure** on the affected service row, then choose **Clear sync report history**.
+- Bridge. Choose **Clear sync report history** on the affected account card or in the report opened from that card.
 
 ## What happens when you press Send
 
