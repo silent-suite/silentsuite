@@ -54,7 +54,7 @@ internal class WebSettingsChannel(
 
     /** Called only after opening a manifest-selected HTML asset successfully. */
     fun markAssetResponse(load: Long, path: String, stream: InputStream): InputStream {
-        if (path !in protectedPaths || path == bundle.notFoundPath) return stream
+        if (path !in documentPaths || path == bundle.notFoundPath) return stream
         val proof = Proof(load, path, "android-settings-${UUID.randomUUID()}")
         served.updateAndGet { previous -> if (previous == null || previous.load < load) proof else previous }
         // A leading HTML comment preserves the doctype and leaves all hashed scripts unchanged.
@@ -91,7 +91,11 @@ internal class WebSettingsChannel(
 
     private fun proofFor(url: String): Proof? {
         if (closed) return null
-        return served.get()?.takeIf { it.load == loads.get() && path(url) == it.path }
+        val callbackPath = path(url) ?: return null
+        return served.get()?.takeIf {
+            it.load == loads.get() &&
+                (callbackPath == it.path || (it.path == bundle.startPath && callbackPath in protectedPaths))
+        }
     }
 
     private fun verifyDocument(proof: Proof) {
@@ -103,7 +107,7 @@ internal class WebSettingsChannel(
             "(Array.from(document.childNodes).find(n => n.nodeType === 8 && n.data.startsWith('android-settings-')) || {}).data"
         ) { result ->
             if (!closed && result == JSONObject.quote(proof.marker) && navigation == expectedNavigation &&
-                proof.load == loads.get() && isShippedPage(view.url, protectedPaths) && currentRow() &&
+                proof.load == loads.get() && isShippedPage(view.url, documentPaths) && currentRow() &&
                 served.compareAndSet(proof, null)) {
                 committed = proof
                 refresh()
@@ -182,6 +186,10 @@ internal class WebSettingsChannel(
         if (BuildConfig.DEBUG) replyObserverForTesting?.invoke(id)
         runCatching { reply.postMessage(response) }
     }
+
+    // Login swaps to an app route in the same document. Its verified HTML can establish
+    // provenance, while admitted() still requires a protected live route for every command.
+    private val documentPaths = protectedPaths + bundle.startPath
 
     companion object {
         @Volatile

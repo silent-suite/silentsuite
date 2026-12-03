@@ -773,6 +773,15 @@ class WebAppActivityRuntimeTest {
         val sibling = addHostedAccount("channel-sibling")
         launch(account).use { scenario ->
             awaitPage(scenario, START_TITLE)
+            assertEquals("unavailable", settingsCommand(scenario, "readPresentation").getString("error"))
+            assertEquals("unavailable", settingsCommand(scenario, "readDeviceSettings").getString("error"))
+            // Next's login router changes the URL without replacing the verified login document.
+            evaluate(scenario, "history.replaceState(null, '', '/calendar/'); true")
+            await("the same-document Calendar route can read presentation") {
+                settingsCommand(scenario, "readPresentation").takeIf { it.optBoolean("ok") }
+            }
+            awaitPage(scenario, START_TITLE)
+            assertEquals("unavailable", settingsCommand(scenario, "readDeviceSettings").getString("error"))
             val finished = AtomicReference<(() -> Unit)?>()
             val holding = AtomicBoolean(true)
             scenario.onActivity { activity ->
