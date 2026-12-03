@@ -6,7 +6,7 @@
     "tasks": "Aufgaben",
     "contacts": "Kontakte",
     "notes": "Notizen",
-    "admin": "Verwaltung",
+    "admin": "Admin",
     "settings": "Einstellungen",
     "skipToContent": "Zum Inhalt springen",
     "collapse": "Einklappen",
@@ -19,13 +19,13 @@
     "errorId": "Fehler-ID:",
     "tryAgain": "Erneut versuchen",
     "goToCalendar": "Zum Kalender",
-    "contactPrefix": "Wenn das wiederholt passiert, schreib uns an"
+    "contactPrefix": "Wenn sich der Fehler wiederholt, bitte kontaktiere uns"
   },
   "SettingsSecurity": {
     "AccountFingerprint": {
-      "title": "Konto-Fingerabdruck",
-      "description": "Vergleiche diesen Fingerabdruck mit Android und der Bridge, um sicherzugehen, dass sie mit demselben verschlüsselten Konto verbunden sind. Er ist kein Wiederherstellungsgeheimnis. Personen, mit denen du teilst, sollten diesen Fingerabdruck über einen separaten Kanal mit dir vergleichen, etwa persönlich oder bei einem Anruf.",
-      "hidden": "Verborgen, bis du ihn anzeigst",
+      "title": "Account-Fingerabdruck",
+      "description": "Vergleiche diesen Fingerabdruck mit Android und der Bridge, um sicherzugehen, dass sie mit demselben verschlüsselten Konto verbunden sind. Er ist kein Wiederherstellungsgeheimnis. Personen, mit denen du teilst, sollten diesen Fingerabdruck über einen separaten Kanal mit dir vergleichen, etwa persönlich oder in einem privaten Chat.",
+      "hidden": "Verborgen, lass es dir anzeigen",
       "unavailable": "Fingerabdruck nicht verfügbar. Warte, bis die Synchronisierung fertig initialisiert ist, und versuche es dann erneut.",
       "reveal": "Fingerabdruck anzeigen",
       "hide": "Fingerabdruck verbergen",
