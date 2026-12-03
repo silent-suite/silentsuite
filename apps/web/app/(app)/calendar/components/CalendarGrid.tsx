@@ -1778,7 +1778,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
             <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 leading-none truncate">
               {dragMovePreview.title}
             </span>
-            <span className="text-[10px] font-medium text-emerald-600/80 dark:text-emerald-400/80 leading-none">
+            <span className="text-[10px] font-medium text-emerald-600/[var(--accent-soft-alpha)] dark:text-emerald-400/[var(--accent-soft-alpha)] leading-none">
               {dragMovePreview.timeLabel}
             </span>
           </div>
