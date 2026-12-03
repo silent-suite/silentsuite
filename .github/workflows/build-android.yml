@@ -979,6 +979,8 @@ jobs:
           - api-level: 29
             arch: x86
             shard: status-routes
+            # The generic AVD's system_server hit a 16 MiB heap limit in TaskSnapshotPersister.
+            avd-profile: pixel
           - api-level: 29
             arch: x86
             shard: sibling-routes
