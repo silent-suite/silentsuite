@@ -3,15 +3,21 @@ package io.silentsuite.sync.ui
 import android.Manifest
 import android.accounts.Account
 import android.accounts.AccountManager
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.Context
 import android.content.DialogInterface
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.widget.Toolbar
 import androidx.core.view.ViewCompat
@@ -30,6 +36,9 @@ import io.silentsuite.sync.syncadapter.SyncStatusStore
 import io.silentsuite.sync.ui.etebase.CollectionActivity
 import io.silentsuite.sync.ui.account.SyncLifecycleWindows
 import io.silentsuite.sync.ui.setup.PostLoginSetupState
+import io.silentsuite.sync.ui.report.ProblemReportTransport
+import io.silentsuite.sync.ui.report.ReportProblemActivity
+import io.silentsuite.sync.ui.report.ReportProblemViewModel
 import io.silentsuite.sync.ui.settings.AppPreferences
 import io.silentsuite.sync.utils.AndroidCompat
 import java.net.URI
@@ -48,6 +57,150 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class AccountDashboardRuntimeTest {
+    @Test
+    fun currentFailedServiceOpensReportWithExactPreviewAndExplicitLegacyFallback() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val launched = instrumentation.addMonitor(ReportProblemActivity::class.java.name, null, false)
+        val capturedEmail = AtomicReference<Intent>()
+        val emailMonitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_SENDTO || intent.data?.scheme != "mailto") return null
+                capturedEmail.set(Intent(intent))
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        }
+        instrumentation.addMonitor(emailMonitor)
+        val outgoing = CopyOnWriteArrayList<String>()
+        ReportProblemViewModel.detailedTransportForTest = { body ->
+            outgoing += body.toString(Charsets.UTF_8)
+            if (outgoing.size == 1) ProblemReportTransport.Result.INVALID else ProblemReportTransport.Result.ACCEPTED
+        }
+        try {
+            withDashboardAccount(beforeLaunch = { context, account ->
+                val store = SyncStatusStore(context)
+                val now = System.currentTimeMillis()
+                assertTrue(store.recordRequested(account, setOf(SyncStatusStore.Service.CALENDAR), "runtime-private-request", now - 1_000))
+                assertTrue(store.expireStale(account, SyncStatusStore.Service.CALENDAR, now,
+                    platformActive = false, platformPending = false, interruptionAfterMillis = 1))
+            }) { context, account, scenario ->
+                val dashboardRef = AtomicReference<AccountActivity>()
+                scenario.onActivity { activity ->
+                    dashboardRef.set(activity)
+                    val report = activity.findViewById<View>(R.id.caldav_report_failure)
+                    assertTrue(report.isShown)
+                    report.performClick()
+                }
+                val report = instrumentation.waitForMonitorWithTimeout(launched, 10_000) as ReportProblemActivity
+                try {
+                    waitUntil("focused report") { reportOnMain { report.hasWindowFocus() } }
+                    val preview = reportOnMain {
+                        val previewText = report.findViewById<TextView>(R.id.report_sync_preview).text.toString()
+                        assertTrue(previewText.startsWith("--- Sync context ---\n"))
+                        assertTrue(previewText.contains("\"service\": \"calendar\""))
+                        assertTrue(previewText.contains("\"request_started\": \"no\""))
+                        assertFalse(previewText.contains("runtime-private-request"))
+                        assertFalse(previewText.contains(account.name))
+                        assertEquals("", report.findViewById<EditText>(R.id.report_description).text.toString())
+                        report.findViewById<View>(R.id.report_send).performClick()
+                        previewText
+                    }
+                    waitUntil("relay validation rejection") {
+                        reportOnMain {
+                            report.findViewById<TextView>(R.id.report_status).text.toString() ==
+                                report.getString(R.string.report_sync_rejected)
+                        }
+                    }
+                    val attachment = preview.substringAfter('\n')
+                    assertTrue(outgoing.single().contains(",\"sync_context\":$attachment"))
+                    assertTrue(outgoing.single().contains("\"description\":\"(No description provided)\""))
+                    reportOnMain {
+                        val send = report.findViewById<View>(R.id.report_send)
+                        assertFalse(send.isEnabled)
+                        report.findViewById<View>(R.id.report_copy).performClick()
+                        val clipboard = requireNotNull(report.getSystemService(ClipboardManager::class.java))
+                        val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
+                        assertTrue(copied.contains("(No description provided)"))
+                        assertTrue(copied.endsWith(preview))
+                        report.findViewById<View>(R.id.report_email_instead).performClick()
+                        val email = capturedEmail.get().getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                        assertTrue(email.contains("(No description provided)"))
+                        assertTrue(email.endsWith(preview))
+                        report.findViewById<CheckBox>(R.id.report_include_sync_context).performClick()
+                        assertEquals(View.GONE, report.findViewById<View>(R.id.report_sync_preview).visibility)
+                        report.findViewById<View>(R.id.report_copy).performClick()
+                        assertFalse(clipboard.primaryClip!!.getItemAt(0).text.toString().contains(preview))
+                        report.findViewById<View>(R.id.report_email_instead).performClick()
+                        assertFalse(capturedEmail.get().getStringExtra(Intent.EXTRA_TEXT).orEmpty().contains(preview))
+                        assertTrue(send.isEnabled)
+                        send.performClick()
+                    }
+                    waitUntil("explicit legacy delivery") { outgoing.size == 2 }
+                    assertFalse(outgoing.last().contains("sync_context"))
+                    assertTrue(outgoing.last().contains("(No description provided)"))
+                } finally {
+                    reportOnMain { report.finish() }
+                    waitUntil("report activity destroyed") { reportOnMain { report.isDestroyed } }
+                }
+
+                val dashboard = dashboardRef.get()
+                val store = SyncStatusStore(context)
+                val service = SyncStatusStore.Service.CALENDAR
+                val retryAt = System.currentTimeMillis()
+                assertTrue(store.beginAttempt(account, service, "runtime-retry", retryAt, null))
+                assertTrue(store.recordSuccess(account, service, "runtime-retry", retryAt))
+                reportOnMain { dashboard.refresh() }
+                waitUntil("report action after recovery") {
+                    reportOnMain {
+                        val action = dashboard.findViewById<TextView>(R.id.caldav_report_failure)
+                        action.isShown && action.text.toString() == context.getString(R.string.report_recent_failure)
+                    }
+                }
+                val recoveredLaunch = instrumentation.addMonitor(ReportProblemActivity::class.java.name, null, false)
+                try {
+                    reportOnMain { dashboard.findViewById<View>(R.id.caldav_report_failure).performClick() }
+                    val recoveredReport =
+                        instrumentation.waitForMonitorWithTimeout(recoveredLaunch, 10_000) as ReportProblemActivity
+                    try {
+                        reportOnMain {
+                            val preview = recoveredReport.findViewById<TextView>(R.id.report_sync_preview).text.toString()
+                            assertTrue(preview.contains("\"failure\":"))
+                            assertTrue(preview.contains("\"reason\": \"interrupted\""))
+                            assertTrue(preview.contains("\"kind\": \"recovered\""))
+                            recoveredReport.findViewById<View>(R.id.report_clear_sync_history).performClick()
+                            assertFalse(recoveredReport.findViewById<View>(R.id.report_sync_preview).isShown)
+                        }
+                        assertEquals(SyncStatusStore.TerminalResult.SUCCESS, store.status(account, service).lastTerminalResult)
+                        assertEquals(2, outgoing.size)
+                    } finally {
+                        reportOnMain { recoveredReport.finish() }
+                        waitUntil("recovered report activity destroyed") { reportOnMain { recoveredReport.isDestroyed } }
+                    }
+                } finally {
+                    instrumentation.removeMonitor(recoveredLaunch)
+                }
+                reportOnMain { dashboard.refresh() }
+                waitUntil("recovered report action cleared") {
+                    reportOnMain { !dashboard.findViewById<View>(R.id.caldav_report_failure).isShown }
+                }
+            }
+        } finally {
+            instrumentation.removeMonitor(launched)
+            instrumentation.removeMonitor(emailMonitor)
+            ReportProblemViewModel.detailedTransportForTest = null
+        }
+    }
+
+    private fun <T> reportOnMain(block: () -> T): T {
+        val result = AtomicReference<Result<T>>()
+        val completed = CountDownLatch(1)
+        check(Handler(Looper.getMainLooper()).post {
+            result.set(runCatching(block))
+            completed.countDown()
+        })
+        assertTrue("Report main-thread action did not finish", completed.await(10, TimeUnit.SECONDS))
+        return result.get().getOrThrow()
+    }
+
     @Test fun requestedQueuedRunningSettlingAndTerminalStatesNeverFlashGenericAttention() {
         val phase = AtomicInteger(0)
         AccountActivity.AccountInfoViewModel.lifecycleWindowsOverride =

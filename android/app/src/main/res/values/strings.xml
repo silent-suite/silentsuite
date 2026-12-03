@@ -1077,4 +1077,15 @@
     <string name="linked_refresh">Refresh status</string>
     <string name="linked_provider_version">Provider version\n%1$s</string>
     <string name="linked_device_version">Device proposal\n%1$s</string>
+    <string name="report_this_failure">Report this failure</string>
+    <string name="report_recent_failure">Report recent failure</string>
+    <string name="report_sync_summary">%1$s sync failed</string>
+    <string name="report_sync_description_hint">Description (optional)</string>
+    <string name="report_sync_include">Include this sync failure and recent sync history</string>
+    <string name="report_sync_clear">Clear sync report history</string>
+    <string name="report_sync_cleared">Sync report history cleared.</string>
+    <string name="report_sync_clear_failed">Couldn’t clear sync report history.</string>
+    <string name="report_sync_unavailable">Sync context is no longer available. Review the report before sharing.</string>
+    <string name="report_sync_rejected">The report service rejected the sync context. You can copy or email the report, or untick sync context and press Send again.</string>
+    <string name="report_problem_error_body">This report is too large to send. Shorten it or untick an attachment.</string>
 </resources>

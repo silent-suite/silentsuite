@@ -10,6 +10,7 @@ import { useSyncStore } from '../stores/use-sync-store'
 import { isPendingTaskCreate, useTaskStore } from '../stores/use-task-store'
 import { isPendingCalendarCreate, useCalendarStore } from '../stores/use-calendar-store'
 import { requestBirthdayReconcile } from './birthday-calendar/trigger'
+import { recordWebSyncStep } from './sync-activity'
 import { useDomainSnapshotStore } from '../stores/use-domain-snapshot-store'
 
 /** Replace the touched rows in their original positions; append new remote rows. */
@@ -125,6 +126,12 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
   return {
     active,
     owns: type => domains.has(type),
+    observeStage(type, stage, succeeded, startedAt) {
+      const domain = domains.get(type)
+      if (domain && useEtebaseStore.getState().account === account) {
+        recordWebSyncStep(epoch, stage, succeeded ? 'recovered' : 'failed', startedAt, domain)
+      }
+    },
     needsDomainSnapshot: type => {
       const domain = domains.get(type)
       return !!domain && useEtebaseStore.getState().domainLoadState[domain] !== 'loaded'
