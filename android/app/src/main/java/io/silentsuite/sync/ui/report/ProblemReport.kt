@@ -21,6 +21,8 @@ object ProblemReport {
     const val MAX_DESCRIPTION_BYTES = 16000
     const val MAX_CONTACT_CHARS = 254
     const val MAX_BODY_BYTES = 32 * 1024
+    private const val BLANK_DESCRIPTION = "(No description provided)"
+    internal const val SYNC_CONTEXT_HEADING = "--- Sync context ---"
     private const val MAX_VERSION_NAME_LENGTH = 32
     private const val MAX_VERSION_CODE = 99_999_999
     private const val MAX_COUNT = 999
@@ -119,9 +121,13 @@ object ProblemReport {
         description: String,
         contactEmail: String,
         diagnosticsJson: String?,
+        syncContext: String? = null,
+        guided: Boolean = false,
     ): String {
         val cleanSummary = cleanText(summary, Field.SUMMARY, MAX_SUMMARY_CHARS, MAX_SUMMARY_BYTES)
-        val cleanDescription = cleanText(description, Field.DESCRIPTION, MAX_DESCRIPTION_CHARS, MAX_DESCRIPTION_BYTES)
+        require(syncContext == null || kind == Kind.PROBLEM)
+        val cleanDescription = cleanText(reportDescription(description, guided && kind == Kind.PROBLEM),
+            Field.DESCRIPTION, MAX_DESCRIPTION_CHARS, MAX_DESCRIPTION_BYTES)
         val contact = cleanContact(contactEmail)
         val body = buildString {
             append("{\"schema\":1")
@@ -131,6 +137,7 @@ object ProblemReport {
             append(",\"description\":").append(quote(cleanDescription))
             if (contact != null) append(",\"contact_email\":").append(quote(contact))
             if (diagnosticsJson != null) append(",\"diagnostics\":").append(diagnosticsJson)
+            if (syncContext != null) append(",\"sync_context\":").append(syncContext)
             append('}')
         }
         if (body.toByteArray(Charsets.UTF_8).size > MAX_BODY_BYTES) throw InvalidReport(Field.BODY, Problem.TOO_LONG)
@@ -142,10 +149,17 @@ object ProblemReport {
         (if (kind == Kind.PROBLEM) "Problem report: " else "Feature request: ") + normalize(summary)
 
     /** Body for "Email instead" and, after the subject, for Copy. */
-    fun emailBody(description: String, diagnosticsJson: String?): String = buildString {
-        append(normalize(description))
-        if (diagnosticsJson != null) append("\n\nDiagnostic info:\n").append(diagnosticsJson)
-    }
+    fun emailBody(description: String, diagnosticsJson: String?, syncContext: String? = null, guided: Boolean = false): String =
+        buildString {
+            append(reportDescription(description, guided))
+            if (diagnosticsJson != null) append("\n\nDiagnostic info:\n").append(diagnosticsJson)
+            if (syncContext != null) append("\n\n").append(syncContextSection(syncContext))
+        }
+
+    internal fun syncContextSection(json: String) = "$SYNC_CONTEXT_HEADING\n$json"
+
+    private fun reportDescription(text: String, guided: Boolean) =
+        normalize(text).ifEmpty { if (guided) BLANK_DESCRIPTION else "" }
 
     /** True when the account's stored server URI is not the built-in hosted service. */
     fun isCustomServer(accountUri: String?, hostedUri: String): Boolean {

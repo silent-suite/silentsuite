@@ -9,7 +9,6 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Posts one report to the report endpoint. A plain OkHttp client with the system trust store: not the account
@@ -20,13 +19,22 @@ class ProblemReportTransport(
     private val endpoint: HttpUrl = ProblemReport.ENDPOINT.toHttpUrl(),
     private val client: OkHttpClient = newClient(),
 ) {
-    /** True only for a 201; any other status (503 included), timeout or I/O error is unconfirmed. */
-    fun post(body: ByteArray): Boolean {
+    enum class Result { ACCEPTED, INVALID, UNCONFIRMED }
+
+    fun post(body: ByteArray): Result {
         val request = Request.Builder()
             .url(endpoint)
             .post(OneShotBody(body))
             .build()
-        return client.newCall(request).execute().use { it.code == 201 }
+        return client.newCall(request).execute().use {
+            when {
+                it.code == 201 -> Result.ACCEPTED
+                it.code == 400 && it.peekBody(256).bytes().let { bytes ->
+                    bytes.size < 256 && INVALID.matches(bytes.toString(Charsets.UTF_8))
+                } -> Result.INVALID
+                else -> Result.UNCONFIRMED
+            }
+        }
     }
 
     /**
@@ -45,6 +53,8 @@ class ProblemReportTransport(
 
     companion object {
         private val JSON = "application/json".toMediaType()
+        // The relay emits this two-field result only before it attempts delivery.
+        private val INVALID = Regex("""[ \t\r\n]*\{\s*"ok"\s*:\s*false\s*,\s*"error"\s*:\s*"invalid"\s*\}[ \t\r\n]*""")
         const val DEFAULT_TIMEOUT_MILLIS = 20_000L
 
         fun newClient(callTimeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS): OkHttpClient = OkHttpClient.Builder()
@@ -60,32 +70,48 @@ class ProblemReportTransport(
 }
 
 /**
- * One report, sent at most once. There is no automatic retry: after a timeout the server may already
- * have emailed the report, so a failure ends in [State.UNCONFIRMED] and only Email or Copy remain.
+ * One send per press. The relay's pre-delivery validation rejection allows a single explicit
+ * legacy send. Any ambiguous outcome ends the flow.
  */
-class ProblemReportFlow(private val transport: (ByteArray) -> Boolean) {
-    enum class State { EDITING, SENDING, SENT, UNCONFIRMED }
-
-    private val claimed = AtomicBoolean(false)
+class ProblemReportFlow(private val transport: (ByteArray) -> ProblemReportTransport.Result) {
+    enum class State { EDITING, SENDING, SENT, REJECTED_CONTEXT, UNCONFIRMED }
 
     @Volatile
     var state: State = State.EDITING
         private set
 
-    /** Claims the single send. False when a send was already started, whatever its outcome. */
-    fun claim(): Boolean = claimed.compareAndSet(false, true).also { if (it) state = State.SENDING }
+    private var extended = false
+
+    @Synchronized
+    fun claim(withContext: Boolean = false): Boolean {
+        if (state != State.EDITING && (state != State.REJECTED_CONTEXT || withContext)) return false
+        extended = withContext
+        state = State.SENDING
+        return true
+    }
 
     /** Performs the claimed send; blocking, so call it off the main thread. */
     fun deliver(body: String): State {
         check(state == State.SENDING) { "deliver() requires a successful claim()" }
-        val sent = try {
+        val result = try {
             transport(body.toByteArray(Charsets.UTF_8))
         } catch (_: Exception) {
-            false
+            ProblemReportTransport.Result.UNCONFIRMED
         }
-        state = if (sent) State.SENT else State.UNCONFIRMED
+        state = when (result) {
+            ProblemReportTransport.Result.ACCEPTED -> State.SENT
+            ProblemReportTransport.Result.INVALID -> if (extended) State.REJECTED_CONTEXT else State.UNCONFIRMED
+            ProblemReportTransport.Result.UNCONFIRMED -> State.UNCONFIRMED
+        }
         return state
     }
 
-    fun send(body: String): State = if (claim()) deliver(body) else state
+    @Synchronized
+    fun restore(previous: State): State {
+        if (state == State.EDITING) state = if (previous == State.SENDING) State.UNCONFIRMED else previous
+        return state
+    }
+
+    fun send(body: String, withContext: Boolean = false): State =
+        if (claim(withContext)) deliver(body) else state
 }

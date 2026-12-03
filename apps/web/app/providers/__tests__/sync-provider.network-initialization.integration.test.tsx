@@ -3,6 +3,7 @@ import { StrictMode, useLayoutEffect } from 'react'
 import { useContactStore } from '@/app/stores/use-contact-store'
 import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ReportProblemPage from '@/app/(app)/settings/report/page'
 import { PartialLoadBanner } from '@/app/components/partial-load-banner'
 import { SyncIndicator } from '@/app/components/SyncIndicator'
 import { activityOwner } from '@/app/lib/sync-activity'
@@ -11,6 +12,7 @@ import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { enqueue, getAll } from '@/app/lib/offline-queue'
 import {
   accessActivityLog,
+  accessReportActivity,
   _resetForTests as resetDataCache,
   _setEncryptedCacheAvailableForTests,
   _setEnvelopeKeyForTests,
@@ -112,7 +114,7 @@ const EDITED_CONTENT = vtodo('Edited while offline')
 function fakeServer({ trackCursors = false, calendarUids = ['calendar-1'] } = {}) {
   const transport = {
     reachable: true, discoveryFails: false,
-    failedCollections: new Set<string>(), failedMetadata: new Set<string>(), missingMetadata: new Set<string>(),
+    unreadableItems: new Set<string>(), failedCollections: new Set<string>(), failedMetadata: new Set<string>(), missingMetadata: new Set<string>(),
   }
   const request = async <T,>(respond: () => T): Promise<T> => {
     if (!transport.reachable) throw new TypeError('Failed to fetch')
@@ -126,7 +128,10 @@ function fakeServer({ trackCursors = false, calendarUids = ['calendar-1'] } = {}
     const item = {
       uid,
       isDeleted: false,
-      getContent: async () => content,
+      getContent: async () => {
+        if (transport.unreadableItems.has(uid)) throw new Error('synthetic private event')
+        return content
+      },
       setContent: async (next: string) => { content = next },
       getMeta: () => meta,
       setMeta: (next: Record<string, unknown>) => { meta = next },
@@ -475,7 +480,9 @@ describe('SyncProvider network initialization with a queued offline change (#748
     server.setCalendarEvent()
     const previousAuth = useAuthStore.getState().isAuthenticated
     useAuthStore.setState({ isAuthenticated: true })
-    const mounted = renderWithIntl(<SyncProvider><SyncIndicator /><PartialLoadBanner /></SyncProvider>)
+    const mounted = renderWithIntl(<SyncProvider><div onClick={event => {
+      if ((event.target as Element).closest('a')) event.preventDefault()
+    }}><SyncIndicator /><PartialLoadBanner /></div></SyncProvider>)
     try {
       await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
       await waitFor(() => expect(usePreferencesSyncStore.getState().status).toBe('ready'))
@@ -492,14 +499,26 @@ describe('SyncProvider network initialization with a queued offline change (#748
       expect(usePreferencesSyncStore.getState().status).toBe('failed')
       expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
       expect(engine.getStoken('calendar-1')).toBe('calendar-1-cursor')
-      expect(mounted.getByRole('link', { name: 'Send a report' })).toHaveAttribute('href', '/settings/report?reason=domain')
+      expect(mounted.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=domain')
       await waitFor(async () => {
         const owner = activityOwner()
         expect(owner).toBeTruthy()
         expect((await accessActivityLog(owner!)).entries).toEqual(expect.arrayContaining([
           expect.objectContaining({ code: 'calendar_load_failed', count: 1 }),
         ]))
+        expect((await accessReportActivity(owner!)).history).toContainEqual(
+          expect.objectContaining({ kind: 'failed', stage: 'download', reason: 'download_failed', service: 'calendar' }),
+        )
       })
+      fireEvent.click(mounted.getByRole('link', { name: 'Report this failure' }))
+      window.history.replaceState(null, '', '/settings/report?reason=domain')
+      const report = renderWithIntl(<ReportProblemPage />)
+      const preview = await report.findByLabelText('Activity log that will be included')
+      const selected = {
+        kind: 'failed', hours_ago: 0, stage: 'download', reason: 'download_failed', service: 'calendar',
+      }
+      expect(preview.textContent).toContain(JSON.stringify(selected, null, 2).split('\n').slice(1, -1).map(line => '  ' + line).join('\n'))
+      expect(preview.textContent).not.toContain('calendar-1')
 
       server.transport.failedMetadata.clear()
       server.transport.failedCollections.clear()
@@ -512,12 +531,68 @@ describe('SyncProvider network initialization with a queued offline change (#748
       expect(server.listItems.mock.calls.filter(([uid]) => uid === 'calendar-1')).toEqual([['calendar-1', undefined]])
       expect(server.listItems.mock.calls.filter(([uid]) => uid === 'tasks-1')).toEqual([['tasks-1', 'tasks-1-cursor']])
       expect(server.listItems.mock.calls.filter(([uid]) => uid === 'contacts-1')).toEqual([['contacts-1', 'contacts-1-cursor']])
-      expect(mounted.queryByRole('link', { name: 'Send a report' })).toBeNull()
+      expect(mounted.queryByRole('link', { name: 'Report this failure' })).toBeNull()
+      await waitFor(async () => expect((await accessReportActivity(activityOwner()!)).history).toContainEqual(
+        expect.objectContaining({ kind: 'recovered', stage: 'download', service: 'calendar' }),
+      ))
+      expect(preview.textContent).not.toContain('recovered')
+      report.unmount()
 
       server.listItems.mockClear()
       await act(() => engine.syncNow())
       expect(server.listItems.mock.calls.filter(([uid]) => uid === 'calendar-1')).toEqual([['calendar-1', 'calendar-1-cursor']])
       expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
+    } finally {
+      window.history.replaceState(null, '', '/')
+      mounted.unmount()
+      useEtebaseStore.getState().syncEngine?.stop()
+      useAuthStore.setState({ isAuthenticated: previousAuth })
+    }
+  })
+
+  it('keeps session failure evidence only once the same authenticated generation binds its cache', async () => {
+    fakeServer()
+    coreMock.restoreSession.mockRejectedValueOnce(new Error('synthetic private session detail'))
+    const previousAuth = useAuthStore.getState().isAuthenticated
+    useAuthStore.setState({ isAuthenticated: true })
+    try {
+      await act(() => useEtebaseStore.getState().initialize())
+      expect(activityOwner()).toBeNull()
+      await act(() => useEtebaseStore.getState().initialize())
+      await waitFor(async () => {
+        const { history } = await accessReportActivity(activityOwner()!)
+        expect(history.filter(row => row.stage === 'session')).toEqual([
+          expect.objectContaining({ kind: 'failed', stage: 'session', reason: 'session_failed' }),
+          expect.objectContaining({ kind: 'recovered', stage: 'session' }),
+        ])
+        expect(JSON.stringify(history)).not.toContain('synthetic private session detail')
+      })
+    } finally {
+      useEtebaseStore.getState().syncEngine?.stop()
+      useAuthStore.setState({ isAuthenticated: previousAuth })
+    }
+  })
+
+  it('records an apply failure after a real engine download without including the error or item', async () => {
+    engineControl.real = true
+    const server = fakeServer({ trackCursors: true })
+    server.setCalendarEvent()
+    const previousAuth = useAuthStore.getState().isAuthenticated
+    useAuthStore.setState({ isAuthenticated: true })
+    const mounted = renderWithIntl(<SyncProvider><PartialLoadBanner /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
+      server.setCalendarEvent('calendar-1', 'event-1', 'Synthetic update')
+      server.transport.unreadableItems.add('event-1')
+      const engine = useEtebaseStore.getState().syncEngine
+      await act(() => engine.syncNow())
+      await waitFor(async () => {
+        const { history } = await accessReportActivity(activityOwner()!)
+        expect(history).toContainEqual(expect.objectContaining({
+          kind: 'failed', stage: 'apply', reason: 'apply_failed', service: 'calendar',
+        }))
+        expect(JSON.stringify(history)).not.toMatch(/event-1|synthetic private event/)
+      })
     } finally {
       mounted.unmount()
       useEtebaseStore.getState().syncEngine?.stop()

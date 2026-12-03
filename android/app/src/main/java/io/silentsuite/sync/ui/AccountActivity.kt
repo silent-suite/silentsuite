@@ -70,6 +70,7 @@ import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.syncadapter.requestSync
 import io.silentsuite.sync.syncadapter.SyncStatusStore
+import io.silentsuite.sync.ui.report.ReportProblemActivity
 import io.silentsuite.sync.ui.account.*
 import io.silentsuite.sync.externalcaldav.ReplicaMembership
 import io.silentsuite.sync.externalcaldav.ReplicaStatusActivity
@@ -1090,6 +1091,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     )
 
     private fun renderDashboard(info: AccountInfo) {
+        val reportStore = SyncStatusStore(this)
         val master = ContentResolver.getMasterSyncAutomatically()
         val manager = AccountManager.get(this)
         val setupComplete = AccountSettings.setupState(manager, account,
@@ -1140,7 +1142,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                     reduce(notes, permission = true, collectionsAvailable = true), notes.status, notes.networkBlockers)
             },
         )
-        services.forEach(::renderServiceStatus)
+        services.forEach { renderServiceStatus(it, reportStore) }
 
         // The missing-task-app reminder is advisory. Hiding it only re-reads the headline from the
         // other services; the Tasks row, stored evidence and every other issue/action stay as they are.
@@ -1205,7 +1207,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             .show()
     }
 
-    private fun renderServiceStatus(service: DashboardServiceUi) {
+    private fun renderServiceStatus(service: DashboardServiceUi, reportStore: SyncStatusStore) {
         val result = latestMeaningfulResult(listOf(service.status))
         val presentation = presentAccountDashboard(service.model, result?.timestamp)
         // Notes held back by a Wi-Fi rule say so instead of "Up to date" or "First sync pending", as
@@ -1226,6 +1228,23 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             "${getString(service.title)}. $statusText. $detailText"
         applyDashboardVisual(findViewById(service.iconView), statusView, if (!networkHeld) presentation
             else presentation.copy(icon = AccountDashboardIcon.PAUSED, tone = AccountDashboardTone.NEUTRAL))
+
+        val (reportService, reportButtonId) = when (service.destination) {
+            R.string.dashboard_calendar_destination -> SyncStatusStore.Service.CALENDAR to R.id.caldav_report_failure
+            R.string.dashboard_contacts_destination -> SyncStatusStore.Service.CONTACTS to R.id.carddav_report_failure
+            R.string.dashboard_tasks_destination -> SyncStatusStore.Service.TASKS to R.id.taskdav_report_failure
+            else -> SyncStatusStore.Service.NOTES to R.id.notes_report_failure
+        }
+        val reportButton = findViewById<TextView>(reportButtonId)
+        val recovered = service.model.state == AccountDashboardState.SUCCESS
+        val ref = if (service.model.failure != null || recovered) service.status?.let {
+            reportStore.reportFailure(reportStore.identity(account, accountCreationId), reportService, it)
+        } else null
+        reportButton.visibility = if (ref != null) View.VISIBLE else View.GONE
+        reportButton.setText(if (recovered) R.string.report_recent_failure else R.string.report_this_failure)
+        reportButton.setOnClickListener {
+            if (ref != null && exactAccountStillCurrent()) startActivity(ReportProblemActivity.newIntent(this, ref))
+        }
 
         if (service.destination == R.string.dashboard_notes_destination) {
             val button = findViewById<com.google.android.material.button.MaterialButton>(R.id.notes_open)
@@ -1637,6 +1656,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             // Status maintenance must not depend on cache/session loading or its test seam.
             // A no-event deadline can therefore expire durable evidence after an unrelated load fails.
             maintainLifecycle()
+            SyncStatusStore(context).sweepReportHistory()
             accountLoaderOverride?.let { loader ->
                 // Test loaders represent the complete private-load boundary and receive the
                 // retained generation explicitly, never a name-keyed re-read.

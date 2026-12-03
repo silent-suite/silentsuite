@@ -301,7 +301,7 @@ export function hasRestoreDiagnostics(): boolean {
 export function shouldExposeRestoreDiagnostics(): boolean {
   if (typeof window === 'undefined') return false
   const hostname = window.location.hostname
-  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === 'previewapp.silentsuite.io') {
+  if (hostname === 'localhost' || hostname === '127.0.0.1') {
     return true
   }
   const params = new URLSearchParams(window.location.search)

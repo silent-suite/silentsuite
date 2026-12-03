@@ -2,7 +2,7 @@
 
 import { isConnectedId } from '@/app/lib/connected-calendar-id'
 import { resetConnectedCalendars } from './connected-calendars'
-import { recordSyncOutcome } from '@/app/lib/sync-activity'
+import { recordSyncOutcome, recordWebSyncStep } from '@/app/lib/sync-activity'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { normalizeServerUrl } from '@/app/lib/server-url'
@@ -2244,6 +2244,15 @@ function collectionDisplayName(type: CollectionTypeKey): string {
  */
 export type CreateItemRefusal = 'queue-refused' | 'failed'
 
+type PreparedItem = Awaited<ReturnType<typeof import('@silentsuite/core').prepareItem>>
+
+/** An unconfirmed New Contact send can only be retried with its original item and book. */
+export interface ContactCreateAttempt {
+  unconfirmed?: { item: PreparedItem; collectionUid: string }
+}
+
+const CONTACT_CREATE_TIMEOUT_MS = 60_000
+
 function itemSaveNoun(type: CollectionTypeKey): string {
   if (type === 'calendar') return 'event'
   if (type === 'tasks') return 'task'
@@ -2285,12 +2294,16 @@ export class FileImportTimeoutError extends Error {
 }
 
 /** Rejects after `ms`; the underlying request is left to finish on its own. */
-function withFileImportTimeout<T>(request: Promise<T>, ms = FILE_IMPORT_TIMEOUT_MS): Promise<T> {
+function withRequestTimeout<T>(request: Promise<T>, ms: number, error: Error): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new FileImportTimeoutError()), ms)
+    timer = setTimeout(() => reject(error), ms)
   })
   return Promise.race([request, timeout]).finally(() => clearTimeout(timer))
+}
+
+function withFileImportTimeout<T>(request: Promise<T>): Promise<T> {
+  return withRequestTimeout(request, FILE_IMPORT_TIMEOUT_MS, new FileImportTimeoutError())
 }
 
 /** A refusal the server made in full: its batch transaction did not commit, and resending
@@ -2478,6 +2491,8 @@ interface EtebaseActions {
       onRefused?: (reason: CreateItemRefusal) => void
       /** Called once when the create was queued for replay instead of created now. The call still resolves null. */
       onQueued?: () => void
+      /** New Contact only. Holds the exact prepared item when a send may have committed. */
+      contactAttempt?: ContactCreateAttempt
     },
   ) => Promise<string | null>
 
@@ -2729,6 +2744,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   initialize: async (options?: InitializeOptions) => {
     const accountEpoch = getAccountEpoch()
+    const sessionStartedAt = Date.now()
     syncSession = options?.onEngineReady ? { epoch: accountEpoch, onEngineReady: options.onEngineReady, isActive: options.isActive, seeds: new Map() } : undefined
     const serverUrl = getServerUrl()
     const diagnostics = new RestoreDiagnosticsRecorder({
@@ -2794,8 +2810,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         logger.warn('[etebase-store] Cache fingerprint check failed', err)
       }
 
+      recordWebSyncStep(accountEpoch, 'session', 'recovered', sessionStartedAt)
+
       // 2. Discover existing collections. Only core domains get automatic defaults;
       // the first Notes notebook is created by the explicit Experimental opt-in.
+      const discoveryStartedAt = Date.now()
       diagnostics.startPhase('ensureCollections')
       let collections: Record<CollectionTypeKey, any[]>
       try {
@@ -2804,6 +2823,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) {
           throw new AccountBoundaryChangedError()
         }
+        recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt)
         // The session restored fine; only discovery failed (offline or server).
         // Report every visible domain as failed through the per-domain contract
         // so the existing Retry path can recover, without publishing any partial
@@ -2832,6 +2852,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         return
       }
       assertCurrentAccountEpoch(accountEpoch)
+      recordWebSyncStep(accountEpoch, 'discovery', 'recovered', discoveryStartedAt)
       diagnostics.completePhase('ensureCollections', {
         collectionCount: COLLECTION_DEFINITIONS.reduce((count, [key]) => count + collections[key].length, 0),
       })
@@ -2862,6 +2883,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         const phase = `listItems:${key}` as const
         diagnostics.startPhase(phase)
         const typedCollections = collections[key]
+        const downloadStartedAt = Date.now()
         let itemCount = 0
         let pageCount = 0
         let seeds: Map<string, string> | undefined
@@ -2884,6 +2906,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           totalLoadedItemCount += itemCount
           domainLoadState[key] = 'loaded'
           status = 'loaded'
+          if (typedCollections.length) recordWebSyncStep(accountEpoch, 'download', 'recovered', downloadStartedAt, key)
           diagnostics.completePhase(phase, {
             collectionType: key,
             collectionCount: typedCollections.length,
@@ -2896,6 +2919,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           }
           domainLoadState[key] = 'failed'
           status = 'failed'
+          recordWebSyncStep(accountEpoch, 'download', 'failed', downloadStartedAt, key)
           diagnostics.failActivePhase(err)
           logger.warn(`[etebase-store] Failed to load ${key} items`, getSafeErrorDetails(err))
         }
@@ -2905,13 +2929,25 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         assertCurrentAccountEpoch(accountEpoch)
         set((state) => buildInitialDomainPublish(state, key, loadedMaps, domainLoadState, status))
 
-        const applied = await options?.onDomainLoaded?.({
-          type: key,
-          status,
-          itemCount,
-          pageCount,
-          collectionCount: typedCollections.length,
-        })
+        const applyStartedAt = Date.now()
+        let applied: boolean | void
+        try {
+          applied = await options?.onDomainLoaded?.({
+            type: key,
+            status,
+            itemCount,
+            pageCount,
+            collectionCount: typedCollections.length,
+          })
+        } catch (error) {
+          if (!(error instanceof AccountBoundaryChangedError) && status === 'loaded') {
+            recordWebSyncStep(accountEpoch, 'apply', 'failed', applyStartedAt, key)
+          }
+          throw error
+        }
+        if (status === 'loaded' && typeof applied === 'boolean') {
+          recordWebSyncStep(accountEpoch, 'apply', applied ? 'recovered' : 'failed', applyStartedAt, key)
+        }
         assertCurrentAccountEpoch(accountEpoch)
         if (syncSession?.epoch === accountEpoch) {
           if (applied && seeds) {
@@ -2949,6 +2985,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       // is recoverable by re-unlocking. Offline errors and post-restore
       // listing/sync failures are NOT unlock cases (Slice 3 territory).
       const failedPhase = diagnostics.snapshot().failedPhase
+      if ((failedPhase === 'sessionRead' || failedPhase === 'restoreSession') &&
+          logoutGenerationAtStart === readLogoutGeneration()) {
+        recordWebSyncStep(accountEpoch, 'session', 'failed', sessionStartedAt)
+      }
       const isSessionRestoreFailure =
         !isOfflineError(err) && (failedPhase === 'sessionRead' || failedPhase === 'restoreSession')
       set({ isInitialized: true, restoreBlocked: isSessionRestoreFailure })
@@ -3121,7 +3161,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       const core = await import('@silentsuite/core')
       const previousCollections = get().collections
-      const activeCollections = await ensureCollectionsForAccount(account, core, accountEpoch)
+      const discoveryStartedAt = Date.now()
+      const activeCollections = await ensureCollectionsForAccount(account, core, accountEpoch).catch(error => {
+        if (!(error instanceof AccountBoundaryChangedError)) {
+          recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt)
+        }
+        throw error
+      })
+      recordWebSyncStep(accountEpoch, 'discovery', 'recovered', discoveryStartedAt)
       assertCurrentAccountEpoch(accountEpoch)
       const removedCollections = new Set<string>()
       const cleanupPromises: Promise<unknown>[] = []
@@ -4033,51 +4080,77 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     const { account, collections, accountFingerprint } = get()
     const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
     if (!offlineQueueGuard) return null
-    const collection = resolveCollection(collections, type, collectionUid)
+    const contactAttempt = options?.contactAttempt
+    const retry = contactAttempt?.unconfirmed
+    const collection = resolveCollection(collections, type, retry?.collectionUid ?? collectionUid)
     if (!collection) {
       logger.warn(`[etebase-store] Cannot create item: no ${type} collection`)
       return null
     }
+    if (contactAttempt && !canWriteCollection(collection)) return null
 
+    const queueCreate = async () => {
+      const queueTempId = tempId ?? `pending-${Date.now()}`
+      try {
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        await enqueue({ type: 'create', collectionType: type, collectionUid: collection.uid, content, tempId: queueTempId }, offlineQueueGuard)
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        logger.warn(`[etebase-store] Offline — queued create for ${type} (tempId: ${queueTempId})`)
+        options?.onQueued?.()
+      } catch (queueErr) {
+        if (!isCurrentAccountEpoch(accountEpoch) || queueErr instanceof AccountBoundaryChangedError) return null
+        console.error('[etebase-store] Failed to enqueue create', getSafeErrorDetails(queueErr))
+        if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)} for offline sync. Please try again.`)
+        options?.onRefused?.(queueErr instanceof Error && queueErr.name === 'OfflineQueueRefusedError' ? 'queue-refused' : 'failed')
+      }
+      return null
+    }
+
+    let dispatched = retry
     try {
+      if (contactAttempt && !navigator.onLine) return retry ? null : queueCreate()
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
-      const item = await core.createItem(account, collection, content, meta)
+      let item: PreparedItem
+      if (contactAttempt) {
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        const manager = account.getCollectionManager().getItemManager(collection)
+        item = retry?.item ?? await core.prepareItem(manager, content, meta)
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+        if (!navigator.onLine) return retry ? null : queueCreate()
+        dispatched = { item, collectionUid: collection.uid }
+        // A late send can acknowledge this revision, but cannot overwrite a newer one.
+        await withRequestTimeout(manager.transaction([item]), CONTACT_CREATE_TIMEOUT_MS, new Error('Contact create timed out'))
+        assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+      } else {
+        item = await core.createItem(account, collection, content, meta)
+      }
       assertCurrentAccountEpoch(accountEpoch)
-      // Cache the item for future update/delete
-      const itemCache = new Map(get().itemCache)
-      const itemTypeMap = new Map(get().itemTypeMap)
-      const itemCollectionMap = new Map(get().itemCollectionMap)
-      itemCache.set(item.uid, item)
-      itemTypeMap.set(item.uid, type)
-      itemCollectionMap.set(item.uid, collection.uid)
-      set({ itemCache, itemTypeMap, itemCollectionMap })
+      // Sync may have seen an unconfirmed contact before the retry settled.
+      if (!contactAttempt || !get().itemCache.has(item.uid)) {
+        const itemCache = new Map(get().itemCache)
+        const itemTypeMap = new Map(get().itemTypeMap)
+        const itemCollectionMap = new Map(get().itemCollectionMap)
+        itemCache.set(item.uid, item)
+        itemTypeMap.set(item.uid, type)
+        itemCollectionMap.set(item.uid, collection.uid)
+        set({ itemCache, itemTypeMap, itemCollectionMap })
+      }
       // The committed SDK object, still under the account the item was created in.
       assertCurrentAccountEpoch(accountEpoch)
       onCommitted?.(item)
       return item.uid
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return null
-      if (isOfflineError(err)) {
-        const queueTempId = tempId ?? `pending-${Date.now()}`
-        try {
-          assertOfflineQueueAccountGuard(offlineQueueGuard, get())
-          await enqueue({ type: 'create', collectionType: type, collectionUid: collection.uid, content, tempId: queueTempId }, offlineQueueGuard)
-          assertOfflineQueueAccountGuard(offlineQueueGuard, get())
-          logger.warn(`[etebase-store] Offline — queued create for ${type} (tempId: ${queueTempId})`)
-          options?.onQueued?.()
-        } catch (queueErr) {
-          if (!isCurrentAccountEpoch(accountEpoch) || queueErr instanceof AccountBoundaryChangedError) return null
-          console.error('[etebase-store] Failed to enqueue create', getSafeErrorDetails(queueErr))
-          if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)} for offline sync. Please try again.`)
-          // The queue names its refusal by class name; this file does not import the class.
-          options?.onRefused?.(queueErr instanceof Error && queueErr.name === 'OfflineQueueRefusedError' ? 'queue-refused' : 'failed')
-        }
-      } else {
-        console.error(`[etebase-store] Failed to create ${type} item`, getSafeErrorDetails(err))
-        if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)}. Please try again.`)
-        options?.onRefused?.('failed')
+      if (contactAttempt && dispatched && (retry || !isDefinitiveRefusal(err))) {
+        contactAttempt.unconfirmed = dispatched
+        logger.warn('[etebase-store] Contact create unconfirmed', getSafeErrorDetails(err))
+        return null
       }
+      if ((!contactAttempt || !dispatched) && isOfflineError(err)) return queueCreate()
+      console.error(`[etebase-store] Failed to create ${type} item`, getSafeErrorDetails(err))
+      if (!options?.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun(type)}. Please try again.`)
+      options?.onRefused?.('failed')
       return null
     }
   },
@@ -4790,6 +4863,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   refreshCollection: async (type: CollectionTypeKey, collectionUid?: string, report?: { unreadable: number }) => {
     const accountEpoch = getAccountEpoch()
+    const startedAt = Date.now()
+    const service = type === 'preferences' ? undefined : type
     const { account, collections, accountFingerprint } = get()
     const targetCollections = collectionUid
       ? [resolveCollection(collections, type, collectionUid)].filter(Boolean)
@@ -4882,12 +4957,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         domainLoadState: { ...state.domainLoadState, [type]: nextDomainStatus },
       }))
 
+      if (service && !collectionUid) recordWebSyncStep(accountEpoch, 'download', 'recovered', startedAt, service)
       logger.debug(`[etebase-store] Refreshed ${type}: ${allResults.length} items`)
       return allResults
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
       if (err instanceof AccountBoundaryChangedError) throw err
       assertCurrentAccountEpoch(accountEpoch)
+      if (service) recordWebSyncStep(accountEpoch, 'download', 'failed', startedAt, service)
       console.error(`[etebase-store] Failed to refresh ${type}`, getSafeErrorDetails(err))
       assertCurrentAccountEpoch(accountEpoch)
       set((state) => ({ domainLoadState: { ...state.domainLoadState, [type]: 'failed' } }))

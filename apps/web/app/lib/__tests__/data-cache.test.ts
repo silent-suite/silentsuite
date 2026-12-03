@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import {
   accessActivityLog,
+  accessReportActivity,
   getItemsByType,
   putItem,
   getMeta,
@@ -450,6 +451,24 @@ describe('account-owned activity log', () => {
       expect((await getMeta())?.accountFingerprint).toBe(owner.fingerprint)
     } finally { vi.unstubAllGlobals() }
   })
+  it('retains sanitized sync evidence after reopen and prevents cleared in-flight work from returning', async () => {
+    await ensureFingerprint(owner.fingerprint)
+    const at = Date.now()
+    const failure = { kind: 'failed' as const, at, startedAt: at - 5, stage: 'apply' as const,
+      reason: 'apply_failed' as const, service: 'notes' as const, item: 'synthetic private note' }
+    await accessReportActivity(owner, failure)
+    await _resetForTests()
+    expect((await accessReportActivity(owner)).history).toEqual([
+      { kind: 'failed', hours_ago: 0, stage: 'apply', reason: 'apply_failed', service: 'notes', count: 1 },
+    ])
+    await accessReportActivity(owner, 'clear')
+    await accessReportActivity(owner, { ...failure, at: Date.now() })
+    expect((await accessReportActivity(owner)).history).toEqual([])
+    await ensureFingerprint('account-b')
+    await expect(accessReportActivity(owner, failure)).rejects.toThrow()
+    expect((await accessReportActivity({ ...owner, fingerprint: 'account-b' })).history).toEqual([])
+  })
+
   it('rejects departing owners and starts empty after logout or account replacement', async () => {
     await ensureFingerprint(owner.fingerprint)
     await accessActivityLog(owner, 'sync_failed')

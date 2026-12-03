@@ -19,8 +19,9 @@
  */
 import { logger } from '@/app/lib/logger'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { updateWebSyncRows, type Observed, type WebSyncRow } from './web-sync-context'
 import { updateActivityRecord, type ActivityCode, type ActivityLog } from './activity-log'
-import { DISPLAY_VERSION } from './constants'
+import { DISPLAY_VERSION, MS_PER_HOUR } from './constants'
 
 export type CollectionTypeKey = 'calendar' | 'tasks' | 'contacts' | 'notes' | 'preferences'
 
@@ -551,31 +552,63 @@ export interface ActivityOwner {
   isCurrent: () => boolean
 }
 
-/** The same transaction checks the cache owner, prunes the ring, and commits the change. */
+interface ReportActivity {
+  log: ActivityLog
+  history: WebSyncRow[]
+  clearedAt: number
+  asOfHour: number
+}
+
 export async function accessActivityLog(owner: ActivityOwner, action?: ActivityCode | 'clear'): Promise<ActivityLog> {
+  return (await accessReportActivity(owner, action)).log
+}
+
+/** Owner checks, both rings and the clear watermark share one transaction. */
+export async function accessReportActivity(owner: ActivityOwner, action?: ActivityCode | 'clear' | Observed): Promise<ReportActivity> {
+  const startedAt = typeof action === 'object' ? action.startedAt : Date.now()
   const db = await openDB()
-  const key = 'activity-log-v1'
+  const activityKey = 'activity-log-v1'
+  const contextKey = 'sync-context-v1'
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_META, 'readwrite')
     const store = tx.objectStore(STORE_META)
     const meta = store.get(META_KEY)
-    const stored = store.get(key)
-    let log: ActivityLog = { version: 1, entries: [] }
-    stored.onsuccess = () => {
+    const legacy = store.get(activityKey)
+    const context = store.get(contextKey)
+    let activity: ReportActivity = { log: { version: 1, entries: [] }, history: [], clearedAt: 0, asOfHour: Math.floor(Date.now() / MS_PER_HOUR) }
+    context.onsuccess = () => {
       if (!owner.isCurrent() || meta.result?.accountFingerprint !== owner.fingerprint) {
         tx.abort()
         return
       }
+      const rawContext = context.result
+      const sameOwner = rawContext?.version === 1 && rawContext.generation === owner.generation
+      const clearedAt = sameOwner && Number.isSafeInteger(rawContext.clearedAt) ? rawContext.clearedAt : 0
       if (action === 'clear') {
-        store.delete(key)
+        activity.clearedAt = Math.max(clearedAt, Date.now())
+        store.delete(activityKey)
+        store.put({ version: 1, generation: owner.generation, entries: [], clearedAt: activity.clearedAt }, contextKey)
         return
       }
-      const updated = updateActivityRecord(stored.result, owner.generation, Date.now(), DISPLAY_VERSION, action)
-      log = updated.log
-      if (log.entries.length) store.put(updated.record, key)
-      else if (stored.result !== undefined) store.delete(key)
+      const now = Date.now()
+      const currentAction = startedAt > clearedAt ? action : undefined
+      const updated = updateActivityRecord(legacy.result, owner.generation, now, DISPLAY_VERSION,
+        typeof currentAction === 'string' ? currentAction : undefined)
+      const detailed = updateWebSyncRows(sameOwner ? rawContext.entries : undefined, now,
+        typeof currentAction === 'object' ? currentAction : undefined)
+      activity = { log: updated.log, history: detailed.history, clearedAt, asOfHour: Math.floor(now / MS_PER_HOUR) }
+      if (updated.log.entries.length) {
+        if (typeof currentAction === 'string' || updated.log.entries.length !== legacy.result?.entries?.length) {
+          store.put(updated.record, activityKey)
+        }
+      } else if (legacy.result !== undefined) store.delete(activityKey)
+      if (detailed.entries.length || clearedAt) {
+        if (!sameOwner || detailed.changed) {
+          store.put({ version: 1, generation: owner.generation, entries: detailed.entries, clearedAt }, contextKey)
+        }
+      } else if (rawContext !== undefined) store.delete(contextKey)
     }
-    tx.oncomplete = () => owner.isCurrent() ? resolve(log) : reject(new AccountBoundaryChangedError())
+    tx.oncomplete = () => owner.isCurrent() ? resolve(activity) : reject(new AccountBoundaryChangedError())
     tx.onabort = () => reject(tx.error ?? new AccountBoundaryChangedError())
     tx.onerror = () => reject(tx.error)
   })

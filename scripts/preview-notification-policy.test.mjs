@@ -1,4 +1,4 @@
-// Routine successful preview runs must not post or edit PR comments, because
+// Routine successful web PR image builds must not post or edit PR comments, because
 // each new bot comment emails the PR's participants. Their results go to the
 // job summary instead. Failure alerts that open issues (Zapstore) must stay.
 //
@@ -73,58 +73,36 @@ test('Zapstore failure issues remain an actionable alert path', () => {
   }
 })
 
-test('the web PR build reports to its job summary with read-only access and unchanged trusted jobs', () => {
+test('the web PR image has a single read-only build job and reports to its summary', () => {
   const { header, jobs } = split(read('preview-web.yml'))
-  assert.match(header, /^ {2}push:\n {4}branches:\n {6}- main\n/m)
   assert.match(header, /^ {2}pull_request:\n {4}branches: \[main\]\n/m)
-  assert.match(header, /^ {2}workflow_dispatch:\n {4}inputs:\n {6}pr_number:\n[\s\S]*^ {6}expected_sha:\n/m)
-  assert.doesNotMatch(header, /pull_request_target|^permissions:/m)
-  assert.deepEqual([...jobs.keys()], ['build-preview', 'resolve-trusted-target', 'build-shared-preview-image', 'publish-and-deploy-preview'])
+  assert.deepEqual([...header.matchAll(/^ {2}(\w+):$/gm)].map(match => match[1]), ['pull_request'])
+  assert.doesNotMatch(header, /^permissions:/m)
+  assert.deepEqual([...jobs.keys()], ['build-preview'])
 
   const pr = jobs.get('build-preview')
-  assert.match(pr, /^ {4}if: github\.event_name == 'pull_request'$/m)
+  assert.match(pr, /^ {4}name: Build Preview \(no deploy\)$/m)
   assert.deepEqual(permissions(pr, 4), ['contents: read'])
-  assert.doesNotMatch(pr, /secrets\.|github\.rest\./)
+  assert.doesNotMatch(pr, /\bsecrets\b|github\.rest\.|^ {4}environment:/m)
   const prSteps = steps(pr)
   assert.deepEqual(prSteps.map(stepName), [
     'Checkout', 'Setup pnpm', 'Setup Node.js', 'Install dependencies', 'Enforce annual billing copy',
     'Set up Docker Buildx', 'Build preview image', 'Record preview build summary',
   ])
-  const summary = prSteps.at(-1)
-  assert.match(summary, /uses: actions\/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9\.0\.0/)
-  assert.match(summary, /\*\*Preview build completed\*\*/)
-  assert.match(summary, /await core\.summary\.addRaw\(body\)\.write\(\)/)
-
-  assert.deepEqual(permissions(jobs.get('resolve-trusted-target'), 4), ['contents: read', 'pull-requests: read'])
-  assert.deepEqual(permissions(jobs.get('build-shared-preview-image'), 4), ['contents: read'])
-  const deploy = jobs.get('publish-and-deploy-preview')
-  assert.deepEqual(permissions(deploy, 4), ['contents: read', 'packages: write', 'pull-requests: read'])
-  assert.match(deploy, /group: preview-web-shared-main\n {6}cancel-in-progress: false/)
-  assert.match(deploy, /^ {4}environment: web-preview$/m)
-  assert.match(deploy, /key: \$\{\{ secrets\.PREVIEW_VPS_SSH_KEY \}\}/)
-})
-
-test('the docs preview reports its URL to the run summary with read-only access', () => {
-  const { header, jobs } = split(read('preview-docs.yml'))
-  assert.match(header, /^ {2}push:\n {4}branches:\n {6}- main\n {4}paths:\n/m)
-  assert.doesNotMatch(header, /branches-ignore|workflow_dispatch/)
-  assert.doesNotMatch(header, /pull_request|^permissions:/m)
-  assert.match(header, /^concurrency:\n {2}group: preview-docs-\$\{\{ github\.ref \}\}\n {2}cancel-in-progress: true\n/m)
-  assert.deepEqual([...jobs.keys()], ['deploy-preview'])
-
-  const job = jobs.get('deploy-preview')
-  assert.deepEqual(permissions(job, 4), ['contents: read'])
-  assert.doesNotMatch(job, /actions\/github-script@|github\.rest\./)
-  const jobSteps = steps(job)
-  assert.deepEqual(jobSteps.map(stepName), [
-    'Checkout', 'Setup pnpm', 'Setup Node.js', 'Install dependencies', 'Enforce annual billing copy',
-    'Test Android distribution documentation', 'Build docs', 'Deploy to preview Worker', 'Record preview URL in the run summary',
+  const [checkout] = prSteps
+  assert.match(checkout, /^ {10}persist-credentials: false$/m)
+  const [build, summary] = prSteps.slice(-2)
+  assert.match(build, /uses: docker\/build-push-action@/)
+  assert.match(build, /^ {10}file: Dockerfile\.web\n {10}push: false$/m)
+  assert.doesNotMatch(build, /^ {10}(?:outputs|cache-to|load):/m)
+  const buildArgs = build.match(/^ {10}build-args: \|\n((?: {12}[^\n]+\n)+)/m)?.[1]
+  assert.deepEqual(buildArgs?.trim().split('\n').map(line => line.trim()), [
+    'NEXT_PUBLIC_ETEBASE_SERVER_URL=https://server.silentsuite.io',
+    'NEXT_PUBLIC_BILLING_API_URL=https://api.silentsuite.io',
+    'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=',
+    'NEXT_PUBLIC_BTCPAY_CHECKOUT_ENABLED=true',
+    'NEXT_PUBLIC_SIGNUP_ANALYTICS_ENABLED=false',
   ])
-  const [deploy, summary] = jobSteps.slice(-2)
-  assert.match(deploy, /command: deploy --config wrangler\.preview\.jsonc/)
-  assert.match(job, /^ {4}environment: docs-preview$/m)
-  assert.match(deploy, /apiToken: \$\{\{ secrets\.PREVIEW_CLOUDFLARE_API_TOKEN \}\}/)
-  assert.match(summary, /\*\*Docs preview deployed\*\* to https:\/\/silentsuite-docs-preview\.workers\.dev/)
-  assert.match(summary, />> "\$GITHUB_STEP_SUMMARY"/)
-  assert.doesNotMatch(summary, /\$\{\{/, 'the summary must not interpolate expressions into the shell')
+  assert.match(summary, /uses: actions\/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9\.0\.0/)
+  assert.match(summary, /await core\.summary\.addRaw\(body\)\.write\(\)/)
 })
