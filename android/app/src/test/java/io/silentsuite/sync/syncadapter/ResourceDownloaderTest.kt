@@ -1,5 +1,6 @@
 package io.silentsuite.sync.syncadapter
 
+import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.syncadapter.ContactsSyncManager.ResourceDownloader
 import okhttp3.Dns
@@ -213,7 +214,11 @@ class ResourceDownloaderTest {
             assertEquals("private-request-body", server.takeRequest().body.readUtf8())
         }
         runRequest(networkLogging = true)
-        assertEquals(listOf("HTTP POST request", "HTTP POST response 200"), messages)
+        val expectedMessages = if (BuildConfig.DEBUG)
+            listOf("HTTP POST request", "HTTP POST response 200")
+        else
+            emptyList()
+        assertEquals(expectedMessages, messages)
         messages.clear()
         runRequest(networkLogging = false)
         assertTrue(messages.isEmpty())
