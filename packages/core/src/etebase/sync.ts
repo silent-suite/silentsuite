@@ -46,6 +46,8 @@ export interface PreparedSyncPage {
 export interface SyncPageConsumer {
   needsDomainSnapshot?(type: CollectionType): boolean;
   domainSnapshotApplied?(type: CollectionType): void;
+  /** Report a failed read that still owns the tracked collection. */
+  collectionReadFailed?(type: CollectionType, uid: string): void;
   owns?(type: CollectionType): boolean;
   active?(): boolean;
   /** Capture the local read witness before any network request starts. */
@@ -375,6 +377,26 @@ export class SyncEngine {
     const account = this.account;
     const current = () => !this.isDestroyed && (this.consumer?.active?.() ?? true) && this.account === account &&
       this.trackedCollections.get(tracked.collectionUid) === tracked;
+    const reportFailure = () => {
+      if (current()) this.consumer?.collectionReadFailed?.(tracked.collectionType, tracked.collectionUid);
+    };
+    let result: PollResult;
+    try {
+      result = await this.readCollectionPages(account, tracked, current, staged);
+    } catch (error) {
+      if (!(error instanceof SyncPageDeferred)) reportFailure();
+      throw error;
+    }
+    if (result === false) reportFailure();
+    return result;
+  }
+
+  private async readCollectionPages(
+    account: Etebase.Account,
+    tracked: TrackedCollection,
+    current: () => boolean,
+    staged?: (PreparedSyncPage & { acknowledge(): void })[],
+  ): Promise<PollResult> {
     const begin = () => this.consumer?.begin(tracked.collectionType, tracked.collectionUid);
     let apply = begin();
     const collectionManager = account.getCollectionManager();

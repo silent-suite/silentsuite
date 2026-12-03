@@ -1,10 +1,16 @@
 import 'fake-indexeddb/auto'
 import { StrictMode, useLayoutEffect } from 'react'
 import { useContactStore } from '@/app/stores/use-contact-store'
-import { act, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { PartialLoadBanner } from '@/app/components/partial-load-banner'
+import { SyncIndicator } from '@/app/components/SyncIndicator'
+import { activityOwner } from '@/app/lib/sync-activity'
+import { useAuthStore } from '@/app/stores/use-auth-store'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { enqueue, getAll } from '@/app/lib/offline-queue'
 import {
+  accessActivityLog,
   _resetForTests as resetDataCache,
   _setEncryptedCacheAvailableForTests,
   _setEnvelopeKeyForTests,
@@ -103,8 +109,11 @@ const EDITED_CONTENT = vtodo('Edited while offline')
  * network request in the real SDK rejects with a browser-style fetch failure
  * while `transport.reachable` is false.
  */
-function fakeServer() {
-  const transport = { reachable: true, discoveryFails: false, failedCollections: new Set<string>() }
+function fakeServer({ trackCursors = false } = {}) {
+  const transport = {
+    reachable: true, discoveryFails: false,
+    failedCollections: new Set<string>(), failedMetadata: new Set<string>(),
+  }
   const request = async <T,>(respond: () => T): Promise<T> => {
     if (!transport.reachable) throw new TypeError('Failed to fetch')
     return respond()
@@ -155,17 +164,24 @@ function fakeServer() {
       if (item.isDeleted) uploaded.delete(item.uid)
     }
   }))
-  const listItems = vi.fn((uid: string) => request(() => {
+  const listItems = vi.fn((uid: string, stoken?: string) => request(() => {
     if (transport.failedCollections.has(uid)) throw new TypeError('Failed to fetch')
-    return { data: itemsByCollection.get(uid) ?? [], stoken: null, done: true }
+    return {
+      data: stoken ? [] : itemsByCollection.get(uid) ?? [],
+      stoken: trackCursors ? uid + '-cursor' : null,
+      done: true,
+    }
   }))
   const manager = {
     list,
     create,
     upload,
-    fetch: vi.fn((uid: string) => request(() => Object.values(collectionsByType).flat().find((entry) => entry.uid === uid))),
+    fetch: vi.fn((uid: string) => request(() => {
+      if (transport.failedMetadata.has(uid)) throw new TypeError('Failed to fetch collection metadata')
+      return Object.values(collectionsByType).flat().find((entry) => entry.uid === uid)
+    })),
     getItemManager: (owner: { uid: string }) => ({
-      list: () => listItems(owner.uid),
+      list: ({ stoken }: { stoken?: string } = {}) => listItems(owner.uid, stoken),
       create: vi.fn(async (_meta: unknown, content: string) => makeItem(`created-item-${uploaded.size}`, content)),
       batch,
       transaction,
@@ -405,6 +421,62 @@ describe('SyncProvider network initialization with a queued offline change (#748
     } finally {
       unmount()
       timeout.mockRestore()
+    }
+  })
+
+  it('shows a report link after Sync now fails to fetch calendar metadata and clears the warning after a healthy poll', async () => {
+    engineControl.real = true
+    const server = fakeServer({ trackCursors: true })
+    server.setCalendarEvent()
+    const previousAuth = useAuthStore.getState().isAuthenticated
+    useAuthStore.setState({ isAuthenticated: true })
+    const mounted = renderWithIntl(<SyncProvider><SyncIndicator /><PartialLoadBanner /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
+      await waitFor(() => expect(usePreferencesSyncStore.getState().status).toBe('ready'))
+      const engine = useEtebaseStore.getState().syncEngine
+      expect(engine.getStoken('calendar-1')).toBe('calendar-1-cursor')
+      expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
+
+      server.transport.failedMetadata.add('calendar-1')
+      server.transport.failedCollections.add('preferences-1')
+      fireEvent.click(mounted.getByRole('button', { name: 'Sync now' }))
+      await waitFor(() => expect(useSyncStore.getState().syncStatus).toBe('error'))
+      expect(visibleDomainState()).toEqual({ calendar: 'failed', tasks: 'loaded', contacts: 'loaded', notes: 'loaded' })
+      expect(useSyncStore.getState()).toMatchObject({ partialLoad: true, partialLoadDomainCount: 1 })
+      expect(usePreferencesSyncStore.getState().status).toBe('failed')
+      expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
+      expect(engine.getStoken('calendar-1')).toBe('calendar-1-cursor')
+      expect(mounted.getByRole('link', { name: 'Send a report' })).toHaveAttribute('href', '/settings/report?reason=domain')
+      await waitFor(async () => {
+        const owner = activityOwner()
+        expect(owner).toBeTruthy()
+        expect((await accessActivityLog(owner!)).entries).toEqual(expect.arrayContaining([
+          expect.objectContaining({ code: 'calendar_load_failed', count: 1 }),
+        ]))
+      })
+
+      server.transport.failedMetadata.clear()
+      server.transport.failedCollections.clear()
+      server.listItems.mockClear()
+      await act(() => engine.syncNow())
+      await waitFor(() => expect(usePreferencesSyncStore.getState().status).toBe('ready'))
+      expect(useSyncStore.getState()).toMatchObject({ syncStatus: 'synced', partialLoad: false, partialLoadDomainCount: 0 })
+      expect(visibleDomainState()).toEqual({ calendar: 'loaded', tasks: 'loaded', contacts: 'loaded', notes: 'loaded' })
+      expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
+      expect(server.listItems.mock.calls.filter(([uid]) => uid === 'calendar-1')).toEqual([['calendar-1', undefined]])
+      expect(server.listItems.mock.calls.filter(([uid]) => uid === 'tasks-1')).toEqual([['tasks-1', 'tasks-1-cursor']])
+      expect(server.listItems.mock.calls.filter(([uid]) => uid === 'contacts-1')).toEqual([['contacts-1', 'contacts-1-cursor']])
+      expect(mounted.queryByRole('link', { name: 'Send a report' })).toBeNull()
+
+      server.listItems.mockClear()
+      await act(() => engine.syncNow())
+      expect(server.listItems.mock.calls.filter(([uid]) => uid === 'calendar-1')).toEqual([['calendar-1', 'calendar-1-cursor']])
+      expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
+    } finally {
+      mounted.unmount()
+      useEtebaseStore.getState().syncEngine?.stop()
+      useAuthStore.setState({ isAuthenticated: previousAuth })
     }
   })
 

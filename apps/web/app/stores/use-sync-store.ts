@@ -316,8 +316,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       }
 
       const { usePreferencesSyncStore } = await import('@/app/stores/use-preferences-sync-store')
-      let partialDomainCount = Object.entries(useEtebaseStore.getState().domainLoadState)
-        .filter(([type, status]) => type !== 'preferences' && status !== 'loaded').length
+      let partialDomainCount = 0
       if (!engine?.appliesSnapshots) {
         // Then refresh every collection of each type from the server
         const [taskItems, contactItems, eventItems, noteItems] = await Promise.all([
@@ -338,8 +337,6 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
         const refreshedEtebase = useEtebaseStore.getState()
         const domainLoadState = refreshedEtebase.domainLoadState
-        partialDomainCount = 0
-
         const tasks = parseRemoteItems('tasks', taskItems, (item) => {
           const task = core.deserializeTask(item.content)
           return { ...task, id: item.uid, listId: item.collectionUid }
@@ -400,6 +397,10 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       // Refresh counts to ensure UI is accurate after sync
       const { pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc } = await readQueueCounts(guard)
       assertCurrentAccountEpoch(guard.accountEpoch)
+      if (engine?.appliesSnapshots) {
+        partialDomainCount = Object.entries(useEtebaseStore.getState().domainLoadState)
+          .filter(([type, status]) => type !== 'preferences' && status !== 'loaded').length
+      }
       if (pollSucceeded === 'deferred') {
         const status = previousStatus === 'syncing' ? engine.getStatus() : previousStatus
         set({ syncStatus: status, pendingQueueCount: pc, failedQueueCount: fc, heldQueueCount: hc,
