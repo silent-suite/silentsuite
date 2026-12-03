@@ -1,5 +1,7 @@
 package io.silentsuite.sync.ui.report
 
+import android.accounts.Account
+import android.accounts.AccountManager
 import android.os.SystemClock
 import android.view.View
 import android.widget.Button
@@ -12,10 +14,14 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.silentsuite.sync.AccountSettings
+import io.silentsuite.sync.App
 import io.silentsuite.sync.R
+import io.silentsuite.sync.syncadapter.SyncStatusStore
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,6 +60,45 @@ class ReportProblemRuntimeTest {
             if (met) return
             check(SystemClock.uptimeMillis() < deadline) { "timed out waiting for $what" }
             SystemClock.sleep(50)
+        }
+    }
+
+    @Test
+    fun restoredFormLosesContextWhenAndroidRemovesTheSelectedGeneration() {
+        val context = instrumentation.targetContext
+        val manager = AccountManager.get(context)
+        val account = Account("report-${System.nanoTime()}@example.invalid", App.accountType)
+        val service = SyncStatusStore.Service.CALENDAR
+        check(manager.addAccountExplicitly(account, null, null))
+        try {
+            check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_CREATION_ID, "report-before-removal"))
+            val store = SyncStatusStore(context)
+            val owner = requireNotNull(SyncStatusStore.exactIdentity(context, account))
+            val now = System.currentTimeMillis()
+            assertTrue(store.beginAttempt(account, service, "report-synthetic-attempt", now, null))
+            assertTrue(store.recordFailure(account, service, "report-synthetic-attempt",
+                SyncStatusStore.FailureCategory.NETWORK, now))
+            val ref = requireNotNull(store.reportFailure(owner, service, store.status(owner, service)))
+            ReportProblemViewModel.transportForTest = { sent += it; true }
+            val intent = ReportProblemActivity.newIntent(context, ref)
+            ActivityScenario.launch<ReportProblemActivity>(intent).use { scenario ->
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.report_sync_preview).isShown) }
+                assertTrue(manager.removeAccountExplicitly(account))
+                check(manager.addAccountExplicitly(account, null, null))
+                check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_CREATION_ID, "report-after-removal"))
+                store.sweepReportHistory()
+                assertFalse(context.getSharedPreferences("sync_failure_reports", 0).all.containsKey("sync_report.${owner.storageKey}"))
+                assertNull(store.reportSnapshot(ref))
+                scenario.recreate()
+                scenario.onActivity { activity ->
+                    assertFalse(activity.findViewById<View>(R.id.report_sync_preview).isShown)
+                    activity.findViewById<Button>(R.id.report_send).performClick()
+                }
+                waitFor(scenario, "legacy report confirmation") { status(it) == it.getString(R.string.report_problem_sent) }
+                assertFalse(sent.single().toString(Charsets.UTF_8).contains("sync_context"))
+            }
+        } finally {
+            manager.removeAccountExplicitly(account)
         }
     }
 

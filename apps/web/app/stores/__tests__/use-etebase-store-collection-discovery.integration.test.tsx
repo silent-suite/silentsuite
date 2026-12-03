@@ -325,7 +325,7 @@ describe('useEtebaseStore collection discovery error state', () => {
     expect(useTaskStore.getState().tasks.map((task) => task.id)).toContain('cached-task')
     expect(screen.queryByText(/Some of your data could not be loaded/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /retry sync/i })).toBeEnabled()
-    expect(screen.getByRole('link', { name: 'Send a report' })).toHaveAttribute('href', '/settings/report?reason=domain')
+    expect(screen.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=domain')
     const owner = activityOwner()
     expect(owner).not.toBeNull()
     await waitFor(async () => {

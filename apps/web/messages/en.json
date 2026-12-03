@@ -221,7 +221,8 @@
       }
   },
   "SettingsReport": {
-    "sendReport": "Send a report",
+    "sendReport": "Report this failure",
+    "unsupportedActivity": "This service rejected the report format. To send without sync details, untick the activity log and press Send. You can also copy or email the full report.",
     "summarySync": "Sync keeps failing",
     "summaryDomain": "Some lists could not be loaded",
     "includeActivity": "Include recent activity log ({count, plural, one {# entry} other {# entries}})",

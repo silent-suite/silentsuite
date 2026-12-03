@@ -245,6 +245,27 @@ describe('buildProblemReport', () => {
     expect(buildProblemReport({ ...base, summary: `${summary}"` }).ok).toBe(false)
   })
 
+  it('enforces the full contextual payload limit while preserving the over-limit copy', () => {
+    const row = { hours_ago: 167, code: 'calendar_load_failed' as const, app_version: 'x'.repeat(32), count: 255 }
+    const observation = { kind: 'failed' as const, hours_ago: 167, stage: 'download' as const,
+      reason: 'download_failed' as const, service: 'calendar' as const }
+    const attachment = {
+      activityLog: { version: 1 as const, entries: Array(128).fill(row) },
+      syncContext: { version: 1 as const, failure: observation, history: Array(32).fill({ ...observation, count: 255 }) },
+    }
+    const short = buildProblemReport({ ...base, ...attachment, description: '"' })
+    if (!short.ok) throw new Error('Short report must fit')
+    const room = BODY_MAX_BYTES - utf8Bytes(short.body)
+    const description = '"' + '😀'.repeat(Math.floor(room / 4)) + 'a'.repeat(room % 4)
+
+    const exact = buildProblemReport({ ...base, ...attachment, description })
+    expect(exact.ok && utf8Bytes(exact.body)).toBe(BODY_MAX_BYTES)
+    const over = buildProblemReport({ ...base, ...attachment, description: description + 'a' })
+    expect(!over.ok && over.errors.body).toBe('too_long')
+    expect(over.payload?.sync_context).toEqual(attachment.syncContext)
+    expect(over.payload && utf8Bytes(JSON.stringify(over.payload))).toBe(BODY_MAX_BYTES + 1)
+  })
+
   it('rejects control characters except tab and newline, and normalises CRLF', () => {
     for (const control of ['\u0000', '\u0007', '\u000B', '\u000C', '\r', '\u001B', '\u007F', '\u0085', '\u009F']) {
       expect(buildProblemReport({ ...base, description: `a${control}b` })).toEqual({ ok: false, errors: { description: 'control_chars' } })
