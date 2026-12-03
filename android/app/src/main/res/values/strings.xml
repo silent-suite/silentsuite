@@ -125,8 +125,8 @@
     <string name="account_synchronize_now">Sync now</string>
     <string name="account_synchronizing_now">Synchronizing now</string>
     <string name="account_show_fingerprint">Verify encryption fingerprint</string>
-    <string name="account_delete_confirmation_title">Sign out?</string>
-    <string name="account_delete_confirmation_text">Local copies of your contacts, calendars and tasks will be removed from this device. Your data on the server is safe.</string>
+    <string name="account_delete_confirmation_title">Sign out on this device?</string>
+    <string name="account_delete_confirmation_text">This removes local copies of your contacts, calendars and tasks. Your server data is kept. Revoking the server session is a separate action.</string>
     <string name="account_sign_out_failed">Couldn’t sign out. Your account and local data were preserved.</string>
     <string name="account_sign_out_cleanup_failed">The account was signed out, but local cleanup didn’t finish.</string>
     <string name="account_tasks_not_showing">Task app needed. Android does not include a built-in task provider. Install Tasks.org or OpenTasks to create and sync tasks.</string>
@@ -912,7 +912,7 @@
     <string name="notes_sign_out_unsynced_title">Unsynced Notes changes</string>
     <string name="notes_sign_out_unsynced_unreadable">This device may hold Notes changes that have not synced, and they could not be counted. Sync now tries to send them first. It may not run on this network, and it can fail. If you sign out without syncing, they are removed from this device and cannot be recovered.</string>
     <string name="notes_sign_out_without_syncing">Sign out without syncing</string>
-    <string name="notes_discard_title">Discard unsynced changes?</string>
+    <string name="notes_discard_title">Discard unsynced changes and sign out on this device?</string>
     <string name="notes_discard_unreadable">The unsynced Notes changes on this device could not be counted. All of them will be deleted from this device when you sign out. This cannot be undone.</string>
     <string name="notes_discard_and_sign_out">Discard and sign out</string>
     <string name="notes_sync_now_notes_off">Notes is off for this account. Turn it on in Settings to sync these changes.</string>
