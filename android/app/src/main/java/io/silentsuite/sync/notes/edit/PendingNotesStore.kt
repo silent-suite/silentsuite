@@ -1037,7 +1037,8 @@ internal class PendingNotesStore private constructor(
      * unsynced text goes (the maintainer's answer 4 on #709, 2026-10-04); without it no entry is replaced or removed.
      *
      * Decided under the store lock, against what is there now:
-     * - no entry, and none shown: a pending delete is written as a new entry ([fromLanded]), for a run to send.
+     * - no entry, none shown, and the landed record the editor read still the one there ([landedRevision]): a pending
+     *   delete is written as a new entry ([fromLanded]), for a run to send.
      * - the entry shown, still there, and the discard confirmed: a note that never reached the server (a create with
      *   no revision recorded as sent and no landed record there, shown by path) is removed with its replaced original,
      *   as a discard removes it, and nothing is sent ([NoteDelete.Dropped]). Any other is replaced by a pending delete
@@ -1051,6 +1052,9 @@ internal class PendingNotesStore private constructor(
      * there cannot be read or was recorded for an answer that could not be counted, the delete is refused before
      * anything is written, so it never releases text the user confirmed for that discard ([nextVersion] withdraws the
      * permit, as a save does). [notebookCopy], when given, is written with a new entry, as a save writes it.
+     * [landedRevision] is the revision of the note's landed record that the editor read when it built [deleted] with no
+     * entry, or null when it read none; with no entry, any other record there answers [NoteDelete.Changed], and one that
+     * does not decode [NoteDelete.LandedUnreadable].
      */
     fun deleteNote(
         noteUid: String,
@@ -1061,6 +1065,7 @@ internal class PendingNotesStore private constructor(
         revision: String,
         deleted: ByteArray,
         notebookCopy: ByteArray? = null,
+        landedRevision: String? = null,
     ): NoteDelete = locked {
         if (heldForRemoval()) return@locked NoteDelete.RemovalPending
         if (namedThere(permitNames())) return@locked NoteDelete.Refused(DeleteRefusal.DISCARD_UNFINISHED)
@@ -1077,18 +1082,28 @@ internal class PendingNotesStore private constructor(
         var tookEffect = false
         val outcome = try {
             when (read) {
-                Read.Missing -> if (shownVersion != null || shownDigest != null) NoteDelete.Changed(read) else {
-                    waiting = pendingMovesOf(noteUid) ?: return@locked NoteDelete.Refused(DeleteRefusal.MOVES_UNKNOWN)
-                    notebookCopy?.let { putNotebookLocked(notebookUid, it) }
-                    val entry = fromLanded(PendingEntry(noteUid, notebookUid, PendingEntry.State.DELETE, nextVersion(), revision,
-                        isCreate = false, blob = deleted))
-                    try {
-                        writeAtomically(noteFile(noteUid), PendingCodec.encodeEntry(entry))
-                    } catch (unsynced: WriteNotSynced) {
-                        tookEffect = true
-                        throw unsynced
+                Read.Missing -> when {
+                    shownVersion != null || shownDigest != null -> NoteDelete.Changed(read)
+                    // With no entry, the delete goes over the server copy the screen showed. An upload of this device that
+                    // landed since the screen read the note's landed record (a second editor's save) is newer, and the delete
+                    // would count that upload as ours ([fromLanded]) and go over it on a 409, so the landed record has to be
+                    // the one the screen read.
+                    landedIs(noteUid, landedRevision) -> {
+                        waiting = pendingMovesOf(noteUid) ?: return@locked NoteDelete.Refused(DeleteRefusal.MOVES_UNKNOWN)
+                        notebookCopy?.let { putNotebookLocked(notebookUid, it) }
+                        val entry = fromLanded(PendingEntry(noteUid, notebookUid, PendingEntry.State.DELETE, nextVersion(), revision,
+                            isCreate = false, blob = deleted))
+                        try {
+                            writeAtomically(noteFile(noteUid), PendingCodec.encodeEntry(entry))
+                        } catch (unsynced: WriteNotSynced) {
+                            tookEffect = true
+                            throw unsynced
+                        }
+                        NoteDelete.Recorded
                     }
-                    NoteDelete.Recorded
+                    // A record that does not decode may be such an upload or may not: the answer says it cannot be read.
+                    landedUnreadable(noteUid) -> NoteDelete.LandedUnreadable
+                    else -> NoteDelete.Changed(read)
                 }
                 is Read.Unreadable -> NoteDelete.Refused(DeleteRefusal.UNREADABLE)
                 is Read.Present -> {
@@ -1195,6 +1210,13 @@ internal class PendingNotesStore private constructor(
 
         /** The entry shown is there, with text that has not synced, and its discard was not confirmed. Nothing was written. */
         data class NeedsDiscard(val now: Read) : NoteDelete()
+
+        /**
+         * With no entry, and none shown, the note's landed record (an upload of this device that landed while an editor was
+         * open on the note) does not decode, so whether it is newer than what the screen showed cannot be told. Nothing was
+         * written. The record goes once no editor is open on the note ([editorClosed]), or with this process.
+         */
+        object LandedUnreadable : NoteDelete()
 
         /** Nothing was written, for [reason]. */
         data class Refused(val reason: DeleteRefusal) : NoteDelete()
@@ -1730,6 +1752,33 @@ internal class PendingNotesStore private constructor(
     // ---- landed records ----
 
     fun landed(noteUid: String): LandedRecord? = locked { readLanded(noteUid) }
+
+    /**
+     * The note's landed record, read once, with a record that does not decode told from none, which [landed] answers null
+     * for both: [LandedRead.None] only when the record is shown not to be there. Throws when it cannot be read, or cannot
+     * be shown not to be there ([readIfPresent]). For the note screen's read before a delete or a move: a record that does
+     * not decode may hold an upload of this device, so it is never taken for none, as [deleteNote] and [moveNote] never
+     * take it under their lock.
+     */
+    fun landedRead(noteUid: String): LandedRead = locked {
+        val bytes = readIfPresent(landedFile(noteUid)) ?: return@locked LandedRead.None
+        (PendingCodec.decodeLanded(bytes) as? PendingCodec.Decoded.Ok)?.value?.let { LandedRead.Found(it) } ?: LandedRead.Undecodable
+    }
+
+    sealed class LandedRead {
+        object None : LandedRead()
+        data class Found(val record: LandedRecord) : LandedRead()
+        /** A record is there that does not decode. */
+        object Undecodable : LandedRead()
+    }
+
+    /**
+     * Whether the note has no landed record, shown by path as [deleteNote] asks it before it drops a note that never reached
+     * the server ([neverReachedServer]): a record that does not decode, and a check that fails, count as there, and nothing
+     * is thrown for either. For the wording of a delete's confirmation; [deleteNote] decides again under its own hold of
+     * the lock.
+     */
+    fun landedAbsent(noteUid: String): Boolean = locked { presenceOf(landedFile(noteUid)) == Presence.ABSENT }
 
     fun clearLanded(noteUid: String): Unit = locked { remove(landedFile(noteUid)) }
 

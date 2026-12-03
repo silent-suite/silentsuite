@@ -53,7 +53,7 @@ import io.silentsuite.sync.Constants.ETEBASE_TYPE_TASKS
 import io.silentsuite.sync.Constants.ETEBASE_TYPE_NOTES
 import io.silentsuite.sync.Constants.KEY_ACCOUNT
 import io.silentsuite.sync.billing.BillingManager
-import io.silentsuite.sync.birthdays.BirthdayMaintenance
+import io.silentsuite.sync.birthdays.BirthdayCollections
 import io.silentsuite.sync.dataexport.AndroidDataExporter
 import io.silentsuite.sync.dataexport.AndroidExportKind
 import io.silentsuite.sync.log.Logger
@@ -70,6 +70,7 @@ import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.syncadapter.requestSync
 import io.silentsuite.sync.syncadapter.SyncStatusStore
+import io.silentsuite.sync.ui.report.ReportProblemActivity
 import io.silentsuite.sync.ui.account.*
 import io.silentsuite.sync.externalcaldav.ReplicaMembership
 import io.silentsuite.sync.externalcaldav.ReplicaStatusActivity
@@ -112,9 +113,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     internal var listCardDAV: ListView? = null
     internal var listTaskDAV: ListView? = null
     internal var listNotes: ListView? = null
-
-    /** A Birthdays turn-on or turn-off of this Activity is running; both actions stay disabled until it ends. */
-    private var birthdaysBusy = false
 
     internal val openTasksPackage = "org.dmfs.tasks"
     internal val tasksOrgPackage = "org.tasks"
@@ -316,7 +314,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         tbCalDAV.inflateMenu(R.menu.caldav_actions)
         tbCalDAV.setOnMenuItemClickListener(this)
         tbCalDAV.setTitle(R.string.settings_caldav)
-        renderBirthdaysActions()
 
         // TaskDAV toolbar
         val tbTaskDAV = findViewById<View>(R.id.taskdav_menu) as Toolbar
@@ -508,8 +505,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         accountInfo?.let { info ->
             if (info.notesEnabled != AccountSettings.notesEnabled(AccountManager.get(this), account)) model.loadAccount()
         }
-        // The experimental Birthdays toggle lives there too; it decides whether the Calendars menu offers its actions.
-        renderBirthdaysActions()
     }
 
     override fun onPause() {
@@ -575,8 +570,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             R.id.create_calendar -> {
                 launchCollectionIntent(CollectionActivity.newCreateCollectionIntent(this@AccountActivity, account, accountCreationId, ETEBASE_TYPE_CALENDAR))
             }
-            R.id.birthdays_turn_on -> switchBirthdays(on = true)
-            R.id.birthdays_turn_off -> switchBirthdays(on = false)
             R.id.create_tasklist -> {
                 launchCollectionIntent(CollectionActivity.newCreateCollectionIntent(this@AccountActivity, account, accountCreationId, ETEBASE_TYPE_TASKS))
             }
@@ -1098,6 +1091,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     )
 
     private fun renderDashboard(info: AccountInfo) {
+        val reportStore = SyncStatusStore(this)
         val master = ContentResolver.getMasterSyncAutomatically()
         val manager = AccountManager.get(this)
         val setupComplete = AccountSettings.setupState(manager, account,
@@ -1148,7 +1142,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                     reduce(notes, permission = true, collectionsAvailable = true), notes.status, notes.networkBlockers)
             },
         )
-        services.forEach(::renderServiceStatus)
+        services.forEach { renderServiceStatus(it, reportStore) }
 
         // The missing-task-app reminder is advisory. Hiding it only re-reads the headline from the
         // other services; the Tasks row, stored evidence and every other issue/action stay as they are.
@@ -1213,7 +1207,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             .show()
     }
 
-    private fun renderServiceStatus(service: DashboardServiceUi) {
+    private fun renderServiceStatus(service: DashboardServiceUi, reportStore: SyncStatusStore) {
         val result = latestMeaningfulResult(listOf(service.status))
         val presentation = presentAccountDashboard(service.model, result?.timestamp)
         // Notes held back by a Wi-Fi rule say so instead of "Up to date" or "First sync pending", as
@@ -1234,6 +1228,23 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             "${getString(service.title)}. $statusText. $detailText"
         applyDashboardVisual(findViewById(service.iconView), statusView, if (!networkHeld) presentation
             else presentation.copy(icon = AccountDashboardIcon.PAUSED, tone = AccountDashboardTone.NEUTRAL))
+
+        val (reportService, reportButtonId) = when (service.destination) {
+            R.string.dashboard_calendar_destination -> SyncStatusStore.Service.CALENDAR to R.id.caldav_report_failure
+            R.string.dashboard_contacts_destination -> SyncStatusStore.Service.CONTACTS to R.id.carddav_report_failure
+            R.string.dashboard_tasks_destination -> SyncStatusStore.Service.TASKS to R.id.taskdav_report_failure
+            else -> SyncStatusStore.Service.NOTES to R.id.notes_report_failure
+        }
+        val reportButton = findViewById<TextView>(reportButtonId)
+        val recovered = service.model.state == AccountDashboardState.SUCCESS
+        val ref = if (service.model.failure != null || recovered) service.status?.let {
+            reportStore.reportFailure(reportStore.identity(account, accountCreationId), reportService, it)
+        } else null
+        reportButton.visibility = if (ref != null) View.VISIBLE else View.GONE
+        reportButton.setText(if (recovered) R.string.report_recent_failure else R.string.report_this_failure)
+        reportButton.setOnClickListener {
+            if (ref != null && exactAccountStillCurrent()) startActivity(ReportProblemActivity.newIntent(this, ref))
+        }
 
         if (service.destination == R.string.dashboard_notes_destination) {
             val button = findViewById<com.google.android.material.button.MaterialButton>(R.id.notes_open)
@@ -1606,6 +1617,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                         Logger.log.warning("Skipping a collection that could not be decoded: ${error.javaClass.name}")
                     }
                 }
+                    // A retired (turned-off) Birthdays calendar is not listed; it is kept, never shown.
+                    .filterNot { type == CollectionInfo.Type.CALENDAR && BirthdayCollections.isRetired(it.col) }
                     .map {
                         val meta = it.meta
                         val accessLevel = it.col.accessLevel
@@ -1643,6 +1656,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             // Status maintenance must not depend on cache/session loading or its test seam.
             // A no-event deadline can therefore expire durable evidence after an unrelated load fails.
             maintainLifecycle()
+            SyncStatusStore(context).sweepReportHistory()
             accountLoaderOverride?.let { loader ->
                 // Test loaders represent the complete private-load boundary and receive the
                 // retained generation explicitly, never a name-keyed re-read.
@@ -1946,52 +1960,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     }
 
     /* USER ACTIONS */
-
-    /**
-     * The Calendars menu's explicit Birthdays switch (plan3 §3). Each run qualifies everything fresh in
-     * [BirthdayMaintenance.turn]; offering both actions claims nothing about the current state. While one
-     * runs, both actions are disabled. After its IO work ended, and only while this exact generation is
-     * still current, the dashboard reloads; both actions are then enabled again. Both are offered only while
-     * the account has the experimental Birthdays calendar turned on ([renderBirthdaysActions]); the turn itself
-     * checks that again.
-     */
-    private fun switchBirthdays(on: Boolean) {
-        if (birthdaysBusy || !exactAccountStillCurrent()) return
-        birthdaysBusy = true
-        setBirthdaysActionsEnabled(false)
-        // Resolved before the IO work: the exact account and generation this Activity holds.
-        val exact = account
-        val creationId = accountCreationId
-        val appContext = applicationContext
-        lifecycleScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    BirthdayMaintenance.turn(appContext, exact, creationId, on, ::exactAccountStillCurrent)
-                }
-            } finally {
-                birthdaysBusy = false
-                if (!isDestroyed) {
-                    if (exactAccountStillCurrent()) model.loadAccount()
-                    setBirthdaysActionsEnabled(true)
-                }
-            }
-        }
-    }
-
-    /**
-     * The Calendars menu offers the Birthdays actions only while this account has the experimental Birthdays
-     * calendar turned on in Settings. Turning it off hides them and changes nothing on the server.
-     */
-    private fun renderBirthdaysActions() {
-        val visible = AccountSettings.birthdaysEnabled(AccountManager.get(this), account)
-        val menu = findViewById<Toolbar>(R.id.caldav_menu).menu
-        for (id in intArrayOf(R.id.birthdays_turn_on, R.id.birthdays_turn_off)) menu.findItem(id)?.isVisible = visible
-    }
-
-    private fun setBirthdaysActionsEnabled(enabled: Boolean) {
-        val menu = findViewById<Toolbar>(R.id.caldav_menu).menu
-        for (id in intArrayOf(R.id.birthdays_turn_on, R.id.birthdays_turn_off)) menu.findItem(id)?.isEnabled = enabled
-    }
 
     private fun launchCollectionIntent(intent: Intent) {
         if (!exactAccountStillCurrent()) return

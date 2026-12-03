@@ -46,11 +46,17 @@ export interface PreparedSyncPage {
 export interface SyncPageConsumer {
   needsDomainSnapshot?(type: CollectionType): boolean;
   domainSnapshotApplied?(type: CollectionType): void;
+  /** Report a failed read that still owns the tracked collection. */
+  collectionReadFailed?(type: CollectionType, uid: string): void;
+  observeStage?(type: CollectionType, stage: 'download' | 'apply', succeeded: boolean, startedAt: number): void;
   owns?(type: CollectionType): boolean;
   active?(): boolean;
   /** Capture the local read witness before any network request starts. */
   begin(type: CollectionType, uid: string): ((items: Etebase.Item[], snapshot: boolean, current: () => boolean) => Promise<void | PreparedSyncPage>) | undefined;
 }
+
+type ObservedStage = 'download' | 'apply';
+type ObserveCollectionStage = (stage: ObservedStage, succeeded: boolean) => void;
 
 interface TrackedCollection {
   recover?: boolean;
@@ -317,6 +323,11 @@ export class SyncEngine {
     return this.runSyncCycle();
   }
 
+  private observeStage(type: CollectionType, stage: ObservedStage, succeeded: boolean, startedAt: number): void {
+    if (this.isDestroyed || this.paused || !(this.consumer?.active?.() ?? true)) return;
+    try { this.consumer?.observeStage?.(type, stage, succeeded, startedAt); } catch { /* Optional diagnostics. */ }
+  }
+
   get appliesSnapshots(): boolean { return !!this.consumer?.owns; }
 
   private syncAll(): Promise<PollResult> {
@@ -329,6 +340,14 @@ export class SyncEngine {
   private async runCollections(): Promise<PollResult> {
     if (!this.account) return false;
     const collections = Array.from(this.trackedCollections.values());
+    const startedAt = Date.now();
+    const observations = new Map<CollectionType, Map<ObservedStage, boolean>>();
+    const observe = (type: CollectionType): ObserveCollectionStage => (stage, succeeded) => {
+      if (!this.consumer?.observeStage) return;
+      const stages = observations.get(type) ?? new Map<ObservedStage, boolean>();
+      stages.set(stage, (stages.get(stage) ?? true) && succeeded);
+      observations.set(type, stages);
+    };
     const groups = new Map<CollectionType, TrackedCollection[]>();
     const jobs: Promise<PollResult>[] = [];
     for (const tracked of collections) {
@@ -337,23 +356,36 @@ export class SyncEngine {
         group.push(tracked);
         groups.set(tracked.collectionType, group);
       } else {
-        jobs.push(this.readCollection(tracked));
+        jobs.push(this.readCollection(tracked, observe(tracked.collectionType)));
       }
     }
     for (const [type, group] of groups) {
       jobs.push((async () => {
         const staged: (PreparedSyncPage & { acknowledge(): void })[] = [];
-        const results = await Promise.allSettled(group.map(t => this.readCollection(t, staged)));
+        const results = await Promise.allSettled(group.map(t => this.readCollection(t, observe(type), staged)));
         const result = combinedResult(results);
         if (result !== true) return result;
-        for (const page of staged) page.check();
-        for (const page of staged) page.publish();
-        this.consumer?.domainSnapshotApplied?.(type);
-        for (const page of staged) page.acknowledge();
-        return true;
+        try {
+          for (const page of staged) page.check();
+          for (const page of staged) page.publish();
+          this.consumer?.domainSnapshotApplied?.(type);
+          for (const page of staged) page.acknowledge();
+          observe(type)('apply', true);
+          return true;
+        } catch (error) {
+          if (!(error instanceof SyncPageDeferred)) observe(type)('apply', false);
+          throw error;
+        }
       })());
     }
     const results = await Promise.allSettled(jobs);
+
+    const outcome = combinedResult(results);
+    for (const [type, stages] of observations) {
+      for (const [stage, succeeded] of stages) {
+        if (!succeeded || outcome === true) this.observeStage(type, stage, succeeded, startedAt);
+      }
+    }
 
     // Log individual collection failures without blocking others
     for (let i = 0; i < results.length; i++) {
@@ -366,15 +398,32 @@ export class SyncEngine {
       throw new Error('Every tracked collection failed to sync');
     }
     // Activity logging counts an incomplete poll even when other collections succeeded.
-    return combinedResult(results);
+    return outcome;
   }
 
-  private async readCollection(tracked: TrackedCollection, staged?: (PreparedSyncPage & { acknowledge(): void })[]): Promise<PollResult> {
+  private async readCollection(tracked: TrackedCollection, observe: ObserveCollectionStage, staged?: (PreparedSyncPage & { acknowledge(): void })[]): Promise<PollResult> {
     if (!this.account) return false;
 
     const account = this.account;
     const current = () => !this.isDestroyed && (this.consumer?.active?.() ?? true) && this.account === account &&
       this.trackedCollections.get(tracked.collectionUid) === tracked;
+    try {
+      return await this.readCollectionPages(account, tracked, current, observe, staged);
+    } catch (error) {
+      if (!(error instanceof SyncPageDeferred) && current()) {
+        this.consumer?.collectionReadFailed?.(tracked.collectionType, tracked.collectionUid);
+      }
+      throw error;
+    }
+  }
+
+  private async readCollectionPages(
+    account: Etebase.Account,
+    tracked: TrackedCollection,
+    current: () => boolean,
+    observe: ObserveCollectionStage,
+    staged?: (PreparedSyncPage & { acknowledge(): void })[],
+  ): Promise<PollResult> {
     const begin = () => this.consumer?.begin(tracked.collectionType, tracked.collectionUid);
     let apply = begin();
     const collectionManager = account.getCollectionManager();
@@ -384,8 +433,9 @@ export class SyncEngine {
       collection = await collectionManager.fetch(tracked.collectionUid);
     } catch (err) {
       if (!current()) return 'deferred';
-      // A missing collection stays tracked with its current stoken. The activity
-      // callback still knows that this poll did not read the collection.
+      observe('download', false);
+      // Leave membership reconciliation to the caller. Report the incomplete poll
+      // while allowing sibling collections to keep applying their deltas.
       if (err instanceof Etebase.NotFoundError || (err instanceof Error && err.name === 'NotFoundError')) return false;
       throw err;
     }
@@ -432,16 +482,19 @@ export class SyncEngine {
           });
           continue;
         }
+        observe('download', false);
         throw err;
       }
 
       if (!current()) return 'deferred';
       const next = response.stoken ?? null;
       if (!response.done && (!next || next === cursor || seen.has(next) || seen.size >= 9999)) {
+        observe('download', false);
         throw new Error('Invalid sync pagination');
       }
       if (next) seen.add(next);
       cursor = next;
+      if (response.done) observe('download', true);
       if (apply) {
         if (snapshot) for (const item of response.data) snapshotItems.push(item);
         if (snapshot && !response.done) continue;
@@ -466,9 +519,11 @@ export class SyncEngine {
         } catch (error) {
           if (!current() || error instanceof SyncPageDeferred) return 'deferred';
           tracked.recover = true;
+          observe('apply', false);
           throw error;
         }
         if (!current()) return 'deferred';
+        if (response.done) observe('apply', true);
         tracked.recover = false;
       } else if (response.data.length > 0) {
         const createdOrUpdated: string[] = [];

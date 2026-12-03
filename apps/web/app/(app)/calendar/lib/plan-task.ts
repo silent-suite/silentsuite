@@ -6,7 +6,7 @@ import { resolveUserTimezone } from '@/app/lib/tz'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { CalendarSaveError, useCalendarStore } from '@/app/stores/use-calendar-store'
-import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
+import { shownCalendars } from '@/app/lib/birthday-calendar/shown'
 import { isValidPlanningDuration, PLANNING_DURATION_DEFAULT, type PlanningDisposition } from '@/app/stores/use-experimental-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
@@ -44,7 +44,7 @@ export function planBlockReason(task: Task): string | null {
 export function plannableCalendars() {
   const managed = selectManagedBirthdayCalendarIds(
     useBirthdayMarkerStore.getState().snapshot, getAccountEpoch(), useEtebaseStore.getState().accountFingerprint)
-  return useCalendarListStore.getState().calendars.filter((c) => canWriteCollection(c) && !managed.includes(c.id))
+  return shownCalendars().filter((c) => canWriteCollection(c) && !managed.includes(c.id))
 }
 
 export type PlanTaskResult =

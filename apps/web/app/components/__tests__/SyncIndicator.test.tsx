@@ -49,7 +49,7 @@ describe('SyncIndicator', () => {
     render(<SyncIndicator />)
     const dot = screen.getByRole('status')
     expect(dot).toHaveAttribute('aria-label', 'Sync status: synced')
-    expect(dot.className).toContain('bg-emerald-500')
+    expect(dot.className).toContain('bg-success-500')
   })
 
   it('offers a report after two failed attempts and hides the link offline, after recovery and for a new account', () => {
@@ -57,22 +57,22 @@ describe('SyncIndicator', () => {
     useAuthStore.setState({ isAuthenticated: true })
     recordSyncOutcome(epoch, 'sync_init_failed')
     const { rerender } = renderWithIntl(<SyncIndicator />)
-    expect(screen.queryByRole('link', { name: 'Send a report' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Report this failure' })).toBeNull()
     act(() => recordSyncOutcome(epoch, 'sync_failed'))
-    expect(screen.getByRole('link', { name: 'Send a report' })).toHaveAttribute('href', '/settings/report?reason=sync')
+    expect(screen.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=sync')
     mockSyncState.isOnline = false
     rerender(<SyncIndicator />)
-    expect(screen.queryByRole('link', { name: 'Send a report' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Report this failure' })).toBeNull()
     mockSyncState.isOnline = true
     mockSyncState.syncStatus = 'offline'
     rerender(<SyncIndicator />)
-    expect(screen.queryByRole('link', { name: 'Send a report' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Report this failure' })).toBeNull()
     mockSyncState.syncStatus = 'synced'
     act(() => recordSyncOutcome(epoch, 'success'))
-    expect(screen.queryByRole('link', { name: 'Send a report' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Report this failure' })).toBeNull()
     bumpAccountEpoch()
     act(() => recordSyncOutcome(epoch, 'sync_failed'))
-    expect(screen.queryByRole('link', { name: 'Send a report' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Report this failure' })).toBeNull()
     useAuthStore.setState({ isAuthenticated: false })
   })
 

@@ -2395,14 +2395,16 @@ class NotePushStepTest {
 
     /**
      * The user's confirmed delete of [uid] from the note screen: the item the editor shows (its entry, else the server
-     * revision it saw, [seen]) marked deleted. The discard is confirmed when there is an entry.
+     * revision it saw, [seen]) marked deleted, with the landed record it read. The discard is confirmed when there is an
+     * entry.
      */
     private fun deleteLocally(uid: String, seen: String? = null) {
         val current = (store.read(uid) as? Read.Present)?.entry
         val base = current?.let { item(it.blob).base } ?: seen
         val deleted = Item(uid, base, revision(), true, "")
         val outcome = store.deleteNote(uid, "b1", current?.version, current?.let { PendingNotesStore.digestOf(it.blob) },
-            discardConfirmed = current != null, revision = deleted.revision, deleted = deleted.blob())
+            discardConfirmed = current != null, revision = deleted.revision, deleted = deleted.blob(),
+            landedRevision = store.landed(uid)?.revision)
         assertEquals(PendingNotesStore.NoteDelete.Recorded, outcome)
     }
 

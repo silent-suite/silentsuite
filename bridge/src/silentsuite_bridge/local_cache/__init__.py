@@ -27,6 +27,7 @@ from etebase import etebase_python as _etebase_sdk
 
 from .. import birthdays, config
 from ..privacy_logging import BoundedDiagnosticError, bounded_exception_class
+from ..sync_reports import SERVICE_FOR_TYPE
 from . import db, models
 
 logger = logging.getLogger("silentsuite-bridge.cache")
@@ -35,7 +36,12 @@ DAV_UNRESOLVED_RETRY_LIMIT = 8
 
 
 class DavUnresolvedItemsError(RuntimeError):
-    """A sync applied safe changes but retained unresolved DAV conflicts."""
+    """DAV reconciliation retained pending items."""
+
+    def __init__(self, message, *, unresolved=None, service=None):
+        super().__init__(message)
+        self.unresolved = unresolved
+        self.service = service
 
 
 def _unresolved_item_is_skipped(unresolved):
@@ -544,6 +550,7 @@ class _DavStateBatch:
         self.last_revision = None
         self.reanchored = False
         self.tainted = False
+        self.item_changed = False
 
     def __enter__(self):
         return self
@@ -1224,41 +1231,60 @@ class Etebase:
         """
         logger.info("=== Starting full sync cycle ===")
         failures = []
+        self.sync_report_stage = "collection_list"
+        self.sync_report_service = None
+        self.sync_report_progress = False
         # Collection uploads failing inside the list sync are deferred here.
         self._deferred_collection_failures = failures
         try:
             self.sync_collection_list()
         finally:
             self._deferred_collection_failures = None
+        self.sync_report_stage = "collection_sync"
+        services_by_uid = {}
         for collection in self.list():
+            service = SERVICE_FOR_TYPE.get(getattr(collection, "col_type", None))
+            services_by_uid[collection.uid] = service
             try:
                 self.sync_collection(collection.uid)
             except SessionSuperseded:
                 raise
             except Exception as exc:
                 _log_collection_failure("Collection sync", exc)
-                failures.append(exc)
+                failures.append((exc, "collection_sync", service))
         if failures:
             logger.warning(
                 "Sync cycle left %d collection operation(s) unsynchronized",
                 len(failures),
             )
-            raise next(
-                (failure for failure in failures if is_session_refused(failure)),
+            error, self.sync_report_stage, _ = next(
+                (failure for failure in failures if is_session_refused(failure[0])),
                 failures[0],
             )
+            services = {service for _, _, service in failures}
+            if len(services) == 1:
+                self.sync_report_service = services.pop()
+            raise error
+        self.sync_report_stage = "dav_reconcile"
         unresolved = list(
-            models.DavUnresolvedItem.select()
+            models.DavUnresolvedItem.select(models.DavUnresolvedItem, models.CollectionEntity)
             .join(models.CollectionEntity)
             .where(
                 (models.CollectionEntity.local_user == self.user)
                 & (models.CollectionEntity.deleted == False)  # noqa: E712
             )
         )
-        skipped = [row for row in unresolved if _unresolved_item_is_skipped(row)]
-        if len(skipped) < len(unresolved):
+        pending = [row for row in unresolved if not _unresolved_item_is_skipped(row)]
+        if pending:
             logger.warning("Sync completed with unresolved DAV conflicts")
-            raise DavUnresolvedItemsError("DAV synchronization is incomplete")
+            count = len(pending)
+            bucket = "one" if count == 1 else "two_to_five" if count <= 5 else "six_or_more"
+            services = {services_by_uid.get(row.collection.uid) for row in pending}
+            service = services.pop() if len(services) == 1 else None
+            raise DavUnresolvedItemsError(
+                "DAV synchronization is incomplete", unresolved=bucket, service=service,
+            )
+        skipped = unresolved
         if skipped:
             # Aggregate count only: no identifiers.
             logger.warning(
@@ -1434,8 +1460,10 @@ class Etebase:
                 original_dirty = collection.dirty
                 original_new = collection.new
                 original_deleted = collection.deleted
+                service = None
                 try:
                     col = col_mgr.cache_load(collection.eb_col)
+                    service = SERVICE_FOR_TYPE.get(col.collection_type)
 
                     if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
                         raise StorageException("linked collection cannot be uploaded by native sync")
@@ -1450,6 +1478,9 @@ class Etebase:
                     # The collection stays dirty and is retried next cycle.
                     _log_collection_failure("Collection upload", exc)
                     failures.append(exc)
+                    deferred = getattr(self, "_deferred_collection_failures", None)
+                    if deferred is not None:
+                        deferred.append((exc, "collection_list", service))
                     continue
                 with self._mutation_session_guard():
                     with db.database_proxy.atomic("IMMEDIATE"):
@@ -1473,11 +1504,8 @@ class Etebase:
                             .execute()
                         )
                         reanchor_dav_state(collection, previous_state_hash)
-        if failures:
-            deferred = getattr(self, "_deferred_collection_failures", None)
-            if deferred is None:
-                raise failures[0]
-            deferred.extend(failures)
+        if failures and getattr(self, "_deferred_collection_failures", None) is None:
+            raise failures[0]
 
     def sync_collection(self, uid):
         """Sync a single collection (push then pull)."""
@@ -1623,12 +1651,15 @@ class Etebase:
                     ).execute()
                 return "preserved"
 
+            created = cache_item.id is None
             old_state = (cache_item.uid, cache_item.remote_uid, cache_item.eb_item,
                          cache_item.new, cache_item.dirty, cache_item.deleted)
             cache_item.remote_uid = item.uid
             cache_item.eb_item = item_mgr.cache_save(item)
             cache_item.deleted = item.deleted
             cache_item.save()
+            if batch is not None and (created or old_state[-1] != cache_item.deleted):
+                batch.item_changed = True
 
             href_mapper = models.HrefMapper.get_or_none(
                 models.HrefMapper.content == cache_item
@@ -2095,6 +2126,8 @@ class Etebase:
                             .where(models.CollectionEntity.id == cache_col.id)
                             .execute()
                         )
+                if items_data and batch.item_changed:
+                    self.sync_report_progress = True
                 if items_data:
                     # Aggregate counts only: no hrefs, identifiers or content.
                     logger.info(
@@ -2410,10 +2443,10 @@ class Collection:
 
     @property
     def read_only(self):
-        # Shared read-only access, or an active Birthdays calendar: its events are
-        # generated from contacts, so DAV clients must not write it. The marker is read
-        # from the collection content kept by the existing with-content cache envelope.
-        return self.col.access_level == CollectionAccessLevel.ReadOnly or birthdays.is_managed_collection(self.col)
+        # Shared read-only access, or a Birthdays calendar (active or retired): it is a
+        # read-only view of contact birthdays, so DAV clients must not write it. The marker
+        # is read from the collection content kept by the existing with-content cache envelope.
+        return self.col.access_level == CollectionAccessLevel.ReadOnly or birthdays.is_birthdays_collection(self.col)
 
     @property
     def is_admin(self):

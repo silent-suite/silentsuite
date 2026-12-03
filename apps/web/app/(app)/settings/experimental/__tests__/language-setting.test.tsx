@@ -22,7 +22,7 @@ vi.mock('@/app/stores/use-etebase-store', async () => {
 
 let cookieWrites: string[] = []
 
-function renderAs(locale: 'en' | 'it') {
+function renderAs(locale: 'en' | 'it' | 'de') {
   return render(
     <NextIntlClientProvider locale={locale} messages={getMessagesForLocale(locale)}>
       <ExperimentalSettingsPage />
@@ -54,6 +54,7 @@ describe('Experimental web language setting', () => {
     expect(group).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'English' })).toBeChecked()
     expect(screen.getByRole('radio', { name: 'Italiano (partial, experimental)' })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: 'Deutsch (partial, experimental)' })).not.toBeChecked()
     expect(group).toHaveAccessibleDescription(/most of the app is still in english/i)
     expect(group).toHaveAccessibleDescription(/this browser/i)
     expect(cookieWrites).toEqual([])
@@ -71,6 +72,22 @@ describe('Experimental web language setting', () => {
     renderAs('it')
     expect(screen.getByRole('radiogroup', { name: 'Lingua' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'Italiano (parziale, sperimentale)' })).toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: 'English' }))
+    expect(cookieWrites).toEqual(['silentsuite-locale=en; Path=/; Max-Age=31536000; SameSite=Lax'])
+    expect(nav.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('selecting Deutsch persists the German cookie and refreshes the rendered UI', () => {
+    renderAs('en')
+    fireEvent.click(screen.getByRole('radio', { name: 'Deutsch (partial, experimental)' }))
+    expect(cookieWrites).toEqual(['silentsuite-locale=de; Path=/; Max-Age=31536000; SameSite=Lax'])
+    expect(nav.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('reflects a persisted German choice after reload and switching back to English works', () => {
+    renderAs('de')
+    expect(screen.getByRole('radiogroup', { name: 'Sprache' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Deutsch (teilweise, experimentell)' })).toBeChecked()
     fireEvent.click(screen.getByRole('radio', { name: 'English' }))
     expect(cookieWrites).toEqual(['silentsuite-locale=en; Path=/; Max-Age=31536000; SameSite=Lax'])
     expect(nav.refresh).toHaveBeenCalledTimes(1)

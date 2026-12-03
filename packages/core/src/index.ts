@@ -44,6 +44,7 @@ export {
   updateCollectionMeta,
   deleteCollection,
   createItem,
+  prepareItem,
   listItems,
   updateItem,
   deleteItem,
@@ -242,3 +243,8 @@ export type {
 } from './birthdays/birthday-calendar.js';
 
 export { WINDOWS_TO_IANA } from './utils/windows-zones.js';
+
+export { EXTERNAL_CALDAV_TYPE, decodeUnfoldedCalendar, readReplicaRecord } from './etebase/external-caldav-wire.js';
+export type { ReplicaRecord, TemporalValue } from './etebase/external-caldav-wire.js';
+export { readReplicaCalendar, projectReplicaEvent, prepareReplicaIntent, reviewReplicaOperation, projectPendingUpdate, operationFrame } from './etebase/external-caldav-client.js';
+export type { ReplicaEvent, ReplicaOperation, ReplicaSnapshot } from './etebase/external-caldav-client.js';

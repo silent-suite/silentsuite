@@ -50,7 +50,8 @@ import kotlinx.coroutines.withContext
  * The note editor (design 3.2): its text ([core], on the main thread) and every call it makes to the pending store,
  * all inside `withContext(Dispatchers.IO)`. The store calls are [PendingNotesStore.forIdentity], [PendingNotesStore.observe]
  * (through [NotesLoader.note] and for the status line), [PendingNotesStore.editorOpened], the reads a save builds on
- * ([PendingNotesStore.read], [PendingNotesStore.landed], [PendingNotesStore.notebook]), [PendingNotesStore.saveLocal]
+ * ([PendingNotesStore.read], [PendingNotesStore.landed], [PendingNotesStore.notebook]), the landed record's reads before a
+ * delete or a move ([PendingNotesStore.landedRead], [PendingNotesStore.landedAbsent]), [PendingNotesStore.saveLocal]
  * through the editor's handle, [PendingNotesStore.deleteNote] for the user's confirmed delete ([askDelete], [delete]),
  * [PendingNotesStore.moveNote] for the user's move to another notebook ([askMove], [move]), and
  * [PendingNotesStore.editorClosed]. Nothing here releases, discards, holds or sends.
@@ -170,6 +171,11 @@ internal class NoteEditorViewModel(
         NOT_SAVED,
         HELD,
         UNREADABLE,
+        /**
+         * With no entry, the note's landed record does not decode ([PendingNotesStore.NoteDelete.LandedUnreadable]): nothing
+         * was deleted. It goes once no editor is open on the note, so a delete from the note opened again can go ahead.
+         */
+        LANDED_UNREADABLE,
         DISCARD_UNFINISHED,
         REMOVAL_PENDING,
         FAILED,
@@ -630,7 +636,8 @@ internal class NoteEditorViewModel(
     /**
      * What the confirmation shows: the note the handle names now, and its entry, or with none the item the editor shows.
      * It asks only over text this editor showed: an entry or a landed upload that holds another editor's save answers
-     * [DeleteAnswer.CHANGED] instead, and the screen loads the note again. Off the main thread.
+     * [DeleteAnswer.CHANGED] instead, and the screen loads the note again; with no entry, a landed record that does not
+     * decode answers [DeleteAnswer.LANDED_UNREADABLE]. Off the main thread.
      */
     private fun readDelete(): DeleteStep {
         if (!current()) return DeleteStep.Answered(DeleteAnswer.STALE)
@@ -649,15 +656,23 @@ internal class NoteEditorViewModel(
                             DeleteStep.Answered(if (entry.move != null) DeleteAnswer.MOVED_AWAY else DeleteAnswer.RECORDED)
                         // Another editor's save, which this one has not loaded: never asked about from here.
                         !store.owns(handle, entry.version) -> DeleteStep.Answered(DeleteAnswer.CHANGED)
-                        // The copy of moves that have not finished is not only on this device: its delete sends theirs.
+                        // The copy of moves that have not finished is not only on this device: its delete sends theirs. Nor is
+                        // a note with a landed record, one that does not decode or cannot be checked included: the store sends
+                        // its delete.
                         else -> DeleteStep.Ask(DeleteShown(uid, entry.version, PendingNotesStore.digestOf(entry.blob),
-                            neverSynced = entry.isCreate && entry.sent.isEmpty() && !store.hasWaitingMoves(uid)))
+                            neverSynced = entry.isCreate && entry.sent.isEmpty() && !store.hasWaitingMoves(uid) &&
+                                store.landedAbsent(uid)))
                     }
                 }
                 is PendingNotesStore.Read.Unreadable -> DeleteStep.Answered(DeleteAnswer.UNREADABLE)
                 PendingNotesStore.Read.Missing -> {
-                    val landed = store.landed(uid)
+                    // Read once, with a record that does not decode told from none.
+                    val record = store.landedRead(uid)
+                    val landed = (record as? PendingNotesStore.LandedRead.Found)?.record
                     when {
+                        // It may hold an upload of this note, a new note's first one included: never "nothing saved", and
+                        // nothing to ask about. The store answers the same under its lock.
+                        record == PendingNotesStore.LandedRead.Undecodable -> DeleteStep.Answered(DeleteAnswer.LANDED_UNREADABLE)
                         // A new note whose first save did not write, and that never landed: nothing of it is anywhere.
                         session.newNote && uid == session.pinnedUid && landed == null -> DeleteStep.Answered(DeleteAnswer.NOTHING_SAVED)
                         unshown(store, handle, uid, landed) -> DeleteStep.Answered(DeleteAnswer.CHANGED)
@@ -713,7 +728,8 @@ internal class NoteEditorViewModel(
      * The delete on IO: the note item the editor shows, marked deleted, goes to the store with what the confirmation
      * showed ([PendingNotesStore.deleteNote]), which checks it against what is there under its lock. The item is the
      * note's entry when there is one, else its landed record when an upload landed since the pin, else the pinned item:
-     * the same choice a save makes ([attempt]), so its base is the revision the user saw.
+     * the same choice a save makes ([attempt]), so its base is the revision the user saw. With no entry, the landed record
+     * that choice read goes to the store too, which answers Changed unless it is still the one there under its lock.
      */
     private fun deleteOnIo(shown: DeleteShown, discardConfirmed: Boolean): DeleteAnswer {
         if (!current()) return DeleteAnswer.STALE
@@ -723,13 +739,18 @@ internal class NoteEditorViewModel(
             val target = handle.noteUid
             if (target != shown.noteUid) return DeleteAnswer.CHANGED
             val read = store.read(target)
+            // With no entry: the landed record read with the delete's base, which the store checks is still there under its lock.
+            var landed: LandedRecord? = null
             val base = when (read) {
                 is PendingNotesStore.Read.Present -> {
                     if (read.entry.notebookUid != notebookUid || read.entry.state != PendingEntry.State.UPSERT) return DeleteAnswer.CHANGED
                     read.entry.blob
                 }
                 is PendingNotesStore.Read.Unreadable -> return DeleteAnswer.UNREADABLE
-                PendingNotesStore.Read.Missing -> baseWithoutEntry(store, target) ?: return DeleteAnswer.CHANGED
+                PendingNotesStore.Read.Missing -> {
+                    landed = store.landed(target)
+                    baseWithoutEntry(store, target, landed) ?: return DeleteAnswer.CHANGED
+                }
             }
             val access = notebook(store.notebook(notebookUid))
             val item = access.itemMgr.cacheLoad(base)
@@ -741,13 +762,16 @@ internal class NoteEditorViewModel(
             // No text of the note goes into the deleted item, the unsynced text the user just discarded included.
             EtebasePushRemote.markDeleted(item, System.currentTimeMillis())
             val deleted = access.itemMgr.cacheSaveWithContent(item)
+            beforeDeleteForTesting?.invoke()
             // The cache and the settings are read by account name: a same-name account must not get this delete.
             if (!current()) return DeleteAnswer.STALE
             when (val outcome = store.deleteNote(target, notebookUid, shown.version, shown.digest, discardConfirmed, item.etag,
-                deleted, notebookCopy = if (read == PendingNotesStore.Read.Missing) access.copyToKeep else null)) {
+                deleted, notebookCopy = if (read == PendingNotesStore.Read.Missing) access.copyToKeep else null,
+                landedRevision = landed?.revision)) {
                 PendingNotesStore.NoteDelete.Recorded, PendingNotesStore.NoteDelete.AlreadyDeleted -> DeleteAnswer.RECORDED
                 PendingNotesStore.NoteDelete.Dropped -> DeleteAnswer.DROPPED
                 is PendingNotesStore.NoteDelete.Changed, is PendingNotesStore.NoteDelete.NeedsDiscard -> DeleteAnswer.CHANGED
+                PendingNotesStore.NoteDelete.LandedUnreadable -> DeleteAnswer.LANDED_UNREADABLE
                 PendingNotesStore.NoteDelete.RemovalPending -> DeleteAnswer.REMOVAL_PENDING
                 is PendingNotesStore.NoteDelete.Refused -> when (outcome.reason) {
                     PendingNotesStore.DeleteRefusal.HELD -> DeleteAnswer.HELD
@@ -932,6 +956,8 @@ internal class NoteEditorViewModel(
                 // Another editor deleted or moved this note on this device already.
                 DeleteAnswer.RECORDED -> MoveAnswer.DELETED
                 DeleteAnswer.MOVED_AWAY -> MoveAnswer.MOVED_AWAY
+                // The same way out as the delete's: close the note everywhere it is open, then open it again.
+                DeleteAnswer.LANDED_UNREADABLE -> MoveAnswer.LANDED_UNREADABLE
                 else -> MoveAnswer.FAILED
             })
         }
@@ -1242,5 +1268,9 @@ internal class NoteEditorViewModel(
         /** Device tests only: runs in each save step on IO, before the store is called. */
         @VisibleForTesting
         @Volatile internal var beforeSaveForTesting: (() -> Unit)? = null
+
+        /** Device tests only: runs in each delete on IO, after the note was read for it, before the store is called. */
+        @VisibleForTesting
+        @Volatile internal var beforeDeleteForTesting: (() -> Unit)? = null
     }
 }

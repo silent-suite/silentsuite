@@ -1,6 +1,6 @@
 // Production deploy credentials must be readable only from jobs bound to a
-// main-only production environment, and preview jobs must use their own
-// preview credentials (silent-suite/silentsuite-internal#1035).
+// main-only production environment. Workflows cannot use the retired preview
+// deploy credentials or environments.
 //
 // A job without `environment:` reads repository-level secrets, and any branch
 // push can run such a job, so the production SSH key and Cloudflare token are
@@ -20,13 +20,7 @@ const workflowNames = () => readdirSync(workflowsDir).filter(name => /\.ya?ml$/.
 
 const PRODUCTION_SECRETS = ['VPS_HOST', 'VPS_USER', 'VPS_SSH_KEY', 'VPS_SSH_FINGERPRINT', 'CLOUDFLARE_API_TOKEN']
 const PRODUCTION_ENVIRONMENTS = ['web-production', 'server-production', 'docs-production']
-// Each preview secret is allowed in exactly one job, bound to its own environment.
-const PREVIEW_SECRETS = {
-  PREVIEW_VPS_HOST: 'preview-web.yml#publish-and-deploy-preview@web-preview',
-  PREVIEW_VPS_USER: 'preview-web.yml#publish-and-deploy-preview@web-preview',
-  PREVIEW_VPS_SSH_KEY: 'preview-web.yml#publish-and-deploy-preview@web-preview',
-  PREVIEW_CLOUDFLARE_API_TOKEN: 'preview-docs.yml#deploy-preview@docs-preview',
-}
+const PREVIEW_SECRETS = ['PREVIEW_VPS_HOST', 'PREVIEW_VPS_USER', 'PREVIEW_VPS_SSH_KEY', 'PREVIEW_CLOUDFLARE_API_TOKEN']
 
 function split(text) {
   const marker = text.indexOf('\njobs:\n')
@@ -84,25 +78,11 @@ test('production deploy secrets are read only inside main-only production enviro
   assert.deepEqual(offenders, [])
 })
 
-test('each preview secret is read only by its preview job inside its preview environment', () => {
-  const seen = {}
+test('no workflow references a retired preview deploy secret or environment', () => {
   for (const name of workflowNames()) {
-    const { header, jobs } = split(read(name))
-    assert.deepEqual(referenced(header, Object.keys(PREVIEW_SECRETS)), [], `${name} must not read preview secrets at workflow level`)
-    for (const [jobName, job] of jobs) {
-      for (const secret of referenced(job, Object.keys(PREVIEW_SECRETS))) {
-        (seen[secret] ??= []).push(`${name}#${jobName}@${environment(job) ?? 'no environment'}`)
-      }
-    }
-  }
-  for (const [secret, place] of Object.entries(PREVIEW_SECRETS)) assert.deepEqual(seen[secret], [place], secret)
-})
-
-test('the preview jobs read no production deploy secret', () => {
-  for (const [name, jobName] of [['preview-web.yml', 'publish-and-deploy-preview'], ['preview-docs.yml', 'deploy-preview']]) {
-    const job = split(read(name)).jobs.get(jobName)
-    assert.ok(job, `${name} must keep ${jobName}`)
-    assert.deepEqual(referenced(job, PRODUCTION_SECRETS), [], `${name}#${jobName}`)
+    const text = read(name)
+    assert.deepEqual(referenced(text, PREVIEW_SECRETS), [], name)
+    assert.doesNotMatch(text, /\b(?:web-preview|docs-preview)\b/i, name)
   }
 })
 
@@ -119,6 +99,8 @@ test('the scanner sees both dot and index secret syntax', () => {
   assert.deepEqual(referenced("a: ${{ secrets.VPS_SSH_KEY }}", PRODUCTION_SECRETS), ['VPS_SSH_KEY'])
   assert.deepEqual(referenced("a: ${{ secrets['CLOUDFLARE_API_TOKEN'] }}", PRODUCTION_SECRETS), ['CLOUDFLARE_API_TOKEN'])
   assert.deepEqual(referenced("a: ${{ secrets.PREVIEW_VPS_SSH_KEY }}", PRODUCTION_SECRETS), [])
+  assert.deepEqual(referenced("a: ${{ secrets.PREVIEW_VPS_SSH_KEY }}", PREVIEW_SECRETS), ['PREVIEW_VPS_SSH_KEY'])
+  assert.deepEqual(referenced("a: ${{ SECRETS['preview_cloudflare_api_token'] }}", PREVIEW_SECRETS), ['PREVIEW_CLOUDFLARE_API_TOKEN'])
   assert.deepEqual(referenced("a: ${{ secrets.VPS_HOSTNAME }}", PRODUCTION_SECRETS), [])
   assert.deepEqual(referenced("a: ${{ SECRETS.vps_ssh_key }}", PRODUCTION_SECRETS), ['VPS_SSH_KEY'])
 })

@@ -22,6 +22,7 @@ export function LanguageSetting() {
   const options: { value: AppLocale; label: string; tag?: string }[] = [
     { value: 'en', label: 'English' },
     { value: 'it', label: 'Italiano', tag: t('partialTag') },
+    { value: 'de', label: 'Deutsch', tag: t('partialTag') },
   ]
 
   return (

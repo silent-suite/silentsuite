@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
@@ -14,11 +15,22 @@ for (const name of docsProductionWorkflows) {
   })
 }
 
-test('CI verifies enabled and disabled docs artifacts across Turbo cache ordering', async () => {
+test('CI builds and verifies both docs analytics modes and tests Android distribution docs', async () => {
   const workflow = await readFile('.github/workflows/ci.yml', 'utf8')
-  assert.match(workflow, /SILENTSUITE_HOSTED_DOCS_ANALYTICS=1 pnpm run build:docs/)
-  assert.match(workflow, /pnpm run build:docs[\s\S]*--mode disabled/)
-  assert.match(workflow, /--mode enabled/)
+  assert.match(workflow, /SILENTSUITE_HOSTED_DOCS_ANALYTICS=1 pnpm --filter @silentsuite\/docs exec vitepress build --outDir \.vitepress\/dist-hosted/)
+  assert.match(workflow, /\n\s+pnpm --filter @silentsuite\/docs exec vitepress build --outDir \.vitepress\/dist-self/)
+  assert.match(workflow, /verify-docs-analytics-build\.mjs --dir apps\/docs\/\.vitepress\/dist-hosted --mode enabled/)
+  assert.match(workflow, /verify-docs-analytics-build\.mjs --dir apps\/docs\/\.vitepress\/dist-self --mode disabled/)
+  const cacheRun = workflow.match(/- name: Verify docs Turbo analytics cache isolation\n\s+run: \|\n((?: {10}[^\n]+\n)+)/)?.[1]
+  assert.deepEqual(cacheRun?.trim().split('\n').map(line => line.trim()).slice(1), [
+    'SILENTSUITE_HOSTED_DOCS_ANALYTICS=1 pnpm run build:docs',
+    'node scripts/verify-docs-analytics-build.mjs --dir apps/docs/.vitepress/dist --mode enabled',
+    'pnpm run build:docs',
+    'node scripts/verify-docs-analytics-build.mjs --dir apps/docs/.vitepress/dist --mode disabled',
+    'SILENTSUITE_HOSTED_DOCS_ANALYTICS=1 pnpm run build:docs',
+    'node scripts/verify-docs-analytics-build.mjs --dir apps/docs/.vitepress/dist --mode enabled',
+  ])
+  assert.match(workflow, /run: pnpm --filter @silentsuite\/docs test:android-distribution/)
 })
 
 test('production wrangler topology binds the relay Worker and ASSETS fallback', async () => {
@@ -34,10 +46,9 @@ test('production Worker source is the sole upstream boundary', async () => {
   assert.match(source, /DOCS_PLAUSIBLE_ENDPOINT\s*=\s*'https:\/\/plausible\.silentsuite\.io\/api\/event'/)
 })
 
-test('preview wrangler topology stays assets-only without a Worker entrypoint', async () => {
-  const config = await readFile('apps/docs/wrangler.preview.jsonc', 'utf8')
-  assert.doesNotMatch(config, /"main"\s*:/)
-  assert.match(config, /"assets"\s*:\s*\{[\s\S]*"directory"\s*:\s*"\.vitepress\/dist"/)
+test('hosted docs preview has no publisher workflow or Wrangler config', () => {
+  assert.equal(existsSync('.github/workflows/preview-docs.yml'), false)
+  assert.equal(existsSync('apps/docs/wrangler.preview.jsonc'), false)
 })
 
 for (const name of docsProductionWorkflows) {

@@ -4,6 +4,7 @@ import { ThemeProvider } from 'next-themes'
 import { NextIntlClientProvider } from 'next-intl'
 import { getLocale, getMessages } from 'next-intl/server'
 import { AuthProvider } from '@/app/providers/auth-provider'
+import { APPEARANCE_INIT_SCRIPT } from '@/app/lib/appearance'
 import './globals.css'
 
 export const metadata: Metadata = {
@@ -44,6 +45,8 @@ export default async function RootLayout({
   return (
     <html lang={locale} className={interVariables} suppressHydrationWarning>
       <body className="font-sans">
+        {/* Stored appearance (Settings > Experimental) before the first paint. */}
+        <script dangerouslySetInnerHTML={{ __html: APPEARANCE_INIT_SCRIPT }} />
         <NextIntlClientProvider messages={messages}>
           <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
             <AuthProvider>
