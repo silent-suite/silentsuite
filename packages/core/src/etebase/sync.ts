@@ -377,18 +377,14 @@ export class SyncEngine {
     const account = this.account;
     const current = () => !this.isDestroyed && (this.consumer?.active?.() ?? true) && this.account === account &&
       this.trackedCollections.get(tracked.collectionUid) === tracked;
-    const reportFailure = () => {
-      if (current()) this.consumer?.collectionReadFailed?.(tracked.collectionType, tracked.collectionUid);
-    };
-    let result: PollResult;
     try {
-      result = await this.readCollectionPages(account, tracked, current, staged);
+      return await this.readCollectionPages(account, tracked, current, staged);
     } catch (error) {
-      if (!(error instanceof SyncPageDeferred)) reportFailure();
+      if (!(error instanceof SyncPageDeferred) && current()) {
+        this.consumer?.collectionReadFailed?.(tracked.collectionType, tracked.collectionUid);
+      }
       throw error;
     }
-    if (result === false) reportFailure();
-    return result;
   }
 
   private async readCollectionPages(
@@ -406,8 +402,8 @@ export class SyncEngine {
       collection = await collectionManager.fetch(tracked.collectionUid);
     } catch (err) {
       if (!current()) return 'deferred';
-      // A missing collection stays tracked with its current stoken. The activity
-      // callback still knows that this poll did not read the collection.
+      // Leave membership reconciliation to the caller. Report the incomplete poll
+      // while allowing sibling collections to keep applying their deltas.
       if (err instanceof Etebase.NotFoundError || (err instanceof Error && err.name === 'NotFoundError')) return false;
       throw err;
     }

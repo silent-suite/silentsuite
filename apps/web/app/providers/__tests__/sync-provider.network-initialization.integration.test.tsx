@@ -109,10 +109,10 @@ const EDITED_CONTENT = vtodo('Edited while offline')
  * network request in the real SDK rejects with a browser-style fetch failure
  * while `transport.reachable` is false.
  */
-function fakeServer({ trackCursors = false } = {}) {
+function fakeServer({ trackCursors = false, calendarUids = ['calendar-1'] } = {}) {
   const transport = {
     reachable: true, discoveryFails: false,
-    failedCollections: new Set<string>(), failedMetadata: new Set<string>(),
+    failedCollections: new Set<string>(), failedMetadata: new Set<string>(), missingMetadata: new Set<string>(),
   }
   const request = async <T,>(respond: () => T): Promise<T> => {
     if (!transport.reachable) throw new TypeError('Failed to fetch')
@@ -142,7 +142,7 @@ function fakeServer({ trackCursors = false } = {}) {
   }
   const collection = (uid: string) => ({ uid, isDeleted: false, getMeta: () => ({ name: uid }) })
   const collectionsByType: Record<string, any[]> = {
-    [CALENDAR]: [collection('calendar-1')],
+    [CALENDAR]: calendarUids.map(collection),
     [TASKS]: [collection('tasks-1')],
     [CONTACTS]: [collection('contacts-1')],
     [NOTES]: [],
@@ -164,11 +164,14 @@ function fakeServer({ trackCursors = false } = {}) {
       if (item.isDeleted) uploaded.delete(item.uid)
     }
   }))
+  const revisions = new Map<string, number>()
   const listItems = vi.fn((uid: string, stoken?: string) => request(() => {
     if (transport.failedCollections.has(uid)) throw new TypeError('Failed to fetch')
+    const revision = revisions.get(uid)
+    const cursor = trackCursors ? (revision ? `${uid}-cursor-${revision}` : `${uid}-cursor`) : null
     return {
-      data: stoken ? [] : itemsByCollection.get(uid) ?? [],
-      stoken: trackCursors ? uid + '-cursor' : null,
+      data: stoken && stoken === cursor ? [] : itemsByCollection.get(uid) ?? [],
+      stoken: cursor,
       done: true,
     }
   }))
@@ -177,6 +180,7 @@ function fakeServer({ trackCursors = false } = {}) {
     create,
     upload,
     fetch: vi.fn((uid: string) => request(() => {
+      if (transport.missingMetadata.has(uid)) throw Object.assign(new Error('Collection is missing'), { name: 'NotFoundError' })
       if (transport.failedMetadata.has(uid)) throw new TypeError('Failed to fetch collection metadata')
       return Object.values(collectionsByType).flat().find((entry) => entry.uid === uid)
     })),
@@ -189,12 +193,15 @@ function fakeServer({ trackCursors = false } = {}) {
   }
   const account = { getCollectionManager: () => manager }
   coreMock.restoreSession.mockResolvedValue(account)
-  return { transport, list, listItems, create, upload, batch, transaction,
-    setCalendarEvent: () => itemsByCollection.set('calendar-1', [makeItem('event-1', [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:calendar-event',
-      'DTSTART:20260601T120000Z', 'DTEND:20260601T130000Z', 'SUMMARY:Server event',
-      'END:VEVENT', 'END:VCALENDAR',
-    ].join('\r\n'))]),
+  return { transport, list, fetch: manager.fetch, listItems, create, upload, batch, transaction,
+    setCalendarEvent: (calendarUid = 'calendar-1', uid = 'event-1', title = 'Server event') => {
+      if (itemsByCollection.has(calendarUid)) revisions.set(calendarUid, (revisions.get(calendarUid) ?? 0) + 1)
+      itemsByCollection.set(calendarUid, [makeItem(uid, [
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', `UID:logical-${uid}`,
+        'DTSTART:20260601T120000Z', 'DTEND:20260601T130000Z', `SUMMARY:${title}`,
+        'END:VEVENT', 'END:VCALENDAR',
+      ].join('\r\n'))])
+    },
     uploadedContent: (uid: string) => uploaded.get(uid) }
 }
 
@@ -421,6 +428,44 @@ describe('SyncProvider network initialization with a queued offline change (#748
     } finally {
       unmount()
       timeout.mockRestore()
+    }
+  })
+
+  it('keeps applying a healthy calendar’s deltas while another tracked calendar is missing', async () => {
+    engineControl.real = true
+    const server = fakeServer({ trackCursors: true, calendarUids: ['calendar-1', 'calendar-2'] })
+    server.setCalendarEvent('calendar-1', 'event-1', 'Cached event')
+    server.setCalendarEvent('calendar-2', 'event-2', 'Original title')
+    const { unmount } = render(<SyncProvider><div /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
+      const engine = useEtebaseStore.getState().syncEngine
+      expect(visibleDomainState().calendar).toBe('loaded')
+      expect(engine.getStoken('calendar-1')).toBe('calendar-1-cursor')
+      expect(engine.getStoken('calendar-2')).toBe('calendar-2-cursor')
+      const outcome = vi.fn()
+
+      server.transport.missingMetadata.add('calendar-1')
+      server.fetch.mockClear()
+      await act(() => engine.syncNow(outcome))
+
+      server.setCalendarEvent('calendar-2', 'event-2', 'Updated remotely')
+      server.listItems.mockClear()
+      await act(() => engine.syncNow(outcome))
+
+      expect(outcome.mock.calls).toEqual([[false], [false]])
+      expect(server.fetch.mock.calls.filter(([uid]) => uid === 'calendar-1')).toHaveLength(2)
+      expect(server.listItems.mock.calls.filter(([uid]) => uid === 'calendar-2')).toEqual([['calendar-2', 'calendar-2-cursor']])
+      expect(engine.getStoken('calendar-1')).toBe('calendar-1-cursor')
+      expect(engine.getStoken('calendar-2')).toBe('calendar-2-cursor-1')
+      expect(useCalendarStore.getState().events.map(({ id, title }) => [id, title])).toEqual([
+        ['event-1', 'Cached event'], ['event-2', 'Updated remotely'],
+      ])
+      expect(visibleDomainState().calendar).toBe('loaded')
+      expect(useSyncStore.getState()).toMatchObject({ partialLoad: false, partialLoadDomainCount: 0 })
+    } finally {
+      unmount()
+      useEtebaseStore.getState().syncEngine?.stop()
     }
   })
 
