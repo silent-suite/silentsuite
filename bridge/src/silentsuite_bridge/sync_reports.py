@@ -272,6 +272,7 @@ def record(user, owner, at, fields, *, recovered_services=(), recovered_start=No
                     }
                     if int(at // 3600) == int(previous_at // 3600) and comparable == previous_fields:
                         previous["count"] = min(255, previous.get("count", 1) + 1)
+                        entries[-1] = (at, previous)
                     else:
                         entries.append(decoded)
                 else:

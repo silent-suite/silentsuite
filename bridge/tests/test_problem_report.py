@@ -934,6 +934,27 @@ def test_real_urllib_http_error_classification(monkeypatch, code, response, expe
     assert len(calls) == 1
 
 
+def test_coalesced_failure_requires_recovery_started_after_latest_failure():
+    _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
+    owner = sync_reports.capture(PRIVATE_EMAIL)
+    earlier = int(time.time() // 3600) * 3600 - 3600
+    failure = {"kind": "failed", "stage": "dashboard_wait", "reason": "timeout"}
+    recovery = {"kind": "recovered", "stage": "dav_reconcile"}
+    sync_reports.record(PRIVATE_EMAIL, owner, earlier + 1, failure)
+    sync_reports.record(PRIVATE_EMAIL, owner, earlier + 3, failure)
+    sync_reports.record(
+        PRIVATE_EMAIL, owner, earlier + 4, recovery, recovered_start=earlier + 2,
+    )
+
+    path = Path(sync_reports._path(Credentials(), owner.generation))
+    assert json.loads(path.read_text())["rows"] == [{"at": earlier + 3, **failure, "count": 2}]
+
+    sync_reports.record(
+        PRIVATE_EMAIL, owner, earlier + 6, recovery, recovered_start=earlier + 5,
+    )
+    assert json.loads(path.read_text())["rows"][-1] == {"at": earlier + 6, **recovery}
+
+
 def test_retention_and_history_corruption_leave_ordinary_report_available(monkeypatch):
     _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
     monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
