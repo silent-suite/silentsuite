@@ -117,12 +117,18 @@ def test_pulled_revision_precedes_conditional_mutation(dav_world, monkeypatch):
     assert "Remote revision" in world.collection()._get("contact-1.vcf").serialize()
 
 
-def test_fully_migrated_session_can_open_while_another_writer_is_active(dav_world):
-    world = dav_world
+@pytest.fixture
+def bound_dav_world(dav_world):
+    # Finish any deferred schema migration and bind the account before testing contention.
+    session, _ = etesync_cache._etesync_cache.fresh_for_user(USERNAME, read_only=False)
+    assert models.User.get_by_id(dav_world.user.id).server_identity == session.server_identity
+    return dav_world
+
+
+def test_fully_migrated_session_can_open_while_another_writer_is_active(bound_dav_world):
+    world = bound_dav_world
     col = world.add_collection()
     world.add_item(col)
-    # Complete the token-index migration that follows first creation of DAV tables.
-    local_cache._ensure_cache_tables(world.database)
     world.database.timeout = 0.025
     with ThreadPoolExecutor(max_workers=1) as pool:
         with world.database.atomic("IMMEDIATE"):
@@ -250,8 +256,8 @@ def test_write_presync_wait_has_no_database_transaction(dav_world, monkeypatch):
         assert request.result(timeout=10).status == 201
 
 
-def test_mapped_propfind_does_not_reserve_writer_behind_another_collection(dav_world, monkeypatch):
-    world = dav_world
+def test_mapped_propfind_does_not_reserve_writer_behind_another_collection(bound_dav_world, monkeypatch):
+    world = bound_dav_world
     col = world.add_collection()
     world.add_item(col)
     world.add_item(col, uid="second")

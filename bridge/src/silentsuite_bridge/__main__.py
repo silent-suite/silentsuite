@@ -1359,11 +1359,11 @@ def main():
             sys.exit(1)
         sys.exit(0)
 
-    # Handle --server before anything that uses config.ETEBASE_SERVER_URL
+    # Apply the startup override before restoring accounts or signing in.
     if "--server" in sys.argv:
         idx = sys.argv.index("--server")
         if idx + 1 < len(sys.argv):
-            config.ETEBASE_SERVER_URL = sys.argv[idx + 1]
+            config.ETEBASE_STARTUP_SERVER_URL = config.ETEBASE_SERVER_URL = sys.argv[idx + 1]
         else:
             print("Error: --server requires a URL argument")
             sys.exit(1)
