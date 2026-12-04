@@ -64,6 +64,16 @@ allprojects {
                 includeModule("org.conscrypt", "conscrypt-android")
             }
         }
+        // Emulator jobs resolve the same test-host dependencies concurrently on shared runners.
+        // Use Google's Maven Central mirror for this AGP configuration when running in Actions.
+        if (System.getenv('GITHUB_ACTIONS') == 'true') {
+            maven {
+                url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                content {
+                    onlyForConfigurations('_internal-unified-test-platform-android-test-plugin-host-additional-test-output')
+                }
+            }
+        }
         mavenCentral()
         // JitPack builds artifacts from GitHub on request, so it may serve only the
         // one module that is not published to Maven Central or Google.
