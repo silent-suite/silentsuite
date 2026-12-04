@@ -39,6 +39,12 @@ case "${1:-} ${2:-}" in
       translated="$(fixture_image "$ref")"
       if [ -n "$translated" ]; then
         export SILENTSUITE_SERVER_IMAGE="$translated"
+        if [ "${args[-1]}" = pull ]; then
+          # The unpublished target is built locally. The database pull on
+          # restart and restore still goes to its real immutable registry pin.
+          "$FIXTURE_REAL_DOCKER" image inspect --format '{{.Id}}' "$translated" >/dev/null
+          exec "$FIXTURE_REAL_DOCKER" "$@" postgres
+        fi
         if [[ " $* " == *' config --format json '* ]]; then
           "$FIXTURE_REAL_DOCKER" "$@" | jq --arg ref "$ref" '.services.server.image = $ref'
           exit
