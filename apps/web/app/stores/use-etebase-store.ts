@@ -62,7 +62,9 @@ import { RestoreDiagnosticsRecorder, classifySessionPersistence } from '@/app/li
 import {
   AccountBoundaryChangedError,
   assertCurrentAccountEpoch,
+  boundLogoutGeneration,
   bumpAccountEpoch,
+  captureSessionBoundary,
   establishLogoutGeneration,
   getAccountEpoch,
   isCurrentAccountEpoch,
@@ -2812,6 +2814,23 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     const accountEpoch = getAccountEpoch()
     const sessionStartedAt = Date.now()
     syncSession = options?.onEngineReady ? { epoch: accountEpoch, onEngineReady: options.onEngineReady, isActive: options.isActive, seeds: new Map() } : undefined
+    const originalBinding = boundLogoutGeneration()
+    const logoutGenerationAtStart = readLogoutGeneration()
+    const boundary = captureSessionBoundary(true, logoutGenerationAtStart)
+    const assertCurrent = () => {
+      if (logoutGenerationAtStart === undefined || !boundary()) {
+        const latestGeneration = readLogoutGeneration()
+        if (logoutGenerationAtStart !== undefined && latestGeneration !== undefined && latestGeneration !== logoutGenerationAtStart
+          && accountEpoch === getAccountEpoch() && boundLogoutGeneration() === originalBinding) {
+          // An authenticated tab may still be waiting for its first SDK account.
+          // Send that tab through the usual local teardown without publishing one.
+          if (!originalBinding) establishLogoutGeneration(logoutGenerationAtStart)
+          isCurrentAccountEpoch(accountEpoch)
+        }
+        throw new AccountBoundaryChangedError()
+      }
+      assertCurrentAccountEpoch(accountEpoch)
+    }
     const serverUrl = getServerUrl()
     const diagnostics = new RestoreDiagnosticsRecorder({
       source: 'restore',
@@ -2820,14 +2839,12 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     })
     // Clear any stale blocked state from a prior attempt before re-trying.
     set({ restoreBlocked: false })
-    // Read before the session, so a logout elsewhere during the restore is never adopted.
-    const logoutGenerationAtStart = readLogoutGeneration()
-
     try {
       diagnostics.startPhase('sessionRead')
       const desktopAuth = isDesktopBundle ? await import('@/app/stores/use-auth-store') : null
       const admission = desktopAuth?.getAdmittedDesktopSession()
       const savedSession = isDesktopBundle ? admission?.savedSession : await secureGet('etebase_session')
+      assertCurrent()
       diagnostics.completePhase('sessionRead', {
         session: classifySessionPersistence(savedSession),
       })
@@ -2844,6 +2861,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
       // Dynamic import to avoid SSR issues with etebase WASM
       const core = await import('@silentsuite/core')
+      assertCurrent()
 
       // 1. Restore the Account
       logger.debug('[etebase-store] Restoring Etebase session...')
@@ -2854,10 +2872,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         throw new AccountBoundaryChangedError()
       }
       diagnostics.completePhase('restoreSession')
-      assertCurrentAccountEpoch(accountEpoch)
+      assertCurrent()
       resetConnectedCalendars()
-      set({ account, accountFingerprint })
       establishLogoutGeneration(logoutGenerationAtStart)
+      set({ account, accountFingerprint })
+      assertCurrent()
       logger.debug('[etebase-store] Session restored')
       // Learn a login name changed elsewhere (hosted only; never blocks the restore).
       if (!isDesktopBundle) void import('@/app/lib/login-email-change').then((m) => m.syncLoginIdentity()).catch(() => undefined)

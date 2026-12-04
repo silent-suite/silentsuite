@@ -482,4 +482,21 @@ describe('account-owned activity log', () => {
     await clearAll()
     await expect(accessActivityLog(owner)).rejects.toThrow()
   })
+
+  it('rolls back an activity clear if the owner changes before the transaction commits', async () => {
+    await ensureFingerprint(owner.fingerprint)
+    await accessActivityLog(owner, 'sync_failed')
+    let current = true
+    const remove = IDBObjectStore.prototype.delete
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (this: IDBObjectStore, key) {
+      const request = remove.call(this, key)
+      if (key === 'activity-log-v1') request.addEventListener('success', () => { current = false })
+      return request
+    })
+    try {
+      await expect(accessActivityLog({ ...owner, isCurrent: () => current }, 'clear')).rejects.toThrow()
+      expect(current).toBe(false)
+    } finally { spy.mockRestore() }
+    expect((await accessActivityLog(owner)).entries).toHaveLength(1)
+  })
 })

@@ -7,7 +7,7 @@ import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { getSessionScope, setSessionScope, tabScopedStateStorage, writeTabSession } from '@/app/lib/session-scope'
 import { secureClear, secureSet } from '@/app/lib/secure-storage'
 import { logger } from '@/app/lib/logger'
-import { bumpAccountEpoch, establishLogoutGeneration, getAccountEpoch, LOGOUT_GENERATION_KEY, releaseLogoutGeneration, writeLogoutGeneration } from '@/app/lib/account-epoch'
+import { bumpAccountEpoch, establishLogoutGeneration, getAccountEpoch, LOGOUT_GENERATION_KEY, readLogoutGeneration, releaseLogoutGeneration, writeLogoutGeneration } from '@/app/lib/account-epoch'
 
 const desktopBuild = vi.hoisted(() => ({ enabled: false }))
 vi.mock('@/app/lib/desktop-bundle', async importOriginal => ({
@@ -82,7 +82,7 @@ vi.mock('@/app/lib/secure-storage', () => ({
       storedOnlyStore[key] = value
       setSessionScope('device', options.owner)
     } else {
-      writeTabSession(value, options?.owner)
+      writeTabSession(value, options?.owner ?? null, null, readLogoutGeneration())
       setSessionScope('tab')
     }
   }),
@@ -1630,7 +1630,7 @@ describe('useAuthStore', () => {
 
     expect(offlineQueueClearAll).toHaveBeenCalledTimes(1)
     // Not remembered: kept in this tab only.
-    expect(secureSet).toHaveBeenCalledWith('etebase_session', 'mock-saved-session', { persist: false })
+    expect(secureSet).toHaveBeenCalledWith('etebase_session', 'mock-saved-session', expect.objectContaining({ persist: false }))
     expect(offlineQueueClearAll.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(secureSet).mock.invocationCallOrder[0],
     )
@@ -1656,7 +1656,7 @@ describe('useAuthStore', () => {
 
     expect(offlineQueueClearAll).not.toHaveBeenCalled()
     expect(offlineQueueClearOtherAccounts).toHaveBeenCalledTimes(1)
-    expect(offlineQueueClearOtherAccounts).toHaveBeenCalledWith('account-a-fingerprint')
+    expect(offlineQueueClearOtherAccounts).toHaveBeenCalledWith('account-a-fingerprint', undefined, expect.any(Function))
     expect(offlineQueueClearOtherAccounts.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(secureSet).mock.invocationCallOrder[0],
     )
@@ -3535,6 +3535,20 @@ describe('unfinished paid signup', () => {
       expect(secureStore.etebase_session).toBeUndefined()
     })
 
+    it('ignores a pending unfinished-signup response after sign-out in another tab', async () => {
+      const response = problem(404, 'user-not-found')
+      const readProblem = response.json.bind(response)
+      vi.spyOn(response, 'json').mockImplementation(async () => {
+        localStorage.setItem(LOGOUT_GENERATION_KEY, 'sign-out-during-exchange')
+        return readProblem()
+      })
+      vi.mocked(fetch).mockResolvedValueOnce(response)
+      vi.mocked(secureClear).mockClear()
+      await useAuthStore.getState().login('earlier@example.com', 'password123')
+      expect(useAuthStore.getState()).toMatchObject({ signupUnfinished: false, signupPrefillEmail: null, isAuthenticated: false })
+      expect(secureClear).not.toHaveBeenCalled()
+    })
+
     it.each([
       ['an unrelated 404 problem', () => problem(404, 'not-found')],
       ['a foreign user-not-found type', () => new Response(JSON.stringify({ type: 'https://example.test/errors/user-not-found' }), { status: 404 })],
@@ -3599,6 +3613,18 @@ describe('unfinished paid signup', () => {
       vi.mocked(fetch).mockImplementation(async () => problem(409, 'payment-identity-retired'))
       await expect(start()).rejects.toThrow('server detail')
       expect(bodies()).toHaveLength(2)
+    })
+
+    it('keeps recovery material when another tab signs out before the renewal response', async () => {
+      useAuthStore.getState().prepareSignupDraft('again@example.com')
+      vi.mocked(fetch).mockImplementationOnce(async () => {
+        localStorage.setItem(LOGOUT_GENERATION_KEY, 'sign-out-during-checkout')
+        return problem(409, 'payment-identity-retired')
+      })
+      await expect(start()).rejects.toThrow('server detail')
+      expect(bodies()).toHaveLength(1)
+      expect(persistedPaidSignupIdentities()).toEqual([expect.objectContaining({ requestKey: bodies()[0].requestKey })])
+      expect(sessionStorage.getItem('silentsuite-signup-redirect-state')).toContain(bodies()[0].requestKey)
     })
 
     it('leaves a different identity alone when the registry no longer holds the sent pair', async () => {
@@ -3683,7 +3709,7 @@ describe('desktop account admission', () => {
   function storeAdmission(rememberDevice = true, id = accountId) {
     markDesktopAdmission({ server: ETEBASE_SERVER_URL, accountId: String(id), rememberDevice, validatedAt: Date.now() })
     if (rememberDevice) storedOnlyStore.etebase_session = session
-    else writeTabSession(session, JSON.stringify([ETEBASE_SERVER_URL, String(id)]))
+    else writeTabSession(session, JSON.stringify([ETEBASE_SERVER_URL, String(id)]), null, readLogoutGeneration())
   }
 
   function expectNoAdmission() {
@@ -3855,7 +3881,7 @@ describe('desktop account admission', () => {
 
   it('refuses another account at unlock and admits it only after the prior account is wiped', async () => {
     await auth().login(email, 'test password')
-    expect(offlineQueueClearOtherAccounts).toHaveBeenLastCalledWith('fingerprint-42', expect.objectContaining({ accountFingerprint: 'fingerprint-42' }))
+    expect(offlineQueueClearOtherAccounts).toHaveBeenLastCalledWith('fingerprint-42', expect.objectContaining({ accountFingerprint: 'fingerprint-42' }), expect.any(Function))
     accountId = 43
     fingerprint = 'fingerprint-43'
     await auth().unlockEtebaseSession(email, 'test password')
@@ -3865,7 +3891,7 @@ describe('desktop account admission', () => {
     await auth().logout()
     expect(offlineQueueClearAll).toHaveBeenCalledOnce()
     await auth().login(email, 'test password')
-    expect(offlineQueueClearOtherAccounts).toHaveBeenLastCalledWith('fingerprint-43', expect.objectContaining({ accountFingerprint: 'fingerprint-43' }))
+    expect(offlineQueueClearOtherAccounts).toHaveBeenLastCalledWith('fingerprint-43', expect.objectContaining({ accountFingerprint: 'fingerprint-43' }), expect.any(Function))
     expect(getAdmittedDesktopSession()?.fingerprint).toBe('fingerprint-43')
   })
 

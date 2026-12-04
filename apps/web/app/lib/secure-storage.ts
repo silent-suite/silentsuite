@@ -21,7 +21,8 @@
  * IndexedDB and sessionStorage are both readable by any script in this origin.
  */
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
-import { readLogoutGeneration } from '@/app/lib/account-epoch'
+import { captureSessionBoundary, readLogoutGeneration } from '@/app/lib/account-epoch'
+import { withAccountStorageGuard } from '@/app/lib/account-storage-guard'
 import { getDeviceOwner, getSessionScope, isSessionIdentity, readTabSession, readTabSessionWithIdentity, removeTabSession, setSessionScope, tabSessionChangeCount, writeTabSession, type SessionIdentity } from '@/app/lib/session-scope'
 
 const DB_NAME = 'silentsuite-secure'
@@ -125,6 +126,8 @@ function withCommittedStore(fn: (store: IDBObjectStore) => void): Promise<void> 
 export interface StoredOnlyOptions {
   /** Etebase session only: act on the IndexedDB copy and ignore this tab's copy. */
   storedOnly?: boolean
+  /** Only apply a removal while the calling account boundary still owns it. */
+  current?: () => boolean
 }
 
 /** The built-in type of a value; unlike instanceof, it survives structured clones across realms. */
@@ -213,13 +216,12 @@ function deleteStoredSession(store: IDBObjectStore): void {
  * write `seen` and, when `generation` is given, no logout happened anywhere
  * since it was read (checked inside the transaction).
  */
-async function removeStoredSessionIfSame(seen: WrappedSession | string, generation?: { value: string | null | undefined }): Promise<void> {
+async function removeStoredSessionIfSame(seen: WrappedSession | string, current?: () => boolean): Promise<void> {
   try {
     await withCommittedStore((store) => {
-      if (generation && readLogoutGeneration() !== generation.value) return
       const req = store.get(SESSION_KEY)
       req.onsuccess = () => {
-        if (isSameWrite(req.result, seen)) deleteStoredSession(store)
+        if ((!current || current()) && isSameWrite(req.result, seen)) deleteStoredSession(store)
       }
     })
   } catch {
@@ -242,14 +244,14 @@ async function wrapSession(value: string): Promise<{ record: WrappedSession; key
  * still that copy (its owner is kept). On failure the plain copy stays as it
  * was and the next read tries again.
  */
-function rewrapLegacySession(legacy: string): Promise<void> {
+function rewrapLegacySession(legacy: string, current: () => boolean): Promise<void> {
   return serialized(async () => {
     try {
       const { record, key } = await wrapSession(legacy)
       await withCommittedStore((store) => {
         const req = store.get(SESSION_KEY)
         req.onsuccess = () => {
-          if (req.result !== legacy) return
+          if (!current() || req.result !== legacy) return
           store.put(record, SESSION_KEY)
           store.put(key, SESSION_WRAP_KEY)
         }
@@ -270,13 +272,15 @@ function rewrapLegacySession(legacy: string): Promise<void> {
  * version is still accepted, and wrapped on the first read with a device scope.
  */
 async function readOwnedStoredSession(owner: string | null, rewrapLegacy: boolean): Promise<string | null> {
+  const current = captureSessionBoundary()
+  if (!current()) return null
   try {
     const snapshot = await readStoredSessionSnapshot()
-    if (snapshot.record === undefined) return null
+    if (!current() || snapshot.record === undefined) return null
     if (owner !== null && snapshot.owner !== owner) return null
     const value = await storedPlaintext(snapshot.record, snapshot.key)
-    if (rewrapLegacy && typeof snapshot.record === 'string') await rewrapLegacySession(snapshot.record)
-    return value
+    if (current() && rewrapLegacy && typeof snapshot.record === 'string') await rewrapLegacySession(snapshot.record, current)
+    return current() ? value : null
   } catch {
     return null
   }
@@ -309,13 +313,15 @@ export async function secureGet(key: string, options: StoredOnlyOptions = {}): P
  */
 export async function secureGetSessionWithIdentity(): Promise<{ session: string; identity: SessionIdentity | null } | null> {
   if (getSessionScope() !== 'device') return readTabSessionWithIdentity()
+  const current = captureSessionBoundary()
+  if (!current()) return null
   try {
     const snapshot = await readStoredSessionSnapshot()
-    if (snapshot.record === undefined) return null
+    if (!current() || snapshot.record === undefined) return null
     const owner = getDeviceOwner()
     if (owner !== null && snapshot.owner !== owner) return null
     const session = await storedPlaintext(snapshot.record, snapshot.key)
-    if (!session) return null
+    if (!current() || !session) return null
     return { session, identity: isSessionIdentity(snapshot.identity) ? snapshot.identity : null }
   } catch {
     return null
@@ -343,18 +349,20 @@ export interface SecureSetOptions {
    * stored with it (same record or transaction). Omitted: none is kept.
    */
   identity?: SessionIdentity | null
+  /** Supersession check for a multi-step sign-in or signup. */
+  current?: () => boolean
 }
 
 /**
  * Store the session wrapped, with its key and owner, in one committed
  * transaction. Nothing is written once a logout happened anywhere since
- * `generation` was read: that check runs inside the transaction, so a newer
+ * the operation began: that check runs inside the transaction, so a newer
  * sign-in saved by another tab after its logout is never overwritten. Returns
  * the stored record, or null if nothing was stored. When the save fails, the
  * copy it was meant to replace is deleted as well (best effort, and only while
  * it is still that copy). Never stores plaintext.
  */
-function writeWrappedSession(value: string, owner: string | null, identity: SessionIdentity | null, generation: string | null | undefined): Promise<WrappedSession | null> {
+function writeWrappedSession(value: string, owner: string | null, identity: SessionIdentity | null, current: () => boolean): Promise<WrappedSession | null> {
   return serialized(async () => {
     let replaced: unknown
     try {
@@ -365,8 +373,7 @@ function writeWrappedSession(value: string, owner: string | null, identity: Sess
     try {
       const { record, key } = await wrapSession(value)
       let written = false
-      await withCommittedStore((store) => {
-        if (readLogoutGeneration() !== generation) return
+      await withCommittedStore(store => withAccountStorageGuard(store, current, () => {
         store.put(record, SESSION_KEY)
         store.put(key, SESSION_WRAP_KEY)
         if (owner) store.put(owner, SESSION_OWNER_KEY)
@@ -374,25 +381,28 @@ function writeWrappedSession(value: string, owner: string | null, identity: Sess
         if (identity) store.put(identity, SESSION_IDENTITY_KEY)
         else store.delete(SESSION_IDENTITY_KEY)
         written = true
-      })
+      }))
       return written ? record : null
     } catch (err) {
+      if (!current()) return null
       console.error('[secure-storage] Failed to write to IndexedDB', getSafeErrorDetails(err))
       // Only the copy this save meant to replace, and only while no logout
       // happened since the save was submitted: a save another tab made
       // meanwhile, or after its logout, is kept.
-      if (typeof replaced === 'string' || isWrappedSession(replaced)) await removeStoredSessionIfSame(replaced, { value: generation })
+      if (typeof replaced === 'string' || isWrappedSession(replaced)) await removeStoredSessionIfSame(replaced, current)
       return null
     }
   })
 }
 
-function writeTabOnlySession(value: string, owner: string | null, identity: SessionIdentity | null = null): void {
+function writeTabOnlySession(value: string, owner: string | null, identity: SessionIdentity | null, generation: ReturnType<typeof readLogoutGeneration>, current: () => boolean): void {
   // Decide the scope first: reads now never reach IndexedDB, and a failed tab
   // write leaves no readable session (unlock then asks again).
+  if (!current()) return
   setSessionScope('tab')
+  if (!current()) return
   try {
-    writeTabSession(value, owner, identity)
+    writeTabSession(value, owner, identity, generation)
   } catch (err) {
     console.error('[secure-storage] Failed to write the tab session', getSafeErrorDetails(err))
   }
@@ -418,16 +428,21 @@ function asOwnTabSessionChange(change: () => void): void {
   }
 }
 
-async function setSession(value: string, persist: boolean, owner: string | null, identity: SessionIdentity | null): Promise<void> {
-  if (!persist) return writeTabOnlySession(value, owner, identity)
+async function setSession(value: string, options: SecureSetOptions): Promise<void> {
+  const generation = readLogoutGeneration()
+  const boundary = captureSessionBoundary(true, generation)
+  const current = () => generation !== undefined && boundary() && (!options.current || options.current())
+  const owner = options.owner ?? null
+  const identity = options.identity ?? null
+  if (!options.persist) return writeTabOnlySession(value, owner, identity, generation, current)
+  if (!current()) return
   // Write before removing the tab copy, so a concurrent read always finds one.
   const changesBefore = laterTabSessionChanges()
-  const generationBefore = readLogoutGeneration()
-  const record = await writeWrappedSession(value, owner, identity, generationBefore)
+  const record = await writeWrappedSession(value, owner, identity, current)
   // A later operation on this tab's session (a tab-only sign-in, a clear or
   // removal), or a logout anywhere, while this one was being saved: that one
   // wins, and this save is taken back.
-  if (laterTabSessionChanges() !== changesBefore || readLogoutGeneration() !== generationBefore) {
+  if (laterTabSessionChanges() !== changesBefore || !current()) {
     if (record) await serialized(() => removeStoredSessionIfSame(record))
     return
   }
@@ -435,11 +450,11 @@ async function setSession(value: string, persist: boolean, owner: string | null,
     // Not remembered (no WebCrypto, or IndexedDB failed): the session still
     // works in this tab until the page reloads. The copy this save was meant
     // to replace was deleted if that was possible.
-    asOwnTabSessionChange(() => writeTabOnlySession(value, owner, identity))
+    asOwnTabSessionChange(() => writeTabOnlySession(value, owner, identity, generation, current))
     return
   }
   setSessionScope('device', owner)
-  asOwnTabSessionChange(removeTabSession)
+  if (current()) asOwnTabSessionChange(removeTabSession)
 }
 
 /**
@@ -447,7 +462,7 @@ async function setSession(value: string, persist: boolean, owner: string | null,
  * SecureSetOptions).
  */
 export async function secureSet(key: string, value: string, options: SecureSetOptions = {}): Promise<void> {
-  if (key === SESSION_KEY) return setSession(value, options.persist === true, options.owner ?? null, options.identity ?? null)
+  if (key === SESSION_KEY) return setSession(value, options)
   try {
     await withStore('readwrite', (store) => store.put(value, key))
   } catch (err) {
@@ -483,13 +498,14 @@ export async function secureRemove(key: string): Promise<void> {
  */
 export async function secureRemoveIfEqual(key: string, expected: string, options: StoredOnlyOptions = {}): Promise<void> {
   if (key === SESSION_KEY) {
+    if (options.current && !options.current()) return
     if (!options.storedOnly && readTabSession() === expected) removeTabSession()
     await serialized(async () => {
       try {
         const snapshot = await readStoredSnapshotNow()
         const seen = snapshot.record
         if (typeof seen !== 'string' && !isWrappedSession(seen)) return
-        if (await storedPlaintext(seen, snapshot.key) === expected) await removeStoredSessionIfSame(seen)
+        if (await storedPlaintext(seen, snapshot.key) === expected) await removeStoredSessionIfSame(seen, options.current)
       } catch {
         // Ignore errors on removal
       }
@@ -513,14 +529,22 @@ export async function secureRemoveIfEqual(key: string, expected: string, options
  * including this tab's session copy. Runs after durable session changes issued
  * before it, so an earlier save cannot land after the clear.
  */
-export async function secureClear(): Promise<void> {
+export async function secureClear(current?: () => boolean): Promise<void> {
+  if (current && !current()) return
   removeTabSession()
   setSessionScope(null)
   try {
-    await serialized(() => withStore('readwrite', (store) => store.clear()))
-  } catch {
-    // Ignore errors on clear
+    await serialized(() => withCommittedStore(store => withAccountStorageGuard(store, current, () => store.clear())))
+  } catch (error) {
+    if (current) throw error
   }
+}
+
+/** Confirm raw credential and wrapping material absence after the read commits. */
+export async function isStoredSessionRemoved(current: () => boolean): Promise<boolean> {
+  if (!current()) return false
+  const { record, key, owner, identity } = await readStoredSessionSnapshot()
+  return current() && record === undefined && key === undefined && owner === undefined && identity === undefined
 }
 
 /**

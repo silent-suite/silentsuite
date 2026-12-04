@@ -8,7 +8,7 @@
  * on-disk exposure rather than removing it.
  */
 import type { StateStorage } from 'zustand/middleware'
-import { readLogoutGeneration } from '@/app/lib/account-epoch'
+import { canUseSession, readLogoutGeneration } from '@/app/lib/account-epoch'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 
 /** This tab's copy of the Etebase session when the device is not remembered. */
@@ -138,6 +138,7 @@ function readTabRecord(): TabSessionRecord | null {
     if (typeof record.session === 'string' && record.session
       && generation !== undefined && record.generation === generation
       && (record.owner === null || typeof record.owner === 'string')) {
+      if (!canUseSession(generation)) return null
       const identity = isSessionIdentity(record.identity) ? { identity: record.identity } : {}
       return { generation: record.generation, owner: record.owner, session: record.session, ...identity }
     }
@@ -172,12 +173,11 @@ export function readTabSessionOwner(): string | null {
  * Write this tab's copy, replacing any earlier one. The old copy is removed
  * first, so a failed write never leaves it readable.
  */
-export function writeTabSession(value: string, owner: string | null = null, identity: SessionIdentity | null = null): void {
+export function writeTabSession(value: string, owner: string | null, identity: SessionIdentity | null, generation: string | null | undefined): void {
+  if (generation === undefined || !canUseSession(generation)) return
   removeTabSession()
   const storage = tabStorage()
   if (!storage) throw new Error('Tab storage is not available')
-  const generation = currentLogoutGeneration()
-  if (generation === undefined) throw new Error('The logout generation is not readable')
   const record: TabSessionRecord = { generation, owner, session: value, ...(identity ? { identity } : {}) }
   storage.setItem(TAB_SESSION_KEY, JSON.stringify(record))
 }
