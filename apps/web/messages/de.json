@@ -1,4 +1,15 @@
 {
+  "DesktopLogin": {
+    "unfinished": "Dein Konto ist noch nicht fertig eingerichtet",
+    "billingUnavailable": "Dein Abonnement lässt sich gerade nicht prüfen",
+    "serverUnreachable": "Dieser Server ist nicht erreichbar",
+    "accountMismatch": "Du bist auf diesem Gerät mit einem anderen Konto angemeldet. Melde dich ab, um das Konto zu wechseln.",
+    "unlockRequired": "Melde dich erneut an, um dein Konto auf diesem Gerät zu entsperren.",
+    "connectionHelp": "Prüfe deine Verbindung und die Serveradresse. Wenn du einen eigenen Server betreibst, musst du dort möglicherweise den Zugriff für die Desktop-App erlauben.",
+    "checkAgain": "Erneut prüfen",
+    "finishInBrowser": "Im Browser abschließen",
+    "logOut": "Abmelden"
+  },
   "Navigation": {
     "mainNavigation": "Hauptnavigation",
     "mobileNavigation": "Mobile Navigation",
