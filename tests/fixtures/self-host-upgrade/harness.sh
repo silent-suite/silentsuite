@@ -75,6 +75,7 @@ PUBLISHED="$FIXTURE_WORK/silentsuite-self-host-$PRIOR"
 SOURCE_IMAGE="$(jq -r '.imageRepository + "@" + .indexDigest' "$PUBLISHED/server-image.json")"
 "$FIXTURE_REAL_DOCKER" network create "$PROXY" >/dev/null
 export SILENTSUITE_DIR="$INSTALL" SILENTSUITE_DOMAIN=localhost SILENTSUITE_PROXY_NETWORK="$PROXY"
+setup_installer="shipped $PRIOR installer"
 if ! bash "$PUBLISHED/install.sh" --version "$PRIOR" > "$FIXTURE_WORK/install-log" 2> "$FIXTURE_WORK/install-error"; then
   # The legacy verifier can stop on the full release response with pipefail.
   # Its successor can install the same archive with the original config
@@ -82,6 +83,7 @@ if ! bash "$PUBLISHED/install.sh" --version "$PRIOR" > "$FIXTURE_WORK/install-lo
   grep -q 'Broken pipe' "$FIXTURE_WORK/install-error" || { cat "$FIXTURE_WORK/install-error" >&2; exit 1; }
   printf 'The published installer hit SIGPIPE on the live release response (%s bytes).\n' "$(wc -c < "$FIXTURE_WORK/prior-release.json")"
   bash "$ROOT/self-host/install.sh" --version "$PRIOR" > "$FIXTURE_WORK/install-log"
+  setup_installer="candidate installer after the shipped installer hit SIGPIPE"
 fi
 unset SILENTSUITE_DIR SILENTSUITE_DOMAIN SILENTSUITE_PROXY_NETWORK
 cd "$INSTALL"
@@ -145,10 +147,12 @@ done
 export PATH="$FIXTURE/bin:$PATH"
 
 STAGE="$FIXTURE_WORK/staged"
+staging_installer="shipped $PRIOR installer"
 if ! bash ./install.sh --version "$FIXTURE_TRANSITIONAL" --stage-only "$STAGE" 2> "$FIXTURE_WORK/stage-error"; then
   grep -q 'Broken pipe' "$FIXTURE_WORK/stage-error" || { cat "$FIXTURE_WORK/stage-error" >&2; exit 1; }
   printf 'The published stage-only entry point also hit SIGPIPE with full-size candidate metadata.\n'
   bash "$ROOT/self-host/install.sh" --version "$FIXTURE_TRANSITIONAL" --stage-only "$STAGE"
+  staging_installer="candidate installer after the shipped installer hit SIGPIPE"
 fi
 upgrade=(bash "$STAGE/update.sh" upgrade --install-dir "$INSTALL")
 
@@ -212,4 +216,6 @@ probe read
 [ -z "$(migration_table)" ]
 [ "$("$FIXTURE_REAL_DOCKER" exec silentsuite-server sha256sum /data/secret.txt)" = "$ORIGINAL_KEY" ]
 "$FIXTURE_REAL_DOCKER" volume inspect "$SERVER_VOLUME" "$PG_VOLUME" >/dev/null
-printf 'Verified published bootstrap, local upgrade, transfer identity, interruption and fresh-volume recovery.\n'
+printf 'Installed the verified %s archive with the %s.\n' "$PRIOR" "$setup_installer"
+printf 'Staged the first upgrade target with the %s.\n' "$staging_installer"
+printf 'Verified the staged updater, local upgrade, transfer identity, interruption and fresh-volume recovery.\n'

@@ -458,13 +458,17 @@ that release’s tag.
 ```
 
 For your first upgrade from an older supported release, use its installer to
-stage a target that includes the new updater. The sibling directory must be new.
-Run the updater from the staged release.
+stage a published target that includes the new updater. The sibling directory
+must be new. Run the updater from the staged release.
 
 ```bash
 bash ./install.sh --version vX.Y.Z --stage-only ../silentsuite-vX.Y.Z
 bash ../silentsuite-vX.Y.Z/update.sh upgrade --install-dir "$PWD"
 ```
+
+If staging stops with a message that the release is a draft or is missing files,
+run the same command again. Older installers sometimes misread the release
+details, and nothing is changed until every check passes.
 
 Stage-only checks the tag, manifest, checksum and archive. The upgrade verifies
 the published releases and registry images again before stopping the server.
