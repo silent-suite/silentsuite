@@ -58,6 +58,7 @@ ram.runtime = "500M"
     api.additional_urls = [
         "/api/v1/authentication/login_challenge/",
         "/api/v1/authentication/login/",
+        "/api/v1/authentication/refresh_session/",
         "/api/v1/authentication/logout/",
         "/api/v1/authentication/change_password/",
         "/api/v1/authentication/dashboard_url/",

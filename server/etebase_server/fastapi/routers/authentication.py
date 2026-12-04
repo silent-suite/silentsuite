@@ -1,5 +1,6 @@
 import hmac
 import logging
+import secrets
 import typing as t
 from datetime import datetime
 
@@ -13,7 +14,7 @@ from django.conf import settings
 from django.contrib.auth import user_logged_in, user_logged_out
 from django.core import exceptions as django_exceptions
 from django.db import OperationalError, transaction
-from django.db.models import Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.utils import timezone
 from django.utils.functional import cached_property
 from fastapi import APIRouter, Depends, Request, status
@@ -23,11 +24,11 @@ from typing_extensions import Literal
 from etebase_server.django import app_settings, models
 from etebase_server.django.models import HeldUsername, LoginEmailChange, SignupPass, UserInfo, sha256_hex
 from etebase_server.django.signals import user_signed_up
-from etebase_server.django.token_auth.models import AuthToken
+from etebase_server.django.token_auth.models import REFRESH_GRACE_PERIOD, AuthToken, generate_key, get_default_expiry
 from etebase_server.django.utils import CallbackContext, create_user, get_user_queryset
 from etebase_server.myauth.models import UserType, get_typed_user_model
 
-from ..dependencies import AuthData, get_auth_data, get_authenticated_user
+from ..dependencies import AuthData, get_auth_data, get_authenticated_user, token_scheme
 from ..exceptions import AuthenticationFailed, HttpError, transform_validation_error
 from ..msgpack import AuthMsgpackRoute, MsgpackResponse
 from ..utils import (
@@ -45,6 +46,8 @@ from .owner import owner_mode_enabled, signup_grant_valid
 User = get_typed_user_model()
 authentication_router = APIRouter(route_class=AuthMsgpackRoute)
 logger = logging.getLogger("etebase_server.fastapi.authentication")
+REFRESH_TOKEN_BYTES = 32
+SESSION_RESPONSE_HEADERS = {"Cache-Control": "no-store"}
 
 
 class LoginChallengeIn(BaseModel):
@@ -85,10 +88,34 @@ class LoginOut(BaseModel):
     user: UserOut
 
     @classmethod
-    def from_orm(cls: t.Type["LoginOut"], obj: UserType) -> "LoginOut":
-        token = AuthToken.objects.create(user=obj).key
+    def from_orm(cls: t.Type["LoginOut"], obj: UserType, *, refreshable: bool = False) -> "LoginOut":
         user = UserOut.from_orm(obj)
-        return cls(token=token, user=user)
+        if refreshable:
+            refresh_token = secrets.token_urlsafe(REFRESH_TOKEN_BYTES)
+            token = AuthToken.objects.create(user=obj, refresh_digest=sha256_hex(refresh_token)).key
+            return RefreshableLoginOut(token=token, user=user, refreshToken=refresh_token)
+        return cls(token=AuthToken.objects.create(user=obj).key, user=user)
+
+
+class RefreshableLoginOut(LoginOut):
+    refreshToken: str
+
+
+class RefreshOut(BaseModel):
+    token: str
+    refreshToken: str
+
+
+def _refreshable_sessions(authorization: str):
+    parts = authorization.split()
+    # The 32-byte secret is encoded as 43 unpadded base64url characters.
+    if len(parts) != 2 or parts[0].lower() != "refresh" or len(parts[1]) != 43 or not parts[1].isascii():
+        raise AuthenticationFailed(detail="Invalid refresh token.")
+    return AuthToken.objects.filter(
+        Exists(User.objects.filter(pk=OuterRef("user_id"), is_active=True)),
+        refresh_digest=sha256_hex(parts[1]),
+        expiry__gt=timezone.now() - REFRESH_GRACE_PERIOD,
+    )
 
 
 class Authentication(BaseModel):
@@ -233,8 +260,8 @@ def login_challenge(user: UserType = Depends(get_login_user)):
     return MsgpackResponse(LoginChallengeOut(salt=salt, challenge=challenge, version=user.userinfo.version))
 
 
-@authentication_router.post("/login/", response_model=LoginOut)
-def login(data: Login, request: Request):
+@authentication_router.post("/login/", response_model=RefreshableLoginOut | LoginOut)
+def login(data: Login, request: Request, refreshable: bool = False):
     user = get_login_user(request, LoginChallengeIn(username=data.response_data.username))
     host = request.headers.get("Host")
     # Reject bad proofs without queuing unauthenticated traffic on the row lock.
@@ -244,13 +271,40 @@ def login(data: Login, request: Request):
         # reverse relation before checking again and issuing a token.
         user.userinfo = UserInfo.objects.select_for_update().get(owner=user)
         validate_login_request(data.response_data, data, user, "login", host)
-        ret = LoginOut.from_orm(user)
+        if refreshable and not User.objects.filter(pk=user.pk, is_active=True).exists():
+            raise AuthenticationFailed(detail="User inactive or deleted.")
+        ret = LoginOut.from_orm(user, refreshable=refreshable)
     user_logged_in.send(sender=user.__class__, request=None, user=user)
-    return MsgpackResponse(ret)
+    return MsgpackResponse(ret, headers=SESSION_RESPONSE_HEADERS)
+
+
+@authentication_router.post("/refresh_session/", response_model=RefreshOut, responses=permission_responses)
+def refresh_session(authorization: str = Depends(token_scheme)):
+    sessions = _refreshable_sessions(authorization)
+    access_token = generate_key()
+    refresh_token = secrets.token_urlsafe(REFRESH_TOKEN_BYTES)
+    # A single conditional update consumes the grant and keeps the row's
+    # identity stable for logout and administrative revocation.
+    if not sessions.update(
+        key=access_token,
+        expiry=get_default_expiry(),
+        refresh_digest=sha256_hex(refresh_token),
+        generation=F("generation") + 1,
+    ):
+        raise AuthenticationFailed(detail="Invalid refresh token.")
+    return MsgpackResponse(RefreshOut(token=access_token, refreshToken=refresh_token), headers=SESSION_RESPONSE_HEADERS)
 
 
 @authentication_router.post("/logout/", status_code=status.HTTP_204_NO_CONTENT, responses=permission_responses)
-def logout(auth_data: AuthData = Depends(get_auth_data)):
+def logout(authorization: str = Depends(token_scheme)):
+    parts = authorization.split(maxsplit=1)
+    if parts and parts[0].lower() == "refresh":
+        token = _refreshable_sessions(authorization).select_related("user").first()
+        if token is None:
+            raise AuthenticationFailed(detail="Invalid refresh token.")
+        auth_data = AuthData(token.user, token)
+    else:
+        auth_data = get_auth_data(authorization)
     auth_data.token.delete()
     user_logged_out.send(sender=auth_data.user.__class__, request=None, user=auth_data.user)
 
@@ -263,7 +317,12 @@ def change_password(data: ChangePassword, request: Request, auth_data: AuthData 
         user.userinfo = UserInfo.objects.select_for_update().get(owner=user)
         validate_login_request(data.response_data, data, user, "changePassword", host)
         save_changed_password(data, user)
-        AuthToken.objects.filter(user=user).exclude(pk=auth_data.token.pk).delete()
+        sessions = AuthToken.objects.filter(user=user)
+        caller = auth_data.token
+        # Disable renewal before deleting other sessions. If renewal won the row lock,
+        # the caller's key has changed and that row must be deleted too.
+        sessions.filter(pk=caller.pk, key=caller.key, refresh_digest__isnull=False).update(refresh_digest=None)
+        sessions.exclude(pk=caller.pk, key=caller.key).delete()
         # A login change signed with the old credentials must not commit after a password change.
         LoginEmailChange.objects.filter(user=user, status__in=LoginEmailChange.OPEN_STATUSES).update(
             status=LoginEmailChange.SUPERSEDED, ended_at=timezone.now()
