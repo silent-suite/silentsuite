@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { useTranslations } from 'next-intl'
 import { ModalDialog } from '@/app/components/modal-dialog'
 import { isSignOutAccountCurrent, readLocalOnlyChanges, type LocalOnlyChanges, type SignOutAccount } from '@/app/lib/local-only-changes'
+import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 import { settleNoteTextForCount } from '@/app/stores/use-note-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 
@@ -40,6 +41,7 @@ export function SignOutDialog({ account, changes: initialChanges, onLogout, onCl
     open.current = false
     onClose()
   }
+  useAndroidOverlayBack(true, close, stage !== 'deleting')
 
   const logOutIfCurrent = async () => {
     if (!open.current) return

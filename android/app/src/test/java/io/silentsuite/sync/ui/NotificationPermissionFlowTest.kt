@@ -18,7 +18,8 @@ class NotificationPermissionFlowTest {
     @Test fun recreatedResultContinuesExactlyOnce() {
         val flow = NotificationPermissionFlow(notificationRequestPending = true)
         assertEquals(NotificationPermissionFlow.Action.CONTINUE_RUNTIME_PERMISSIONS, flow.onNotificationResult())
-        assertEquals(NotificationPermissionFlow.Action.NONE, flow.start(notificationRequestNeeded = false))
+        val recreated = NotificationPermissionFlow(runtimePermissionFlowStarted = flow.runtimePermissionFlowStarted)
+        assertEquals(NotificationPermissionFlow.Action.NONE, recreated.start(notificationRequestNeeded = true))
     }
 
     @Test fun denialNeverRepromptsAndStillContinues() {

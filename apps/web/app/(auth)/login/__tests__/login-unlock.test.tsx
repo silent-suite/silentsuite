@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import LoginPage from '../page'
 
 const replace = vi.fn()
+const build = vi.hoisted(() => ({ android: false }))
 let searchParams = new URLSearchParams()
 
 const authState = {
@@ -19,6 +20,12 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => searchParams,
 }))
 
+vi.mock('@/app/lib/android-bundle', async importOriginal => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return build.android },
+  androidBoundAccount: () => build.android ? 'user@example.com' : null,
+}))
+
 vi.mock('@/app/stores/use-auth-store', () => ({
   AUTH_REFRESH_RETRY_MESSAGE: 'restore-retry',
   useAuthStore: Object.assign((selector?: (s: typeof authState) => unknown) =>
@@ -31,6 +38,7 @@ vi.mock('@/app/stores/use-etebase-store', () => ({
 }))
 
 beforeEach(() => {
+  build.android = false
   replace.mockClear()
   authState.login.mockClear().mockResolvedValue(undefined)
   authState.unlockEtebaseSession.mockClear().mockResolvedValue(undefined)
@@ -39,6 +47,26 @@ beforeEach(() => {
   authState.error = null
   searchParams = new URLSearchParams()
   localStorage.clear()
+})
+
+describe('remembered sign-in', () => {
+  it('defaults off in the browser', () => {
+    render(<LoginPage />)
+    expect(screen.getByLabelText(/keep me signed in/i)).not.toBeChecked()
+  })
+
+  it('defaults on in the account-bound Android view and can be turned off', async () => {
+    build.android = true
+    render(<LoginPage />)
+    const remember = screen.getByLabelText(/keep me signed in/i)
+    expect(remember).toBeChecked()
+    fireEvent.click(remember)
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'test-password' } })
+    fireEvent.submit(screen.getByRole('button', { name: /log in/i }))
+    await waitFor(() => expect(authState.login).toHaveBeenCalledWith(
+      'user@example.com', 'test-password', undefined, false,
+    ))
+  })
 })
 
 describe('LoginPage unlock route', () => {

@@ -204,6 +204,7 @@ class ContactsSyncAdapterService : SyncAdapterService() {
                 SyncManager.ProviderOutcome.SUCCESS -> {
                     // Birthdays (#738): after this address book's own successful sync, before its
                     // outcome is recorded. The sync manager and its client are already closed.
+                    SystemSyncPolicy.checkRun()
                     BirthdayMaintenance.run(context, settings.account, admittedOwner(account, extras), "address-book sync")
                     Completion.SUCCESS
                 }

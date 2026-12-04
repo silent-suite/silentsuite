@@ -155,7 +155,7 @@ class CollectionMembersFragment : Fragment() {
                             // The server already removed the membership, so a failed sync request must not say the
                             // leave failed: the screen closes, and the next sync removes the collection.
                             try {
-                                requestSync(applicationContext, model.value!!.account)
+                                requestSync(applicationContext, model.value!!.account, userInitiated = false)
                             } catch (e: RuntimeException) {
                                 if (e is CancellationException) throw e
                                 Logger.log.warning("Sync request after leave failed: ${e.javaClass.name}")
@@ -299,7 +299,7 @@ class CollectionMembersFragment : Fragment() {
                     // As before, once the server call went through.
                     val removed = ended is Ended.Removed || ended is Ended.DiscardFailed
                     if (removed && identity.validate(applicationContext)) {
-                        requestSync(applicationContext, model.value!!.account)
+                        requestSync(applicationContext, model.value!!.account, userInitiated = false)
                     }
                     NotebookLeaveOrDeletePolicy.after(ended, askedAgain = false).also {
                         if (it is After.Say) NotebookLeaveOrDelete.postResult(applicationContext, it.text)

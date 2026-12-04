@@ -159,7 +159,7 @@ class AboutActivity : BaseActivity() {
         }
 
         private val webComponents = arrayOf(
-            ComponentInfo("SilentSuite web calendar (AGPL-3.0)", null, "https://github.com/silent-suite/silentsuite/tree/main/apps/web",
+            ComponentInfo("SilentSuite web app (AGPL-3.0)", null, "https://github.com/silent-suite/silentsuite/tree/main/apps/web",
                 "SilentSuite", R.string.about_license_info_no_warranty, "webapp/LICENSE-AGPL-3.0.txt"),
             ComponentInfo("Inter (OFL-1.1)", null, "https://github.com/rsms/inter",
                 "The Inter Project Authors", R.string.about_license_info_no_warranty, "webapp/OFL.txt"),

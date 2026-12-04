@@ -120,7 +120,7 @@ open class ChangeEncryptionPasswordActivity : BaseActivity() {
                         }.show()
 
                 syncRequestOverride?.invoke(applicationContext, account)
-                    ?: requestSync(applicationContext, account)
+                    ?: requestSync(applicationContext, account, userInitiated = false)
             } catch (e: Exception) {
                 changePasswordError(e)
             }

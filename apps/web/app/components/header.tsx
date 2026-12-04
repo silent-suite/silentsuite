@@ -178,7 +178,7 @@ export function Header() {
                 className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none transition-colors"
               >
                 <LogOut className="h-4 w-4" />
-                Log out
+                {isAndroidBundle ? 'Sign out of web app' : 'Log out'}
               </button>
             </div>
           )}

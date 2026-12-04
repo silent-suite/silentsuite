@@ -79,3 +79,7 @@
 -dontwarn org.kxml2.**
 -dontwarn org.xmlpull.**
 -dontwarn org.kxml2.io.KXmlParser,org.kxml2.io.KXmlSerializer
+# CI reads the compiled release flag directly from the packaged DEX.
+-keep class io.silentsuite.sync.ui.webapp.WebHomeBuildFlag {
+    public static boolean compiledEnabled();
+}

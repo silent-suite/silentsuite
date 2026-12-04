@@ -207,6 +207,7 @@ constructor(internal val context: Context, internal val account: Account) {
         const val KEY_CONTEXTUAL_PERMISSION_DENIALS = "post_login_contextual_permission_denials_v1"
         const val KEY_NOTES_ENABLED = "notes_enabled_v1"
         const val KEY_WEB_CALENDAR_ENABLED = "web_calendar_enabled_v1"
+        private const val KEY_WEB_HOME = "android_web_home_v1"
         const val KEY_WIDGETS_ENABLED = "home_screen_widgets_enabled_v1"
         const val KEY_COLLECTION_LIST_TYPES = "collection_list_types_v1"
         const val KEY_NOTES_AUTOMATIC_NETWORK = "notes_automatic_network_v1"
@@ -250,6 +251,24 @@ constructor(internal val context: Context, internal val account: Account) {
         fun writeVerified(accountManager: AccountManager, account: Account, key: String, value: String?): Boolean {
             accountManager.setUserData(account, key, value)
             return accountManager.getUserData(account, key) == value
+        }
+
+        /** A prior Web Calendar opt-in never supplies a home choice for this row. */
+        internal fun webHomeChoice(manager: AccountManager, account: Account, creationId: String): Boolean? =
+            when (manager.getUserData(account, KEY_WEB_HOME)) {
+                "$creationId:web" -> true
+                "$creationId:android" -> false
+                else -> null
+            }
+
+        internal fun writeWebHomeChoice(
+            manager: AccountManager, account: Account, creationId: String, enabled: Boolean,
+        ): Boolean = synchronized(io.silentsuite.sync.ui.setup.AccountCreationRegistry.ROW_LOCK) {
+            fun current() = io.silentsuite.sync.ui.setup.ExactAccountRouting.validate(
+                account, creationId, App.accountType, manager,
+            ) != null
+            current() && writeVerified(manager, account, KEY_WEB_HOME, "$creationId:${if (enabled) "web" else "android"}") &&
+                current() && webHomeChoice(manager, account, creationId) == enabled
         }
 
         fun setupState(accountManager: AccountManager, account: Account, bootstrapped: Boolean): PostLoginSetupState? =

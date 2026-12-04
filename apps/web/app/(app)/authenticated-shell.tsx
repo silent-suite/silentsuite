@@ -16,6 +16,7 @@ import { SyncProvider } from '@/app/providers/sync-provider'
 import { NotificationProvider } from '@/app/providers/notification-provider'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { isSelfHosted } from '@/app/lib/self-hosted'
 import { ExternalSharingPublisher } from '@/app/lib/outbound-caldav/mount'
 
@@ -31,7 +32,7 @@ export default function AuthenticatedShell({ children }: { children: React.React
   return (
       <SyncProvider key={userId}>
         <NotificationProvider>
-          <ExternalSharingPublisher />
+          {!isAndroidBundle && <ExternalSharingPublisher />}
           <div className="flex h-screen bg-[rgb(var(--background))]">
             {/* Skip navigation link for keyboard/screen reader users */}
             <a

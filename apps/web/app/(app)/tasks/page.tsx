@@ -19,6 +19,8 @@ import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { EmptyState, TasksEmptyState } from '@/app/components/empty-state'
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
 import { useFocusTrap } from '@/app/lib/use-focus-trap'
+import { androidOfflineMessage, isAndroidBundle } from '@/app/lib/android-bundle'
+import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 import { TaskDateInput } from './components/TaskDateInput'
 import type { Task, TaskStatus, Priority } from '@silentsuite/core'
 
@@ -278,39 +280,40 @@ function TaskDialog({
     url: task?.url ?? '',
     categories: [...(task?.categories ?? [])],
   })
-  // A new task's draft stays open until its create settles (create mode only).
-  const [creating, setCreating] = useState(false)
-  const [createError, setCreateError] = useState<string | null>(null)
+  // Keep the submitted draft open until a create or bundled edit settles.
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   useEffect(() => {
     const timer = setTimeout(() => titleRef.current?.focus(), 50)
     return () => clearTimeout(timer)
   }, [])
 
-  // Nothing may discard the draft while its create is pending.
+  // Keep the submitted draft during a save.
   const close = useCallback(() => {
-    if (!creating) onClose()
-  }, [creating, onClose])
+    if (!saving) onClose()
+  }, [saving, onClose])
+  useAndroidOverlayBack(true, close, !saving)
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close()
-      // While creating, every control is disabled and focus rests on the dialog itself; the shared
+      // While saving, every control is disabled and focus rests on the dialog itself; the shared
       // trap neither wraps nor cancels from there, so Tab must not move focus into the background.
-      else if (e.key === 'Tab' && creating) e.preventDefault()
+      else if (e.key === 'Tab' && saving) e.preventDefault()
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [close, creating])
+  }, [close, saving])
 
-  // After a failed create the draft is editable again: put the keyboard back on it.
+  // A failed save returns focus to the editable draft.
   useEffect(() => {
-    if (createError) titleRef.current?.focus()
-  }, [createError])
+    if (saveError) titleRef.current?.focus()
+  }, [saveError])
 
   const handleSave = useCallback(async () => {
     const trimmed = title.trim()
-    if (!trimmed || creating || !canWrite || startDate === null || dueDate === null) return
+    if (!trimmed || saving || !canWrite || startDate === null || dueDate === null) return
 
     const parsedStart = parseDateInput(startDate)
     const parsedDue = parseDateInput(dueDate)
@@ -319,8 +322,8 @@ function TaskDialog({
     if (mode === 'create') {
       // Create and every field are about to be disabled; keep focus inside the modal on the dialog itself.
       dialogRef.current?.focus()
-      setCreating(true)
-      setCreateError(null)
+      setSaving(true)
+      setSaveError(null)
       try {
         await createTask({
           title: trimmed,
@@ -337,8 +340,8 @@ function TaskDialog({
         })
       } catch (err) {
         // Every field stays as submitted so the draft can be saved again.
-        setCreating(false)
-        setCreateError(createFailureMessage(err))
+        setSaving(false)
+        setSaveError(createFailureMessage(err))
         return
       }
       onClose()
@@ -361,10 +364,29 @@ function TaskDialog({
         ...(url !== was.url ? { url } : {}),
         ...(categoriesChanged ? { categories } : {}),
       }
-      if (Object.keys(patch).length > 0) updateTask(task.id, patch)
+      if (Object.keys(patch).length > 0) {
+        if (isAndroidBundle) {
+          dialogRef.current?.focus()
+          setSaving(true)
+          setSaveError(null)
+          let saved = false
+          try {
+            saved = Boolean(await updateTask(task.id, patch))
+          } catch {
+            // Access or the session can change before the save starts.
+          }
+          if (!saved) {
+            setSaving(false)
+            setSaveError('Failed to save task. Please try again.')
+            return
+          }
+        } else {
+          void updateTask(task.id, patch)
+        }
+      }
     }
     onClose()
-  }, [title, creating, canWrite, description, startDate, dueDate, priority, status, percentComplete, location, url, categories, selectedListId, mode, task, createTask, updateTask, onClose])
+  }, [title, saving, canWrite, description, startDate, dueDate, priority, status, percentComplete, location, url, categories, selectedListId, mode, task, createTask, updateTask, onClose])
 
   if (typeof document === 'undefined') return null
 
@@ -382,7 +404,7 @@ function TaskDialog({
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[rgb(var(--border))] px-4 py-3">
             <button
               onClick={close}
-              disabled={creating}
+              disabled={saving}
               className="shrink-0 rounded-md px-2 py-1 max-md:min-h-[44px] text-sm text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors"
             >
               Cancel
@@ -392,7 +414,7 @@ function TaskDialog({
             </span>
             <button
               onClick={handleSave}
-              disabled={!title.trim() || creating || !canWrite || !datesValid}
+              disabled={!title.trim() || saving || !canWrite || !datesValid}
               className="shrink-0 rounded-md bg-emerald-700 px-3 py-1 max-md:min-h-[44px] text-sm font-medium text-white hover:bg-emerald-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               title={!canWrite ? readOnlyTitle : undefined}
             >
@@ -401,12 +423,12 @@ function TaskDialog({
           </div>
 
           {/* Body */}
-          {/* Disabled while a create is pending, so no edit can arrive after the submitted draft and be lost on close. */}
+          {/* Keep fields fixed while the submitted draft is saving. */}
           {/* An ordinary div owns the scrolling: the fieldset as scroller left the lower fields out of reach in the browser. */}
           <div className="min-h-0 flex-1 overflow-y-auto">
-          <fieldset disabled={creating} className="min-w-0 px-4 py-4 flex flex-col gap-4">
-            {createError && (
-              <p role="alert" className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{createError}</p>
+          <fieldset disabled={saving} className="min-w-0 px-4 py-4 flex flex-col gap-4">
+            {saveError && (
+              <p role="alert" className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{saveError}</p>
             )}
 
             {/* Title */}
@@ -751,6 +773,7 @@ function TaskItem({ task, onEdit }: { task: Task; onEdit: (task: Task) => void }
   const [descValue, setDescValue] = useState(task.description)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const titleInputRef = useRef<HTMLInputElement>(null)
+  useAndroidOverlayBack(confirmDelete, () => setConfirmDelete(false))
 
   useEffect(() => {
     setTitleValue(task.title)
@@ -1035,7 +1058,7 @@ export default function TasksPage() {
       {!isOnline && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-400">
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
-          You are offline. Changes will sync when reconnected.
+          {isAndroidBundle ? androidOfflineMessage : 'You are offline. Changes will sync when reconnected.'}
         </div>
       )}
 

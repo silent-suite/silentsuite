@@ -7,6 +7,7 @@
  */
 import { deserializeCalendarEvent, parseBirthdayMarker } from '@silentsuite/core'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { androidDomainVisible, runAndroidDomainWrite } from '@/app/lib/android-presentation'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
@@ -101,6 +102,8 @@ function capture(): Origin | null {
 function sameOrigin(origin: Origin): boolean {
   const live = useEtebaseStore.getState()
   return isCurrentAccountEpoch(origin.epoch)
+    && androidDomainVisible('calendar')
+    && androidDomainVisible('contacts')
     && live.account === origin.account
     && live.accountFingerprint === origin.fingerprint
 }
@@ -159,7 +162,7 @@ export function scheduleBirthdayReconcile(): void {
     timer = null
     if (pendingEpoch !== origin.epoch) return
     pendingEpoch = null
-    void runOrigin(origin)
+    void runAndroidDomainWrite('calendar', undefined, () => runOrigin(origin))
   }, DEBOUNCE_MS)
 }
 

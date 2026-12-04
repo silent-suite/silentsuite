@@ -20,9 +20,9 @@ This program incorporates code from the following projects:
 
 See LICENSE file for the full GPLv3 license text.
 
-Builds with the web calendar also include:
+Builds with the bundled web app also include:
 
-- SilentSuite web calendar, AGPL-3.0-only. Corresponding source is in apps/web
+- SilentSuite web app, AGPL-3.0-only. Corresponding source is in apps/web
   and packages at https://github.com/silent-suite/silentsuite. See
   assets/webapp/LICENSE-AGPL-3.0.txt and assets/webapp/THIRD-PARTY-NOTICES.txt.
 - Inter, SIL Open Font License 1.1. Copyright 2020 The Inter Project Authors.

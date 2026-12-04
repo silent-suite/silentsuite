@@ -1,16 +1,23 @@
 import { act, render, screen, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import SettingsLayout, { metadata } from '../layout'
 import SettingsPage from '../page'
 
 const state = vi.hoisted(() => ({
   pathname: '/settings',
+  android: false,
   selfHosted: false,
   isAdmin: false,
   redirect: vi.fn(),
   replace: vi.fn(),
   wide: false,
   listeners: new Set<() => void>(),
+}))
+
+vi.mock('@/app/lib/android-bundle', async importOriginal => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return state.android },
+  appPageHref: (path: string) => state.android ? `${path}/` : path,
 }))
 
 vi.mock('next/navigation', () => ({
@@ -70,6 +77,7 @@ function renderDetail(pathname: string) {
 describe('settings navigation', () => {
   beforeEach(() => {
     state.pathname = '/settings'
+    state.android = false
     state.selfHosted = false
     state.isAdmin = false
     state.redirect.mockClear()
@@ -84,6 +92,19 @@ describe('settings navigation', () => {
       addEventListener: (_: string, listener: () => void) => state.listeners.add(listener),
       removeEventListener: (_: string, listener: () => void) => state.listeners.delete(listener),
     })) as unknown as typeof window.matchMedia
+  })
+
+  it('shows only shipped Settings sections in Android, even for an admin', () => {
+    state.android = true
+    vi.stubEnv('__NEXT_TRAILING_SLASH', 'true')
+    onTestFinished(() => { vi.unstubAllEnvs() })
+    state.isAdmin = true
+    state.pathname = '/settings/'
+    render(<SettingsLayout><SettingsPage /></SettingsLayout>)
+    expect(navLinks().map(link => link.getAttribute('href'))).toEqual([
+      '/settings/account/', '/settings/security/', '/settings/sharing/', '/settings/experimental/', '/settings/android/',
+    ])
+    expect(screen.queryByTestId('onboarding-checklist')).not.toBeInTheDocument()
   })
 
   it('opens Account straight away when the settings rail is visible', () => {

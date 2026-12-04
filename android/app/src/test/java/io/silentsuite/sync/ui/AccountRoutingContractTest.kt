@@ -36,9 +36,18 @@ class AccountRoutingContractTest {
         assertTrue(legacySettings.contains("AppSettingsActivity.newIntent("))
         assertTrue(legacySettings.contains("AppSettingsActivity.EXTRA_CREATION_ID"))
         assertTrue(notification.contains("detailsIntent.putExtras(extras)"))
-        assertTrue(setup.contains("val exact = exactAccount() ?: return true"))
-        assertTrue(setup.contains("AccountActivity.newIntent(this, exact, creationId)"))
-        assertFalse(setup.contains("AccountActivity.newIntent(this, account, creationId)"))
+        assertTrue("setup opens home for the exact generation it validated", Regex(
+            """val exact = exactAccount\(\) \?: return true\s+val creationId = accountCreationId \?: return false\s+""" +
+                """startActivity\(AccountActivity\.newHomeIntent\(this, exact, creationId\)\)"""
+        ).containsMatchIn(setup))
+        val exactAccount = setup.substringAfter("private fun exactAccount(): Account? =")
+            .substringBefore("private fun ")
+        assertTrue(Regex(
+            """ExactAccountRouting\.validate\(\s*account,\s*accountCreationId,\s*App\.accountType,"""
+        ).containsMatchIn(exactAccount))
+        val homeIntent = accountActivity.substringAfter("internal fun newHomeIntent").substringBefore("@VisibleForTesting")
+        assertTrue(homeIntent.contains("newIntent(context, account, creationId).putExtra(EXTRA_OPEN_HOME, true)"))
+        assertFalse(Regex("""AccountActivity\.new(?:Home)?Intent\(this, account\b""").containsMatchIn(setup))
     }
 
     @Test

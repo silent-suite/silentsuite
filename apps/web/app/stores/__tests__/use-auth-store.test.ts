@@ -120,6 +120,12 @@ vi.mock('@/app/lib/etebase-auth', () => ({
 // self-hosted newsletter test, which flips it in place: resetting the module
 // registry instead would hand later dynamic imports a second store instance.
 const selfHostedMode = vi.hoisted(() => ({ enabled: false }))
+const androidMode = vi.hoisted(() => ({ enabled: false }))
+vi.mock('@/app/lib/android-bundle', async importOriginal => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return androidMode.enabled },
+  androidBoundAccount: () => androidMode.enabled ? 'android@example.test' : null,
+}))
 vi.mock('@/app/lib/self-hosted', () => ({
   get isSelfHosted() { return selfHostedMode.enabled },
   isCustomServer: (serverUrl?: string) => Boolean(serverUrl && serverUrl !== (desktopBuild.enabled ? ETEBASE_SERVER_URL : 'https://server.silentsuite.io')),
@@ -2099,6 +2105,26 @@ describe('useAuthStore', () => {
       expect(state.user).toBeNull()
       expect(state.subscriptionStatus).not.toBe('billing_unavailable')
       expect(secureStore['etebase_session']).toBeUndefined()
+    })
+
+    it.each(['offline', 'rate limited'])('keeps the remembered Android material locked while %s', async (failure) => {
+      androidMode.enabled = true
+      try {
+        storedOnlyStore['etebase_session'] = 'remembered-android-session'
+        localStorage.setItem('silentsuite-hosted-validation-remembered', JSON.stringify({
+          userId: 'owner', rememberDevice: true, validatedAt: Date.now() - 8 * 86400_000,
+        }))
+        if (failure === 'offline') vi.mocked(fetch).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        else vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 429 } as Response)
+
+        await useAuthStore.getState().restoreSession()
+
+        expect(useAuthStore.getState()).toMatchObject({ isAuthenticated: false, user: null })
+        expect(useAuthStore.getState().error).toBeTruthy()
+        expect(storedOnlyStore['etebase_session']).toBe('remembered-android-session')
+      } finally {
+        androidMode.enabled = false
+      }
     })
 
     it('restoreSession does not enter degraded mode on network error without etebase session', async () => {

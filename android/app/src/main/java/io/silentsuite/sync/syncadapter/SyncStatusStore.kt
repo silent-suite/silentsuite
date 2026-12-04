@@ -448,6 +448,20 @@ class SyncStatusStore internal constructor(
         return identities.takeIf { it.size == accounts.size }
     }
 
+    /** The integration is disabled and quiescent. Clear queued work without changing its last result. */
+    @Synchronized
+    internal fun cancelSystemIntegration(identity: MainIdentity, service: Service): Boolean = synchronized(STORE_LOCK) {
+        val key = identity.storageKey
+        val current = readOrLegacy(key, service)
+        if (current.requestId == null && current.attemptId == null && !current.contacts.hasEvidence())
+            return@synchronized true
+        val next = current.copy(revision = nextRevision(current.revision),
+            requestId = null, requestedAt = null, attemptId = null, attemptStartedAt = null,
+            attemptRequestId = null, contacts = ContactsGeneration())
+        commitLifecycleResult(mapOf(v2RecordKey(key, service) to encodeV2(next)), setOf(v2FaultKey(key, service))) ==
+            MutationResult.RECORDED
+    }
+
     @Synchronized
     fun finishWithoutOutcome(account: Account, service: Service, attemptId: String): Boolean = synchronized(STORE_LOCK) {
         finishWithoutOutcomeResult(mainAccountKey(account), service, attemptId) == MutationResult.RECORDED

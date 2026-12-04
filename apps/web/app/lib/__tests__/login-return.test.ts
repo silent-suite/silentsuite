@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { safeReturnTo } from '../login-return'
+
+const build = vi.hoisted(() => ({ android: false }))
+vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return build.android },
+}))
+
+beforeEach(() => { build.android = false })
 
 describe('safeReturnTo', () => {
   it.each([
@@ -56,5 +64,18 @@ describe('safeReturnTo', () => {
 
   it('returns the resolved pathname, query and fragment', () => {
     expect(safeReturnTo('/contacts/../tasks?list=abc#x')).toBe('/tasks?list=abc#x')
+  })
+
+  it('returns to canonical packaged pages in Android after login or unlock', () => {
+    build.android = true
+    expect(safeReturnTo('/calendar')).toBe('/calendar/')
+    expect(safeReturnTo('/tasks?list=abc#android-account=other%40example.test')).toBe('/tasks/')
+    expect(safeReturnTo('/contacts/')).toBe('/contacts/')
+    for (const page of ['settings', 'settings/account', 'settings/security', 'settings/sharing', 'settings/experimental', 'settings/android']) {
+      expect(safeReturnTo(`/${page}?ignored=1#android-account=other`)).toBe(`/${page}/`)
+    }
+    for (const excluded of [null, '/notes/', '/tasks/other/', '/settings/subscription/', '/settings/security/other', '/admin/', '//other.test/tasks/']) {
+      expect(safeReturnTo(excluded)).toBe('/calendar/')
+    }
   })
 })

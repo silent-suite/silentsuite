@@ -4,20 +4,31 @@ import { useLayoutEffect, useRef } from 'react'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
 
 const HISTORY_KEY = 'silentsuiteAndroidOverlays'
-const openOverlays = new Map<string, () => void>()
+const openOverlays = new Map<string, () => boolean>()
 let entries: string[] = []
 let restoringHistory = false
 let updateScheduled = false
 
 function onPopState(event: PopStateEvent) {
+  if (!isAndroidBundle) return
   const previous = entries
   entries = event.state?.[HISTORY_KEY] ?? []
   restoringHistory = false
+  const oneOverlayBack = previous.length === entries.length + 1 &&
+    entries.every((id, index) => id === previous[index])
   for (const id of [...previous].reverse()) {
     if (entries.includes(id)) continue
     const close = openOverlays.get(id)
-    openOverlays.delete(id)
-    close?.()
+    if (!close) continue
+    if (close()) {
+      openOverlays.delete(id)
+    } else if (oneOverlayBack) {
+      // Reuse the forward entry. Pushing after system Back can make the
+      // underlying entry skippable in Chromium until the next tap.
+      restoringHistory = true
+      window.history.go(1)
+      return
+    }
   }
   scheduleHistoryUpdate()
 }
@@ -44,19 +55,24 @@ function scheduleHistoryUpdate() {
       entries = [...entries, id]
       window.history.pushState({ ...window.history.state, [HISTORY_KEY]: entries }, '')
     }
-    if (openOverlays.size === 0) window.removeEventListener('popstate', onPopState)
   })
 }
 
-/** Give each Android calendar overlay a same-page entry for WebView Back. */
-export function useAndroidOverlayBack(open: boolean, onClose: () => void) {
-  const onCloseRef = useRef(onClose)
-  useLayoutEffect(() => { onCloseRef.current = onClose }, [onClose])
+/** Give each Android overlay a same-page entry for Back. A busy overlay keeps its entry. */
+export function useAndroidOverlayBack(open: boolean, onClose: () => void, canClose = true) {
+  const closeRef = useRef({ onClose, canClose })
+  useLayoutEffect(() => { closeRef.current = { onClose, canClose } }, [onClose, canClose])
   useLayoutEffect(() => {
-    if (!isAndroidBundle || !open) return
-    const id = crypto.randomUUID()
-    openOverlays.set(id, () => onCloseRef.current())
+    if (!isAndroidBundle) return
+    // Keep listening after close so Back can skip an unmounted page's overlay entry.
     window.addEventListener('popstate', onPopState)
+    if (!open) return
+    const id = crypto.randomUUID()
+    openOverlays.set(id, () => {
+      if (!closeRef.current.canClose) return false
+      closeRef.current.onClose()
+      return true
+    })
     scheduleHistoryUpdate()
     return () => {
       openOverlays.delete(id)
