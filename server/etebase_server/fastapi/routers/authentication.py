@@ -317,10 +317,12 @@ def change_password(data: ChangePassword, request: Request, auth_data: AuthData 
         user.userinfo = UserInfo.objects.select_for_update().get(owner=user)
         validate_login_request(data.response_data, data, user, "changePassword", host)
         save_changed_password(data, user)
-        AuthToken.objects.filter(user=user).exclude(pk=auth_data.token.pk).delete()
-        AuthToken.objects.filter(pk=auth_data.token.pk, user=user, refresh_digest__isnull=False).update(
-            refresh_digest=None
-        )
+        sessions = AuthToken.objects.filter(user=user)
+        caller = auth_data.token
+        # Disable renewal before deleting other sessions. If renewal won the row lock,
+        # the caller's key has changed and that row must be deleted too.
+        sessions.filter(pk=caller.pk, key=caller.key, refresh_digest__isnull=False).update(refresh_digest=None)
+        sessions.exclude(pk=caller.pk, key=caller.key).delete()
         # A login change signed with the old credentials must not commit after a password change.
         LoginEmailChange.objects.filter(user=user, status__in=LoginEmailChange.OPEN_STATUSES).update(
             status=LoginEmailChange.SUPERSEDED, ended_at=timezone.now()

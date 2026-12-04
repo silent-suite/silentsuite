@@ -223,6 +223,47 @@ def test_password_change_preserves_caller_and_other_user_sessions(
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("renewal_first", [True, False], ids=["renewal-first", "password-change-first"])
+def test_password_change_during_session_renewal(session_client, user_factory, signing_key, monkeypatch, renewal_first):
+    from django.db.models.query import QuerySet
+    from nacl.signing import SigningKey
+
+    user = user_factory()
+    caller = AuthToken.objects.create(user=user, refresh_digest=sha256_hex("original-grant"))
+    _, challenge = login_challenge(session_client, user.username)
+    body = build_signed_response(
+        username=user.username, challenge_bytes=challenge["challenge"], signing_key=signing_key,
+        action="changePassword",
+        extra={"loginPubkey": bytes(SigningKey.generate().verify_key), "encryptedContent": b"synthetic-new-content"},
+    )
+    original_update = QuerySet.update
+    grant = AuthToken.objects.filter(pk=caller.pk, refresh_digest=caller.refresh_digest)
+
+    def renew():
+        return original_update(grant, key="renewed-key", refresh_digest=sha256_hex("renewed-grant"))
+
+    def update(queryset, **fields):
+        if queryset.model is not AuthToken or fields != {"refresh_digest": None}:
+            return original_update(queryset, **fields)
+        # Model both row-lock orderings at the conditional write, after authentication.
+        if renewal_first:
+            assert renew() == 1
+        count = original_update(queryset, **fields)
+        if not renewal_first:
+            assert renew() == 0
+        return count
+
+    monkeypatch.setattr(QuerySet, "update", update)
+    response = msgpack_post(session_client, f"{AUTH_PREFIX}/change_password/", body,
+                            headers={"Authorization": f"Token {caller.key}"})
+    assert response.status_code == 204
+    if renewal_first:
+        assert not AuthToken.objects.filter(pk=caller.pk).exists()
+    else:
+        assert AuthToken.objects.filter(pk=caller.pk, key=caller.key, refresh_digest__isnull=True).exists()
+
+
+@pytest.mark.django_db(transaction=True)
 def test_password_save_rolls_back_if_session_revocation_fails(session_client, user_factory, signing_key, monkeypatch):
     from django.db.models.query import QuerySet
     from nacl.signing import SigningKey
