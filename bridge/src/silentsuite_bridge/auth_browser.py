@@ -91,6 +91,8 @@ def _auth_error_message(exc):
     not from a SilentSuite server each get their own text. Anything else,
     including server details the bridge does not know, gets a neutral one.
     """
+    if isinstance(exc, etebase_transport.ClientCertificateError):
+        return exc.user_message
     if isinstance(exc, _etebase_sdk.Error):
         error_text = str(exc)
         if error_text in _WRONG_CREDENTIALS_DETAILS:

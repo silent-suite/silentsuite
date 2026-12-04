@@ -305,6 +305,8 @@
     <string name="login_failed_title">Anmeldung fehlgeschlagen</string>
     <string name="login_wrong_username_or_password">E-Mail oder Passwort ist falsch.</string>
     <string name="login_connection_error">Verbindung fehlgeschlagen. Prüfe deine Verbindung und versuche es erneut.</string>
+    <string name="login_client_certificate_required">Dieser Server verlangt ein Clientzertifikat. Installiere es auf diesem Gerät und wähle es in den erweiterten Anmeldeeinstellungen aus.</string>
+    <string name="login_client_certificate_rejected">Der Server hat dein Clientzertifikat abgelehnt. Wähle ein gültiges Zertifikat für diesen Server aus oder bitte deine Administration um ein neues.</string>
     <string name="login_error_generic">Die Anmeldung konnte nicht abgeschlossen werden. Bitte versuche es erneut.</string>
     <string name="login_account_creation_failed_retry">Die Kontoeinrichtung konnte nicht abgeschlossen werden. Bitte melde dich erneut an.</string>
     <string name="login_view_logs">Protokolle ansehen</string>

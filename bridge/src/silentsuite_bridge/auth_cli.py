@@ -66,6 +66,9 @@ def manual_login():
 
     try:
         stored_session = etebase_transport.login_session(Account, Client, config.ETEBASE_SERVER_URL, username, password)
+    except etebase_transport.ClientCertificateError as exc:
+        print(f"Error: {exc.user_message}")
+        sys.exit(1)
     except Exception:
         print("Error: Authentication failed.")
         sys.exit(1)

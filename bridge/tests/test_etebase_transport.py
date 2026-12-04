@@ -191,6 +191,26 @@ def test_real_sdk_signs_in_with_mtls_and_syncs_after_bridge_restart(tmp_path):
             assert result.returncode == 0, (result.stderr, errors)
 
         try:
+            # This extra assertion exercises the Linux SDK's real TLS error
+            # path. Other native TLS backends can hide the server alert.
+            if sys.platform.startswith("linux"):
+                bridge("""
+import os
+import sys
+from silentsuite_bridge.auth_browser import AuthenticationError, authenticate_and_store_account
+
+url, username, password = sys.argv[1:]
+os.environ.pop("SILENTSUITE_BRIDGE_MTLS_SERVER_URL")
+for key in ("NO_PROXY", "no_proxy"):
+    os.environ[key] = "localhost,127.0.0.1"
+try:
+    authenticate_and_store_account(username, password, url)
+except AuthenticationError as exc:
+    assert str(exc).startswith("This server requires a client certificate"), str(exc)
+else:
+    raise AssertionError("Certificate-free login was accepted")
+""")
+            assert not events
             bridge("""
 import sys
 from silentsuite_bridge.auth_browser import authenticate_and_store_account
@@ -233,3 +253,17 @@ assert service.user.stoken == "fixture-stoken"
         finally:
             upstream.shutdown()
             thread.join()
+
+
+def test_certificate_alert_does_not_confuse_server_trust_or_generic_handshake():
+    reason = ssl.SSLError("test alert")
+    reason.reason = "SSLV3_ALERT_BAD_CERTIFICATE"
+    assert etebase_transport._certificate_alert(reason) == etebase_transport._CERT_REJECTED
+
+    generic = ssl.SSLError("test alert")
+    generic.reason = "SSLV3_ALERT_HANDSHAKE_FAILURE"
+    assert etebase_transport._certificate_alert(generic) is None
+
+    invalid_server = ssl.SSLCertVerificationError("untrusted server")
+    invalid_server.reason = "CERTIFICATE_VERIFY_FAILED"
+    assert etebase_transport._certificate_alert(invalid_server) is None

@@ -163,6 +163,8 @@ class DetectConfigurationFragment : DialogFragment() {
         LoginFailureMessagePolicy.Message.Authentication -> R.string.login_wrong_username_or_password
         LoginFailureMessagePolicy.Message.Connection -> R.string.login_connection_error
         LoginFailureMessagePolicy.Message.Generic -> R.string.login_error_generic
+        LoginFailureMessagePolicy.Message.ClientCertificateRequired -> R.string.login_client_certificate_required
+        LoginFailureMessagePolicy.Message.ClientCertificateRejected -> R.string.login_client_certificate_rejected
     }
 
     private fun parseLeaseRef(): SetupSecretHolder.LeaseRefV1? {

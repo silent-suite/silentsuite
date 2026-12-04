@@ -13,9 +13,14 @@ import json
 import multiprocessing
 import os
 import secrets
+import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import URLError
 from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+
+import msgpack
 
 from .tls import https_context
 
@@ -25,6 +30,61 @@ _MAX_BODY = 50 * 1024 * 1024
 _TIMEOUT = 120
 _HEADERS = ("Accept", "Authorization", "Content-Type", "User-Agent")
 _SESSION_PREFIX = "bridge-mtls-v1:"
+
+
+_CERT_REQUIRED = "Client certificate required"
+_CERT_REJECTED = "Client certificate rejected"
+_CERT_ALERTS = {
+    "TLSV13_ALERT_CERTIFICATE_REQUIRED": _CERT_REQUIRED,
+    "SSLV3_ALERT_BAD_CERTIFICATE": _CERT_REJECTED,
+    "SSLV3_ALERT_CERTIFICATE_EXPIRED": _CERT_REJECTED,
+    "SSLV3_ALERT_CERTIFICATE_REVOKED": _CERT_REJECTED,
+    "TLSV1_ALERT_UNKNOWN_CA": _CERT_REJECTED,
+}
+
+
+class ClientCertificateError(ConnectionError):
+    """The peer sent an explicit TLS alert about the Bridge client identity."""
+
+    @property
+    def user_message(self):
+        if str(self) == _CERT_REQUIRED:
+            return (
+                "This server requires a client certificate. "
+                "Configure one for this server in Bridge, then sign in again."
+            )
+        return ("The server rejected the Bridge client certificate. "
+                "Configure a valid certificate and key, then try again.")
+
+
+def _certificate_alert(error):
+    if isinstance(error, ssl.SSLError) and not isinstance(error, ssl.SSLCertVerificationError):
+        return _CERT_ALERTS.get(error.reason)
+    return None
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+def _probe_client_certificate(server_url):
+    """Check only the TLS alert on a credential-free, nonredirecting HTTPS probe.
+
+    Etebase/reqwest can collapse a TLS 1.3 certificate-required alert after
+    handshake into “channel closed”. Never infer the cause from that text.
+    """
+    if _server_key(server_url) is None:
+        return None
+    endpoint = server_url.rstrip("/") + "/api/v1/authentication/is_etebase/"
+    try:
+        opener = build_opener(HTTPSHandler(context=https_context()), _NoRedirect())
+        with opener.open(Request(endpoint, method="HEAD"), timeout=4):
+            return None
+    except URLError as exc:
+        return _certificate_alert(exc.reason)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        return _certificate_alert(exc)
 
 
 def _server_key(url):
@@ -95,7 +155,7 @@ def _relay(server_url):
         cert = os.environ.get("SILENTSUITE_BRIDGE_MTLS_CERT")
         key = os.environ.get("SILENTSUITE_BRIDGE_MTLS_KEY")
         if not cert or not key:
-            raise ValueError("Set both SILENTSUITE_BRIDGE_MTLS_CERT and SILENTSUITE_BRIDGE_MTLS_KEY")
+            raise ClientCertificateError(_CERT_REQUIRED)
         # Require the SDK's regular requests to the local sync relay to bypass
         # system proxies. The isolated login worker sets its own proxy instead.
         no_proxy_values = [os.environ[name] for name in ("NO_PROXY", "no_proxy") if name in os.environ]
@@ -147,6 +207,9 @@ def _login_worker(send, proxy, url, server_url, username, password):
             detail = str(exc)
             # Do not let SDK URLs, relay capabilities, or arbitrary remote
             # error text escape the isolated worker.
+            if detail in {_CERT_REQUIRED, _CERT_REJECTED}:
+                send.send(("client_certificate", detail))
+                return
             if detail not in {"User not found", "Wrong password for user.", "Unauthorized", "NotFound"}:
                 detail = "Temporary server error" if detail.startswith("error sending request") else "Sign-in failed"
             send.send(("error", detail))
@@ -155,7 +218,20 @@ def _login_worker(send, proxy, url, server_url, username, password):
 def login_session(account_class, client_class, server_url, username, password):
     relay = _relay(server_url)
     if relay is None:
-        return account_class.login(client_class("silentsuite-bridge", server_url), username, password).save(None)
+        from etebase import etebase_python
+
+        try:
+            return account_class.login(client_class("silentsuite-bridge", server_url), username, password).save(None)
+        except etebase_python.Error as exc:
+            detail = str(exc)
+            if detail.startswith(("error sending request", "request or response body error")):
+                # The SDK's transport suffix varies with the OS/TLS backend.
+                # Only a verified alert from the fresh HTTPS connection is specific.
+                suffix = detail.rpartition("): ")[2].lower()
+                if any(marker in suffix for marker in ("channel closed", "tls", "eof", "connection reset")):
+                    if alert := _probe_client_certificate(server_url):
+                        raise ClientCertificateError(alert) from exc
+            raise
 
     sync_url, login_url = relay
     proxy = urlunsplit(("http", urlsplit(sync_url).netloc, "", "", ""))
@@ -164,6 +240,8 @@ def login_session(account_class, client_class, server_url, username, password):
         result, session = _receive_worker(pipe, _TIMEOUT)
     finally:
         _stop_worker(process)
+    if result == "client_certificate":
+        raise ClientCertificateError(session)
     if result != "ok":
         from etebase import etebase_python
 
@@ -261,9 +339,18 @@ def _bind_relay(server, tls):
                     return
                 upstream.request(self.command, path, body, headers)
                 response = upstream.getresponse()
-            except (OSError, ValueError, http.client.HTTPException):
+            except (OSError, ValueError, http.client.HTTPException) as exc:
                 upstream.close()
-                self.send_error(502, "Could not reach the mTLS server")
+                alert = _certificate_alert(exc)
+                if alert:
+                    payload = msgpack.packb({"detail": alert}, use_bin_type=True)
+                    self.send_response(502)
+                    self.send_header("Content-Type", "application/msgpack")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                else:
+                    self.send_error(502, "Could not reach the mTLS server")
                 return
             try:
                 self.send_response(response.status)
