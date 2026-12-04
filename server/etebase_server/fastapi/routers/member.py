@@ -7,6 +7,7 @@ from etebase_server.django import models
 from etebase_server.myauth.models import UserType, get_typed_user_model
 
 from ..db_hack import django_db_cleanup_decorator
+from ..exceptions import HttpError
 from ..msgpack import MsgpackResponse, MsgpackRoute
 from ..stoken_handler import filter_by_stoken_and_limit
 from ..utils import (
@@ -101,12 +102,23 @@ def member_patch(
     data: CollectionMemberModifyAccessLevelIn,
     instance: models.CollectionMember = Depends(get_member),
 ):
+    member_id = instance.pk
+    collection_id = instance.collection_id
     with models.stoken_write_transaction():
-        # We only allow updating accessLevel
-        if instance.accessLevel != data.accessLevel:
-            instance.stoken = models.Stoken.objects.create()
-            instance.accessLevel = data.accessLevel
-            instance.save()
+        # Recheck the original membership under the same collection lock as removal and acceptance.
+        get_object_or_404(models.Collection.objects.select_for_update(), pk=collection_id)
+        members = default_queryset.filter(pk=member_id, collection_id=collection_id)
+        member = get_object_or_404(members)
+        if member.accessLevel == data.accessLevel:
+            return
+
+        stoken = models.Stoken.objects.create()
+        if not members.update(accessLevel=data.accessLevel, stoken=stoken):
+            raise HttpError(
+                "does_not_exist",
+                "CollectionMember matching query does not exist.",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
 
 
 @member_router.post("/member/leave/", status_code=status.HTTP_204_NO_CONTENT, dependencies=PERMISSIONS_READ)
