@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useRef } from 'react'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { useAuthStore, watchSignedOutElsewhere } from '@/app/stores/use-auth-store'
 
 const DEGRADED_RETRY_INTERVAL_MS = 60_000 // retry billing every 60s in degraded mode
@@ -29,6 +30,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const fetchSubscription = useAuthStore((s) => s.fetchSubscription)
   const retryBillingConnection = useAuthStore((s) => s.retryBillingConnection)
   const isDegraded = useAuthStore((s) => s.isDegraded())
+  const desktopCheckAt = useAuthStore((s) => s.desktopCheckAt)
   const [isInitialized, setIsInitialized] = useState(false)
   const retryTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
@@ -41,9 +43,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // A logout in another tab ends this tab's account too.
   useEffect(() => watchSignedOutElsewhere(), [])
 
+  useEffect(() => {
+    if (!isDesktopBundle || desktopCheckAt == null) return
+    const check = () => { void fetchSubscription() }
+    const onVisibility = () => { if (document.visibilityState === 'visible') check() }
+    const timer = setTimeout(check, Math.min(Math.max(0, desktopCheckAt - Date.now()), 2_147_483_647))
+    window.addEventListener('focus', check)
+    window.addEventListener('pageshow', check)
+    window.addEventListener('online', check)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('focus', check)
+      window.removeEventListener('pageshow', check)
+      window.removeEventListener('online', check)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [desktopCheckAt, fetchSubscription])
+
   // Auto-retry billing connection when in degraded mode
   useEffect(() => {
-    if (isDegraded && isInitialized) {
+    if (!isDesktopBundle && isDegraded && isInitialized) {
       retryTimerRef.current = setInterval(() => {
         retryBillingConnection()
       }, DEGRADED_RETRY_INTERVAL_MS)

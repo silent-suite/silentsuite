@@ -15,7 +15,10 @@ import { EmailVerificationBanner } from '@/app/components/EmailVerificationBanne
 import { SyncProvider } from '@/app/providers/sync-provider'
 import { NotificationProvider } from '@/app/providers/notification-provider'
 import { useAuthStore } from '@/app/stores/use-auth-store'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { isSelfHosted } from '@/app/lib/self-hosted'
+import { ExternalSharingPublisher } from '@/app/lib/outbound-caldav/mount'
 
 export default function AuthenticatedShell({ children }: { children: React.ReactNode }) {
   const t = useTranslations('Navigation')
@@ -29,6 +32,7 @@ export default function AuthenticatedShell({ children }: { children: React.React
   return (
       <SyncProvider key={userId}>
         <NotificationProvider>
+          {!isAndroidBundle && <ExternalSharingPublisher />}
           <div className="flex h-screen bg-[rgb(var(--background))]">
             {/* Skip navigation link for keyboard/screen reader users */}
             <a
@@ -40,7 +44,7 @@ export default function AuthenticatedShell({ children }: { children: React.React
             <Sidebar />
             <div className="flex flex-1 flex-col min-w-0">
               <Header />
-              <EmailVerificationBanner />
+              {!isDesktopBundle && <EmailVerificationBanner />}
               <RestoreBlockedBanner />
               <PartialLoadBanner />
               {!isSelfHosted && degraded && <DegradedModeBanner />}

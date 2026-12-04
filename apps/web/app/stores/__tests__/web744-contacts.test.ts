@@ -2,13 +2,18 @@
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { _resetForTests as resetOfflineQueue, insertIfNoOutstanding, replay } from '@/app/lib/offline-queue'
+import { _resetForTests as resetOfflineQueue, getAll, insertIfNoOutstanding, replay } from '@/app/lib/offline-queue'
 import { _resetForTests as resetDataCache } from '@/app/lib/data-cache'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
 import { deserializeContact, serializeContact } from '@silentsuite/core'
 
 const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn() }))
+const build = vi.hoisted(() => ({ android: false }))
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
+vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return build.android },
+}))
 vi.mock('@/app/stores/use-label-suggestions-store', () => ({
   useLabelSuggestionsStore: { getState: () => ({ recordUsage: vi.fn() }) },
 }))
@@ -65,6 +70,7 @@ describe('#744 the contact store saves through the captured record base', () => 
   let server: ReferenceServer
 
   beforeEach(async () => {
+    build.android = false
     await resetOfflineQueue()
     await resetDataCache()
     await deleteDatabase('silentsuite-offline-queue')
@@ -177,6 +183,22 @@ describe('#744 the contact store saves through the captured record base', () => 
     expect(JSON.stringify(second)).not.toContain(BASE_GIVEN)
   })
 
+  it.each([false, true])('refuses an Android favorite while offline (navigator online: %s)', async (online) => {
+    build.android = true
+    const { account, collection, item } = await shownSavedContact()
+    Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => online })
+    server.offline = true
+    await expect(useContactStore.getState().setContactFavorite(item.uid, true)).resolves.toBe(false)
+    expect(stored(item.uid).favorite).toBe(false)
+    expect(await getAll(queueGuard())).toEqual([])
+    expect(toastMock.showErrorToast).toHaveBeenCalledWith('Connect to the internet to change Favorites.')
+
+    Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => true })
+    server.offline = false
+    await expect(useContactStore.getState().setContactFavorite(item.uid, true)).resolves.toBe(true)
+    expect(await serverFavorite(account, collection, item.uid)).toBe(true)
+  })
+
   it.each([false, true])('handles old emoji wire with a changed revision: %s', async (changedRevision) => {
     const golden = JSON.parse(readFileSync(new URL('../../../../../packages/core/fixtures/contact-preservation-old-emoji.json', import.meta.url), 'utf8'))
     const vcard = Buffer.from(golden.utf8_wire_base64, 'base64').toString('utf8')
@@ -224,7 +246,9 @@ describe('#744 the contact store saves through the captured record base', () => 
   it('#744 publishes created and imported contacts with the revision of their committed items', async () => {
     const { account, collection } = await shownSavedContact()
 
-    const created = await useContactStore.getState().createContact({ displayName: 'Created 744', name: { given: 'Created 744' }, listId: collection.uid })
+    const result = await useContactStore.getState().createContact({ displayName: 'Created 744', name: { given: 'Created 744' }, listId: collection.uid })
+    if (result.kind !== 'saved') throw new Error('Expected confirmed contact')
+    const created = result.contact
     const imported = await useContactStore.getState().importContacts([{ displayName: 'Imported 744', name: { given: 'Imported 744' }, listId: collection.uid }])
     const importedRecord = useContactStore.getState().contacts.find((contact) => contact.displayName === 'Imported 744') as any
     const manager = account.getCollectionManager().getItemManager(collection)
@@ -400,18 +424,21 @@ describe('#744 the contact store saves through the captured record base', () => 
       .toEqual(['Refused org 744', false, 'refused'])
   })
 
-  it('#744 publishes a created contact under an explicit temp identity before commit, then its own revision', async () => {
+  it('publishes a newly created contact only after commit, with its own server revision', async () => {
     const { account, collection } = await shownSavedContact()
     const write = server.holdNext(isItemWrite)
     const creating = useContactStore.getState().createContact({ displayName: 'Pending 744', name: { given: 'Pending 744' }, listId: collection.uid })
     await write.arrived
-    const pending: any = useContactStore.getState().contacts.find((contact) => contact.displayName === 'Pending 744')
+    const pending = useContactStore.getState().contacts.find((contact) => contact.displayName === 'Pending 744')
     write.release(false)
-    const created = await creating
+    expect(pending).toBeUndefined()
+    const result = await creating
+    if (result.kind !== 'saved') throw new Error('Expected confirmed contact')
+    const created = result.contact
     const serverItem = await account.getCollectionManager().getItemManager(collection).fetch(created.id)
 
     // 744 wired boundary
-    expect([pending?.revision, pending?.id === created.id, stored(created.id).revision]).toEqual([null, false, serverItem.etag])
+    expect(stored(created.id).revision).toBe(serverItem.etag)
 
     expect(useContactStore.getState().contacts.filter((contact) => contact.displayName === 'Pending 744')).toHaveLength(1)
   })
@@ -451,6 +478,41 @@ describe('#744 the contact store saves through the captured record base', () => 
   async function serverFavorite(account: any, collection: any, uid: string): Promise<boolean> {
     return deserializeContact((await serverText(account, collection, uid))!).favorite === true
   }
+
+  it.each([false, true])('replays an Android contact delete at its original revision (changed remotely: %s)', async (changed) => {
+    build.android = true
+    const { account, collection, item } = await shownSavedContact()
+    server.offline = true
+    await expect(useContactStore.getState().deleteContact(item.uid)).resolves.toBe(true)
+    expect(await readAllRecords('silentsuite-offline-queue', 'mutations')).toMatchObject([
+      { type: 'delete', collectionType: 'contacts', itemUid: item.uid, expectedEtag: item.etag },
+    ])
+    server.offline = false
+    if (changed) await peerWrites(account, collection, item, PEER_GIVEN)
+    await replayQueue()
+
+    const remote = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    expect(remote.isDeleted).toBe(!changed)
+    expect(await readAllRecords('silentsuite-offline-queue', 'mutations')).toEqual([])
+    if (changed) expect(deserializeContact((await serverText(account, collection, item.uid))!).name.given).toBe(PEER_GIVEN)
+  })
+
+  it('keeps an existing sealed favorite through an Android refusal and guarded replay', async () => {
+    const { account, collection, item } = await shownSavedContact()
+    server.offline = true
+    await expect(useContactStore.getState().setContactFavorite(item.uid, true)).resolves.toBe(true)
+    const existing = await readAllRecords('silentsuite-offline-queue', 'mutations')
+    expect(existing).toMatchObject([{ type: 'sealed-update', rev: 1 }])
+
+    build.android = true
+    server.offline = false
+    await expect(useContactStore.getState().setContactFavorite(item.uid, false)).resolves.toBe(false)
+    expect(await readAllRecords('silentsuite-offline-queue', 'mutations')).toEqual(existing)
+
+    await replayQueue()
+    expect(await serverFavorite(account, collection, item.uid)).toBe(true)
+    expect(await readAllRecords('silentsuite-offline-queue', 'mutations')).toEqual([])
+  })
 
   it('#744 replays an offline favorite at its unchanged base and acknowledges it', async () => {
     const { account, collection, item } = await shownSavedContact()

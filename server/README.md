@@ -203,3 +203,39 @@ In simple terms: you can use, modify, and self-host this server freely. If you m
 - **Website:** [silentsuite.io](https://silentsuite.io)
 - **Etebase protocol:** [etebase.com](https://www.etebase.com)
 - **Original project:** [github.com/etesync/server](https://github.com/etesync/server)
+
+### Optional outbound CalDAV shares
+
+Outbound CalDAV is off by default. It serves a copy of each explicitly shared
+calendar. Full-detail shares store readable event data on the server. Scheduling
+shares store occupied time ranges and the bookings that the recipient submitted.
+
+Before enabling it, apply the server migrations and configure a single HTTPS
+origin for the native API and CalDAV. Install the locked server requirements so
+the runtime has IANA timezone data for the owner's selected timezone. Use a
+fixed worker count. Each worker can hold eight DAV writes open, and the
+database admits up to 32 live intents across all workers. Set proxy timeouts to allow the ten-second write deadline and its
+response. Limit request body and header sizes at ingress.
+
+Disable access logging for these routes at every proxy and in the ASGI server
+(`uvicorn --no-access-log`). Disable request, body, header and SQL tracing that
+could record private material. Bypass caching for `/outbound-caldav/`,
+`/.well-known/caldav` and `/api/v1/outbound-caldav/`. Forward the established HTTPS
+scheme only from the trusted TLS proxy. Then set:
+
+```sh
+ETEBASE_OUTBOUND_CALDAV_ENABLED=1
+ETEBASE_OUTBOUND_CALDAV_SAFE_INGRESS=1
+ETEBASE_OUTBOUND_CALDAV_ORIGIN=https://calendar.example.com
+```
+
+The safe-ingress flag records the operator's assertion about that configuration.
+The application cannot inspect proxy logging or caching. Keep the existing
+allowed-host configuration aligned with the HTTPS origin.
+
+To disable sharing, remove the enablement flag and restart all server workers.
+Any admitted intents expire within ten seconds. Owner revocation removes the
+hosted copy, credentials and receipts for that grant. Unexpired receipts keep
+opaque replay information for up to 48 hours after a successful write. Owner
+polling and new admissions remove expired rows as the grant is used. Already
+committed events remain in the native calendar.

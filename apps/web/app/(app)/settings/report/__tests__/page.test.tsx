@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import ReportProblemPage from '../page'
-import { formatDiagnostics } from '@/app/lib/problem-report'
+import { NO_DESCRIPTION, formatDiagnostics } from '@/app/lib/problem-report'
 
 const RELAY = 'https://relay.test/v1/reports'
 
@@ -23,10 +23,10 @@ vi.mock('@/app/stores/use-etebase-store', () => ({ useEtebaseStore: Object.assig
   (select: (s: typeof state.etebase) => unknown) => select(state.etebase), { getState: () => state.etebase },
 ) }))
 const activity = vi.hoisted(() => ({
-  owner: vi.fn(), access: vi.fn(), mailto: vi.fn(() => "#email-draft"),
+  owner: vi.fn(), access: vi.fn(), selected: vi.fn(), mailto: vi.fn(() => "#email-draft"),
 }))
-vi.mock('@/app/lib/sync-activity', () => ({ activityOwner: activity.owner }))
-vi.mock('@/app/lib/data-cache', () => ({ accessActivityLog: activity.access }))
+vi.mock('@/app/lib/sync-activity', () => ({ activityOwner: activity.owner, takeReportSelection: () => undefined, snapshotReportFailure: activity.selected }))
+vi.mock('@/app/lib/data-cache', () => ({ accessReportActivity: activity.access }))
 vi.mock('@/app/lib/self-hosted', () => ({ isSelfHosted: false, isCustomServer: (url?: string) => !!url }))
 vi.mock('@/app/lib/config', () => ({
   BILLING_API_URL: 'https://api.silentsuite.io',
@@ -49,7 +49,7 @@ function relayCalls() {
 
 function fillForm() {
   fireEvent.change(screen.getByLabelText('Summary'), { target: { value: 'Calendar does not load' } })
-  fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'It spins forever.\r\nSince today.' } })
+  fireEvent.change(screen.getByLabelText('Description (optional)'), { target: { value: 'It spins forever.\r\nSince today.' } })
 }
 
 async function previewText() {
@@ -191,13 +191,15 @@ describe('Report a problem page', () => {
 describe('recent activity on the report form', () => {
   const row = { hours_ago: 1, code: 'contacts_load_failed', app_version: '0.5.21-beta.2', count: 2 }
   const log = { version: 1, entries: [row] }
+  const recent = { log, history: [], clearedAt: 0, asOfHour: Math.floor(Date.now() / 3_600_000) }
   const owner = { isCurrent: vi.fn() }
   const clipboard = vi.fn()
   beforeEach(() => {
     window.history.replaceState(null, '', '/settings/report?reason=domain')
     owner.isCurrent.mockReturnValue(true)
     activity.owner.mockReturnValue(owner)
-    activity.access.mockReset().mockResolvedValue(log)
+    activity.access.mockReset().mockResolvedValue(recent)
+    activity.selected.mockReset()
     activity.mailto.mockClear()
     fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 400 }))
     vi.stubGlobal('fetch', fetchMock)
@@ -215,20 +217,20 @@ describe('recent activity on the report form', () => {
     expect(JSON.parse(preview.textContent!)).toEqual(log)
     expect(screen.getByLabelText('Summary')).toHaveValue('Some lists could not be loaded')
     expect(screen.getByLabelText('Problem')).toBeChecked()
-    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Cannot load.' } })
+    fireEvent.change(screen.getByLabelText('Description (optional)'), { target: { value: 'Cannot load.' } })
   }
   it('uses one preview for Send, Copy and Email, including after an old relay rejects the field', async () => {
     await showReport()
-    activity.access.mockResolvedValue({ version: 1, entries: [] })
+    activity.access.mockResolvedValue({ ...recent, log: { version: 1, entries: [] } })
     expect(fetchMock).not.toHaveBeenCalled()
     expect(activity.mailto).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(await screen.findByRole('alert')).toHaveTextContent("We couldn't confirm")
     expect(JSON.parse(relayCalls()[0]![1]!.body as string).activity_log).toEqual(log)
     fireEvent.click(screen.getByRole('button', { name: 'Email instead' }))
-    expect(activity.mailto).toHaveBeenCalledWith(expect.objectContaining({ activity_log: log }))
+    await waitFor(() => expect(activity.mailto).toHaveBeenCalledWith(expect.objectContaining({ activity_log: log })))
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
-    expect(clipboard).toHaveBeenCalledWith(expect.stringContaining(JSON.stringify(log, null, 2)))
+    await waitFor(() => expect(clipboard).toHaveBeenCalledWith(expect.stringContaining(JSON.stringify(log, null, 2))))
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
   it('blocks all three handoffs after the owner changes', async () => {
@@ -247,11 +249,26 @@ describe('recent activity on the report form', () => {
     fireEvent.click(clear)
     expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t clear')
     expect(screen.getByLabelText('Activity log that will be included')).toBeInTheDocument()
-    activity.access.mockResolvedValueOnce({ version: 1, entries: [] })
+    activity.access.mockResolvedValueOnce({ ...recent, log: { version: 1, entries: [] } })
     fireEvent.click(clear)
     expect(await screen.findByText('Activity log cleared.')).toBeInTheDocument()
     expect(screen.getByLabelText('Include recent activity log (0 entries)')).toBeDisabled()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+  it('sends a guided report with the prefilled summary and no typed description', async () => {
+    renderWithIntl(<ReportProblemPage />)
+    await screen.findByLabelText('Activity log that will be included')
+    expect(screen.getByLabelText('Summary')).toHaveValue('Some lists could not be loaded')
+    expect(screen.getByLabelText('Description (optional)')).toHaveValue('')
+    const send = screen.getByRole('button', { name: 'Send' })
+    await waitFor(() => expect(send).toBeEnabled())
+    fireEvent.click(send)
+    await screen.findByRole('alert')
+    expect(relayCalls()).toHaveLength(1)
+    const body = JSON.parse(relayCalls()[0]![1]!.body as string)
+    expect(body).toMatchObject({ kind: 'problem', summary: 'Some lists could not be loaded', description: NO_DESCRIPTION, activity_log: log })
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(clipboard).toHaveBeenCalledWith(expect.stringContaining(`Description:\n${NO_DESCRIPTION}`)))
   })
   it('keeps Send usable when device storage is unavailable', async () => {
     activity.access.mockRejectedValueOnce(new Error('denied'))
@@ -259,8 +276,53 @@ describe('recent activity on the report form', () => {
     expect(await screen.findByText('The activity log is unavailable in this browser.')).toBeInTheDocument()
     fillForm()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(JSON.parse(relayCalls()[0]![1]!.body as string)).not.toHaveProperty('activity_log')
+    await waitFor(() => expect(JSON.parse(relayCalls()[0]![1]!.body as string)).not.toHaveProperty('activity_log'))
   })
+  it('counts included sync details when there are no activity log rows', async () => {
+    const failure = { kind: 'failed', hours_ago: 1, stage: 'apply', reason: 'apply_failed', service: 'notes' }
+    const recovery = { kind: 'recovered', hours_ago: 0, stage: 'apply', service: 'notes', count: 1 }
+    activity.selected.mockReturnValue(failure)
+    activity.access.mockResolvedValue({ ...recent, log: { version: 1, entries: [] }, history: [recovery] })
+
+    renderWithIntl(<ReportProblemPage />)
+    const checkbox = await screen.findByRole('checkbox', { name: 'Include recent activity log (2 entries)' })
+    expect(checkbox).toBeChecked()
+    expect(screen.getByLabelText('Activity log that will be included')).toHaveTextContent('apply_failed')
+    fireEvent.click(checkbox)
+    expect(checkbox).not.toBeChecked()
+    expect(screen.queryByLabelText('Activity log that will be included')).toBeNull()
+  })
+
+  it('freezes the selected failure, copies it after a legacy rejection and sends again only after opt-out', async () => {
+    const failure = { kind: 'failed', hours_ago: 0, stage: 'apply', reason: 'apply_failed', service: 'notes' }
+    activity.selected.mockReturnValue(failure)
+    const recovered = { kind: 'recovered', hours_ago: 0, stage: 'apply', service: 'notes', count: 1 }
+    activity.access.mockResolvedValue({ ...recent, history: [recovered] })
+    fetchMock.mockResolvedValueOnce(new Response('{"ok":false,"error":"invalid"}', { status: 400 }))
+      .mockResolvedValueOnce(new Response('{"ok":true}', { status: 201 }))
+
+    renderWithIntl(<ReportProblemPage />)
+    const preview = await screen.findByLabelText('Activity log that will be included')
+    const expected = { version: 1, failure, history: [recovered] }
+    expect(preview.textContent).toContain(JSON.stringify(expected, null, 2))
+    activity.access.mockResolvedValue(recent)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText(/This service rejected the report format/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(JSON.parse(relayCalls()[0]![1]!.body as string).sync_context).toEqual(expected)
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(clipboard).toHaveBeenCalledWith(expect.stringContaining(JSON.stringify(expected, null, 2))))
+    expect(relayCalls()).toHaveLength(1)
+
+    fireEvent.click(screen.getByLabelText(/Include recent activity log/))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Thanks, your report was sent.')).toBeInTheDocument()
+    const legacy = JSON.parse(relayCalls()[1]![1]!.body as string)
+    expect(legacy).not.toHaveProperty('sync_context')
+    expect(legacy).not.toHaveProperty('activity_log')
+  })
+
   it('leaves activity unchecked for ordinary entry and feature requests', async () => {
     window.history.replaceState(null, '', '/settings/report?reason=private-value')
     renderWithIntl(<ReportProblemPage />)

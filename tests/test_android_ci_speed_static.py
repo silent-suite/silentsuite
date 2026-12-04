@@ -303,8 +303,8 @@ def _load(path: Path) -> dict:
 
 
 # The focused runtime job: an API 36 launcher-recovery shard directly after API 36 first-run-setup, ledger
-# size floors (android/scripts/run-focused-runtime-tests.sh keeps the exact counts), and one emulator
-# hardware profile, on the API 29 account-dashboard row only, passed by the focused emulator step only.
+# size floors (android/scripts/run-focused-runtime-tests.sh keeps the exact counts), and the API 29
+# phone profiles passed by the focused emulator step only.
 RUNTIME_LEDGER_JOB = "account-recreation-runtime"
 RUNTIME_LEDGER_MATRIX_ANCHOR = {"api-level": 36, "arch": "x86_64", "shard": "first-run-setup"}
 RUNTIME_LEDGER_MATRIX_ROW = {"api-level": 36, "arch": "x86_64", "shard": "launcher-recovery"}
@@ -317,7 +317,10 @@ RUNTIME_LEDGER_COUNT_LINES = (
     "'29:account-dashboard':(owned('36:account-dashboard')|owned('36:launcher-recovery'))-mixed,\n",
     "elif key in {'36:account-dashboard','36:first-run-setup','36:launcher-recovery','36:sibling-routes','36:status-routes'}:\n",
 )
-RUNTIME_PROFILE_MATRIX_ROW = {"api-level": 29, "arch": "x86", "shard": "account-dashboard"}
+RUNTIME_PROFILE_MATRIX_ROWS = [
+    {"api-level": 29, "arch": "x86", "shard": "account-dashboard"},
+    {"api-level": 29, "arch": "x86", "shard": "status-routes"},
+]
 RUNTIME_PROFILE_KEY = "avd-profile"
 RUNTIME_PROFILE_VALUE = "pixel"
 RUNTIME_PROFILE_STEP_ID = "focused-runtime"
@@ -366,9 +369,8 @@ def test_runtime_job_keeps_its_ledger_floors_shard_and_profile(candidate):
     for line in RUNTIME_LEDGER_COUNT_LINES:
         assert owners[0]["run"].count(line) == 1, line
 
-    profiled = dict(RUNTIME_PROFILE_MATRIX_ROW, **{RUNTIME_PROFILE_KEY: RUNTIME_PROFILE_VALUE})
-    assert include.count(profiled) == 1
-    assert sum(RUNTIME_PROFILE_KEY in row for row in include) == 1
+    profiled = [dict(row, **{RUNTIME_PROFILE_KEY: RUNTIME_PROFILE_VALUE}) for row in RUNTIME_PROFILE_MATRIX_ROWS]
+    assert [row for row in include if RUNTIME_PROFILE_KEY in row] == profiled
     key, value = RUNTIME_PROFILE_INPUT
     runners = [step for step in job["steps"] if step.get("id") == RUNTIME_PROFILE_STEP_ID]
     assert len(runners) == 1 and runners[0]["with"][key] == value
@@ -408,7 +410,8 @@ def test_build_pr_uses_the_preinstalled_python_strategy(candidate):
     assert [line for line in operative if any(marker in line for marker in STATIC_PROVISIONING_MARKERS)] == []
     invocations = _python_invocations(job)
     bundle_verifier = "python3 ../scripts/verify-android-build-reproducibility.py \\"
-    assert invocations.count(bundle_verifier) == 1, invocations
+    # Debug checks web assets. Release also checks the compiled web-home gate.
+    assert invocations.count(bundle_verifier) == 2, invocations
     assert all(line.startswith("python3 scripts/") or line == bundle_verifier for line in invocations), invocations
 
 

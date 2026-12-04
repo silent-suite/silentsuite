@@ -19,6 +19,11 @@ import { getAccountEpoch } from '@/app/lib/account-epoch'
 // English copy.
 
 const manageAddressBooks = messages.Collections.manageAddressBooks
+const build = vi.hoisted(() => ({ android: false }))
+vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return build.android },
+}))
 
 const storeMock = vi.hoisted(() => ({
   contactState: {
@@ -45,9 +50,9 @@ const storeMock = vi.hoisted(() => ({
   },
 }))
 
-vi.mock('@/app/stores/use-contact-store', () => ({
+vi.mock('@/app/stores/use-contact-store', async (importOriginal) => ({
   useContactStore: (selector: (state: typeof storeMock.contactState) => unknown) => selector(storeMock.contactState),
-  getFilteredContacts: (contacts: unknown[]) => contacts,
+  getFilteredContacts: (await importOriginal<typeof import('@/app/stores/use-contact-store')>()).getFilteredContacts,
   // Detail ownership is exercised by the #744 rendered contact test.
   registerContactOwner: () => ({}),
   releaseContactOwnerWhenSettled: () => {},
@@ -182,7 +187,7 @@ describe('ContactsPage mobile reachability', () => {
     expect(screen.queryByText('Bob')).not.toBeInTheDocument()
   })
 
-  it('sorts by family name, then given name, then display name', () => {
+  it('preserves family, given and display name order and stable ties after a broad search', () => {
     const contact = (id: string, displayName: string, given: string, family: string, prefix = ''): Contact => ({ id, uid: id, displayName, name: { prefix, given, family, suffix: '' }, phones: [], emails: [], addresses: [], organization: '', title: '', notes: '', birthday: null, photoUrl: null, listId: 'book', created_at: new Date(), updated_at: new Date() })
     storeMock.contactListState.lists = [{ id: 'book', name: 'Book', color: '#fff', visible: true, accessLevel: 2 }]
     storeMock.contactState.contacts = [
@@ -192,12 +197,20 @@ describe('ContactsPage mobile reachability', () => {
       contact('4', 'Acme Corp', '', ''),
       contact('5', 'Grace', 'Grace', ''),
       contact('6', 'Ada Lovelace (work)', 'Ada', 'Lovelace'),
+      contact('7', 'Zoë Lovelace', ' Zoë ', ' Lovelace '),
+      contact('8', 'ZOE LOVELACE', 'ZOE', 'LOVELACE'),
+      contact('9', 'Other Person', 'Other', 'Person'),
     ]
-    renderWithIntl(<ContactsPage />)
-
-    const order = screen.getAllByRole('button', { name: /to favorites$/ })
+    for (const contact of storeMock.contactState.contacts.slice(0, -1)) contact.organization = 'Directory'
+    const view = renderWithIntl(<ContactsPage />)
+    const renderedNames = () => screen.getAllByRole('button', { name: /to favorites$/ })
       .map((button) => button.getAttribute('aria-label')!.replace(/^Add (.*) to favorites$/, '$1'))
-    expect(order).toEqual(['Acme Corp', 'Charles Babbage', 'Grace', 'Ada Lovelace (work)', 'Dr. Ada Lovelace', 'Zoe Lovelace'])
+    const expected = ['Acme Corp', 'Charles Babbage', 'Grace', 'Ada Lovelace (work)', 'Dr. Ada Lovelace', 'Zoe Lovelace', 'Zoë Lovelace', 'ZOE LOVELACE']
+    expect(renderedNames()).toEqual([...expected, 'Other Person'])
+
+    storeMock.contactState.searchQuery = 'directory'
+    view.rerender(<ContactsPage />)
+    expect(renderedNames()).toEqual(expected)
   })
 
   it('shows the account total, including contacts in hidden address books', () => {
@@ -444,6 +457,7 @@ describe('ContactsPage overlays mount above the bottom nav', () => {
 
   afterEach(() => {
     delete storeWithState.getState
+    build.android = false
   })
 
   it('portals the New Contact form to <body>, and Close or Cancel dismiss it without creating a contact', () => {
@@ -511,6 +525,39 @@ describe('ContactsPage overlays mount above the bottom nav', () => {
     await waitFor(() => expect(storeMock.contactState.deleteContact).toHaveBeenCalledTimes(1))
     expect(storeMock.contactState.deleteContact).toHaveBeenCalledWith('ada')
   })
+
+  it('keeps Android photo display without upload and closes a nested confirmation before the detail', async () => {
+    build.android = true
+    window.history.pushState({ page: 'contacts' }, '', '/contacts/')
+    const photoUrl = 'data:image/png;base64,AA=='
+    storeMock.contactState.contacts = [{ ...ada, photoUrl }]
+    renderWithIntl(<ContactsPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'New Contact' }))
+    expect(screen.getByRole('dialog', { name: 'New Contact' }).querySelector('input[type=file]')).toBeNull()
+    await waitFor(() => expect(window.history.state.silentsuiteAndroidOverlays).toHaveLength(1))
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New Contact' })).toBeNull())
+
+    fireEvent.click(screen.getByText('Ada'))
+    expect(document.querySelector(`img[src="${photoUrl}"]`)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Change photo' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit contact' }))
+    expect(document.querySelector('input[type=file]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Change photo' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete contact' }))
+    await waitFor(() => expect(window.history.state.silentsuiteAndroidOverlays).toHaveLength(3))
+
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete contact?' })).toBeNull())
+    expect(screen.getByRole('button', { name: 'Done' })).toBeVisible()
+    window.history.back()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit contact' })).toBeVisible())
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Edit contact' })).toBeNull())
+    expect(window.location.pathname).toBe('/contacts/')
+    expect(storeMock.contactState.deleteContact).not.toHaveBeenCalled()
+  })
 })
 
 describe('ContactsPage address books shared read-only', () => {
@@ -563,7 +610,7 @@ describe('ContactsPage address books shared read-only', () => {
 
   it('creates a new contact only in a writable address book, even when the default one is read-only', async () => {
     storeMock.contactListState.activeListId = 'shared'
-    storeMock.contactState.createContact.mockResolvedValue(contactIn('new', 'Grace', 'book'))
+    storeMock.contactState.createContact.mockResolvedValue({ kind: 'saved', contact: contactIn('new', 'Grace', 'book') })
     renderWithIntl(<ContactsPage />)
 
     fireEvent.click(screen.getByRole('button', { name: 'New Contact' }))
@@ -623,7 +670,7 @@ describe('ContactsPage birthdays without a year', () => {
     storeMock.contactListState.activeListId = null
     storeMock.authState.canWrite.mockReturnValue(true)
     storeMock.contactState.createContact.mockReset()
-    storeMock.contactState.createContact.mockResolvedValue({ ...lin, id: 'new' })
+    storeMock.contactState.createContact.mockResolvedValue({ kind: 'saved', contact: { ...lin, id: 'new' } })
     storeMock.contactState.updateContact.mockReset()
   })
 

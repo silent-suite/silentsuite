@@ -1,17 +1,17 @@
 /**
- * Account-scoped Birthdays trigger for the web app.
+ * Account-scoped Birthdays session for the web app.
  *
- * The encrypted collection marker is the consent. This module does not store
- * an enable flag, and it does not toast or publish when the captured account
- * is no longer current.
+ * The encrypted collection marker is the setting. This module does not store
+ * an enable flag, and it does not publish when the captured account is no
+ * longer current.
  */
-import { deserializeCalendarEvent } from '@silentsuite/core'
+import { deserializeCalendarEvent, parseBirthdayMarker } from '@silentsuite/core'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { androidDomainVisible, runAndroidDomainWrite } from '@/app/lib/android-presentation'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
-import { isBirthdaysEnabledFor } from '@/app/stores/use-experimental-store'
 import { disableBirthdayCalendar, enableBirthdayCalendar } from './lifecycle'
 import {
   projectBirthdayMarkers,
@@ -24,6 +24,7 @@ import {
 } from './markers'
 import { runBirthdayCalendar } from './orchestrate'
 import type { BirthdayGates, BirthdayTransport } from './reconcile'
+import { hasAdministeredActiveBirthdayCalendar } from './trigger'
 
 const DEBOUNCE_MS = 5000
 /** Transport calls that can change the server; any attempt means the visible calendars may be stale. */
@@ -66,6 +67,11 @@ async function refreshCalendarsAfterWrite(origin: Origin): Promise<void> {
   if (!sameOrigin(origin)) return
   await useEtebaseStore.getState().reconcileCollections()
   if (!sameOrigin(origin)) return
+  const engine = useEtebaseStore.getState().syncEngine
+  if (engine?.appliesSnapshots) {
+    await engine.refreshSnapshots(['etebase.vevent'])
+    return
+  }
   await useEtebaseStore.getState().refreshCollection('calendar')
   if (!sameOrigin(origin)) return
   const items = await useEtebaseStore.getState().fetchAllItems('calendar', origin.epoch)
@@ -96,6 +102,8 @@ function capture(): Origin | null {
 function sameOrigin(origin: Origin): boolean {
   const live = useEtebaseStore.getState()
   return isCurrentAccountEpoch(origin.epoch)
+    && androidDomainVisible('calendar')
+    && androidDomainVisible('contacts')
     && live.account === origin.account
     && live.accountFingerprint === origin.fingerprint
 }
@@ -103,7 +111,7 @@ function sameOrigin(origin: Origin): boolean {
 function gatesFor(origin: Origin): BirthdayGates {
   return {
     accountEpoch: origin.epoch,
-    isCurrentEpoch: () => sameOrigin(origin) && optedIn(origin),
+    isCurrentEpoch: () => sameOrigin(origin),
     canWrite: () => useAuthStore.getState().canWrite(),
     isOnline: () => useSyncStore.getState().isOnline,
     hasSubtleCrypto,
@@ -116,43 +124,53 @@ function gatesFor(origin: Origin): BirthdayGates {
  * (which removes the process error listeners), out of the server pages that
  * import this module for its hooks.
  */
-async function createTransport(origin: Origin): Promise<BirthdayTransport> {
+async function createTransport(origin: Origin, gates: BirthdayGates = gatesFor(origin)): Promise<BirthdayTransport> {
   const { createEtebaseBirthdayTransport } = await import('./etebase-transport')
-  return createEtebaseBirthdayTransport(origin.account as never, gatesFor(origin))
+  return createEtebaseBirthdayTransport(origin.account as never, gates)
 }
 
-/** The experimental opt-in, checked again at every gate so switching it off stops a pending or running pass. */
-function optedIn(origin: Origin): boolean {
-  try {
-    return isBirthdaysEnabledFor(origin.fingerprint)
-  } catch {
-    return false
+/** Gates for the state check: same account and online only. Write access is not needed, and no write may pass. */
+function readGatesFor(origin: Origin): BirthdayGates {
+  return {
+    accountEpoch: origin.epoch,
+    isCurrentEpoch: () => sameOrigin(origin),
+    canWrite: () => false,
+    isOnline: () => useSyncStore.getState().isOnline,
+    hasSubtleCrypto,
   }
 }
 
 function ready(origin: Origin): boolean {
-  return sameOrigin(origin) && optedIn(origin) && useAuthStore.getState().canWrite() && useSyncStore.getState().isOnline && hasSubtleCrypto()
+  return sameOrigin(origin) && useAuthStore.getState().canWrite() && useSyncStore.getState().isOnline && hasSubtleCrypto()
+}
+
+/**
+ * A passive run starts its reads only while this account's local data shows an active
+ * Birthdays calendar it administers; checked again when the debounce ends.
+ */
+function passiveReady(origin: Origin): boolean {
+  return ready(origin) && hasAdministeredActiveBirthdayCalendar()
 }
 
 /** Debounced passive run. A newer schedule for the same process replaces the pending one. */
 export function scheduleBirthdayReconcile(): void {
   const origin = capture()
-  if (!origin || !ready(origin)) return
+  if (!origin || !passiveReady(origin)) return
   if (timer) clearTimeout(timer)
   pendingEpoch = origin.epoch
   timer = setTimeout(() => {
     timer = null
     if (pendingEpoch !== origin.epoch) return
     pendingEpoch = null
-    void runOrigin(origin)
+    void runAndroidDomainWrite('calendar', undefined, () => runOrigin(origin))
   }, DEBOUNCE_MS)
 }
 
 async function runOrigin(origin: Origin): Promise<void> {
-  if (!ready(origin)) return
+  if (!passiveReady(origin)) return
   try {
     const recorded = recordingWrites(await createTransport(origin))
-    if (!ready(origin)) return
+    if (!passiveReady(origin)) return
     await runBirthdayCalendar({
       accountKey: origin.fingerprint,
       username: origin.username,
@@ -228,6 +246,47 @@ export function resetBirthdayProjection(epoch: number): void {
     pendingEpoch = null
   }
   resetBirthdayMarkers(epoch)
+}
+
+export type BirthdayCalendarState = 'on' | 'off' | 'unknown'
+
+function isOwnActive(
+  collection: QualifyingInventory['collections'][number],
+  username: string,
+): boolean {
+  return collection.kind === 'calendar'
+    && collection.accessLevel === 'admin'
+    && collection.membersComplete
+    && collection.members.length === 1
+    && collection.members[0] === username
+    && collection.content !== null
+    && parseBirthdayMarker(collection.content) === 'active'
+}
+
+/**
+ * Read-only check of this account's Birthdays setting from a fresh listing: on when it
+ * has an active Birthdays calendar it administers alone, off when the complete listing
+ * shows none, unknown when it cannot tell (offline, incomplete or unreadable listing,
+ * account changed). Needs no write access and writes nothing.
+ */
+export async function checkBirthdayStateFromSession(): Promise<BirthdayCalendarState> {
+  const origin = capture()
+  if (!origin || !sameOrigin(origin) || !useSyncStore.getState().isOnline) return 'unknown'
+  try {
+    const transport = await createTransport(origin, readGatesFor(origin))
+    if (!sameOrigin(origin)) return 'unknown'
+    const inventory = await transport.listInventory()
+    if (!sameOrigin(origin) || !inventory.complete) return 'unknown'
+    publishBirthdayQualifying({ epoch: origin.epoch, fingerprint: origin.fingerprint, isCurrent: () => sameOrigin(origin) }, origin.username, inventory)
+    const calendars = inventory.collections.filter((collection) => collection.kind === 'calendar')
+    if (calendars.some((calendar) => isOwnActive(calendar, origin.username))) return 'on'
+    // A calendar whose marker or members could not be read might be this account's own.
+    const unsure = calendars.some((calendar) => calendar.content === null
+      || (calendar.accessLevel === 'admin' && !calendar.membersComplete && parseBirthdayMarker(calendar.content) === 'active'))
+    return unsure ? 'unknown' : 'off'
+  } catch {
+    return 'unknown'
+  }
 }
 
 export async function enableBirthdayCalendarFromSession(): Promise<{ status: string }> {

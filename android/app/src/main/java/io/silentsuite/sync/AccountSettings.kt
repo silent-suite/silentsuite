@@ -207,7 +207,7 @@ constructor(internal val context: Context, internal val account: Account) {
         const val KEY_CONTEXTUAL_PERMISSION_DENIALS = "post_login_contextual_permission_denials_v1"
         const val KEY_NOTES_ENABLED = "notes_enabled_v1"
         const val KEY_WEB_CALENDAR_ENABLED = "web_calendar_enabled_v1"
-        const val KEY_BIRTHDAYS_ENABLED = "birthdays_enabled_v1"
+        private const val KEY_WEB_HOME = "android_web_home_v1"
         const val KEY_WIDGETS_ENABLED = "home_screen_widgets_enabled_v1"
         const val KEY_COLLECTION_LIST_TYPES = "collection_list_types_v1"
         const val KEY_NOTES_AUTOMATIC_NETWORK = "notes_automatic_network_v1"
@@ -251,6 +251,24 @@ constructor(internal val context: Context, internal val account: Account) {
         fun writeVerified(accountManager: AccountManager, account: Account, key: String, value: String?): Boolean {
             accountManager.setUserData(account, key, value)
             return accountManager.getUserData(account, key) == value
+        }
+
+        /** A prior Web Calendar opt-in never supplies a home choice for this row. */
+        internal fun webHomeChoice(manager: AccountManager, account: Account, creationId: String): Boolean? =
+            when (manager.getUserData(account, KEY_WEB_HOME)) {
+                "$creationId:web" -> true
+                "$creationId:android" -> false
+                else -> null
+            }
+
+        internal fun writeWebHomeChoice(
+            manager: AccountManager, account: Account, creationId: String, enabled: Boolean,
+        ): Boolean = synchronized(io.silentsuite.sync.ui.setup.AccountCreationRegistry.ROW_LOCK) {
+            fun current() = io.silentsuite.sync.ui.setup.ExactAccountRouting.validate(
+                account, creationId, App.accountType, manager,
+            ) != null
+            current() && writeVerified(manager, account, KEY_WEB_HOME, "$creationId:${if (enabled) "web" else "android"}") &&
+                current() && webHomeChoice(manager, account, creationId) == enabled
         }
 
         fun setupState(accountManager: AccountManager, account: Account, bootstrapped: Boolean): PostLoginSetupState? =
@@ -337,19 +355,6 @@ constructor(internal val context: Context, internal val account: Account) {
 
         fun writeNotesSyncNowNetwork(accountManager: AccountManager, account: Account, allowed: NotesNetworkPolicy.Allowed): Boolean =
             writeVerified(accountManager, account, KEY_NOTES_SYNC_NOW_NETWORK, allowed.name)
-
-        /**
-         * Per-account experimental Birthdays calendar opt-in. Absent means off, and so does a read that fails;
-         * turning it off leaves any Birthdays calendar on the server as it is.
-         */
-        fun birthdaysEnabled(accountManager: AccountManager, account: Account): Boolean = try {
-            accountManager.getUserData(account, KEY_BIRTHDAYS_ENABLED) == "true"
-        } catch (e: Exception) {
-            false
-        }
-
-        fun writeBirthdaysEnabled(accountManager: AccountManager, account: Account, enabled: Boolean): Boolean =
-            writeVerified(accountManager, account, KEY_BIRTHDAYS_ENABLED, if (enabled) "true" else "false")
 
         /** Experimental home-screen widgets: absent or unreadable consent means off. */
         fun widgetsEnabled(accountManager: AccountManager, account: Account): Boolean = try {

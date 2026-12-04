@@ -1,5 +1,6 @@
 'use client'
 
+import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import { ExternalLink, Monitor } from 'lucide-react'
 import Image from 'next/image'
 import Link from 'next/link'
@@ -89,7 +90,7 @@ export default function MobileSettingsPage() {
           data-android-download-qr
           className="hidden xl:col-start-3 xl:row-start-1 xl:row-span-2 xl:flex"
         >
-          <a
+          <DesktopBrowserLink
             href={INSTALL_DOCS_URL}
             target="_blank"
             rel="noopener noreferrer"
@@ -109,7 +110,7 @@ export default function MobileSettingsPage() {
               <span className="block text-sm font-semibold text-[rgb(var(--foreground))]">Installing elsewhere?</span>
               <span className="mt-1 block text-xs leading-relaxed text-[rgb(var(--muted))]">Scan for every option.</span>
             </span>
-          </a>
+          </DesktopBrowserLink>
         </div>
       </div>
 
@@ -127,14 +128,14 @@ export default function MobileSettingsPage() {
           Direct APK
           <ExternalLink className="h-3.5 w-3.5 text-[rgb(var(--muted))] group-hover:text-emerald-700 dark:group-hover:text-emerald-300" aria-hidden="true" />
         </a>
-        <a
+        <DesktopBrowserLink
           href={INSTALL_DOCS_URL}
           target="_blank"
           rel="noopener noreferrer"
           className="whitespace-nowrap text-[rgb(var(--foreground))] hover:underline"
         >
           Installation help
-        </a>
+        </DesktopBrowserLink>
       </div>
 
       {/* Supported platforms */}
@@ -143,7 +144,7 @@ export default function MobileSettingsPage() {
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--background))] p-3 text-center">
             <p className="text-sm font-medium text-[rgb(var(--foreground))]">Android</p>
-            <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">Available now</p>
+            <p className="text-xs font-medium text-success-700 dark:text-success-300">Available now</p>
           </div>
           <div className="rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--background))] p-3 text-left space-y-1">
             <p className="text-sm font-medium text-[rgb(var(--foreground))] text-center">iOS</p>

@@ -215,8 +215,15 @@ def test_registry_process_boundary_lane_is_wired_with_an_exact_inventory():
     assert script.count("terminate_app_process\n") >= 2 and 'am force-stop "${package}"' in script
     assert script.index("run_step reinstall-write") < script.index('adb install -r "${apk}"') < script.index(
         "run_step reinstall-read")
+    # The predecessor fixture starts separately on API 35. Its one uninstall
+    # must precede the predecessor install and account seeding.
+    reset = '  adb uninstall "${package}"\n'
+    assert script.count(reset) == 1
+    assert script.index("run_upgrade_step check ") < script.index(reset)
+    assert script.index(reset) < script.index('adb install -g "${prior_apk}"') < script.index(
+        "SystemSyncPriorInstallRuntimeTest seedCalendarAndAndroidSwitchesOnThePriorBuild")
     for forbidden in ("pm clear", "uninstall", "connectedDebugAndroidTest", "rm -rf /data", "run-as"):
-        assert forbidden not in script, forbidden
+        assert forbidden not in script.replace(reset, "", 1), forbidden
     for bound in ("1500s", "300s"):
         assert f"timeout --signal=TERM --kill-after=10s {bound}" in script
 
@@ -315,6 +322,32 @@ def test_registry_process_boundary_lane_is_wired_with_an_exact_inventory():
     # Only the two seeded shapes reach the registry preferences from the lane's test code.
     assert runtime.count("RegistryLegacySeed.appendLegacyNewline(context)") == 2
     assert runtime.count("RegistryLegacySeed.seedMalformed(context)") == 1
+
+
+def test_linked_calendar_discovery_crosses_a_verified_in_place_reinstall():
+    script = (ROOT / "android/scripts/run-registry-process-boundary.sh").read_text(encoding="utf-8")
+    fixture = (
+        ROOT / "android/app/src/androidTest/java/io/silentsuite/sync/syncadapter/LostBatchAnswerDuplicateRuntimeTest.kt"
+    ).read_text(encoding="utf-8")
+    write = 'run_checked_step "${linked_class}" "${linked_method}" -e linkedDiscoveryPhase write'
+    read = write.removesuffix("write") + "read"
+    assert script.count(write) == script.count(read) == 1
+    between = script[script.index(write):script.index(read)]
+    assert between.index("terminate_app_process") < between.index('adb install -r "${apk}"')
+    assert "grep -Fx Success" in between
+    assert script.index('apk="$(python3') < script.index(write)
+    assert 'putLong("firstInstallTime", install.firstInstallTime)' in fixture
+    assert 'putLong("lastUpdateTime", install.lastUpdateTime)' in fixture
+    reader = fixture.split('if (phase == "read") {', 1)[1].split("return", 1)[0]
+    refresh = reader.index("CollectionListRefresh.run(")
+    for precondition in (
+        'assertEquals(proof.getLong("firstInstallTime", -1), install.firstInstallTime)',
+        "install.lastUpdateTime > previousUpdate", "fake.restoreDiscoveryFixture(",
+        "assertEquals(oldCursor, delta.stoken)", "assertEquals(oldCursor, cache.loadStoken())",
+    ):
+        assert reader.index(precondition) < refresh
+    assert "colMgr.upload(" not in reader and "cache.saveStoken(" not in reader
+    assert "localRows(kept).single()" in reader[refresh:]
 
 
 def _load_boundary_checker():

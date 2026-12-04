@@ -11,6 +11,7 @@
           xmlns:tools="http://schemas.android.com/tools"
           android:installLocation="internalOnly">
     <queries>
+        <provider android:authorities="com.android.calendar;com.android.contacts" />
         <package android:name="org.dmfs.tasks" />
         <package android:name="org.tasks" />
     </queries>
@@ -274,6 +275,8 @@
                 <data android:scheme="silentsuite" android:host="signup-complete" />
             </intent-filter>
         </activity>
+
+        <activity android:name=".externalcaldav.ReplicaStatusActivity" android:exported="false" />
 
         <activity
             android:name=".ui.etebase.CollectionActivity"

@@ -11,7 +11,9 @@ import { createAuthenticatedPaymentFetch } from '@/app/lib/authenticated-payment
 import { isSelfHosted, isCustomServer } from '@/app/lib/self-hosted'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import type { DayBoundaryHour, DefaultReminder } from '@silentsuite/core'
-import { ChangeLoginEmail } from './change-login-email'
+import { ChangeLoginEmail } from '@/app/(app)/settings/account/change-login-email'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { BirthdaysSetting } from './birthdays-setting'
 
 interface AccountDetails {
   id: string
@@ -89,7 +91,7 @@ export default function AccountPage() {
           : formatDate(d, dateFormat)
       })()
     : '—'
-  const status = isSelfHosted ? 'Self-Hosted' : (account?.provisioningStatus ?? 'Free trial')
+  const status = isSelfHosted ? 'Self-Hosted' : (account?.provisioningStatus ?? (isAndroidBundle ? 'Unavailable' : 'Free trial'))
 
   const syncPreferencesNow = async () => {
     setPreferencesSyncStatus('syncing')
@@ -115,7 +117,7 @@ export default function AccountPage() {
                 <p className="text-xs text-[rgb(var(--muted))]">Email address</p>
                 <p className="text-sm text-[rgb(var(--foreground))]">{email}</p>
                 <div className="mt-2">
-                  <ChangeLoginEmail />
+                  {!isAndroidBundle && <ChangeLoginEmail />}
                 </div>
               </div>
 
@@ -252,6 +254,7 @@ export default function AccountPage() {
                   <option value="60">1 hour before</option>
                   <option value="1440">1 day before</option>
                 </select>
+                {isAndroidBundle && <p className="text-xs text-[rgb(var(--muted))]">Android delivery depends on Calendar system sync and your notification settings.</p>}
               </div>
 
               {/* Default Timezone */}
@@ -285,8 +288,7 @@ export default function AccountPage() {
                 </select>
               </div>
 
-              {/* Notification Sound */}
-              <div className="space-y-2">
+              {!isAndroidBundle && <div className="space-y-2">
                 <p className="text-xs text-[rgb(var(--muted))]">Notification sound</p>
                 <label className="flex items-center justify-between cursor-pointer">
                   <span className="text-sm text-[rgb(var(--foreground))]">
@@ -299,13 +301,13 @@ export default function AccountPage() {
                     className="h-4 w-4 rounded border-[rgb(var(--border))] accent-emerald-500"
                   />
                 </label>
-              </div>
+              </div>}
 
               <div className="rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 space-y-3">
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-[rgb(var(--foreground))]">Account preference sync</p>
                   <p className="text-xs text-[rgb(var(--muted))]">
-                    Save these account preferences to your encrypted vault so your other SilentSuite web sessions can use them. Notification sound stays local to this device.
+                    Save these account preferences to your encrypted vault so your other SilentSuite web sessions can use them.{!isAndroidBundle && ' Notification sound stays local to this device.'}
                   </p>
                 </div>
                 <button
@@ -317,7 +319,7 @@ export default function AccountPage() {
                   {preferencesSyncStatus === 'syncing' ? 'Syncing preferences...' : 'Sync account preferences'}
                 </button>
                 {preferencesSyncStatus === 'synced' && (
-                  <p className="text-xs text-emerald-700 dark:text-emerald-300">Preferences synced.</p>
+                  <p className="text-xs text-success-700 dark:text-success-300">Preferences synced.</p>
                 )}
                 {preferencesSyncStatus === 'failed' && (
                   <p className="text-xs text-rose-300">Could not sync preferences. Check your connection and try again.</p>
@@ -325,6 +327,10 @@ export default function AccountPage() {
               </div>
             </div>
           </section>
+
+          {!isAndroidBundle && <section className="rounded-lg border border-[rgb(var(--border))] p-4">
+            <BirthdaysSetting />
+          </section>}
         </>
       )}
     </div>

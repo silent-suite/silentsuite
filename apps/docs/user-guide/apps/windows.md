@@ -27,7 +27,7 @@ Outlook does not support CalDAV natively. The free, open-source [CalDav Synchron
 5. Under **Server Settings**, enter:
    - **DAV URL**: `http://localhost:37358/your@email.com/`
    - **Username**: your account email
-   - **Password**: your account password
+   - **Password**: your Bridge DAV password
 6. Click **Test or discover settings**. The plugin will find your calendars.
 7. Select the Outlook folder to sync with (or create a new calendar folder).
 8. Click **OK** to save.
@@ -63,4 +63,4 @@ To run the SilentSuite Bridge automatically on Windows startup, see the [DAV bri
 
 ### Password rejected
 
-Use your **account password** (the same one you use to log into app.silentsuite.io or your self-hosted server). Verify it works by opening `http://localhost:37358/` in your browser.
+Use your **Bridge DAV password**. Verify it works by opening `http://localhost:37358/` in your browser.

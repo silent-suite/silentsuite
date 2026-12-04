@@ -1,4 +1,15 @@
 {
+  "DesktopLogin": {
+    "unfinished": "La configurazione del tuo account non è terminata",
+    "billingUnavailable": "Non è possibile verificare l'abbonamento in questo momento",
+    "serverUnreachable": "Non è possibile raggiungere questo server",
+    "accountMismatch": "Su questo dispositivo è attivo un altro account. Esci per cambiare account.",
+    "unlockRequired": "Accedi di nuovo per sbloccare il tuo account su questo dispositivo.",
+    "connectionHelp": "Controlla la connessione e l'indirizzo del server. Se gestisci il server, potrebbe essere necessario consentire l'accesso all'app desktop.",
+    "checkAgain": "Controlla di nuovo",
+    "finishInBrowser": "Completa nel browser",
+    "logOut": "Esci"
+  },
   "Navigation": {
     "mainNavigation": "Navigazione principale",
     "mobileNavigation": "Navigazione mobile",
@@ -121,7 +132,7 @@
     "delete": "Elimina",
     "deleteNote": "Elimina nota",
     "deleteConfirmTitle": "Eliminare la nota?",
-    "deleteConfirmMessage": "\"{title}\" verrà eliminata permanentemente. Questa azione non può essere annullata.",
+    "deleteConfirmMessage": "\"{title}\" verrà eliminata. Questa azione non può essere annullata. Il server conserva la nota e le sue versioni precedenti, crittografate.",
     "notebooks": "Blocchi appunti",
     "notebook": "blocco appunti",
     "addNotebook": "Aggiungi blocco appunti",
@@ -174,7 +185,7 @@
     "noNotesInNotebookDescription": "Le nuove note andranno qui finché questo blocco appunti è selezionato.",
     "moveFailed": "Impossibile spostare la nota",
     "deleteNotebookTitle": "Eliminare il blocco appunti?",
-    "deleteNotebookMessage": "{count, plural, =0 {\"{name}\" è vuoto e verrà eliminato permanentemente.} one {\"{name}\" e la nota contenuta al suo interno verranno eliminati permanentemente.} other {\"{name}\" e le # note contenute al suo interno verranno eliminati permanentemente.}} Questa azione non può essere annullata.",
+    "deleteNotebookMessage": "{count, plural, =0 {\"{name}\" è vuoto e verrà eliminato.} one {\"{name}\" e la nota contenuta al suo interno verranno eliminati.} other {\"{name}\" e le # note contenute al suo interno verranno eliminati.}} Questa azione non può essere annullata. {count, plural, =0 {Il server conserva il blocco appunti, crittografato.} other {Il server conserva il blocco appunti e le sue note, crittografati.}}",
     "deleteNotebookUnsaved": "Blocco appunti non eliminato: una nota al suo interno ha modifiche non ancora presenti sul server, ad esempio una nota segnata come Non salvata. Non è stato eliminato nulla.",
     "deleteNotebookChanged": "Blocco appunti non eliminato: questo browser non ha potuto confermare di mostrarne tutto il contenuto. Non è stato eliminato nulla.",
     "experimentalWebOnly": "Sperimentale",
@@ -202,10 +213,27 @@
       "title": "Lingua",
       "description": "Gran parte dell'app è ancora in inglese. Per ora l'italiano copre solo alcune schermate. Questa scelta vale solo per questo browser e non viene sincronizzata con il tuo account o con altri dispositivi.",
       "partialTag": "(parziale, sperimentale)"
-    }
+    },
+      "Appearance": {
+        "title": "Aspetto",
+        "description": "Cambia l'aspetto dell'app solo in questo browser. Le tue scelte non vengono sincronizzate con il tuo account o con altri dispositivi e funzionano con Chiaro, Scuro e Sistema. I colori degli eventi e dei calendari e i colori di stato, come sincronizzato, avviso ed errore, mantengono il loro significato.",
+        "contrastLabel": "Aumenta il contrasto",
+        "contrastDescription": "Testo, bordi e contorni di selezione più marcati.",
+        "accentLabel": "Colore principale",
+        "accents": {
+          "emerald": "Smeraldo (originale)",
+          "cyan": "Ciano",
+          "blue": "Blu",
+          "violet": "Viola",
+          "pink": "Rosa",
+          "graphite": "Grafite"
+        },
+        "saveError": "Impossibile salvare questa impostazione. Verifica che l'archiviazione del browser sia disponibile e riprova."
+      }
   },
   "SettingsReport": {
-    "sendReport": "Invia una segnalazione",
+    "sendReport": "Segnala questo errore",
+    "unsupportedActivity": "Il servizio ha rifiutato il formato della segnalazione. Per inviarla senza i dettagli di sincronizzazione, deseleziona il registro attività e premi Invia. Puoi anche copiare o inviare via email la segnalazione completa.",
     "summarySync": "La sincronizzazione continua a non riuscire",
     "summaryDomain": "Impossibile caricare alcuni elenchi",
     "includeActivity": "Includi il registro delle attività recenti ({count, plural, one {# voce} other {# voci}})",
@@ -223,7 +251,7 @@
     "kindProblem": "Problema",
     "kindFeature": "Richiesta di funzione",
     "summaryLabel": "Riepilogo",
-    "descriptionLabel": "Descrizione",
+    "descriptionLabel": "Descrizione (facoltativa)",
     "counter": "{count} / {max}",
     "emailLabel": "Email per la risposta (facoltativa)",
     "emailHint": "Solo se vuoi una risposta.",

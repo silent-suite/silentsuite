@@ -53,7 +53,7 @@ import io.silentsuite.sync.Constants.ETEBASE_TYPE_TASKS
 import io.silentsuite.sync.Constants.ETEBASE_TYPE_NOTES
 import io.silentsuite.sync.Constants.KEY_ACCOUNT
 import io.silentsuite.sync.billing.BillingManager
-import io.silentsuite.sync.birthdays.BirthdayMaintenance
+import io.silentsuite.sync.birthdays.BirthdayCollections
 import io.silentsuite.sync.dataexport.AndroidDataExporter
 import io.silentsuite.sync.dataexport.AndroidExportKind
 import io.silentsuite.sync.log.Logger
@@ -66,11 +66,16 @@ import io.silentsuite.sync.notes.edit.UnsyncedNotes
 import io.silentsuite.sync.ui.notes.NotesActivity
 import io.silentsuite.sync.ui.webapp.WebCalendar
 import io.silentsuite.sync.ui.webapp.WebCalendarPrompts
+import io.silentsuite.sync.ui.webapp.WebHome
 import io.silentsuite.sync.resource.LocalAddressBook
 import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.syncadapter.requestSync
 import io.silentsuite.sync.syncadapter.SyncStatusStore
+import io.silentsuite.sync.ui.report.ReportProblemActivity
 import io.silentsuite.sync.ui.account.*
+import io.silentsuite.sync.externalcaldav.ReplicaMembership
+import io.silentsuite.sync.externalcaldav.ReplicaStatusActivity
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import io.silentsuite.sync.ui.etebase.CollectionActivity
 import io.silentsuite.sync.ui.etebase.InvitationsActivity
 import io.silentsuite.sync.ui.setup.LoginActivity
@@ -110,9 +115,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     internal var listTaskDAV: ListView? = null
     internal var listNotes: ListView? = null
 
-    /** A Birthdays turn-on or turn-off of this Activity is running; both actions stay disabled until it ends. */
-    private var birthdaysBusy = false
-
     internal val openTasksPackage = "org.dmfs.tasks"
     internal val tasksOrgPackage = "org.tasks"
 
@@ -148,7 +150,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         val adapter = list.adapter as ArrayAdapter<*>
         val info = adapter.getItem(position) as CollectionListItemInfo
 
-        launchCollectionIntent(CollectionActivity.newIntent(this@AccountActivity, account, accountCreationId, info.uid))
+        val route = CollectionActivity.newIntent(this@AccountActivity, account, accountCreationId, info.uid)
+        if (info.removed) route.setClass(this@AccountActivity, ReplicaStatusActivity::class.java)
+        launchCollectionIntent(route)
     }
 
     private fun formattedFingerprint(): String? {
@@ -213,6 +217,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             return
         }
         accountCreationId = creationId
+        val selectedRow = ExactAccountIdentity(account.type, account.name, creationId)
+        val webDestination = takeWebSettingsDestination(intent, selectedRow)
 
         // Dashboard/startup permissions are only valid after the exact row has been explicitly
         // completed. READY is intentionally resumable and must show the setup surface instead.
@@ -228,6 +234,12 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 this,
                 ExactAccountIdentity(account.type, account.name, creationId),
             )) {
+            finish()
+            return
+        }
+
+        if (savedInstanceState == null && webDestination == null &&
+            (explicit == null || intent.getBooleanExtra(EXTRA_OPEN_HOME, false)) && WebHome.open(this, selectedRow)) {
             finish()
             return
         }
@@ -278,6 +290,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         }
 
         // Setup nav header with account switcher
+        if (webDestination == WebSettingsDestination.PICKER) accountListExpanded = true
         setupNavHeader(navigationView)
         // Notes is an experimental per-account opt-in; its route only exists while enabled.
         navigationView.menu.findItem(R.id.nav_notes)?.isVisible = AccountSettings.notesEnabled(accountManager, account)
@@ -311,7 +324,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         tbCalDAV.inflateMenu(R.menu.caldav_actions)
         tbCalDAV.setOnMenuItemClickListener(this)
         tbCalDAV.setTitle(R.string.settings_caldav)
-        renderBirthdaysActions()
 
         // TaskDAV toolbar
         val tbTaskDAV = findViewById<View>(R.id.taskdav_menu) as Toolbar
@@ -352,7 +364,11 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             model.loadAccount()
         }
 
-        requestStartupPermissions()
+        when (webDestination) {
+            WebSettingsDestination.PICKER -> findViewById<DrawerLayout>(R.id.drawer_layout).openDrawer(GravityCompat.START)
+            WebSettingsDestination.REMOVAL -> confirmLogout()
+            null -> requestStartupPermissions()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -388,7 +404,10 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 if (!exactAccountStillCurrent()) return
                 val limitedIntegrations = AccountSettings.limitedIntegrations(AccountManager.get(this), account)
                 if (!limitedIntegrations && exactAccountStillCurrent())
-                    permissionRequestOverride?.invoke(this) ?: PermissionsActivity.requestAllPermissions(this)
+                    permissionRequestOverride?.invoke(this) ?: if (
+                        io.silentsuite.sync.syncadapter.SystemSyncPolicy(this).hasManagedModes(account)
+                    ) PermissionsActivity.requestForAccount(this, account, accountCreationId)
+                    else PermissionsActivity.requestAllPermissions(this)
             }
             NotificationPermissionFlow.Action.WAIT_FOR_NOTIFICATION_RESULT,
             NotificationPermissionFlow.Action.NONE -> Unit
@@ -474,7 +493,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 if (!isCurrent) {
                     if (!ActiveAccountManager.setActiveAccount(this, identity)) return@setOnClickListener
                     // Recreate activity with new account
-                    val intent = newIntent(this, acc, identity.creationId)
+                    val intent = newHomeIntent(this, acc, identity.creationId)
                     intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
                     startActivity(intent)
                     finish()
@@ -503,8 +522,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         accountInfo?.let { info ->
             if (info.notesEnabled != AccountSettings.notesEnabled(AccountManager.get(this), account)) model.loadAccount()
         }
-        // The experimental Birthdays toggle lives there too; it decides whether the Calendars menu offers its actions.
-        renderBirthdaysActions()
     }
 
     override fun onPause() {
@@ -570,8 +587,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             R.id.create_calendar -> {
                 launchCollectionIntent(CollectionActivity.newCreateCollectionIntent(this@AccountActivity, account, accountCreationId, ETEBASE_TYPE_CALENDAR))
             }
-            R.id.birthdays_turn_on -> switchBirthdays(on = true)
-            R.id.birthdays_turn_off -> switchBirthdays(on = false)
             R.id.create_tasklist -> {
                 launchCollectionIntent(CollectionActivity.newCreateCollectionIntent(this@AccountActivity, account, accountCreationId, ETEBASE_TYPE_TASKS))
             }
@@ -1093,6 +1108,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     )
 
     private fun renderDashboard(info: AccountInfo) {
+        val reportStore = SyncStatusStore(this)
         val master = ContentResolver.getMasterSyncAutomatically()
         val manager = AccountManager.get(this)
         val setupComplete = AccountSettings.setupState(manager, account,
@@ -1143,7 +1159,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                     reduce(notes, permission = true, collectionsAvailable = true), notes.status, notes.networkBlockers)
             },
         )
-        services.forEach(::renderServiceStatus)
+        services.forEach { renderServiceStatus(it, reportStore) }
 
         // The missing-task-app reminder is advisory. Hiding it only re-reads the headline from the
         // other services; the Tasks row, stored evidence and every other issue/action stay as they are.
@@ -1208,7 +1224,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             .show()
     }
 
-    private fun renderServiceStatus(service: DashboardServiceUi) {
+    private fun renderServiceStatus(service: DashboardServiceUi, reportStore: SyncStatusStore) {
         val result = latestMeaningfulResult(listOf(service.status))
         val presentation = presentAccountDashboard(service.model, result?.timestamp)
         // Notes held back by a Wi-Fi rule say so instead of "Up to date" or "First sync pending", as
@@ -1229,6 +1245,23 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             "${getString(service.title)}. $statusText. $detailText"
         applyDashboardVisual(findViewById(service.iconView), statusView, if (!networkHeld) presentation
             else presentation.copy(icon = AccountDashboardIcon.PAUSED, tone = AccountDashboardTone.NEUTRAL))
+
+        val (reportService, reportButtonId) = when (service.destination) {
+            R.string.dashboard_calendar_destination -> SyncStatusStore.Service.CALENDAR to R.id.caldav_report_failure
+            R.string.dashboard_contacts_destination -> SyncStatusStore.Service.CONTACTS to R.id.carddav_report_failure
+            R.string.dashboard_tasks_destination -> SyncStatusStore.Service.TASKS to R.id.taskdav_report_failure
+            else -> SyncStatusStore.Service.NOTES to R.id.notes_report_failure
+        }
+        val reportButton = findViewById<TextView>(reportButtonId)
+        val recovered = service.model.state == AccountDashboardState.SUCCESS
+        val ref = if (service.model.failure != null || recovered) service.status?.let {
+            reportStore.reportFailure(reportStore.identity(account, accountCreationId), reportService, it)
+        } else null
+        reportButton.visibility = if (ref != null) View.VISIBLE else View.GONE
+        reportButton.setText(if (recovered) R.string.report_recent_failure else R.string.report_this_failure)
+        reportButton.setOnClickListener {
+            if (ref != null && exactAccountStillCurrent()) startActivity(ReportProblemActivity.newIntent(this, ref))
+        }
 
         if (service.destination == R.string.dashboard_notes_destination) {
             val button = findViewById<com.google.android.material.button.MaterialButton>(R.id.notes_open)
@@ -1277,29 +1310,8 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         }
     }
 
-    private fun dashboardStatusText(presentation: AccountDashboardPresentation): String = when (presentation.label) {
-        AccountDashboardLabel.CHECKING -> getString(R.string.dashboard_status_checking)
-        AccountDashboardLabel.SYNCING -> getString(R.string.dashboard_status_syncing)
-        AccountDashboardLabel.SETTLING -> getString(R.string.dashboard_status_settling)
-        AccountDashboardLabel.QUEUED -> getString(R.string.dashboard_status_queued)
-        AccountDashboardLabel.REQUESTED -> getString(R.string.dashboard_status_requested)
-        AccountDashboardLabel.NEVER_SYNCED -> getString(R.string.dashboard_status_never_synced)
-        AccountDashboardLabel.SYNCED -> getString(R.string.dashboard_status_synced)
-        AccountDashboardLabel.INTERRUPTED -> getString(R.string.dashboard_status_interrupted)
-        AccountDashboardLabel.NETWORK -> getString(R.string.dashboard_status_network)
-        AccountDashboardLabel.AUTHENTICATION -> getString(R.string.dashboard_status_authentication)
-        AccountDashboardLabel.CONFIGURATION -> getString(R.string.dashboard_status_configuration)
-        AccountDashboardLabel.PROVIDER -> getString(R.string.dashboard_status_provider)
-        AccountDashboardLabel.STORAGE -> getString(R.string.dashboard_status_storage)
-        AccountDashboardLabel.PARENT_REFRESH -> getString(R.string.dashboard_status_parent_refresh)
-        AccountDashboardLabel.CHILD_REMOVED -> getString(R.string.dashboard_status_child_removed)
-        AccountDashboardLabel.UNKNOWN, AccountDashboardLabel.NEEDS_ATTENTION -> getString(R.string.dashboard_status_unknown)
-        AccountDashboardLabel.MIXED_FAILURE -> getString(R.string.dashboard_status_mixed)
-        AccountDashboardLabel.SYNC_PAUSED -> getString(R.string.dashboard_status_paused)
-        AccountDashboardLabel.PERMISSION_NEEDED -> getString(R.string.dashboard_status_permission_needed)
-        AccountDashboardLabel.TASK_APP_NEEDED -> getString(R.string.dashboard_status_task_app_needed)
-        AccountDashboardLabel.SETUP_NEEDED -> getString(R.string.dashboard_status_setup_needed)
-    }
+    private fun dashboardStatusText(presentation: AccountDashboardPresentation): String =
+        getString(dashboardStatusLabel(presentation.label))
 
     private fun dashboardDetailText(
         presentation: AccountDashboardPresentation,
@@ -1594,10 +1606,15 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             // Display only: a collection another client wrote with metadata this client cannot
             // decode is left off the card instead of failing the whole dashboard load.
             synchronized(etebaseLocalCache) {
-                return etebaseLocalCache.decodableCollectionList(colMgr, strType) { _, error ->
-                    // The binding's message can quote a decrypted value; log only the exception class.
-                    Logger.log.warning("Skipping a collection that could not be decoded: ${error.javaClass.name}")
+                val types = if (type == CollectionInfo.Type.CALENDAR)
+                    listOf(strType, io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE) else listOf(strType)
+                return types.flatMap { collectionType ->
+                    etebaseLocalCache.decodableCollectionList(colMgr, collectionType) { _, error ->
+                        Logger.log.warning("Skipping a collection that could not be decoded: ${error.javaClass.name}")
+                    }
                 }
+                    // A retired (turned-off) Birthdays calendar is not listed; it is kept, never shown.
+                    .filterNot { type == CollectionInfo.Type.CALENDAR && BirthdayCollections.isRetired(it.col) }
                     .map {
                         val meta = it.meta
                         val accessLevel = it.col.accessLevel
@@ -1606,7 +1623,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
                         val color = LocalCalendar.parseColorOrNull(meta.color)
                         // Notebooks created by other clients may carry no name; the row falls back to the uid.
-                        val displayName = if (type == CollectionInfo.Type.NOTES) meta.name.orEmpty() else meta.name!!
+                        val displayName = if (type == CollectionInfo.Type.NOTES ||
+                            it.collectionType == io.silentsuite.sync.externalcaldav.ExternalCalDavWire.COLLECTION_TYPE)
+                            meta.name.orEmpty() else requireNotNull(meta.name)
                         CollectionListItemInfo(it.col.uid, type, displayName, meta.description
                                 ?: "", color, isReadOnly, isAdmin)
                     }
@@ -1633,6 +1652,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             // Status maintenance must not depend on cache/session loading or its test seam.
             // A no-event deadline can therefore expire durable evidence after an unrelated load fails.
             maintainLifecycle()
+            SyncStatusStore(context).sweepReportHistory()
             accountLoaderOverride?.let { loader ->
                 // Test loaders represent the complete private-load boundary and receive the
                 // retained generation explicitly, never a name-keyed re-read.
@@ -1702,7 +1722,18 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
             info.caldav!!.status = lifecycleStatus(statusStore, SyncStatusStore.Service.CALENDAR,
                 info.caldav!!.refreshing, info.caldav!!.pending)
             if (!exactGenerationStillCurrent()) return null
-            info.caldav!!.infos = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.CALENDAR)
+            val calendars = getCollections(etebaseLocalCache, colMgr, CollectionInfo.Type.CALENDAR)
+            val directory = etebaseLocalCache.replicaDirectory(requireNotNull(settings.uri?.toHttpUrlOrNull()).toString(), accountCreationId)
+            val removed = ReplicaMembership(directory).use { links ->
+                if (!etebaseLocalCache.writeIfCurrent(::exactGenerationStillCurrent) {
+                        links.retireIfPermitted(context, account) { colMgr }
+                    }) return null
+                links.removals().toSet()
+            }
+            info.caldav!!.infos = calendars.filter { it.uid !in removed } + removed.map { uid ->
+                CollectionListItemInfo(uid, CollectionInfo.Type.CALENDAR, context.getString(R.string.linked_membership_removed),
+                    uid, null, true, false, removed = true)
+            }
 
             info.taskdav = AccountInfo.ServiceInfo()
             info.taskdav!!.refreshing = TASK_PROVIDERS.any {
@@ -1874,7 +1905,7 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
     /* LIST ADAPTERS */
 
-    data class CollectionListItemInfo(val uid: String, val enumType: CollectionInfo.Type, val displayName: String, val description: String, val color: Int?, val isReadOnly: Boolean, val isAdmin: Boolean)
+    data class CollectionListItemInfo(val uid: String, val enumType: CollectionInfo.Type, val displayName: String, val description: String, val color: Int?, val isReadOnly: Boolean, val isAdmin: Boolean, val removed: Boolean = false)
 
     class CollectionListAdapter(context: Context, private val account: Account) : ArrayAdapter<CollectionListItemInfo>(context, R.layout.account_collection_item) {
 
@@ -1925,52 +1956,6 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
     }
 
     /* USER ACTIONS */
-
-    /**
-     * The Calendars menu's explicit Birthdays switch (plan3 §3). Each run qualifies everything fresh in
-     * [BirthdayMaintenance.turn]; offering both actions claims nothing about the current state. While one
-     * runs, both actions are disabled. After its IO work ended, and only while this exact generation is
-     * still current, the dashboard reloads; both actions are then enabled again. Both are offered only while
-     * the account has the experimental Birthdays calendar turned on ([renderBirthdaysActions]); the turn itself
-     * checks that again.
-     */
-    private fun switchBirthdays(on: Boolean) {
-        if (birthdaysBusy || !exactAccountStillCurrent()) return
-        birthdaysBusy = true
-        setBirthdaysActionsEnabled(false)
-        // Resolved before the IO work: the exact account and generation this Activity holds.
-        val exact = account
-        val creationId = accountCreationId
-        val appContext = applicationContext
-        lifecycleScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    BirthdayMaintenance.turn(appContext, exact, creationId, on, ::exactAccountStillCurrent)
-                }
-            } finally {
-                birthdaysBusy = false
-                if (!isDestroyed) {
-                    if (exactAccountStillCurrent()) model.loadAccount()
-                    setBirthdaysActionsEnabled(true)
-                }
-            }
-        }
-    }
-
-    /**
-     * The Calendars menu offers the Birthdays actions only while this account has the experimental Birthdays
-     * calendar turned on in Settings. Turning it off hides them and changes nothing on the server.
-     */
-    private fun renderBirthdaysActions() {
-        val visible = AccountSettings.birthdaysEnabled(AccountManager.get(this), account)
-        val menu = findViewById<Toolbar>(R.id.caldav_menu).menu
-        for (id in intArrayOf(R.id.birthdays_turn_on, R.id.birthdays_turn_off)) menu.findItem(id)?.isVisible = visible
-    }
-
-    private fun setBirthdaysActionsEnabled(enabled: Boolean) {
-        val menu = findViewById<Toolbar>(R.id.caldav_menu).menu
-        for (id in intArrayOf(R.id.birthdays_turn_on, R.id.birthdays_turn_off)) menu.findItem(id)?.isEnabled = enabled
-    }
 
     private fun launchCollectionIntent(intent: Intent) {
         if (!exactAccountStillCurrent()) return
@@ -2105,7 +2090,40 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         }
     }
 
+    internal enum class WebSettingsDestination { PICKER, REMOVAL }
+
+    private data class WebSettingsLaunch(
+        val token: String,
+        val row: ExactAccountIdentity,
+        val destination: WebSettingsDestination,
+        val expires: Long,
+    )
+
     companion object {
+        internal fun dashboardStatusLabel(label: AccountDashboardLabel): Int = when (label) {
+            AccountDashboardLabel.CHECKING -> R.string.dashboard_status_checking
+            AccountDashboardLabel.SYNCING -> R.string.dashboard_status_syncing
+            AccountDashboardLabel.SETTLING -> R.string.dashboard_status_settling
+            AccountDashboardLabel.QUEUED -> R.string.dashboard_status_queued
+            AccountDashboardLabel.REQUESTED -> R.string.dashboard_status_requested
+            AccountDashboardLabel.NEVER_SYNCED -> R.string.dashboard_status_never_synced
+            AccountDashboardLabel.SYNCED -> R.string.dashboard_status_synced
+            AccountDashboardLabel.INTERRUPTED -> R.string.dashboard_status_interrupted
+            AccountDashboardLabel.NETWORK -> R.string.dashboard_status_network
+            AccountDashboardLabel.AUTHENTICATION -> R.string.dashboard_status_authentication
+            AccountDashboardLabel.CONFIGURATION -> R.string.dashboard_status_configuration
+            AccountDashboardLabel.PROVIDER -> R.string.dashboard_status_provider
+            AccountDashboardLabel.STORAGE -> R.string.dashboard_status_storage
+            AccountDashboardLabel.PARENT_REFRESH -> R.string.dashboard_status_parent_refresh
+            AccountDashboardLabel.CHILD_REMOVED -> R.string.dashboard_status_child_removed
+            AccountDashboardLabel.UNKNOWN, AccountDashboardLabel.NEEDS_ATTENTION -> R.string.dashboard_status_unknown
+            AccountDashboardLabel.MIXED_FAILURE -> R.string.dashboard_status_mixed
+            AccountDashboardLabel.SYNC_PAUSED -> R.string.dashboard_status_paused
+            AccountDashboardLabel.PERMISSION_NEEDED -> R.string.dashboard_status_permission_needed
+            AccountDashboardLabel.TASK_APP_NEEDED -> R.string.dashboard_status_task_app_needed
+            AccountDashboardLabel.SETUP_NEEDED -> R.string.dashboard_status_setup_needed
+        }
+
         val EXTRA_ACCOUNT = "account"
         internal const val EXTRA_CREATION_ID = AppSettingsActivity.EXTRA_CREATION_ID
         private const val REQUEST_CREATE_EXPORT_DOCUMENT = 7501
@@ -2115,6 +2133,30 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         private const val KEY_TASK_APP_REMINDER_DISMISSED = "task_app_reminder_dismissed"
         private const val ACCOUNT_ROW_ID_MIN = 0x02000000
         private const val ACCOUNT_ROW_ID_MAX = 0x02ffffff
+        private const val EXTRA_WEB_SETTINGS_TOKEN = "web_settings_token"
+        private const val EXTRA_OPEN_HOME = "open_account_home"
+        // This launcher activity is exported. An intent extra alone cannot request either entry.
+        // Issued and consumed on the UI thread, once, for one exact row.
+        private var webSettingsLaunch: WebSettingsLaunch? = null
+
+        internal fun webSettingsIntent(context: Context, row: ExactAccountIdentity, destination: WebSettingsDestination): Intent {
+            val token = java.util.UUID.randomUUID().toString()
+            webSettingsLaunch = WebSettingsLaunch(token, row, destination, android.os.SystemClock.elapsedRealtime() + 30_000)
+            return newIntent(context, Account(row.name, row.type), row.creationId)
+                .putExtra(EXTRA_WEB_SETTINGS_TOKEN, token)
+        }
+
+        private fun takeWebSettingsDestination(intent: Intent, row: ExactAccountIdentity): WebSettingsDestination? {
+            val token = intent.getStringExtra(EXTRA_WEB_SETTINGS_TOKEN) ?: return null
+            intent.removeExtra(EXTRA_WEB_SETTINGS_TOKEN)
+            val launch = webSettingsLaunch ?: return null
+            if (launch.token != token) return null
+            webSettingsLaunch = null
+            return launch.destination.takeIf {
+                launch.row == row && android.os.SystemClock.elapsedRealtime() <= launch.expires &&
+                    WebCalendar.get().enabledProfile(row) != null
+            }
+        }
         internal fun accountRowViewId(identity: ExactAccountIdentity) =
             ACCOUNT_ROW_ID_MIN or (identity.hashCode() and 0x00ffffff)
 
@@ -2137,6 +2179,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
                 .putExtra(EXTRA_ACCOUNT, account)
                 .putExtra(EXTRA_CREATION_ID, creationId)
         }
+
+        internal fun newHomeIntent(context: Context, account: Account, creationId: String): Intent =
+            newIntent(context, account, creationId).putExtra(EXTRA_OPEN_HOME, true)
 
         /** No-network instrumentation seams; production leaves all three null. */
         @VisibleForTesting

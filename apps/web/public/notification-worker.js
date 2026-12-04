@@ -56,13 +56,18 @@ async function storeAlarms(alarms) {
     }
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error)
   })
 }
 
 // ── Alarm scheduling ──
 
-async function scheduleAlarms(alarms) {
-  await storeAlarms(alarms)
+let alarmWrites = Promise.resolve()
+
+function scheduleAlarms(alarms) {
+  const write = alarmWrites.then(() => storeAlarms(alarms))
+  alarmWrites = write.catch(() => {})
+  return write
 }
 
 // Bumped by clearAllAlarms so a check that is already running stops showing
@@ -80,13 +85,14 @@ async function clearAllAlarms() {
   snoozeTimers.clear()
   // Close reminders still on screen too, so the next person can't snooze one
   // back into view after logout.
-  try {
+  const cleared = scheduleAlarms([])
+  const closed = (async () => {
     const shown = await self.registration.getNotifications()
     for (const notification of shown) notification.close()
-  } catch {
+  })().catch(() => {
     // getNotifications may be unavailable; stored and snoozed reminders are gone anyway
-  }
-  await storeAlarms([])
+  })
+  await Promise.all([cleared, closed])
 }
 
 // ── Check and fire alarms (called from periodic sync or setInterval) ──
@@ -140,10 +146,12 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SCHEDULE_ALARMS') {
     const { alarms } = event.data
     // alarms: Array<{ id, title, time, triggerAt, triggerLabel }>
-    scheduleAlarms(alarms)
+    const scheduled = scheduleAlarms(alarms)
+    event.waitUntil?.(scheduled)
   } else if (event.data && event.data.type === 'CLEAR_ALARMS') {
     // Sent on logout: drop every stored and snoozed reminder.
-    clearAllAlarms()
+    const cleared = clearAllAlarms()
+    event.waitUntil?.(cleared)
   }
 })
 

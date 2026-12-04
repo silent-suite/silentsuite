@@ -54,7 +54,7 @@ describe('SecurityPage diagnostics', () => {
       configurable: true,
     })
     Object.defineProperty(window, 'location', {
-      value: { hostname: 'previewapp.silentsuite.io', search: '' },
+      value: { hostname: 'localhost', search: '' },
       configurable: true,
     })
     sessionStorage.setItem('silentsuite.restore-diagnostics.v1', JSON.stringify({

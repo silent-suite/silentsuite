@@ -116,15 +116,15 @@ install_times() {
   adb shell dumpsys package "${package}" | tr -d '\r' | grep -E '^\s*(firstInstallTime|lastUpdateTime)=' | sed 's/^\s*//'
 }
 
-# The profile writer leaves an unanswered choice and a separate confirmed deletion on disk.
-# The reader runs the actual Application startup sweeper in a different process.
-run_web_calendar_step() {
-  local method="$1" transcript
+# Each process must report exactly the named method's successful completion.
+run_checked_step() {
+  local class="$1" method="$2" transcript
+  shift 2
   terminate_app_process
   transcript="$(timeout --signal=TERM --kill-after=10s 300s adb shell am instrument -w -r \
-    -e class "${web_calendar_class}#${method}" "${component}")"
+    "$@" -e class "${class}#${method}" "${component}")"
   printf '%s\n' "${transcript}" | tr -d '\r'
-  if ! python3 - "${web_calendar_class}" "${method}" "${transcript}" <<'PY'
+  if ! python3 - "${class}" "${method}" "${transcript}" <<'PY'
 import sys
 class_name, method, transcript = sys.argv[1:]
 lines = [line.strip() for line in transcript.replace("\r", "").splitlines()]
@@ -141,9 +141,11 @@ PY
   fi
 }
 
-run_web_calendar_step recordsAnOpenChoiceAndAConfirmedDeletionBeforeProcessDeath
-run_web_calendar_step nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile
-run_web_calendar_step laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord
+# The profile writer leaves an unanswered choice and a separate confirmed deletion.
+# The following processes run the real Application startup sweeper.
+run_checked_step "${web_calendar_class}" recordsAnOpenChoiceAndAConfirmedDeletionBeforeProcessDeath
+run_checked_step "${web_calendar_class}" nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile
+run_checked_step "${web_calendar_class}" laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord
 
 # Notes runs before the registry's last pair leaves an unreadable registry behind.
 run_notes_step control controlRemovesTheRowWithASlotMintedInTheSameProcess
@@ -184,6 +186,16 @@ install_times > "${output}/reinstall-after.txt"
 
 run_step reinstall-read readerRecoversLegacyPaddedEveryPhaseInFreshProcess
 
+# The linked-calendar reader checks the package's original install and update times and the
+# writer's persisted account, discovery cursor and CalendarProvider event across this reinstall.
+linked_class="io.silentsuite.sync.syncadapter.LostBatchAnswerDuplicateRuntimeTest"
+linked_method="anExistingInstallDiscoversLinkedCalendarsFromAnOldCursorAndKeepsNativeRows"
+run_checked_step "${linked_class}" "${linked_method}" -e linkedDiscoveryPhase write
+terminate_app_process
+sleep 2
+timeout --signal=TERM --kill-after=10s 300s adb install -r "${apk}" | tr -d '\r' | grep -Fx Success
+run_checked_step "${linked_class}" "${linked_method}" -e linkedDiscoveryPhase read
+
 # Last: a value no decoder accepts is seeded and must still be unreadable and unchanged after a
 # restart. It runs after every other step so no later writer can inherit that state.
 run_step malformed-write writerSeedsMalformedRegistryValue
@@ -216,3 +228,40 @@ permission_status=0
 set_upgrade_permissions grant > "${upgrade_output}/grant.txt" 2>&1 || permission_status=$?
 printf '%s\n' "${permission_status}" > "${upgrade_output}/grant.exit"
 run_upgrade_step check afterTheGrantTheUpgradeMigrationCompletesInAFreshProcess
+
+
+# API 35 additionally uses an actual predecessor code tree. Its APK shares this job's test signer.
+# The APK being upgraded starts with a real provider row and OS switches set in its own process.
+if [[ "${api_level}" == 35 && -n "${GITHUB_WORKSPACE:-}" ]]; then
+  prior_apk="${GITHUB_WORKSPACE}/system-sync-predecessor/android/app/build/outputs/apk/debug/app-debug.apk"
+  test -s "${prior_apk}"
+  candidate_apk="${apk}"
+  sha256sum "${prior_apk}" "${candidate_apk}"
+  terminate_app_process
+  adb uninstall "${package}"
+  adb install -g "${prior_apk}"
+  mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print)
+  [[ "${#test_apks[@]}" -eq 1 ]]
+  adb install -r "${test_apks[0]}"
+  run_checked_step io.silentsuite.sync.syncadapter.SystemSyncPriorInstallRuntimeTest seedCalendarAndAndroidSwitchesOnThePriorBuild
+  system_sync_before="$(install_times)"
+  terminate_app_process
+  sleep 2
+  system_sync_install="$(timeout --signal=TERM --kill-after=10s 300s adb install -r "${candidate_apk}")"
+  system_sync_after="$(install_times)"
+  python3 - "${script_dir}" "${system_sync_before}" "${system_sync_install}" "${system_sync_after}" <<'PY_SYNC'
+import importlib.util
+import pathlib
+import sys
+
+script, before, install, after = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("check_upgrade", pathlib.Path(script) / "check-app-upgrade-boundary.py")
+checker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checker)
+if problem := checker.install_problem(before, install, after):
+    raise SystemExit(problem)
+print("System sync fixture: in-place APK install verified")
+PY_SYNC
+  run_checked_step io.silentsuite.sync.syncadapter.SystemSyncUpgradeRuntimeTest upgradedRowPreservesExistingSwitchesAndCanPauseCalendar
+  run_checked_step io.silentsuite.sync.syncadapter.SystemSyncUpgradeRuntimeTest freshProcessRetainsThePauseUntilExplicitReenable
+fi

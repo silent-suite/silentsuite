@@ -1,6 +1,6 @@
 {
   "name": "@silentsuite/core",
-  "version": "0.5.23-beta",
+  "version": "0.5.24-beta",
   "private": true,
   "sideEffects": false,
   "main": "./src/index.ts",
@@ -17,6 +17,7 @@
     "type-check": "tsc --noEmit"
   },
   "dependencies": {
+    "@msgpack/msgpack": "^1.12.2",
     "etebase": "^0.43.1"
   },
   "devDependencies": {

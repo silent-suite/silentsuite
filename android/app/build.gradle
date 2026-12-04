@@ -23,14 +23,15 @@ android {
         minSdkVersion 29
         targetSdkVersion 36
 
-        versionCode 40
-        versionName "0.5.23-beta"
+        versionCode 41
+        versionName "0.5.24-beta"
 
         buildConfigField "boolean", "customCerts", "true"
     }
 
     buildTypes {
         debug {
+            buildConfigField 'boolean', 'ALLOW_BUNDLED_WEB_HOME', 'true'
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt', 'proguard-debug-test-rules.pro'
             testProguardFile 'proguard-rules.txt'
@@ -48,6 +49,8 @@ android {
             }
         }
         release {
+            buildConfigField 'boolean', 'ALLOW_BUNDLED_WEB_HOME',
+                    (providers.gradleProperty('silentsuiteWebHome').orNull == 'true').toString()
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
             testProguardFile 'proguard-rules.txt'
@@ -254,6 +257,7 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:${androidX.testExtJunit}"
     androidTestImplementation 'junit:junit:4.13.2'
     androidTestImplementation "com.squareup.okhttp3:mockwebserver:$okhttp3Version"
+    androidTestImplementation "com.squareup.okhttp3:okhttp-tls:$okhttp3Version"
     // UIAutomator for store screenshot capture instrumentation tests
     androidTestImplementation "androidx.test.uiautomator:uiautomator:${androidX.uiAutomator}"
     androidTestImplementation "androidx.test.espresso:espresso-core:${androidX.espresso}"

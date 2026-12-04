@@ -9,6 +9,8 @@ Forked and adapted from etesync-dav (AGPL-3.0).
 import json
 import logging
 import os
+import re
+import secrets
 import tempfile
 import threading
 from copy import deepcopy
@@ -18,6 +20,7 @@ from .. import config
 
 logger = logging.getLogger("silentsuite-bridge.creds")
 CREDENTIALS_LOCK = threading.RLock()
+REPORT_GENERATION = re.compile(r"[0-9a-f]{32}")
 
 
 class CredentialsConflictError(OSError):
@@ -43,6 +46,7 @@ class Credentials:
     def __init__(self, filename=None):
         self.filename = os.path.abspath(filename or config.CREDS_FILE)
         self._identity = None
+        self.valid = True
         self.content = {"users": {}}
         self._baseline = deepcopy(self.content)
         self.load()
@@ -73,6 +77,7 @@ class Credentials:
         return content, identity
 
     def _set_snapshot(self, content, identity):
+        self.valid = True
         self.content = content
         self._baseline = deepcopy(content)
         self._identity = identity
@@ -89,6 +94,7 @@ class Credentials:
             except InvalidCredentialsError:
                 logger.warning("Invalid bridge credentials file; accounts are unavailable")
                 self._set_snapshot({"users": {}}, identity)
+                self.valid = False
 
     def save(self):
         """Merge independent account changes and refuse stale same-account writes."""
@@ -154,12 +160,10 @@ class Credentials:
             logger.warning("Could not sync the credentials directory")
 
     def get_server_url(self, username):
-        """Get the Etebase server URL for a user."""
-        users = self.content.get("users", {})
-        if username not in users:
-            return config.ETEBASE_SERVER_URL
-
-        return users[username].get("serverUrl", config.ETEBASE_SERVER_URL)
+        """Resolve the account's endpoint, including credentials from older versions."""
+        user = self.content.get("users", {}).get(username, {})
+        server_url = user.get("serverUrl")
+        return config.ETEBASE_STARTUP_SERVER_URL if server_url is None else server_url
 
     def get_etebase(self, username):
         """Get stored Etebase session for a user."""
@@ -179,6 +183,20 @@ class Credentials:
             users[username] = {}
         users[username]["storedSession"] = stored_session
         users[username]["serverUrl"] = server_url
+        users[username]["reportGeneration"] = secrets.token_hex(16)
+
+    def report_generation(self, username):
+        value = self.content.get("users", {}).get(username, {}).get("reportGeneration")
+        if isinstance(value, str) and REPORT_GENERATION.fullmatch(value):
+            return value
+        return None
+
+    def initialize_report_generation(self, username):
+        """Give a legacy credential slot a durable reporting identity."""
+        if self.get_etebase(username) and self.report_generation(username) is None:
+            self.content["users"][username]["reportGeneration"] = secrets.token_hex(16)
+            self.save()
+        return self.report_generation(username)
 
     def get_password_hash(self, username):
         """Get the locally stored password hash for CalDAV auth."""
@@ -209,6 +227,16 @@ class Credentials:
         if username not in users:
             users[username] = {}
         users[username]["passwordSalt"] = salt_hex
+
+    def has_dedicated_dav_password(self, username):
+        """Recognize accounts that use a bridge-generated DAV password."""
+        return self.content.get("users", {}).get(username, {}).get("dedicatedDavPassword") is True
+
+    def set_dav_password(self, username, salt_hex, password_hash):
+        """Replace the local password verifier without retaining the old one."""
+        self.set_password_salt(username, salt_hex)
+        self.set_password_hash(username, password_hash)
+        self.content["users"][username]["dedicatedDavPassword"] = True
 
     def delete(self, username):
         """Remove a user's credentials."""

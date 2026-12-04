@@ -1,12 +1,15 @@
 """Per-account Etebase session coordination regressions."""
 
+import os
 import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from silentsuite_bridge import config, local_cache
+from silentsuite_bridge.local_cache.models import CollectionEntity
 from silentsuite_bridge.radicale import etesync_cache
-from silentsuite_bridge.radicale.creds import CREDENTIALS_LOCK
+from silentsuite_bridge.radicale.creds import CREDENTIALS_LOCK, Credentials
 
 
 def test_wedged_account_session_does_not_block_another_account(monkeypatch):
@@ -261,3 +264,50 @@ def test_fresh_session_waits_for_atomic_credential_mutation():
         opener.join(1)
 
     assert constructed.is_set()
+
+
+@pytest.mark.parametrize(
+    "server_b",
+    [
+        "http://server.example:8443/caldav",
+        "https://another.example:8443/caldav",
+        "https://server.example:9443/caldav",
+        "https://server.example:8443/other",
+    ],
+)
+def test_restore_requires_matching_server_even_with_same_session(
+    tmp_path, monkeypatch, server_b,
+):
+    path = tmp_path / "cache.sqlite"
+    creds_path = tmp_path / "creds.json"
+    monkeypatch.setattr(config, "DATABASE_FILE", str(path))
+    monkeypatch.setattr(local_cache.db.database_proxy, "obj", None)
+    account = MagicMock()
+    monkeypatch.setattr(local_cache, "Account", account)
+    col_mgr = account.restore.return_value.get_collection_manager.return_value
+    username = "same@example.com"
+    server_a = "https://server.example:8443/caldav"
+    creds = Credentials(str(creds_path))
+    creds.set_etebase(username, "stored-session", server_a)
+    creds.save()
+    os.utime(creds_path, (1, 1))
+    cache = etesync_cache.EteSyncCache(str(creds_path), str(path))
+    session, created = cache.etesync_for_user(username)
+    assert created
+    with local_cache.db.atomic_connection():
+        CollectionEntity.create(
+            local_user=session.user, uid="contacts-a", eb_col=b"a-envelope", dirty=True,
+        )
+
+    creds.set_etebase(username, "stored-session", server_a + "/")
+    creds.save()
+    os.utime(creds_path, (2, 2))
+    assert cache.etesync_for_user(username) == (session, False)
+
+    creds.set_etebase(username, "stored-session", server_b)
+    creds.save()
+    with pytest.raises(local_cache.CacheServerIdentityError, match="different server"):
+        cache.fresh_for_user(username)
+    with pytest.raises(local_cache.CacheServerIdentityError, match="different server"):
+        cache.etesync_for_user(username)
+    col_mgr.cache_load.assert_not_called()

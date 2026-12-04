@@ -2,6 +2,7 @@
 
 import { Lock, WifiOff, RefreshCw } from 'lucide-react'
 import Link from 'next/link'
+import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { usePathname } from 'next/navigation'
 import { useEffect, useState } from 'react'
@@ -61,12 +62,12 @@ export function ReadOnlyBanner() {
       </div>
       {/* The Android bundle has neither the subscription nor the export page. */}
       {!isAndroidBundle && <div className="flex shrink-0 items-center gap-3">
-        <Link
+        <DesktopBrowserLink
           href="/settings/subscription"
           className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3 py-1.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-amber-800 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 dark:bg-amber-400 dark:text-amber-950 dark:hover:bg-amber-300"
         >
           {PLAN_ACTION_LABELS[history]}
-        </Link>
+        </DesktopBrowserLink>
         <Link
           href="/settings/export"
           className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-[rgb(var(--muted))] transition-colors hover:bg-amber-500/20"

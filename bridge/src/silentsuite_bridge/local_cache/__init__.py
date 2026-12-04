@@ -27,6 +27,7 @@ from etebase import etebase_python as _etebase_sdk
 
 from .. import birthdays, config
 from ..privacy_logging import BoundedDiagnosticError, bounded_exception_class
+from ..sync_reports import SERVICE_FOR_TYPE
 from . import db, models
 
 logger = logging.getLogger("silentsuite-bridge.cache")
@@ -35,7 +36,12 @@ DAV_UNRESOLVED_RETRY_LIMIT = 8
 
 
 class DavUnresolvedItemsError(RuntimeError):
-    """A sync applied safe changes but retained unresolved DAV conflicts."""
+    """DAV reconciliation retained pending items."""
+
+    def __init__(self, message, *, unresolved=None, service=None):
+        super().__init__(message)
+        self.unresolved = unresolved
+        self.service = service
 
 
 def _unresolved_item_is_skipped(unresolved):
@@ -63,6 +69,31 @@ def _unresolved_item_is_skipped(unresolved):
 
 class DavCollectionPathError(ValueError):
     """A DAV collection path has more than one live owner."""
+
+
+class CacheServerIdentityError(ValueError):
+    """A retained cache cannot be used for the requested sign-in."""
+
+
+def cache_server_identity(server_url):
+    if server_url is None:
+        server_url = config.ETEBASE_SERVER_URL
+    return hashlib.sha256(server_url.rstrip("/").encode("utf-8")).hexdigest()
+
+
+def require_cache_server_identity(retained, requested, *, allow_legacy=False):
+    if retained == requested or (retained is None and allow_legacy):
+        return
+    if retained is None:
+        raise CacheServerIdentityError(
+            "The server for this local copy is unknown. Remove the account's local "
+            "data before signing in. Removing local data can discard unsynced changes."
+        )
+    raise CacheServerIdentityError(
+        "The local copy belongs to a different server. Sign in on that server, "
+        "or remove the account's local data before switching servers. "
+        "Removing local data can discard unsynced changes."
+    )
 
 
 def resolve_dav_collection_uid(username, segment):
@@ -234,9 +265,16 @@ def _ensure_cache_tables(database):
     _restrict_cache_database_files(getattr(database, "database", None))
 
 
+def _migrate_user_server_identity(database):
+    if "server_identity" not in {column.name for column in database.get_columns("user")}:
+        database.execute_sql('ALTER TABLE "user" ADD COLUMN server_identity VARCHAR(255)')
+
+
 def _migrate_cache_schema(database):
-    """Add DAV revision columns without changing the legacy db_version value."""
+    """Add cache columns without changing the legacy db_version value."""
     tables = set(database.get_tables())
+    if "user" in tables:
+        _migrate_user_server_identity(database)
     if "collectionentity" not in tables or "itementity" not in tables:
         return
 
@@ -353,45 +391,68 @@ def clear_cached_user(username, db_path=None):
         return _clear_cached_user_locked(username, db_path)
 
 
-def list_cached_users():
-    """Return usernames that still have rows in the local cache.
+def _cache_file_exists(path):
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return False
+    return True
 
-    Read-only: never creates the cache file, its tables or the global proxy,
-    and never reconnects a closed proxy (that would recreate a missing file).
-    """
+
+@contextmanager
+def _cache_reader():
+    """Read without creating tables or reconnecting a closed cache proxy."""
     with _cache_database_init_lock:
+        table = models.User._meta.table_name
         database = getattr(db.database_proxy, "obj", None)
         if database is not None and not database.is_closed():
             with db.atomic_connection():
-                if not database.table_exists(models.User._meta.table_name):
-                    return []
-                return sorted(
-                    user.username
-                    for user in models.User.select(models.User.username)
-                )
+                yield database.execute_sql if database.table_exists(table) else None
+            return
         path = database.database if database is not None else config.DATABASE_FILE
-        if not os.path.exists(path):
-            return []
+        if not _cache_file_exists(path):
+            yield None
+            return
         uri = pathlib.Path(os.path.abspath(path)).as_uri() + "?mode=ro"
         try:
             with _private_umask():
                 connection = sqlite3.connect(uri, timeout=5.0, uri=True)
         except sqlite3.OperationalError:
-            if not os.path.exists(path):
-                return []
-            raise
+            if _cache_file_exists(path):
+                raise
+            yield None
+            return
         try:
-            table = models.User._meta.table_name
-            if connection.execute(
+            exists = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                 (table,),
-            ).fetchone() is None:
-                return []
-            return sorted(
-                row[0] for row in connection.execute(f'SELECT username FROM "{table}"')
-            )
+            ).fetchone()
+            yield connection.execute if exists else None
         finally:
             connection.close()
+
+
+def list_cached_users():
+    """Return usernames that still have rows in the local cache."""
+    with _cache_reader() as execute:
+        if execute is None:
+            return []
+        table = models.User._meta.table_name
+        return sorted(row[0] for row in execute(f'SELECT username FROM "{table}"'))
+
+
+def cached_user_server_identity(username):
+    """Return (row exists, identity), including a missing legacy column as NULL."""
+    with _cache_reader() as execute:
+        if execute is None:
+            return False, None
+        table = models.User._meta.table_name
+        result = execute(f'SELECT * FROM "{table}" WHERE username=?', (username,))
+        row = result.fetchone()
+        if row is None:
+            return False, None
+        columns = [column[0] for column in result.description]
+        return True, row[columns.index("server_identity")] if "server_identity" in columns else None
 
 
 def clear_unconfigured_cached_users(configured_users, db_path=None):
@@ -544,6 +605,7 @@ class _DavStateBatch:
         self.last_revision = None
         self.reanchored = False
         self.tainted = False
+        self.item_changed = False
 
     def __enter__(self):
         return self
@@ -1015,7 +1077,7 @@ class Etebase:
                 raise SessionSuperseded("Account session was replaced")
             yield
 
-    def __init__(self, username, stored_session, remote_url=None, *, read_only=False):
+    def __init__(self, username, stored_session, remote_url=None, *, read_only=False, adopt_legacy=False):
         if remote_url is None:
             remote_url = config.ETEBASE_SERVER_URL
 
@@ -1023,27 +1085,63 @@ class Etebase:
         client = Client("silentsuite-bridge", remote_url)
         self.remote_url = remote_url
         self.stored_session = stored_session
+        self.server_identity = cache_server_identity(remote_url)
         self.etebase = Account.restore(client, stored_session, None)
         self.username = username
 
         if read_only:
-            database = getattr(db.database_proxy, "obj", None)
-            if database is None:
-                raise RuntimeError("Local cache is not initialized")
-            self._database = database
-            with db.atomic_connection():
-                self.user = models.User.get(username=self.username)
+            self._open_read_only_cache(adopt_legacy=adopt_legacy)
         else:
-            self._init_db(db_path)
+            self._init_db(db_path, adopt_legacy=adopt_legacy)
 
-    def _set_db(self, database):
+    def _open_read_only_cache(self, *, adopt_legacy):
+        database = getattr(db.database_proxy, "obj", None)
+        if database is None:
+            with _cache_database_init_lock:
+                if not _cache_file_exists(config.DATABASE_FILE):
+                    raise RuntimeError("Local cache is not initialized")
+                database, _ = _init_cache_database(config.DATABASE_FILE)
+        self._database = database
+        with db.atomic_connection():
+            # The row can predate the server_identity column.
+            user = models.User.select(pw.SQL("*")).where(
+                models.User.username == self.username
+            ).get()
+            if user.server_identity is not None or not adopt_legacy:
+                require_cache_server_identity(user.server_identity, self.server_identity)
+                self.user = user
+                return
+
+        # A configured legacy account can need a one-time metadata write even
+        # when its first consumer is a fresh DAV reader.
+        with _cache_database_init_lock, _private_umask(), db.atomic_connection():
+            _migrate_user_server_identity(database)
+            user = models.User.get(username=self.username)
+            self.user = self._bind_user_server(user, adopt_legacy=True)
+
+    def _bind_user_server(self, user, *, adopt_legacy):
+        if user.server_identity is None and adopt_legacy:
+            (
+                models.User.update(server_identity=self.server_identity)
+                .where((models.User.id == user.id) & models.User.server_identity.is_null())
+                .execute()
+            )
+            user = models.User.get_by_id(user.id)
+        require_cache_server_identity(user.server_identity, self.server_identity)
+        return user
+
+    def _set_db(self, database, *, adopt_legacy=False):
         self._database = database
         db.database_proxy.initialize(database)
 
         with _private_umask():
             with db.atomic_connection():
                 self._init_db_tables(database)
-                self.user, created = models.User.get_or_create(username=self.username)
+                user, _ = models.User.get_or_create(
+                    username=self.username,
+                    defaults={"server_identity": self.server_identity},
+                )
+                self.user = self._bind_user_server(user, adopt_legacy=adopt_legacy)
                 if hasattr(self, "etebase"):
                     unresolved = self._backfill_remote_uids()
                     if unresolved:
@@ -1054,11 +1152,11 @@ class Etebase:
         _restrict_cache_database_files(getattr(database, "database", None))
 
 
-    def _init_db(self, db_path):
+    def _init_db(self, db_path, *, adopt_legacy=False):
         _ensure_private_cache_dir(db_path)
         with _cache_database_init_lock:
             database, _ = _init_cache_database(db_path)
-            self._set_db(database)
+            self._set_db(database, adopt_legacy=adopt_legacy)
 
     def _init_db_tables(self, database, additional_tables=None):
         _create_and_migrate_base_tables(database)
@@ -1224,41 +1322,60 @@ class Etebase:
         """
         logger.info("=== Starting full sync cycle ===")
         failures = []
+        self.sync_report_stage = "collection_list"
+        self.sync_report_service = None
+        self.sync_report_progress = False
         # Collection uploads failing inside the list sync are deferred here.
         self._deferred_collection_failures = failures
         try:
             self.sync_collection_list()
         finally:
             self._deferred_collection_failures = None
+        self.sync_report_stage = "collection_sync"
+        services_by_uid = {}
         for collection in self.list():
+            service = SERVICE_FOR_TYPE.get(getattr(collection, "col_type", None))
+            services_by_uid[collection.uid] = service
             try:
                 self.sync_collection(collection.uid)
             except SessionSuperseded:
                 raise
             except Exception as exc:
                 _log_collection_failure("Collection sync", exc)
-                failures.append(exc)
+                failures.append((exc, "collection_sync", service))
         if failures:
             logger.warning(
                 "Sync cycle left %d collection operation(s) unsynchronized",
                 len(failures),
             )
-            raise next(
-                (failure for failure in failures if is_session_refused(failure)),
+            error, self.sync_report_stage, _ = next(
+                (failure for failure in failures if is_session_refused(failure[0])),
                 failures[0],
             )
+            services = {service for _, _, service in failures}
+            if len(services) == 1:
+                self.sync_report_service = services.pop()
+            raise error
+        self.sync_report_stage = "dav_reconcile"
         unresolved = list(
-            models.DavUnresolvedItem.select()
+            models.DavUnresolvedItem.select(models.DavUnresolvedItem, models.CollectionEntity)
             .join(models.CollectionEntity)
             .where(
                 (models.CollectionEntity.local_user == self.user)
                 & (models.CollectionEntity.deleted == False)  # noqa: E712
             )
         )
-        skipped = [row for row in unresolved if _unresolved_item_is_skipped(row)]
-        if len(skipped) < len(unresolved):
+        pending = [row for row in unresolved if not _unresolved_item_is_skipped(row)]
+        if pending:
             logger.warning("Sync completed with unresolved DAV conflicts")
-            raise DavUnresolvedItemsError("DAV synchronization is incomplete")
+            count = len(pending)
+            bucket = "one" if count == 1 else "two_to_five" if count <= 5 else "six_or_more"
+            services = {services_by_uid.get(row.collection.uid) for row in pending}
+            service = services.pop() if len(services) == 1 else None
+            raise DavUnresolvedItemsError(
+                "DAV synchronization is incomplete", unresolved=bucket, service=service,
+            )
+        skipped = unresolved
         if skipped:
             # Aggregate count only: no identifiers.
             logger.warning(
@@ -1434,8 +1551,10 @@ class Etebase:
                 original_dirty = collection.dirty
                 original_new = collection.new
                 original_deleted = collection.deleted
+                service = None
                 try:
                     col = col_mgr.cache_load(collection.eb_col)
+                    service = SERVICE_FOR_TYPE.get(col.collection_type)
 
                     if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
                         raise StorageException("linked collection cannot be uploaded by native sync")
@@ -1450,6 +1569,9 @@ class Etebase:
                     # The collection stays dirty and is retried next cycle.
                     _log_collection_failure("Collection upload", exc)
                     failures.append(exc)
+                    deferred = getattr(self, "_deferred_collection_failures", None)
+                    if deferred is not None:
+                        deferred.append((exc, "collection_list", service))
                     continue
                 with self._mutation_session_guard():
                     with db.database_proxy.atomic("IMMEDIATE"):
@@ -1473,11 +1595,8 @@ class Etebase:
                             .execute()
                         )
                         reanchor_dav_state(collection, previous_state_hash)
-        if failures:
-            deferred = getattr(self, "_deferred_collection_failures", None)
-            if deferred is None:
-                raise failures[0]
-            deferred.extend(failures)
+        if failures and getattr(self, "_deferred_collection_failures", None) is None:
+            raise failures[0]
 
     def sync_collection(self, uid):
         """Sync a single collection (push then pull)."""
@@ -1623,12 +1742,15 @@ class Etebase:
                     ).execute()
                 return "preserved"
 
+            created = cache_item.id is None
             old_state = (cache_item.uid, cache_item.remote_uid, cache_item.eb_item,
                          cache_item.new, cache_item.dirty, cache_item.deleted)
             cache_item.remote_uid = item.uid
             cache_item.eb_item = item_mgr.cache_save(item)
             cache_item.deleted = item.deleted
             cache_item.save()
+            if batch is not None and (created or old_state[-1] != cache_item.deleted):
+                batch.item_changed = True
 
             href_mapper = models.HrefMapper.get_or_none(
                 models.HrefMapper.content == cache_item
@@ -2095,6 +2217,8 @@ class Etebase:
                             .where(models.CollectionEntity.id == cache_col.id)
                             .execute()
                         )
+                if items_data and batch.item_changed:
+                    self.sync_report_progress = True
                 if items_data:
                     # Aggregate counts only: no hrefs, identifiers or content.
                     logger.info(
@@ -2410,10 +2534,10 @@ class Collection:
 
     @property
     def read_only(self):
-        # Shared read-only access, or an active Birthdays calendar: its events are
-        # generated from contacts, so DAV clients must not write it. The marker is read
-        # from the collection content kept by the existing with-content cache envelope.
-        return self.col.access_level == CollectionAccessLevel.ReadOnly or birthdays.is_managed_collection(self.col)
+        # Shared read-only access, or a Birthdays calendar (active or retired): it is a
+        # read-only view of contact birthdays, so DAV clients must not write it. The marker
+        # is read from the collection content kept by the existing with-content cache envelope.
+        return self.col.access_level == CollectionAccessLevel.ReadOnly or birthdays.is_birthdays_collection(self.col)
 
     @property
     def is_admin(self):

@@ -4,6 +4,14 @@ import copy
 import html
 import io
 import json
+import os
+import re
+import stat
+import threading
+import time
+import urllib.error
+from collections import OrderedDict
+from contextlib import contextmanager, nullcontext
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,11 +21,14 @@ from unittest.mock import MagicMock
 import pytest
 
 import silentsuite_bridge.web as web_module
-from silentsuite_bridge import config, privacy_logging, tray
+from silentsuite_bridge import accounts, config, privacy_logging, sync_reports, tray
 from silentsuite_bridge.privacy_logging import bounded_exception_class
+from silentsuite_bridge.local_cache import models
+from silentsuite_bridge.radicale import storage
 from silentsuite_bridge.radicale.creds import Credentials
 from silentsuite_bridge.web import Web, _dashboard_csrf_token, update_status
 from silentsuite_bridge.web import report
+from tests.test_collection_sync_isolation import BROKEN, HEALTHY, _World
 from tests.test_web_dashboard import _stamped_environ
 
 NODE = shutil.which("node")
@@ -61,6 +72,11 @@ class SpyTransport:
 def report_state(monkeypatch, tmp_path):
     """Isolate bridge status, credentials and the relay transport per test."""
     monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    monkeypatch.setattr(web_module, "_report_failures", {})
+    monkeypatch.setattr(web_module, "_report_clear_controls", OrderedDict())
+    monkeypatch.setattr(web_module, "_report_forms", OrderedDict())
+    monkeypatch.setattr(web_module, "_sync_requests", {})
+    monkeypatch.setattr(storage, "_sync_threads", {})
     saved = copy.deepcopy(web_module._bridge_status)
     web_module._bridge_status.clear()
     web_module._bridge_status.update({
@@ -615,6 +631,602 @@ def test_report_page_script_parses(tmp_path):
     path.write_text(script, encoding="utf-8")
     check = subprocess.run([NODE, "--check", str(path)], capture_output=True, text=True, timeout=60)
     assert check.returncode == 0, check.stderr
+
+
+def _json_var(page, name):
+    marker = f"var {name} = "
+    return json.JSONDecoder().raw_decode(page, page.index(marker) + len(marker))[0]
+
+
+def _dashboard_failure():
+    status, _, page = _get("/.web/")
+    assert status == 200
+    return re.search(rb'/\.web/report\?failure=([A-Za-z0-9_-]+)', page).group(1).decode()
+
+
+def _open_failure(marker):
+    status, _, body = _get("/.web/report", _stamped_environ(QUERY_STRING=f"failure={marker}"))
+    assert status == 200
+    page = body.decode()
+    return _json_var(page, "SELECTION"), _json_var(page, "context"), page
+
+
+def _guidance_request(selection, **overrides):
+    options = dict(selection=selection, description="", include_sync_context=True)
+    options.update(overrides)
+    return _request(**options)
+
+
+def _observe_worker(username, *, deadline=None, after_generation=None):
+    thread = storage.SyncThread(username, daemon=True)
+    generation = thread.force_sync(deadline=deadline, after_generation=after_generation)
+    thread.start()
+    try:
+        assert thread.wait_for_generation(generation, timeout=5)
+        return thread.generation_status(generation)
+    finally:
+        thread.stop()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def _bind_test_session(monkeypatch, username, service):
+    service._report_generation = Credentials().report_generation(username)
+    monkeypatch.setattr(storage, "etesync_for_user", lambda user: nullcontext((service, False)))
+
+
+@pytest.mark.parametrize("progress", [False, True])
+def test_actual_dav_reconciliation_failure_from_worker_to_report(
+    tmp_path, monkeypatch, report_state, progress,
+):
+    world = _World(tmp_path)
+    username = world.user.username
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    _store_accounts((username, PRIVATE_SERVER), (PRIVATE_USER, report.HOSTED_SERVER_URL))
+    _bind_test_session(monkeypatch, username, world.service)
+    pending = models.DavUnresolvedItem.create(
+        collection=world.rows[BROKEN],
+        remote_uid="private-unresolved-id",
+        eb_item=b"private-cache-envelope",
+        deleted=False,
+    )
+    real_retry = world.service._retry_unresolved_items
+    monkeypatch.setattr(world.service, "_retry_unresolved_items", lambda *_: None)
+    if progress:
+        world.queue_remote_event(HEALTHY, "private-event-id", "private-cursor")
+
+    first = _observe_worker(username)
+    assert first["error_code"] == "DavUnresolvedItemsError"
+    marker = _dashboard_failure()
+    selection, context, page = _open_failure(marker)
+    failure = {
+        "kind": "failed", "hours_ago": 0, "stage": "dav_reconcile",
+        "reason": "unresolved_dav_items", "service": "calendar", "duration": "under_10s",
+        "unresolved": "one",
+    }
+    if progress:
+        failure["progress"] = "confirmed"
+    assert context == {"version": 1, "failure": failure, "history": [failure]}
+    assert 'value="Bridge sync failed"' in page
+    assert "Description (optional" in page
+
+    # A new worker can recover; only the new report launch loses the old selection.
+    pending.delete_instance()
+    monkeypatch.setattr(world.service, "_retry_unresolved_items", real_retry)
+    assert _observe_worker(username)["state"] == "succeeded"
+    assert _open_failure(marker)[:2] == (None, None)
+    _, _, dashboard = _get("/.web/")
+    assert b"Report recent failure" in dashboard
+    recovered_marker = _dashboard_failure()
+    assert recovered_marker != marker
+    recent_selection, recent, recent_page = _open_failure(recovered_marker)
+    assert recent["failure"] == failure
+    assert recent["history"][0] == failure
+    assert recent["history"][-1] == {
+        "kind": "recovered", "hours_ago": 0, "stage": "dav_reconcile",
+        "service": "calendar", "duration": "under_10s",
+    }
+    assert _post("/.web/api/report", _guidance_request(recent_selection))[0] == 200
+    assert json.loads(report_state.spy.calls[-1]["data"])["sync_context"] == recent
+    status, _, _ = _post("/.web/api/report", _guidance_request(selection))
+    assert status == 200
+    sent = json.loads(report_state.spy.calls[-1]["data"])
+    assert sent["description"] == report.NO_DESCRIPTION
+    assert sent["sync_context"] == context
+
+    # Both terminals are restart-safe and belong to this credential slot alone.
+    owner = sync_reports.capture(username)
+    path = Path(sync_reports._path(Credentials(), owner.generation))
+    stored = path.read_text()
+    assert len(json.loads(stored)["rows"]) == 2
+    assert json.loads(stored)["rows"][-1]["kind"] == "recovered"
+    assert json.loads(stored)["rows"][-1]["service"] == "calendar"
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    for private in (username, PRIVATE_USER, PRIVATE_SERVER, owner.generation, "private-event-id",
+                    "private-unresolved-id", "private-cursor", "private-cache-envelope"):
+        assert private not in page
+        assert private not in recent_page
+        assert private not in stored
+        assert private not in report_state.spy.calls[-1]["data"].decode()
+
+    # After restart a fresh marker comes from the same retained pair.
+    web_module.forget_account_status(username)
+    assert _open_failure(recovered_marker)[:2] == (None, None)
+    restored_marker = _dashboard_failure()
+    _, restored, _ = _open_failure(restored_marker)
+    assert restored == recent
+
+    # Clear remains reachable after recovery. It revokes already frozen reports.
+    _, _, dashboard = _get("/.web/")
+    control = re.search(rb'data-report-clear="([^"]+)"', dashboard).group(1).decode()
+    assert _post("/.web/api/report/clear", {"selection": control}, csrf_token="invalid")[0] == 403
+    assert _post("/.web/api/report/clear", {"selection": control})[0] == 200
+    assert _post("/.web/api/report", _guidance_request(selection))[0] == 409
+    assert _post("/.web/api/report/context", {"selection": selection})[0] == 409
+    assert _post("/.web/api/report", _guidance_request(recent_selection))[0] == 409
+    assert _open_failure(restored_marker)[:2] == (None, None)
+    assert b"Report recent failure" not in _get("/.web/")[2]
+    sync_reports.record(username, owner, time.time(), failure | {"hours_ago": 0})
+    assert json.loads(path.read_text())["rows"] == []
+
+
+@pytest.mark.parametrize("boundary", ["session", "collection_list", "collection_sync"])
+def test_worker_observes_failure_stage_without_inspecting_message(
+    tmp_path, monkeypatch, boundary,
+):
+    world = _World(tmp_path)
+    username = world.user.username
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    _store_accounts((username, PRIVATE_SERVER))
+    detail = "https://private-host.test/item/secret?token=private"
+    if boundary == "session":
+        from etebase import etebase_python
+
+        @contextmanager
+        def refused(_user):
+            raise etebase_python.Error("Unauthorized")
+            yield
+
+        monkeypatch.setattr(storage, "etesync_for_user", refused)
+    else:
+        _bind_test_session(monkeypatch, username, world.service)
+        method = "sync_collection_list" if boundary == "collection_list" else "sync_collection"
+        monkeypatch.setattr(world.service, method, MagicMock(side_effect=RuntimeError(detail)))
+    _observe_worker(username)
+    _, context, page = _open_failure(_dashboard_failure())
+    assert context["failure"]["stage"] == boundary
+    assert context["failure"]["reason"] == ("reauth_required" if boundary == "session" else "other")
+    assert context["failure"].get("service") == ("calendar" if boundary == "collection_sync" else None)
+    assert detail not in page
+
+
+@pytest.mark.parametrize("late_refusal", [False, True])
+def test_manual_dashboard_timeout_preserves_request_and_surfaces_verified_refusal(
+    monkeypatch, report_state, late_refusal,
+):
+    from etebase import etebase_python
+
+    _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    monkeypatch.setattr(web_module, "_sync_request_timeout", 0.75)
+    service = MagicMock()
+    service.list.return_value = []
+    _bind_test_session(monkeypatch, PRIVATE_EMAIL, service)
+    worker = storage.start_sync_thread(PRIVATE_EMAIL)
+    entered, finish, refusal_published = threading.Event(), threading.Event(), threading.Event()
+    real_update = storage.update_status
+
+    def observe_status(state, **details):
+        real_update(state, **details)
+        if details.get("error") == web_module.REAUTH_REQUIRED:
+            refusal_published.set()
+
+    monkeypatch.setattr(storage, "update_status", observe_status)
+
+    def delayed_failure():
+        entered.set()
+        assert finish.wait(5)
+        if late_refusal:
+            raise etebase_python.Error("Unauthorized")
+        raise RuntimeError("late private failure")
+
+    try:
+        initial = worker.force_sync()
+        assert worker.wait_for_generation(initial, timeout=5)
+        service.sync.side_effect = delayed_failure
+        status, _, raw = _post("/.web/api/sync", {})
+        assert status == 202
+        request = json.loads(raw)
+        request_id = request["request_id"]
+        assert entered.wait(5)
+        threading.Event().wait(max(0, request["deadline"] - time.time()) + 0.01)
+        _, _, raw = _get(f"/.web/api/sync/{request_id}")
+        request_before_refusal = json.loads(raw)
+        assert request_before_refusal["state"] == "timed_out"
+        marker = _dashboard_failure()
+        selection, frozen, _ = _open_failure(marker)
+        assert frozen["failure"]["stage"] == "dashboard_wait"
+        assert frozen["failure"]["reason"] == "timeout"
+        assert frozen["failure"]["duration"] == "under_10s"
+
+        finish.set()
+        if late_refusal:
+            assert refusal_published.wait(5)
+            request_target, = web_module._sync_requests[request_id]["targets"]
+            assert worker.generation_status(request_target["generation"])["error_code"] == "SyncTimeout"
+            assert web_module.REAUTH_REQUIRED_TEXT.encode() in _get("/.web/")[2]
+            refusal_marker = _dashboard_failure()
+            assert refusal_marker != marker
+            assert _open_failure(marker)[:2] == (None, None)
+            refusal_selection, observed, _ = _open_failure(refusal_marker)
+            assert observed["failure"]["reason"] == "reauth_required"
+            assert observed["failure"]["stage"] == "collection_sync"
+            assert [row["reason"] for row in observed["history"]] == ["timeout", "reauth_required"]
+            assert _post("/.web/api/report", _guidance_request(refusal_selection))[0] == 200
+            assert json.loads(report_state.spy.calls[-1]["data"])["sync_context"] == observed
+        else:
+            worker.stop()
+            worker.join(timeout=5)
+            assert _dashboard_failure() == marker
+        assert _post("/.web/api/report", _guidance_request(selection))[0] == 200
+        assert json.loads(report_state.spy.calls[-1]["data"])["sync_context"] == frozen
+        _, _, raw = _get(f"/.web/api/sync/{request_id}")
+        assert json.loads(raw) == request_before_refusal
+        web_module._prune_sync_requests(time.time() + web_module._sync_request_terminal_ttl)
+        assert _get(f"/.web/api/sync/{request_id}")[0] == 404
+    finally:
+        finish.set()
+        storage.stop_sync_thread(PRIVATE_EMAIL)
+
+
+def test_older_inflight_success_does_not_replace_a_queued_timeout(monkeypatch):
+    _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    worker = storage.SyncThread(PRIVATE_EMAIL, daemon=True)
+    service = MagicMock()
+    service.list.return_value = []
+    _bind_test_session(monkeypatch, PRIVATE_EMAIL, service)
+    entered, finish = threading.Event(), threading.Event()
+
+    def inflight_success():
+        entered.set()
+        assert finish.wait(5)
+
+    service.sync.side_effect = inflight_success
+    older = worker.force_sync()
+    worker.start()
+    try:
+        assert entered.wait(5)
+        successor = worker.force_sync(deadline=time.time(), after_generation=older)
+        assert worker.generation_status(successor)["state"] == "timed_out"
+        marker = _dashboard_failure()
+        finish.set()
+        assert worker.wait_for_generation(older, timeout=5)
+        assert worker.generation_status(older)["state"] == "succeeded"
+        assert _dashboard_failure() == marker
+        _, context, _ = _open_failure(marker)
+        assert context["history"] == [context["failure"]]
+    finally:
+        finish.set()
+        worker.stop()
+        worker.join(timeout=5)
+
+
+def test_pending_timeout_reauthentication_and_legacy_generation(monkeypatch):
+    creds = Credentials()
+    creds.content["users"][PRIVATE_EMAIL] = {"storedSession": "synthetic-old"}
+    creds.save()
+    assert Credentials().report_generation(PRIVATE_EMAIL) is None
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    worker = storage.SyncThread(PRIVATE_EMAIL)
+    generation = worker.force_sync(deadline=time.time() - 0.01)
+    assert worker.generation_status(generation)["state"] == "timed_out"
+    before = Credentials().report_generation(PRIVATE_EMAIL)
+    assert before
+    mark = _dashboard_failure()
+    selection, context, _ = _open_failure(mark)
+    assert "duration" not in context["failure"]
+
+    accounts.store_authenticated_account(PRIVATE_EMAIL, "synthetic-old")
+    assert Credentials().report_generation(PRIVATE_EMAIL) != before
+    assert _open_failure(mark)[:2] == (None, None)
+    assert _post("/.web/api/report", _guidance_request(selection))[0] == 409
+    accounts.logout_account(PRIVATE_EMAIL)
+    accounts.store_authenticated_account(PRIVATE_EMAIL, "synthetic-old")
+    assert Credentials().report_generation(PRIVATE_EMAIL) != before
+    assert _open_failure(mark)[:2] == (None, None)
+    _get("/.web/")
+    assert not Path(sync_reports._path(Credentials(), before)).exists()
+
+
+def test_stale_card_never_selects_another_failure_and_legacy_rejection_needs_opt_out(
+    monkeypatch, report_state,
+):
+    _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    worker = storage.SyncThread(PRIVATE_EMAIL)
+    first = worker.force_sync(deadline=time.time() - 0.01)
+    assert worker.generation_status(first)["state"] == "timed_out"
+    old_marker = _dashboard_failure()
+    worker._begin_generation()
+    worker._complete_generation(first, "failed", time.time(), "SyncTimeout")
+    second = worker.force_sync(deadline=time.time() - 0.01)
+    assert worker.generation_status(second)["state"] == "timed_out"
+    assert _open_failure(old_marker)[:2] == (None, None)
+
+    selection, context, _ = _open_failure(_dashboard_failure())
+    report_state.spy.response = FakeResponse(status=400, content=b'{"ok":false,"error":"invalid"}')
+    status, _, response = _post("/.web/api/report", _guidance_request(selection))
+    assert status == 400
+    assert json.loads(response)["outcome"] == "unsupported_sync_context"
+    assert len(report_state.spy.calls) == 1
+    assert json.loads(report_state.spy.calls[0]["data"])["sync_context"] == context
+    assert _post("/.web/api/report/context", {"selection": selection})[0] == 200
+    report_state.spy.response = FakeResponse()
+    assert _post("/.web/api/report", _guidance_request(selection, include_sync_context=False))[0] == 200
+    legacy = json.loads(report_state.spy.calls[-1]["data"])
+    assert "sync_context" not in legacy
+    assert legacy["description"] == report.NO_DESCRIPTION
+
+
+@pytest.mark.parametrize("code, response, expected", [
+    (400, b'{"ok":false,"error":"invalid"}', report.OUTCOME_UNSUPPORTED_SYNC_CONTEXT),
+    (400, b'{"ok":false,"error":"different"}', report.OUTCOME_FAILED),
+    (400, b'invalid', report.OUTCOME_UNKNOWN),
+    (502, b'{"ok":false,"error":"invalid"}', report.OUTCOME_FAILED),
+])
+def test_real_urllib_http_error_classification(monkeypatch, code, response, expected):
+    calls = []
+
+    def fail(request, timeout):
+        calls.append(request)
+        raise urllib.error.HTTPError(request.full_url, code, "test", {}, io.BytesIO(response))
+
+    monkeypatch.setattr(report.urllib.request, "build_opener", lambda *_: SimpleNamespace(open=fail))
+    assert report.send_report(b"{}", has_sync_context=True) == expected
+    assert len(calls) == 1
+
+
+def test_coalesced_failure_requires_recovery_started_after_latest_failure():
+    _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
+    owner = sync_reports.capture(PRIVATE_EMAIL)
+    earlier = int(time.time() // 3600) * 3600 - 3600
+    failure = {"kind": "failed", "stage": "dashboard_wait", "reason": "timeout"}
+    recovery = {"kind": "recovered", "stage": "dav_reconcile"}
+    sync_reports.record(PRIVATE_EMAIL, owner, earlier + 1, failure)
+    sync_reports.record(PRIVATE_EMAIL, owner, earlier + 3, failure)
+    sync_reports.record(
+        PRIVATE_EMAIL, owner, earlier + 4, recovery, recovered_start=earlier + 2,
+    )
+
+    path = Path(sync_reports._path(Credentials(), owner.generation))
+    assert json.loads(path.read_text())["rows"] == [{"at": earlier + 3, **failure, "count": 2}]
+
+    sync_reports.record(
+        PRIVATE_EMAIL, owner, earlier + 6, recovery, recovered_start=earlier + 5,
+    )
+    assert json.loads(path.read_text())["rows"][-1] == {"at": earlier + 6, **recovery}
+
+
+def test_retention_and_history_corruption_leave_ordinary_report_available(monkeypatch):
+    _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    owner = sync_reports.capture(PRIVATE_EMAIL)
+    fields = {"kind": "failed", "stage": "session", "reason": "other"}
+    now = time.time()
+    path = Path(sync_reports._path(Credentials(), owner.generation))
+    for hour in reversed(range(34)):
+        sync_reports.record(PRIVATE_EMAIL, owner, now - 3600 * hour, fields)
+    assert len(json.loads(path.read_text())["rows"]) == 32
+    record = json.loads(path.read_text())
+    record["rows"][0]["at"] = now - sync_reports.RETENTION - 1
+    record["rows"][1]["at"] = now + 3600
+    record["rows"][2]["password"] = "private-marker"
+    path.write_text(json.dumps(record))
+    _get("/.web/")
+    assert len(json.loads(path.read_text())["rows"]) == 29
+
+    worker = storage.SyncThread(PRIVATE_EMAIL)
+    generation = worker.force_sync(deadline=time.time() - 0.01)
+    assert worker.generation_status(generation)["state"] == "timed_out"
+    marker = _dashboard_failure()
+    selection, context, _ = _open_failure(marker)
+    assert len(context["history"]) <= 32
+    path.write_text("invalid local data")
+    assert _open_failure(marker)[:2] == (None, None)
+    assert _post("/.web/api/report/context", {"selection": selection})[0] == 409
+    assert _post("/.web/api/report", _request())[0] == 200
+
+
+def test_clear_and_logout_revoke_in_flight_sync_evidence(monkeypatch, tmp_path):
+    _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    worker = storage.SyncThread(PRIVATE_EMAIL, daemon=True)
+    storage._sync_threads[PRIVATE_EMAIL] = worker
+    service = MagicMock()
+    _bind_test_session(monkeypatch, PRIVATE_EMAIL, service)
+    owner = sync_reports.capture(PRIVATE_EMAIL)
+    old = {"kind": "failed", "stage": "session", "reason": "other"}
+    sync_reports.record(PRIVATE_EMAIL, owner, time.time(), old)
+    _, _, dashboard = _get("/.web/")
+    control = re.search(rb'data-report-clear="([^"]+)"', dashboard).group(1).decode()
+    entered, finish = threading.Event(), threading.Event()
+
+    def inflight_failure():
+        entered.set()
+        assert finish.wait(5)
+        raise RuntimeError("late private failure")
+
+    service.sync.side_effect = inflight_failure
+    generation = worker.force_sync()
+    worker.start()
+    try:
+        assert entered.wait(5)
+        assert _post("/.web/api/report/clear", {"selection": control})[0] == 200
+        finish.set()
+        assert worker.wait_for_generation(generation, timeout=5)
+        worker.generation_status(generation)
+        path = Path(sync_reports._path(Credentials(), owner.generation))
+        assert not json.loads(path.read_text())["rows"]
+        assert b'Report this failure' in _get("/.web/")[2]
+        assert b'/.web/report?failure=' not in _get("/.web/")[2]
+
+        # A new attempt after clear may report. Logout during the following
+        # operation may never publish into a later credential slot.
+        entered.clear()
+        finish.clear()
+        successor = worker.force_sync()
+        assert entered.wait(5)
+        accounts.logout_account(PRIVATE_EMAIL)
+        accounts.store_authenticated_account(PRIVATE_EMAIL, "synthetic-new", PRIVATE_SERVER)
+        finish.set()
+        assert worker.wait_for_generation(successor, timeout=5)
+        worker.generation_status(successor)
+        assert b'/.web/report?failure=' not in _get("/.web/")[2]
+        new_owner = sync_reports.capture(PRIVATE_EMAIL)
+        assert new_owner.generation != owner.generation
+        assert not Path(sync_reports._path(Credentials(), new_owner.generation)).exists()
+    finally:
+        finish.set()
+        worker.stop()
+        worker.join(timeout=5)
+
+
+def test_failed_history_write_keeps_the_worker_and_report_available(monkeypatch):
+    _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    service = MagicMock()
+    service.sync.side_effect = RuntimeError("private error details")
+    _bind_test_session(monkeypatch, PRIVATE_EMAIL, service)
+    monkeypatch.setattr(sync_reports, "_write", MagicMock(side_effect=OSError("test")))
+    assert _observe_worker(PRIVATE_EMAIL)["state"] == "failed"
+    _, context, _ = _open_failure(_dashboard_failure())
+    assert context["failure"]["reason"] == "other"
+    assert "history" not in context
+    assert _post("/.web/api/report", _request())[0] == 200
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to exercise the report page script")
+def test_contextual_browser_preview_copy_email_consent_and_retry(tmp_path, monkeypatch):
+    _store_accounts((PRIVATE_EMAIL, PRIVATE_SERVER))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda *_: None)
+    worker = storage.SyncThread(PRIVATE_EMAIL)
+    generation = worker.force_sync(deadline=time.time() - 0.01)
+    assert worker.generation_status(generation)["state"] == "timed_out"
+    _, context, page = _open_failure(_dashboard_failure())
+    assert html.escape(report.preview_text(context)) in page
+    start = page.index("<script>") + len("<script>")
+    script = page[start:page.index("</script>", start)]
+    setup = r"""
+const assert = require('node:assert/strict');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const callbacks = {};
+const elements = {};
+for (const name of ['reportSend', 'reportCopy', 'reportEmail', 'reportForm', 'reportThanks',
+                    'reportMessage', 'reportSize', 'reportDescription', 'reportSummary',
+                    'reportContact', 'kindProblem', 'kindFeature', 'includeDiagnostics',
+                    'includeSyncContext', 'diagnosticsPreview', 'syncContextFields',
+                    'syncContextPreview', 'clearSyncContext']) {
+    elements[name] = {
+        value: '', checked: false, disabled: false, textContent: '',
+        addEventListener(event, fn) { callbacks[name + event] = fn; },
+        querySelector() { return {}; },
+        classList: {toggle() {}, add() {}, remove() {}},
+    };
+}
+elements.reportSummary.value = 'Bridge sync failed';
+elements.includeSyncContext.checked = true;
+elements.includeDiagnostics.checked = true;
+elements.kindProblem.checked = true;
+global.document = {getElementById: name => elements[name]};
+global.window = {isSecureContext: true, location: {}, addEventListener() {}};
+let copied = [];
+Object.defineProperty(global, 'navigator', {value: {clipboard: {writeText: async text => {copied.push(text);}}}});
+global.BroadcastChannel = undefined;
+let sent = [];
+let response = {status: 400, outcome: 'unsupported_sync_context'};
+let active = true;
+global.fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    assert.ok(options.headers['X-SilentSuite-CSRF']);
+    assert.ok(body.selection);
+    if (url === '/.web/api/report/context') return {status: active ? 200 : 409, ok: active};
+    assert.equal(url, '/.web/api/report');
+    sent.push(body);
+    return {status: response.status, json: async () => ({outcome: response.outcome})};
+};
+"""
+    actions = r"""
+(async () => {
+    const attachment = '--- Sync context ---\n' + expected;
+    callbacks.reportCopyclick();
+    await tick();
+    assert.ok(copied[0].includes(attachment));
+    assert.ok(copied[0].includes('(No description provided)'));
+    callbacks.reportEmailclick();
+    await tick();
+    const mail = new URLSearchParams(window.location.href.split('?')[1]).get('body');
+    assert.equal(mail, copied[0]);
+
+    // Definite validation rejection leaves the original attachment available.
+    callbacks.reportSendclick();
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].include_sync_context, true);
+    assert.ok(elements.reportSend.disabled);
+    callbacks.reportSendclick();
+    await tick();
+    assert.equal(sent.length, 1);
+    callbacks.reportCopyclick();
+    await tick();
+    assert.equal(copied[1], copied[0]);
+
+    elements.includeSyncContext.checked = false;
+    callbacks.includeSyncContextchange();
+    assert.equal(elements.reportSend.disabled, false);
+    callbacks.reportCopyclick();
+    await tick();
+    assert.ok(!copied[2].includes('--- Sync context ---'));
+    assert.ok(copied[2].includes('(No description provided)'));
+    response = {status: 502, outcome: 'unknown'};
+    callbacks.reportSendclick();
+    await tick();
+    callbacks.reportSendclick();
+    await tick();
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].include_sync_context, false);
+    assert.equal(sent[1].description, '(No description provided)');
+
+    elements.includeSyncContext.checked = true;
+    elements.kindFeature.checked = true;
+    callbacks.kindFeaturechange();
+    assert.equal(elements.includeSyncContext.checked, false);
+    elements.kindFeature.checked = false;
+    callbacks.kindProblemchange();
+    assert.equal(elements.includeSyncContext.checked, false);
+
+    elements.includeSyncContext.checked = true;
+    active = false;
+    callbacks.reportCopyclick();
+    await tick();
+    assert.equal(copied.length, 3);
+    assert.equal(elements.includeSyncContext.checked, false);
+    elements.reportDescription.value = 'é'.repeat(17000);
+    callbacks.reportForminput();
+    assert.ok(elements.reportSize.textContent.includes('too large'));
+    callbacks.reportCopyclick();
+    await tick();
+    assert.ok(copied[3].includes(elements.reportDescription.value));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    source = tmp_path / "report-actions.js"
+    source.write_text(
+        f"const expected = {json.dumps(report.preview_text(context))};\n" + setup + script + actions,
+        encoding="utf-8",
+    )
+    result = subprocess.run([NODE, str(source)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
 
 
 # ---------------------------------------------------------------------------

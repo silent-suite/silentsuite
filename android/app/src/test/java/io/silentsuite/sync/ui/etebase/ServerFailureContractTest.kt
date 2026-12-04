@@ -80,7 +80,7 @@ class ServerFailureContractTest {
         val afterLeave = other.substringAfter("membersManager.leave()").substringBefore("} catch (e: Exception) {")
         val syncRequest = afterLeave.substringAfter("try {\n").substringBefore("\n                            true\n")
         assertTrue("a failed sync request after the server leave has its own catch", syncRequest.trimStart()
-            .startsWith("requestSync(applicationContext, model.value!!.account)") &&
+            .startsWith("requestSync(applicationContext, model.value!!.account, userInitiated = false)") &&
             syncRequest.contains("} catch (e: RuntimeException) {") &&
             syncRequest.contains("if (e is CancellationException) throw e"))
         assertFalse("a failed sync request after the leave says nothing of a failed leave",

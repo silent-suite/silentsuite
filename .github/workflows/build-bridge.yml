@@ -62,19 +62,17 @@ jobs:
           # Linux x86_64 (native)
           - runner: ubuntu-22.04
             os-label: linux-x86_64
+            rust-toolchain: "1.96.0"
             etebase-version: "0.32.0"
             asset-name: silentsuite-bridge-linux-x86_64
             exe-suffix: ""
-            qemu: false
 
-          # Linux arm64 via QEMU
-          - runner: ubuntu-22.04
+          # Build in the pinned ARM container on native hardware.
+          - runner: ubuntu-22.04-arm
             os-label: linux-arm64
             etebase-version: "0.32.0"
             asset-name: silentsuite-bridge-linux-arm64
             exe-suffix: ""
-            qemu: true
-            qemu-arch: aarch64
 
           # macOS x86_64 (Intel)
           # PyPI etebase 0.32.0 and current cryptography have no macOS x86_64
@@ -85,7 +83,6 @@ jobs:
             etebase-version: "0.32.0"
             asset-name: silentsuite-bridge-macos-x86_64
             exe-suffix: ""
-            qemu: false
             rust-toolchain: "1.96.0"
 
           # macOS arm64 (Apple Silicon)
@@ -94,7 +91,6 @@ jobs:
             etebase-version: "0.32.0"
             asset-name: silentsuite-bridge-macos-arm64
             exe-suffix: ""
-            qemu: false
 
           # Windows x86_64
           - runner: windows-latest
@@ -102,7 +98,6 @@ jobs:
             etebase-version: "0.32.0"
             asset-name: silentsuite-bridge-windows-x86_64.exe
             exe-suffix: ".exe"
-            qemu: false
 
     steps:
       # -----------------------------------------------------------------------
@@ -118,31 +113,17 @@ jobs:
           persist-credentials: false
 
       # -----------------------------------------------------------------------
-      # 2. Set up QEMU (arm64 Linux only)
-      # -----------------------------------------------------------------------
-      # The binfmt image is pinned by digest (the action defaults to :latest).
-      # The Actions image cache is off so every run pulls exactly that digest.
-      - name: Set up QEMU
-        if: matrix.qemu
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
-        with:
-          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-          platforms: ${{ matrix.qemu-arch }}
-          cache-image: false
-
-      # -----------------------------------------------------------------------
       # 3. Python 3.12
       # -----------------------------------------------------------------------
       - name: Set up Python 3.12
-        if: "!matrix.qemu"
+        if: matrix.os-label != 'linux-arm64'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
 
       # -----------------------------------------------------------------------
-      # 4. Rust (macOS x86_64 only, to build etebase and cryptography from sdists)
+      # 4. Rust for native lanes that build SDK wheels from source
       # -----------------------------------------------------------------------
-      # Every other lane installs the etebase and cryptography wheels from the lock.
       - name: Install Rust toolchain
         if: matrix.rust-toolchain
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
@@ -153,7 +134,7 @@ jobs:
       # 5. Install bridge + PyInstaller (native builds)
       # -----------------------------------------------------------------------
       - name: Install dependencies (native)
-        if: "!matrix.qemu"
+        if: matrix.os-label != 'linux-arm64'
         working-directory: bridge
         shell: bash
         run: |
@@ -163,7 +144,9 @@ jobs:
           # backend come from the hash-locked requirements-lock.txt, which covers
           # every platform this matrix builds. Nothing is resolved from a range.
           python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-lock.txt
-          if [[ "${{ matrix.os-label }}" == "macos-x86_64" ]]; then
+          if [[ "${{ matrix.os-label }}" == "linux-x86_64" ]]; then
+            bash scripts/build_linux_etebase.sh
+          elif [[ "${{ matrix.os-label }}" == "macos-x86_64" ]]; then
             # The lock leaves PyPI etebase out on this platform. Its hash-pinned
             # sdist is built into a wheel in a throwaway virtualenv holding only
             # its hash-locked build tool (maturin), so no isolated build
@@ -224,7 +207,7 @@ jobs:
       # 6. Run PyInstaller (native builds)
       # -----------------------------------------------------------------------
       - name: Build binary (native)
-        if: "!matrix.qemu"
+        if: matrix.os-label != 'linux-arm64'
         working-directory: bridge
         shell: bash
         run: |
@@ -236,7 +219,7 @@ jobs:
       # 7. Smoke test (native builds)
       # -----------------------------------------------------------------------
       - name: Smoke test (native)
-        if: "!matrix.qemu"
+        if: matrix.os-label != 'linux-arm64'
         working-directory: bridge
         shell: bash
         run: |
@@ -264,7 +247,11 @@ jobs:
             echo "ERROR: frozen binary could not list accounts (etebase did not load)" >&2
             exit 1
           fi
-          python scripts/check_frozen_etebase.py "$BINARY"
+          if [[ "${{ matrix.os-label }}" == "linux-x86_64" ]]; then
+            python scripts/check_frozen_etebase.py "$BINARY" --verify-linux-openssl
+          else
+            python scripts/check_frozen_etebase.py "$BINARY"
+          fi
           echo "Smoke test passed."
 
       # -----------------------------------------------------------------------
@@ -273,7 +260,7 @@ jobs:
       # Drives the just-built frozen binary through its real
       # --install-autostart / --remove-autostart lifecycle on a fresh hosted
       # runner, before the binary is renamed below. Only the two native macOS
-      # lanes run it; Linux, QEMU and Windows lanes are untouched.
+      # lanes run it; Linux and Windows use their own smoke checks.
       - name: Packaged autostart acceptance (macOS)
         if: runner.os == 'macOS'
         timeout-minutes: 15
@@ -318,28 +305,39 @@ jobs:
           python -m pytest tests/test_update_macos_packaged.py -v --tb=short -s
 
       # -----------------------------------------------------------------------
-      # 9. QEMU arm64 container build (Linux arm64 only)
+      # 9. Native Linux arm64 container build
       # -----------------------------------------------------------------------
-      - name: Build + smoke test (QEMU arm64)
-        if: matrix.qemu
-        uses: addnab/docker-run-action@4f65fabd2431ebc8d299f8e5a018d79a769ae185 # v3
-        with:
-          image: arm64v8/python:3.12.16-slim-trixie@sha256:b2d51a2cc64ddc1b9acdab76aaac1708f1c80fded8ad2e4b76638ec0bc403565
-          options: >-
-            --platform linux/arm64
-            -v ${{ github.workspace }}:/workspace
-            -e SILENTSUITE_BRIDGE_VERSION=${{ env.SILENTSUITE_BRIDGE_VERSION }}
-          run: |
+      - name: Build + smoke test (Linux arm64)
+        if: matrix.os-label == 'linux-arm64'
+        timeout-minutes: 45
+        shell: bash
+        env:
+          ARM_IMAGE: arm64v8/python:3.12.16-slim-trixie@sha256:b2d51a2cc64ddc1b9acdab76aaac1708f1c80fded8ad2e4b76638ec0bc403565
+        run: |
+          test "$(uname -m)" = aarch64
+          docker run --rm -i --platform linux/arm64 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/workspace" \
+            -e SILENTSUITE_BRIDGE_VERSION --entrypoint /bin/sh "$ARM_IMAGE" -s <<'ARM_BUILD'
             set -e
             echo "=== Installing system deps ==="
-            # etebase comes as an abi3 wheel, so nothing is compiled here.
-            # PyInstaller needs objdump (binutils) on Linux.
             apt-get update -qq
-            apt-get install -y --no-install-recommends binutils
+            apt-get install -y --no-install-recommends binutils build-essential ca-certificates curl perl
+            RUST_INSTALLER_DIR="$(mktemp -d)"
+            RUST_INSTALLER="$RUST_INSTALLER_DIR/rustup-init"
+            curl --fail --silent --show-error --location --retry 3 \
+              https://static.rust-lang.org/rustup/archive/1.29.1/aarch64-unknown-linux-gnu/rustup-init \
+              --output "$RUST_INSTALLER"
+            echo "15f6e4ce9f583b929c996c91562bad6d4454f3281de858b02cdfdef615fac433  $RUST_INSTALLER" | sha256sum --check --strict
+            chmod +x "$RUST_INSTALLER"
+            "$RUST_INSTALLER" -y --no-modify-path --profile minimal --default-toolchain 1.96.0
+            rm "$RUST_INSTALLER"
+            rmdir "$RUST_INSTALLER_DIR"
+            export PATH="$HOME/.cargo/bin:$PATH"
             echo "=== Installing Python deps ==="
             cd /workspace/bridge
             python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-build.txt
             python -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r requirements-lock.txt
+            bash scripts/build_linux_etebase.sh
             python -m pip install --disable-pip-version-check --no-deps --no-build-isolation --check-build-dependencies -e .
             python -m pip check
             python -c "import importlib.metadata as m, sys; v = m.version('etebase'); print('etebase', v); sys.exit(0 if v == '${{ matrix.etebase-version }}' else 'ERROR: etebase ' + v + ' is not the reviewed ${{ matrix.etebase-version }}')"
@@ -367,18 +365,19 @@ jobs:
               echo "ERROR: frozen binary could not list accounts (etebase did not load)" >&2
               exit 1
             fi
-            python scripts/check_frozen_etebase.py dist/silentsuite-bridge
+            python scripts/check_frozen_etebase.py dist/silentsuite-bridge --verify-linux-openssl
             echo "=== Rename + checksum (inside container to avoid permission issues) ==="
             mv dist/silentsuite-bridge dist/${{ matrix.asset-name }}
             (cd dist && sha256sum "${{ matrix.asset-name }}" > "${{ matrix.asset-name }}.sha256")
             cat dist/${{ matrix.asset-name }}.sha256
             echo "Smoke test passed."
+          ARM_BUILD
 
       # -----------------------------------------------------------------------
-      # 10. Rename artifact to final asset name (skip for QEMU — done inside container)
+      # 10. Rename artifact to final asset name (the ARM container already did this)
       # -----------------------------------------------------------------------
       - name: Rename binary
-        if: "!matrix.qemu"
+        if: matrix.os-label != 'linux-arm64'
         shell: bash
         run: |
           SRC="bridge/dist/silentsuite-bridge${{ matrix.exe-suffix }}"
@@ -390,7 +389,7 @@ jobs:
       # 11. Compute SHA256
       # -----------------------------------------------------------------------
       - name: Compute SHA256
-        if: "!matrix.qemu"
+        if: matrix.os-label != 'linux-arm64'
         shell: bash
         working-directory: bridge/dist
         run: |

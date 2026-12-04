@@ -155,7 +155,7 @@ class InvitationsListFragment : ListFragment(), AdapterView.OnItemClickListener 
                                 activity?.finish()
                                 return@onSuccess
                             }
-                            requestSync(applicationContext, account, forceCollectionRefresh = true)
+                            requestSync(applicationContext, account, forceCollectionRefresh = true, userInitiated = false)
                             Toast.makeText(applicationContext, R.string.invitations_accept_success_syncing, Toast.LENGTH_LONG).show()
                             activity?.finish()
                         }.onFailure {

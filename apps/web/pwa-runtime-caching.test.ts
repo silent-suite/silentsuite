@@ -139,6 +139,38 @@ describe('cross-origin requests precede all runtime cache defaults', () => {
   })
 })
 
+describe('same-origin outbound CalDAV requests bypass runtime caches', () => {
+  const options = pwaOptions()
+  const routes = [...(options.workboxOptions?.runtimeCaching ?? []), ...(nextPwaDefaults as Rule[])]
+
+  it.each([
+    '/api/v1/outbound-caldav',
+    '/api/v1/outbound-caldav/capability',
+    '/api/v1/outbound-caldav/grants',
+    '/api/v1/outbound-caldav/grants/synthetic-grant/state',
+    '/api/v1/outbound%2Dcaldav/grants',
+    '/outbound-caldav/',
+    '/outbound-caldav/calendars/synthetic-grant/full/event.ics',
+    '/outbound-caldav/calendars/synthetic-grant/bookings/event.ics',
+    '/.well-known/caldav',
+  ])('uses NetworkOnly for %s', (pathname) => {
+    const href = `https://app.silentsuite.io${pathname}`
+    expect(firstMatch(nextPwaDefaults as Rule[], href)?.handler).toBe('NetworkFirst')
+    const route = firstMatch(routes, href)
+    expect(route).toMatchObject({ handler: 'NetworkOnly', method: 'GET' })
+    expect(route?.options).toBeUndefined()
+  })
+
+  it.each([
+    '/api/v1/outbound-caldav-other',
+    '/outbound-caldav-help',
+    '/.well-known/caldav-other',
+  ])('keeps the existing route for %s', (pathname) => {
+    const href = `https://app.silentsuite.io${pathname}`
+    expect(firstMatch(routes, href)).toBe(firstMatch(nextPwaDefaults as Rule[], href))
+  })
+})
+
 describe('contacts map data is cached on first use, not on install (#50)', () => {
   const options = pwaOptions()
   const routes = [...(options.workboxOptions?.runtimeCaching ?? []), ...(nextPwaDefaults as Rule[])]

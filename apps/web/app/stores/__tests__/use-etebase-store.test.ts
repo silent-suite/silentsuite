@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto'
 import { describe, it, expect, afterEach, beforeEach, onTestFinished, vi } from 'vitest'
 import { useEtebaseStore } from '../use-etebase-store'
 import { useCalendarStore } from '../use-calendar-store'
@@ -5,7 +6,7 @@ import { useCalendarListStore } from '../use-calendar-list-store'
 import { useTaskListStore } from '../use-task-list-store'
 import { useContactListStore } from '../use-contact-list-store'
 import { useNotebookStore } from '../use-notebook-store'
-import { AccountBoundaryChangedError, bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { AccountBoundaryChangedError, LOGOUT_GENERATION_KEY, bumpAccountEpoch, getAccountEpoch, releaseLogoutGeneration } from '@/app/lib/account-epoch'
 import { bindNoteContactLinkSync } from '@/app/lib/note-contact-links/trigger'
 
 const offlineQueueMock = vi.hoisted(() => ({
@@ -206,6 +207,49 @@ describe('useEtebaseStore.initialize restore diagnostics', () => {
       isInitialized: false,
       syncEngine: null,
     })
+  })
+
+  it('does not hand a pending durable session to the SDK', async () => {
+    const realStorage = await vi.importActual<typeof import('@/app/lib/secure-storage')>('@/app/lib/secure-storage')
+    const { secureGet } = await import('@/app/lib/secure-storage')
+    releaseLogoutGeneration()
+    await realStorage.secureSet('etebase_session', 'synthetic-session', { persist: true })
+    const generation = 'synthetic-pending-sign-out'
+    localStorage.setItem(LOGOUT_GENERATION_KEY, generation)
+    localStorage.setItem(`silentsuite-device-signout-pending/${generation}`, '1')
+    vi.mocked(secureGet).mockImplementationOnce(() => realStorage.secureGet('etebase_session'))
+    try {
+      await useEtebaseStore.getState().initialize()
+      expect(coreMock.restoreSession).not.toHaveBeenCalled()
+      expect(useEtebaseStore.getState().account).toBeNull()
+      await realStorage.secureClear(() => true)
+      expect(await realStorage.isStoredSessionRemoved(() => true)).toBe(true)
+    } finally {
+      localStorage.removeItem(LOGOUT_GENERATION_KEY)
+      localStorage.removeItem(`silentsuite-device-signout-pending/${generation}`)
+      await realStorage.secureClear()
+    }
+  })
+
+  it('discards an SDK restore result from before another tab signed out', async () => {
+    const { secureGet } = await import('@/app/lib/secure-storage')
+    releaseLogoutGeneration()
+    vi.mocked(secureGet).mockResolvedValueOnce('synthetic-session')
+    let resolveRestore!: (account: object) => void
+    coreMock.restoreSession.mockImplementationOnce(() => new Promise(resolve => { resolveRestore = resolve }))
+    coreMock.getAccountFingerprint.mockReturnValueOnce('synthetic-fingerprint')
+    coreMock.listCollections.mockRejectedValueOnce(new Error('offline'))
+    const initialize = useEtebaseStore.getState().initialize()
+    try {
+      await vi.waitFor(() => expect(coreMock.restoreSession).toHaveBeenCalledTimes(1))
+      localStorage.setItem(LOGOUT_GENERATION_KEY, 'synthetic-completed-sign-out')
+      resolveRestore({})
+      await initialize
+      expect(useEtebaseStore.getState().account).toBeNull()
+    } finally {
+      localStorage.removeItem(LOGOUT_GENERATION_KEY)
+      releaseLogoutGeneration()
+    }
   })
 
   it('records a redacted failed restoreSession phase diagnostic', async () => {

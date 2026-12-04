@@ -14,10 +14,10 @@ import java.util.Locale
 /**
  * Decides what the bundled web view may load and where it may navigate.
  *
- * The bundled pages are answered under [appOrigin] and never fetched from the
- * network, so a file the bundle lacks is "not found" even though a real site
- * exists at that address. Everything else is refused unless it is a request
- * (not a page) to one of [connectOrigins].
+ * Direct requests to [appOrigin] are answered from the bundle or receive a local
+ * error. Only subresource requests to [connectOrigins] may use the network.
+ * WebView calls this policy for the initial URL of a resource; CSP governs subsequent
+ * subresource redirects. Main-frame redirects are refused by the activity.
  */
 internal class WebAppRequestPolicy(
     private val appOrigin: Origin,

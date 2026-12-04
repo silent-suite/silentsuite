@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
-import Link from 'next/link'
+import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { useTranslations } from 'next-intl'
 import { LogOut, Menu, Settings, Lock } from 'lucide-react'
@@ -123,9 +123,9 @@ export function Header() {
 
       <div className="flex items-center gap-1">
         <SyncIndicator />
-        <div className="hidden sm:flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-1">
-          <Lock className="h-3 w-3 text-emerald-500" />
-          <span className="text-[10px] font-medium text-emerald-500">E2E Encrypted</span>
+        <div className="hidden sm:flex items-center gap-1 rounded-full bg-success-500/10 px-2 py-1">
+          <Lock className="h-3 w-3 text-success-500" />
+          <span className="text-[10px] font-medium text-success-500">E2E Encrypted</span>
         </div>
         <ThemeToggle />
 
@@ -156,7 +156,7 @@ export function Header() {
                   {user?.email}
                 </p>
               </div>
-              {!isAndroidBundle && <Link
+              {!isAndroidBundle && <DesktopBrowserLink
                 ref={(el) => { menuItemsRef.current[0] = el }}
                 href="/settings/account"
                 onClick={() => setMenuOpen(false)}
@@ -166,7 +166,7 @@ export function Header() {
               >
                 <Settings className="h-4 w-4" />
                 Account settings
-              </Link>}
+              </DesktopBrowserLink>}
               <button
                 ref={(el) => { menuItemsRef.current[1] = el }}
                 onClick={() => {
@@ -178,7 +178,7 @@ export function Header() {
                 className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none transition-colors"
               >
                 <LogOut className="h-4 w-4" />
-                Log out
+                {isAndroidBundle ? 'Sign out of web app' : 'Log out'}
               </button>
             </div>
           )}

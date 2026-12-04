@@ -1,5 +1,6 @@
 import * as Etebase from 'etebase';
 
+import { EXTERNAL_CALDAV_TYPE } from './external-caldav-wire.js';
 import type { ItemMeta } from './types.js';
 
 export interface CollectionMeta {
@@ -107,8 +108,10 @@ export async function listCollections(
     seenStokens.add(stoken);
     response = await collectionManager.list(collectionType, { stoken });
     for (const collection of response.data) byUid.set(collection.uid, collection);
+    for (const removed of response.removedMemberships ?? []) byUid.delete(removed.uid);
   }
-  return [...byUid.values()].filter((collection) => !(collection as any).isDeleted);
+  return [...byUid.values()].filter(collection => !collection.isDeleted &&
+    (collectionType === EXTERNAL_CALDAV_TYPE || collection.getCollectionType?.() !== EXTERNAL_CALDAV_TYPE));
 }
 
 /**
@@ -181,7 +184,8 @@ export async function createItem(
   return item;
 }
 
-async function prepareItem(itemManager: Etebase.ItemManager, content: string, meta?: ItemMeta): Promise<Etebase.Item> {
+/** Prepare an encrypted item locally so a caller can reuse its identity and revision. */
+export async function prepareItem(itemManager: Etebase.ItemManager, content: string, meta?: ItemMeta): Promise<Etebase.Item> {
   const item = await itemManager.create(toEtebaseItemMeta(meta ?? {}), content);
   // Ensure meta.name is set for bridge/EteSync compatibility.
   const itemMeta = item.getMeta();

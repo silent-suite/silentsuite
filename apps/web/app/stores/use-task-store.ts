@@ -12,6 +12,7 @@ import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-store'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
 
 interface NewTask {
   title: string
@@ -58,7 +59,7 @@ interface TaskActions {
   /**
    * Resolve with the sync outcome: 'remote' once the server accepted the change, 'queued' when it
    * is held in the offline queue, false when it was not saved (including a refusal). Existing
-   * callers may ignore it; the local copy is updated optimistically either way.
+   * callers may ignore it. The Android bundle rolls back a refused optimistic change.
    */
   updateTask: (id: string, patch: Partial<Task>) => Promise<TaskSyncOutcome>
   deleteTask: (id: string) => Promise<TaskSyncOutcome>
@@ -96,6 +97,12 @@ function defaultTaskListId(): string | undefined {
  * acknowledged (queued offline or failed).
  */
 const savingCreates = new Map<string, Promise<string | null>>()
+// A later optimistic edit can be based on an earlier edit that also failed.
+const refusedTaskEdits = new WeakMap<Task, Task>()
+export function isPendingTaskCreate(id: string): boolean {
+  return savingCreates.has(id)
+}
+
 
 /**
  * The id to sync an edit or delete under. A task edited while its create is
@@ -110,6 +117,51 @@ function syncTargetId(id: string): string | Promise<string> {
   const saving = savingCreates.get(id)
   if (!saving) return id
   return saving.then((itemUid) => itemUid ?? id)
+}
+
+async function syncTaskEdit(id: string, updated: Task, accountEpoch: number): Promise<TaskSyncOutcome> {
+  // Yield only for a pending create, and drop the sync if another account
+  // took over while waiting, before reading any account state below.
+  const target = syncTargetId(id)
+  const targetId = typeof target === 'string' ? target : await target
+  if (!isCurrentAccountEpoch(accountEpoch)) return false
+  // Sync to Etebase
+  const etebase = useEtebaseStore.getState()
+  if (etebase.account) {
+    const itemInCache = etebase.itemCache.has(targetId)
+    if (itemInCache) {
+      try {
+        const { serializeTask } = await import('@silentsuite/core')
+        if (isAndroidBundle && !isCurrentAccountEpoch(accountEpoch)) return false
+        const content = serializeTask(updated)
+        const outcome = await etebase.updateItem('tasks', targetId, content)
+        if (isAndroidBundle && !isCurrentAccountEpoch(accountEpoch)) return false
+        void useLabelSuggestionsStore.getState().recordUsage('tasks', updated.categories ?? [])
+        return outcome
+      } catch (err) {
+        console.error('[task-store] Failed to sync task update to Etebase', getSafeErrorDetails(err))
+        showErrorToast('Failed to save task. Please try again.')
+        return false
+      }
+    } else {
+      const guard = captureOfflineQueueAccountGuard(etebase)
+      if (!guard) return false
+      // Item was created offline — enqueue update with tempId so compaction merges into create
+      const { serializeTask } = await import('@silentsuite/core')
+      assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+      const content = serializeTask(updated)
+      assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+      try {
+        await enqueue({ type: 'update', collectionType: 'tasks', collectionUid: updated.listId, content, tempId: id }, guard)
+        assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
+        return 'queued'
+      } catch (error) {
+        if (isOfflineQueueBoundaryCancellation(error)) return false
+        throw error
+      }
+    }
+  }
+  return false
 }
 
 export const useTaskStore = create<TaskState & TaskActions>()(
@@ -204,56 +256,45 @@ export const useTaskStore = create<TaskState & TaskActions>()(
 
       updateTask: async (id: string, patch: Partial<Task>) => {
         if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
+        const accountEpoch = getAccountEpoch()
+        const pendingCreate = isAndroidBundle ? savingCreates.get(id) : undefined
+        if (pendingCreate) {
+          // Edit the acknowledged task so an ID change cannot strand the rollback.
+          const itemUid = await pendingCreate
+          return itemUid && isCurrentAccountEpoch(accountEpoch) ? get().updateTask(itemUid, patch) : false
+        }
         const { tasks } = get()
         const index = tasks.findIndex((t) => t.id === id)
         if (index === -1) return false
 
-        const updated = applyTaskPatch(tasks[index]!, patch)
+        const previous = tasks[index]!
+        const updated = applyTaskPatch(previous, patch)
         const next = [...tasks]
         next[index] = updated
         set({ tasks: next })
 
-        // Yield only for a pending create, and drop the sync if another account
-        // took over while waiting, before reading any account state below.
-        const accountEpoch = getAccountEpoch()
-        const target = syncTargetId(id)
-        const targetId = typeof target === 'string' ? target : await target
-        if (!isCurrentAccountEpoch(accountEpoch)) return false
-        // Sync to Etebase
-        const etebase = useEtebaseStore.getState()
-        if (etebase.account) {
-          const itemInCache = etebase.itemCache.has(targetId)
-          if (itemInCache) {
-            try {
-              const { serializeTask } = await import('@silentsuite/core')
-              const content = serializeTask(updated)
-              const outcome = await etebase.updateItem('tasks', targetId, content)
-              void useLabelSuggestionsStore.getState().recordUsage('tasks', updated.categories ?? [])
-              return outcome
-            } catch (err) {
-              console.error('[task-store] Failed to sync task update to Etebase', getSafeErrorDetails(err))
-              showErrorToast('Failed to save task. Please try again.')
-              return false
-            }
-          } else {
-            const guard = captureOfflineQueueAccountGuard(etebase)
-            if (!guard) return false
-            // Item was created offline — enqueue update with tempId so compaction merges into create
-            const { serializeTask } = await import('@silentsuite/core')
-            assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
-            const content = serializeTask(updated)
-            assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
-            try {
-              await enqueue({ type: 'update', collectionType: 'tasks', collectionUid: updated.listId, content, tempId: id }, guard)
-              assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
-              return 'queued'
-            } catch (error) {
-              if (isOfflineQueueBoundaryCancellation(error)) return false
-              throw error
-            }
+        let outcome: TaskSyncOutcome = false
+        try {
+          outcome = await syncTaskEdit(id, updated, accountEpoch)
+          return outcome
+        } catch (error) {
+          if (!isAndroidBundle) throw error
+          if (isCurrentAccountEpoch(accountEpoch)) showErrorToast('Failed to save task. Please try again.')
+          return false
+        } finally {
+          if (isAndroidBundle && !outcome && isCurrentAccountEpoch(accountEpoch)) {
+            refusedTaskEdits.set(updated, previous)
+            // A newer edit or refresh owns its own object and survives this refusal.
+            set((state) => {
+              if (!state.tasks.includes(updated)) return state
+              let restored = previous
+              for (let earlier = refusedTaskEdits.get(restored); earlier; earlier = refusedTaskEdits.get(restored)) {
+                restored = earlier
+              }
+              return { tasks: state.tasks.map((entry) => entry === updated ? restored : entry) }
+            })
           }
         }
-        return false
       },
 
       deleteTask: async (id: string) => {
@@ -300,19 +341,29 @@ export const useTaskStore = create<TaskState & TaskActions>()(
 
       toggleComplete: async (id: string) => {
         if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
+        const pendingCreate = isAndroidBundle ? savingCreates.get(id) : undefined
+        if (pendingCreate) {
+          const accountEpoch = getAccountEpoch()
+          const itemUid = await pendingCreate
+          if (itemUid && isCurrentAccountEpoch(accountEpoch)) await get().toggleComplete(itemUid)
+          return
+        }
         const { tasks } = get()
         const index = tasks.findIndex((t) => t.id === id)
         if (index === -1) return
 
         const task = tasks[index]!
         const nextCompleted = !task.completed
-        const updated = {
-          ...task,
+        const completion = {
           completed: nextCompleted,
           status: nextCompleted ? 'completed' as const : 'needs-action' as const,
           percent_complete: nextCompleted ? 100 : 0,
-          updated_at: new Date(),
         }
+        if (isAndroidBundle) {
+          await get().updateTask(id, completion)
+          return
+        }
+        const updated = { ...task, ...completion, updated_at: new Date() }
         const next = [...tasks]
         next[index] = updated
         set({ tasks: next })

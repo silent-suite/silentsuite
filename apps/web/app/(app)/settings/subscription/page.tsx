@@ -79,7 +79,7 @@ const TRIAL_PATH_LABELS: Record<string, string> = {
 }
 
 const STATUS_STYLES: Record<string, string> = {
-  active: 'bg-[rgb(var(--primary))]/20 text-emerald-800 dark:text-emerald-400',
+  active: 'bg-[rgb(var(--success))]/20 text-success-800 dark:text-success-400',
   trialing: 'bg-amber-500/20 text-amber-700 dark:text-amber-400',
   past_due: 'bg-red-500/20 text-red-700 dark:text-red-400',
   cancelled: 'bg-neutral-500/20 text-neutral-600 dark:text-neutral-400',

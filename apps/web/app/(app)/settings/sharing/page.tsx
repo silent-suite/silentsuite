@@ -1,10 +1,15 @@
 'use client'
 
+import { appPageHref, isAndroidBundle } from '@/app/lib/android-bundle'
+import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
+
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import Link from 'next/link'
+import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import { MailPlus, RefreshCcw, ShieldCheck, Users } from 'lucide-react'
 import type { CollectionAccessLevel } from '@silentsuite/core'
+import { ExternalSharingLink } from '@/app/lib/outbound-caldav/settings-entry'
 import { isManagedBirthdayCalendar, useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
+import { useHiddenCalendarIds } from '@/app/lib/birthday-calendar/shown'
 import {
   useEtebaseStore,
   type IncomingInvitationView,
@@ -96,6 +101,7 @@ function FingerprintConfirmDialog({
   const descriptionId = useId()
   const dialogRef = useRef<HTMLDivElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
+  useAndroidOverlayBack(true, onCancel, !submitting)
 
   // Layout effect: focus moves in the commit that shows the dialog, never a task later.
   useLayoutEffect(() => {
@@ -212,6 +218,7 @@ export default function SharingSettingsPage() {
   const submitInFlight = useRef(false)
   const currentUsername = (account as any)?.user?.username ?? (account as any)?.username ?? null
   const managedCalendarIds = useManagedBirthdayCalendarIds()
+  const hiddenCalendarIds = useHiddenCalendarIds()
   // Live identity at the moment of the action, so a stale card or open dialog cannot share it.
   const isManagedCard = (card: CollectionCard) => card.type === 'calendar' && isManagedBirthdayCalendar(card.uid)
 
@@ -219,6 +226,8 @@ export default function SharingSettingsPage() {
     const cards: CollectionCard[] = []
     for (const type of ['calendar', 'tasks', 'contacts', 'notes'] as const) {
       collections[type].forEach((collection, index) => {
+        // A retired Birthdays calendar is hidden everywhere, here too.
+        if (type === 'calendar' && hiddenCalendarIds.includes(collection.uid)) return
         cards.push({
           type,
           uid: collection.uid,
@@ -228,7 +237,7 @@ export default function SharingSettingsPage() {
       })
     }
     return cards
-  }, [collections])
+  }, [collections, hiddenCalendarIds])
 
   function dismissPendingInvite() {
     const current = pendingInviteRef.current
@@ -463,9 +472,11 @@ export default function SharingSettingsPage() {
         <p className="text-xs text-[rgb(var(--muted))]">
           Before sending or accepting an invitation, compare security fingerprints with the other person over a separate
           channel. Your own fingerprint is under{' '}
-          <Link href="/settings/security" className="underline text-[rgb(var(--primary-text))]">Settings → Security</Link>.
+          <DesktopBrowserLink href={appPageHref('/settings/security')} className="underline text-[rgb(var(--primary-text))]">Settings → Security</DesktopBrowserLink>.
         </p>
       </div>
+
+      {!isAndroidBundle && <ExternalSharingLink />}
 
       {message && (
         <div className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 text-sm text-[rgb(var(--foreground))]">
