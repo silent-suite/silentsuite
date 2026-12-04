@@ -442,31 +442,47 @@ SilentSuite versions — the digest in `.env` is immutable by design.
 
 ## Upgrading to a new version
 
-**Cross-version upgrading is not supplied yet.** This release ships the
-installer, the immutable release image identity, and the version-matched
-bundle; a version-aware updater that moves an existing installation from one
-release to the next is deliberately deferred to a follow-up change.
+The updater supports standard Compose installations from `v0.5.21-beta.2`,
+`v0.5.22-beta`, `v0.5.23-beta`, and later compatible releases. It requires
+Docker Compose v2, `jq`, and `flock`. The two named volumes and the installer’s
+optional proxy override are supported. A custom Compose file, a changed
+PostgreSQL image, and a server key stored outside `/data` are refused before
+sync is interrupted.
 
-Re-running `install.sh` is **not** the upgrade path. It refuses to touch an
-existing installation, because regenerating credentials and restarting a stack
-without backing up its data is not a safe upgrade — and nothing in this release
-migrates an installed version for you.
-
-`./update.sh` restarts the version you already have (above); it does not change
-versions. Until a supported updater ships, do not attempt a cross-version move
-by hand on an installation whose data you care about.
-
-You can still inspect a newer release safely without touching your
-installation, because staging only writes into a new directory:
+If your installed updater already supports `upgrade`, choose a newer published
+release and run this from your installation directory. Replace `vX.Y.Z` with
+that release’s tag.
 
 ```bash
-bash ./install.sh --version vX.Y.Z --stage-only "./silentsuite-vX.Y.Z"
+./update.sh upgrade --version vX.Y.Z
 ```
 
-Stage-only verifies the release tag, manifest, checksum sidecar, and archive
-contents. It does not verify the live registry image, install anything, or
-start a container, and it writes only into a directory that did not exist
-before you ran it.
+For your first upgrade from an older supported release, use its installer to
+stage a target that includes the new updater. The sibling directory must be new.
+Run the updater from the staged release.
+
+```bash
+bash ./install.sh --version vX.Y.Z --stage-only ../silentsuite-vX.Y.Z
+bash ../silentsuite-vX.Y.Z/update.sh upgrade --install-dir "$PWD"
+```
+
+Stage-only checks the tag, manifest, checksum and archive. The upgrade verifies
+the published releases and registry images again before stopping the server.
+Re-running `install.sh` in install mode is not the upgrade path. If your
+installer says the bundle “does not pin PostgreSQL to the expected immutable
+digest,” the shipped installer uses an older PostgreSQL pin and this procedure
+cannot upgrade that installation.
+
+The updater prints the source and target versions, Compose project and private
+backup path before it takes sync offline. It preserves your PostgreSQL and server
+data volumes, server key, credentials and proxy settings. Allow time for the
+backup, migrations and health checks. Keep other maintenance commands, direct
+Docker operations and configuration edits paused until the upgrade finishes.
+Do not edit the digest in `.env` by hand.
+
+If interrupted, repeat the same upgrade command. It resumes the original server
+if the target had not started. If the target may have run a migration, the
+updater instead points you to the private backup and recovery instructions.
 
 ## Health Checks
 
@@ -481,6 +497,62 @@ The advanced Django admin panel is disabled by default in self-host installs (`E
 To delete a user, enable the panel, log in with `SUPER_USER` and `SUPER_PASS`, open **Users**, delete the app account, then set `ETEBASE_DISABLE_DJANGO_ADMIN=true` again and recreate the server container. Deleting an app account removes it and its collections from the database. See [Admin Dashboard](https://docs.silentsuite.io/self-hosting/admin-dashboard) for the full steps.
 
 ## Backup and Recovery
+
+### Recover an interrupted upgrade in fresh volumes
+
+Use this after the updater reports that the target may have changed the database.
+Keep the interrupted installation stopped and preserve its original volumes.
+Use a separate, clean Docker host. Copy the private backup and the saved
+`source` release directory printed by the updater to that host over a secure
+channel. The backup contains credentials and the original server key.
+
+Set these three paths to existing private copies of the backup and source, and
+to a new installation directory. Run the entire block in Bash. It uses the
+original image pins and creates a separate Compose project with fresh volumes.
+
+```bash
+set -euo pipefail
+BACKUP=/absolute/path/to/backup
+SOURCE=/absolute/path/to/source
+RECOVERY=/absolute/path/to/new-recovery-install
+PROJECT=silentsuite-recovery
+
+bash "$SOURCE/backup.sh" verify "$BACKUP"
+for volume in "${PROJECT}_pgdata" "${PROJECT}_server_data"; do
+  if docker volume inspect "$volume" >/dev/null 2>&1; then
+    echo "Recovery volume already exists: $volume" >&2
+    exit 1
+  fi
+done
+for container in silentsuite-postgres silentsuite-server; do
+  if docker container inspect "$container" >/dev/null 2>&1; then
+    echo "Recovery requires a clean Docker host." >&2
+    exit 1
+  fi
+done
+umask 077
+mkdir -m 700 -- "$RECOVERY"
+for file in .env.example SELF-HOSTING.md backup.sh close-signups.sh docker-compose.yml install.sh server-image.json success.html update.sh verify.sh; do
+  cp -p -- "$SOURCE/$file" "$RECOVERY/$file"
+done
+cmp -s "$SOURCE/server-image.json" "$BACKUP/server-image.json"
+cmp -s "$SOURCE/docker-compose.yml" "$BACKUP/docker-compose.yml"
+cp -p -- "$BACKUP/.env" "$BACKUP/etebase-server.ini" "$RECOVERY/"
+chmod 644 "$RECOVERY/etebase-server.ini"
+cd -- "$RECOVERY"
+compose=(docker compose --project-directory "$RECOVERY" --env-file "$RECOVERY/.env" -f "$RECOVERY/docker-compose.yml" -p "$PROJECT")
+"${compose[@]}" pull
+"${compose[@]}" up --wait postgres
+"${compose[@]}" exec -T postgres sh -ec 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 --single-transaction' < "$BACKUP/database.sql"
+"${compose[@]}" run --rm --no-deps -T --user 0:0 --entrypoint tar server -xzpf - -C /data < "$BACKUP/server-data.tar.gz"
+"${compose[@]}" up --wait --no-deps server
+```
+
+Check that an existing account can sign in and read its synced data. If you use
+a Docker reverse proxy, reconnect it on the recovery host and update the trusted
+proxy setting for that host. Point your sync domain at the recovery instance
+after verification. Keep the interrupted installation and backup until you have
+confirmed recovery.
 
 ### Never type a volume name from documentation
 

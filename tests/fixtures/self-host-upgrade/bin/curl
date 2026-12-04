@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "$2" in
+  https://api.github.com/repos/silent-suite/silentsuite)
+    printf '{"id":1186208712,"full_name":"silent-suite/silentsuite"}\n'
+    exit
+    ;;
+  https://api.github.com/repos/silentsuite-io/silentsuite)
+    printf '{"id":%s,"full_name":"silentsuite-io/silentsuite"}\n' "${FIXTURE_PUBLISHER_ID:-1186208712}"
+    exit
+    ;;
+esac
+
+for tag in "$FIXTURE_TRANSITIONAL" "$FIXTURE_TRANSFERRED" "$FIXTURE_NEXT"; do
+  case "$tag" in
+    "$FIXTURE_TRANSITIONAL") publisher=silent-suite ;;
+    *) publisher=silentsuite-io ;;
+  esac
+  repo="$publisher/silentsuite"
+  base="https://api.github.com/repos/$repo"
+  case "$2" in
+    "$base/releases/tags/$tag")
+      printf '{\n  "tag_name": "%s",\n  "draft": false,\n  "assets": [{"name": "silentsuite-self-host-%s.tar.gz"}, {"name": "silentsuite-self-host-%s.tar.gz.sha256"}, {"name": "server-image.json"}]\n}\n' "$tag" "$tag" "$tag"
+      exit
+      ;;
+    "$base/compare/$FIXTURE_COMMIT...$tag")
+      printf '{"status":"identical","ahead_by":0,"behind_by":0,"total_commits":0,"base_commit":{"sha":"%s"}}\n' "$FIXTURE_COMMIT"
+      exit
+      ;;
+    "https://github.com/$repo/releases/download/$tag/"*)
+      [ "$3" = -o ]
+      cp -- "$FIXTURE_WORK/$tag/${2##*/}" "$4"
+      exit
+      ;;
+    */releases/tags/"$tag") exit 22 ;;
+  esac
+done
+exec "$FIXTURE_REAL_CURL" "$@"

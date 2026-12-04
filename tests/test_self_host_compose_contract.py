@@ -326,13 +326,13 @@ def test_effective_config_check_uses_only_placeholder_values():
     assert "sha256:" + "0" * 64 in source
 
 
-def test_the_guide_does_not_offer_an_unsafe_cross_version_upgrade_procedure():
-    """Cross-version upgrading is deferred; the guide must say so, not improvise."""
+def test_the_guide_uses_the_verified_cross_version_upgrade_procedure():
+    """Direct maintenance commands bypass the updater's verification."""
 
     guide = SELF_HOSTING.read_text(encoding="utf-8")
     upgrade_section = guide.split("## Upgrading to a new version", 1)[1].split("\n## ", 1)[0]
-    assert "not supplied yet" in upgrade_section
-    assert "Re-running `install.sh` is **not** the upgrade path" in upgrade_section
+    assert "./update.sh upgrade --version" in upgrade_section
+    assert "update.sh upgrade --install-dir" in upgrade_section
     assert "--stage-only" in upgrade_section, "staging a release stays a safe, non-mutating action"
     for unsafe in ("docker volume rm", "docker compose down", "manage.py migrate", "curl -fsSL"):
-        assert unsafe not in upgrade_section, f"the deferred upgrade section must not script {unsafe!r}"
+        assert unsafe not in upgrade_section, f"the upgrade section must not script {unsafe!r}"

@@ -141,10 +141,10 @@ def test_the_reference_page_states_the_pi_caveat_rather_than_a_claim():
 
 
 @pytest.mark.parametrize("tree", TREES)
-def test_the_self_hosting_index_does_not_promise_a_cross_version_update(tree: str):
+def test_the_self_hosting_index_links_the_standard_compose_upgrade(tree: str):
     text = read(tree, "index.md")
-    assert "How to update to new versions" not in text
-    assert "cross-version updates are not supported yet" in text
+    assert "[Updating](./updating.md)" in text
+    assert "upgrade a standard Compose installation" in text
 
 
 # ── Who is the server administrator ───────────────────────────────────

@@ -42,6 +42,8 @@ readonly OPTIONAL_CONFIG=(docker-compose.override.yml server-image.json)
 
 PARTIAL_DIR=""
 DEST_DIR=""
+QUIESCED_SERVER=""
+QUIESCED_POSTGRES=""
 
 die() {
   echo "ERROR: $*" >&2
@@ -121,6 +123,12 @@ require_image_id() {
 }
 
 compose() {
+  if [ -n "$QUIESCED_SERVER" ]; then
+    local options=(--project-directory "$PWD" --env-file "$PWD/.env" -p "$QUIESCED_PROJECT" -f "$PWD/docker-compose.yml")
+    if [ -f docker-compose.override.yml ]; then options+=(-f "$PWD/docker-compose.override.yml"); fi
+    docker compose "${options[@]}" "$@"
+    return
+  fi
   docker compose "$@"
 }
 
@@ -152,7 +160,13 @@ container_identity() {
   target="$3"
 
   state="$(docker inspect --format '{{.State.Running}}' "$cid")"
-  [ "$state" = "true" ] || die "the '$service' container is not running"
+  if [ -n "$QUIESCED_SERVER" ] && [ "$service" = "$SERVER_SERVICE" ]; then
+    [ "$cid" = "$QUIESCED_SERVER" ] && [ "$state" = false ] &&
+      [ "$(docker inspect --format '{{.State.Status}}' "$cid")" = exited ] ||
+      die "the admitted source server must remain stopped during the upgrade backup"
+  else
+    [ "$state" = "true" ] || die "the '$service' container is not running"
+  fi
 
   project="$(docker inspect --format "{{index .Config.Labels \"$LABEL_PROJECT\"}}" "$cid")"
   labelled="$(docker inspect --format "{{index .Config.Labels \"$LABEL_SERVICE\"}}" "$cid")"
@@ -244,6 +258,23 @@ resolve_identity() {
   local_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_ID" 2>/dev/null)" ||
     die "the server container's image is not present locally"
   [ "$local_id" = "$IMAGE_ID" ] || die "the server container's image ID is ambiguous locally"
+}
+
+assert_quiesced() {
+  [ -n "$QUIESCED_SERVER" ] || return 0
+  [ "$POSTGRES_CID" = "$QUIESCED_POSTGRES" ] && [ "$PROJECT" = "$QUIESCED_PROJECT" ] ||
+    die "the admitted database identity changed during the upgrade backup"
+  local clients writers
+  writers="$(docker ps --filter "volume=$SERVER_VOLUME" --quiet)" ||
+    die "could not check for server-data volume writers"
+  [ -z "$writers" ] ||
+    die "a running container still mounts the server data volume"
+  clients="$(docker exec "$POSTGRES_CID" sh -ec '
+    exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "
+      select count(*) from pg_stat_activity where datname = current_database()
+      and backend_type = '\''client backend'\'' and pid <> pg_backend_pid()"
+  ')" || die "could not check for database clients"
+  [ "$clients" = 0 ] || die "database clients are still connected to the installation"
 }
 
 identity_fingerprint() {
@@ -644,6 +675,7 @@ cmd_backup() {
     die "run this from the SilentSuite install directory (no docker-compose.yml here)"
 
   resolve_identity
+  assert_quiesced
   before="$(identity_fingerprint)"
 
   trap cleanup EXIT
@@ -656,6 +688,9 @@ cmd_backup() {
   dump_database
   archive_server_volume
   assert_secret_file_archived
+  if [ -n "$QUIESCED_SERVER" ]; then
+    [ "$SECRET_FILE_SCOPE" = archived ] || die "an upgrade requires a server key inside the data volume"
+  fi
   write_metadata
   write_checksums
 
@@ -663,6 +698,7 @@ cmd_backup() {
   # identity — same containers, same volumes, same image — before the directory
   # becomes a backup an operator will trust.
   resolve_identity
+  assert_quiesced
   [ "$(identity_fingerprint)" = "$before" ] ||
     die "the running stack changed identity during the backup; nothing was kept"
 
@@ -919,6 +955,16 @@ case "$action" in
   backup)
     command -v docker >/dev/null 2>&1 || die "docker is not installed or not on PATH"
     cmd_backup "$@"
+    ;;
+  backup-for-upgrade)
+    [ "$#" -eq 4 ] || usage
+    QUIESCED_PROJECT="$2"
+    QUIESCED_SERVER="$3"
+    QUIESCED_POSTGRES="$4"
+    require_token "$QUIESCED_PROJECT" "the admitted project"
+    require_token "$QUIESCED_SERVER" "the admitted server container"
+    require_token "$QUIESCED_POSTGRES" "the admitted database container"
+    cmd_backup "$1"
     ;;
   verify) cmd_verify "$@" ;;
   *) usage ;;

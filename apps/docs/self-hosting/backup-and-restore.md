@@ -120,7 +120,12 @@ non-destructive backup path only. There is no `restore` command, no automated
 volume deletion, and no automated reset — a wrong restore destroys the data it
 was meant to save, and the safe procedure depends on your specific install.
 
-If you need to recover:
+If an upgrade reports that the target may have changed the database, follow the
+fresh-volume recovery steps in the verified target’s `SELF-HOSTING.md`. The
+updater prints the path to those instructions, the backup and the saved source
+release. Keep the interrupted installation stopped.
+
+For other recovery situations:
 
 1. **Stop making it worse.** Take and preserve a fresh copy of whatever data
    still exists before touching anything. Keep every existing backup.
