@@ -17,7 +17,7 @@ META = b"synthetic postgres sentinel"
 SIGNING_KEY = SigningKey(bytes(range(32)))
 
 
-def request(method, path, status, data=None, token=None):
+def request(method, path, status, data=None, token=None, decode=True):
     headers = {"Accept": "application/msgpack", "X-Forwarded-Proto": "https", "Host": "localhost"}
     if token:
         headers["Authorization"] = f"Token {token}"
@@ -30,8 +30,9 @@ def request(method, path, status, data=None, token=None):
         connection.request(method, path, payload, headers)
         response = connection.getresponse()
         body = response.read()
-        assert response.status == status, (method, path.split("?")[0], response.status)
-        return msgpack.unpackb(body, raw=False) if body and status != 201 else None
+        expected = (status,) if isinstance(status, int) else status
+        assert response.status in expected, (method, path.split("?")[0], response.status)
+        return msgpack.unpackb(body, raw=False) if body and decode else None
     finally:
         connection.close()
 
@@ -50,13 +51,14 @@ def login():
 
 
 if sys.argv[1] == "write":
-    request("POST", f"{AUTH}/signup/?bootstrap_token={sys.argv[2]}", 201, {
+    result = request("POST", f"{AUTH}/signup/?bootstrap_token={sys.argv[2]}", (200, 201), {
         "user": {"username": USERNAME, "email": USERNAME},
         "salt": b"s" * 32,
         "loginPubkey": bytes(SIGNING_KEY.verify_key),
         "pubkey": b"p" * 32,
         "encryptedContent": b"e" * 64,
     })
+    assert result["user"]["username"] == USERNAME
     request("POST", f"{COLLECTION}/", 201, {
         "collectionType": b"upgrade-fixture-type",
         "collectionKey": b"k" * 32,
@@ -65,7 +67,7 @@ if sys.argv[1] == "write":
             "version": 1,
             "content": {"uid": "upgrade-fixture-revision", "meta": META, "deleted": False, "chunks": [[CHUNK_UID, CHUNK]]},
         },
-    }, login())
+    }, login(), decode=False)
 
 collection = request("GET", f"{COLLECTION}/{UID}/?prefetch=auto", 200, token=login())
 assert collection["item"]["content"]["meta"] == META
