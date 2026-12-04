@@ -162,6 +162,59 @@ class SystemSyncPolicyRuntimeTest {
         }
     }
 
+    @Test fun calendarPauseRechecksPendingAfterCancellingOnlyRegisteredSchedules() =
+        withCalendarLeaseAccounts { account, sibling ->
+            val authority = CalendarContract.AUTHORITY
+            val scheduleExtras = Bundle().apply { putString("fixture-periodic", "calendar-pause") }
+            ContentResolver.setSyncAutomatically(account, authority, true)
+            ContentResolver.setSyncAutomatically(sibling, authority, true)
+            ContentResolver.setMasterSyncAutomatically(true)
+            try {
+                awaitSystemSync("the two Calendar schedules to register") {
+                    for (row in listOf(account, sibling)) {
+                        ContentResolver.addPeriodicSync(row, authority, scheduleExtras, 3600)
+                    }
+                    listOf(account, sibling).all { row ->
+                        ContentResolver.getPeriodicSyncs(row, authority).any {
+                            it.period == 3600L && it.extras.getString("fixture-periodic") == "calendar-pause"
+                        }
+                    }
+                }
+            } finally {
+                ContentResolver.setMasterSyncAutomatically(false)
+            }
+            val registeredCount = ContentResolver.getPeriodicSyncs(account, authority).size
+            val siblingSchedules = ContentResolver.getPeriodicSyncs(sibling, authority)
+            assertTrue("the target must still have a real schedule", registeredCount > 0)
+            assertTrue("the sibling must still have a real schedule", siblingSchedules.isNotEmpty())
+            var cancellations = 0
+            val policy = SystemSyncPolicy(context,
+                isSyncPending = { row, target ->
+                    // Model a separate one-off that is still pending at the post-cancel readback.
+                    (row == account && target == authority && cancellations > 0) ||
+                        ContentResolver.isSyncPending(row, target)
+                },
+                cancelCalendarSchedule = { request ->
+                    ContentResolver.cancelSync(request)
+                    cancellations++
+                },
+            )
+
+            assertEquals(Result.WAITING, policy.setMode(account, generation, Type.CALENDAR, Mode.WEB_ONLY))
+            assertEquals(registeredCount, cancellations)
+            awaitSystemSync("the cancelled Calendar schedules and active work to clear") {
+                ContentResolver.getPeriodicSyncs(account, authority).isEmpty() &&
+                    !ContentResolver.isSyncActive(account, authority)
+            }
+            assertEquals(0, ContentResolver.getIsSyncable(account, authority))
+            assertFalse(ContentResolver.getSyncAutomatically(account, authority))
+            assertEquals(Result.WAITING, policy.reconcile(account, generation, Type.CALENDAR))
+            assertEquals("no request is constructed for a missing schedule", registeredCount, cancellations)
+            assertEquals(siblingSchedules, ContentResolver.getPeriodicSyncs(sibling, authority))
+            assertTrue(ContentResolver.getSyncAutomatically(sibling, authority))
+            assertEquals(1, ContentResolver.getIsSyncable(sibling, authority))
+        }
+
     @Test fun contactsChildrenInheritTheParentsOsSwitchAndRejectPrePauseRequests() = withAccount { account ->
         val store = SyncStatusStore(context)
         val child = Account("policy-child-${System.nanoTime()}", App.addressBookAccountType)
@@ -222,7 +275,20 @@ class SystemSyncPolicyRuntimeTest {
         try {
             val pause = policy.setMode(account, generation, Type.TASKS, Mode.WEB_ONLY)
             assertTrue(pause in setOf(Result.APPLIED, Result.WAITING))
-            awaitReconciled(account, Type.TASKS, "the Tasks pause to settle")
+            try {
+                awaitReconciled(account, Type.TASKS, "the Tasks pause to settle")
+            } catch (failure: AssertionError) {
+                val evidence = runCatching {
+                    val targets = providers.associate { it.name to (account to it.authority) }
+                    val before = fixtureSwitches(targets)
+                    val matched = runCatching { pendingFixtureJobs(targets) }.getOrNull()
+                    val after = targets.mapValues { (_, target) ->
+                        ContentResolver.isSyncPending(target.first, target.second)
+                    }
+                    "switches=$before, matchedPendingRows=${matched ?: "unavailable"}, pendingAfterDump=$after"
+                }.getOrElse { "state unavailable (${it.javaClass.simpleName})" }
+                throw AssertionError("Initial Tasks pause: $evidence", failure)
+            }
             for (provider in providers) {
                 TaskProviderHandling.wantedProviderResolver = { provider }
                 PackageChangedReceiver().onReceive(context, Intent(Intent.ACTION_PACKAGE_ADDED))

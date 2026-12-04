@@ -5,6 +5,7 @@ import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.ContentResolver
 import android.content.Context
+import android.content.SyncRequest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.CalendarContract
@@ -24,7 +25,11 @@ import io.silentsuite.sync.widget.month.MonthWidgetProvider
 import org.json.JSONObject
 
 /** Device-local intent. The current Android settings remain authoritative for automatic sync. */
-internal class SystemSyncPolicy(context: Context) {
+internal class SystemSyncPolicy(
+    context: Context,
+    private val isSyncPending: (Account, String) -> Boolean = ContentResolver::isSyncPending,
+    private val cancelCalendarSchedule: (SyncRequest) -> Unit = ContentResolver::cancelSync,
+) {
     private val app = context.applicationContext
     private val manager = AccountManager.get(app)
 
@@ -61,9 +66,10 @@ internal class SystemSyncPolicy(context: Context) {
         fun syncableValue() = ContentResolver.getIsSyncable(account, authority)
         fun syncable() = syncableValue() > 0
         fun automatic() = ContentResolver.getSyncAutomatically(account, authority)
-        fun busy() = ContentResolver.isSyncActive(account, authority) ||
-            ContentResolver.isSyncPending(account, authority)
     }
+
+    private fun Target.busy() = ContentResolver.isSyncActive(account, authority) ||
+        isSyncPending(account, authority)
 
     private fun row(account: Account): Row? {
         if (account.type != App.accountType || account !in manager.getAccountsByType(account.type)) return null
@@ -280,8 +286,8 @@ internal class SystemSyncPolicy(context: Context) {
     private fun pause(row: Row, type: Type): Boolean {
         val targets = targets(row, type)
         cancelRuns(row, type)
-        targets.forEach { disable(it) }
-        if (active[RunKey(row, type)]?.isNotEmpty() == true || targets.any(Target::busy) ||
+        targets.forEach { disable(it, calendarPause = type == Type.CALENDAR) }
+        if (active[RunKey(row, type)]?.isNotEmpty() == true || targets.any { it.busy() } ||
             targets.any { it.syncableValue() != 0 || it.automatic() || periodic(it).isNotEmpty() })
             return false
         val status = SyncStatusStore(app)
@@ -289,7 +295,7 @@ internal class SystemSyncPolicy(context: Context) {
         return status.cancelSystemIntegration(status.identity(row.account, generation), type.service())
     }
 
-    private fun disable(target: Target, keepAutomatic: Boolean = false) {
+    private fun disable(target: Target, keepAutomatic: Boolean = false, calendarPause: Boolean = false) {
         val (account, authority) = target
         if (!keepAutomatic && target.automatic()) ContentResolver.setSyncAutomatically(account, authority, false)
         if (target.syncableValue() != 0)
@@ -297,7 +303,20 @@ internal class SystemSyncPolicy(context: Context) {
         // Android can remove a periodic job's pending one-offs without clearing its pending flag.
         // Cancel pending and active work before enqueueing periodic removal.
         if (target.busy()) ContentResolver.cancelSync(account, authority)
-        periodic(target).forEach { ContentResolver.removePeriodicSync(account, authority, it.extras) }
+        for (schedule in periodic(target)) {
+            if (calendarPause) {
+                // Android's request cancellation also refreshes pending state. There is no
+                // schedule to cancel once the inventory is empty, and pause still checks pending.
+                cancelCalendarSchedule(SyncRequest.Builder()
+                    .setSyncAdapter(account, authority)
+                    .setExtras(schedule.extras)
+                    // Flex is not exposed by getPeriodicSyncs and does not identify a cancellation.
+                    .syncPeriodic(schedule.period, schedule.period / 2)
+                    .build())
+            } else {
+                ContentResolver.removePeriodicSync(account, authority, schedule.extras)
+            }
+        }
     }
 
     private fun enable(row: Row, type: Type, seconds: Long, change: Change?, previousTaskAuthority: String?): Boolean {
