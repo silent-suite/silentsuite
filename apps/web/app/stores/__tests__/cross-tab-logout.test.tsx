@@ -32,7 +32,7 @@ import { AuthProvider } from '@/app/providers/auth-provider'
 import { useAuthStore } from '../use-auth-store'
 import { useEtebaseStore } from '../use-etebase-store'
 import { useNoteStore } from '../use-note-store'
-import { getAccountEpoch } from '@/app/lib/account-epoch'
+import { getAccountEpoch, releaseLogoutGeneration } from '@/app/lib/account-epoch'
 import { secureClear, secureGet, secureSet } from '@/app/lib/secure-storage'
 import { clearAll as clearQueue, enqueue, getAll, _resetForTests as resetQueue } from '@/app/lib/offline-queue'
 import {
@@ -154,6 +154,7 @@ const DISPATCHED: Record<string, unknown> = { 'a create': 'ev-new', 'an update':
 const REFUSED: Record<string, unknown> = { 'a create': null, 'an update': false, 'a delete': false }
 
 beforeEach(async () => {
+  releaseLogoutGeneration()
   billingFetch.mockReset()
   coreMock.createItem.mockReset().mockResolvedValue({ uid: 'ev-new', getMeta: () => ({}) })
   coreMock.updateItem.mockReset().mockResolvedValue(calendarItem)
@@ -516,12 +517,13 @@ describe('explicit logout in another tab', () => {
     expect(useEtebaseStore.getState().isInitialized).toBe(true)
   })
 
-  it('a logout elsewhere that lands while this tab is restoring signs it out once the account is bound', async () => {
+  it('a logout elsewhere that lands while this tab is restoring signs it out without publishing an SDK account', async () => {
     let finishRestore = (_account: unknown) => {}
     coreMock.restoreSession.mockReturnValueOnce(new Promise((resolve) => { finishRestore = resolve }))
     render(<AuthProvider><div>protected app</div></AuthProvider>)
     await waitFor(() => expect(useAuthStore.getState().user).not.toBeNull())
     const restoring = useEtebaseStore.getState().initialize()
+    await waitFor(() => expect(coreMock.restoreSession).toHaveBeenCalledTimes(1))
 
     localStorage.setItem(GENERATION, NEW_GENERATION)
     finishRestore(ACCOUNT_A)
@@ -546,4 +548,63 @@ describe('explicit logout in another tab', () => {
     expect(useEtebaseStore.getState().account).toBe(ACCOUNT_A)
     expect(getAccountEpoch()).toBe(epochBefore)
   })
+})
+
+it('a fresh auth context finishes pending sign-out before a replacement is admitted', async () => {
+  const serviceWorker = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker')
+  let finishOldAlarms!: (registrations: ServiceWorkerRegistration[]) => void
+  const alarms = new Promise<ServiceWorkerRegistration[]>(resolve => { finishOldAlarms = resolve })
+  const getRegistrations = vi.fn().mockReturnValueOnce(alarms).mockResolvedValue([])
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistrations } })
+  let finishOldRequest!: (response: Response) => void
+  billingFetch.mockImplementation(() => new Promise<Response>(resolve => { finishOldRequest = resolve }))
+  await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'a', itemUid: 'note-a' }, { accountEpoch: getAccountEpoch(), accountFingerprint: FP_A })
+  await putMeta({ accountFingerprint: FP_A, cacheSchemaVersion: 1, lastInvalidatedAt: null })
+  useAuthStore.setState({ user: { id: 'A', email: '', planId: null }, isAuthenticated: true })
+  const signedOut = useAuthStore.getState().logout()
+  try {
+    await waitFor(() => expect(getRegistrations).toHaveBeenCalledTimes(1))
+    const generation = localStorage.getItem(GENERATION)
+    const marker = `silentsuite-device-signout-pending/${generation}`
+    expect(localStorage.getItem(marker)).toBe('1')
+
+    vi.resetModules()
+    const { useAuthStore: reopened } = await import('../use-auth-store')
+    const reopenedSecure = await import('@/app/lib/secure-storage')
+    const reopenedEpoch = await import('@/app/lib/account-epoch')
+    const reopenedQueue = await import('@/app/lib/offline-queue')
+    const reopenedCache = await import('@/app/lib/data-cache')
+    const published: unknown[] = []
+    const unwatch = reopened.subscribe(state => { if (state.user) published.push(state.user) })
+    try {
+      await reopened.getState().restoreSession()
+      expect(published).toEqual([])
+      expect(await reopenedSecure.isStoredSessionRemoved(() => true)).toBe(true)
+      expect(await reopenedQueue.getAll()).toEqual([])
+      expect(await reopenedCache.getMeta()).toBeNull()
+      expect(localStorage.getItem(marker)).toBeNull()
+      expect(billingFetch).toHaveBeenCalledTimes(1)
+
+      await reopenedSecure.secureSet('etebase_session', SESSION_B, { persist: true })
+      localStorage.setItem('silentsuite-server-url', CUSTOM)
+      await reopened.getState().restoreSession()
+      expect(reopened.getState().isAuthenticated).toBe(true)
+      await reopenedQueue.enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'b', itemUid: 'note-b' }, {
+        accountEpoch: reopenedEpoch.getAccountEpoch(), accountFingerprint: FP_B,
+      })
+      await reopenedCache.putMeta({ accountFingerprint: FP_B, cacheSchemaVersion: 1, lastInvalidatedAt: null })
+      finishOldAlarms([])
+      finishOldRequest(new Response(null, { status: 204 }))
+      await signedOut
+      expect(await reopenedSecure.secureGet('etebase_session')).toBe(SESSION_B)
+      expect((await reopenedQueue.getAll()).map(entry => entry.itemUid)).toEqual(['note-b'])
+      expect((await reopenedCache.getMeta())?.accountFingerprint).toBe(FP_B)
+    } finally { unwatch() }
+  } finally {
+    finishOldAlarms([])
+    finishOldRequest?.(new Response(null, { status: 204 }))
+    await signedOut
+    if (serviceWorker) Object.defineProperty(navigator, 'serviceWorker', serviceWorker)
+    else Reflect.deleteProperty(navigator, 'serviceWorker')
+  }
 })
