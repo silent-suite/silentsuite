@@ -1,6 +1,6 @@
 # SilentSuite desktop
 
-This Electron app runs the SilentSuite web export from `silentsuite-desktop://app`. The app uses the system's HTTPS trust and proxy settings for sync and subscription checks. Sign-up and account changes open in the system browser.
+This Electron app runs the SilentSuite web export from `silentsuite-desktop://app`. The app uses the system's HTTPS trust and proxy settings for sync and subscription checks. Sign-up and account changes open in the system browser. Using the browser keeps one signup and payment flow to maintain across desktop and web.
 
 ## Build and run
 
