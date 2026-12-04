@@ -16,6 +16,7 @@ from django.utils import timezone
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
+from etebase_server.django import app_settings
 from etebase_server.django.models import sha256_hex
 from etebase_server.django.token_auth.models import REFRESH_GRACE_PERIOD, AuthToken
 from etebase_server.fastapi.conftest import (
@@ -127,6 +128,33 @@ class TestSessionRefresh:
         assert decode_response(replay)["detail"] == "Invalid refresh token."
         assert session_client.get("/whoami", headers={"Authorization": f"Token {replacement['token']}"}).status_code == 200
         assert session_client.get("/whoami", headers={"Authorization": f"Token {session['token']}"}).status_code == 401
+
+    def test_excluded_user_can_revoke_but_cannot_renew_session(
+        self, session_client, user_factory, signing_key, monkeypatch,
+    ):
+        user = user_factory()
+        response = perform_login(session_client, username=user.username, signing_key=signing_key, refreshable=True)
+        assert response.status_code == 200
+        session = decode_response(response)
+        rows = AuthToken.objects.filter(user=user)
+        original = rows.values().get()
+
+        def exclude_user(queryset, _context):
+            return queryset.exclude(pk=user.pk)
+
+        monkeypatch.setattr(app_settings, "GET_USER_QUERYSET_FUNC", exclude_user)
+        rejected = _refresh(session_client, session["refreshToken"])
+        assert rejected.status_code == 401
+        assert rows.values().get() == original
+
+        logout = msgpack_post(
+            session_client,
+            f"{AUTH_PREFIX}/logout/",
+            None,
+            headers={"Authorization": f"Refresh {session['refreshToken']}"},
+        )
+        assert logout.status_code == 204
+        assert not rows.exists()
 
     @pytest.mark.parametrize("action", ["logout", "expired_logout", "administrative_revocation", "deactivation", "expiry"])
     def test_refresh_requires_an_active_session_within_the_grace_period(
