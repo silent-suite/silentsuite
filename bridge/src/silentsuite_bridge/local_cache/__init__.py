@@ -25,7 +25,7 @@ import vobject
 from etebase import Account, Client, CollectionAccessLevel, FetchOptions
 from etebase import etebase_python as _etebase_sdk
 
-from .. import birthdays, config
+from .. import birthdays, config, etebase_transport
 from ..privacy_logging import BoundedDiagnosticError, bounded_exception_class
 from ..sync_reports import SERVICE_FOR_TYPE
 from . import db, models
@@ -1082,11 +1082,10 @@ class Etebase:
             remote_url = config.ETEBASE_SERVER_URL
 
         db_path = config.DATABASE_FILE
-        client = Client("silentsuite-bridge", remote_url)
         self.remote_url = remote_url
         self.stored_session = stored_session
         self.server_identity = cache_server_identity(remote_url)
-        self.etebase = Account.restore(client, stored_session, None)
+        self.etebase = etebase_transport.restore(Account, Client, remote_url, stored_session)
         self.username = username
 
         if read_only:

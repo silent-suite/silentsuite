@@ -17,7 +17,8 @@ from uuid import uuid4
 
 from etebase import Account, Client, CollectionAccessLevel
 
-from . import config, external_ical as ical
+from . import config, etebase_transport
+from . import external_ical as ical
 from .external_caldav_wire import COLLECTION_TYPE, ReplicaHeader, ReplicaRecord, read_replica_header, read_replica_record
 from .external_caldav_write import header_bytes, json_bytes, record_bytes, source_key
 from .external_host_store import HostScope, HostStore, StoreBusy, StoreUnavailable
@@ -239,7 +240,7 @@ def _session(username, creds):
     stored = creds.get_etebase(username)
     require(stored, "signed_out")
     server = creds.get_server_url(username)
-    account = Account.restore(Client("silentsuite-bridge", server), stored, None)
+    account = etebase_transport.restore(Account, Client, server, stored)
     # restore uses the endpoint in the saved SDK session. Never redirect its token.
     def current():
         fresh = Credentials()

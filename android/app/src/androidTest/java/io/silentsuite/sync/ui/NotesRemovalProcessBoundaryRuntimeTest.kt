@@ -25,12 +25,14 @@ import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -51,6 +53,11 @@ class NotesRemovalProcessBoundaryRuntimeTest {
     private val stateFile get() = File(dir, "writer-state")
     private val cleanupFile get() = File(dir, "cleanup")
     private val pending get() = File(context.noBackupFilesDir, PendingNotesStore.PENDING)
+
+    @Before fun awaitStartupSweep() {
+        // A successful startup listing advances the counter bound to the removal allowance.
+        runBlocking { NotesStartupSweep.startup?.join() }
+    }
 
     /** The control: the same setup in one process, with a slot minted there, lets the authenticator answer true. */
     @Test fun controlRemovesTheRowWithASlotMintedInTheSameProcess() {

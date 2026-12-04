@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from etebase import Account, Client
 from etebase import etebase_python as _etebase_sdk
 
-from . import config
+from . import config, etebase_transport
 from .accounts import store_authenticated_account
 from .local_cache import CacheServerIdentityError
 from .privacy_logging import log_bounded_failure
@@ -92,6 +92,8 @@ def _auth_error_message(exc):
     not from a SilentSuite server each get their own text. Anything else,
     including server details the bridge does not know, gets a neutral one.
     """
+    if isinstance(exc, etebase_transport.ClientCertificateError):
+        return exc.user_message
     if isinstance(exc, _etebase_sdk.Error):
         error_text = str(exc)
         if error_text in _WRONG_CREDENTIALS_DETAILS:
@@ -115,14 +117,13 @@ def authenticate_and_store_account(email, password, server_url=None):
         raise ValueError("Email and password are required.")
 
     try:
-        client = Client("silentsuite-bridge", server_url)
-        etebase = Account.login(client, email, password)
+        stored_session = etebase_transport.login_session(Account, Client, server_url, email, password)
     except Exception as exc:
         raise AuthenticationError(_auth_error_message(exc)) from exc
 
     result = store_authenticated_account(
         email,
-        etebase.save(None),
+        stored_session,
         server_url,
     )
     # Update the process default only after account validation and persistence.

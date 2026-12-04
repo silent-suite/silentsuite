@@ -9,11 +9,14 @@ package io.silentsuite.sync.ui.setup
 
 import android.content.Context
 import com.etebase.client.Account
-import com.etebase.client.Client
+import com.etebase.client.exceptions.UnauthorizedException
 import io.silentsuite.sync.Constants
+import io.silentsuite.sync.EtebaseClientCertificates
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.log.Logger
+import java.io.IOException
 import java.net.URI
+import java.util.concurrent.atomic.AtomicReference
 
 class BaseConfigurationFinder(protected val context: Context, protected val credentials: LoginCredentials) {
 
@@ -24,13 +27,25 @@ class BaseConfigurationFinder(protected val context: Context, protected val cred
 
         var etebaseSession: String? = null
         HttpClient.Builder(context).build().use { httpClient ->
+            // The SDK can flatten OkHttp exceptions into its own connection error.
+            // Capture only a classified TLS alert, scoped to this login attempt.
+            val tlsFailure = AtomicReference<LoginFailureMessagePolicy.Message?>()
+            val loginHttp = httpClient.okHttpClient.newBuilder().addInterceptor { chain ->
+                try {
+                    chain.proceed(chain.request())
+                } catch (error: IOException) {
+                    LoginFailureMessagePolicy.clientCertificateAlert(error)?.let(tlsFailure::set)
+                    throw error
+                }
+            }.build()
             try {
-                val client = Client.create(httpClient.okHttpClient, uri.toString())
+                val client = EtebaseClientCertificates.client(context, loginHttp, uri.toString())
                 val etebase = Account.login(client, credentials.userName, credentials.password)
                 etebaseSession = etebase.save(null)
             } catch (e: java.lang.Exception) {
                 Logger.log.warning("Configuration lookup failed: ${e.javaClass.name}")
-                exception = e
+                exception = if (e is UnauthorizedException) e
+                else tlsFailure.get()?.let { LoginFailureMessagePolicy.ClientCertificateFailure(it) } ?: e
             }
         }
 

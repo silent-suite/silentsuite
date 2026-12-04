@@ -10,6 +10,7 @@ package io.silentsuite.sync.ui.setup
 
 
 import android.os.Bundle
+import android.security.KeyChain
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -20,8 +21,10 @@ import android.widget.TextView
 import androidx.fragment.app.Fragment
 
 import androidx.core.view.ViewCompat
+import androidx.core.widget.doAfterTextChanged
 
 import io.silentsuite.sync.R
+import io.silentsuite.sync.EtebaseClientCertificates
 import io.silentsuite.sync.ui.applySystemBarInsetsAsPadding
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
@@ -54,6 +57,7 @@ class LoginCredentialsFragment : Fragment() {
         editUrlPassword = v.findViewById<TextInputLayout>(R.id.url_password)
         showAdvanced = v.findViewById<TextView>(R.id.show_advanced)
         customServer = v.findViewById<TextInputEditText>(R.id.custom_server)
+        configureClientCertificate(v)
 
 
         val login = v.findViewById<View>(R.id.login) as Button
@@ -167,6 +171,42 @@ class LoginCredentialsFragment : Fragment() {
 
     internal fun onSubmissionFailed() {
         submissionInProgress = false
+    }
+
+    private fun configureClientCertificate(root: View) {
+        val choose = root.findViewById<Button>(R.id.choose_client_certificate)
+        val clear = root.findViewById<Button>(R.id.clear_client_certificate)
+        val status = root.findViewById<TextView>(R.id.client_certificate_status)
+        val context = requireContext().applicationContext
+
+        fun serverOrigin() =
+            customServer.text.toString().toHttpUrlOrNull()?.let(EtebaseClientCertificates::origin)
+
+        fun update() {
+            val origin = serverOrigin()
+            val alias = origin?.let { EtebaseClientCertificates.alias(context, it) }
+            choose.isEnabled = origin != null
+            clear.visibility = if (alias != null) View.VISIBLE else View.GONE
+            status.text = if (alias == null) getString(R.string.login_client_certificate_optional)
+                else getString(R.string.login_client_certificate_selected, alias)
+        }
+
+        choose.setOnClickListener {
+            val origin = serverOrigin() ?: return@setOnClickListener
+            KeyChain.choosePrivateKeyAlias(requireActivity(), { alias ->
+                if (alias != null)
+                    EtebaseClientCertificates.setAlias(context, origin, alias)
+                root.post {
+                    if (view === root) update()
+                }
+            }, null, null, origin.host, origin.port, EtebaseClientCertificates.alias(context, origin))
+        }
+        clear.setOnClickListener {
+            serverOrigin()?.let { EtebaseClientCertificates.setAlias(context, it, null) }
+            update()
+        }
+        customServer.doAfterTextChanged { update() }
+        update()
     }
 
     private fun updateAdvancedDisclosure() {
