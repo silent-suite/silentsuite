@@ -10,6 +10,8 @@ on:
       - pnpm-lock.yaml
       - .github/workflows/desktop.yml
   push:
+    # Pull requests already run these fixtures on the integration commit.
+    branches: [main]
     paths:
       - desktop/**
       - apps/web/**
