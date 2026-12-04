@@ -76,6 +76,7 @@ internal fun updateLocalCalendars(context: Context, provider: ContentProviderCli
     val etebaseLocalCache = EtebaseLocalCache.getInstance(context, account.name)
     val collections: List<CachedCollection>
     synchronized(etebaseLocalCache) {
+        SystemSyncPolicy.checkRun()
         HttpClient.Builder(context, settings).setForeground(false).build().use { httpClient ->
             val etebase = EtebaseLocalCache.getEtebase(context, httpClient.okHttpClient, settings)
             val colMgr = etebase.collectionManager
@@ -97,6 +98,7 @@ internal fun updateLocalCalendars(context: Context, provider: ContentProviderCli
 
     // delete obsolete local calendar
     for (calendar in local) {
+        SystemSyncPolicy.checkRun()
         val url = calendar.name
         val collection = remote[url]
         if (collection == null && calendar.linked) {
@@ -118,6 +120,7 @@ internal fun updateLocalCalendars(context: Context, provider: ContentProviderCli
 
     // create new local calendars
     for (url in remote.keys) {
+        SystemSyncPolicy.checkRun()
         if (url in retired) continue
         val cachedCollection = remote[url]!!
         Logger.log.info("Adding local calendar")

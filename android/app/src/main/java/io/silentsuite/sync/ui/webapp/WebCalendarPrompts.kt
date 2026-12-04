@@ -96,7 +96,8 @@ internal object WebCalendarPrompts {
         val own = if (row == null) null else calendar.ownProfile(row)
         val canOpen = available && row != null && profile.sameAccount(row) && (own == null || own.name == profile.name)
         val body = when {
-            calendar.bundle() == null -> activity.getString(R.string.web_calendar_rollback_data)
+            !calendar.canOpenInBuild() || calendar.bundle() == null ->
+                activity.getString(R.string.web_calendar_rollback_data)
             available && own != null && own.name != profile.name ->
                 activity.getString(R.string.web_calendar_kept_delete_current)
             row != null && row != profile.owner && profile.sameAccount(row) ->

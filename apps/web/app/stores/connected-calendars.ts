@@ -1,3 +1,4 @@
+import { androidDomainVisible } from '@/app/lib/android-presentation'
 import { create } from 'zustand'
 import type { CalendarEvent, ReplicaEvent, ReplicaOperation, ReplicaSnapshot } from '@silentsuite/core'
 import type { CalendarList } from './use-calendar-list-store'
@@ -33,10 +34,10 @@ export function resetConnectedCalendars() {
 function boundary() {
   const state = useEtebaseStore.getState()
   const guard = captureOfflineQueueAccountGuard(state)
-  if (!guard) throw new Error('Unlock your calendar before editing.')
+  if (!guard || !androidDomainVisible('calendar')) throw new Error('Unlock your calendar before editing.')
   const check = () => {
     assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
-    if (useEtebaseStore.getState().account !== state.account) throw new Error('Account changed.')
+    if (!androidDomainVisible('calendar') || useEtebaseStore.getState().account !== state.account) throw new Error('Account changed.')
   }
   return { account: state.account, guard, check }
 }
@@ -138,6 +139,7 @@ function publish(core: Core, local: Proposal[], unavailable: boolean) {
 
 /** Independent of native provisioning and domain caches, including the default calendar. */
 export async function refreshConnectedCalendars() {
+  if (!androidDomainVisible('calendar')) return
   const ticket = ++generation
   const owner = boundary()
   const { account, guard, check } = owner

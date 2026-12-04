@@ -5,6 +5,31 @@ const path = require('node:path')
 // export filters out routes. This file stays in .next, outside the bundle.
 module.exports = {
   apply(compiler) {
+    // SWC's frequency-based mangling can choose different names for identical
+    // webpack runtime code across clean builds. Minify just that chunk with a
+    // stable alphabet before Next's minimizer processes the remaining chunks.
+    compiler.hooks.thisCompilation.tap('AndroidBundleRuntime', (compilation) => {
+      const { Compilation, sources } = compiler.webpack
+      compilation.hooks.processAssets.tapPromise({
+        name: 'AndroidBundleRuntime',
+        stage: Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE - 1,
+      }, async () => {
+        const runtime = compilation.namedChunks.get('webpack')
+        for (const file of runtime?.files ?? []) {
+          if (!file.endsWith('.js')) continue
+          const { source } = compilation.getAsset(file)
+          const { minify } = require('next/dist/build/swc')
+          const result = await minify(source.source().toString(), {
+            compress: { inline: 2 },
+            mangle: { reserved: ['AbortSignal'], disableCharFreq: true },
+            module: 'unknown',
+            output: { comments: false },
+          })
+          compilation.updateAsset(file, new sources.RawSource(result.code), { minimized: true })
+        }
+      })
+    })
+
     compiler.hooks.afterEmit.tap('AndroidBundleInventory', (compilation) => {
       const sources = {}
       for (const chunk of compilation.chunks) {

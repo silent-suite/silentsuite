@@ -2516,6 +2516,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         await clearSignedOut()
       } else if (res.status === 429) {
         syncAdminCookie(false)
+        if (isAndroidBundle && androidBoundAccount() !== null) {
+          // A rate limit does not revoke the remembered session in this account's private profile.
+          settleSessionMaterial({ kind: 'signed-out' })
+          set({ user: null, isAuthenticated: false, isLoading: false, error: AUTH_REFRESH_RETRY_MESSAGE, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
+          return
+        }
         set({ user: null, isAuthenticated: false, isLoading: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
         // Signed out here: only existence matters, in this tab or in IndexedDB.
         const hasEtebaseSession = !!(await secureGet('etebase_session'))
@@ -2586,7 +2592,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         })
       } else {
         syncAdminCookie(false)
+        const retryAndroidRestore = isAndroidBundle && androidBoundAccount() !== null
         set({ user: null, isAuthenticated: false, isLoading: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
+        if (retryAndroidRestore && signedOut()) {
+          // Stay signed out until Billing verifies the profile on a later retry.
+          set({ error: AUTH_REFRESH_RETRY_MESSAGE })
+          return
+        }
         // Subscribers of that publication may establish another account; cleanup
         // invalidates the epoch before its own checks, so recheck first.
         if (hasEtebaseSession && signedOut()) await clearSignedOut()

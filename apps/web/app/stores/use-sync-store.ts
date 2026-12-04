@@ -12,6 +12,7 @@ import { parseRemoteItems } from '@/app/lib/parse-remote-items'
 import { requestNoteContactLinkRefresh } from '@/app/lib/note-contact-links/trigger'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { allowsAndroidQueueReplay, isAndroidBundle } from '@/app/lib/android-bundle'
+import { androidDomainVisible, runAndroidDomainWrite } from '@/app/lib/android-presentation'
 
 async function captureQueueGuard(): Promise<OfflineQueueAccountGuard> {
   const accountEpoch = getAccountEpoch()
@@ -198,13 +199,14 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
     logger.log(`[sync-store] Replaying ${count} queued offline mutations...`)
 
-    const executeMutation = async (entry: QueueEntry, checkpoint: ReplayCheckpoint): Promise<ConfirmedRemoteMutation> => {
-      const { useEtebaseStore } = await import('@/app/stores/use-etebase-store')
-      assertCurrentAccountEpoch(guard.accountEpoch)
-      const etebase = useEtebaseStore.getState()
-      if (!etebase.account || etebase.accountFingerprint !== guard.accountFingerprint) throw new AccountBoundaryChangedError()
-      return etebase.replayQueuedMutation(entry, guard, checkpoint)
-    }
+    const executeMutation = (entry: QueueEntry, checkpoint: ReplayCheckpoint): Promise<ConfirmedRemoteMutation | null> =>
+      runAndroidDomainWrite<ConfirmedRemoteMutation | null>(entry.collectionType, null, async () => {
+        const { useEtebaseStore } = await import('@/app/stores/use-etebase-store')
+        assertCurrentAccountEpoch(guard.accountEpoch)
+        const etebase = useEtebaseStore.getState()
+        if (!etebase.account || etebase.accountFingerprint !== guard.accountFingerprint) throw new AccountBoundaryChangedError()
+        return etebase.replayQueuedMutation(entry, guard, checkpoint)
+      })
 
     const results = await replay(executeMutation, guard)
     assertCurrentAccountEpoch(guard.accountEpoch)
@@ -324,10 +326,10 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       if (!engine?.appliesSnapshots) {
         // Then refresh every collection of each type from the server
         const [taskItems, contactItems, eventItems, noteItems] = await Promise.all([
-          reconciledEtebase.refreshCollection('tasks'),
-          reconciledEtebase.refreshCollection('contacts'),
-          reconciledEtebase.refreshCollection('calendar'),
-          reconciledEtebase.refreshCollection('notes'),
+          androidDomainVisible('tasks') ? reconciledEtebase.refreshCollection('tasks') : Promise.resolve([]),
+          androidDomainVisible('contacts') ? reconciledEtebase.refreshCollection('contacts') : Promise.resolve([]),
+          androidDomainVisible('calendar') ? reconciledEtebase.refreshCollection('calendar') : Promise.resolve([]),
+          androidDomainVisible('notes') ? reconciledEtebase.refreshCollection('notes') : Promise.resolve([]),
         ])
         assertCurrentAccountEpoch(accountEpoch)
 
@@ -345,11 +347,11 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
           const task = core.deserializeTask(item.content)
           return { ...task, id: item.uid, listId: item.collectionUid }
         })
-        if (domainLoadState.tasks === 'loaded') {
+        if (androidDomainVisible('tasks') && domainLoadState.tasks === 'loaded') {
           assertCurrentAccountEpoch(accountEpoch)
           useTaskStore.getState().syncFromRemote(tasks)
           useDomainSnapshotStore.getState().markApplied('tasks', accountEpoch)
-        } else {
+        } else if (androidDomainVisible('tasks')) {
           partialDomainCount += 1
         }
 
@@ -358,11 +360,11 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
           // Content and revision are paired from the same SDK item (#744).
           return { ...contact, id: item.uid, listId: item.collectionUid, revision: item.revision }
         })
-        if (domainLoadState.contacts === 'loaded') {
+        if (androidDomainVisible('contacts') && domainLoadState.contacts === 'loaded') {
           assertCurrentAccountEpoch(accountEpoch)
           useContactStore.getState().syncFromRemote(contacts)
           useDomainSnapshotStore.getState().markApplied('contacts', accountEpoch)
-        } else {
+        } else if (androidDomainVisible('contacts')) {
           partialDomainCount += 1
         }
 
@@ -370,19 +372,19 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
           const event = core.deserializeCalendarEvent(item.content)
           return { ...event, id: item.uid, calendarId: item.collectionUid, ...(item.revision ? { revision: item.revision } : {}) }
         })
-        if (domainLoadState.calendar === 'loaded') {
+        if (androidDomainVisible('calendar') && domainLoadState.calendar === 'loaded') {
           assertCurrentAccountEpoch(accountEpoch)
           useCalendarStore.getState().syncFromRemote(events)
           useDomainSnapshotStore.getState().markApplied('calendar', accountEpoch)
-        } else {
+        } else if (androidDomainVisible('calendar')) {
           partialDomainCount += 1
         }
 
         const notes = noteItems.map((item) => ({ ...core.noteFromEtebaseItem(item.uid, item.content, item.meta, item.collectionUid), revision: item.revision }))
-        if (domainLoadState.notes === 'loaded') {
+        if (androidDomainVisible('notes') && domainLoadState.notes === 'loaded') {
           assertCurrentAccountEpoch(accountEpoch)
           useNoteStore.getState().syncFromRemote(notes)
-        } else {
+        } else if (androidDomainVisible('notes')) {
           partialDomainCount += 1
         }
 
@@ -403,7 +405,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       assertCurrentAccountEpoch(guard.accountEpoch)
       if (engine?.appliesSnapshots) {
         partialDomainCount = Object.entries(useEtebaseStore.getState().domainLoadState)
-          .filter(([type, status]) => type !== 'preferences' && status !== 'loaded').length
+          .filter(([type, status]) => type !== 'preferences' && androidDomainVisible(type) && status !== 'loaded').length
       }
       if (pollSucceeded === 'deferred') {
         const status = previousStatus === 'syncing' ? engine.getStatus() : previousStatus

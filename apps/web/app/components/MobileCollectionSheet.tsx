@@ -45,7 +45,7 @@ function focusableIn(sheet: HTMLElement) {
 }
 
 export function MobileCollectionSheet({ type, open, onClose }: MobileCollectionSheetProps) {
-  useAndroidOverlayBack(type === 'calendar' && open, onClose)
+  useAndroidOverlayBack(type !== 'notes' && open, onClose)
   const sheetRef = useRef<HTMLDivElement>(null)
   const restoreRef = useRef<HTMLElement | null>(null)
   const onCloseRef = useRef(onClose)

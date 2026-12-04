@@ -107,14 +107,14 @@ describe('MobileCollectionSheet', () => {
   })
 })
 
-describe('calendar collection sheet Back', () => {
-  function Calendar() {
+describe('collection sheet Back', () => {
+  function Calendar({ type = 'calendar' }: { type?: 'calendar' | 'tasks' | 'contacts' }) {
     const [open, setOpen] = useState(false)
     return (
       <main>
         <h1>Calendar</h1>
         <button onClick={() => setOpen(true)}>Open collections</button>
-        <MobileCollectionSheet type="calendar" open={open} onClose={() => setOpen(false)} />
+        <MobileCollectionSheet type={type} open={open} onClose={() => setOpen(false)} />
       </main>
     )
   }
@@ -126,18 +126,19 @@ describe('calendar collection sheet Back', () => {
 
   afterEach(() => { build.android = false })
 
-  it('closes the Android collection sheet and leaves the calendar open', async () => {
+  it.each(['calendar', 'tasks', 'contacts'] as const)('closes the Android %s sheet and leaves its page open', async (type) => {
     build.android = true
+    window.history.replaceState({ page: type }, '', `/${type}/`)
     const length = window.history.length
-    render(<Calendar />)
+    render(<Calendar type={type} />)
     fireEvent.click(screen.getByRole('button', { name: 'Open collections' }))
     expect(screen.getByRole('dialog', { name: 'Collections' })).toBeVisible()
     await waitFor(() => expect(window.history.length).toBe(length + 1))
 
     window.history.back()
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Collections' })).toBeNull())
-    expect(window.location.pathname).toBe('/calendar/')
-    expect(window.history.state).toEqual({ calendar: true })
+    expect(window.location.pathname).toBe(`/${type}/`)
+    expect(window.history.state).toEqual({ page: type })
     expect(screen.getByRole('heading', { name: 'Calendar' })).toBeVisible()
   })
 

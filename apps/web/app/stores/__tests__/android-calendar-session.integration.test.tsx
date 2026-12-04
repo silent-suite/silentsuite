@@ -15,6 +15,7 @@ import { useAuthStore } from '../use-auth-store'
 import { useCalendarStore } from '../use-calendar-store'
 import { useEtebaseStore } from '../use-etebase-store'
 import { useSyncStore } from '../use-sync-store'
+import { publishAndroidPresentation } from '@/app/lib/android-presentation'
 
 const build = vi.hoisted(() => {
   vi.stubEnv('NEXT_PUBLIC_ANDROID_BUNDLE', 'true')
@@ -318,9 +319,9 @@ describe('Android calendar session and offline deletions', () => {
   })
 })
 
-async function openLogoutWarning() {
+async function openLogoutWarning(menuLabel: string) {
   fireEvent.click(screen.getByRole('button', { name: 'User menu' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Log out' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: menuLabel }))
   return screen.findByRole('dialog', { name: 'Log out with changes on this device?' })
 }
 
@@ -341,7 +342,7 @@ describe('Android calendar logout', () => {
     await initializeVault()
     await queueOfflineDeletion('event-b')
     renderWithIntl(<Header />)
-    const dialog = await openLogoutWarning()
+    const dialog = await openLogoutWarning('Sign out of web app')
     expect(dialog).toHaveTextContent('1 change is only on this device.')
     return dialog
   }
@@ -378,7 +379,7 @@ describe('Android calendar logout', () => {
     await login()
     expect(useEtebaseStore.getState().accountFingerprint).toBeNull()
     renderWithIntl(<Header />)
-    expect(await openLogoutWarning()).toHaveTextContent('could not check for changes')
+    expect(await openLogoutWarning('Sign out of web app')).toHaveTextContent('could not check for changes')
     await confirmLogout()
     expect(await pendingItems()).toEqual(['event-a', 'ownerless'])
   })
@@ -411,7 +412,7 @@ describe('hosted web session controls', () => {
     await adoptDeletion(fingerprintB, 'event-b')
     await adoptOwnerlessDeletion()
     renderWithIntl(<Header />)
-    await openLogoutWarning()
+    await openLogoutWarning('Log out')
     await confirmLogout()
     expect(await pendingItems()).toEqual([])
   })
@@ -423,5 +424,24 @@ describe('hosted web session controls', () => {
     renderWithIntl(<ProtectedRoute><h1>Calendar</h1></ProtectedRoute>)
     expect(screen.getByRole('heading', { name: 'Calendar' })).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+})
+
+describe('Android sync mode queue retention', () => {
+  it('keeps the queued Calendar deletion intact until Calendar becomes visible again', async () => {
+    await login()
+    await initializeVault()
+    await queueOfflineDeletion('event-a')
+    const before = await getAll()
+
+    publishAndroidPresentation({ calendar: false, tasks: true, contacts: true })
+    expect(await useSyncStore.getState().replayOfflineQueue()).toBe(0)
+    expect(sdk.deleteItem).not.toHaveBeenCalled()
+    expect(await getAll()).toEqual(before)
+
+    publishAndroidPresentation({ calendar: true, tasks: true, contacts: true })
+    expect(await useSyncStore.getState().replayOfflineQueue()).toBe(1)
+    expect(sdk.deleteItem).toHaveBeenCalledTimes(1)
+    expect(await pendingItems()).toEqual([])
   })
 })

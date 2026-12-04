@@ -25,6 +25,7 @@ import io.silentsuite.sync.R
 import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.model.CollectionInfo
 import io.silentsuite.sync.syncadapter.SyncStatusStore
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.syncadapter.putSyncMainIdentity
 import java.io.FileNotFoundException
 import java.util.*
@@ -79,7 +80,10 @@ class LocalAddressBook(
 
             val addressBook = LocalAddressBook(context, account, provider)
             ContentResolver.setIsSyncable(account, ContactsContract.AUTHORITY, 1)
-            ContentResolver.setSyncAutomatically(account, ContactsContract.AUTHORITY, true)
+            val policy = SystemSyncPolicy(context)
+            ContentResolver.setSyncAutomatically(account, ContactsContract.AUTHORITY,
+                !policy.hasManagedModes(mainAccount) ||
+                    ContentResolver.getSyncAutomatically(mainAccount, App.addressBooksAuthority))
 
             val values = ContentValues(2)
             values.put(ContactsContract.Settings.SHOULD_SYNC, 1)
@@ -211,27 +215,29 @@ class LocalAddressBook(
 
         if (account.name != newAccountName) {
             val accountManager = AccountManager.get(context)
-            val future = accountManager.renameAccount(account, newAccountName, {
-                try {
-                    // update raw contacts to new account name
-                    if (provider != null) {
-                        val values = ContentValues(1)
-                        values.put(RawContacts.ACCOUNT_NAME, newAccountName)
-                        (provider as ContentProviderClient).update(syncAdapterURI(RawContacts.CONTENT_URI), values, RawContacts.ACCOUNT_NAME + "=? AND " + RawContacts.ACCOUNT_TYPE + "=?",
-                                arrayOf(account.name, account.type))
-                    }
-                } catch (e: RemoteException) {
-                    Logger.log.log(Level.WARNING, "Couldn't re-assign contacts to new account name", e)
+            val previous = account
+            account = accountManager.renameAccount(previous, newAccountName, null, null).result
+            try {
+                // Finish this provider update before the adapter reports that its work has stopped.
+                if (provider != null) {
+                    val values = ContentValues(1)
+                    values.put(RawContacts.ACCOUNT_NAME, newAccountName)
+                    (provider as ContentProviderClient).update(syncAdapterURI(RawContacts.CONTENT_URI), values,
+                        RawContacts.ACCOUNT_NAME + "=? AND " + RawContacts.ACCOUNT_TYPE + "=?",
+                        arrayOf(previous.name, previous.type))
                 }
-            }, null)
-            account = future.result
+            } catch (e: RemoteException) {
+                Logger.log.log(Level.WARNING, "Couldn't re-assign contacts to new account name", e)
+            }
         }
 
         readOnly = col.accessLevel == CollectionAccessLevel.ReadOnly
         Logger.log.info("Address book write permission? = ${!readOnly}")
 
-        // make sure it will still be synchronized when contacts are updated
-        ContentResolver.setSyncAutomatically(account, ContactsContract.AUTHORITY, true)
+        // The parent switch owns automatic work for a managed account. Preserve the existing
+        // child behavior for accounts that have never changed their integration modes.
+        if (!SystemSyncPolicy(context).hasManagedModes(mainAccount))
+            ContentResolver.setSyncAutomatically(account, ContactsContract.AUTHORITY, true)
     }
 
     fun delete() {
@@ -265,7 +271,9 @@ class LocalAddressBook(
                         putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)
                         putSyncMainIdentity(this, capturedIdentity)
                     }
-                    ContentResolver.requestSync(main, context.getString(R.string.address_books_authority), extras)
+                    SystemSyncPolicy(context).dispatch(main, App.addressBooksAuthority, extras, false) {
+                        ContentResolver.requestSync(main, App.addressBooksAuthority, extras)
+                    }
                 }
             }
             Unit

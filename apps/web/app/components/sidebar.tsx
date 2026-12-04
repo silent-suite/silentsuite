@@ -5,10 +5,6 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import {
-  CalendarDays,
-  CheckSquare,
-  StickyNote,
-  Users,
   Settings,
   Shield,
   ChevronLeft,
@@ -27,13 +23,8 @@ import { TrialStatusLink } from '@/app/components/trial-status-link'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
-
-const navItems = [
-  { href: '/calendar', labelKey: 'calendar', icon: CalendarDays },
-  { href: '/tasks', labelKey: 'tasks', icon: CheckSquare },
-  { href: '/notes', labelKey: 'notes', icon: StickyNote },
-  { href: '/contacts', labelKey: 'contacts', icon: Users },
-]
+import { androidPageDomain, useAndroidPresentation } from '@/app/lib/android-presentation'
+import { androidNavItems, browserDataNavItems, isAndroidNavItemActive } from './navigation-items'
 
 export function Sidebar() {
   const notesEnabled = useNotesEnabled()
@@ -43,6 +34,11 @@ export function Sidebar() {
   const isAdmin = useAuthStore((s) => s.user?.isAdmin) || isSelfHosted
   const preferenceStatus = usePreferencesSyncStore((state) => state.status)
   const preferencesTerminal = preferenceStatus === 'ready' || preferenceStatus === 'unavailable' || preferenceStatus === 'failed'
+  const presentation = useAndroidPresentation()
+  const navItems = isAndroidBundle ? androidNavItems.filter(({ href }) => {
+    const domain = androidPageDomain(href)
+    return !domain || presentation[domain]
+  }) : browserDataNavItems.filter(({ href }) => href !== '/notes' || notesEnabled)
 
   useEffect(() => {
     initializeSidebar()
@@ -69,18 +65,18 @@ export function Sidebar() {
       {/* Mini calendar (always visible) + context-aware list panel */}
       {isExpanded && (
         <div className="border-t border-b border-[rgb(var(--border))]">
-          {preferencesTerminal && <MiniCalendar />}
-          {pathname.startsWith('/calendar') && <CalendarListPanel />}
-          {pathname.startsWith('/tasks') && <TaskListPanel />}
+          {preferencesTerminal && presentation.calendar && <MiniCalendar />}
+          {presentation.calendar && pathname.startsWith('/calendar') && <CalendarListPanel />}
+          {presentation.tasks && pathname.startsWith('/tasks') && <TaskListPanel />}
           {notesEnabled && pathname.startsWith('/notes') && <NotebookListPanel />}
-          {pathname.startsWith('/contacts') && <ContactListPanel />}
+          {presentation.contacts && pathname.startsWith('/contacts') && <ContactListPanel />}
         </div>
       )}
 
       {/* Nav items */}
       <div className="mt-2 flex flex-1 flex-col gap-1 px-2">
-        {navItems.filter(({ href }) => (isAndroidBundle ? href === '/calendar' : href !== '/notes' || notesEnabled)).map(({ href, labelKey, icon: Icon }) => {
-          const isActive = pathname.startsWith(href)
+        {navItems.map(({ href, labelKey, icon: Icon }) => {
+          const isActive = isAndroidBundle ? isAndroidNavItemActive(pathname, href) : pathname.startsWith(href)
           const label = t(labelKey)
           return (
             <Link

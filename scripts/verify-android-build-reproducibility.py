@@ -31,10 +31,14 @@ than only a verdict, because "which 8 of 2517" is the whole diagnosis.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -182,6 +186,80 @@ def compare_packaged_web_bundle(path: Path, expected: dict[str, bytes]) -> list[
     return differences
 
 
+WEB_HOME_FLAG_CLASS = "  Class descriptor  : 'Lio/silentsuite/sync/ui/webapp/WebHomeBuildFlag;'"
+WEB_HOME_FLAG_METHOD = "      name          : 'compiledEnabled'"
+WEB_HOME_FLAG_TYPE = "      type          : '()Z'"
+DEX_INSTRUCTION = re.compile(r"^[0-9a-f]+: [0-9a-f. ]+\|[0-9a-f]+: (.*)$")
+BOOLEAN_CONSTANT = re.compile(r"const/(?:4|16) (v[0-9]+), #int ([01])(?: // #[0-9a-f]+)?")
+
+
+def compiled_web_home_values(lines: Iterable[str]) -> list[bool]:
+    """Read the kept static Boolean accessor from the SDK dexdump disassembly."""
+    in_class = False
+    classes = 0
+    methods: list[list[str]] = []
+    method: list[str] | None = None
+    for raw_line in lines:
+        line = raw_line.rstrip("\r\n")
+        if line.startswith("  Class descriptor"):
+            in_class = line == WEB_HOME_FLAG_CLASS
+            classes += int(in_class)
+            method = None
+        elif in_class and line.startswith("      name"):
+            method = [] if line == WEB_HOME_FLAG_METHOD else None
+            if method is not None:
+                methods.append(method)
+        elif method is not None:
+            if line == WEB_HOME_FLAG_TYPE or line == "      catches       : (none)":
+                method.append(line)
+            instruction = DEX_INSTRUCTION.fullmatch(line)
+            if instruction:
+                method.append(instruction[1])
+
+    if classes != len(methods):
+        raise ValueError("missing or duplicate web home flag method")
+    values = []
+    for method in methods:
+        if len(method) != 4 or method[0] != WEB_HOME_FLAG_TYPE or method[3] != "      catches       : (none)":
+            raise ValueError("unexpected web home flag method layout")
+        constant = BOOLEAN_CONSTANT.fullmatch(method[1])
+        if not constant or method[2] != f"return {constant[1]}":
+            raise ValueError("web home flag must return a Boolean constant")
+        values.append(constant[2] == "1")
+    return values
+
+
+def check_web_home_disabled(package: Path, dexdump: Path) -> str | None:
+    directory = "base/dex/" if package.suffix == ".aab" else ""
+    dex_entry = re.compile(re.escape(directory) + r"classes[0-9]*\.dex")
+    try:
+        with zipfile.ZipFile(package) as archive, tempfile.TemporaryDirectory() as workdir:
+            dex_files = [entry for entry in archive.infolist() if dex_entry.fullmatch(entry.filename)]
+            if not dex_files or len({entry.filename for entry in dex_files}) != len(dex_files):
+                raise ValueError("missing or duplicate DEX entries")
+            dex_path = Path(workdir) / "classes.dex"
+            values = []
+            for entry in dex_files:
+                with archive.open(entry) as source, dex_path.open("wb") as target:
+                    shutil.copyfileobj(source, target)
+                with subprocess.Popen(
+                    [str(dexdump), "-d", str(dex_path)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    encoding="utf-8",
+                    errors="replace",
+                ) as dump:
+                    values.extend(compiled_web_home_values(dump.stdout))
+                    if dump.wait() != 0:
+                        raise ValueError("dexdump failed")
+            if values != [False]:
+                raise ValueError("expected exactly one compiled web home flag with value false")
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        return f"{package}: {exc}"
+    print(f"{package}: compiled web home flag is false")
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, help="Baseline APK")
@@ -189,6 +267,8 @@ def main() -> int:
     parser.add_argument("--web-bundle", type=Path, help="Generated webapp directory used to verify package entries")
     parser.add_argument("--aab", type=Path, help="Release AAB to compare with both APKs and the independent web bundle")
     parser.add_argument("--check-web-assets", type=Path, nargs="+", help="Check web assets only in these APKs and AABs")
+    parser.add_argument("--check-web-home-disabled", type=Path, metavar="DEXDUMP",
+                        help="Use this SDK dexdump to require the compiled flag off in release packages")
     parser.add_argument("--report", type=Path, help="Write a JSON verdict here")
     parser.add_argument(
         "--max-reported",
@@ -205,6 +285,14 @@ def main() -> int:
         parser.error("APK comparison requires --reference and --candidate, with --aab and --web-bundle together")
 
     web_differences = []
+    if arguments.check_web_home_disabled:
+        if not arguments.aab and not arguments.check_web_assets:
+            parser.error("--check-web-home-disabled requires an APK/AAB packaging check")
+        packages = arguments.check_web_assets or [arguments.reference, arguments.candidate, arguments.aab]
+        for package in packages:
+            difference = check_web_home_disabled(package, arguments.check_web_home_disabled)
+            if difference:
+                web_differences.append(difference)
     if arguments.web_bundle:
         packages = arguments.check_web_assets or [arguments.reference, arguments.candidate, arguments.aab]
         try:

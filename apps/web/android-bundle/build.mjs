@@ -10,7 +10,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statS
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  ALLOWED_PAGE_PREFIXES,
+  ALLOWED_PAGES,
   BUNDLE_NOTICES,
   CONTENT_TYPES,
   THIRD_PARTY_NOTICE,
@@ -89,8 +89,10 @@ function packageBundle() {
     bytes += statSync(path.join(exportDir, relative)).size
   }
 
-  for (const prefix of ALLOWED_PAGE_PREFIXES) {
-    if (!files[prefix]) throw new Error(`the export has no page for ${prefix}`)
+  for (const page of ALLOWED_PAGES) {
+    if (!files[page] || !files[`${page}index.txt`]) {
+      throw new Error(`the export lacks a page or route data for ${page}`)
+    }
   }
 
   const { notices, javaScriptAttribution } = thirdPartyNotices(webRoot, files)

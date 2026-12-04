@@ -610,11 +610,13 @@ jobs:
       - name: Compare both builds under the F-Droid byte contract
         run: |
           set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
           python3 "$GITHUB_WORKSPACE/scripts/verify-android-build-reproducibility.py" \
             --reference "$GITHUB_WORKSPACE/release-lane/app-release-unsigned.apk" \
             --candidate "$GITHUB_WORKSPACE/fdroid-rebuild/app-release-unsigned.apk" \
             --aab "$GITHUB_WORKSPACE/release-lane/app-release.aab" \
             --web-bundle "$GITHUB_WORKSPACE/fdroid-rebuild/webapp" \
+            --check-web-home-disabled "$ANDROID_HOME/build-tools/36.0.0/dexdump" \
             --report "$GITHUB_WORKSPACE/reproducibility/verdict.json"
 
       - name: Upload the reproducibility verdict
