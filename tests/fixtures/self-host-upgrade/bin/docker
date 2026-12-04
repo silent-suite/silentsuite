@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Translate only the unpublished fixture's immutable references. Everything
+# else, including local IDs, revision labels and all runtime state, comes from
+# Docker. The public starting images are passed through byte for byte.
+fixture_image() {
+  awk -v ref="$1" '$1 == ref { print $2 }' "$FIXTURE_WORK/images"
+}
+
+case "${1:-} ${2:-}" in
+  pull\ *)
+    translated="$(fixture_image "$2")"
+    if [ -n "$translated" ]; then exec "$FIXTURE_REAL_DOCKER" image inspect --format '{{.Id}}' "$translated"; fi
+    ;;
+  'image inspect')
+    args=("$@")
+    for i in "${!args[@]}"; do
+      translated="$(fixture_image "${args[i]}")"
+      if [ -z "$translated" ]; then continue; fi
+      if [[ "$*" == *'{{json .RepoDigests}}'* ]]; then
+        ref="${args[i]}"
+        if [ "${FIXTURE_FAULT:-}" = digest ]; then ref="wrong.example/$ref"; fi
+        printf '["%s"]\n' "$ref"
+        exit
+      fi
+      args[i]="$translated"
+      exec "$FIXTURE_REAL_DOCKER" "${args[@]}"
+    done
+    ;;
+  compose\ *)
+    env_file=.env
+    args=("$@")
+    for i in "${!args[@]}"; do
+      if [ "${args[i]}" = --env-file ]; then env_file="${args[i+1]}"; fi
+    done
+    if [ -f "$env_file" ]; then
+      ref="$(sed -n 's/^SILENTSUITE_SERVER_IMAGE=//p' "$env_file")"
+      translated="$(fixture_image "$ref")"
+      if [ -n "$translated" ]; then
+        export SILENTSUITE_SERVER_IMAGE="$translated"
+        if [ "${args[-1]}" = pull ]; then
+          # The unpublished target is built locally. The database pull on
+          # restart and restore still goes to its real immutable registry pin.
+          "$FIXTURE_REAL_DOCKER" image inspect --format '{{.Id}}' "$translated" >/dev/null
+          exec "$FIXTURE_REAL_DOCKER" "$@" postgres
+        fi
+        if [[ " $* " == *' config --format json '* ]]; then
+          "$FIXTURE_REAL_DOCKER" "$@" | jq --arg ref "$ref" '.services.server.image = $ref'
+          exit
+        fi
+      fi
+    fi
+    if [ "${FIXTURE_FAULT:-}" = interrupt-target ] && [[ " $* " == *' run --no-deps --pull never '* ]]; then
+      cid="$("$FIXTURE_REAL_DOCKER" "$@")"
+      for ((attempt=0; attempt<60; attempt++)); do
+        if [ "$("$FIXTURE_REAL_DOCKER" inspect --format '{{.State.Health.Status}}' "$cid")" = healthy ]; then
+          kill -KILL "$PPID"
+          exit 1
+        fi
+        sleep 2
+      done
+      printf 'The target fault fixture never reached a healthy state.\n' >&2
+      exit 1
+    fi
+    ;;
+  exec\ *)
+    if [ "${FIXTURE_FAULT:-}" = backup ] && [[ "$*" == *pg_dump* ]]; then exit 1; fi
+    ;;
+  stop\ *)
+    if [ "${FIXTURE_FAULT:-}" = interrupt-source ]; then
+      "$FIXTURE_REAL_DOCKER" "$@"
+      kill -KILL "$PPID"
+      exit 1
+    fi
+    ;;
+esac
+exec "$FIXTURE_REAL_DOCKER" "$@"

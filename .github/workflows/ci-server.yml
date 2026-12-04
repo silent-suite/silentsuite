@@ -32,6 +32,7 @@ on:
       - 'scripts/stage-bridge-release-assets.sh'
       - 'tests/test_self_host_*.py'
       - 'tests/fixtures/self-host-backup/**'
+      - 'tests/fixtures/self-host-upgrade/**'
       - 'integrations/libre-workspace/**'
       - 'LICENSE'
       - 'apps/docs/public/logo.svg'
@@ -76,6 +77,7 @@ on:
       - 'scripts/stage-bridge-release-assets.sh'
       - 'tests/test_self_host_*.py'
       - 'tests/fixtures/self-host-backup/**'
+      - 'tests/fixtures/self-host-upgrade/**'
       - 'integrations/libre-workspace/**'
       - 'LICENSE'
       - 'apps/docs/public/logo.svg'
@@ -395,6 +397,9 @@ jobs:
             self-host/verify.sh \
             self-host/backup.sh \
             tests/fixtures/self-host-backup/harness.sh \
+            tests/fixtures/self-host-upgrade/harness.sh \
+            tests/fixtures/self-host-upgrade/bin/docker \
+            tests/fixtures/self-host-upgrade/bin/curl \
             self-host/close-signups.sh \
             scripts/self-host-image-smoke.sh \
             scripts/self-host-compose-effective-check.sh \
@@ -458,6 +463,22 @@ jobs:
       # any backup directory exists.
       - name: Run the self-host backup behaviour fixture
         run: tests/fixtures/self-host-backup/harness.sh
+
+  self-host-upgrade:
+    name: Self-Host Upgrade and Recovery (amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Exercise upgrades and the shipped recovery instructions
+        run: tests/fixtures/self-host-upgrade/harness.sh
 
   self-host-image:
     name: Self-Host Image (${{ matrix.platform }})

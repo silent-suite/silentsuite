@@ -12,6 +12,7 @@ operator's disk, and if it leaves no temporary files behind when it does.
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import subprocess
@@ -372,6 +373,28 @@ def test_the_release_tag_is_confirmed_to_point_at_the_manifest_commit(workspace)
     assert result.returncode == 0, result.stderr
     assert COMPARE in (workspace["fixtures"] / "requests.log").read_text()
     assert f"confirmed to point at {COMMIT}" in result.stdout
+
+
+def test_large_release_metadata_does_not_break_on_an_early_match(workspace):
+    release = workspace["release"]
+    release.publish()
+    release.put(
+        f"{API}/releases/tags/{TAG}",
+        json.dumps(
+            {
+                "draft": False,
+                "tag_name": TAG,
+                "assets": [{"name": name} for name in release.assets],
+                "body": "Release notes. " * 4500,
+            },
+            indent=2,
+        ),
+    )
+
+    result = run_installer(workspace, "--version", TAG, "--stage-only", str(workspace["root"] / "staged"))
+
+    assert result.returncode == 0, result.stderr
+    assert "Broken pipe" not in result.stderr
 
 
 def test_a_manifest_naming_an_untagged_commit_is_rejected(workspace):
@@ -1447,10 +1470,14 @@ def test_installer_never_falls_back_to_branch_sources():
     assert 'echo "main"' not in source
 
 
-def test_installer_does_not_require_a_json_tool():
-    source = INSTALLER.read_text(encoding="utf-8")
-    assert not re.search(r"\bjq\b", source)
-    assert "python3 -c" not in source
+@pytest.mark.parametrize("stage_only", (False, True), ids=("install", "stage-only"))
+def test_normal_installer_does_not_call_a_json_tool(workspace, stage_only):
+    workspace["release"].publish()
+    write_stub(workspace["bin"], "jq", "#!/bin/bash\nexit 99\n")
+    write_stub(workspace["bin"], "python3", "#!/bin/bash\nexit 99\n")
+    args = ("--stage-only", str(workspace["root"] / "staged")) if stage_only else ()
+    result = run_installer(workspace, "--version", TAG, *args)
+    assert result.returncode == 0, result.stderr
 
 
 def test_installer_cleans_up_its_temporary_workspace_on_every_exit():
@@ -1465,3 +1492,45 @@ def test_installer_bundle_inventory_is_closed_in_both_directions():
     source = INSTALLER.read_text(encoding="utf-8")
     assert "does not contain the expected set of files" in source
     assert 'ACTUAL_MEMBERS" != "$EXPECTED_MEMBERS' in source
+
+
+def test_upgrade_publishers_and_transport_are_fixed_in_the_shipped_interface():
+    installer = INSTALLER.read_text(encoding="utf-8")
+    updater = (INSTALLER.parent / "update.sh").read_text(encoding="utf-8")
+    docs = [
+        INSTALLER.parent / "SELF-HOSTING.md",
+        ROOT / "apps" / "docs" / "self-hosting" / "updating.md",
+    ]
+
+    def assignments(source, name):
+        return re.findall(rf"(?m)^\s*(?:(?:readonly|export) )?{name}=(.+)$", source)
+
+    assert assignments(installer, "REPO") == [
+        '"silent-suite/silentsuite"',
+        '"silentsuite-io/silentsuite"',
+    ]
+    assert assignments(installer, "IMAGE_REPOSITORY") == [
+        '"ghcr.io/silent-suite/silentsuite-server"',
+        '"ghcr.io/silentsuite-io/silentsuite-server"',
+    ]
+    assert assignments(installer, "DOWNLOAD_BASE") == [
+        '"https://github.com/${REPO}/releases/download/${VERSION}"',
+    ]
+    installed_code = "\n".join(line for line in installer.splitlines() if not line.lstrip().startswith("#"))
+    assert set(re.findall(r'\bcurl -fsSL "([^"]+)"', installed_code)) == {
+        "https://api.github.com/repos/${REPO}",
+        "https://api.github.com/repos/${REPO}/releases/tags/$1",
+        "https://api.github.com/repos/${REPO}/releases?per_page=20",
+        "$DOWNLOAD_BASE/$asset",
+        "https://api.github.com/repos/${REPO}/compare/${SOURCE_COMMIT}...${VERSION}",
+    }
+    assert set(re.findall(r"(?m)^\s+(--[\w-]+)(?:=\*)?\)", installed_code)) == {
+        "--verify-upgrade", "--version", "--stage-only",
+    }
+    assert set(re.findall(r"(?m)^\s+(--[\w-]+)\)", updater)) == {"--version", "--install-dir"}
+    for source in [installed_code, updater, *(path.read_text(encoding="utf-8") for path in docs)]:
+        assert not re.search(
+            r"--(?:publisher|repo(?:sitory)?|registry|api-(?:base|url)|endpoint)\b"
+            r"|\bSILENTSUITE_[A-Z_]*(?:PUBLISHER|REPO(?:SITORY)?|REGISTRY|API_(?:BASE|URL)|ENDPOINT)\b",
+            source,
+        )
