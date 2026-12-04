@@ -255,6 +255,33 @@ assert service.user.stoken == "fixture-stoken"
             thread.join()
 
 
+@pytest.mark.skipif(not _has_openssl(), reason="openssl required to generate test certificates")
+def test_certificate_probe_sends_no_http_to_server(tmp_path, monkeypatch):
+    cert, key = _generate_localhost_certificate(tmp_path)
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+    monkeypatch.setenv("no_proxy", "localhost")
+    requests = []
+
+    class SyncServer(BaseHTTPRequestHandler):
+        def do_HEAD(self):  # noqa: N802
+            requests.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), SyncServer) as server:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            assert etebase_transport._probe_client_certificate(f"https://localhost:{server.server_port}/sync/") is None
+            assert not requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def test_certificate_alert_does_not_confuse_server_trust_or_generic_handshake():
     reason = ssl.SSLError("test alert")
     reason.reason = "SSLV3_ALERT_BAD_CERTIFICATE"

@@ -18,7 +18,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import URLError
 from urllib.parse import unquote, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.request import HTTPSHandler, build_opener
 
 import msgpack
 
@@ -63,28 +63,38 @@ def _certificate_alert(error):
     return None
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        return None
+class _CertificateProbeConnection(http.client.HTTPSConnection):
+    def request(self, *_args, **_kwargs):
+        # TLS 1.3 may finish on the client before the peer's certificate alert
+        # arrives. Sending HTTP at that point can race the peer closing the
+        # socket and replace the alert with a reset or broken pipe.
+        self.connect()
+        self.sock.recv(1)
+        raise http.client.RemoteDisconnected("No client certificate alert")
+
+
+class _CertificateProbeHandler(HTTPSHandler):
+    def https_open(self, request):
+        return self.do_open(_CertificateProbeConnection, request, context=self._context)
 
 
 def _probe_client_certificate(server_url):
-    """Check only the TLS alert on a credential-free, nonredirecting HTTPS probe.
+    """Read an explicit TLS alert without sending any HTTP request to the server.
 
-    Etebase/reqwest can collapse a TLS 1.3 certificate-required alert after
-    handshake into “channel closed”. Never infer the cause from that text.
+    Keep normal server verification and urllib's HTTPS proxy handling. A
+    timeout, EOF, or reset by itself says nothing about client certificates.
     """
-    if _server_key(server_url) is None:
-        return None
-    endpoint = server_url.rstrip("/") + "/api/v1/authentication/is_etebase/"
     try:
-        opener = build_opener(HTTPSHandler(context=https_context()), _NoRedirect())
-        with opener.open(Request(endpoint, method="HEAD"), timeout=4):
+        if _server_key(server_url) is None:
             return None
+        # The handler never sends this path or any headers to the origin.
+        opener = build_opener(_CertificateProbeHandler(context=https_context()))
+        opener.open(server_url, timeout=2).close()
     except URLError as exc:
         return _certificate_alert(exc.reason)
     except (OSError, ValueError, http.client.HTTPException) as exc:
         return _certificate_alert(exc)
+    return None
 
 
 def _server_key(url):
