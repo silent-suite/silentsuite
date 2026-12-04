@@ -1,10 +1,21 @@
 import { createElement } from 'react'
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { useAuthStore } from '../use-auth-store'
+import { getAdmittedDesktopSession, useAuthStore } from '../use-auth-store'
+import { markDesktopAdmission, readDesktopAdmission } from '@/app/lib/desktop-auth'
+import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
+import { getSessionScope, setSessionScope, tabScopedStateStorage, writeTabSession } from '@/app/lib/session-scope'
 import { secureClear, secureSet } from '@/app/lib/secure-storage'
 import { logger } from '@/app/lib/logger'
 import { bumpAccountEpoch, establishLogoutGeneration, getAccountEpoch, LOGOUT_GENERATION_KEY, releaseLogoutGeneration, writeLogoutGeneration } from '@/app/lib/account-epoch'
+
+const desktopBuild = vi.hoisted(() => ({ enabled: false }))
+vi.mock('@/app/lib/desktop-bundle', async importOriginal => ({
+  ...await importOriginal<typeof import('@/app/lib/desktop-bundle')>(),
+  get isDesktopBundle() { return desktopBuild.enabled },
+}))
+const desktopCore = vi.hoisted(() => ({ restoreSession: vi.fn(), getAccountFingerprint: vi.fn() }))
+vi.mock('@silentsuite/core', () => desktopCore)
 
 // Mock fetch globally
 vi.stubGlobal('fetch', vi.fn())
@@ -64,7 +75,17 @@ let storedOnlyStore: Record<string, string> = {}
 // Mock secure storage (IndexedDB wrapper)
 vi.mock('@/app/lib/secure-storage', () => ({
   secureGet: vi.fn(async (key: string, options?: { storedOnly?: boolean }) => (options?.storedOnly ? storedOnlyStore : secureStore)[key] ?? null),
-  secureSet: vi.fn(async (key: string, value: string) => { secureStore[key] = value }),
+  secureSet: vi.fn(async (key: string, value: string, options?: { persist?: boolean; owner?: string }) => {
+    secureStore[key] = value
+    if (!desktopBuild.enabled || key !== 'etebase_session') return
+    if (options?.persist) {
+      storedOnlyStore[key] = value
+      setSessionScope('device', options.owner)
+    } else {
+      writeTabSession(value, options?.owner)
+      setSessionScope('tab')
+    }
+  }),
   secureRemove: vi.fn(async (key: string) => { delete secureStore[key] }),
   // In-memory stand-in for one IndexedDB transaction (see secure-storage.test.ts for the real one).
   secureRemoveIfEqual: vi.fn(async (key: string, expected: string, options?: { storedOnly?: boolean }) => {
@@ -107,7 +128,7 @@ vi.mock('@/app/lib/android-bundle', async importOriginal => ({
 }))
 vi.mock('@/app/lib/self-hosted', () => ({
   get isSelfHosted() { return selfHostedMode.enabled },
-  isCustomServer: (serverUrl?: string) => Boolean(serverUrl && serverUrl !== 'https://server.silentsuite.io'),
+  isCustomServer: (serverUrl?: string) => Boolean(serverUrl && serverUrl !== (desktopBuild.enabled ? ETEBASE_SERVER_URL : 'https://server.silentsuite.io')),
 }))
 
 // Mock etebase store (used by logout). Like the real destroy(), teardown
@@ -155,6 +176,7 @@ function resetStore() {
     isLoading: false,
     error: null,
     pendingSignup: null,
+    desktopAuthIssue: null, desktopReadOnly: true, desktopCheckAt: null,
     subscriptionStatus: null,
     hostedAccess: null,
   })
@@ -3636,5 +3658,324 @@ describe('unfinished paid signup', () => {
       useAuthStore.getState().retirePaidSignupRecoveryIdentity('')
       expect(persistedPaidSignupIdentities()).toHaveLength(1)
     })
+  })
+})
+
+describe('desktop account admission', () => {
+  const auth = useAuthStore.getState
+  const email = 'fixture@example.com'
+  const session = 'mock-saved-session'
+  const whoami = '/api/v1/authentication/whoami/'
+  const proof = '/api/v1/billing/status-proof/'
+  const summary = '/subscription/summary'
+  const logout = '/api/v1/authentication/logout/'
+  let clock = Date.parse('2026-12-02T10:00:00Z')
+  let accountId: number
+  let fingerprint: string
+  let summaryResponse: () => Response | Promise<Response>
+  let syncRetryAfter: string | null
+  let calls: string[]
+
+  function complete(readOnly = false, status = 'active', hostedAccess = 'entitled') {
+    return Response.json({ contractVersion: 2, signup: 'complete', status, hostedAccess, readOnly, notice: null })
+  }
+
+  function storeAdmission(rememberDevice = true, id = accountId) {
+    markDesktopAdmission({ server: ETEBASE_SERVER_URL, accountId: String(id), rememberDevice, validatedAt: Date.now() })
+    if (rememberDevice) storedOnlyStore.etebase_session = session
+    else writeTabSession(session, JSON.stringify([ETEBASE_SERVER_URL, String(id)]))
+  }
+
+  function expectNoAdmission() {
+    expect(auth().isAuthenticated).toBe(false)
+    expect(auth().canWrite()).toBe(false)
+    expect(getAdmittedDesktopSession()).toBeNull()
+    expect(getSessionScope()).toBeNull()
+  }
+
+  beforeEach(() => {
+    desktopBuild.enabled = true
+    vi.useFakeTimers({ toFake: ['Date'] })
+    clock += 24 * 60 * 60 * 1000
+    vi.setSystemTime(clock)
+    localStorage.clear()
+    sessionStorage.clear()
+    releaseLogoutGeneration()
+    resetStore()
+    setSessionScope(null)
+    secureStore = {}
+    storedOnlyStore = {}
+    vi.mocked(secureSet).mockClear()
+    offlineQueueClearOtherAccounts.mockClear()
+    offlineQueueClearAll.mockClear()
+    accountId = 42
+    fingerprint = 'fingerprint-42'
+    summaryResponse = () => complete()
+    syncRetryAfter = null
+    calls = []
+    desktopCore.restoreSession.mockImplementation(async (serverUrl: string) => ({ serverUrl, authToken: 'mock-auth-token' }))
+    desktopCore.getAccountFingerprint.mockImplementation(() => fingerprint)
+    vi.mocked(fetch).mockReset().mockImplementation(async (input, init) => {
+      const url = new URL(String(input))
+      calls.push(url.pathname)
+      if (url.pathname.endsWith(whoami)) {
+        expect(init?.headers).toEqual({ Authorization: 'Token mock-auth-token' })
+        return Response.json({ id: accountId, username: email, loginVersion: 0 })
+      }
+      if (url.pathname === proof) {
+        expect(init?.method).toBe('POST')
+        expect(init?.headers).toEqual({ Authorization: 'Token mock-auth-token' })
+        if (syncRetryAfter) return new Response(null, { status: 429, headers: { 'Retry-After': syncRetryAfter } })
+        return Response.json({ statusProof: 'proof-' + calls.filter(path => path === proof).length })
+      }
+      if (url.pathname === summary) {
+        expect(url.origin).toBe(BILLING_API_URL)
+        expect(init?.method).toBe('POST')
+        expect(init?.credentials).toBe('omit')
+        expect(init?.headers).toEqual({ 'Content-Type': 'application/json' })
+        expect(JSON.parse(String(init?.body))).toEqual({
+          contractVersion: 2, statusProof: 'proof-' + calls.filter(path => path === proof).length,
+        })
+        return summaryResponse()
+      }
+      if (url.pathname.endsWith(logout)) return new Response(null, { status: 204 })
+      throw new Error('Unexpected request: ' + url.pathname)
+    })
+  })
+
+  afterEach(async () => {
+    desktopBuild.enabled = true
+    await auth().logout()
+    desktopBuild.enabled = false
+    vi.useRealTimers()
+  })
+
+  it('checks whoami before minting the proof and persists the admitted principal', async () => {
+    await auth().login(email, 'test password', undefined, true)
+    expect(calls).toEqual([whoami, proof, summary])
+    expect(auth().isAuthenticated).toBe(true)
+    expect(auth().canWrite()).toBe(true)
+    expect(auth().user).toMatchObject({ email, rememberDevice: true, etebasePrincipal: '42' })
+    expect(readDesktopAdmission()).toEqual({
+      server: ETEBASE_SERVER_URL, accountId: '42', rememberDevice: true, validatedAt: Date.now(),
+    })
+    expect(getAdmittedDesktopSession()?.fingerprint).toBe(fingerprint)
+    await auth().markOnboarded()
+    expect(calls).toEqual([whoami, proof, summary])
+  })
+
+  it.each([
+    ['no Billing row', 'unfinished', () => new Response(null, { status: 404 })],
+    ['unfinished Billing row', 'unfinished', () => Response.json({
+      contractVersion: 2, signup: 'incomplete', status: null, hostedAccess: null, readOnly: null, notice: null,
+    })],
+    ['Billing unavailable', 'billingUnavailable', () => new Response(null, { status: 503 })],
+    ['Billing fetch failure', 'billingUnavailable', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ] as const)('keeps a first login signed out with %s and permits Check again', async (_name, issue, respond) => {
+    summaryResponse = respond
+    await auth().login(email, 'test password')
+    expectNoAdmission()
+    expect(secureSet).not.toHaveBeenCalled()
+    expect(offlineQueueClearOtherAccounts).not.toHaveBeenCalled()
+    expect(readDesktopAdmission()).toBeNull()
+    expect(auth().desktopAuthIssue).toBe(issue)
+    summaryResponse = () => complete()
+    expect(await auth().checkDesktopAccount()).toBe(true)
+    expect(auth().isAuthenticated).toBe(true)
+    expect(readDesktopAdmission()?.rememberDevice).toBe(false)
+  })
+
+  it.each([
+    ['a complete active account', 'active', 'entitled', false],
+    ['a complete card trial', 'trialing', 'entitled', false],
+    ['a live immediate trial after abandoned checkout', 'trialing', 'entitled', false],
+    ['an admin with an expired subscription', 'expired', 'unknown', false],
+    ['an expired paid account', 'expired', 'unknown', true],
+    ['an ended trial', 'trialing', 'trial_ended', true],
+  ] as const)('uses Billing readOnly directly for %s', async (_label, status, access, readOnly) => {
+    summaryResponse = () => complete(readOnly, status, access)
+    await auth().login(email, 'test password')
+    expect(auth().isAuthenticated).toBe(true)
+    expect(auth().user?.isAdmin).toBeUndefined()
+    expect(auth().isReadOnly()).toBe(readOnly)
+  })
+
+  it.each([true, false])('restores a previously verified principal when Billing is down (remembered %s)', async remembered => {
+    storeAdmission(remembered)
+    const nameKey = 'silentsuite-calendar-lists'
+    const storage = remembered ? localStorage : sessionStorage
+    storage.setItem(nameKey, 'fixture-names')
+    expect(tabScopedStateStorage.getItem(nameKey)).toBeNull()
+    summaryResponse = () => new Response(null, { status: 502 })
+    await auth().restoreSession()
+    expect(calls).toEqual([whoami, proof, summary])
+    expect(auth().isAuthenticated).toBe(true)
+    expect(auth().subscriptionStatus).toBe('billing_unavailable')
+    expect(auth().canWrite()).toBe(true)
+    expect(getAdmittedDesktopSession()?.savedSession).toBe(session)
+    expect(getSessionScope()).toBe(remembered ? 'device' : 'tab')
+    expect(tabScopedStateStorage.getItem(nameKey)).toBe('fixture-names')
+    expect(offlineQueueClearOtherAccounts).not.toHaveBeenCalled()
+  })
+
+  it('requires a new login after a temporary window closes', async () => {
+    storeAdmission(false)
+    sessionStorage.clear()
+    await auth().restoreSession()
+    expectNoAdmission()
+    expect(calls).toEqual([])
+  })
+
+  it('unlocks a stored principal with fresh credentials when the local session is gone', async () => {
+    storeAdmission()
+    delete storedOnlyStore.etebase_session
+    await auth().restoreSession()
+    expectNoAdmission()
+    expect(auth().desktopAuthIssue).toBe('unlockRequired')
+    summaryResponse = () => new Response(null, { status: 503 })
+    await auth().unlockEtebaseSession(email, 'test password')
+    expect(auth().subscriptionStatus).toBe('billing_unavailable')
+    expect(auth().canWrite()).toBe(true)
+    expect(calls).toEqual([whoami, proof, summary])
+  })
+
+  it('refuses another whoami id or embedded server before attaching anything', async () => {
+    storeAdmission(true, 99)
+    await auth().restoreSession()
+    expectNoAdmission()
+    expect(auth().desktopAuthIssue).toBe('accountMismatch')
+    expect(calls).toEqual([whoami])
+    desktopCore.restoreSession.mockResolvedValueOnce({ serverUrl: 'https://other.example.com', authToken: 'mock-auth-token' })
+    await auth().restoreSession()
+    expectNoAdmission()
+    expect(calls).toEqual([whoami])
+    expect(secureSet).not.toHaveBeenCalled()
+    expect(offlineQueueClearOtherAccounts).not.toHaveBeenCalled()
+  })
+
+  it('refuses another account at unlock and admits it only after the prior account is wiped', async () => {
+    await auth().login(email, 'test password')
+    expect(offlineQueueClearOtherAccounts).toHaveBeenLastCalledWith('fingerprint-42', expect.objectContaining({ accountFingerprint: 'fingerprint-42' }))
+    accountId = 43
+    fingerprint = 'fingerprint-43'
+    await auth().unlockEtebaseSession(email, 'test password')
+    expect(auth().desktopAuthIssue).toBe('accountMismatch')
+    expect(getAdmittedDesktopSession()?.fingerprint).toBe('fingerprint-42')
+    expect(offlineQueueClearOtherAccounts).toHaveBeenCalledTimes(1)
+    await auth().logout()
+    expect(offlineQueueClearAll).toHaveBeenCalledOnce()
+    await auth().login(email, 'test password')
+    expect(offlineQueueClearOtherAccounts).toHaveBeenLastCalledWith('fingerprint-43', expect.objectContaining({ accountFingerprint: 'fingerprint-43' }))
+    expect(getAdmittedDesktopSession()?.fingerprint).toBe('fingerprint-43')
+  })
+
+  it('coalesces overlapping triggers, waits for Retry-After, and retries with a new proof', async () => {
+    const held = deferredValue<Response>()
+    summaryResponse = () => held.promise
+    const login = auth().login(email, 'test password')
+    const check = auth().checkDesktopAccount()
+    const launch = auth().restoreSession()
+    held.resolve(new Response(null, { status: 429, headers: { 'Retry-After': '120' } }))
+    await Promise.all([login, check, launch])
+    expectNoAdmission()
+    expect(calls.filter(path => path === summary)).toHaveLength(1)
+    summaryResponse = () => complete()
+    await auth().checkDesktopAccount()
+    expect(calls.filter(path => path === proof)).toHaveLength(1)
+    vi.setSystemTime(Date.now() + 120_000)
+    expect(await auth().checkDesktopAccount()).toBe(true)
+    expect(calls.filter(path => path === proof)).toHaveLength(2)
+  })
+
+  it.each([true, false])('makes one fresh-proof retry on 401 (retry succeeds %s)', async accepted => {
+    vi.useRealTimers()
+    vi.useFakeTimers()
+    vi.setSystemTime(clock)
+    const firstSummary = deferredValue<void>()
+    let count = 0
+    summaryResponse = () => {
+      count += 1
+      if (count === 1) firstSummary.resolve()
+      return count === 2 && accepted ? complete() : new Response(null, { status: 401 })
+    }
+    const login = auth().login(email, 'test password')
+    await firstSummary.promise
+    await vi.advanceTimersByTimeAsync(1_099)
+    expect(calls).toEqual([whoami, proof, summary])
+    await vi.advanceTimersByTimeAsync(1)
+    await login
+    expect(calls).toEqual([whoami, proof, summary, proof, summary])
+    expect(auth().canWrite()).toBe(accepted)
+  })
+
+  it('honors Retry-After from the sync server before asking for another proof', async () => {
+    syncRetryAfter = '17'
+    await auth().login(email, 'test password')
+    expectNoAdmission()
+    expect(calls).toEqual([whoami, proof])
+    syncRetryAfter = null
+    vi.setSystemTime(clock + 16_999)
+    await auth().checkDesktopAccount()
+    expect(calls.filter(path => path === proof)).toHaveLength(1)
+    vi.setSystemTime(clock + 17_000)
+    expect(await auth().checkDesktopAccount()).toBe(true)
+    expect(calls.filter(path => path === proof)).toHaveLength(2)
+    expect(calls.filter(path => path === summary)).toHaveLength(1)
+  })
+
+  it('limits background checks to the six-hour cadence and coalesces wake triggers', async () => {
+    await auth().login(email, 'test password')
+    const checkAt = auth().desktopCheckAt!
+    vi.setSystemTime(checkAt - 1)
+    await auth().fetchSubscription()
+    expect(calls.filter(path => path === summary)).toHaveLength(1)
+    vi.setSystemTime(checkAt)
+    await Promise.all([auth().fetchSubscription(), auth().refreshSession(), auth().fetchSubscription()])
+    expect(calls.filter(path => path === summary)).toHaveLength(2)
+  })
+
+  it('logs out from Etebase and removes local admission and session material', async () => {
+    await auth().login(email, 'test password', undefined, true)
+    await auth().logout()
+    expect(calls).toEqual([whoami, proof, summary, logout])
+    expectNoAdmission()
+    expect(readDesktopAdmission()).toBeNull()
+    expect(storedOnlyStore.etebase_session).toBeUndefined()
+  })
+
+  it('does not publish an in-flight sign-in after logout', async () => {
+    const held = deferredValue<Response>()
+    summaryResponse = () => held.promise
+    const login = auth().login(email, 'test password')
+    await vi.waitFor(() => expect(calls).toContain(summary))
+    await auth().logout()
+    held.resolve(complete())
+    await login
+    expectNoAdmission()
+    expect(readDesktopAdmission()).toBeNull()
+    expect(secureSet).not.toHaveBeenCalled()
+  })
+
+  it('admits a custom server from whoami alone and skips Billing on refresh and logout', async () => {
+    await auth().login(email, 'test password', 'https://sync.example.com/etebase/')
+    expect(auth().user?.id).toBe('self-hosted')
+    expect(auth().canWrite()).toBe(true)
+    expect(getAdmittedDesktopSession()?.server).toBe('https://sync.example.com/etebase')
+    await auth().fetchSubscription()
+    await auth().logout()
+    expect(calls).toEqual(['/etebase' + whoami, '/etebase' + logout])
+  })
+
+  it('keeps the web cookie exchange and subscription paths outside desktop', async () => {
+    desktopBuild.enabled = false
+    vi.mocked(fetch).mockReset()
+      .mockResolvedValueOnce(Response.json({ id: 'web-account', rememberDevice: true }))
+      .mockResolvedValueOnce(Response.json({ status: 'active' }))
+    await auth().login(email, 'test password')
+    await auth().fetchSubscription()
+    expect(vi.mocked(fetch).mock.calls.map(([url, init]) => [String(url), init?.credentials])).toEqual([
+      [BILLING_API_URL + '/auth/token-exchange', 'include'],
+      [BILLING_API_URL + '/subscription', 'include'],
+    ])
   })
 })

@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import Link from 'next/link'
+import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import {
   Calendar,
   Users,
@@ -215,9 +215,9 @@ export function OnboardingChecklist() {
 
             if (item.href && !item.completed) {
               return (
-                <Link key={item.id} href={item.href} className="block">
+                <DesktopBrowserLink key={item.id} href={item.href} className="block">
                   {content}
-                </Link>
+                </DesktopBrowserLink>
               )
             }
 

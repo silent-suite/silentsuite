@@ -9,6 +9,7 @@
  */
 import type { StateStorage } from 'zustand/middleware'
 import { readLogoutGeneration } from '@/app/lib/account-epoch'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 
 /** This tab's copy of the Etebase session when the device is not remembered. */
 export const TAB_SESSION_KEY = 'silentsuite-tab-etebase-session'
@@ -51,7 +52,7 @@ export function setSessionScope(scope: SessionScope, owner: string | null = null
   const previous = sessionScope
   sessionScope = scope
   deviceOwner = scope === 'device' ? owner : null
-  if (previous === scope || (previous !== 'device' && scope !== 'device')) return
+  if (previous === scope || (!isDesktopBundle && previous !== 'device' && scope !== 'device')) return
   for (const rehydrate of scopedStores) {
     try {
       void rehydrate()
@@ -258,6 +259,7 @@ export function removeTabNames(): void {
  */
 export const tabScopedStateStorage: StateStorage = {
   getItem: (name) => {
+    if (isDesktopBundle && sessionScope === null) return null
     const target = sessionScope === 'device' ? deviceStorage() : tabStorage()
     try {
       return target?.getItem(name) ?? null

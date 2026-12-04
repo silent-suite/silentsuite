@@ -1,5 +1,6 @@
 'use client'
 
+import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import { Monitor, ExternalLink, ShieldCheck } from 'lucide-react'
 
 const RELEASES_URL = 'https://github.com/silent-suite/silentsuite/releases/latest'
@@ -48,14 +49,14 @@ export default function DesktopSettingsPage() {
             <ExternalLink className="h-4 w-4" />
             View latest release on GitHub
           </a>
-          <a
+          <DesktopBrowserLink
             href={DOCS_URL}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center justify-center gap-2 rounded-lg border border-[rgb(var(--border))] px-4 py-2.5 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors"
           >
             Read the bridge documentation
-          </a>
+          </DesktopBrowserLink>
         </div>
       </div>
 

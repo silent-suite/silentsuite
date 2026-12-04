@@ -1,3 +1,5 @@
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
+
 /**
  * Centralized environment configuration.
  *
@@ -6,7 +8,7 @@
  */
 
 export const BILLING_API_URL =
-  process.env.NEXT_PUBLIC_BILLING_API_URL ?? 'http://localhost:3736'
+  process.env.NEXT_PUBLIC_BILLING_API_URL ?? (isDesktopBundle ? 'https://api.silentsuite.io' : 'http://localhost:3736')
 
 /**
  * A self-host build (NEXT_PUBLIC_SELF_HOSTED=true) without an explicit server URL
@@ -19,7 +21,7 @@ function defaultEtebaseServerUrl(): string {
   if (process.env.NEXT_PUBLIC_SELF_HOSTED === 'true' && !configured) {
     return typeof window === 'undefined' ? '' : window.location.origin
   }
-  return configured ?? 'http://localhost:3735'
+  return configured ?? (isDesktopBundle ? 'https://server.silentsuite.io' : 'http://localhost:3735')
 }
 
 export const ETEBASE_SERVER_URL = defaultEtebaseServerUrl()
