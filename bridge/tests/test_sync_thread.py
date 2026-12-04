@@ -2,18 +2,22 @@
 
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from etebase import etebase_python
 
+from silentsuite_bridge.radicale import storage
 from silentsuite_bridge.radicale.storage import (
     SyncThread,
     refresh_sync_thread,
     start_sync_thread,
     stop_sync_thread,
 )
+from tests.dav_fixtures import dav_world  # noqa: F401
+from tests.test_macos_dav_discovery import USERNAME
 
 
 class TestSyncThread:
@@ -40,25 +44,6 @@ class TestSyncThread:
         assert first_generation == 1
         assert second_generation == first_generation
         assert t.generation_status(first_generation)["state"] == "pending"
-
-    def test_request_sync_skips_when_recent(self):
-        t = SyncThread("user@test.com")
-        t.last_sync = time.time()  # just synced
-        t.request_sync()
-        assert not t.forced_sync  # should NOT force because < SYNC_MINIMUM
-
-    def test_request_sync_forces_when_stale(self):
-        t = SyncThread("user@test.com")
-        t.last_sync = time.time() - 9999  # very old
-        t.request_sync()
-        assert t.forced_sync
-
-    def test_request_sync_forces_when_no_last_sync(self):
-        t = SyncThread("user@test.com")
-        t.last_sync = None
-        t.request_sync()
-        # request_sync only fires if last_sync is truthy and stale
-        assert not t.forced_sync
 
     def test_wait_for_sync_returns_immediately_when_done(self):
         t = SyncThread("user@test.com")
@@ -101,6 +86,54 @@ class TestSyncThread:
         t.stop()
         assert t._stop_sync.is_set()
         assert t._force_sync.is_set()
+
+
+@pytest.mark.parametrize(
+    ("state", "error_code"),
+    [("succeeded", None), ("failed", "DavUnresolvedItemsError")],
+)
+def test_calendar_read_burst_respects_sync_cooldown(dav_world, monkeypatch, state, error_code):
+    worker = SyncThread(USERNAME)
+    now = 100.0
+    monkeypatch.setattr(storage, "start_sync_thread", lambda user: worker)
+    monkeypatch.setattr(storage, "time", SimpleNamespace(time=time.time, monotonic=lambda: now))
+    monkeypatch.setattr(storage, "SYNC_MINIMUM", 30)
+    for calendar in ("work", "personal"):
+        dav_world.add_collection(uid=calendar, kind="etebase.vevent", name=calendar)
+
+    def read_calendars():
+        for calendar in ("work", "personal"):
+            result = dav_world.request("PROPFIND", f"/{USERNAME}/{calendar}/")
+            assert result.status == 207
+            assert calendar.encode() in result.body
+
+    read_calendars()
+    assert worker.generation_status(1)["state"] == "pending"
+    generation, _ = worker._begin_generation()
+    assert generation == 1
+    now += 45
+    read_calendars()
+    assert worker.generation_status(2) is None
+
+    worker._complete_generation(generation, state, time.time(), error_code)
+    for _ in range(5):
+        read_calendars()
+    now += 29
+    read_calendars()
+    assert worker.generation_status(2) is None
+
+    now += 1
+    read_calendars()
+    assert worker.generation_status(2)["state"] == "pending"
+    assert worker.generation_status(3) is None
+
+
+def test_force_sync_can_queue_immediately_after_failed_attempt():
+    worker = SyncThread("user@test.com")
+    generation, _ = worker._begin_generation()
+    worker._complete_generation(generation, "failed", time.time(), "DavUnresolvedItemsError")
+
+    assert worker.force_sync() == generation + 1
 
 
 class TestSyncThreadRun:

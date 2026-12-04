@@ -318,12 +318,12 @@ class TestFavoriteCardDavRoundTrip:
 
 
 # ---------------------------------------------------------------------------
-# acquire_lock — sync is forced on every client request
+# acquire_lock — DAV reads request a background sync
 # ---------------------------------------------------------------------------
 
 
-class TestBackendDiscoveryForcesSync:
-    """Verify backend-backed reads force sync lazily."""
+class TestBackendDiscoveryRequestsSync:
+    """Verify backend-backed reads request sync lazily."""
 
     @patch("silentsuite_bridge.radicale.storage.etesync_for_user")
     @patch("silentsuite_bridge.radicale.storage.start_sync_thread")
@@ -346,9 +346,9 @@ class TestBackendDiscoveryForcesSync:
         with storage.acquire_lock("r", user="test@example.com"):
             list(storage.discover("/test@example.com", depth="1"))
 
-        mock_thread.force_sync.assert_called()
+        mock_thread.request_sync.assert_called_once_with()
         mock_thread.wait_for_sync.assert_not_called()
-        mock_thread.request_sync.assert_not_called()
+        mock_thread.force_sync.assert_not_called()
 
     @patch("silentsuite_bridge.radicale.storage.etesync_for_user")
     @patch("silentsuite_bridge.radicale.storage.start_sync_thread")

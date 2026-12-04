@@ -7,6 +7,15 @@ import net.fortuna.ical4j.model.*
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Reads values only from supported JSON rows, leaving pre-JSON rows alone. */
+@Suppress("DEPRECATION")
+internal fun readUnknownPropertyRow(name: String?, readValue: () -> String): Property? =
+    when (name) {
+        AndroidEvent.EXT_UNKNOWN_PROPERTY2, UnknownProperty.CONTENT_ITEM_TYPE ->
+            UnknownProperty.fromJsonString(readValue())
+        else -> null
+    }
+
 /**
  * Helpers to (de)serialize unknown properties as JSON to store it in an Android ExtendedProperty row.
  *
