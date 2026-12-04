@@ -59,9 +59,8 @@ See the [Configuration Reference](./configuration.md) for all available options.
 
 ## A note on scope
 
-This installs a fresh instance. There is no supported cross-version update
-procedure yet; see [Updating](./updating.md) for what is and is not supported
-today.
+This installs a fresh instance. For a supported existing Compose installation,
+use the instructions under [Updating](./updating.md).
 
 ## Next Steps
 

@@ -6,13 +6,17 @@ const { glitchtipSourceMapUpload } = require('./sentry-build-options')
 const { runtimeCachingBeforeDefaults } = require('./pwa-runtime-caching')
 const { plainDecodeEntityPlugin } = require('./note-markdown-worker-webpack')
 
-// The Android app bundles a static copy of the login and calendar pages (see
+// The Android app bundles a static copy of the login and app pages (see
 // android-bundle/README.md). That build has no server: no route handlers, no
 // middleware, no cookie-read locale, no service worker and no error reporter.
 // Without this variable nothing below changes for the hosted or self-hosted app.
 const androidBundle = process.env.SILENTSUITE_ANDROID_BUNDLE === '1'
+// The desktop app uses the same static export with its own sign-in flow.
+const desktopBundle = process.env.SILENTSUITE_DESKTOP_BUNDLE === '1'
+if (androidBundle && desktopBundle) throw new Error('choose one static bundle')
+const staticBundle = androidBundle || desktopBundle
 
-const withNextIntl = createNextIntlPlugin(androidBundle ? './i18n/request.android.ts' : './i18n/request.ts')
+const withNextIntl = createNextIntlPlugin(staticBundle ? './i18n/request.android.ts' : './i18n/request.ts')
 // `https:` lets users reach their own Etebase server on any host, port or base path.
 // It also admits every other HTTPS origin, so these routes no longer deny analytics via CSP.
 // `data:` covers libsodium fetching its embedded base64 WASM; the edge policy needs it too.
@@ -35,8 +39,8 @@ function resolveEtebase() {
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  output: androidBundle ? 'export' : 'standalone',
-  ...(androidBundle
+  output: staticBundle ? 'export' : 'standalone',
+  ...(staticBundle
     ? {
         // Only .tsx files are routes here, which leaves out app/api/**/route.ts
         // and middleware.ts; a static export cannot carry either.
@@ -44,7 +48,7 @@ const nextConfig = {
         trailingSlash: true,
         images: { unoptimized: true },
         // A fixed ID keeps two builds of one commit byte-identical.
-        generateBuildId: () => 'android-bundle',
+        generateBuildId: () => (androidBundle ? 'android-bundle' : 'desktop-bundle'),
       }
     : {}),
   // Both browser telemetry gates are inlined as literals, so a build without
@@ -53,6 +57,7 @@ const nextConfig = {
     NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN ?? '',
     NEXT_PUBLIC_WEB_VITALS_ENABLED: process.env.NEXT_PUBLIC_WEB_VITALS_ENABLED === 'true' ? 'true' : 'false',
     NEXT_PUBLIC_ANDROID_BUNDLE: androidBundle ? 'true' : 'false',
+    NEXT_PUBLIC_DESKTOP_BUNDLE: desktopBundle ? 'true' : 'false',
   },
   eslint: {
     // ESLint runs as a separate CI step; skip during builds
@@ -60,8 +65,8 @@ const nextConfig = {
   },
   transpilePackages: ['@silentsuite/ui', '@silentsuite/core'],
   async headers() {
-    // The Android app sets its own policy on every bundled response.
-    if (androidBundle) return []
+    // The app shells set their own policy on bundled responses.
+    if (staticBundle) return []
     if (process.env.NEXT_PUBLIC_SELF_HOSTED === 'true') return []
     return [
       {
@@ -85,7 +90,23 @@ const nextConfig = {
     config.resolve.alias = {
       ...config.resolve.alias,
       etebase: resolveEtebase(),
-      ...(androidBundle ? { '@sentry/nextjs$': path.join(__dirname, 'android-bundle', 'sentry-stub.js') } : {}),
+      ...(staticBundle ? { '@sentry/nextjs$': path.join(__dirname, 'android-bundle', 'sentry-stub.js') } : {}),
+      ...(androidBundle ? {
+        // Next resolves tsconfig paths before webpack applies these aliases.
+        ...Object.fromEntries([
+          'app/(app)/settings/account/birthdays-setting',
+          'app/(app)/settings/account/change-login-email',
+          'app/(app)/settings/experimental/appearance-setting',
+          'app/(app)/settings/experimental/browser-experiments',
+          'app/(app)/settings/security/delete-account-section',
+          'app/lib/outbound-caldav/mount',
+          'app/lib/outbound-caldav/settings-entry',
+          'app/lib/outbound-caldav/sharing-page',
+        ].map(modulePath => [
+          path.join(__dirname, modulePath) + '$',
+          path.join(__dirname, 'android-bundle', 'hidden-settings.tsx'),
+        ])),
+      } : {}),
     }
     // The Notes preview's worker has no `document`; see the file.
     config.plugins.push(plainDecodeEntityPlugin(webpack))
@@ -106,7 +127,7 @@ const nextConfig = {
 
 const pwaConfig = withPWA({
   dest: 'public',
-  disable: process.env.NODE_ENV === 'development' || androidBundle,
+  disable: process.env.NODE_ENV === 'development' || staticBundle,
   register: true,
   skipWaiting: true,
   // A reload on reconnect would erase drafts the app keeps only in memory, such as
@@ -126,7 +147,7 @@ const pwaConfig = withPWA({
   },
 })(withNextIntl(nextConfig))
 
-module.exports = androidBundle ? pwaConfig : withSentryConfig(pwaConfig, {
+module.exports = staticBundle ? pwaConfig : withSentryConfig(pwaConfig, {
   silent: true,
   // The build plugin sends no usage data of its own.
   telemetry: false,

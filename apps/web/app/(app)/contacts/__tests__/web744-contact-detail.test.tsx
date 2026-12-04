@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { act, fireEvent, within } from '@testing-library/react'
+import { act, fireEvent, waitFor, within } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 import type { ReactNode } from 'react'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -56,6 +56,11 @@ const harness = vi.hoisted(() => {
 })
 
 const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn(), showSuccessToast: vi.fn() }))
+const build = vi.hoisted(() => ({ android: false }))
+vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return build.android },
+}))
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
 vi.mock('@/app/stores/use-label-suggestions-store', () => ({
   useLabelSuggestionsStore: { getState: () => ({ recordUsage: vi.fn(), reset: vi.fn() }) },
@@ -164,6 +169,7 @@ describe('#744 the rendered contact detail saves only through its captured recor
   afterEach(async () => {
     while (mounted.length > 0) mounted.pop()!.unmount()
     await settle()
+    build.android = false
     EtebaseRequest.default = originalRequest
     useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
     useContactStore.setState({ contacts: [] } as any)
@@ -363,6 +369,36 @@ describe('#744 the rendered contact detail saves only through its captured recor
     }
   })
 
+  it('waits for a timed-out Android create before changing Contacts integration', async () => {
+    build.android = true
+    const { changeAndroidIntegration } = await import('@/app/lib/android-presentation')
+    await seedContacts()
+    const held = server.holdNext(isItemWrite)
+    const save = openNewContact()
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        fireEvent.click(save)
+        await held.arrived
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      } finally {
+        vi.useRealTimers()
+      }
+
+      const draft = within(ui().getByRole('dialog', { name: 'New Contact' }))
+      expect(draft.getByText(/^Couldn’t confirm the save/)).toHaveAttribute('role', 'alert')
+      const change = vi.fn(async () => {})
+      const pending = changeAndroidIntegration('contacts', change)
+      await settle()
+      expect(change).not.toHaveBeenCalled()
+      held.release(false)
+      await pending
+      expect(change).toHaveBeenCalledOnce()
+    } finally {
+      held.release(false)
+    }
+  })
+
   it('does not send a stale New Contact draft after the account changes', async () => {
     await seedContacts()
     const save = openNewContact()
@@ -429,6 +465,41 @@ describe('#744 the rendered contact detail saves only through its captured recor
     const wire = new TextDecoder().decode(await saved.getContent())
     expect(wire).toContain('N:;John;Quinlan,James;;')
     expect(wire).toContain('ADR;TYPE=home:PO Box 123;Apartment 4;New Street;;;;')
+  })
+
+  it.each(['online', 'offline'])('preserves the focused contact edit on Android Back when %s', async (connection) => {
+    build.android = true
+    window.history.pushState({ page: 'contacts' }, '', '/contacts/')
+    const { account, collection, item } = await seedContacts()
+    renderContactsPage()
+    openContact(BASE_GIVEN)
+    fireEvent.click(ui().getByRole('button', { name: 'Edit contact' }))
+    const organization = ui().getByPlaceholderText('Organization')
+    act(() => organization.focus())
+    const draft = 'New organization'
+    fireEvent.change(organization, { target: { value: draft } })
+    expect(organization).toHaveFocus()
+
+    server.offline = connection === 'offline'
+    await waitFor(() => expect(window.history.state.silentsuiteAndroidOverlays).toHaveLength(2))
+    window.history.back()
+    await waitFor(() => expect(ui().getByRole('button', { name: 'Edit contact' })).toBeVisible())
+    if (connection === 'offline') {
+      await waitFor(() => expect(ui().getByRole('status')).toHaveTextContent('Not saved'))
+      server.offline = false
+    } else {
+      await waitFor(() => expect(useContactStore.getState().contacts.find((contact) => contact.id === item.uid))
+        .toMatchObject({ organization: draft, revision: expect.any(String) }))
+    }
+    const saved = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    const wire = new TextDecoder().decode(await saved.getContent())
+    expect(deserializeContact(wire).organization).toBe(connection === 'online' ? draft : '')
+
+    window.history.back()
+    await waitFor(() => expect(ui().queryByRole('button', { name: 'Edit contact' })).toBeNull())
+    openContact(BASE_GIVEN)
+    fireEvent.click(ui().getByRole('button', { name: 'Edit contact' }))
+    expect(ui().getByPlaceholderText('Organization')).toHaveValue(draft)
   })
 
   it('#744 shows a refused edit as Not saved in the selected detail, and keeps it across a refresh', async () => {

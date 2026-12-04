@@ -5,6 +5,7 @@ import { resetConnectedCalendars } from './connected-calendars'
 import { recordSyncOutcome, recordWebSyncStep } from '@/app/lib/sync-activity'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { normalizeServerUrl } from '@/app/lib/server-url'
 import { canDeleteCollection, canWriteCollection } from '@/app/lib/collection-access'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
@@ -43,6 +44,8 @@ import {
 } from '@/app/lib/offline-queue'
 import { secureGet } from '@/app/lib/secure-storage'
 import { showErrorToast } from '@/app/stores/use-toast-store'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { androidDomainVisible, runAndroidDomainWrite } from '@/app/lib/android-presentation'
 import { logger } from '@/app/lib/logger'
 import { parseVCard, splitVCardFile } from '@silentsuite/core/utils/vcard-parser'
 import {
@@ -59,7 +62,9 @@ import { RestoreDiagnosticsRecorder, classifySessionPersistence } from '@/app/li
 import {
   AccountBoundaryChangedError,
   assertCurrentAccountEpoch,
+  boundLogoutGeneration,
   bumpAccountEpoch,
+  captureSessionBoundary,
   establishLogoutGeneration,
   getAccountEpoch,
   isCurrentAccountEpoch,
@@ -227,13 +232,18 @@ async function ensureCollectionsForAccount(
     collections[key] = existing
   }
 
+  const desktopAuth = isDesktopBundle ? (await import('@/app/stores/use-auth-store')).useAuthStore : null
   for (const [key, colType, defaultName] of COLLECTION_DEFINITIONS) {
     const existing = collections[key]
     if (existing.length > 0) {
       logger.debug(`[etebase-store] Found ${existing.length} existing ${key} collection(s)`)
-    } else if (key !== 'notes') {
+    } else if (key !== 'notes' && androidDomainVisible(key) && (!desktopAuth || desktopAuth.getState().canWrite())) {
       if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
-      const created = await core.createCollection(account, colType, { name: defaultName, mtime: Date.now() })
+      const created = await runAndroidDomainWrite(key, null, async () => {
+        if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
+        return core.createCollection(account, colType, { name: defaultName, mtime: Date.now() })
+      })
+      if (!created) continue
       if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
       collections[key] = [created]
       logger.debug(`[etebase-store] Created ${key} collection: ${created.uid}`)
@@ -277,7 +287,7 @@ async function startSyncEngine(
   const consumer = session ? (await import('../lib/sync-page-consumer')).createWebPageConsumer(core, account, accountEpoch, () => syncSession === session && (session.isActive?.() ?? true)) : undefined
   assertCurrentAccountEpoch(accountEpoch)
   const engine = new core.SyncEngine({
-    serverUrl,
+    serverUrl: isDesktopBundle ? account.serverUrl : serverUrl,
     pollIntervalMs: 30_000,
   }, success => {
     recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed')
@@ -305,7 +315,7 @@ async function trackAndStartSyncEngine(
   diagnostics?.startPhase('syncEngineTrackCollections')
   for (const [key, colType] of COLLECTION_DEFINITIONS) {
     for (const collection of collections[key]) {
-      await trackCollectionWithSyncEngine(engine, colType, collection.uid, accountEpoch)
+      trackCollectionWithSyncEngine(engine, key, colType, collection.uid, accountEpoch)
       assertCurrentAccountEpoch(accountEpoch)
     }
   }
@@ -377,6 +387,7 @@ async function loadInitialDomainItems(
     const nextStoken = nextItemPageStoken()
 
     while (!done) {
+      if (!androidDomainVisible(key)) return { itemCount, pageCount, seeds }
       const response = await core.listItems(account, collection, stoken)
       assertCurrentAccountEpoch(accountEpoch)
       pageCount += 1
@@ -444,15 +455,30 @@ function buildInitialDomainPublish(
   }
 }
 
-async function trackCollectionWithSyncEngine(
+const androidTrackedCollections = new WeakMap<object, Set<string>>()
+
+function trackCollectionWithSyncEngine(
   syncEngine: any | null,
+  type: CollectionTypeKey,
   collectionType: string,
   collectionUid: string,
   accountEpoch?: number,
-): Promise<void> {
+): void {
   if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
-  if (!syncEngine) return
+  if (!syncEngine || !androidDomainVisible(type)) return
+  if (isAndroidBundle) {
+    const tracked = androidTrackedCollections.get(syncEngine) ?? new Set<string>()
+    if (tracked.has(collectionUid)) return
+    tracked.add(collectionUid)
+    androidTrackedCollections.set(syncEngine, tracked)
+  }
   syncEngine.trackCollection(collectionType as CollectionType, collectionUid)
+}
+
+function untrackCollectionWithSyncEngine(syncEngine: any | null, collectionUid: string): void {
+  if (!syncEngine) return
+  androidTrackedCollections.get(syncEngine)?.delete(collectionUid)
+  syncEngine.untrackCollection(collectionUid)
 }
 
 /**
@@ -1677,13 +1703,17 @@ async function updateContactAtCapturedBase(
   const { account, collections, itemCollectionMap, accountFingerprint } = get()
   const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
   if (!guard) return false
-  const refuse = (): false => {
-    if (isCurrentAccountEpoch(accountEpoch)) options.onRefused?.()
+  const refuse = (offlineFavorite = false): false => {
+    if (isCurrentAccountEpoch(accountEpoch)) {
+      if (offlineFavorite) options.onOfflineFavoriteRefused?.()
+      options.onRefused?.()
+    }
     return false
   }
   const base = options.contactBase
   if (!base) return refuse()
   const favorite = options.sealIntent === 'favorite'
+  if (isAndroidBundle && favorite && !navigator.onLine) return refuse(true)
   const knownCollectionUid = itemCollectionMap.get(itemUid) ?? options.collectionUid
   if (!knownCollectionUid) return refuse()
   const collection = resolveCollection(collections, 'contacts', knownCollectionUid)
@@ -1698,7 +1728,7 @@ async function updateContactAtCapturedBase(
     return refuse()
   }
   if (outstanding.length > 0) {
-    if (!favorite) return refuse()
+    if (!favorite || isAndroidBundle) return refuse()
     try {
       return await replaceFavoriteStubWithDescendant(outstanding, itemUid, content, base, guard, accountEpoch, get) ? 'queued' : refuse()
     } catch (err) {
@@ -1745,6 +1775,7 @@ async function updateContactAtCapturedBase(
   } catch (err) {
     if (isBoundary(err)) return false
     if (isOfflineError(err) && favorite && !sawConflict) {
+      if (isAndroidBundle) return refuse(true)
       try {
         return await queueSealedFavoriteUpdate(itemUid, collection.uid, content, base, guard, accountEpoch, get) ? 'queued' : refuse()
       } catch (queueErr) {
@@ -2526,6 +2557,7 @@ interface EtebaseActions {
    * Re-list remote collections and reconcile local state with active collections.
    */
   reconcileCollections: () => Promise<void>
+  updateAndroidDomainTracking: () => CollectionTypeKey[]
 
   /**
    * List pending incoming sharing invitations as key-free views bound to private list-time snapshots.
@@ -2649,6 +2681,8 @@ interface EtebaseActions {
        * save passes 'changed' when the note proved to have moved on (#1113 D1).
        */
       onRefused?: (reason?: 'changed') => void
+      /** A bundled contact favorite could not be saved because the connection was unavailable. */
+      onOfflineFavoriteRefused?: () => void
       /** The note owes a reconciliation proof: write only through a proved fresh copy, never offline (#744 §7). */
       obligated?: boolean
       /** Called when the save gate observes outstanding custody for this note (#744 T1). */
@@ -2730,7 +2764,41 @@ interface EtebaseActions {
   onStatusChange: (handler: (status: string) => void) => (() => void) | null
 }
 
-export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) => ({
+function withAndroidDomainGuards(state: EtebaseState & EtebaseActions): EtebaseState & EtebaseActions {
+  if (!isAndroidBundle) return state
+  function guard<Args extends unknown[], Result>(
+    action: (type: CollectionTypeKey, ...args: Args) => Promise<Result>,
+    refused: Result,
+  ) {
+    return (type: CollectionTypeKey, ...args: Args) =>
+      runAndroidDomainWrite(type, refused, () => action(type, ...args))
+  }
+
+  return {
+    ...state,
+    createCollection: guard(state.createCollection, null),
+    deleteCollection: guard(state.deleteCollection, false),
+    updateCollectionMeta: guard(state.updateCollectionMeta, false),
+    createItem: guard(state.createItem, null),
+    updateItem: guard(state.updateItem, false),
+    moveItem: guard(state.moveItem, null),
+    deleteItem: guard(state.deleteItem, false),
+    deleteItemsInCollection: guard(state.deleteItemsInCollection, 0),
+    createItemsBatch: (type, items, ...args) =>
+      runAndroidDomainWrite(type, items.map(() => null), () => state.createItemsBatch(type, items, ...args)),
+    saveScopedCalendarEdit: request =>
+      runAndroidDomainWrite('calendar', { kind: 'failed' }, () => state.saveScopedCalendarEdit(request)),
+    prepareCollectionInvite: guard(state.prepareCollectionInvite, null),
+    confirmCollectionInvite: pending =>
+      runAndroidDomainWrite(pending.type, false, () => state.confirmCollectionInvite(pending)),
+    removeCollectionMember: guard(state.removeCollectionMember, false),
+    leaveCollection: guard(state.leaveCollection, false),
+    modifyCollectionMemberAccess: guard(state.modifyCollectionMemberAccess, false),
+    readCollectionVCardUids: guard(state.readCollectionVCardUids, null),
+  }
+}
+
+export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) => withAndroidDomainGuards({
   account: null,
   accountFingerprint: null,
   collections: { calendar: [], tasks: [], contacts: [], notes: [], preferences: [] },
@@ -2746,6 +2814,23 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     const accountEpoch = getAccountEpoch()
     const sessionStartedAt = Date.now()
     syncSession = options?.onEngineReady ? { epoch: accountEpoch, onEngineReady: options.onEngineReady, isActive: options.isActive, seeds: new Map() } : undefined
+    const originalBinding = boundLogoutGeneration()
+    const logoutGenerationAtStart = readLogoutGeneration()
+    const boundary = captureSessionBoundary(true, logoutGenerationAtStart)
+    const assertCurrent = () => {
+      if (logoutGenerationAtStart === undefined || !boundary()) {
+        const latestGeneration = readLogoutGeneration()
+        if (logoutGenerationAtStart !== undefined && latestGeneration !== undefined && latestGeneration !== logoutGenerationAtStart
+          && accountEpoch === getAccountEpoch() && boundLogoutGeneration() === originalBinding) {
+          // An authenticated tab may still be waiting for its first SDK account.
+          // Send that tab through the usual local teardown without publishing one.
+          if (!originalBinding) establishLogoutGeneration(logoutGenerationAtStart)
+          isCurrentAccountEpoch(accountEpoch)
+        }
+        throw new AccountBoundaryChangedError()
+      }
+      assertCurrentAccountEpoch(accountEpoch)
+    }
     const serverUrl = getServerUrl()
     const diagnostics = new RestoreDiagnosticsRecorder({
       source: 'restore',
@@ -2754,12 +2839,12 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     })
     // Clear any stale blocked state from a prior attempt before re-trying.
     set({ restoreBlocked: false })
-    // Read before the session, so a logout elsewhere during the restore is never adopted.
-    const logoutGenerationAtStart = readLogoutGeneration()
-
     try {
       diagnostics.startPhase('sessionRead')
-      const savedSession = await secureGet('etebase_session')
+      const desktopAuth = isDesktopBundle ? await import('@/app/stores/use-auth-store') : null
+      const admission = desktopAuth?.getAdmittedDesktopSession()
+      const savedSession = isDesktopBundle ? admission?.savedSession : await secureGet('etebase_session')
+      assertCurrent()
       diagnostics.completePhase('sessionRead', {
         session: classifySessionPersistence(savedSession),
       })
@@ -2776,20 +2861,25 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
       // Dynamic import to avoid SSR issues with etebase WASM
       const core = await import('@silentsuite/core')
+      assertCurrent()
 
       // 1. Restore the Account
       logger.debug('[etebase-store] Restoring Etebase session...')
       diagnostics.startPhase('restoreSession')
-      const account = await core.restoreSession(serverUrl, savedSession)
+      const account = await core.restoreSession(admission?.server ?? serverUrl, savedSession)
       const accountFingerprint = core.getAccountFingerprint(account)
+      if (admission && (desktopAuth?.getAdmittedDesktopSession() !== admission || accountFingerprint !== admission.fingerprint)) {
+        throw new AccountBoundaryChangedError()
+      }
       diagnostics.completePhase('restoreSession')
-      assertCurrentAccountEpoch(accountEpoch)
+      assertCurrent()
       resetConnectedCalendars()
-      set({ account, accountFingerprint })
       establishLogoutGeneration(logoutGenerationAtStart)
+      set({ account, accountFingerprint })
+      assertCurrent()
       logger.debug('[etebase-store] Session restored')
       // Learn a login name changed elsewhere (hosted only; never blocks the restore).
-      void import('@/app/lib/login-email-change').then((m) => m.syncLoginIdentity()).catch(() => undefined)
+      if (!isDesktopBundle) void import('@/app/lib/login-email-change').then((m) => m.syncLoginIdentity()).catch(() => undefined)
 
       // Local-cache fingerprint check: if a different account previously
       // hydrated this browser, wipe before reseeding. Belt-and-braces against
@@ -2833,13 +2923,16 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         logger.warn('[etebase-store] Collection discovery failed', getSafeErrorDetails(err))
         pendingSyncEngineStart = { accountEpoch, onSuccessfulPoll: options?.onSuccessfulPoll }
         const failedState: Partial<DomainLoadState> = {}
-        for (const [key] of COLLECTION_DEFINITIONS) failedState[key] = 'failed'
+        for (const [key] of COLLECTION_DEFINITIONS) {
+          if (androidDomainVisible(key)) failedState[key] = 'failed'
+        }
         set((state) => ({
           domainLoadState: { ...state.domainLoadState, ...failedState },
           isInitialized: true,
           restoreBlocked: false,
         }))
         for (const [key] of COLLECTION_DEFINITIONS) {
+          if (!androidDomainVisible(key)) continue
           await options?.onDomainLoaded?.({
             type: key,
             status: 'failed',
@@ -2880,6 +2973,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
            ...COLLECTION_DEFINITIONS.filter(([key]) => key !== firstDomain)]
         : COLLECTION_DEFINITIONS
       for (const [key] of loadOrder) {
+        if (!androidDomainVisible(key)) continue
         const phase = `listItems:${key}` as const
         diagnostics.startPhase(phase)
         const typedCollections = collections[key]
@@ -2900,6 +2994,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             itemTypeMap: loadedMaps.itemTypeMap,
             itemCollectionMap: loadedMaps.itemCollectionMap,
           }, accountEpoch)
+          if (!androidDomainVisible(key)) {
+            diagnostics.completePhase(phase, { collectionType: key, collectionCount: typedCollections.length,
+              itemCount: counts.itemCount, pageCount: counts.pageCount })
+            continue
+          }
           seeds = counts.seeds
           itemCount = counts.itemCount
           pageCount = counts.pageCount
@@ -3016,7 +3115,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         ...collections,
         [type]: [...collections[type], collection],
       }
-      syncEngine?.trackCollection(colType as CollectionType, collection.uid)
+      trackCollectionWithSyncEngine(syncEngine, type, colType, collection.uid, accountEpoch)
       set({ collections: newCollections })
       await hydrateListStores(newCollections, accountEpoch)
       return collection.uid
@@ -3087,7 +3186,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         ...get().collections,
         [type]: get().collections[type].filter((existing) => existing.uid !== collection.uid),
       }
-      syncEngine?.untrackCollection(collection.uid)
+      untrackCollectionWithSyncEngine(syncEngine, collection.uid)
       set({
         collections: newCollections,
         itemCache: newItemCache,
@@ -3149,6 +3248,25 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
   },
 
+  updateAndroidDomainTracking: () => {
+    const { collections, syncEngine } = get()
+    const restored: CollectionTypeKey[] = []
+    if (!isAndroidBundle || !syncEngine) return restored
+    const accountEpoch = getAccountEpoch()
+    const tracked = androidTrackedCollections.get(syncEngine)
+    for (const [type, colType] of COLLECTION_DEFINITIONS) {
+      for (const { uid } of collections[type]) {
+        if (!androidDomainVisible(type)) {
+          untrackCollectionWithSyncEngine(syncEngine, uid)
+        } else if (!tracked?.has(uid)) {
+          trackCollectionWithSyncEngine(syncEngine, type, colType, uid, accountEpoch)
+          if (!restored.includes(type)) restored.push(type)
+        }
+      }
+    }
+    return restored
+  },
+
   reconcileCollections: async () => {
     const accountEpoch = getAccountEpoch()
     const { account, syncEngine, accountFingerprint } = get()
@@ -3175,6 +3293,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       let removedCollectionCount = 0
 
       for (const [type, colType] of COLLECTION_DEFINITIONS) {
+        if (!androidDomainVisible(type)) {
+          // Keep the queued work and cached items while the tab is hidden.
+          for (const { uid } of previousCollections[type]) untrackCollectionWithSyncEngine(syncEngine, uid)
+          continue
+        }
         const activeUids = new Set(activeCollections[type].map((collection) => collection.uid))
         const previousUids = new Set(previousCollections[type].map((collection) => collection.uid))
         const removedUids = new Set<string>()
@@ -3192,7 +3315,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         for (const collectionUid of removedUids) {
           assertCurrentAccountEpoch(accountEpoch)
           removedCollectionCount++
-          syncEngine?.untrackCollection(collectionUid)
+          untrackCollectionWithSyncEngine(syncEngine, collectionUid)
           removedCollections.add(collectionUid)
           cleanupPromises.push(removeQueuedMutationsForCollection(type, collectionUid, true, accountEpoch, accountFingerprint))
           cleanupPromises.push(removeItemsFromDomainStore(type, collectionUid, undefined, accountEpoch))
@@ -3200,7 +3323,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
         for (const collection of activeCollections[type]) {
           if (!previousUids.has(collection.uid)) {
-            await trackCollectionWithSyncEngine(syncEngine, colType, collection.uid, accountEpoch)
+            trackCollectionWithSyncEngine(syncEngine, type, colType, collection.uid, accountEpoch)
           }
         }
       }
@@ -4118,9 +4241,15 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         item = retry?.item ?? await core.prepareItem(manager, content, meta)
         assertOfflineQueueAccountGuard(offlineQueueGuard, get())
         if (!navigator.onLine) return retry ? null : queueCreate()
-        dispatched = { item, collectionUid: collection.uid }
         // A late send can acknowledge this revision, but cannot overwrite a newer one.
-        await withRequestTimeout(manager.transaction([item]), CONTACT_CREATE_TIMEOUT_MS, new Error('Contact create timed out'))
+        // Keep the Android write tracked until the actual transaction settles, even if the form times out.
+        const transaction = runAndroidDomainWrite(type, false, async () => {
+          assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+          dispatched = { item, collectionUid: collection.uid }
+          await manager.transaction([item])
+          return true
+        })
+        if (!await withRequestTimeout(transaction, CONTACT_CREATE_TIMEOUT_MS, new Error('Contact create timed out'))) return null
         assertOfflineQueueAccountGuard(offlineQueueGuard, get())
       } else {
         item = await core.createItem(account, collection, content, meta)
@@ -4402,7 +4531,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
-      const updated = await core.updateItem(account, collection, item, content, options?.meta)
+      // The SDK changes its argument before dispatch. Keep the saved cache
+      // behind a bundled task edit intact if that edit is refused.
+      const source = isAndroidBundle && type === 'tasks' ? item._clone() : item
+      const updated = await core.updateItem(account, collection, source, content, options?.meta)
       assertCurrentAccountEpoch(accountEpoch)
       const newCache = new Map(get().itemCache)
       newCache.set(itemUid, updated)
@@ -4837,6 +4969,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   fetchAllItems: async (type: CollectionTypeKey, accountEpoch = getAccountEpoch()) => {
     assertCurrentAccountEpoch(accountEpoch)
+    if (!androidDomainVisible(type)) return []
     const { itemCache, itemTypeMap, itemCollectionMap } = get()
     const results: CachedContentItem[] = []
     const { savedRevisionOf } = await import('@silentsuite/core')
@@ -4863,6 +4996,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   refreshCollection: async (type: CollectionTypeKey, collectionUid?: string, report?: { unreadable: number }) => {
     const accountEpoch = getAccountEpoch()
+    if (!androidDomainVisible(type)) return []
     const startedAt = Date.now()
     const service = type === 'preferences' ? undefined : type
     const { account, collections, accountFingerprint } = get()
@@ -4879,6 +5013,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const allResults: CachedContentItem[] = []
 
       for (const collection of targetCollections) {
+        if (!androidDomainVisible(type)) return []
         // Fetch fresh collection reference from server
         const freshCollection = await colManager.fetch(collection.uid)
         assertCurrentAccountEpoch(accountEpoch)
@@ -4892,6 +5027,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         let done = false
         const nextStoken = nextItemPageStoken()
         while (!done) {
+          if (!androidDomainVisible(type)) return []
           const response: { data: any[]; stoken: string | null; done: boolean } = await itemManager.list({ stoken })
           assertCurrentAccountEpoch(accountEpoch)
           for (const item of response.data) {

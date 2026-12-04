@@ -19,6 +19,11 @@ import { getAccountEpoch } from '@/app/lib/account-epoch'
 // English copy.
 
 const manageAddressBooks = messages.Collections.manageAddressBooks
+const build = vi.hoisted(() => ({ android: false }))
+vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return build.android },
+}))
 
 const storeMock = vi.hoisted(() => ({
   contactState: {
@@ -452,6 +457,7 @@ describe('ContactsPage overlays mount above the bottom nav', () => {
 
   afterEach(() => {
     delete storeWithState.getState
+    build.android = false
   })
 
   it('portals the New Contact form to <body>, and Close or Cancel dismiss it without creating a contact', () => {
@@ -518,6 +524,39 @@ describe('ContactsPage overlays mount above the bottom nav', () => {
     expect(screen.queryByRole('dialog', { name: 'Delete contact?' })).not.toBeInTheDocument()
     await waitFor(() => expect(storeMock.contactState.deleteContact).toHaveBeenCalledTimes(1))
     expect(storeMock.contactState.deleteContact).toHaveBeenCalledWith('ada')
+  })
+
+  it('keeps Android photo display without upload and closes a nested confirmation before the detail', async () => {
+    build.android = true
+    window.history.pushState({ page: 'contacts' }, '', '/contacts/')
+    const photoUrl = 'data:image/png;base64,AA=='
+    storeMock.contactState.contacts = [{ ...ada, photoUrl }]
+    renderWithIntl(<ContactsPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'New Contact' }))
+    expect(screen.getByRole('dialog', { name: 'New Contact' }).querySelector('input[type=file]')).toBeNull()
+    await waitFor(() => expect(window.history.state.silentsuiteAndroidOverlays).toHaveLength(1))
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New Contact' })).toBeNull())
+
+    fireEvent.click(screen.getByText('Ada'))
+    expect(document.querySelector(`img[src="${photoUrl}"]`)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Change photo' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit contact' }))
+    expect(document.querySelector('input[type=file]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Change photo' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete contact' }))
+    await waitFor(() => expect(window.history.state.silentsuiteAndroidOverlays).toHaveLength(3))
+
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete contact?' })).toBeNull())
+    expect(screen.getByRole('button', { name: 'Done' })).toBeVisible()
+    window.history.back()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit contact' })).toBeVisible())
+    window.history.back()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Edit contact' })).toBeNull())
+    expect(window.location.pathname).toBe('/contacts/')
+    expect(storeMock.contactState.deleteContact).not.toHaveBeenCalled()
   })
 })
 

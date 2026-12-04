@@ -1,0 +1,1 @@
+Android removes the device copy of a connected calendar when access is revoked and skips unsupported properties in older calendars. This release adds German translations and an experimental calendar view.

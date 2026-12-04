@@ -12,7 +12,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import config
-from .local_cache import clear_cached_user, list_cached_users
+from .local_cache import (
+    CacheServerIdentityError,
+    cache_server_identity,
+    cached_user_server_identity,
+    clear_cached_user,
+    list_cached_users,
+    require_cache_server_identity,
+)
 from .privacy_logging import bounded_exception_class
 from .radicale.creds import CREDENTIALS_LOCK, Credentials
 from .radicale.etesync_cache import account_maintenance, forget_etesync_user
@@ -156,6 +163,23 @@ def _external_calendar_idle(server, username):
     return True
 
 
+def _check_sign_in_server(creds, username, requested):
+    existed = username in creds.list_users()
+    retained, identity = cached_user_server_identity(username)
+    if retained:
+        require_cache_server_identity(
+            identity, requested, allow_legacy=creds.get_etebase(username) is not None,
+        )
+    elif username in creds.list_cache_cleanups():
+        raise CacheServerIdentityError(
+            "Removal of this account's local data is still in progress. "
+            "Wait for it to finish before signing in."
+        )
+    if existed and cache_server_identity(creds.get_server_url(username)) != requested:
+        raise ValueError("An existing account cannot be moved to a different server")
+    return existed
+
+
 def store_authenticated_account(
     username: str,
     stored_session: str,
@@ -167,6 +191,7 @@ def store_authenticated_account(
     normalized = _normalize_username(username)
     if server_url is None:
         server_url = config.ETEBASE_SERVER_URL
+    requested = cache_server_identity(server_url)
 
     candidate = secrets.token_urlsafe(24)
     salt_hex, password_hash = _password_hash(candidate)
@@ -174,17 +199,13 @@ def store_authenticated_account(
         creds = credentials or Credentials()
         with CREDENTIALS_LOCK:
             _reload_credentials(creds)
-            existed = normalized in creds.list_users()
-            if existed:
-                existing_server = creds.get_server_url(normalized)
-                if existing_server and existing_server.rstrip("/") != server_url.rstrip("/"):
-                    raise ValueError(
-                        "An existing account cannot be moved to a different server"
-                    )
+            existed = _check_sign_in_server(creds, normalized, requested)
         if existed:
             stop_sync_thread(normalized)
         with CREDENTIALS_LOCK:
-            # save() compares this edit with the snapshot used for the server check.
+            # Recheck the cache after stopping sync. Keep the credentials snapshot
+            # so save() still detects a concurrent same-account change.
+            _check_sign_in_server(creds, normalized, requested)
             creds.set_etebase(normalized, stored_session, server_url)
             dav_password = None
             if not creds.has_dedicated_dav_password(normalized):

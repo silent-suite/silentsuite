@@ -118,6 +118,19 @@ describe('Etebase session storage scope', () => {
     expect(sessionStorage.getItem(NAME_STORE_KEYS[0])).toBeNull()
   })
 
+  it('keeps a provisional tab session out of storage while sign-out is pending', async () => {
+    const generation = 'pending-sign-out'
+    localStorage.setItem(LOGOUT_GENERATION_KEY, generation)
+    const marker = `silentsuite-device-signout-pending/${generation}`
+    localStorage.setItem(marker, '1')
+    await secureSet(KEY, 'tab-session', { persist: false })
+    expect(sessionStorage.getItem(TAB_SESSION_KEY)).toBeNull()
+    expect(await secureGet(KEY)).toBeNull()
+    localStorage.removeItem(marker)
+    await secureSet(KEY, 'tab-session', { persist: false })
+    expect(await secureGet(KEY)).toBe('tab-session')
+  })
+
   it('takes back a durable write when a newer tab-only sign-in lands while it commits', async () => {
     await secureSet(KEY, 'older-tab', { persist: false })
     const promotion = secureSet(KEY, 'promoted', { persist: true, owner: 'user-old' })

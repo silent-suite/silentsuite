@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
-import { boundLogoutGeneration, getAccountEpoch, isCurrentAccountEpoch, readLogoutGeneration } from './account-epoch'
+import { boundLogoutGeneration, canUseSession, getAccountEpoch, isCurrentAccountEpoch, readLogoutGeneration } from './account-epoch'
 import { accessActivityLog, accessReportActivity, type ActivityOwner } from './data-cache'
 import { isAndroidBundle } from './android-bundle'
 import type { ActivityCode, ActivityDomain } from './activity-log'
@@ -14,7 +14,7 @@ export function activityOwner(epoch = getAccountEpoch()): ActivityOwner | null {
   if (!fingerprint || !binding || binding.epoch !== epoch) return null
   const isCurrent = () => useAuthStore.getState().isAuthenticated &&
     useEtebaseStore.getState().accountFingerprint === fingerprint &&
-    boundLogoutGeneration() === binding && isCurrentAccountEpoch(epoch) && readLogoutGeneration() === binding.value
+    boundLogoutGeneration() === binding && isCurrentAccountEpoch(epoch) && canUseSession(binding.value)
   return isCurrent() ? { fingerprint, generation: binding.value, isCurrent } : null
 }
 

@@ -11,7 +11,7 @@ Run the SilentSuite sync server on your own infrastructure. Your data stays on y
 | [Manual Setup](./manual-setup.md) | Why setup goes through the installer, and how to audit a release first |
 | [Mutual TLS](./mtls.md) | Require client certificates for Android, the Bridge, and the self-hosted web app |
 | [Configuration](./configuration.md) | Environment variables and configuration reference |
-| [Updating](./updating.md) | How versions are pinned, and why cross-version updates are not supported yet |
+| [Updating](./updating.md) | Restart your pinned release or upgrade a standard Compose installation |
 | [Backup & Restore](./backup-and-restore.md) | Protect your data with backups |
 | [Admin Dashboard](./admin-dashboard.md) | Manage your instance from the browser |
 | [Architecture](./architecture.md) | How the services fit together |

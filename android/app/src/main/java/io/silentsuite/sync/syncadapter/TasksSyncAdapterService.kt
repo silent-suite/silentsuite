@@ -114,6 +114,7 @@ class TasksSyncAdapterService: SyncAdapterService() {
 
             // delete obsolete local calendar
             for (taskList in local) {
+                SystemSyncPolicy.checkRun()
                 val url = taskList.syncId
                 val collection = remote[url]
                 if (collection == null) {
@@ -130,6 +131,7 @@ class TasksSyncAdapterService: SyncAdapterService() {
 
             // create new local calendars
             for (url in remote.keys) {
+                SystemSyncPolicy.checkRun()
                 val cachedCollection = remote[url]!!
                 Logger.log.info("Adding local task list")
                 LocalTaskList.create(account, provider, cachedCollection)

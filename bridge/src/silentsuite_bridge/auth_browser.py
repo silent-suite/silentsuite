@@ -31,6 +31,7 @@ from etebase import etebase_python as _etebase_sdk
 
 from . import config, etebase_transport
 from .accounts import store_authenticated_account
+from .local_cache import CacheServerIdentityError
 from .privacy_logging import log_bounded_failure
 
 logger = logging.getLogger("silentsuite-bridge.auth")
@@ -859,7 +860,10 @@ class AuthCallbackHandler(http.server.BaseHTTPRequestHandler):
                 )
                 self._json_response(400, {
                     "success": False,
-                    "error": "Invalid authentication request.",
+                    "error": (
+                        str(exc) if isinstance(exc, CacheServerIdentityError)
+                        else "Invalid authentication request."
+                    ),
                 })
                 return
             except AuthenticationError as exc:

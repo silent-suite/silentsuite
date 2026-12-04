@@ -110,6 +110,42 @@ The SilentSuite Android app is a fork of the [EteSync Android app](https://githu
 
 The app will sync your collections. Your calendars, contacts, and tasks now appear in your Android apps.
 
+## Calendar, Tasks & Contacts (experimental)
+
+On builds with the switch, turn on **Calendar, Tasks & Contacts in the app
+(experimental)** under your account’s **Experimental** settings. Open
+**Calendar, Tasks & Contacts** from the drawer and sign in once for all three.
+These screens require a hosted SilentSuite account.
+
+Opening the web app offline shows no items until you reconnect. Creating and
+editing items and changing Favorites need a connection. Deletions saved
+offline are sent when you’re back online with the web app open. You can view
+existing contact photos in these screens. To add or change a photo, use the
+web app in your browser.
+
+### Web home
+
+On experimental builds that include **Use web home (experimental)**, open
+your account’s **Experimental** settings to choose the web home for the
+launcher. New eligible accounts can choose it during setup. It requires a
+hosted SilentSuite account and a separate web sign-in, which the app can
+remember on this device. The setting is off in release builds.
+
+Choose how each of Calendar, Tasks, and Contacts works in **Android settings**
+under **System sync**.
+
+- **In this app and sync to Android** keeps the tab and syncs to your Android apps.
+- **Only sync to Android** hides the tab. Pending web changes wait until
+  you show it again.
+- **Only in this app** stops syncing that type to Android. Existing Android
+  copies stay on the device and stop updating. For Calendar, Android stops
+  scheduling new reminders and removes that account’s widget data. Reminders
+  already scheduled may still appear.
+
+Tap **Android sync overview** from web home to reach the original Android
+screen. SilentSuite opens that screen automatically when it cannot open
+web home for the selected account.
+
 ## Choosing a Calendar App
 
 The SilentSuite app is a sync adapter -- it syncs data in the background but doesn't have a built-in calendar UI. Use any Android calendar app. They all sync both ways: events you create, edit, or delete in the calendar app reach SilentSuite on the next sync.

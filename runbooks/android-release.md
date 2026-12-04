@@ -12,7 +12,7 @@ expected native inventory; `sign-release` signs the AAB, and
 `attach-release-assets` attaches deterministic artifacts to the draft umbrella
 GitHub release.
 
-## Web calendar bundle
+## Calendar, Tasks and Contacts bundle
 
 Run `bash android/scripts/build-web-bundle.sh` from the repository root before
 local release assembly. The helper rejects root and reserves a fresh private
@@ -61,15 +61,16 @@ uses the native endpoint policy and forbids `app.silentsuite.io`.
 For `web_calendar_on`, use a fresh QA install with one hosted test account,
 contacts permission unset, no address-book child account and master automatic
 sync off. Check `dumpsys content` for the app's accounts and authorities before,
-during and after opening the view, signing in, loading the calendar and closing
-it. Discard the capture if any native sync was active or pending. An accepted
+during and after opening the web app, signing in, loading Calendar, Tasks and
+Contacts, and returning to the dashboard. Discard the capture if any native
+sync was active or pending. An accepted
 capture must show at least one app-UID request to each of `server.silentsuite.io`
 and `api.silentsuite.io` and zero to any other host. The request filter checks
 the first address. The page policy handles redirects. The capture establishes
 which hosts were observed during that run.
 
 If a rollback build removes the bundle, retain the profile ledger and sweeper.
-The app clears consent and keeps previous calendar data available for explicit
+The app clears consent and keeps previous web app data available for explicit
 recovery in a later build. It continues retrying deletions already requested.
 
 ## Play Console artifacts
@@ -129,7 +130,7 @@ For every Play Console release, the operator must:
 Never upload an AAB and a symbol ZIP from different tags or workflow runs; the
 symbol ZIP is validated only against the AAB built in the same job.
 
-### Web calendar rollback
+### Bundled web app rollback
 
 A rollback that removes the calendar screen or its bundle must keep the profile
 ledger and startup reconciliation for at least one release. Startup turns open

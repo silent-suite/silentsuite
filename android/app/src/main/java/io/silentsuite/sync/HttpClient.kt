@@ -15,7 +15,6 @@ import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.ui.settings.AppPreferences
 import okhttp3.*
 import okhttp3.internal.tls.OkHostnameVerifier
-import okhttp3.logging.HttpLoggingInterceptor
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -69,8 +68,7 @@ class HttpClient private constructor(
     /**
      * @param interactiveCertificates false: unknown certificates are rejected at once instead of
      * waiting for the user's decision (custom-trusted certificates are still accepted)
-     * @param networkLogging false: never add the network logging interceptor, which in debug
-     * builds reads whole response bodies
+     * @param networkLogging whether debug builds may log HTTP methods and response status codes
      */
     class Builder(
             val context: Context? = null,
@@ -86,19 +84,14 @@ class HttpClient private constructor(
         init {
             testInterceptor?.let { orig.addInterceptor(it) }
 
-            // add network logging, if requested
-            if (networkLogging && logger.isLoggable(Level.FINEST)) {
-                val loggingInterceptor = HttpLoggingInterceptor(object: HttpLoggingInterceptor.Logger {
-                    override fun log(message: String) {
-                        logger.finest(message)
-                    }
-                })
-                loggingInterceptor.redactHeader("Authorization")
-                loggingInterceptor.level = if (BuildConfig.DEBUG)
-                    HttpLoggingInterceptor.Level.BODY
-                else
-                    HttpLoggingInterceptor.Level.NONE
-                orig.addInterceptor(loggingInterceptor)
+            if (networkLogging && BuildConfig.DEBUG && logger.isLoggable(Level.FINEST)) {
+                orig.addInterceptor { chain ->
+                    val request = chain.request()
+                    logger.finest("HTTP ${request.method} request")
+                    val response = chain.proceed(request)
+                    logger.finest("HTTP ${request.method} response ${response.code}")
+                    response
+                }
             }
 
             context?.let {

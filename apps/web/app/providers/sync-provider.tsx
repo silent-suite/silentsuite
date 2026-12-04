@@ -7,6 +7,7 @@ import type { SyncStatus } from '@silentsuite/core'
 import { replayAfterEngineRecovery, runPollRecovery, useSyncStore } from '@/app/stores/use-sync-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
+import { androidDomainVisible } from '@/app/lib/android-presentation'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { useTaskStore } from '@/app/stores/use-task-store'
@@ -64,7 +65,7 @@ const visibleDomains = new Map<string, VisibleDomain>([
 
 function countVisiblePartialDomains() {
   const state = useEtebaseStore.getState().domainLoadState
-  return (['tasks', 'contacts', 'calendar', 'notes'] as const).filter((type) => state[type] === 'failed').length
+  return (['tasks', 'contacts', 'calendar', 'notes'] as const).filter(type => androidDomainVisible(type) && state[type] === 'failed').length
 }
 
 function updatePartialLoadFlag() {
@@ -335,6 +336,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     }
 
     async function refreshVisibleDomain(domain: VisibleDomain, collectionUid?: string) {
+      if (!androidDomainVisible(domain)) return
       try {
         const { refreshCollection } = useEtebaseStore.getState()
         if (collectionUid === undefined) await refreshCollection(domain)

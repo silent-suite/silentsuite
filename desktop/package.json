@@ -1,0 +1,18 @@
+{
+  "name": "silentsuite-desktop",
+  "private": true,
+  "version": "0.0.0",
+  "description": "SilentSuite desktop client",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "main": "main.mjs",
+  "devDependencies": {
+    "electron": "45.5.0",
+    "playwright-core": "1.65.1"
+  },
+  "scripts": {
+    "start": "electron .",
+    "build": "node build-bundle.mjs",
+    "test": "node test/platform-suite.mjs"
+  }
+}

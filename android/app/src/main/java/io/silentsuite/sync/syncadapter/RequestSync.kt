@@ -31,6 +31,7 @@ fun requestSync(
     forceCollectionRefresh: Boolean = false,
     explicitRequestId: String? = null,
     notesOnly: Boolean = false,
+    userInitiated: Boolean = true,
 ) {
     // Notes alone, with no adapter recorded or dispatched: Sync now while an adapter sync runs.
     val authorities = if (notesOnly) linkedMapOf<String, SyncStatusStore.Service>() else linkedMapOf(
@@ -41,6 +42,7 @@ fun requestSync(
             put(it, SyncStatusStore.Service.TASKS)
         }
     }
+    val policy = SystemSyncPolicy(context)
     val requestId = explicitRequestId ?: UUID.randomUUID().toString()
     val statusStore = account?.let { SyncStatusStore(context) }
     val requestedIdentity = account?.let { statusStore?.identity(it) }
@@ -51,26 +53,36 @@ fun requestSync(
         ?.let { accountManager.getUserData(it, AccountSettings.KEY_CREATION_ID) }
         ?.takeIf { it.isNotBlank() }
 
-    // Durable UI evidence must lead scheduling, but a storage failure never blocks real sync.
-    requestedIdentity?.let {
-        statusStore?.recordRequested(it, authorities.values.toSet(), requestId, System.currentTimeMillis())
-        if (notesCreationId != null)
-            statusStore?.recordRequested(it, setOf(SyncStatusStore.Service.NOTES), requestId, System.currentTimeMillis())
-    }
+    policy.whileScheduling {
+        if (account != null)
+            authorities.keys.retainAll { policy.allowsRequest(account, it, userInitiated) }
 
-    for ((authority, _) in authorities) {
-        val extras = Bundle()
-        extras.putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)        // manual sync
-        extras.putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)     // run immediately (don't queue)
-        if (forceCollectionRefresh) {
-            extras.putBoolean(EXTRA_FORCE_COLLECTION_REFRESH, true)
-        }
+        // Durable UI evidence must lead scheduling, but a storage failure never blocks real sync.
         requestedIdentity?.let {
-            putSyncRequestId(extras, requestId)
-            putSyncMainIdentity(extras, it)
+            statusStore?.recordRequested(it, authorities.values.toSet(), requestId, System.currentTimeMillis())
+            if (notesCreationId != null)
+                statusStore?.recordRequested(it, setOf(SyncStatusStore.Service.NOTES), requestId, System.currentTimeMillis())
         }
-        requestSyncDispatchOverride?.invoke(account, authority, extras)
-            ?: ContentResolver.requestSync(account, authority, extras)
+
+        for ((authority, _) in authorities) {
+            val extras = Bundle()
+            if (userInitiated || account == null || !policy.hasManagedModes(account))
+                extras.putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
+            extras.putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)     // run immediately (don't queue)
+            if (forceCollectionRefresh) {
+                extras.putBoolean(EXTRA_FORCE_COLLECTION_REFRESH, true)
+            }
+            requestedIdentity?.let {
+                putSyncRequestId(extras, requestId)
+                putSyncMainIdentity(extras, it)
+            }
+            val dispatch = {
+                requestSyncDispatchOverride?.invoke(account, authority, extras)
+                    ?: ContentResolver.requestSync(account, authority, extras)
+            }
+            if (account == null) dispatch()
+            else policy.dispatch(account, authority, extras, userInitiated, dispatch)
+        }
     }
 
     if (account != null && notesCreationId != null) {

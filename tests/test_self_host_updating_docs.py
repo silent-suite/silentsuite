@@ -2,8 +2,8 @@
 
 The page is tracked and linked from the self-hosting index, so an operator who
 follows the navigation reaches it. It must agree with what the
-software actually does: digest-pinned Compose, a restart-only `update.sh`, an
-installer that refuses an occupied target, and no cross-version procedure yet.
+software actually does: restart pinned images and apply a verified newer
+release using the shipped updater.
 """
 
 from __future__ import annotations
@@ -24,9 +24,12 @@ INDEXES = {
 REQUIRED = (
     "SILENTSUITE_SERVER_IMAGE",
     "@sha256:",
-    "no supported cross-version update procedure yet",
     "not the upgrade path",
     "--stage-only",
+    "./update.sh upgrade --version vX.Y.Z",
+    "update.sh upgrade --install-dir",
+    "v0.5.21-beta.2",
+    "does not pin PostgreSQL to the expected immutable",
 )
 
 # Each of these is a procedure the software does not support, or an authority
@@ -60,7 +63,7 @@ def test_the_updating_page_recommends_no_unsupported_procedure(tree: str, phrase
 
 
 @pytest.mark.parametrize("tree", sorted(PAGES))
-def test_update_sh_is_described_as_a_restart_not_an_upgrade(tree: str):
+def test_update_sh_with_no_arguments_restarts_the_same_version(tree: str):
     text = PAGES[tree].read_text(encoding="utf-8")
     assert "./update.sh" in text
     assert "does **not** change SilentSuite versions" in text

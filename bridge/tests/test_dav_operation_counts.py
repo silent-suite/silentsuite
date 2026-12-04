@@ -488,9 +488,10 @@ def test_current_cache_schema_upgrades_without_changing_legacy_data(dav_world, t
     legacy.close()
     service = local_cache.Etebase.__new__(local_cache.Etebase)
     service.username = "legacy@example.test"
+    service.server_identity = local_cache.cache_server_identity(None)
     upgraded = None
     try:
-        service._init_db(str(path))
+        service._init_db(str(path), adopt_legacy=True)
         upgraded = service._database
         assert models.Config.get().db_version == 1
         assert models.CollectionEntity.get_by_id(1).eb_col == b"\x01\x02"

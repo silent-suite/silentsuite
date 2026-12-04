@@ -2,6 +2,9 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
+import { useTranslations } from 'next-intl'
+import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -21,13 +24,42 @@ const loginSchema = z.object({
 
 type LoginFormData = z.infer<typeof loginSchema>
 
+function DesktopLoginNotice() {
+  const t = useTranslations('DesktopLogin')
+  const { desktopAuthIssue, isLoading, checkDesktopAccount, logout } = useAuthStore()
+  if (!desktopAuthIssue) return null
+
+  return (
+    <div className="space-y-2 rounded-md border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+      <p role="alert">{t(desktopAuthIssue)}</p>
+      {desktopAuthIssue === 'serverUnreachable' && <p>{t('connectionHelp')}</p>}
+      <div className="flex flex-wrap items-center gap-3">
+        {desktopAuthIssue === 'unfinished' && (
+          <DesktopBrowserLink href="/signup/" className="font-medium text-emerald-500 hover:underline">
+            {t('finishInBrowser')}
+          </DesktopBrowserLink>
+        )}
+        {desktopAuthIssue === 'accountMismatch' || desktopAuthIssue === 'unlockRequired' ? (
+          <Button type="button" variant="outline" disabled={isLoading} onClick={() => { void logout() }}>
+            {t('logOut')}
+          </Button>
+        ) : (
+          <Button type="button" variant="outline" disabled={isLoading} onClick={() => { void checkDesktopAccount() }}>
+            {t('checkAgain')}
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function LoginPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { login, unlockEtebaseSession, restoreSession, fetchSubscription, isLoading, error, clearError, isAuthenticated, signupUnfinished } = useAuthStore()
   const [serverUrl, setServerUrl] = useState('')
   const [isRetryingRestore, setIsRetryingRestore] = useState(false)
-  const [rememberDevice, setRememberDevice] = useState(false)
+  const [rememberDevice, setRememberDevice] = useState(isAndroidBundle)
   const isUnlock = searchParams.get('reason') === 'unlock'
   const isBillingReauth = searchParams.get('reason') === 'billing'
 
@@ -97,7 +129,9 @@ export default function LoginPage() {
       await login(data.email, data.password, normalizedUrl, useHostedBilling && rememberDevice)
     }
     // Read the store directly to avoid a stale closure over `error`.
-    if ((isUnlock || (isBillingReauth && useAuthStore.getState().isAuthenticated)) && !useAuthStore.getState().error) {
+    const state = useAuthStore.getState()
+    if ((isUnlock || (isBillingReauth && state.isAuthenticated)) && !state.error
+      && (!isDesktopBundle || (state.isAuthenticated && !state.desktopAuthIssue))) {
       const returnTo = safeReturnTo(searchParams.get('returnTo'))
       router.replace(returnTo)
     }
@@ -117,11 +151,12 @@ export default function LoginPage() {
       </div>
 
       <form className="space-y-4" onSubmit={handleSubmit(onSubmit)}>
+        {isDesktopBundle && <DesktopLoginNotice />}
         {error && (
           <div role="alert" className="rounded-md border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
             {error}
             {/* Plain link: the typed email waits in memory, never in the URL. */}
-            {signupUnfinished && !isAndroidBundle && (
+            {signupUnfinished && !isAndroidBundle && !isDesktopBundle && (
               <Link href="/signup" className="mt-2 block font-medium text-emerald-500 hover:underline">
                 Continue signup
               </Link>
@@ -225,9 +260,9 @@ export default function LoginPage() {
 
       {!isAndroidBundle && <p className="text-center text-sm text-[rgb(var(--muted))]">
         Don&apos;t have an account?{' '}
-        <Link href="/signup" className="text-emerald-500 hover:underline">
+        <DesktopBrowserLink href="/signup" className="text-emerald-500 hover:underline">
           Sign up
-        </Link>
+        </DesktopBrowserLink>
       </p>}
     </div>
   )

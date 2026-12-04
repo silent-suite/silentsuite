@@ -1,6 +1,6 @@
 # Updating
 
-How SilentSuite versions are selected on a self-hosted instance, and what is and is not supported today.
+Restart your current self-hosted release or move a standard Compose installation to a newer verified release.
 
 ## How Versions Are Pinned
 
@@ -22,21 +22,53 @@ This re-pulls the image already pinned in `.env`, recreates the containers, and 
 
 ## Upgrading to a New Version
 
-**There is no supported cross-version update procedure yet.** A version-aware updater that moves an existing installation from one release to the next is deliberately deferred to a later change.
+The updater supports standard Compose installations from `v0.5.21-beta.2`,
+`v0.5.22-beta`, `v0.5.23-beta`, and later compatible releases. It requires
+Docker Compose v2, `jq`, and `flock`. The two named volumes and the installer’s
+optional proxy override are supported. A custom Compose file, a changed
+PostgreSQL image, and a server key stored outside `/data` are refused before
+sync is interrupted.
 
-Until it ships:
-
-- **Re-running the installer is not the upgrade path.** It refuses to run against an existing target directory, because regenerating credentials and restarting a stack without migrating or backing up its data is not a safe upgrade.
-- **Do not edit the digest in `.env` by hand.** A newer server image may expect a database schema your current volume does not have.
-- **Do not switch the image to a mutable tag.** That gives up the verification the installer performed and can silently change what runs.
-
-You can inspect a newer release without touching your installation. Staging only writes into a directory that does not exist yet, and never pulls an image or starts a container:
+If your installed updater already supports `upgrade`, choose a newer published
+release and run this from your installation directory. Replace `vX.Y.Z` with
+that release’s tag.
 
 ```bash
-bash ./install.sh --version vX.Y.Z --stage-only ./silentsuite-vX.Y.Z
+./update.sh upgrade --version vX.Y.Z
 ```
 
-This verifies the release tag, the manifest, the checksum sidecar, and the archive contents.
+For your first upgrade from an older supported release, use its installer to
+stage a published target that includes the new updater. The sibling directory
+must be new. Run the updater from the staged release.
+
+```bash
+bash ./install.sh --version vX.Y.Z --stage-only ../silentsuite-vX.Y.Z
+bash ../silentsuite-vX.Y.Z/update.sh upgrade --install-dir "$PWD"
+```
+
+If staging stops with a message that the release is a draft or is missing files,
+run the same command again. Older installers sometimes misread the release
+details, and nothing is changed until every check passes.
+
+Stage-only checks the tag, manifest, checksum and archive. The upgrade verifies
+the published releases and registry images again before stopping the server.
+Re-running `install.sh` in install mode is not the upgrade path. If your
+installer says the bundle “does not pin PostgreSQL to the expected immutable
+digest,” the shipped installer uses an older PostgreSQL pin and this procedure
+cannot upgrade that installation.
+
+The updater prints the source and target versions, Compose project and private
+backup path before it takes sync offline. It preserves your PostgreSQL and server
+data volumes, server key, credentials and proxy settings. Allow time for the
+backup, migrations and health checks. Keep other maintenance commands, direct
+Docker operations and configuration edits paused until the upgrade finishes.
+Do not edit the digest in `.env` by hand.
+
+If interrupted, repeat the same upgrade command. It resumes the original server
+if the target had not started. If the target may have run a migration, the
+updater instead points you to the private backup and recovery instructions.
+
+See [Backup and Restore](./backup-and-restore.md) for recovery.
 
 ## Verify
 

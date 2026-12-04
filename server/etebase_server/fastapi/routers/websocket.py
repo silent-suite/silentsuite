@@ -44,6 +44,7 @@ class TicketInner(BaseModel):
     user: int
     req: TicketRequest
     token_id: t.Optional[int] = None
+    token_generation: int = 0
 
 
 async def get_ticket(
@@ -55,7 +56,12 @@ async def get_ticket(
         raise NotSupported(detail="This end-point requires Redis to be configured")
 
     uid = nacl.encoding.URLSafeBase64Encoder.encode(nacl.utils.random(32))
-    ticket_model = TicketInner(user=auth_data.user.id, req=ticket_request, token_id=auth_data.token.pk)
+    ticket_model = TicketInner(
+        user=auth_data.user.id,
+        req=ticket_request,
+        token_id=auth_data.token.pk,
+        token_generation=auth_data.token.generation,
+    )
     ticket_raw = msgpack_encode(ticket_model.dict())
     # `ex` is in seconds.
     await redisw.redis.set(uid, ticket_raw, ex=TICKET_VALIDITY_SECONDS)
@@ -93,7 +99,7 @@ def websocket_can_read(websocket: WebSocket, ticket: TicketInner) -> bool:
     user = users.filter(id=ticket.user).first()
     if user is None or not user.is_active:
         return False
-    if not AuthToken.objects.filter(pk=ticket.token_id, user=user).filter(
+    if not AuthToken.objects.filter(pk=ticket.token_id, user=user, generation=ticket.token_generation).filter(
         Q(expiry__isnull=True) | Q(expiry__gte=timezone.now())
     ).exists():
         return False

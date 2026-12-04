@@ -3,33 +3,31 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useTranslations } from 'next-intl'
-import { CalendarDays, CheckSquare, StickyNote, Users, Settings } from 'lucide-react'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { androidPageDomain, useAndroidPresentation } from '@/app/lib/android-presentation'
+import { androidNavItems, browserDataNavItems, isAndroidNavItemActive, settingsNavItem } from './navigation-items'
 
-const items = [
-  { href: '/calendar', labelKey: 'calendar', icon: CalendarDays },
-  { href: '/tasks', labelKey: 'tasks', icon: CheckSquare },
-  { href: '/notes', labelKey: 'notes', icon: StickyNote },
-  { href: '/contacts', labelKey: 'contacts', icon: Users },
-  { href: '/settings', labelKey: 'settings', icon: Settings },
-]
+const browserItems = [...browserDataNavItems, settingsNavItem]
 
 export function BottomNav() {
   const notesEnabled = useNotesEnabled()
   const t = useTranslations('Navigation')
   const pathname = usePathname()
+  const presentation = useAndroidPresentation()
 
-  // The Android bundle has the calendar only, so there is nothing to switch between.
-  if (isAndroidBundle) return null
+  const visibleItems = isAndroidBundle ? androidNavItems.filter(({ href }) => {
+    const domain = androidPageDomain(href)
+    return !domain || presentation[domain]
+  }) : browserItems.filter(({ href }) => href !== '/notes' || notesEnabled)
 
   return (
     <nav
       aria-label={t('mobileNavigation')}
       className="fixed inset-x-0 bottom-0 z-50 flex border-t border-[rgb(var(--border))] bg-[rgb(var(--background))]/95 backdrop-blur-sm bottom-nav-safe md:hidden"
     >
-      {items.filter(({ href }) => href !== '/notes' || notesEnabled).map(({ href, labelKey, icon: Icon }) => {
-        const isActive = pathname.startsWith(href)
+      {visibleItems.map(({ href, labelKey, icon: Icon }) => {
+        const isActive = isAndroidBundle ? isAndroidNavItemActive(pathname, href) : pathname.startsWith(href)
         const label = t(labelKey)
         return (
           <Link

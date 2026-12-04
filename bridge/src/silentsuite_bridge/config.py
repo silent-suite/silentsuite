@@ -31,10 +31,12 @@ except ImportError:  # POSIX
     msvcrt = None
 
 # --- Server ---
-ETEBASE_SERVER_URL = os.environ.get(
+ETEBASE_STARTUP_SERVER_URL = os.environ.get(
     "SILENTSUITE_SERVER_URL",
     "https://server.silentsuite.io",
 )
+# A successful browser sign-in can update the default for subsequent sign-ins.
+ETEBASE_SERVER_URL = ETEBASE_STARTUP_SERVER_URL
 
 # --- Boolean parsing ---
 _TRUTHY = {"1", "true", "yes", "on"}

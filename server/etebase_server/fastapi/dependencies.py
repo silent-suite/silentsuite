@@ -6,7 +6,7 @@ from fastapi import Depends, Path
 from fastapi.security import APIKeyHeader
 
 from etebase_server.django import models
-from etebase_server.django.token_auth.models import AuthToken, get_default_expiry
+from etebase_server.django.token_auth.models import REFRESH_GRACE_PERIOD, AuthToken, get_default_expiry
 from etebase_server.myauth.models import UserType, get_typed_user_model
 
 from .db_hack import django_db_cleanup_decorator
@@ -31,14 +31,20 @@ def __renew_token(auth_token: AuthToken):
     # Throttle refreshing of token to avoid db writes
     delta = (new_expiry - current_expiry).total_seconds()
     if delta > MIN_REFRESH_INTERVAL:
-        auth_token.expiry = new_expiry
-        auth_token.save(update_fields=("expiry",))
+        # Rotation or revocation may have changed the row since authentication.
+        updated = AuthToken.objects.filter(pk=auth_token.pk, key=auth_token.key, expiry=current_expiry).update(
+            expiry=new_expiry
+        )
+        if updated:
+            auth_token.expiry = new_expiry
 
 
 def __get_authenticated_user(api_token: str):
     parts = api_token.split()
     if len(parts) != 2:
         raise AuthenticationFailed(detail="Malformed Authorization header.")
+    if parts[0].lower() == "refresh":
+        raise AuthenticationFailed(detail="Invalid token.")
     api_token = parts[1]
     try:
         token: AuthToken = AuthToken.objects.select_related("user").get(key=api_token)
@@ -48,8 +54,12 @@ def __get_authenticated_user(api_token: str):
         raise AuthenticationFailed(detail="User inactive or deleted.")
 
     if token.expiry is not None:
-        if token.expiry < timezone.now():
-            token.delete()
+        now = timezone.now()
+        if token.expiry < now:
+            if token.refresh_digest is None or token.expiry <= now - REFRESH_GRACE_PERIOD:
+                AuthToken.objects.filter(
+                    pk=token.pk, key=token.key, expiry=token.expiry, refresh_digest=token.refresh_digest
+                ).delete()
             raise AuthenticationFailed(detail="Invalid token.")
 
         if AUTO_REFRESH:

@@ -41,6 +41,7 @@ INSTALL_DIR="${SILENTSUITE_DIR:-silentsuite-server}"
 REQUESTED_VERSION=""
 STAGE_DIR=""
 STAGE_ONLY=0
+UPGRADE_PUBLISHER=""
 
 # ── Parse arguments ───────────────────────────────────────────────────
 
@@ -73,6 +74,12 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --verify-upgrade)
+      # Internal updater entry point. Both identities are fixed in the script.
+      [ "$#" -ge 2 ] || exit 2
+      case "$2" in current|transferred) UPGRADE_PUBLISHER="$2" ;; *) exit 2 ;; esac
+      shift 2
+      ;;
     --version)
       if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#-}" != "$2" ]; then
         echo "ERROR: --version requires a non-empty tag (e.g. --version v0.1.0-beta)" >&2
@@ -118,6 +125,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ -n "$UPGRADE_PUBLISHER" ] && { [ "$STAGE_ONLY" -ne 1 ] || [ -z "$REQUESTED_VERSION" ]; }; then
+  exit 2
+fi
+
 echo "============================================"
 echo "  SilentSuite Self-Hosted Installer"
 echo "============================================"
@@ -134,6 +145,10 @@ check_command() {
 
 check_command curl
 check_command tar
+if [ -n "$UPGRADE_PUBLISHER" ]; then
+  check_command docker
+  check_command jq
+fi
 
 if command -v sha256sum >/dev/null 2>&1; then
   sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
@@ -332,6 +347,24 @@ is_release_tag() {
   printf '%s' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 }
 
+if [ "$UPGRADE_PUBLISHER" = transferred ]; then
+  REPO="silentsuite-io/silentsuite"
+  IMAGE_REPOSITORY="ghcr.io/silentsuite-io/silentsuite-server"
+fi
+
+if [ -n "$UPGRADE_PUBLISHER" ]; then
+  # GitHub keeps the repository ID across a transfer. The old path may
+  # redirect to the new one when verifying releases published before transfer.
+  if ! curl -fsSL "https://api.github.com/repos/${REPO}" |
+    jq -e --arg repo "$REPO" --arg publisher "$UPGRADE_PUBLISHER" '
+      .id == 1186208712 and (.full_name == $repo or
+        ($publisher == "current" and .full_name == "silentsuite-io/silentsuite"))
+    ' >/dev/null; then
+    echo "ERROR: the SilentSuite release publisher could not be verified." >&2
+    exit 1
+  fi
+fi
+
 release_metadata() {
   # Published releases only: the API answers 404 for drafts, which is exactly
   # the behaviour we want — an unpublished draft is not installable.
@@ -349,20 +382,22 @@ release_metadata() {
 release_is_published() {
   local metadata="$1"
   [ "$(printf '%s\n' "$metadata" | grep -cE '^  "draft":' | tr -d ' ')" = "1" ] || return 1
-  printf '%s\n' "$metadata" | grep -qxF -e '  "draft": false,' -e '  "draft": false'
+  # grep -q can close its input before a large release response is consumed.
+  # Feed it directly so pipefail cannot turn a matching field into SIGPIPE.
+  grep -qxF -e '  "draft": false,' -e '  "draft": false' <<< "$metadata"
 }
 
 release_tag_matches() {
   local metadata="$1" tag="$2"
   [ "$(printf '%s\n' "$metadata" | grep -cE '^  "tag_name":' | tr -d ' ')" = "1" ] || return 1
-  printf '%s\n' "$metadata" | grep -qxF -e "  \"tag_name\": \"${tag}\"," -e "  \"tag_name\": \"${tag}\""
+  grep -qxF -e "  \"tag_name\": \"${tag}\"," -e "  \"tag_name\": \"${tag}\"" <<< "$metadata"
 }
 
 release_has_self_host_assets() {
   local metadata="$1" tag="$2"
-  printf '%s' "$metadata" | grep -q "\"name\": *\"silentsuite-self-host-${tag}\.tar\.gz\"" &&
-    printf '%s' "$metadata" | grep -q "\"name\": *\"silentsuite-self-host-${tag}\.tar\.gz\.sha256\"" &&
-    printf '%s' "$metadata" | grep -q "\"name\": *\"server-image\.json\""
+  grep -q "\"name\": *\"silentsuite-self-host-${tag}\.tar\.gz\"" <<< "$metadata" &&
+    grep -q "\"name\": *\"silentsuite-self-host-${tag}\.tar\.gz\.sha256\"" <<< "$metadata" &&
+    grep -q "\"name\": *\"server-image\.json\"" <<< "$metadata"
 }
 
 candidate_tags() {
@@ -563,8 +598,15 @@ if [ -z "$COMPARE" ]; then
   echo "       Refusing to install a bundle whose source commit cannot be checked." >&2
   exit 1
 fi
+if [ -n "$UPGRADE_PUBLISHER" ] &&
+  ! jq -e --arg commit "$SOURCE_COMMIT" '
+    .status == "identical" and .ahead_by == 0 and .behind_by == 0 and
+    .total_commits == 0 and .base_commit.sha == $commit
+  ' <<< "$COMPARE" >/dev/null; then
+  manifest_error "tag-to-commit verification failed"
+fi
 for expectation in '"status": *"identical"' '"ahead_by": *0[,}]' '"behind_by": *0[,}]' '"total_commits": *0[,}]'; do
-  if ! printf '%s' "$COMPARE" | grep -Eq "$expectation"; then
+  if ! grep -Eq "$expectation" <<< "$COMPARE"; then
     echo "ERROR: release tag $VERSION does not point at $SOURCE_COMMIT, the commit named" >&2
     echo "       in server-image.json. Refusing to install." >&2
     exit 1
@@ -687,7 +729,7 @@ echo ""
 
 # ── Stage-only mode stops here ────────────────────────────────────────
 
-if [ "$STAGE_ONLY" -eq 1 ]; then
+stage_release() {
   # Every asset, tag/commit, archive and manifest check has passed. Claim the
   # target now, and populate only the directory this call created.
   claim_target
@@ -696,6 +738,10 @@ if [ "$STAGE_ONLY" -eq 1 ]; then
   cp "$CHECKSUM_FILE" "$STAGE_DIR/$CHECKSUM_NAME"
   echo "Verified release $VERSION staged in: $STAGE_DIR"
   echo "Server image: $SERVER_IMAGE"
+}
+
+if [ "$STAGE_ONLY" -eq 1 ] && [ -z "$UPGRADE_PUBLISHER" ]; then
+  stage_release
   echo "Note: staging stopped before the registry image-identity check."
   echo "      The digest above is what the manifest names, not something this"
   echo "      run pulled and confirmed. A real install performs that check."
@@ -742,6 +788,10 @@ case "$PULLED_DIGESTS" in
     exit 1
     ;;
 esac
+if [ -n "$UPGRADE_PUBLISHER" ] &&
+  ! jq -e --arg image "$SERVER_IMAGE" 'type == "array" and index($image) != null' <<< "$PULLED_DIGESTS" >/dev/null; then
+  manifest_error "exact registry image identity was not found"
+fi
 echo "Registry identity verified: $SERVER_IMAGE ($PULLED_PLATFORM, revision $PULLED_REVISION)"
 
 # The database image gets the same treatment, and for the same reason: it is
@@ -768,6 +818,18 @@ case "$PG_DIGESTS" in
     exit 1
     ;;
 esac
+if [ -n "$UPGRADE_PUBLISHER" ]; then
+  if [ "$POSTGRES_IMAGE" != "$POSTGRES_IMAGE_CURRENT" ] ||
+    ! jq -e --arg image "$POSTGRES_IMAGE" '
+      any(.[]; . == $image or . == ("docker.io/library/" + $image))
+    ' <<< "$PG_DIGESTS" >/dev/null; then
+    echo "ERROR: this upgrade requires the verified PostgreSQL 16.16 image." >&2
+    exit 1
+  fi
+  echo "Database identity verified: $POSTGRES_IMAGE ($PG_PLATFORM)"
+  stage_release
+  exit 0
+fi
 echo "Database identity verified: $POSTGRES_IMAGE ($PG_PLATFORM)"
 echo ""
 
@@ -1026,8 +1088,9 @@ echo ""
 echo "  To change the domain or other settings, edit etebase-server.ini"
 echo "  and restart: docker compose restart server"
 echo ""
-echo "  ./update.sh restarts this version. It does not change versions —"
-echo "  see SELF-HOSTING.md before upgrading."
+echo "  ./update.sh restarts this version."
+echo "  ./update.sh upgrade --version TAG installs a supported release."
+echo "  See SELF-HOSTING.md before upgrading."
 echo ""
 
 # ── Loud security warning ─────────────────────────────────────────────

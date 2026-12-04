@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from radicale.web import BaseWeb
 
 from .. import config, etebase_transport, sync_reports
+from ..local_cache import CacheServerIdentityError
 from ..privacy_logging import bounded_exception_class
 from ..radicale.creds import Credentials
 from . import report as _report
@@ -722,6 +723,8 @@ def _handle_account_login(environ):
             bounded_exception_class(exc),
         )
         return _json_response(401, {"error": str(exc)})
+    except CacheServerIdentityError as exc:
+        return _json_response(400, {"error": str(exc)})
     except ValueError:
         return _json_response(400, {"error": "Invalid account settings"})
     except Exception:

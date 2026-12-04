@@ -507,15 +507,20 @@ class TestWebsocketSubscriptionCleanup:
 
 @pytest.mark.django_db(transaction=True)
 class TestWebsocketRevocation:
-    @pytest.mark.parametrize("change", ["membership", "inactive", "logout", "expiry", "password"])
+    @pytest.mark.parametrize("change", ["membership", "inactive", "logout", "expiry", "password", "renewal"])
     def test_live_delivery_rechecks_authorization(self, ws_client, fake_redis, membership, signing_key, change):
         from django.utils import timezone
         from nacl.signing import SigningKey
 
         from etebase_server.django import models
         from etebase_server.django.token_auth.models import AuthToken
-        from etebase_server.fastapi.conftest import build_signed_response, login_challenge, msgpack_post
+        from etebase_server.fastapi.conftest import build_signed_response, login_challenge, msgpack_post, perform_login
 
+        if change == "renewal":
+            reply = perform_login(ws_client, username=membership.user.username, signing_key=signing_key, refreshable=True)
+            assert reply.status_code == 200
+            session = msgpack_decode(reply.content)
+            membership = membership._replace(token=session["token"])
         ticket = _issue_ticket(ws_client, membership)
         with ws_client.websocket_connect(f"{WS_PREFIX}/{ticket}/") as ws:
             ws.receive_bytes()
@@ -530,6 +535,11 @@ class TestWebsocketRevocation:
                 assert reply.status_code == 204
             elif change == "expiry":
                 AuthToken.objects.filter(key=membership.token).update(expiry=timezone.now() - timezone.timedelta(seconds=1))
+            elif change == "renewal":
+                reply = ws_client.post("/api/v1/authentication/refresh_session/",
+                                       headers={"Authorization": f"Refresh {session['refreshToken']}"})
+                assert reply.status_code == 200
+                replacement = msgpack_decode(reply.content)
             else:
                 caller = AuthToken.objects.create(user=membership.user)
                 _, challenge = login_challenge(ws_client, membership.user.username)
@@ -548,6 +558,10 @@ class TestWebsocketRevocation:
                 ws.receive_bytes()
             assert closed.value.code == status.WS_1008_POLICY_VIOLATION
         assert [pubsub.closed for pubsub in fake_redis.pubsubs] == [True]
+        if change == "renewal":
+            new_ticket = _issue_ticket(ws_client, membership._replace(token=replacement["token"]))
+            with ws_client.websocket_connect(f"{WS_PREFIX}/{new_ticket}/") as ws:
+                assert msgpack_decode(ws.receive_bytes())["data"]
 
     @pytest.mark.parametrize("change", ["deleted_user", "deleted_token", "legacy_ticket", "wrong_user"])
     def test_ticket_state_is_rechecked_before_catch_up(self, ws_client, fake_redis, membership, user_factory, change):

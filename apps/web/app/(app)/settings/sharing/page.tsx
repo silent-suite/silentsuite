@@ -1,7 +1,10 @@
 'use client'
 
+import { appPageHref, isAndroidBundle } from '@/app/lib/android-bundle'
+import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
+
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import Link from 'next/link'
+import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import { MailPlus, RefreshCcw, ShieldCheck, Users } from 'lucide-react'
 import type { CollectionAccessLevel } from '@silentsuite/core'
 import { ExternalSharingLink } from '@/app/lib/outbound-caldav/settings-entry'
@@ -98,6 +101,7 @@ function FingerprintConfirmDialog({
   const descriptionId = useId()
   const dialogRef = useRef<HTMLDivElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
+  useAndroidOverlayBack(true, onCancel, !submitting)
 
   // Layout effect: focus moves in the commit that shows the dialog, never a task later.
   useLayoutEffect(() => {
@@ -468,11 +472,11 @@ export default function SharingSettingsPage() {
         <p className="text-xs text-[rgb(var(--muted))]">
           Before sending or accepting an invitation, compare security fingerprints with the other person over a separate
           channel. Your own fingerprint is under{' '}
-          <Link href="/settings/security" className="underline text-[rgb(var(--primary-text))]">Settings → Security</Link>.
+          <DesktopBrowserLink href={appPageHref('/settings/security')} className="underline text-[rgb(var(--primary-text))]">Settings → Security</DesktopBrowserLink>.
         </p>
       </div>
 
-      <ExternalSharingLink />
+      {!isAndroidBundle && <ExternalSharingLink />}
 
       {message && (
         <div className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 text-sm text-[rgb(var(--foreground))]">

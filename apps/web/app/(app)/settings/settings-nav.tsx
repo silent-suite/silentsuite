@@ -1,10 +1,11 @@
 'use client'
 
-import Link from 'next/link'
+import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import { ChevronRight } from 'lucide-react'
 import { isSelfHosted } from '@/app/lib/self-hosted'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { formatDaysLeft, useAccountTrialCountdown } from '@/app/hooks/use-trial-countdown'
+import { appPageHref, isAndroidAppPage, isAndroidBundle } from '@/app/lib/android-bundle'
 
 type SettingsLink = { label: string; href: string; hint: string; hostedOnly?: boolean }
 type SettingsGroup = { id: string; label: string; links: SettingsLink[] }
@@ -61,6 +62,14 @@ const adminGroup: SettingsGroup = {
 }
 
 function visibleGroups(withAdmin: boolean): SettingsGroup[] {
+  if (isAndroidBundle) {
+    return [...settingsGroups, { id: 'android', label: 'This device', links: [
+      { label: 'Android settings', href: '/settings/android', hint: 'System sync, notifications and app controls' },
+    ] }].map(group => ({
+      ...group,
+      links: group.links.filter(link => isAndroidAppPage(link.href)),
+    })).filter(group => group.links.length > 0)
+  }
   const groups = withAdmin ? [...settingsGroups, adminGroup] : settingsGroups
   if (!isSelfHosted) return groups
   return groups.map((group) => ({
@@ -108,8 +117,8 @@ export function SettingsNav({ variant, pathname }: { variant: 'overview' | 'rail
                 return (
                   <li key={link.href}>
                     {isOverview ? (
-                      <Link
-                        href={link.href}
+                      <DesktopBrowserLink
+                        href={appPageHref(link.href)}
                         className={`flex min-h-11 items-center gap-3 px-4 py-3 transition-colors hover:bg-[rgb(var(--primary))]/5 ${focusRing} focus-visible:ring-inset`}
                       >
                         <span className="min-w-0 flex-1">
@@ -119,10 +128,10 @@ export function SettingsNav({ variant, pathname }: { variant: 'overview' | 'rail
                           </span>
                         </span>
                         <ChevronRight className="h-4 w-4 shrink-0 text-[rgb(var(--muted))]" aria-hidden="true" />
-                      </Link>
+                      </DesktopBrowserLink>
                     ) : (
-                      <Link
-                        href={link.href}
+                      <DesktopBrowserLink
+                        href={appPageHref(link.href)}
                         aria-current={isActive ? 'page' : undefined}
                         className={`flex min-h-11 items-center rounded-md border-l-2 px-3 text-sm transition-colors ${focusRing} ${
                           isActive
@@ -132,7 +141,7 @@ export function SettingsNav({ variant, pathname }: { variant: 'overview' | 'rail
                       >
                         {link.label}
                         {linkTrialDays && <>{' '}<span className="ml-1 text-xs text-amber-700 dark:text-amber-400">· {linkTrialDays}</span></>}
-                      </Link>
+                      </DesktopBrowserLink>
                     )}
                   </li>
                 )

@@ -147,6 +147,7 @@ constructor(protected val context: Context, protected val account: Account, prot
 
         var syncPhase = R.string.sync_phase_prepare
         try {
+            SystemSyncPolicy.checkRun()
             Logger.log.info("Sync phase: " + context.getString(syncPhase))
             specializedSync()?.let { return it }
             if (!prepare()) {
@@ -154,6 +155,7 @@ constructor(protected val context: Context, protected val account: Account, prot
                 return ProviderOutcome.SKIPPED
             }
 
+            SystemSyncPolicy.checkRun()
             if (Thread.interrupted())
                 throw InterruptedException()
             syncPhase = R.string.sync_phase_prepare_fetch
@@ -170,6 +172,7 @@ constructor(protected val context: Context, protected val account: Account, prot
             // Push local changes
             var chunkPushItems: List<PushItem>
             do {
+                SystemSyncPolicy.checkRun()
                 if (Thread.interrupted())
                     throw InterruptedException()
                 syncPhase = R.string.sync_phase_prepare_local
@@ -177,12 +180,14 @@ constructor(protected val context: Context, protected val account: Account, prot
                 prepareLocal()
 
                 /* Create push items out of local changes. */
+                SystemSyncPolicy.checkRun()
                 if (Thread.interrupted())
                     throw InterruptedException()
                 syncPhase = R.string.sync_phase_create_local_entries
                 Logger.log.info("Sync phase: " + context.getString(syncPhase))
                 chunkPushItems = createPushItems()
 
+                SystemSyncPolicy.checkRun()
                 if (Thread.interrupted())
                     throw InterruptedException()
                 syncPhase = R.string.sync_phase_push_entries
@@ -192,6 +197,7 @@ constructor(protected val context: Context, protected val account: Account, prot
 
             val paging = PagedListingGuard("item", stoken, PagedListingGuard.MAX_ITEM_PAGES)
             do {
+                SystemSyncPolicy.checkRun()
                 if (Thread.interrupted())
                     throw InterruptedException()
                 syncPhase = R.string.sync_phase_fetch_entries
@@ -201,12 +207,14 @@ constructor(protected val context: Context, protected val account: Account, prot
                     break
                 }
 
+                SystemSyncPolicy.checkRun()
                 if (Thread.interrupted())
                     throw InterruptedException()
                 syncPhase = R.string.sync_phase_apply_remote_entries
                 Logger.log.info("Sync phase: " + context.getString(syncPhase))
                 applyRemoteItems(itemList)
 
+                SystemSyncPolicy.checkRun()
                 stoken = itemList.stoken
                 if (stoken != null) {
                     synchronized(etebaseLocalCache) {
@@ -217,11 +225,13 @@ constructor(protected val context: Context, protected val account: Account, prot
             } while (!itemList!!.isDone)
 
             /* Cleanup and finalize changes */
+            SystemSyncPolicy.checkRun()
             if (Thread.interrupted())
                 throw InterruptedException()
             syncPhase = R.string.sync_phase_post_processing
             Logger.log.info("Sync phase: " + context.getString(syncPhase))
             postProcess()
+            SystemSyncPolicy.checkRun()
             if (Thread.interrupted())
                 throw InterruptedException()
             completeAppliedListing(itemList?.isDone, stoken, ::onListingCompleted)
@@ -257,6 +267,8 @@ constructor(protected val context: Context, protected val account: Account, prot
             syncResult.stats.numIoExceptions++
             syncResult.delayUntil = Constants.DEFAULT_RETRY_DELAY
             return ProviderOutcome.FAILURE
+        } catch (_: StaleSyncRunException) {
+            return ProviderOutcome.CANCELLED
         } catch (e: InterruptedException) {
             // Restart sync if interrupted
             syncResult.fullSyncRequested = true
@@ -370,6 +382,7 @@ constructor(protected val context: Context, protected val account: Account, prot
         var i = 0
 
         for (item in items) {
+            SystemSyncPolicy.checkRun()
             if (Thread.interrupted()) {
                 throw InterruptedException()
             }
@@ -392,7 +405,10 @@ constructor(protected val context: Context, protected val account: Account, prot
     private fun pushItems(chunk: List<PushItem>) {
         if (chunk.isEmpty())
             return
+        SystemSyncPolicy.checkRun()
         itemMgr.batch(chunk.map { it.item }.toTypedArray())
+        // Finish bookkeeping for the batch already admitted, including confirmed deletions.
+        // Pausing waits for this adapter's lease before returning success.
 
         synchronized(etebaseLocalCache) {
             val colUid = cachedCollection.col.uid
@@ -450,6 +466,7 @@ constructor(protected val context: Context, protected val account: Account, prot
 
         synchronized(etebaseLocalCache) {
             for (local in localDeleted) {
+                SystemSyncPolicy.checkRun()
                 val item = prepareLocalItem(colUid, local)
                 item.setContent(local.content)
                 item.delete()
@@ -460,6 +477,7 @@ constructor(protected val context: Context, protected val account: Account, prot
             }
 
             for (local in localDirty) {
+                SystemSyncPolicy.checkRun()
                 val item = prepareLocalItem(colUid, local)
                 val upload = try {
                     local.captureUpload(item.uid)

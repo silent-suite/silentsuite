@@ -838,8 +838,11 @@ jobs:
           set -euo pipefail
           python3 ../scripts/verify-android-build-reproducibility.py \
             --web-bundle ../apps/web/android-bundle/dist/webapp \
-            --check-web-assets app/build/outputs/apk/debug/*.apk \
-              app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab
+            --check-web-assets app/build/outputs/apk/debug/*.apk
+          python3 ../scripts/verify-android-build-reproducibility.py \
+            --web-bundle ../apps/web/android-bundle/dist/webapp \
+            --check-web-home-disabled "$ANDROID_HOME/build-tools/36.0.0/dexdump" \
+            --check-web-assets app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab
           test -s build/privacy-evidence/dependencies/release-runtime.txt
           if ! grep -Eq '^[+\\]--- androidx\.webkit:webkit:1\.11\.0( \(\*\))?$' build/privacy-evidence/dependencies/release-runtime.txt; then
             echo "::error::the release classpath must resolve androidx.webkit:webkit to 1.11.0" >&2
@@ -1480,6 +1483,25 @@ jobs:
             --require-android-ndk-major libetebase_android.so=28 \
             app/libs/client-2.3.2-16kb.aar
 
+      - name: Check out the prior Android release source for the in-place upgrade
+        if: steps.image.outputs.available == 'true' && matrix.api-level == 35
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8e90e55d1a5c39b4e3773685ab58300a4ae90eb3 # v0.5.23-beta
+          path: system-sync-predecessor
+          persist-credentials: false
+
+      - name: Build the prior release source with this runner's debug signer
+        if: steps.image.outputs.available == 'true' && matrix.api-level == 35
+        run: |
+          prior="${GITHUB_WORKSPACE}/system-sync-predecessor/android"
+          mkdir -p "${prior}/build" "${prior}/app/libs"
+          cp -a build/conscrypt-m2 "${prior}/build/"
+          cp app/libs/client-2.3.2-16kb.aar "${prior}/app/libs/"
+          cd "${prior}"
+          bash gradlew app:assembleDebug --no-daemon -PrequireEtebase16Kb=true
+          test -s app/build/outputs/apk/debug/app-debug.apk
+
       - name: Enable KVM for the emulator
         if: steps.image.outputs.available == 'true'
         run: |
@@ -1487,7 +1509,7 @@ jobs:
             sudo chmod 666 /dev/kvm
           fi
 
-      - name: Run registry process boundary steps
+      - name: Run registry and system-sync upgrade process boundary steps
         if: steps.image.outputs.available == 'true'
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:

@@ -13,6 +13,7 @@ internal class NotificationPermissionFlow(
 
     fun start(notificationRequestNeeded: Boolean): Action = when {
         notificationRequestPending -> Action.WAIT_FOR_NOTIFICATION_RESULT
+        runtimePermissionFlowStarted -> Action.NONE
         notificationRequestNeeded -> {
             notificationRequestPending = true
             Action.LAUNCH_NOTIFICATION_REQUEST
