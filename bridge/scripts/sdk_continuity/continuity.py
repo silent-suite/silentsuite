@@ -101,11 +101,17 @@ def bridge(fixture):
     os.environ["SILENTSUITE_DATA_DIR"] = str(data)
     os.environ["SILENTSUITE_DATABASE_FILE"] = str(data / "bridge_data.db")
     import silentsuite_bridge
-    from silentsuite_bridge.local_cache import Etebase, db, models
+    from silentsuite_bridge import config
+    from silentsuite_bridge.local_cache import db, models
     from silentsuite_bridge.radicale import storage
+    from silentsuite_bridge.radicale.creds import Credentials
+    from silentsuite_bridge.radicale.etesync_cache import EteSyncCache
 
     print(f"bridge source: {Path(silentsuite_bridge.__file__).parent}")
-    return types.SimpleNamespace(Etebase=Etebase, db=db, models=models, storage=storage)
+    return types.SimpleNamespace(
+        Credentials=Credentials, cache=EteSyncCache(config.CREDS_FILE, config.DATABASE_FILE),
+        db=db, models=models, storage=storage,
+    )
 
 
 def read_json(path):
@@ -119,8 +125,16 @@ def write_json(path, value):
 def open_service(b, fixture, session_file=None):
     account = read_json(fixture / "account.json")
     session = (session_file or fixture / "session.txt").read_text(encoding="utf-8").strip()
-    # Account.restore of the stored session: no sign-in, no password.
-    return b.Etebase(account["username"], session, account["server"])
+    username = account["username"]
+    creds = b.Credentials()
+    if not creds.get_etebase(username) or creds.get_server_url(username) != account["server"]:
+        fail("fixture lost its configured account or server")
+    # Rollback also checks a re-saved session and a fresh sign-in for this account.
+    if creds.get_etebase(username) != session:
+        creds.set_etebase(username, session, account["server"])
+        creds.save()
+    service, _ = b.cache.etesync_for_user(username)
+    return service
 
 
 def close(b):
@@ -256,8 +270,12 @@ def cmd_init(args):
     account = read_json(fixture / "account.json")
     client = etebase.Client("silentsuite-bridge", account["server"])
     acct = etebase.Account.login(client, account["username"], account["password"])
-    (fixture / "session.txt").write_text(acct.save(None), encoding="utf-8")
+    session = acct.save(None)
+    (fixture / "session.txt").write_text(session, encoding="utf-8")
     b = bridge(fixture)
+    creds = b.Credentials()
+    creds.set_etebase(account["username"], session, account["server"])
+    creds.save()
     service = open_service(b, fixture)
     service.sync()
     if len(dav_view(b, service)) != 2:

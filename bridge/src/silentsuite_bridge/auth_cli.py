@@ -12,6 +12,7 @@ from etebase import Account, Client
 
 from . import config
 from .accounts import rotate_dav_password, store_authenticated_account
+from .local_cache import CacheServerIdentityError
 
 logger = logging.getLogger("silentsuite-bridge.auth")
 
@@ -80,6 +81,10 @@ def manual_login():
             etebase.save(None),
             config.ETEBASE_SERVER_URL,
         )
+    except CacheServerIdentityError as exc:
+        print(f"Error: {exc}")
+        print("Use silentsuite-bridge --list-accounts for local account removal options.")
+        sys.exit(1)
     except Exception:
         print("Error: Could not save the authenticated account.")
         sys.exit(1)
