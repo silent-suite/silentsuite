@@ -96,7 +96,7 @@ run_notes_step() {
       -e class "${notes_class}#${method}" \
       "${component}" > "${notes_output}/${step}.txt" 2>&1 || command_status=$?
   printf '%s\n' "${command_status}" > "${notes_output}/${step}.exit"
-  tr -d '\r' < "${notes_output}/${step}.txt" | tail -n 5
+  tr -d '\r' < "${notes_output}/${step}.txt"
 }
 
 # An app upgrade step: the same separate invocation in a terminated app process, recorded for its own
