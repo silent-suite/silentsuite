@@ -160,12 +160,10 @@ class Credentials:
             logger.warning("Could not sync the credentials directory")
 
     def get_server_url(self, username):
-        """Get the Etebase server URL for a user."""
-        users = self.content.get("users", {})
-        if username not in users:
-            return config.ETEBASE_SERVER_URL
-
-        return users[username].get("serverUrl", config.ETEBASE_SERVER_URL)
+        """Resolve the account's endpoint, including credentials from older versions."""
+        user = self.content.get("users", {}).get(username, {})
+        server_url = user.get("serverUrl")
+        return config.ETEBASE_STARTUP_SERVER_URL if server_url is None else server_url
 
     def get_etebase(self, username):
         """Get stored Etebase session for a user."""
