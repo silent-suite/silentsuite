@@ -16,6 +16,11 @@ const hooks = vi.hoisted(() => ({
 }))
 const buildMode = vi.hoisted(() => ({ selfHosted: false }))
 
+async function withHook(clear: Promise<void>, hook: Promise<void> | undefined) {
+  const outcomes = await Promise.allSettled([clear, hook])
+  for (const result of outcomes) if (result.status === 'rejected') throw result.reason
+}
+
 vi.mock('@/app/lib/self-hosted', async importOriginal => {
   const real = await importOriginal<typeof import('@/app/lib/self-hosted')>()
   return { ...real, get isSelfHosted() { return buildMode.selfHosted } }
@@ -24,17 +29,17 @@ vi.mock('@/app/lib/self-hosted', async importOriginal => {
 vi.mock('@/app/stores/use-toast-store', () => ({ showErrorToast: vi.fn() }))
 vi.mock('@/app/lib/data-cache', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/app/lib/data-cache')>()
-  return { ...real, clearAll: async () => { const pending = real.clearAll(); await hooks.duringCacheClear?.(); await pending } }
+  return { ...real, clearAll: (...args: Parameters<typeof real.clearAll>) => withHook(real.clearAll(...args), hooks.duringCacheClear?.()) }
 })
 vi.mock('@/app/lib/offline-queue', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/app/lib/offline-queue')>()
-  return { ...real, clearAll: async () => { const pending = real.clearAll(); await hooks.duringQueueClear?.(); await pending } }
+  return { ...real, clearAll: (...args: Parameters<typeof real.clearAll>) => withHook(real.clearAll(...args), hooks.duringQueueClear?.()) }
 })
 vi.mock('@/app/lib/secure-storage', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/app/lib/secure-storage')>()
   return {
     ...real,
-    secureClear: async () => { const pending = real.secureClear(); await hooks.duringSecureClear?.(); await pending },
+    secureClear: (...args: Parameters<typeof real.secureClear>) => withHook(real.secureClear(...args), hooks.duringSecureClear?.()),
     migrateFromLocalStorage: async (...args: Parameters<typeof real.migrateFromLocalStorage>) => {
       const pending = real.migrateFromLocalStorage(...args)
       await hooks.duringMigration?.()
@@ -49,10 +54,10 @@ import { getMountedNoteEditor, getNoteObligation, markNoteObligation, registerNo
 import { getContactOwner, hasContactFieldDraft, registerContactOwner, resetContactLifecycle, setContactFieldDraft } from '../use-contact-store'
 import { useCalendarStore } from '../use-calendar-store'
 import { usePreferencesStore } from '../use-preferences-store'
-import { bumpAccountEpoch, establishLogoutGeneration, getAccountEpoch, LOGOUT_GENERATION_KEY } from '@/app/lib/account-epoch'
+import { bumpAccountEpoch, establishLogoutGeneration, getAccountEpoch, LOGOUT_GENERATION_KEY, releaseLogoutGeneration } from '@/app/lib/account-epoch'
 import { secureClear, secureGet, secureSet } from '@/app/lib/secure-storage'
 import { clearAll as clearQueue, enqueue, getAll, _resetForTests as resetQueue } from '@/app/lib/offline-queue'
-import { clearAll as clearCache, getMeta, putMeta } from '@/app/lib/data-cache'
+import { clearAll as clearCache, ensureEncryptedEnvelope, getMeta, putMeta } from '@/app/lib/data-cache'
 
 const SESSION_A = 'SYNTHETIC-ETEBASE-SESSION-A'
 const SESSION_B = 'SYNTHETIC-ETEBASE-SESSION-B'
@@ -60,11 +65,20 @@ const FP_A = 'synthetic-fingerprint-A'
 const FP_B = 'synthetic-fingerprint-B'
 const CUSTOM = 'https://synthetic-selfhost.invalid'
 const INVALIDATED = 'silentsuite-hosted-auth-invalidated'
+const pendingKey = (generation: string | null) => `silentsuite-device-signout-pending/${generation}`
 const userA = { id: 'synthetic-user-A', email: 'a@synthetic.invalid', planId: 'pro', isAdmin: false, onboardedAt: null }
 const userB = { ...userA, id: 'synthetic-user-B', email: 'b@synthetic.invalid' }
 
 const fetchMock = vi.fn()
 const syncLogoutMock = vi.fn()
+const etebaseLogIn = vi.hoisted(() => vi.fn())
+const etebaseSignUp = vi.hoisted(() => vi.fn())
+vi.mock('@/app/lib/etebase-auth', async importOriginal => ({
+  ...await importOriginal<typeof import('@/app/lib/etebase-auth')>(),
+  etebaseLogIn,
+  etebaseSignUp,
+  issueBillingLinkProof: vi.fn().mockResolvedValue('synthetic-proof'),
+}))
 const realFetch = globalThis.fetch
 // Module/WASM loading keeps the real loader; only explicit network routes are stubbed.
 vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
@@ -83,7 +97,7 @@ async function seed(session: string, fingerprint: string, itemUid: string) {
 
 async function persisted() {
   return {
-    session: await secureGet('etebase_session', { storedOnly: true }),
+    session: await rawSession(),
     queue: (await getAll()).map(entry => entry.itemUid),
     meta: (await getMeta())?.accountFingerprint ?? null,
   }
@@ -94,6 +108,10 @@ const CLEARED = { session: null, queue: [], meta: null }
 
 /** Synthetic account B establishing itself in login order: invalidate, publish, clear queue, persist. */
 async function establishB() {
+  // These teardown fixtures inject an already admitted replacement. Tests of
+  // actual admission call login instead of publishing a user from the fixture.
+  localStorage.removeItem(pendingKey(localStorage.getItem(LOGOUT_GENERATION_KEY)))
+  localStorage.removeItem(INVALIDATED)
   bumpAccountEpoch()
   useAuthStore.setState({ user: userB, isAuthenticated: true })
   await clearQueue()
@@ -109,7 +127,11 @@ function signInA() {
 
 beforeEach(async () => {
   buildMode.selfHosted = false
+  releaseLogoutGeneration()
+  document.cookie = 'is_admin=; path=/; max-age=0'
   fetchMock.mockReset()
+  etebaseLogIn.mockReset().mockResolvedValue({ savedSession: SESSION_B, accountFingerprint: FP_B })
+  etebaseSignUp.mockReset().mockResolvedValue({ savedSession: SESSION_B, accountFingerprint: FP_B })
   syncLogoutMock.mockReset().mockResolvedValue(new Response(null, { status: 204 }))
   hooks.duringCacheClear = null
   hooks.duringQueueClear = null
@@ -223,11 +245,15 @@ describe('sync server sign-out', () => {
   it('keeps the newer account while the departing token request is pending', async () => {
     let finish!: (value: Response) => void
     syncLogoutMock.mockImplementation(() => new Promise<Response>(resolve => { finish = resolve }))
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => String(input).endsWith('/auth/token-exchange')
+      ? Response.json({ ...userB, rememberDevice: true })
+      : new Response(null, { status: 204 }))
     const logout = useAuthStore.getState().logout()
     await vi.waitFor(() => expect(syncLogoutMock).toHaveBeenCalledTimes(1))
-    await secureClear()
-    await clearQueue()
-    await establishB()
+    await useAuthStore.getState().login(userB.email, 'synthetic-password', undefined, true)
+    expect(useAuthStore.getState().user?.id).toBe(userB.id)
+    await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'nb-1', itemUid: 'note-b' }, { accountEpoch: getAccountEpoch(), accountFingerprint: FP_B })
+    await putMeta({ accountFingerprint: FP_B, cacheSchemaVersion: 1, lastInvalidatedAt: null })
     const accountB = { serverUrl: 'https://other.synthetic.invalid', authToken: 'synthetic-token-B' }
     useEtebaseStore.setState({ account: accountB })
     finish(new Response(null, { status: 204 }))
@@ -646,6 +672,412 @@ function deferred<T>() {
   const promise = new Promise<T>((done) => { resolve = done })
   return { promise, resolve }
 }
+
+function abortClears(database: string, remaining = Infinity) {
+  const clear = IDBObjectStore.prototype.clear
+  const aborting = new WeakSet<IDBTransaction>()
+  return vi.spyOn(IDBObjectStore.prototype, 'clear').mockImplementation(function (this: IDBObjectStore) {
+    const request = clear.call(this)
+    if (this.transaction.db.name === database && remaining > 0 && !aborting.has(this.transaction)) {
+      remaining -= 1
+      aborting.add(this.transaction)
+      // Abort after the requests are queued but before the transaction commits.
+      request.addEventListener('success', () => this.transaction.abort(), { once: true })
+    }
+    return request
+  })
+}
+
+async function openAlarms(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('silentsuite-alarms', 1)
+    request.onupgradeneeded = () => request.result.createObjectStore('alarms', { keyPath: 'id' })
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function alarmKeys(): Promise<IDBValidKey[]> {
+  const db = await openAlarms()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('alarms', 'readonly')
+    const request = tx.objectStore('alarms').getAllKeys()
+    tx.oncomplete = () => { db.close(); resolve(request.result) }
+    tx.onabort = () => { db.close(); reject(tx.error) }
+  })
+}
+
+function rawSecureKeys(): Promise<IDBValidKey[]> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('silentsuite-secure')
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const db = open.result
+      const tx = db.transaction('keyval', 'readonly')
+      const keys = tx.objectStore('keyval').getAllKeys()
+      tx.oncomplete = () => { db.close(); resolve(keys.result) }
+      tx.onabort = () => { db.close(); reject(tx.error) }
+    }
+  })
+}
+
+function rawCacheEnvelope(): Promise<CryptoKey | undefined> {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('silentsuite-data-cache')
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const db = open.result
+      const tx = db.transaction('crypto', 'readonly')
+      const request = tx.objectStore('crypto').get('envelope-key')
+      tx.oncomplete = () => { db.close(); resolve(request.result) }
+      tx.onabort = () => { db.close(); reject(tx.error) }
+    }
+  })
+}
+
+async function rawSession(): Promise<string | null> {
+  const { record, key } = await new Promise<{ record: { iv: Uint8Array<ArrayBuffer>; ct: ArrayBuffer } | string | undefined; key: CryptoKey }>((resolve, reject) => {
+    const open = indexedDB.open('silentsuite-secure')
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const db = open.result
+      const tx = db.transaction('keyval', 'readonly')
+      const store = tx.objectStore('keyval')
+      const record = store.get('etebase_session')
+      const key = store.get('etebase_session_key')
+      tx.oncomplete = () => { db.close(); resolve({ record: record.result, key: key.result }) }
+      tx.onabort = () => { db.close(); reject(tx.error) }
+    }
+  })
+  if (record === undefined) return null
+  if (typeof record === 'string') return record
+  const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: record.iv }, key, record.ct)
+  return new TextDecoder().decode(plaintext)
+}
+
+describe('remembered sessions after a browser restart', () => {
+  it.each(['self-hosted', 'custom', 'hosted', 'hosted offline'])('restores an existing %s session with a historical generation', async mode => {
+    localStorage.setItem(LOGOUT_GENERATION_KEY, 'historical-sign-out')
+    buildMode.selfHosted = mode === 'self-hosted'
+    if (mode === 'custom') localStorage.setItem('silentsuite-server-url', CUSTOM)
+    if (mode === 'custom' || mode === 'self-hosted') localStorage.setItem(INVALIDATED, 'historical')
+    if (mode === 'hosted') routeBilling(() => Response.json({ ...userA, rememberDevice: true }))
+    if (mode === 'hosted offline') {
+      localStorage.setItem('silentsuite-hosted-validation-remembered', JSON.stringify({ userId: userA.id, rememberDevice: true, validatedAt: Date.now() }))
+      routeBilling(() => Promise.reject(new TypeError('offline')))
+    }
+    await useAuthStore.getState().restoreSession()
+    expect(useAuthStore.getState().isAuthenticated).toBe(true)
+    expect(await persisted()).toEqual(RETAINED_A)
+  })
+
+  it('finishes local sign-out while the server request is still pending', async () => {
+    signInA()
+    const request = deferred<Response>()
+    routeBilling(() => Response.json({ ...userA, rememberDevice: true }), () => request.promise)
+    const logout = useAuthStore.getState().logout()
+    try {
+      await vi.waitFor(async () => expect(await persisted()).toEqual(CLEARED), { timeout: 500 })
+      expect(useAuthStore.getState().isAuthenticated).toBe(false)
+    } finally {
+      request.resolve(new Response(null, { status: 204 }))
+      await logout
+    }
+  })
+
+  it.each([false, true])('restarts pending cleanup and preserves a paid signup checkpoint (same tab: %s)', async sameTab => {
+    const generation = 'pending-sign-out'
+    localStorage.setItem(LOGOUT_GENERATION_KEY, generation)
+    localStorage.setItem(pendingKey(generation), '1')
+    if (sameTab) establishLogoutGeneration(generation)
+    useAuthStore.getState().prepareSignupDraft(userB.email, false, true)
+    sessionStorage.setItem('silentsuite-pending-crypto-invoice', 'synthetic-checkpoint')
+    const pending = useAuthStore.getState().pendingSignup
+    await useAuthStore.getState().restoreSession()
+    expect(useAuthStore.getState().isAuthenticated).toBe(false)
+    expect(useAuthStore.getState().pendingSignup).toBe(pending)
+    expect(sessionStorage.getItem('silentsuite-signup-in-progress')).toBe('true')
+    expect(sessionStorage.getItem('silentsuite-pending-crypto-invoice')).toBe('synthetic-checkpoint')
+    expect(localStorage.getItem(pendingKey(generation))).toBeNull()
+    expect(await persisted()).toEqual(CLEARED)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each((['restoreSession', 'refreshSession', 'retryBillingConnection'] as const).flatMap(caller => [
+    [caller, 'pending'] as const, [caller, 'finished'] as const,
+  ]))('%s discards work started before another tab signed out (%s)', async (caller, status) => {
+    const response = deferred<Response>()
+    routeBilling(() => response.promise)
+    const published: unknown[] = []
+    const unsubscribe = useAuthStore.subscribe(state => { if (state.user) published.push(state.user) })
+    try {
+      const auth = useAuthStore.getState()[caller]()
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+      localStorage.setItem(LOGOUT_GENERATION_KEY, 'other-tab-signed-out')
+      if (status === 'pending') localStorage.setItem(pendingKey('other-tab-signed-out'), '1')
+      localStorage.setItem(INVALIDATED, 'sign-out')
+      response.resolve(Response.json({ ...userA, rememberDevice: true, isAdmin: true }))
+      await auth
+      expect(published).toEqual([])
+      expect(document.cookie).not.toContain('is_admin=true')
+      expect(localStorage.getItem(INVALIDATED)).toBe('sign-out')
+      expect(localStorage.getItem(pendingKey('other-tab-signed-out'))).toBe(status === 'pending' ? '1' : null)
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('cleans up locally when the logout generation write leaves its previous value', async () => {
+    const prior = 'previous-sign-out'
+    localStorage.setItem(LOGOUT_GENERATION_KEY, prior)
+    const setItem = Storage.prototype.setItem
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === LOGOUT_GENERATION_KEY) return
+      return setItem.call(this, key, value)
+    })
+    signInA()
+    const server = deferred<Response>()
+    routeBilling(() => Response.json({ ...userA, rememberDevice: true }), () => server.promise)
+    const logout = useAuthStore.getState().logout()
+    try {
+      expect(localStorage.getItem(LOGOUT_GENERATION_KEY)).toBe(prior)
+      expect(await secureGet('etebase_session', { storedOnly: true })).toBeNull()
+      await vi.waitFor(async () => expect(await rawSecureKeys()).toEqual([]))
+      expect(await useAuthStore.getState().refreshSession()).toBe(false)
+    } finally {
+      server.resolve(new Response(null, { status: 204 }))
+      await logout
+      storage.mockRestore()
+    }
+    expect(await persisted()).toEqual(CLEARED)
+  })
+})
+
+describe('a verified replacement during pending sign-out', () => {
+  it('preserves a replacement login and its queue after a departing cache clear aborts', async () => {
+    buildMode.selfHosted = true
+    expect(await ensureEncryptedEnvelope()).toBe(true)
+    expect(await rawCacheEnvelope()).toBeDefined()
+    const abort = abortClears('silentsuite-data-cache', 1)
+    signInA()
+    await useAuthStore.getState().logout()
+    const pending = pendingKey(localStorage.getItem(LOGOUT_GENERATION_KEY))
+    expect(await rawSecureKeys()).toEqual([])
+    expect(localStorage.getItem(pending)).toBe('1')
+    await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'nb-1', itemUid: 'foreign-note' }, { accountEpoch: getAccountEpoch(), accountFingerprint: FP_A })
+    await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'nb-1', itemUid: 'existing-note-b' }, { accountEpoch: getAccountEpoch(), accountFingerprint: FP_B })
+    await useAuthStore.getState().login(userB.email, 'synthetic-password')
+    expect(useAuthStore.getState().isAuthenticated).toBe(true)
+    expect(localStorage.getItem(pending)).toBeNull()
+    expect((await getMeta())?.accountFingerprint).toBe(FP_B)
+    expect(await rawCacheEnvelope()).toBeUndefined()
+    expect((await getAll()).map(entry => entry.itemUid)).toEqual(['existing-note-b'])
+    await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'nb-1', itemUid: 'note-b' }, { accountEpoch: getAccountEpoch(), accountFingerprint: FP_B })
+    const queue = await getAll()
+    useAuthStore.setState({ user: null, isAuthenticated: false })
+    await useAuthStore.getState().restoreSession()
+    expect(await secureGet('etebase_session')).toBe(SESSION_B)
+    expect(await getAll()).toEqual(queue)
+    abort.mockRestore()
+  })
+
+  it('keeps the marker through failures to clear reminders and then allows replacement', async () => {
+    const db = await openAlarms()
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('alarms', 'readwrite')
+      tx.objectStore('alarms').put({ id: 'synthetic-alarm-A' })
+      tx.oncomplete = () => { db.close(); resolve() }
+      tx.onabort = () => { db.close(); reject(tx.error) }
+    })
+    localStorage.setItem('silentsuite-notebooks', 'synthetic-names-A')
+    buildMode.selfHosted = true
+    const abort = abortClears('silentsuite-alarms', 2)
+    signInA()
+    await useAuthStore.getState().logout()
+    const pending = pendingKey(localStorage.getItem(LOGOUT_GENERATION_KEY))
+    expect(await alarmKeys()).toEqual(['synthetic-alarm-A'])
+    expect(localStorage.getItem(pending)).toBe('1')
+    await useAuthStore.getState().login(userB.email, 'synthetic-password')
+    expect(useAuthStore.getState()).toMatchObject({ user: null, error: 'Login failed. Please try again.' })
+    expect(localStorage.getItem(pending)).toBe('1')
+    expect(await rawSecureKeys()).toEqual([])
+    await useAuthStore.getState().login(userB.email, 'synthetic-password')
+    expect(await alarmKeys()).toEqual([])
+    expect(localStorage.getItem('silentsuite-notebooks')).toBeNull()
+    expect(localStorage.getItem(pending)).toBeNull()
+    expect(useAuthStore.getState().isAuthenticated).toBe(true)
+    abort.mockRestore()
+  })
+
+  it('refuses login when the raw credential check fails even if regular reads return null', async () => {
+    buildMode.selfHosted = true
+    const abort = abortClears('silentsuite-data-cache', 1)
+    signInA()
+    await useAuthStore.getState().logout()
+    const pending = pendingKey(localStorage.getItem(LOGOUT_GENERATION_KEY))
+    const transaction = IDBDatabase.prototype.transaction
+    const rawFailure = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (
+      this: IDBDatabase, names: string | string[], mode?: IDBTransactionMode, options?: IDBTransactionOptions,
+    ) {
+      if (this.name === 'silentsuite-secure' && mode === 'readonly') throw new Error('synthetic network-named storage failure')
+      return transaction.call(this, names, mode, options)
+    })
+    await useAuthStore.getState().login(userB.email, 'synthetic-password')
+    expect(useAuthStore.getState()).toMatchObject({ user: null, error: 'Login failed. Please try again.' })
+    expect(localStorage.getItem(pending)).toBe('1')
+    rawFailure.mockRestore()
+    abort.mockRestore()
+    expect(await rawSecureKeys()).toEqual([])
+    await useAuthStore.getState().restoreSession()
+    expect(localStorage.getItem(pending)).toBeNull()
+    expect(useAuthStore.getState().isAuthenticated).toBe(false)
+  })
+
+  it.each([false, true])('withholds a replacement while the departing credential cannot be removed (remember: %s)', async remember => {
+    const abort = abortClears('silentsuite-secure')
+    signInA()
+    routeBilling(() => Response.json({ ...userA, rememberDevice: true }))
+    await useAuthStore.getState().logout()
+    const pending = pendingKey(localStorage.getItem(LOGOUT_GENERATION_KEY))
+    expect(localStorage.getItem(pending)).toBe('1')
+    await useAuthStore.getState().login(userB.email, 'synthetic-password', undefined, remember)
+    expect(useAuthStore.getState()).toMatchObject({ user: null, isAuthenticated: false, error: 'Login failed. Please try again.' })
+    expect(sessionStorage.getItem('silentsuite-tab-etebase-session')).toBeNull()
+    expect(await rawSecureKeys()).toContain('etebase_session_key')
+    expect(localStorage.getItem(pending)).toBe('1')
+    await useAuthStore.getState().restoreSession()
+    expect(useAuthStore.getState().isAuthenticated).toBe(false)
+    abort.mockRestore()
+    await useAuthStore.getState().restoreSession()
+    expect(await rawSecureKeys()).toEqual([])
+    expect(localStorage.getItem(pending)).toBeNull()
+  })
+
+  it('refuses account creation before contacting the signup server while the cache clear still fails', async () => {
+    buildMode.selfHosted = true
+    const abort = abortClears('silentsuite-data-cache')
+    signInA()
+    await useAuthStore.getState().logout()
+    useAuthStore.getState().prepareSignupDraft(userB.email)
+    await expect(useAuthStore.getState().createEtebaseAccount(userB.email, 'synthetic-password')).rejects.toThrow('Failed to create account')
+    expect(etebaseSignUp).not.toHaveBeenCalled()
+    abort.mockRestore()
+    await useAuthStore.getState().createEtebaseAccount(userB.email, 'synthetic-password')
+    expect(await secureGet('etebase_session', { storedOnly: true })).toBe(SESSION_B)
+    await useAuthStore.getState().signup('self-hosted', '')
+    useAuthStore.getState().completeSignup()
+    await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'nb-1', itemUid: 'signup-note' }, { accountEpoch: getAccountEpoch(), accountFingerprint: FP_B })
+    const queue = await getAll()
+    useAuthStore.setState({ user: null, isAuthenticated: false })
+    await useAuthStore.getState().restoreSession()
+    expect(await secureGet('etebase_session')).toBe(SESSION_B)
+    expect(await getAll()).toEqual(queue)
+  })
+})
+
+describe('hosted signup after pending sign-out', () => {
+  function preparePaidRecovery(sameTab: boolean) {
+    const generation = 'signup-sign-out'
+    localStorage.setItem(LOGOUT_GENERATION_KEY, generation)
+    localStorage.setItem(pendingKey(generation), '1')
+    if (sameTab) establishLogoutGeneration(generation)
+    useAuthStore.getState().prepareSignupDraft(userB.email, false, true)
+    const checkpoint = { paymentSessionToken: 'synthetic-completed-payment', paymentMethod: 'stripe' as const }
+    const context = new Map([
+      ['silentsuite-signup-in-progress', 'true'],
+      ['silentsuite-pending-crypto-token', 'synthetic-token'],
+      ['silentsuite-pending-crypto-invoice', 'synthetic-invoice'],
+      ['silentsuite-pending-crypto-recovery-context', 'synthetic-crypto-context'],
+      ['silentsuite-pending-crypto-return-to', '/signup'],
+      ['silentsuite-paid-signup-recovery', JSON.stringify({ version: 1, identities: {} })],
+    ])
+    useAuthStore.setState({ pendingSignup: { ...useAuthStore.getState().pendingSignup!, ...checkpoint } })
+    useAuthStore.getState().saveSignupStateForRedirect('annual')
+    for (const [key, value] of context) sessionStorage.setItem(key, value)
+    return { checkpoint, context, pending: pendingKey(generation) }
+  }
+
+  function routeSignup(exchange = () => Response.json({ ...userB, rememberDevice: true })) {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (url.endsWith('/auth/token-exchange')) return exchange()
+      if (url.endsWith('/auth/signup/finalize-payment')) return Response.json({ ...userB, provisioningStatus: 'active', rememberDevice: true })
+      if (url.endsWith('/auth/session') && init?.method === 'GET') return Response.json(userB)
+      if (url.endsWith('/auth/session') && init?.method === 'DELETE') return new Response(null, { status: 204 })
+      throw new Error('unexpected synthetic signup request')
+    })
+  }
+
+  it.each([false, true])('promotes a remembered signup after Billing confirms it (same tab: %s)', async sameTab => {
+    const { checkpoint, context, pending } = preparePaidRecovery(sameTab)
+    const exchange = deferred<Response>()
+    routeSignup(() => exchange.promise)
+    await useAuthStore.getState().createEtebaseAccount(userB.email, 'synthetic-password')
+    expect(useAuthStore.getState().pendingSignup).toMatchObject(checkpoint)
+    expect(sessionStorage.getItem('silentsuite-signup-redirect-state')).toContain(checkpoint.paymentSessionToken)
+    for (const [key, value] of context) expect(sessionStorage.getItem(key)).toBe(value)
+    expect(localStorage.getItem(pending)).toBeNull()
+    expect(await rawSecureKeys()).toEqual([])
+    expect(await secureGet('etebase_session')).toBe(SESSION_B)
+    const finish = useAuthStore.getState().finalizePaidSignup()
+    try {
+      await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/auth/token-exchange'))).toBe(true))
+      expect(await rawSecureKeys()).toEqual([])
+    } finally {
+      exchange.resolve(Response.json({ ...userB, rememberDevice: true }))
+      await finish
+    }
+    expect(await secureGet('etebase_session_owner')).toBe(userB.id)
+    useAuthStore.getState().completeSignup()
+    await enqueue({ type: 'delete', collectionType: 'notes', collectionUid: 'nb-1', itemUid: 'hosted-signup-note' }, { accountEpoch: getAccountEpoch(), accountFingerprint: FP_B })
+    const queue = await getAll()
+    useAuthStore.setState({ user: null, isAuthenticated: false })
+    routeBilling(() => Response.json({ ...userB, rememberDevice: true }))
+    await useAuthStore.getState().restoreSession()
+    expect(useAuthStore.getState().user?.id).toBe(userB.id)
+    expect(await secureGet('etebase_session')).toBe(SESSION_B)
+    expect(await getAll()).toEqual(queue)
+  })
+
+  it('keeps paid recovery available when password sign-in cannot clear storage', async () => {
+    const { checkpoint, context, pending } = preparePaidRecovery(false)
+    useAuthStore.setState({ pendingSignup: { ...useAuthStore.getState().pendingSignup!, provisionedUser: userB } })
+    routeSignup()
+    const abort = abortClears('silentsuite-data-cache')
+    await expect(useAuthStore.getState().recoverCompletedSignupSession('synthetic-password')).rejects.toThrow(
+      'Could not sign in. Check your existing account password and try again. Your payment will not be submitted again.',
+    )
+    expect(localStorage.getItem(pending)).toBe('1')
+    expect(useAuthStore.getState().pendingSignup).toMatchObject(checkpoint)
+    expect(sessionStorage.getItem('silentsuite-signup-redirect-state')).toContain(checkpoint.paymentSessionToken)
+    for (const [key, value] of context) expect(sessionStorage.getItem(key)).toBe(value)
+    expect(sessionStorage.getItem('silentsuite-tab-etebase-session')).toBeNull()
+    expect(await rawSecureKeys()).toEqual([])
+    expect(fetchMock).not.toHaveBeenCalled()
+    abort.mockRestore()
+    await useAuthStore.getState().recoverCompletedSignupSession('synthetic-password')
+    expect(localStorage.getItem(pending)).toBeNull()
+    expect(await secureGet('etebase_session_owner')).toBe(userB.id)
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/auth/token-exchange', '/auth/session'])
+  })
+
+  it('discards confirmed signup promotion superseded by another sign-out', async () => {
+    preparePaidRecovery(false)
+    const exchange = deferred<Response>()
+    routeSignup(() => exchange.promise)
+    await useAuthStore.getState().createEtebaseAccount(userB.email, 'synthetic-password')
+    const complete = useAuthStore.getState().finalizePaidSignup()
+    const rejected = expect(complete).rejects.toThrow('could not confirm the Billing session')
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/auth/token-exchange'))).toBe(true))
+    localStorage.setItem(LOGOUT_GENERATION_KEY, 'newer-sign-out')
+    localStorage.setItem(pendingKey('newer-sign-out'), '1')
+    exchange.resolve(Response.json({ ...userB, rememberDevice: true }))
+    await rejected
+    expect(await rawSecureKeys()).toEqual([])
+    expect(useAuthStore.getState().user).toBeNull()
+    expect(localStorage.getItem(pendingKey('newer-sign-out'))).toBe('1')
+  })
+})
 
 /** restoreSession starts signed out at page load; retry starts as degraded account A. */
 function startCaller(caller: Caller) {

@@ -1,3 +1,5 @@
+import { withAccountStorageGuard } from '@/app/lib/account-storage-guard'
+
 // Reminders handed to the service worker (public/notification-worker.js) are
 // kept in their own IndexedDB database, outside the account data cache.
 const ALARM_DB = 'silentsuite-alarms'
@@ -15,21 +17,21 @@ const ALARM_STORE = 'alarms'
  * database because the worker keeps its connections open, which would leave
  * deleteDatabase blocked.
  */
-export async function clearScheduledAlarms(): Promise<void> {
+export async function clearScheduledAlarms(current?: () => boolean): Promise<void> {
   // Finish both operations even if one fails; report a failure only after both settle.
-  const results = await Promise.allSettled([clearReminderRecords(), clearCrossOriginCache()])
+  const results = await Promise.allSettled([clearReminderRecords(current), clearCrossOriginCache(current)])
   for (const result of results) if (result.status === 'rejected') throw result.reason
 }
 
-async function clearCrossOriginCache(): Promise<void> {
-  if (typeof caches !== 'undefined') await caches.delete('cross-origin')
+async function clearCrossOriginCache(current?: () => boolean): Promise<void> {
+  if ((!current || current()) && typeof caches !== 'undefined') await caches.delete('cross-origin')
 }
 
-async function clearReminderRecords(): Promise<void> {
+async function clearReminderRecords(current?: () => boolean): Promise<void> {
   const container = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker
   const notified = new Set<ServiceWorker>()
   const notify = (worker: ServiceWorker | null | undefined) => {
-    if (!worker || notified.has(worker)) return
+    if (!worker || notified.has(worker) || (current && !current())) return
     notified.add(worker)
     try {
       worker.postMessage({ type: 'CLEAR_ALARMS' })
@@ -49,15 +51,22 @@ async function clearReminderRecords(): Promise<void> {
   } catch {
     // The direct clear below still runs.
   }
-  if (typeof indexedDB === 'undefined') return
+  if (typeof indexedDB === 'undefined') {
+    if (current) throw new Error('IndexedDB is not available')
+    return
+  }
 
   await new Promise<void>((resolve, reject) => {
     // No version: open whatever version exists, and never create a database
     // that was not there.
     const req = indexedDB.open(ALARM_DB)
-    req.onupgradeneeded = () => req.transaction?.abort()
+    let absent = false
+    req.onupgradeneeded = () => {
+      absent = true
+      req.transaction?.abort()
+    }
     req.onerror = () => {
-      if (req.error?.name === 'AbortError') resolve()
+      if (absent && req.error?.name === 'AbortError') resolve()
       else reject(req.error)
     }
     req.onsuccess = () => {
@@ -67,11 +76,17 @@ async function clearReminderRecords(): Promise<void> {
         resolve()
         return
       }
-      const tx = db.transaction(ALARM_STORE, 'readwrite')
-      tx.objectStore(ALARM_STORE).clear()
-      tx.oncomplete = () => { db.close(); resolve() }
-      tx.onerror = () => { db.close(); reject(tx.error) }
-      tx.onabort = () => { db.close(); reject(tx.error) }
+      try {
+        const tx = db.transaction(ALARM_STORE, 'readwrite')
+        tx.oncomplete = () => { db.close(); resolve() }
+        tx.onerror = () => { db.close(); reject(tx.error) }
+        tx.onabort = () => { db.close(); reject(tx.error) }
+        const store = tx.objectStore(ALARM_STORE)
+        withAccountStorageGuard(store, current, () => store.clear())
+      } catch (error) {
+        db.close()
+        reject(error)
+      }
     }
   })
 }

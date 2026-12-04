@@ -34,9 +34,10 @@ function loadWorker(timers: { setTimeout?: unknown; clearTimeout?: unknown } = {
     const notification = { title, close: () => { shown.splice(shown.indexOf(notification), 1) } }
     shown.push(notification)
   })
+  const getNotifications = vi.fn(async () => [...shown])
   const self = {
     addEventListener: (type: string, fn: Listener) => { listeners[type] = fn },
-    registration: { showNotification, getNotifications: async () => [...shown] },
+    registration: { showNotification, getNotifications },
     clients: { matchAll: async () => [], openWindow: async () => null },
   }
   const src = readFileSync(path.resolve(__dirname, '../../../public/notification-worker.js'), 'utf8')
@@ -44,7 +45,7 @@ function loadWorker(timers: { setTimeout?: unknown; clearTimeout?: unknown } = {
   new Function('self', 'indexedDB', 'setInterval', 'setTimeout', 'clearTimeout', src)(
     self, indexedDB, () => 0, timers.setTimeout ?? setTimeout, timers.clearTimeout ?? clearTimeout,
   )
-  return { listeners, showNotification, shown }
+  return { listeners, showNotification, getNotifications, shown }
 }
 
 /** Manual timers for the worker's 5-minute snooze. */
@@ -239,6 +240,20 @@ describe('logout clears service-worker reminders', () => {
 
     worker.listeners.message!({ data: { type: 'CLEAR_ALARMS' } })
     await waitFor(async () => (await readAlarmDb()).length === 0)
+  })
+
+  it('keeps replacement reminders when sign-out notification cleanup is delayed', async () => {
+    const worker = loadWorker()
+    let release!: (notifications: typeof worker.shown) => void
+    worker.getNotifications.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    let cleared: Promise<unknown> | undefined
+    worker.listeners.message!({ data: { type: 'CLEAR_ALARMS' }, waitUntil: (done: Promise<unknown>) => { cleared = done } })
+    const reminder = { id: 'replacement-alarm', title: 'Replacement', time: '09:00', triggerAt: Date.now() + 60_000, triggerLabel: '-PT0M' }
+    await scheduleOne(worker, reminder)
+    release([])
+    if (cleared) await cleared
+    else await vi.waitFor(async () => expect(await readAlarmDb()).toEqual([]))
+    expect(await readAlarmDb()).toEqual([reminder])
   })
 
   it('a check already running when CLEAR_ALARMS arrives stops before the next reminder', async () => {
