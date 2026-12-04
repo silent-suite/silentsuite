@@ -382,20 +382,22 @@ release_metadata() {
 release_is_published() {
   local metadata="$1"
   [ "$(printf '%s\n' "$metadata" | grep -cE '^  "draft":' | tr -d ' ')" = "1" ] || return 1
-  printf '%s\n' "$metadata" | grep -qxF -e '  "draft": false,' -e '  "draft": false'
+  # grep -q can close its input before a large release response is consumed.
+  # Feed it directly so pipefail cannot turn a matching field into SIGPIPE.
+  grep -qxF -e '  "draft": false,' -e '  "draft": false' <<< "$metadata"
 }
 
 release_tag_matches() {
   local metadata="$1" tag="$2"
   [ "$(printf '%s\n' "$metadata" | grep -cE '^  "tag_name":' | tr -d ' ')" = "1" ] || return 1
-  printf '%s\n' "$metadata" | grep -qxF -e "  \"tag_name\": \"${tag}\"," -e "  \"tag_name\": \"${tag}\""
+  grep -qxF -e "  \"tag_name\": \"${tag}\"," -e "  \"tag_name\": \"${tag}\"" <<< "$metadata"
 }
 
 release_has_self_host_assets() {
   local metadata="$1" tag="$2"
-  printf '%s' "$metadata" | grep -q "\"name\": *\"silentsuite-self-host-${tag}\.tar\.gz\"" &&
-    printf '%s' "$metadata" | grep -q "\"name\": *\"silentsuite-self-host-${tag}\.tar\.gz\.sha256\"" &&
-    printf '%s' "$metadata" | grep -q "\"name\": *\"server-image\.json\""
+  grep -q "\"name\": *\"silentsuite-self-host-${tag}\.tar\.gz\"" <<< "$metadata" &&
+    grep -q "\"name\": *\"silentsuite-self-host-${tag}\.tar\.gz\.sha256\"" <<< "$metadata" &&
+    grep -q "\"name\": *\"server-image\.json\"" <<< "$metadata"
 }
 
 candidate_tags() {
@@ -604,7 +606,7 @@ if [ -n "$UPGRADE_PUBLISHER" ] &&
   manifest_error "tag-to-commit verification failed"
 fi
 for expectation in '"status": *"identical"' '"ahead_by": *0[,}]' '"behind_by": *0[,}]' '"total_commits": *0[,}]'; do
-  if ! printf '%s' "$COMPARE" | grep -Eq "$expectation"; then
+  if ! grep -Eq "$expectation" <<< "$COMPARE"; then
     echo "ERROR: release tag $VERSION does not point at $SOURCE_COMMIT, the commit named" >&2
     echo "       in server-image.json. Refusing to install." >&2
     exit 1

@@ -4,9 +4,15 @@ set -euo pipefail
 # The directory itself is the lock. update.sh and close-signups.sh take the
 # same lock, and replacing either script cannot change its inode.
 lock_installation() {
-  command -v flock >/dev/null || die "flock is required for SilentSuite maintenance."
+  local lock_command
+  lock_command="$(command -v flock || true)"
+  if [ -z "$lock_command" ] && [ -x /usr/bin/flock ]; then lock_command=/usr/bin/flock; fi
+  if [ -z "$lock_command" ]; then
+    [ "$#" -eq 0 ] || die "flock is required for a version upgrade."
+    return
+  fi
   exec 9<"$INSTALL_DIR"
-  flock -n 9 || die "Another SilentSuite maintenance command is running."
+  "$lock_command" -n 9 || die "Another SilentSuite maintenance command is running."
 }
 
 die() {
@@ -404,7 +410,7 @@ activate_target() {
 
 run_upgrade() {
   local target_tag="$1" staged="$2" source_tag source_publisher src_order target_order target_publisher file
-  for command in docker jq flock sync sha256sum; do
+  for command in docker jq sync sha256sum; do
     command -v "$command" >/dev/null || die "$command is required for an upgrade."
   done
   docker compose version >/dev/null || die "Docker Compose v2 is required for an upgrade."
@@ -522,7 +528,7 @@ fi
 cd -- "$INSTALL_DIR"
 JOURNAL="$INSTALL_DIR/.silentsuite-upgrade-active"
 HISTORY="$INSTALL_DIR/.silentsuite-upgrades"
-lock_installation
+lock_installation "$@"
 if [ "$#" -gt 0 ]; then
   umask 077
   [ -n "$(find "$INSTALL_DIR" -maxdepth 0 -uid "$(id -u)" ! -perm /022 -print)" ] ||

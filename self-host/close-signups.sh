@@ -10,9 +10,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$SCRIPT_DIR"
 
-command -v flock >/dev/null || { echo "ERROR: flock is required for SilentSuite maintenance." >&2; exit 1; }
-exec 9<"$SCRIPT_DIR"
-flock -n 9 || { echo "ERROR: Another SilentSuite maintenance command is running." >&2; exit 1; }
+lock_command="$(command -v flock || true)"
+if [ -z "$lock_command" ] && [ -x /usr/bin/flock ]; then lock_command=/usr/bin/flock; fi
+if [ -n "$lock_command" ]; then
+  exec 9<"$SCRIPT_DIR"
+  "$lock_command" -n 9 || { echo "ERROR: Another SilentSuite maintenance command is running." >&2; exit 1; }
+fi
 if [ -e .silentsuite-upgrade-active ] || [ -L .silentsuite-upgrade-active ]; then
   echo "ERROR: An upgrade needs attention. Repeat the upgrade command to see recovery instructions." >&2
   exit 1

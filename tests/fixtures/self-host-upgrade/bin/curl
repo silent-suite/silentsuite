@@ -21,7 +21,9 @@ for tag in "$FIXTURE_TRANSITIONAL" "$FIXTURE_TRANSFERRED" "$FIXTURE_NEXT"; do
   base="https://api.github.com/repos/$repo"
   case "$2" in
     "$base/releases/tags/$tag")
-      printf '{\n  "tag_name": "%s",\n  "draft": false,\n  "assets": [{"name": "silentsuite-self-host-%s.tar.gz"}, {"name": "silentsuite-self-host-%s.tar.gz.sha256"}, {"name": "server-image.json"}]\n}\n' "$tag" "$tag" "$tag"
+      jq --arg prior v0.5.23-beta --arg tag "$tag" '
+        .tag_name = $tag | .assets[].name |= (split($prior) | join($tag))
+      ' "$FIXTURE_WORK/prior-release.json"
       exit
       ;;
     "$base/compare/$FIXTURE_COMMIT...$tag")
