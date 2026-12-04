@@ -76,7 +76,7 @@ def create_application(prefix="", middlewares=[]):
 
     cors_origins_env = os.environ.get(
         "CORS_ALLOWED_ORIGINS",
-        "https://app.silentsuite.io,http://localhost:3000,http://localhost:3001",
+        "https://app.silentsuite.io,http://localhost:3000,http://localhost:3001,silentsuite-desktop://app",
     )
     cors_origins = [origin.strip() for origin in cors_origins_env.split(",") if origin.strip()]
 
@@ -86,6 +86,7 @@ def create_application(prefix="", middlewares=[]):
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Retry-After"],
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.ALLOWED_HOSTS)
     app.add_middleware(ShareBoundary, owner_prefix=owner_share_prefix)

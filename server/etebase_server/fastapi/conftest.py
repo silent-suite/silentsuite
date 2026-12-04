@@ -193,6 +193,7 @@ def perform_login(
     username: str,
     signing_key: nacl.signing.SigningKey,
     host: str = "testserver",
+    refreshable: bool = False,
 ):
     """Full login round-trip: challenge → signed response → token."""
     challenge_resp, challenge_data = login_challenge(client, username)
@@ -204,4 +205,7 @@ def perform_login(
         action="login",
         host=host,
     )
-    return msgpack_post(client, f"{AUTH_PREFIX}/login/", body)
+    path = f"{AUTH_PREFIX}/login/"
+    if refreshable:
+        path += "?refreshable=true"
+    return msgpack_post(client, path, body)

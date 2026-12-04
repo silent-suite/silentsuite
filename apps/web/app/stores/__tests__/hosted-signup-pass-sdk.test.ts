@@ -82,6 +82,14 @@ beforeEach(() => {
   signupStatus = 201
   loginChallengeStatus = 200
   billingResponses = []
+  // The signup store runs in a browser in production. Keep the SDK and its
+  // typed arrays in Node while supplying that store's local browser state.
+  const storage = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value) },
+    removeItem: (key: string) => { storage.delete(key) },
+  })
   vi.stubGlobal('fetch', vi.fn(async () => billingResponses.shift() ?? new Response('{}', { status: 503 })))
   store.useAuthStore.setState({ pendingSignup: { email: EMAIL }, error: null, isLoading: false })
 })

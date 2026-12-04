@@ -3,7 +3,7 @@
 // is synthetic.
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { secureClear, secureGet, secureRemove, secureRemoveIfEqual, secureSet } from '../secure-storage'
+import { secureClear, secureGet, secureGetSessionWithIdentity, secureRemove, secureRemoveIfEqual, secureSet } from '../secure-storage'
 import { TAB_SESSION_KEY, getSessionScope, setSessionScope } from '../session-scope'
 import { LOGOUT_GENERATION_KEY } from '../account-epoch'
 
@@ -59,6 +59,34 @@ afterEach(() => {
 })
 
 describe('wrapped durable session', () => {
+  it('withholds the device copy while explicit sign-out is pending', async () => {
+    await secureSet(KEY, SESSION, { persist: true, owner: 'user-1' })
+    localStorage.setItem('silentsuite-device-signout-pending/pending-logout', '1')
+    localStorage.setItem(LOGOUT_GENERATION_KEY, 'pending-logout')
+    const reads = await Promise.all([secureGet(KEY), secureGet(KEY, { storedOnly: true }), secureGetSessionWithIdentity()])
+    expect(reads).toEqual([null, null, null])
+    expect(await rawGet(KEY)).toBeDefined()
+    expect(await rawGet(WRAP_KEY)).toBeDefined()
+  })
+
+  it('withholds a durable read that finishes after sign-out', async () => {
+    await secureSet(KEY, SESSION, { persist: true })
+    const decrypt = globalThis.crypto.subtle.decrypt.bind(globalThis.crypto.subtle)
+    let start!: () => void
+    let release!: () => void
+    const entered = new Promise<void>(resolve => { start = resolve })
+    const gate = new Promise<void>(resolve => { release = resolve })
+    vi.spyOn(globalThis.crypto.subtle, 'decrypt').mockImplementationOnce(async (...args) => {
+      start()
+      await gate
+      return decrypt(...args)
+    })
+    const read = secureGet(KEY, { storedOnly: true })
+    await entered
+    localStorage.setItem(LOGOUT_GENERATION_KEY, 'completed-logout')
+    release()
+    expect(await read).toBeNull()
+  })
   it('stores no plaintext and a non-extractable key, with a fresh IV per write', async () => {
     await secureSet(KEY, SESSION, { persist: true, owner: 'user-1' })
     const first = await rawGet(KEY) as { iv: Uint8Array }

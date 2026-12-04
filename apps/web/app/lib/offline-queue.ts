@@ -6,6 +6,7 @@
 import { isConnectedId } from './connected-calendar-id'
 import { logger } from '@/app/lib/logger'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { withAccountStorageGuard } from '@/app/lib/account-storage-guard'
 
 type CollectionTypeKey = 'calendar' | 'tasks' | 'contacts' | 'notes' | 'preferences'
 type MutationType = 'create' | 'update' | 'delete' | 'move' | 'sealed-update' | 'replica-intent'
@@ -124,11 +125,14 @@ function assertGuard(guard?: OfflineQueueAccountGuard): void {
   assertCurrentAccountEpoch(guard.accountEpoch)
 }
 
-function queueCommitGuard(store: IDBObjectStore, tx: IDBTransaction, guard?: OfflineQueueAccountGuard): void {
-  if (!guard) return
+function queueCommitGuard(store: IDBObjectStore, tx: IDBTransaction, guard?: OfflineQueueAccountGuard, current?: () => boolean): void {
+  if (!guard && !current) return
   const request = store.get('__account_boundary_commit_guard__')
   request.onsuccess = () => {
-    try { assertGuard(guard) } catch { tx.abort() }
+    try {
+      assertGuard(guard)
+      if (current && !current()) tx.abort()
+    } catch { tx.abort() }
   }
 }
 
@@ -720,16 +724,18 @@ export async function getFailedCount(guard: OfflineQueueAccountGuard): Promise<n
   return entries.filter(isOrdinaryFailed).length
 }
 
-export async function clearAll(): Promise<void> {
+export async function clearAll(current?: () => boolean): Promise<void> {
   const db = await openDB()
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite')
-    tx.objectStore(STORE_NAME).clear()
     tx.oncomplete = () => {
-      notifyListeners()
+      if (!current || current()) notifyListeners()
       resolve()
     }
     tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
+    const store = tx.objectStore(STORE_NAME)
+    withAccountStorageGuard(store, current, () => store.clear())
   })
 }
 
@@ -740,28 +746,36 @@ export async function clearAll(): Promise<void> {
  * after a Billing outage signed this tab out, must not erase its pending
  * changes. An empty fingerprint keeps nothing.
  */
-export async function clearOtherAccounts(accountFingerprint: string): Promise<void> {
-  await clearMatchingEntries((entry) => !accountFingerprint || entry.accountFingerprint !== accountFingerprint)
+export async function clearOtherAccounts(accountFingerprint: string, guard?: OfflineQueueAccountGuard, current?: () => boolean): Promise<void> {
+  await clearMatchingEntries((entry) => !accountFingerprint || entry.accountFingerprint !== accountFingerprint, guard, current)
 }
 
 /** Android Log out removes only changes the signed-in account owns. */
-export async function clearAccount(accountFingerprint: string | null): Promise<void> {
+export async function clearAccount(accountFingerprint: string | null, current?: () => boolean): Promise<void> {
   if (!accountFingerprint) return
   const guard = { accountEpoch: getAccountEpoch(), accountFingerprint }
-  await clearMatchingEntries((entry) => entry.accountFingerprint === accountFingerprint, guard)
+  await clearMatchingEntries((entry) => entry.accountFingerprint === accountFingerprint, guard, current)
 }
 
-async function clearMatchingEntries(matches: (entry: QueueEntry) => boolean, guard?: OfflineQueueAccountGuard): Promise<void> {
+async function clearMatchingEntries(matches: (entry: QueueEntry) => boolean, guard?: OfflineQueueAccountGuard, current?: () => boolean): Promise<void> {
+  const assertCurrent = () => {
+    assertGuard(guard)
+    if (current && !current()) throw new AccountBoundaryChangedError()
+  }
   const db = await openDB()
-  assertGuard(guard)
+  assertCurrent()
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite')
     const store = tx.objectStore(STORE_NAME)
     const request = store.openCursor()
     request.onsuccess = () => {
+      try { assertCurrent() } catch {
+        tx.abort()
+        return
+      }
       const cursor = request.result
       if (!cursor) {
-        queueCommitGuard(store, tx, guard)
+        queueCommitGuard(store, tx, guard, current)
         return
       }
       const entry = cursor.value as QueueEntry
@@ -769,11 +783,11 @@ async function clearMatchingEntries(matches: (entry: QueueEntry) => boolean, gua
       cursor.continue()
     }
     tx.oncomplete = () => {
-      notifyListeners(guard)
+      if (!current || current()) notifyListeners(guard)
       resolve()
     }
     tx.onerror = () => reject(tx.error)
-    tx.onabort = () => reject(guard ? new AccountBoundaryChangedError() : tx.error)
+    tx.onabort = () => reject(tx.error ?? new AccountBoundaryChangedError())
   })
 }
 

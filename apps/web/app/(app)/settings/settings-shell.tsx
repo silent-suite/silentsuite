@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { ChevronLeft } from 'lucide-react'
 import { SettingsNav } from './settings-nav'
 import { appPageHref, isAndroidBundle } from '@/app/lib/android-bundle'
@@ -9,7 +10,7 @@ import { appPageHref, isAndroidBundle } from '@/app/lib/android-bundle'
 // The header holds the page's one h1, so the settings title here is an h2.
 export function SettingsShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
-  const isOverview = pathname === '/settings' || (isAndroidBundle && pathname === '/settings/')
+  const isOverview = pathname === '/settings' || ((isAndroidBundle || isDesktopBundle) && pathname === '/settings/')
 
   if (isOverview) {
     return (

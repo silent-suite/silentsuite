@@ -373,6 +373,36 @@ describe('Android calendar logout', () => {
     expect(sdk.deleteItem).not.toHaveBeenCalled()
   })
 
+  it('keeps other Android queue entries when login finishes an incomplete sign-out', async () => {
+    await adoptDeletion(fingerprintA, 'event-a')
+    await adoptOwnerlessDeletion(true)
+    await login(fingerprintB)
+    await initializeVault()
+    await queueOfflineDeletion('event-b')
+
+    const clear = IDBObjectStore.prototype.clear
+    let injected = false
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'clear').mockImplementation(function (this: IDBObjectStore) {
+      const request = clear.call(this)
+      if (this.transaction.db.name === 'silentsuite-data-cache' && !injected) {
+        injected = true
+        request.addEventListener('success', () => this.transaction.abort())
+      }
+      return request
+    })
+    try { await useAuthStore.getState().logout() } finally { spy.mockRestore() }
+    expect(injected).toBe(true)
+    const generation = localStorage.getItem('silentsuite-logout-generation')
+    const marker = `silentsuite-device-signout-pending/${generation}`
+    expect(localStorage.getItem(marker)).toBe('1')
+    expect(await pendingItems()).toEqual(['event-a', 'ownerless'])
+
+    await login(fingerprintA)
+    expect(useAuthStore.getState().isAuthenticated).toBe(true)
+    expect(localStorage.getItem(marker)).toBeNull()
+    expect(await pendingItems()).toEqual(['event-a', 'ownerless'])
+  })
+
   it('clears nothing on confirmed Log out without a signed-in fingerprint', async () => {
     await adoptDeletion(fingerprintA, 'event-a')
     await adoptOwnerlessDeletion(true)

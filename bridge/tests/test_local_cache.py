@@ -7,6 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import peewee as pw
@@ -14,11 +15,13 @@ import pytest
 import vobject
 
 import silentsuite_bridge.local_cache as local_cache_module
+from silentsuite_bridge import config
 from silentsuite_bridge.local_cache import (
     Collection,
     Etebase,
     Item,
     SessionSuperseded,
+    cache_server_identity,
     clear_cached_user,
     db,
     models,
@@ -31,6 +34,8 @@ from silentsuite_bridge.local_cache.models import (
     User,
 )
 from silentsuite_bridge.privacy_logging import BoundedDiagnosticError
+from silentsuite_bridge.radicale.creds import Credentials
+from silentsuite_bridge.radicale.etesync_cache import EteSyncCache
 from tests.conftest import (
     SAMPLE_VCALENDAR_VEVENT,
     SAMPLE_VCARD,
@@ -1017,6 +1022,7 @@ def test_cache_database_files_are_owner_only(tmp_path):
 
     etebase = Etebase.__new__(Etebase)
     etebase.username = "mode-test@example.com"
+    etebase.server_identity = cache_server_identity(None)
     db_path = tmp_path / "nested" / "bridge_data.db"
     db_path.parent.mkdir(mode=0o755)
     os.chmod(db_path.parent, 0o755)
@@ -1040,6 +1046,7 @@ def test_same_cache_path_reuses_one_database_proxy_object(tmp_path):
     db_path = tmp_path / "shared.sqlite"
     first = Etebase.__new__(Etebase)
     first.username = "first@example.com"
+    first.server_identity = cache_server_identity(None)
     first._init_db(str(db_path))
     first_database = first._database
     with first_database.connection_context():
@@ -1047,6 +1054,7 @@ def test_same_cache_path_reuses_one_database_proxy_object(tmp_path):
 
     second = Etebase.__new__(Etebase)
     second.username = "second@example.com"
+    second.server_identity = first.server_identity
     second._init_db(str(db_path))
 
     assert second._database is first_database
@@ -1313,7 +1321,8 @@ def test_v1_cache_is_migrated_additively_without_bumping_legacy_version(tmp_path
 
     etebase = Etebase.__new__(Etebase)
     etebase.username = "legacy@example.com"
-    etebase._init_db(str(cache_path))
+    etebase.server_identity = cache_server_identity(None)
+    etebase._init_db(str(cache_path), adopt_legacy=True)
 
     migrated_collection = CollectionEntity.get(uid="contacts")
     migrated_item = ItemEntity.get(uid="contact-1")
@@ -1340,6 +1349,108 @@ def test_v1_cache_is_migrated_additively_without_bumping_legacy_version(tmp_path
     etebase._database.close()
     etebase._init_db(str(cache_path))
     assert etebase.user.stoken == "expanded-list-cursor"
+
+
+@pytest.mark.parametrize(
+    "stored_url, reader_first",
+    [
+        ("https://custom.example:8443/etebase/", False),
+        (None, False),
+        ("https://custom.example:8443/etebase/", True),
+        (None, True),
+    ],
+)
+def test_configured_legacy_cache_keeps_sync_state(
+    tmp_path, monkeypatch, mock_col_mgr, stored_url, reader_first,
+):
+    path = tmp_path / "cache.sqlite"
+    creds_path = tmp_path / "creds.json"
+    startup_url = "https://startup.example"
+    effective_url = stored_url or startup_url
+    username = "legacy@example.com"
+    monkeypatch.setattr(config, "DATABASE_FILE", str(path))
+    monkeypatch.setattr(config, "ETEBASE_STARTUP_SERVER_URL", startup_url)
+    monkeypatch.setattr(config, "ETEBASE_SERVER_URL", startup_url)
+    monkeypatch.setattr(db.database_proxy, "obj", None)
+    account = MagicMock()
+    account.restore.return_value.get_collection_manager.return_value = mock_col_mgr
+    monkeypatch.setattr(local_cache_module, "Account", account)
+    client = MagicMock()
+    monkeypatch.setattr(local_cache_module, "Client", client)
+    monkeypatch.setattr(local_cache_module.birthdays, "reconcile_after_sync", MagicMock())
+
+    original = Etebase(username, "stored-session", effective_url)
+    remote_col = _make_mock_collection("contacts", "etebase.vcard")
+    mock_item_mgr = mock_col_mgr.get_item_manager.return_value
+    options = MagicMock()
+    options.stoken.return_value = options
+    monkeypatch.setattr(local_cache_module, "FetchOptions", lambda: options)
+    mock_col_mgr.list.return_value = SimpleNamespace(
+        data=[], removed_memberships=[], done=True, stoken="next-cursor",
+    )
+    mock_item_mgr.list.return_value = SimpleNamespace(
+        data=[], done=True, stoken="next-item-cursor",
+    )
+
+    with db.atomic_connection():
+        User.update(stoken="saved-cursor").where(User.id == original.user.id).execute()
+        pending = CollectionEntity.create(
+            local_user=original.user,
+            uid=remote_col.uid,
+            eb_col=mock_col_mgr.cache_save(remote_col),
+            dirty=True,
+            dav_href="contacts-dav",
+            local_stoken="saved-item-cursor",
+        )
+        dav_token = models.DavSyncToken.create(
+            collection=pending, token="retained-dav-token", revision=0, created_at=1,
+            state_hash=local_cache_module.dav_collection_state_hash(pending),
+        )
+        original._database.execute_sql('ALTER TABLE "user" DROP COLUMN server_identity')
+
+    creds = Credentials(str(creds_path))
+    creds.set_etebase(username, "stored-session", stored_url)
+    if stored_url is None:
+        del creds.content["users"][username]["serverUrl"]
+    creds.save()
+    # A custom-server sign-in updates the live default before the legacy account opens.
+    monkeypatch.setattr(config, "ETEBASE_SERVER_URL", "https://other-signin.example")
+    cache = EteSyncCache(str(creds_path), str(path))
+
+    if reader_first:
+        db.database_proxy.initialize(None)
+        reader, _ = cache.fresh_for_user(username)
+        assert reader.user.id == original.user.id
+        assert reader.user.stoken == "saved-cursor"
+        assert reader.user.server_identity == cache_server_identity(effective_url)
+        client.assert_called_with("silentsuite-bridge", effective_url)
+        mock_col_mgr.cache_load.assert_not_called()
+
+    restored, _ = cache.etesync_for_user(username)
+    assert restored.user.id == original.user.id
+    assert restored.user.stoken == "saved-cursor"
+    assert restored.user.server_identity == cache_server_identity(effective_url)
+    client.assert_called_with("silentsuite-bridge", effective_url)
+    with db.atomic_connection():
+        assert CollectionEntity.get_by_id(pending.id).dirty
+        assert models.DavSyncToken.get_by_id(dav_token.id).token == "retained-dav-token"
+
+    restored.sync()
+    assert options.stoken.call_args_list[0].args == ("saved-cursor",)
+    mock_col_mgr.upload.assert_called_once_with(remote_col, None)
+    assert creds.list_cache_cleanups() == []
+
+    db.database_proxy.initialize(None)
+    reopened, _ = EteSyncCache(str(creds_path), str(path)).etesync_for_user(username)
+    assert reopened.user.id == original.user.id
+    assert reopened.user.stoken == "next-cursor"
+    assert reopened.user.server_identity == cache_server_identity(effective_url)
+    with db.atomic_connection():
+        synced = CollectionEntity.get_by_id(pending.id)
+        assert not synced.dirty
+        assert synced.dav_href == "contacts-dav"
+        assert synced.local_stoken == "next-item-cursor"
+        assert models.DavSyncToken.get_by_id(dav_token.id).token == "retained-dav-token"
 
 
 def test_revision_ledger_activation_rolls_back_marker_when_token_deletion_fails(
@@ -2356,7 +2467,8 @@ def test_partial_upgrade_backfill_sync_dav_read_and_restart_is_idempotent(
     etebase = Etebase.__new__(Etebase)
     etebase.etebase = account
     etebase.username = user.username
-    etebase._set_db(mem_db)
+    etebase.server_identity = cache_server_identity(None)
+    etebase._set_db(mem_db, adopt_legacy=True)
 
     cache_col = CollectionEntity.get_by_id(cache_col.id)
     assert cache_col.dav_revision == 2
@@ -2397,6 +2509,7 @@ def test_partial_upgrade_backfill_sync_dav_read_and_restart_is_idempotent(
     restart = Etebase.__new__(Etebase)
     restart.etebase = account
     restart.username = user.username
+    restart.server_identity = etebase.server_identity
     restart._set_db(mem_db)
 
     assert CollectionEntity.get_by_id(cache_col.id).dav_revision == (

@@ -5,6 +5,7 @@ import { resetConnectedCalendars } from './connected-calendars'
 import { recordSyncOutcome, recordWebSyncStep } from '@/app/lib/sync-activity'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { normalizeServerUrl } from '@/app/lib/server-url'
 import { canDeleteCollection, canWriteCollection } from '@/app/lib/collection-access'
 import { requestBirthdayReconcile } from '@/app/lib/birthday-calendar/trigger'
@@ -61,7 +62,9 @@ import { RestoreDiagnosticsRecorder, classifySessionPersistence } from '@/app/li
 import {
   AccountBoundaryChangedError,
   assertCurrentAccountEpoch,
+  boundLogoutGeneration,
   bumpAccountEpoch,
+  captureSessionBoundary,
   establishLogoutGeneration,
   getAccountEpoch,
   isCurrentAccountEpoch,
@@ -229,11 +232,12 @@ async function ensureCollectionsForAccount(
     collections[key] = existing
   }
 
+  const desktopAuth = isDesktopBundle ? (await import('@/app/stores/use-auth-store')).useAuthStore : null
   for (const [key, colType, defaultName] of COLLECTION_DEFINITIONS) {
     const existing = collections[key]
     if (existing.length > 0) {
       logger.debug(`[etebase-store] Found ${existing.length} existing ${key} collection(s)`)
-    } else if (key !== 'notes' && androidDomainVisible(key)) {
+    } else if (key !== 'notes' && androidDomainVisible(key) && (!desktopAuth || desktopAuth.getState().canWrite())) {
       if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
       const created = await runAndroidDomainWrite(key, null, async () => {
         if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
@@ -283,7 +287,7 @@ async function startSyncEngine(
   const consumer = session ? (await import('../lib/sync-page-consumer')).createWebPageConsumer(core, account, accountEpoch, () => syncSession === session && (session.isActive?.() ?? true)) : undefined
   assertCurrentAccountEpoch(accountEpoch)
   const engine = new core.SyncEngine({
-    serverUrl,
+    serverUrl: isDesktopBundle ? account.serverUrl : serverUrl,
     pollIntervalMs: 30_000,
   }, success => {
     recordSyncOutcome(accountEpoch, success ? 'success' : 'sync_failed')
@@ -2810,6 +2814,23 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     const accountEpoch = getAccountEpoch()
     const sessionStartedAt = Date.now()
     syncSession = options?.onEngineReady ? { epoch: accountEpoch, onEngineReady: options.onEngineReady, isActive: options.isActive, seeds: new Map() } : undefined
+    const originalBinding = boundLogoutGeneration()
+    const logoutGenerationAtStart = readLogoutGeneration()
+    const boundary = captureSessionBoundary(true, logoutGenerationAtStart)
+    const assertCurrent = () => {
+      if (logoutGenerationAtStart === undefined || !boundary()) {
+        const latestGeneration = readLogoutGeneration()
+        if (logoutGenerationAtStart !== undefined && latestGeneration !== undefined && latestGeneration !== logoutGenerationAtStart
+          && accountEpoch === getAccountEpoch() && boundLogoutGeneration() === originalBinding) {
+          // An authenticated tab may still be waiting for its first SDK account.
+          // Send that tab through the usual local teardown without publishing one.
+          if (!originalBinding) establishLogoutGeneration(logoutGenerationAtStart)
+          isCurrentAccountEpoch(accountEpoch)
+        }
+        throw new AccountBoundaryChangedError()
+      }
+      assertCurrentAccountEpoch(accountEpoch)
+    }
     const serverUrl = getServerUrl()
     const diagnostics = new RestoreDiagnosticsRecorder({
       source: 'restore',
@@ -2818,12 +2839,12 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     })
     // Clear any stale blocked state from a prior attempt before re-trying.
     set({ restoreBlocked: false })
-    // Read before the session, so a logout elsewhere during the restore is never adopted.
-    const logoutGenerationAtStart = readLogoutGeneration()
-
     try {
       diagnostics.startPhase('sessionRead')
-      const savedSession = await secureGet('etebase_session')
+      const desktopAuth = isDesktopBundle ? await import('@/app/stores/use-auth-store') : null
+      const admission = desktopAuth?.getAdmittedDesktopSession()
+      const savedSession = isDesktopBundle ? admission?.savedSession : await secureGet('etebase_session')
+      assertCurrent()
       diagnostics.completePhase('sessionRead', {
         session: classifySessionPersistence(savedSession),
       })
@@ -2840,20 +2861,25 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
       // Dynamic import to avoid SSR issues with etebase WASM
       const core = await import('@silentsuite/core')
+      assertCurrent()
 
       // 1. Restore the Account
       logger.debug('[etebase-store] Restoring Etebase session...')
       diagnostics.startPhase('restoreSession')
-      const account = await core.restoreSession(serverUrl, savedSession)
+      const account = await core.restoreSession(admission?.server ?? serverUrl, savedSession)
       const accountFingerprint = core.getAccountFingerprint(account)
+      if (admission && (desktopAuth?.getAdmittedDesktopSession() !== admission || accountFingerprint !== admission.fingerprint)) {
+        throw new AccountBoundaryChangedError()
+      }
       diagnostics.completePhase('restoreSession')
-      assertCurrentAccountEpoch(accountEpoch)
+      assertCurrent()
       resetConnectedCalendars()
-      set({ account, accountFingerprint })
       establishLogoutGeneration(logoutGenerationAtStart)
+      set({ account, accountFingerprint })
+      assertCurrent()
       logger.debug('[etebase-store] Session restored')
       // Learn a login name changed elsewhere (hosted only; never blocks the restore).
-      void import('@/app/lib/login-email-change').then((m) => m.syncLoginIdentity()).catch(() => undefined)
+      if (!isDesktopBundle) void import('@/app/lib/login-email-change').then((m) => m.syncLoginIdentity()).catch(() => undefined)
 
       // Local-cache fingerprint check: if a different account previously
       // hydrated this browser, wipe before reseeding. Belt-and-braces against

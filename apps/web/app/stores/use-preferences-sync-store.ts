@@ -8,6 +8,7 @@ import {
   type SyncedPreferencesV1,
 } from '@silentsuite/core'
 import { logger } from '@/app/lib/logger'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
@@ -265,6 +266,8 @@ export const usePreferencesSyncStore = create<PreferencesSyncState & Preferences
   pushNow: async () => {
     const epoch = getAccountEpoch()
     if (get().isApplyingRemote) return false
+    const desktopAuth = isDesktopBundle ? (await import('@/app/stores/use-auth-store')).useAuthStore : null
+    if (desktopAuth && !desktopAuth.getState().canWrite()) return false
 
     const etebase = useEtebaseStore.getState()
     if (!etebase.account) return false
@@ -307,6 +310,7 @@ export const usePreferencesSyncStore = create<PreferencesSyncState & Preferences
         return true
       }
       const beforeUpdateItem = useEtebaseStore.getState().itemCache.get(canonical.uid)
+      if (desktopAuth && !desktopAuth.getState().canWrite()) return false
       await etebase.updateItem('preferences', canonical.uid, content)
       assertCurrentRead(epoch, generation, remoteReadGeneration)
       const afterUpdateItem = useEtebaseStore.getState().itemCache.get(canonical.uid)
@@ -317,6 +321,7 @@ export const usePreferencesSyncStore = create<PreferencesSyncState & Preferences
       return true
     }
 
+    if (desktopAuth && !desktopAuth.getState().canWrite()) return false
     let collectionUid = useEtebaseStore.getState().collections.preferences[0]?.uid ?? null
     if (!collectionUid) {
       try {
@@ -326,7 +331,7 @@ export const usePreferencesSyncStore = create<PreferencesSyncState & Preferences
         return false
       }
     }
-    if (!collectionUid) return false
+    if (!collectionUid || (desktopAuth && !desktopAuth.getState().canWrite())) return false
 
     const itemUid = await etebase.createItem('preferences', content, PREFERENCES_TEMP_ID, collectionUid)
     assertCurrentRead(epoch, generation, remoteReadGeneration)

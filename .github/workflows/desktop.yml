@@ -1,0 +1,114 @@
+name: Desktop fixture tests
+on:
+  pull_request:
+    paths:
+      - desktop/**
+      - apps/web/**
+      - packages/**
+      - server/**
+      - patches/**
+      - pnpm-lock.yaml
+      - .github/workflows/desktop.yml
+  push:
+    # Pull requests already run these fixtures on the integration commit.
+    branches: [main]
+    paths:
+      - desktop/**
+      - apps/web/**
+      - packages/**
+      - server/**
+      - patches/**
+      - pnpm-lock.yaml
+      - .github/workflows/desktop.yml
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Set the Playwright browser path
+        run: printf 'PLAYWRIGHT_BROWSERS_PATH=%s/desktop-browsers\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install dependencies and build the fixture web bundle
+        run: |
+          pnpm --filter @silentsuite/web... install --frozen-lockfile
+          npm ci --prefix desktop
+          node desktop/node_modules/electron/install.js
+          node desktop/node_modules/playwright-core/cli.js install chromium --no-shell
+          node desktop/build-bundle.mjs fixture "$RUNNER_TEMP/desktop-bundle"
+      - name: Prepare local HTTPS fixtures
+        run: |
+          python -m venv "$RUNNER_TEMP/desktop-venv"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            py="$RUNNER_TEMP/desktop-venv/Scripts/python.exe"
+          else
+            py="$RUNNER_TEMP/desktop-venv/bin/python"
+          fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            "$py" -m pip install --require-hashes --only-binary=:all: -r server/requirements.txt
+          else
+            # The server lock has wheel hashes for Linux only. Keep its versions
+            # as constraints and let pip select the native wheels for this runner.
+            sed -nE 's/^([A-Za-z0-9._-]+)(\[standard\])?(==[^ ]+).*/\1\3/p' server/requirements.txt > "$RUNNER_TEMP/desktop-constraints.txt"
+            "$py" -m pip install --only-binary=:all: -r server/requirements.in/base.txt -c "$RUNNER_TEMP/desktop-constraints.txt"
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then export PATH="$(brew --prefix openssl@3)/bin:$PATH"; fi
+          MSYS2_ARG_CONV_EXCL='/CN=' bash desktop/test/fixtures/make-certs.sh "$RUNNER_TEMP/desktop-ca"
+      - name: Resolve fixture names on Unix runners
+        if: runner.os != 'Windows'
+        run: node desktop/test/fixtures/hosts.mjs | sudo tee -a /etc/hosts >/dev/null
+      - name: Resolve fixture names on the Windows runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Content -LiteralPath "$env:SystemRoot/System32/drivers/etc/hosts" -Value ""
+          node desktop/test/fixtures/hosts.mjs | Add-Content -LiteralPath "$env:SystemRoot/System32/drivers/etc/hosts"
+      - name: Run Linux fixture suite
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libnss3-tools xvfb
+          electron_helper=desktop/node_modules/electron/dist/chrome-sandbox
+          browser_helper="$(node -p 'require("node:path").join(require("node:path").dirname(require("./desktop/node_modules/playwright-core").chromium.executablePath()), "chrome_sandbox")')"
+          sudo chown root:root "$electron_helper" "$browser_helper"
+          sudo chmod 4755 "$electron_helper" "$browser_helper"
+          export CHROME_DEVEL_SANDBOX="$browser_helper"
+          db="$RUNNER_TEMP/desktop-home/.pki/nssdb"
+          mkdir -p "$db"
+          certutil -N --empty-password -d "sql:$db"
+          certutil -A -d "sql:$db" -n desktop-fixture -t 'C,,' -i "$RUNNER_TEMP/desktop-ca/ca.pem"
+          xvfb-run -a node desktop/test/platform-suite.mjs
+      - name: Run Windows fixture suite
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File ./desktop/test/platform/windows-fixture-trust.ps1 "$env:RUNNER_TEMP/desktop-ca/ca.pem" node.exe ./desktop/test/platform-suite.mjs
+      - name: Run macOS fixture suite
+        if: runner.os == 'macOS'
+        run: bash desktop/test/platform/macos-fixture-trust.sh "$RUNNER_TEMP/desktop-ca/ca.pem" node desktop/test/platform-suite.mjs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: desktop-evidence-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            ${{ runner.temp }}/desktop-evidence/status.json
+            ${{ runner.temp }}/desktop-evidence/calendar.png
+          if-no-files-found: error

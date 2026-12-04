@@ -99,6 +99,7 @@ class SyncThread(threading.Thread):
         self._requested_generation = None
         self._active_generation = None
         self._generation_statuses = {}
+        self._last_attempt_finished_at = None
         self.user = user
         self.last_sync = None
         self.interval = config.SYNC_INTERVAL
@@ -146,21 +147,25 @@ class SyncThread(threading.Thread):
                 if deadline is not None and status.get("deadline") is None:
                     status["deadline"] = deadline
                 return self._requested_generation
-            self._next_generation += 1
-            generation = self._next_generation
-            self._requested_generation = generation
-            self._generation_statuses[generation] = {
-                "generation": generation,
-                "_report_owner": owner,
-                "state": "pending",
-                "started_at": None,
-                "completed_at": None,
-                "error_code": None,
-                "deadline": deadline,
-            }
-            self._force_sync.set()
-            self._done_syncing.clear()
-            return generation
+            return self._queue_generation(owner, deadline)
+
+    def _queue_generation(self, owner, deadline):
+        """Queue a new generation while holding the generation condition."""
+        self._next_generation += 1
+        generation = self._next_generation
+        self._requested_generation = generation
+        self._generation_statuses[generation] = {
+            "generation": generation,
+            "_report_owner": owner,
+            "state": "pending",
+            "started_at": None,
+            "completed_at": None,
+            "error_code": None,
+            "deadline": deadline,
+        }
+        self._force_sync.set()
+        self._done_syncing.clear()
+        return generation
 
     def stop(self):
         """Request a clean shutdown and wake any interval wait."""
@@ -189,8 +194,27 @@ class SyncThread(threading.Thread):
         self._force_sync.set()
 
     def request_sync(self):
-        if self.last_sync and time.time() - self.last_sync >= SYNC_MINIMUM:
-            self.force_sync()
+        """Let a cached DAV read queue a sync when the worker is due."""
+        with self._generation_condition:
+            if not self._read_sync_due():
+                return
+        # Capture takes the credentials lock, which must precede the generation lock.
+        owner = sync_reports.capture(self.user)
+        with self._generation_condition:
+            if self._read_sync_due():
+                self._queue_generation(owner, deadline=None)
+                logger.info("DAV read queued a background sync")
+
+    def _read_sync_due(self):
+        return (
+            not self._stop_sync.is_set()
+            and self._requested_generation is None
+            and self._active_generation is None
+            and (
+                self._last_attempt_finished_at is None
+                or time.monotonic() - self._last_attempt_finished_at >= SYNC_MINIMUM
+            )
+        )
 
     @property
     def forced_sync(self):
@@ -333,6 +357,8 @@ class SyncThread(threading.Thread):
             if self._requested_generation == generation:
                 self._requested_generation = None
             if self._active_generation == generation:
+                # The worker may finish after a dashboard waiter times out.
+                self._last_attempt_finished_at = time.monotonic()
                 self._active_generation = None
             if self._requested_generation is None:
                 self._done_syncing.set()
@@ -1844,8 +1870,7 @@ class Storage(BaseStorage):
         """Open an independent local-cache reader without waiting on remote sync."""
         user = config.dav_account(self.user)
         sync_thread = start_sync_thread(user)
-        logger.info("acquire_lock(r): requesting background sync")
-        sync_thread.force_sync()
+        sync_thread.request_sync()
 
         with etesync_for_user(user, exclusive=False) as (etesync, _):
             self.etesync = etesync

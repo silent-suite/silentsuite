@@ -20,6 +20,7 @@
 import { logger } from '@/app/lib/logger'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { updateWebSyncRows, type Observed, type WebSyncRow } from './web-sync-context'
+import { withAccountStorageGuard } from '@/app/lib/account-storage-guard'
 import { updateActivityRecord, type ActivityCode, type ActivityLog } from './activity-log'
 import { DISPLAY_VERSION, MS_PER_HOUR } from './constants'
 
@@ -581,32 +582,38 @@ export async function accessReportActivity(owner: ActivityOwner, action?: Activi
         tx.abort()
         return
       }
-      const rawContext = context.result
-      const sameOwner = rawContext?.version === 1 && rawContext.generation === owner.generation
-      const clearedAt = sameOwner && Number.isSafeInteger(rawContext.clearedAt) ? rawContext.clearedAt : 0
-      if (action === 'clear') {
-        activity.clearedAt = Math.max(clearedAt, Date.now())
-        store.delete(activityKey)
-        store.put({ version: 1, generation: owner.generation, entries: [], clearedAt: activity.clearedAt }, contextKey)
-        return
+      try {
+        withAccountStorageGuard(store, owner.isCurrent, () => {
+          const rawContext = context.result
+          const sameOwner = rawContext?.version === 1 && rawContext.generation === owner.generation
+          const clearedAt = sameOwner && Number.isSafeInteger(rawContext.clearedAt) ? rawContext.clearedAt : 0
+          if (action === 'clear') {
+            activity.clearedAt = Math.max(clearedAt, Date.now())
+            store.delete(activityKey)
+            store.put({ version: 1, generation: owner.generation, entries: [], clearedAt: activity.clearedAt }, contextKey)
+            return
+          }
+          const now = Date.now()
+          const currentAction = startedAt > clearedAt ? action : undefined
+          const updated = updateActivityRecord(legacy.result, owner.generation, now, DISPLAY_VERSION,
+            typeof currentAction === 'string' ? currentAction : undefined)
+          const detailed = updateWebSyncRows(sameOwner ? rawContext.entries : undefined, now,
+            typeof currentAction === 'object' ? currentAction : undefined)
+          activity = { log: updated.log, history: detailed.history, clearedAt, asOfHour: Math.floor(now / MS_PER_HOUR) }
+          if (updated.log.entries.length) {
+            if (typeof currentAction === 'string' || updated.log.entries.length !== legacy.result?.entries?.length) {
+              store.put(updated.record, activityKey)
+            }
+          } else if (legacy.result !== undefined) store.delete(activityKey)
+          if (detailed.entries.length || clearedAt) {
+            if (!sameOwner || detailed.changed) {
+              store.put({ version: 1, generation: owner.generation, entries: detailed.entries, clearedAt }, contextKey)
+            }
+          } else if (rawContext !== undefined) store.delete(contextKey)
+        })
+      } catch {
+        tx.abort()
       }
-      const now = Date.now()
-      const currentAction = startedAt > clearedAt ? action : undefined
-      const updated = updateActivityRecord(legacy.result, owner.generation, now, DISPLAY_VERSION,
-        typeof currentAction === 'string' ? currentAction : undefined)
-      const detailed = updateWebSyncRows(sameOwner ? rawContext.entries : undefined, now,
-        typeof currentAction === 'object' ? currentAction : undefined)
-      activity = { log: updated.log, history: detailed.history, clearedAt, asOfHour: Math.floor(now / MS_PER_HOUR) }
-      if (updated.log.entries.length) {
-        if (typeof currentAction === 'string' || updated.log.entries.length !== legacy.result?.entries?.length) {
-          store.put(updated.record, activityKey)
-        }
-      } else if (legacy.result !== undefined) store.delete(activityKey)
-      if (detailed.entries.length || clearedAt) {
-        if (!sameOwner || detailed.changed) {
-          store.put({ version: 1, generation: owner.generation, entries: detailed.entries, clearedAt }, contextKey)
-        }
-      } else if (rawContext !== undefined) store.delete(contextKey)
     }
     tx.oncomplete = () => owner.isCurrent() ? resolve(activity) : reject(new AccountBoundaryChangedError())
     tx.onabort = () => reject(tx.error ?? new AccountBoundaryChangedError())
@@ -620,21 +627,26 @@ export async function accessReportActivity(owner: ActivityOwner, action?: Activi
  * Wipe everything — items, collections, meta, and the crypto envelope. Called
  * on logout, password change, account fingerprint mismatch, or schema bump.
  */
-export async function clearAll(): Promise<void> {
+export async function clearAll(current?: () => boolean): Promise<void> {
+  if (current && !current()) throw new AccountBoundaryChangedError()
   envelopeKey = null
   envelopeReady = false
   try {
     const db = await openDB()
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction([STORE_ITEMS, STORE_COLLECTIONS, STORE_META, STORE_CRYPTO], 'readwrite')
-      tx.objectStore(STORE_ITEMS).clear()
-      tx.objectStore(STORE_COLLECTIONS).clear()
-      tx.objectStore(STORE_META).clear()
-      tx.objectStore(STORE_CRYPTO).clear()
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
+      withAccountStorageGuard(tx.objectStore(STORE_META), current, () => {
+        tx.objectStore(STORE_ITEMS).clear()
+        tx.objectStore(STORE_COLLECTIONS).clear()
+        tx.objectStore(STORE_META).clear()
+        tx.objectStore(STORE_CRYPTO).clear()
+      })
     })
   } catch (err) {
+    if (current) throw err
     logger.warn('[data-cache] clearAll failed', err)
   }
 }
@@ -644,10 +656,14 @@ export async function clearAll(): Promise<void> {
  * schema version. If not, wipe and reseed the meta record. Returns true if
  * the cache survived the check (callers can use it), false if it was wiped.
  */
-export async function ensureFingerprint(accountFingerprint: string, accountEpoch?: number): Promise<boolean> {
-  if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
+export async function ensureFingerprint(accountFingerprint: string, accountEpoch?: number, pendingSignOutCurrent?: () => boolean): Promise<boolean> {
+  const assertCurrent = () => {
+    if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
+    if (pendingSignOutCurrent && !pendingSignOutCurrent()) throw new AccountBoundaryChangedError()
+  }
+  assertCurrent()
   const db = await openDB()
-  if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
+  assertCurrent()
 
   const result = await new Promise<{ survived: boolean; invalidated: boolean; eraseEnvelope: boolean }>((resolve, reject) => {
     const tx = db.transaction([STORE_ITEMS, STORE_COLLECTIONS, STORE_META, STORE_CRYPTO], 'readwrite')
@@ -669,7 +685,7 @@ export async function ensureFingerprint(accountFingerprint: string, accountEpoch
 
     metaReq.onsuccess = () => {
       try {
-        if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
+        assertCurrent()
       } catch {
         abortForBoundary()
         return
@@ -677,8 +693,9 @@ export async function ensureFingerprint(accountFingerprint: string, accountEpoch
       const meta = metaReq.result as CacheMeta | undefined
       const fingerprintMismatch = Boolean(meta?.accountFingerprint && meta.accountFingerprint !== accountFingerprint)
       const schemaMismatch = Boolean(meta && meta.cacheSchemaVersion !== CACHE_SCHEMA_VERSION)
-      invalidated = fingerprintMismatch || schemaMismatch
-      eraseEnvelope = fingerprintMismatch
+      // Pending logout cannot retain an envelope whose account is unknown.
+      eraseEnvelope = fingerprintMismatch || Boolean(pendingSignOutCurrent && !meta?.accountFingerprint)
+      invalidated = eraseEnvelope || schemaMismatch
       survived = !invalidated
       const current: CacheMeta = {
         accountFingerprint,
@@ -697,7 +714,7 @@ export async function ensureFingerprint(accountFingerprint: string, accountEpoch
       const commitGuard = metaStore.get(META_KEY)
       commitGuard.onsuccess = () => {
         try {
-          if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
+          assertCurrent()
         } catch {
           abortForBoundary()
         }
@@ -714,7 +731,7 @@ export async function ensureFingerprint(accountFingerprint: string, accountEpoch
     tx.onabort = () => fail(tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
   })
 
-  if (result.eraseEnvelope) {
+  if (result.eraseEnvelope && (!pendingSignOutCurrent || pendingSignOutCurrent())) {
     envelopeKey = null
     envelopeReady = false
   }

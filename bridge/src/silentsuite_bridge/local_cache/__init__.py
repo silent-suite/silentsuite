@@ -71,6 +71,31 @@ class DavCollectionPathError(ValueError):
     """A DAV collection path has more than one live owner."""
 
 
+class CacheServerIdentityError(ValueError):
+    """A retained cache cannot be used for the requested sign-in."""
+
+
+def cache_server_identity(server_url):
+    if server_url is None:
+        server_url = config.ETEBASE_SERVER_URL
+    return hashlib.sha256(server_url.rstrip("/").encode("utf-8")).hexdigest()
+
+
+def require_cache_server_identity(retained, requested, *, allow_legacy=False):
+    if retained == requested or (retained is None and allow_legacy):
+        return
+    if retained is None:
+        raise CacheServerIdentityError(
+            "The server for this local copy is unknown. Remove the account's local "
+            "data before signing in. Removing local data can discard unsynced changes."
+        )
+    raise CacheServerIdentityError(
+        "The local copy belongs to a different server. Sign in on that server, "
+        "or remove the account's local data before switching servers. "
+        "Removing local data can discard unsynced changes."
+    )
+
+
 def resolve_dav_collection_uid(username, segment):
     if getattr(db.database_proxy, "obj", None) is None:
         return segment
@@ -240,9 +265,16 @@ def _ensure_cache_tables(database):
     _restrict_cache_database_files(getattr(database, "database", None))
 
 
+def _migrate_user_server_identity(database):
+    if "server_identity" not in {column.name for column in database.get_columns("user")}:
+        database.execute_sql('ALTER TABLE "user" ADD COLUMN server_identity VARCHAR(255)')
+
+
 def _migrate_cache_schema(database):
-    """Add DAV revision columns without changing the legacy db_version value."""
+    """Add cache columns without changing the legacy db_version value."""
     tables = set(database.get_tables())
+    if "user" in tables:
+        _migrate_user_server_identity(database)
     if "collectionentity" not in tables or "itementity" not in tables:
         return
 
@@ -359,45 +391,68 @@ def clear_cached_user(username, db_path=None):
         return _clear_cached_user_locked(username, db_path)
 
 
-def list_cached_users():
-    """Return usernames that still have rows in the local cache.
+def _cache_file_exists(path):
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return False
+    return True
 
-    Read-only: never creates the cache file, its tables or the global proxy,
-    and never reconnects a closed proxy (that would recreate a missing file).
-    """
+
+@contextmanager
+def _cache_reader():
+    """Read without creating tables or reconnecting a closed cache proxy."""
     with _cache_database_init_lock:
+        table = models.User._meta.table_name
         database = getattr(db.database_proxy, "obj", None)
         if database is not None and not database.is_closed():
             with db.atomic_connection():
-                if not database.table_exists(models.User._meta.table_name):
-                    return []
-                return sorted(
-                    user.username
-                    for user in models.User.select(models.User.username)
-                )
+                yield database.execute_sql if database.table_exists(table) else None
+            return
         path = database.database if database is not None else config.DATABASE_FILE
-        if not os.path.exists(path):
-            return []
+        if not _cache_file_exists(path):
+            yield None
+            return
         uri = pathlib.Path(os.path.abspath(path)).as_uri() + "?mode=ro"
         try:
             with _private_umask():
                 connection = sqlite3.connect(uri, timeout=5.0, uri=True)
         except sqlite3.OperationalError:
-            if not os.path.exists(path):
-                return []
-            raise
+            if _cache_file_exists(path):
+                raise
+            yield None
+            return
         try:
-            table = models.User._meta.table_name
-            if connection.execute(
+            exists = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                 (table,),
-            ).fetchone() is None:
-                return []
-            return sorted(
-                row[0] for row in connection.execute(f'SELECT username FROM "{table}"')
-            )
+            ).fetchone()
+            yield connection.execute if exists else None
         finally:
             connection.close()
+
+
+def list_cached_users():
+    """Return usernames that still have rows in the local cache."""
+    with _cache_reader() as execute:
+        if execute is None:
+            return []
+        table = models.User._meta.table_name
+        return sorted(row[0] for row in execute(f'SELECT username FROM "{table}"'))
+
+
+def cached_user_server_identity(username):
+    """Return (row exists, identity), including a missing legacy column as NULL."""
+    with _cache_reader() as execute:
+        if execute is None:
+            return False, None
+        table = models.User._meta.table_name
+        result = execute(f'SELECT * FROM "{table}" WHERE username=?', (username,))
+        row = result.fetchone()
+        if row is None:
+            return False, None
+        columns = [column[0] for column in result.description]
+        return True, row[columns.index("server_identity")] if "server_identity" in columns else None
 
 
 def clear_unconfigured_cached_users(configured_users, db_path=None):
@@ -1022,7 +1077,7 @@ class Etebase:
                 raise SessionSuperseded("Account session was replaced")
             yield
 
-    def __init__(self, username, stored_session, remote_url=None, *, read_only=False):
+    def __init__(self, username, stored_session, remote_url=None, *, read_only=False, adopt_legacy=False):
         if remote_url is None:
             remote_url = config.ETEBASE_SERVER_URL
 
@@ -1030,27 +1085,63 @@ class Etebase:
         client = Client("silentsuite-bridge", remote_url)
         self.remote_url = remote_url
         self.stored_session = stored_session
+        self.server_identity = cache_server_identity(remote_url)
         self.etebase = Account.restore(client, stored_session, None)
         self.username = username
 
         if read_only:
-            database = getattr(db.database_proxy, "obj", None)
-            if database is None:
-                raise RuntimeError("Local cache is not initialized")
-            self._database = database
-            with db.atomic_connection():
-                self.user = models.User.get(username=self.username)
+            self._open_read_only_cache(adopt_legacy=adopt_legacy)
         else:
-            self._init_db(db_path)
+            self._init_db(db_path, adopt_legacy=adopt_legacy)
 
-    def _set_db(self, database):
+    def _open_read_only_cache(self, *, adopt_legacy):
+        database = getattr(db.database_proxy, "obj", None)
+        if database is None:
+            with _cache_database_init_lock:
+                if not _cache_file_exists(config.DATABASE_FILE):
+                    raise RuntimeError("Local cache is not initialized")
+                database, _ = _init_cache_database(config.DATABASE_FILE)
+        self._database = database
+        with db.atomic_connection():
+            # The row can predate the server_identity column.
+            user = models.User.select(pw.SQL("*")).where(
+                models.User.username == self.username
+            ).get()
+            if user.server_identity is not None or not adopt_legacy:
+                require_cache_server_identity(user.server_identity, self.server_identity)
+                self.user = user
+                return
+
+        # A configured legacy account can need a one-time metadata write even
+        # when its first consumer is a fresh DAV reader.
+        with _cache_database_init_lock, _private_umask(), db.atomic_connection():
+            _migrate_user_server_identity(database)
+            user = models.User.get(username=self.username)
+            self.user = self._bind_user_server(user, adopt_legacy=True)
+
+    def _bind_user_server(self, user, *, adopt_legacy):
+        if user.server_identity is None and adopt_legacy:
+            (
+                models.User.update(server_identity=self.server_identity)
+                .where((models.User.id == user.id) & models.User.server_identity.is_null())
+                .execute()
+            )
+            user = models.User.get_by_id(user.id)
+        require_cache_server_identity(user.server_identity, self.server_identity)
+        return user
+
+    def _set_db(self, database, *, adopt_legacy=False):
         self._database = database
         db.database_proxy.initialize(database)
 
         with _private_umask():
             with db.atomic_connection():
                 self._init_db_tables(database)
-                self.user, created = models.User.get_or_create(username=self.username)
+                user, _ = models.User.get_or_create(
+                    username=self.username,
+                    defaults={"server_identity": self.server_identity},
+                )
+                self.user = self._bind_user_server(user, adopt_legacy=adopt_legacy)
                 if hasattr(self, "etebase"):
                     unresolved = self._backfill_remote_uids()
                     if unresolved:
@@ -1061,11 +1152,11 @@ class Etebase:
         _restrict_cache_database_files(getattr(database, "database", None))
 
 
-    def _init_db(self, db_path):
+    def _init_db(self, db_path, *, adopt_legacy=False):
         _ensure_private_cache_dir(db_path)
         with _cache_database_init_lock:
             database, _ = _init_cache_database(db_path)
-            self._set_db(database)
+            self._set_db(database, adopt_legacy=adopt_legacy)
 
     def _init_db_tables(self, database, additional_tables=None):
         _create_and_migrate_base_tables(database)

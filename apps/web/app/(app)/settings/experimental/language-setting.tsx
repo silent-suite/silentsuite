@@ -1,18 +1,24 @@
 'use client'
 
-import { useTransition } from 'react'
+import { useContext, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { useLocale, useTranslations } from 'next-intl'
 import { buildLocaleCookie, resolveLocale, type AppLocale } from '@/i18n/locale'
+import { DesktopLocaleContext } from '@/i18n/desktop-locale-context'
 
 export function LanguageSetting() {
   const t = useTranslations('SettingsExperimental.Language')
   const current = resolveLocale(useLocale())
   const router = useRouter()
+  const chooseDesktopLocale = useContext(DesktopLocaleContext)
   const [pending, startTransition] = useTransition()
 
   const choose = (next: AppLocale) => {
     if (next === current) return
+    if (chooseDesktopLocale) {
+      chooseDesktopLocale(next)
+      return
+    }
     document.cookie = buildLocaleCookie(next, window.location.protocol === 'https:')
     // Re-render server components with the new messages; client stores, auth,
     // sync and drafts stay mounted.
