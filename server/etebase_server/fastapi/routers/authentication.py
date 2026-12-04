@@ -106,13 +106,13 @@ class RefreshOut(BaseModel):
     refreshToken: str
 
 
-def _refreshable_sessions(authorization: str):
+def _refreshable_sessions(authorization: str, user_queryset):
     parts = authorization.split()
     # The 32-byte secret is encoded as 43 unpadded base64url characters.
     if len(parts) != 2 or parts[0].lower() != "refresh" or len(parts[1]) != 43 or not parts[1].isascii():
         raise AuthenticationFailed(detail="Invalid refresh token.")
     return AuthToken.objects.filter(
-        Exists(User.objects.filter(pk=OuterRef("user_id"), is_active=True)),
+        Exists(user_queryset.filter(pk=OuterRef("user_id"), is_active=True)),
         refresh_digest=sha256_hex(parts[1]),
         expiry__gt=timezone.now() - REFRESH_GRACE_PERIOD,
     )
@@ -279,8 +279,9 @@ def login(data: Login, request: Request, refreshable: bool = False):
 
 
 @authentication_router.post("/refresh_session/", response_model=RefreshOut, responses=permission_responses)
-def refresh_session(authorization: str = Depends(token_scheme)):
-    sessions = _refreshable_sessions(authorization)
+def refresh_session(request: Request, authorization: str = Depends(token_scheme)):
+    user_queryset = get_user_queryset(User.objects.all(), CallbackContext(request.path_params))
+    sessions = _refreshable_sessions(authorization, user_queryset)
     access_token = generate_key()
     refresh_token = secrets.token_urlsafe(REFRESH_TOKEN_BYTES)
     # A single conditional update consumes the grant and keeps the row's
@@ -299,7 +300,8 @@ def refresh_session(authorization: str = Depends(token_scheme)):
 def logout(authorization: str = Depends(token_scheme)):
     parts = authorization.split(maxsplit=1)
     if parts and parts[0].lower() == "refresh":
-        token = _refreshable_sessions(authorization).select_related("user").first()
+        # Users excluded from renewal can still revoke their session.
+        token = _refreshable_sessions(authorization, User.objects.all()).select_related("user").first()
         if token is None:
             raise AuthenticationFailed(detail="Invalid refresh token.")
         auth_data = AuthData(token.user, token)
