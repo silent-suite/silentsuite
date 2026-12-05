@@ -490,7 +490,8 @@
       "next7": "Nächste 7 Tage",
       "later": "Später",
       "none": "Ohne Datum",
-      "closed": "Erledigt oder abgebrochen"
+      "completed": "Erledigt",
+      "cancelled": "Abgebrochen"
     },
     "emptyTitle": "Noch keine Aufgaben",
     "emptyDescription": "Füge oben deine erste Aufgabe hinzu."
