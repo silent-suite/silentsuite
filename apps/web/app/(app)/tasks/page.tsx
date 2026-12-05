@@ -1187,22 +1187,21 @@ export default function TasksPage() {
         <p>No tasks match your search</p>
       ) : (
         <PullToRefresh>
-          <div className="space-y-4">
-            {taskGroups.map((group) => (
-              <section key={group.key} aria-labelledby={`task-group-${group.key}`}>
-                <h3
-                  id={`task-group-${group.key}`}
-                  className="mb-1.5 px-1 text-xs font-medium text-[rgb(var(--muted))]"
-                >
-                  {group.label} · {group.tasks.length}
-                </h3>
-                <div className="space-y-1.5">
-                  {group.tasks.map((task) => (
-                    <TaskItem key={task.id} task={task} onEdit={setEditTask} now={now} />
-                  ))}
-                </div>
-              </section>
-            ))}
+          {/* Headings and rows are keyed siblings of one parent, not nested per heading, so a row
+              that moves heading (at midnight or after a due-date edit) keeps its open editor and
+              unsaved draft instead of remounting. */}
+          <div className="space-y-1.5">
+            {taskGroups.flatMap((group, index) => [
+              <h3
+                key={`heading-${group.key}`}
+                className={`px-1 pb-0.5 text-xs font-medium text-[rgb(var(--muted))] ${index > 0 ? 'pt-3' : ''}`}
+              >
+                {group.label} · {group.tasks.length}
+              </h3>,
+              ...group.tasks.map((task) => (
+                <TaskItem key={task.id} task={task} onEdit={setEditTask} now={now} />
+              )),
+            ])}
           </div>
         </PullToRefresh>
       )}

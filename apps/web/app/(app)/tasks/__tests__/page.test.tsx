@@ -1102,7 +1102,7 @@ describe('TasksPage tasks in a list shared read-only', () => {
 
 // Open tasks sit under Overdue, Today, Next 7 days (today plus the next six local dates),
 // Later and No date, by the browser's local day; completed and cancelled tasks sit under their
-// own last heading. The fake clock pins "today" to Fri 5 Dec 2026, 10:00 local time.
+// own last heading. The fake clock pins "today" to Sat 5 Dec 2026, 10:00 local time.
 describe('TasksPage due-date headings', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
@@ -1117,9 +1117,14 @@ describe('TasksPage due-date headings', () => {
     return screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent ?? '')
   }
 
+  // Headings and rows are siblings, so a heading's tasks are the rows up to the next heading.
   function titlesIn(label: string): string[] {
-    const section = screen.getByRole('region', { name: new RegExp(`^${label} · `) })
-    return Array.from(section.querySelectorAll('span.truncate')).map((el) => el.textContent ?? '')
+    const heading = screen.getAllByRole('heading', { level: 3 }).find((h) => h.textContent?.startsWith(`${label} · `))!
+    const titles: string[] = []
+    for (let row = heading.nextElementSibling; row && row.tagName !== 'H3'; row = row.nextElementSibling) {
+      titles.push(row.querySelector('span.truncate')?.textContent ?? '')
+    }
+    return titles
   }
 
   function dueLabel(title: string): string {
@@ -1167,8 +1172,8 @@ describe('TasksPage due-date headings', () => {
 
   it('moves tasks to the new day just after local midnight while the page stays open', () => {
     storeMock.taskState.tasks = [
-      taskFixture({ id: 'today', title: 'Due Friday', due_date: new Date(2026, 11, 5) }),
-      taskFixture({ id: 'tomorrow', title: 'Due Saturday', due_date: new Date(2026, 11, 6) }),
+      taskFixture({ id: 'today', title: 'Due Saturday', due_date: new Date(2026, 11, 5) }),
+      taskFixture({ id: 'tomorrow', title: 'Due Sunday', due_date: new Date(2026, 11, 6) }),
       taskFixture({ id: 'twelfth', title: 'Due next Saturday', due_date: new Date(2026, 11, 12) }),
     ]
     renderWithIntl(<TasksPage />)
@@ -1181,10 +1186,27 @@ describe('TasksPage due-date headings', () => {
 
     act(() => { vi.advanceTimersByTime(2_000) })
     expect(headings()).toEqual(['Overdue · 1', 'Today · 1', 'Next 7 days · 1'])
-    expect(titlesIn('Overdue')).toEqual(['Due Friday'])
-    expect(dueLabel('Due Friday')).toBe('Yesterday')
+    expect(titlesIn('Overdue')).toEqual(['Due Saturday'])
+    expect(dueLabel('Due Saturday')).toBe('Yesterday')
     expect(titlesIn('Next 7 days')).toEqual(['Due next Saturday'])
     expect(dueLabel('Due next Saturday')).toBe('In 6d')
+  })
+
+  it('keeps an open row and its unsaved draft when midnight moves it to another heading', () => {
+    storeMock.taskState.updateTask.mockReset()
+    storeMock.taskState.tasks = [
+      taskFixture({ id: 'today', title: 'Write report', description: 'Original description', due_date: new Date(2026, 11, 5) }),
+    ]
+    renderWithIntl(<TasksPage />)
+    fireEvent.click(screen.getByText('Write report'))
+    fireEvent.change(screen.getByPlaceholderText('Add a description...'), { target: { value: 'My unfinished draft' } })
+
+    act(() => { vi.advanceTimersByTime(14 * 3600 * 1000 + 1_000) })
+    expect(headings()).toEqual(['Overdue · 1'])
+    const draft = screen.getByPlaceholderText('Add a description...')
+    expect(draft).toHaveValue('My unfinished draft')
+    fireEvent.blur(draft)
+    expect(storeMock.taskState.updateTask).toHaveBeenCalledWith('today', { description: 'My unfinished draft' })
   })
 
   it('applies search across headings and hides headings left empty', () => {
