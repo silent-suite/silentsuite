@@ -344,22 +344,34 @@ describe('Placing a task from the keyboard', () => {
     expect(within(panel).getByRole('combobox', { name: 'Add events to' })).toHaveValue('cal-a')
   })
 
-  it('uses the form calendar and length for a slot click while the form is open', async () => {
+  it('uses the form calendar and length for a slot click while the form is open, but the defaults for a drag', async () => {
     const panel = await openForm()
+    fireEvent.change(within(panel).getByLabelText('Duration'), { target: { value: '90' } })
+    fireEvent.change(within(panel).getByLabelText('Calendar'), { target: { value: 'cal-b' } })
+    // The grid's drop preview shows the default length, so a drag saves exactly that.
+    const dropStart = new Date('2026-11-16T10:00:00Z')
+    act(() => grid.props!.onExternalDrop!(dropStart, { getData: () => 'open' } as unknown as DataTransfer))
+    await waitFor(() => expect(plan.planTask).toHaveBeenCalledExactlyOnceWith('open', dropStart, 'cal-a', 'label', 60))
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Place Open task' }))
     fireEvent.change(within(panel).getByLabelText('Duration'), { target: { value: '90' } })
     fireEvent.change(within(panel).getByLabelText('Calendar'), { target: { value: 'cal-b' } })
     const slot = { startDate: new Date('2026-11-17T14:00:00Z'), endDate: new Date('2026-11-17T15:00:00Z'), allDay: false, position: { x: 0, y: 0 } }
     act(() => grid.props!.onSlotClick!(slot))
-    await waitFor(() => expect(plan.planTask).toHaveBeenCalledExactlyOnceWith('open', slot.startDate, 'cal-b', 'label', 90))
+    await waitFor(() => expect(plan.planTask).toHaveBeenLastCalledWith('open', slot.startDate, 'cal-b', 'label', 90))
   })
 
   it('refuses an invalid length, from Add and from a slot click', async () => {
     const panel = await openForm()
     const duration = within(panel).getByLabelText('Duration')
     fireEvent.change(duration, { target: { value: '2' } })
-    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    const add = within(panel).getByRole('button', { name: 'Add' })
+    add.focus()
+    fireEvent.click(add)
     expect(within(panel).getByText('Enter a whole number of minutes from 5 to 1440.')).toBeInTheDocument()
     expect(duration).toHaveAttribute('aria-invalid', 'true')
+    expect(duration).toHaveFocus()
+    expect(duration).toHaveAccessibleDescription('Enter a whole number of minutes from 5 to 1440.')
     act(() => grid.props!.onSlotClick!({ startDate: new Date('2026-11-17T14:00:00Z'), endDate: new Date('2026-11-17T15:00:00Z'), allDay: false, position: { x: 0, y: 0 } }))
     expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Enter a whole number of minutes from 5 to 1440.', variant: 'error' })])
     expect(plan.planTask).not.toHaveBeenCalled()
@@ -368,6 +380,8 @@ describe('Placing a task from the keyboard', () => {
     fireEvent.change(duration, { target: { value: '30' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
     expect(within(panel).getByText('Choose a date and start time.')).toBeInTheDocument()
+    expect(within(panel).getByLabelText('Start')).toHaveFocus()
+    expect(within(panel).getByLabelText('Start')).toHaveAccessibleDescription('Choose a date and start time.')
     expect(plan.planTask).not.toHaveBeenCalled()
   })
 

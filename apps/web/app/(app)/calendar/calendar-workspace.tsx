@@ -227,8 +227,9 @@ function CalendarPageBody() {
     return (options.find((c) => c.id === defaultCalendarId) ?? options[0])?.id
   }, [showPlanning, planCalendarId, defaultCalendarId, calendars]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The armed task's Place form may pick another calendar or length for its one event; a slot
-  // click or drag of that task then uses them too. Null while no form is shown.
+  // The armed task's Place form may pick another calendar or length for its one event; a slot click
+  // then uses them too. Drags keep the sidebar defaults, which the grid's drop preview shows. Null
+  // while no form is shown.
   const armedOptionsRef = useRef<ArmedPlaceOptions | null>(null)
   const setArmedOptions = useCallback((options: ArmedPlaceOptions | null) => { armedOptionsRef.current = options }, [])
 
@@ -264,23 +265,21 @@ function CalendarPageBody() {
     setArmedTaskId(taskId)
   }, [])
 
-  /** The armed task's form options for a slot click or drag; false when its length is invalid. */
-  const armedPlaceOptions = useCallback((taskId: string): PlaceOptions | undefined | false => {
+  /** The armed task's form options for a slot click; false when its length is invalid. */
+  const armedPlaceOptions = useCallback((): PlaceOptions | undefined | false => {
     const options = armedOptionsRef.current
-    if (!options || taskId !== armedTaskId) return undefined
+    if (!options) return undefined
     if (options.durationMinutes === null) {
       showErrorToast(PLAN_DURATION_ERROR)
       return false
     }
     return { calendarId: options.calendarId, durationMinutes: options.durationMinutes }
-  }, [armedTaskId])
+  }, [])
 
   const handleTaskDrop = useCallback((start: Date, dataTransfer: DataTransfer) => {
     const taskId = dataTransfer.getData(TASK_DRAG_TYPE)
-    if (!taskId) return
-    const options = armedPlaceOptions(taskId)
-    if (options !== false) void placeTask(taskId, start, options)
-  }, [placeTask, armedPlaceOptions])
+    if (taskId) void placeTask(taskId, start)
+  }, [placeTask])
 
   const dateLabel = useMemo(
     () => formatDateRange(currentDate, currentView, dateFormat, firstDayOfWeek),
@@ -381,7 +380,7 @@ function CalendarPageBody() {
   const handleSlotClick = useCallback((slot: SlotClickEvent) => {
     if (!canWrite) return
     if (canPlace && armedTaskId && !slot.allDay) {
-      const options = armedPlaceOptions(armedTaskId)
+      const options = armedPlaceOptions()
       if (options !== false) void placeTask(armedTaskId, slot.startDate, options)
       return
     }

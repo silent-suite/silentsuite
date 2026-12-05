@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { PLANNING_DURATION_MAX, PLANNING_DURATION_MIN } from '@/app/stores/use-experimental-store'
 import { defaultPlaceSlot, parsePlanDuration, PLAN_DURATION_ERROR, placeSlotStart } from '../lib/plan-task'
 
@@ -43,6 +43,9 @@ export function PlaceTaskForm({ calendars, defaultCalendarId, defaultDuration, w
   const [calendarId, setCalendarId] = useState(defaultCalendarId)
   const [durationChecked, setDurationChecked] = useState(false)
   const [slotError, setSlotError] = useState(false)
+  const dateRef = useRef<HTMLInputElement>(null)
+  const timeRef = useRef<HTMLInputElement>(null)
+  const durationRef = useRef<HTMLInputElement>(null)
   const duration = parsePlanDuration(durationText)
   const durationError = durationChecked && duration === null
 
@@ -58,12 +61,20 @@ export function PlaceTaskForm({ calendars, defaultCalendarId, defaultDuration, w
         const start = placeSlotStart(date, time, timeZone)
         setSlotError(!start)
         setDurationChecked(true)
-        if (start && duration !== null) onAdd(start, { calendarId, durationMinutes: duration })
+        if (start && duration !== null) {
+          onAdd(start, { calendarId, durationMinutes: duration })
+          return
+        }
+        // noValidate skips the browser's own focus move: take keyboard and screen-reader users to
+        // the first invalid field, whose description names the problem.
+        const firstInvalid = !start ? (/^\d{4}-\d{2}-\d{2}$/.test(date) ? timeRef : dateRef) : durationRef
+        firstInvalid.current?.focus()
       }}
     >
       <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1 text-xs text-[rgb(var(--muted))]">
         <label htmlFor={`${id}-date`}>Date</label>
         <input
+          ref={dateRef}
           id={`${id}-date`}
           type="date"
           autoFocus
@@ -76,6 +87,7 @@ export function PlaceTaskForm({ calendars, defaultCalendarId, defaultDuration, w
         />
         <label htmlFor={`${id}-time`}>Start</label>
         <input
+          ref={timeRef}
           id={`${id}-time`}
           type="time"
           required
@@ -88,6 +100,7 @@ export function PlaceTaskForm({ calendars, defaultCalendarId, defaultDuration, w
         <label htmlFor={`${id}-duration`}>Duration</label>
         <span className="flex items-center gap-1">
           <input
+            ref={durationRef}
             id={`${id}-duration`}
             type="number"
             inputMode="numeric"
