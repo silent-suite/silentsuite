@@ -319,9 +319,7 @@ RUNTIME_LEDGER_COUNT_LINES = (
 )
 RUNTIME_PROFILE_MATRIX_ROWS = [
     {"api-level": 29, "arch": "x86", "shard": "account-dashboard"},
-    {"api-level": 29, "arch": "x86", "shard": "first-run-setup"},
     {"api-level": 29, "arch": "x86", "shard": "status-routes"},
-    {"api-level": 29, "arch": "x86", "shard": "sibling-routes"},
 ]
 RUNTIME_PROFILE_KEY = "avd-profile"
 RUNTIME_PROFILE_VALUE = "pixel"

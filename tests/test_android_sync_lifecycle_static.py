@@ -481,15 +481,12 @@ def test_fresh_emulator_runtime_shards_are_ledger_derived_and_preserve_remaining
         ("36", "x86_64", "first-run-setup"), ("36", "x86_64", "launcher-recovery"),
         ("36", "x86_64", "status-routes"), ("36", "x86_64", "sibling-routes"),
     ]
-    # Keep the named phone profile scoped to API 29 shards that hit the generic AVD heap limit.
+    # Keep the named phone profile scoped to the two API 29 shards that hit the generic AVD heap limit.
     # The runner's heap-size input writes hw.heapSize, which does not set the Android app heap.
     assert re.findall(r"^\s+profile:\s*(.+)$", step, re.MULTILINE) == ["${{ matrix.avd-profile }}"]
     assert re.findall(r"^\s+(?:heap-size|ram-size):", step, re.MULTILINE) == []
     profiled = re.findall(r"- api-level: (\d+)\n\s+arch: \S+\n\s+shard: (\S+)\n(?:\s+#.*\n)*\s+avd-profile: (\S+)", job)
-    assert profiled == [
-        ("29", "account-dashboard", "pixel"), ("29", "first-run-setup", "pixel"),
-        ("29", "status-routes", "pixel"), ("29", "sibling-routes", "pixel"),
-    ]
+    assert profiled == [("29", "account-dashboard", "pixel"), ("29", "status-routes", "pixel")]
     assert job.count("avd-profile:") == len(profiled)
     assert "name: Account recreation (API ${{ matrix.api-level }}, ${{ matrix.arch }}, ${{ matrix.shard }})" in job
     artifact = re.search(r"^\s+name: (account-recreation-androidTest-.+)$", job, re.MULTILINE).group(1)
