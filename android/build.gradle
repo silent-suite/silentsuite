@@ -65,13 +65,14 @@ allprojects {
             }
         }
         // Emulator jobs resolve the same test-host dependencies concurrently on shared runners.
-        // Use Google's Maven Central mirror for the affected AGP configurations in Actions.
+        // AGP resolves each Unified Test Platform component in its own configuration.
+        // Use its list so that fetching the next component doesn't hit the same rate limit.
         if (System.getenv('GITHUB_ACTIONS') == 'true') {
             maven {
                 url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
                 content {
-                    onlyForConfigurations('_internal-unified-test-platform-android-test-plugin-host-additional-test-output',
-                            '_internal-unified-test-platform-core')
+                    def testRunnerComponents = com.android.build.gradle.internal.testing.utp.UtpDependency.values()
+                    onlyForConfigurations(*testRunnerComponents*.configurationName)
                 }
             }
         }
