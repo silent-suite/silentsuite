@@ -580,6 +580,26 @@ describe('TasksPage quick add due date', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
+  it('Shift+Tab back through the Due button to the title closes the menu', () => {
+    renderWithIntl(<TasksPage />)
+    fireEvent.click(dueButton())
+    const [today] = within(screen.getByRole('menu', { name: 'Due date' })).getAllByRole('menuitem')
+    fireEvent.blur(today!, { relatedTarget: dueButton() })
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.blur(dueButton(), { relatedTarget: titleInput() })
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('a blur with no new focus target (a click in Safari) leaves the menu open so the click lands', () => {
+    storeMock.taskState.createTask.mockResolvedValueOnce({ id: 't1', title: 'Renew passport' } as Task)
+    renderWithIntl(<TasksPage />)
+    fireEvent.click(dueButton())
+    const [today, tomorrow] = within(screen.getByRole('menu', { name: 'Due date' })).getAllByRole('menuitem')
+    fireEvent.blur(today!, { relatedTarget: null })
+    fireEvent.click(tomorrow!)
+    expect(dueButton(dueLabel(new Date(2026, 11, 6)))).toBeInTheDocument()
+  })
+
   it('the Due button is disabled when quick add is read-only', () => {
     storeMock.authState.canWrite.mockReturnValue(false)
     renderWithIntl(<TasksPage />)

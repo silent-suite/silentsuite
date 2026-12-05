@@ -257,7 +257,18 @@ function QuickDueControl({
   const label = day ? `Due ${formatDate(day, 'system', { weekday: 'short', month: 'short', day: 'numeric' })}` : 'Due'
 
   return (
-    <div ref={ref} className={`relative flex shrink-0 items-center gap-1 ${day ? 'max-md:order-last max-md:basis-full' : ''}`}>
+    <div
+      ref={ref}
+      className={`relative flex shrink-0 items-center gap-1 ${day ? 'max-md:order-last max-md:basis-full' : ''}`}
+      // Focus moving to another element outside the control (Tab or Shift+Tab, from a menu item
+      // or the trigger) closes the menu; moves between the trigger and its items keep it open.
+      // A blur with no new target (Safari does not focus a clicked button) is left to the
+      // outside-mousedown handler, so a click on the trigger or an item still lands.
+      onBlur={(e) => {
+        const next = e.relatedTarget as Node | null
+        if (next && !e.currentTarget.contains(next)) setOpen(false)
+      }}
+    >
       <button
         ref={buttonRef}
         type="button"
@@ -278,10 +289,6 @@ function QuickDueControl({
           role="menu"
           aria-label="Due date"
           onKeyDown={handleMenuKeyDown}
-          // Tab or Shift+Tab out of the menu closes it; native focus order is kept.
-          onBlur={(e) => {
-            if (!ref.current?.contains(e.relatedTarget as Node | null)) setOpen(false)
-          }}
           className="absolute right-0 top-full z-[100] mt-1 w-40 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] py-1 shadow-lg"
         >
           {[
