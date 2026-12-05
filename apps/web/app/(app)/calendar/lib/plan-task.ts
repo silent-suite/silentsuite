@@ -102,13 +102,19 @@ export function defaultPlaceSlot(weekStart: Date, timeZone: string, now: Date = 
   })
   const today = formatDateForInputInZone(now, timeZone)
   if (!days.includes(today)) return { date: days[0], time: '09:00' }
-  // The next local full hour (after 23:00, midnight on the next day), resolved the way Add will
-  // resolve it and shown as that instant: a skipped hour becomes the first time that exists, and a
-  // repeated hour is never in the past.
+  // The next local full hour (after 23:00, midnight on the next day). Clock changes can skip or
+  // repeat local times, so each candidate is shown as the instant it resolves to and accepted only
+  // if Add would read it back as a time after now; clock changes are at most a few hours.
   const p = partsInZone(now, timeZone)
-  const wall = new Date(Date.UTC(p.year, p.month - 1, p.day, p.hour + 1))
-  const next = instantFromWallClock(wall.getUTCFullYear(), wall.getUTCMonth() + 1, wall.getUTCDate(), wall.getUTCHours(), 0, timeZone)
-  return { date: formatDateForInputInZone(next, timeZone), time: formatTimeForInputInZone(next, timeZone) }
+  let slot = { date: '', time: '' }
+  for (let hours = 1; hours <= 4; hours++) {
+    const wall = new Date(Date.UTC(p.year, p.month - 1, p.day, p.hour + hours))
+    const candidate = instantFromWallClock(wall.getUTCFullYear(), wall.getUTCMonth() + 1, wall.getUTCDate(), wall.getUTCHours(), 0, timeZone)
+    slot = { date: formatDateForInputInZone(candidate, timeZone), time: formatTimeForInputInZone(candidate, timeZone) }
+    const start = placeSlotStart(slot.date, slot.time, timeZone)
+    if (start && start.getTime() > now.getTime()) break
+  }
+  return slot
 }
 
 /** The instant a date and time typed into the Place form mean in the calendar's time zone, or null if incomplete. */

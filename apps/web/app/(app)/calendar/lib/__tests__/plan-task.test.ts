@@ -6,6 +6,7 @@ import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
+import { formatDateForInputInZone } from '@/app/lib/tz'
 import { defaultPlaceSlot, formatPlanDue, formatPlacedSlot, parsePlanDuration, placeSlotStart, planTask, SCHEDULED_LABEL } from '../plan-task'
 
 const auth = vi.hoisted(() => ({ canWrite: vi.fn(() => true) }))
@@ -270,6 +271,31 @@ describe('Place form values', () => {
     expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-25T10:00:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })
     // "Today" is the calendar's day: 23:30 UTC on Sunday Nov 22 is already Monday in Auckland.
     expect(defaultPlaceSlot(monday, 'Pacific/Auckland', new Date('2026-11-22T23:30:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })
+  })
+
+  it('always suggests a time that Add reads back as later than now, across clock changes', () => {
+    // Spring and autumn transition days in zones with 1-hour, 2-hour (Troll), 30-minute (Lord Howe) and midnight changes.
+    const cases: Array<[string, string]> = [
+      ['America/New_York', '2026-03-08'], ['America/New_York', '2026-11-01'],
+      ['America/Santiago', '2026-09-05'], ['America/Santiago', '2026-04-04'],
+      ['Antarctica/Troll', '2026-03-29'], ['Antarctica/Troll', '2026-10-25'],
+      ['Australia/Lord_Howe', '2026-04-05'], ['Australia/Lord_Howe', '2026-10-04'],
+      ['Europe/Berlin', '2026-10-25'], ['Asia/Kolkata', '2026-11-18'],
+    ]
+    for (const [zone, day] of cases) {
+      const from = new Date(`${day}T00:00:00Z`).getTime() - 86_400_000
+      for (let t = from; t < from + 3 * 86_400_000; t += 15 * 60_000) {
+        const now = new Date(t)
+        // A week on screen that starts on the zone's today, so the next-hour branch runs.
+        const [y, m, d] = formatDateForInputInZone(now, zone).split('-').map(Number)
+        const slot = defaultPlaceSlot(new Date(y, m - 1, d), zone, now)
+        const label = `${zone} ${now.toISOString()} -> ${slot.date} ${slot.time}`
+        const start = placeSlotStart(slot.date, slot.time, zone)
+        expect(start, label).not.toBeNull()
+        expect(start!.getTime(), label).toBeGreaterThan(t)
+        expect(start!.getTime() - t, label).toBeLessThanOrEqual(3 * 3_600_000)
+      }
+    }
   })
 
   it('reads the date and time in the calendar time zone', () => {
