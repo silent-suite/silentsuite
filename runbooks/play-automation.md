@@ -9,7 +9,17 @@ the release.
 
 ## What a run does
 
-Runs every three hours (`47 */3 * * *`) and on manual dispatch from `main`.
+Publishing a GitHub release or prerelease starts **Store Release Signal**. Its
+tag-side job has empty permissions and runs a fixed command without a checkout.
+When it completes, Play checks the successful release run, workflow path and
+ID, and source repository before entering `play-production`. The publisher
+runs from `main` and independently selects the release. Zapstore uses the same
+signal. In Actions, the signal and the two publishers have separate run records.
+
+The three-hour UTC timer (`47 */3 * * *`) picks up missed events and releases
+whose tags predate the signal. GitHub also suppresses release events created
+with a workflow's `GITHUB_TOKEN`. Publishing in the GitHub UI emits the event.
+Manual dispatch from `main` also remains available. Google's review still determines when a submitted release goes live.
 
 1. Picks the newest eligible published GitHub release, using the Zapstore
    lane's tag grammar and order (`scripts/zapstore/lib/eligibility.mjs`).

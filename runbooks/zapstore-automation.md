@@ -1,10 +1,8 @@
-# Zapstore publication automation (dormant)
+# Zapstore publication automation
 
 This lane publishes the newest eligible, already-published SilentSuite Android
-release to Zapstore with the official `zsp` publisher. It is **disabled by
-default** and has never been activated. Nothing in this document, the workflow,
-or the scripts publishes anything until the activation steps in section 6 are
-completed by the repository owner, each under its own approval.
+release to Zapstore with the official `zsp` publisher. The lane is disabled by
+default. Section 6 describes how the repository owner controls activation.
 
 The lane sits *after* the existing release controller. The controller still ends
 at a complete draft release and the owner still publishes the GitHub release by
@@ -16,22 +14,24 @@ GitHub release, and it is not a second `repository_dispatch` or
 
 ### 1.1 Trigger and workflow-definition provenance
 
-GitHub loads a workflow file from the commit associated with the event. For
-`release` events that commit is the **tagged release**, so a `release`-triggered
-lane would execute whatever `zapstore-publish.yml` the tag carries, and existing
-tags carry none. Checking out `main` afterwards cannot change the jobs,
-permissions, or secret references that were already loaded. The lane therefore
-uses exactly one trigger:
+When the owner publishes a stable release or prerelease on GitHub, **Store
+Release Signal** runs from the tagged revision. Its only step prints a fixed
+message. It has empty permissions, no checkout and no store environment.
+GitHub starts **Zapstore Publication** and **Google Play Publication** on
+`workflow_run.completed` from the default branch. Each independently lists
+published releases and applies its normal eligibility and duplicate checks.
 
-- **`schedule`** (`17 */6 * * *` UTC, six-hourly). Scheduled runs are loaded
-  from the default branch; `github.sha` is that branch head and is the revision
-  that supplied the definition. (The temporary hourly commissioning cadence
-  ended after the scheduled rehearsal passed; the owner approved restoring
-  six-hourly on 2026-10-03.)
+The publishers accept a successful, completed `release` run from this
+repository. Admission checks GitHub's workflow path and ID against the run
+and verifies the run and head repository identities. No code, cache, artifact,
+release ID or tag is taken from the signal. A tag without the signal workflow,
+a release published using a workflow's `GITHUB_TOKEN`, a missed event or a
+failed signal is covered by the three-hour UTC fallback
+(`17 */3 * * *` for Zapstore, `47 */3 * * *` for Play). In Actions, look for
+the signal first and then each publisher's admission and release selection.
 
-Admission proves this every run, from the run's own context and never from a
-value the lane fabricates: `GITHUB_EVENT_NAME=schedule`,
-`GITHUB_REF=refs/heads/main`, `GITHUB_WORKFLOW_REF` names this repository's
+For both automatic triggers, Zapstore checks `GITHUB_REF=refs/heads/main`,
+`GITHUB_WORKFLOW_REF` names this repository's
 `zapstore-publish.yml@refs/heads/main`, and `GITHUB_WORKFLOW_SHA` equals
 `GITHUB_SHA`. That commit is the **protected revision**; it is exported as a job
 output and every later job checks out exactly `${{ github.sha }}` and refuses to
@@ -41,7 +41,7 @@ helper receives the real `GITHUB_REF`.
 **Exact-release retry is deterministic, not a moving window.** The only release
 that can ever be published is the newest eligible tag, and enumeration always
 selects it by exact release id however old it is; the 45-day window bounds
-verify-only history alone. Every scheduled run therefore retries that one exact
+verify-only history alone. Every automatic run therefore retries that one exact
 release until the relay holds it, and a newer eligible release replaces it as
 the sole publishable candidate. For an immediate retry, GitHub's native "Re-run
 failed jobs" is expected to replay the failed matrix entry with the release id
@@ -66,7 +66,7 @@ publishable candidate — no alternate is ever promoted.
 limitations for this first version. Acceptance of scope is not proof of
 behaviour and replaces no review, CI or commissioning step.
 
-1. *Retry model.* The lane provides scheduled publication of the newest
+1. *Retry model.* The lane provides event-driven and scheduled publication of the newest
    eligible release and GitHub's native failed-job replay. It provides no
    on-demand trigger for an arbitrary exact release id, and does not claim one.
 2. *APK event present, release or app missing.* The lane refuses and reports;
@@ -91,7 +91,7 @@ machine. Rejected.
 
 **Why not `workflow_dispatch`.** It loads the definition from the selected ref,
 and the owner has ruled it out as a second control plane for this definition.
-The scheduled workflow still declares and admits `schedule` only. The single
+The automatic publisher accepts only the release signal and fallback timer. The single
 owner-authorized exception (2026-10-05) is a separate definition file,
 `zapstore-manual-publish.yml`, with its own main-only admission bound to the
 workflow commit and to one exact, owner-approved release; see section 10. It is
@@ -121,9 +121,9 @@ evidence that signing occurred. Do not approve or retry merely to clear the issu
 
 | # | Surface | Authority / source of truth | Files |
 |---|---------|-----------------------------|-------|
-| S1 | Trigger | `schedule` only; definition and checkout are the same protected-main commit (`github.sha`) | `.github/workflows/zapstore-publish.yml`, `lib/dispatch.mjs` |
+| S1 | Trigger | Verified release signal or three-hour schedule; definition and checkout are the same protected-main commit (`github.sha`) | `.github/workflows/zapstore-publish.yml`, `lib/dispatch.mjs` |
 | S2 | Revision binding | `admit` exports the revision; every job runs `checkout-guard`; the manifest records it | `cli.mjs` |
-| S3 | Activation switch | Repository variable `ZAPSTORE_AUTOMATION_ENABLED` must equal `enabled`; absent today | `admit` |
+| S3 | Activation switch | Repository variable `ZAPSTORE_AUTOMATION_ENABLED` must equal `enabled` to publish | `admit` |
 | S4 | Eligibility | `vX.Y.Z` or `vX.Y.Z-beta`; drafts refused; GitHub `prerelease=true` allowed only with `-beta`; only the newest eligible tag may be published | `lib/eligibility.mjs` |
 | S5 | Exact binding | Release id, tag, dereferenced tag commit, APK asset id, GitHub digest, Android `-installer.sha256` sidecar | `lib/github.mjs`, `lib/binding.mjs` |
 | S6 | Source admission | Trusted `scripts/verify-release-identity.sh` from the protected checkout with the real `GITHUB_REF` | `lib/identity.mjs` |
@@ -243,7 +243,7 @@ lines, and corrupt downloaded bytes.
 
 `pnpm run check:zapstore-automation` (pull requests, no secrets) runs:
 
-- `lane.test.mjs`: eligibility and newest-only marking; schedule-only admission
+- `lane.test.mjs`: eligibility and newest-only marking; automatic trigger admission
   including refusal of `release`; real `GITHUB_REF` pass-through to the identity
   helper; binding, digests, `apksigner`, template, media, changelog, `zsp`
   invocation, relay subscription semantics (including bounded transport
@@ -277,7 +277,7 @@ lines, and corrupt downloaded bytes.
   historical evidence opens no issue even when stale evidence marks it
   publishable, while a mismatched id+tag pair, the current release and a
   lane-level failure still notify.
-- `workflow-boundary.test.mjs`: schedule-only trigger, every checkout is
+- `workflow-boundary.test.mjs`: release signal and fallback triggers, every checkout is
   `${{ github.sha }}`, no `refs/heads/main` or tag checkout, exactly one secret
   step in the environment-bound job, assess job carries no environment or
   secret, notify holds only `issues: write`, pinned actions and publisher; for
@@ -331,10 +331,10 @@ First read the issue's **Decision** line. For `partial-unrecoverable`, `conflict
 and `app-drift` a retry is not a remedy: go to 5.2 and 5.3 and stop.
 
 For transient failures (relay `incomplete`, a download or signer timeout), open
-the failed scheduled run and choose **Re-run failed jobs**; it is expected to
+the failed automatic run and choose **Re-run failed jobs**; it is expected to
 replay the release id frozen in that run (see the open limitations in 1.1).
 Publication still waits for environment approval. Without any action, the next
-six-hourly schedule retries the same exact newest release. GitHub may delay or
+three-hour schedule retries the same exact newest release. GitHub may delay or
 drop scheduled runs; this is not a maximum retry-time guarantee. To retry
 with a code fix, merge the fix to `main` and wait for the next schedule. When
 merging a workflow-condition fix, re-running an older run does not use the fix:
@@ -472,9 +472,9 @@ without review.
 | Evidence | Proves | Does not prove |
 |---|---|---|
 | Manual rehearsal run | The assessment code at the dispatched protected-main commit behaves as expected against live releases, the relay and the CDN | That the schedule fires or is admitted; activation; that the signer, bunker or environment work; that anything may be published |
-| Scheduled run (`zapstore-publish.yml`, including `ZAPSTORE_AUTOMATION_ENABLED=rehearsal`) | Scheduler triggering and protected-main admission of the production definition | Signing, unless the environment-bound `publish` job ran |
+| Automatic run (`zapstore-publish.yml`, including `ZAPSTORE_AUTOMATION_ENABLED=rehearsal`) | Delivery of its release signal or fallback timer and protected-main admission of the production definition | Signing, unless the environment-bound `publish` job ran |
 | Signing rehearsal (`zapstore-signing-rehearsal.yml`, section 9) | Environment secrets reach the hosted job; the signer connection binds the approved account; the signer grants kinds 24242, 32267, 30063 and 3063 for this client key; the signed events match the exact-release metadata | Upload, relay publication, CDN serving, scheduler admission, or unattended signer availability |
-| `publish` job of a scheduled run | Signing-account preflight, signing, upload and read-back | — (only source of publication proof) |
+| Successful `publish` job of an automatic run | Signing-account preflight, signing, upload and read-back | — (only source of publication proof) |
 
 An `action` of `publish` in a rehearsal `reconcile.json` or `assessment.json` is
 the decision the scheduled lane *would* reach; it is not publication

@@ -14,7 +14,7 @@ import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 
 import { classifyRelease, compareTags, markPublishable, RETIRED_HISTORICAL_FAILURES, retiredHistoricalReason, selectScheduleCandidates } from '../lib/eligibility.mjs'
-import { activationState, admitTrigger, requireManualRehearsal, requireProtectedRef, requireProtectedSchedule, requireProtectedWorkflow } from '../lib/dispatch.mjs'
+import { activationState, admitTrigger, requireManualRehearsal, requireProtectedRef, requireProtectedAutomaticRun, requireProtectedWorkflow } from '../lib/dispatch.mjs'
 import { bindReleaseAssets, createGitHubClient, EnumerationIncomplete, hashFromChecksumText } from '../lib/github.mjs'
 import { buildBinding, revalidateBinding, verifyApkHashes } from '../lib/binding.mjs'
 import { parseApksignerOutput, requireSignedBy } from '../lib/apksigner.mjs'
@@ -199,7 +199,7 @@ test('retired historical failures are omitted by exact id and tag with an audita
   }
 })
 
-test('admission: only a protected-main schedule bound to its own definition revision; release and dispatch events are refused', () => {
+test('admission: the fallback schedule binds to its protected-main definition revision; release and dispatch events are refused', () => {
   assert.throws(() => requireProtectedRef('refs/heads/feature'), /not refs\/heads\/main/)
   assert.throws(() => requireProtectedRef('refs/tags/v0.5.6-beta'))
   assert.ok(requireProtectedWorkflow(WORKFLOW_REF, { repository: 'silent-suite/silentsuite' }))
@@ -208,10 +208,10 @@ test('admission: only a protected-main schedule bound to its own definition revi
   assert.equal(admitTrigger('schedule'), 'schedule')
   for (const event of ['release', 'repository_dispatch', 'workflow_dispatch', 'push', undefined]) assert.throws(() => admitTrigger(event), /unsupported event/, String(event))
   const context = { eventName: 'schedule', ref: 'refs/heads/main', workflowRef: WORKFLOW_REF, sha: SHA, workflowSha: SHA, repository: 'silent-suite/silentsuite' }
-  assert.deepEqual(requireProtectedSchedule(context), { revision: SHA })
-  assert.throws(() => requireProtectedSchedule({ ...context, eventName: 'release', ref: 'refs/tags/v0.5.6-beta' }), /unsupported event release/)
-  assert.throws(() => requireProtectedSchedule({ ...context, workflowSha: 'a'.repeat(40) }), /GITHUB_WORKFLOW_SHA/)
-  assert.throws(() => requireProtectedSchedule({ ...context, sha: 'main' }), /GITHUB_SHA/)
+  assert.deepEqual(requireProtectedAutomaticRun(context), { revision: SHA })
+  assert.throws(() => requireProtectedAutomaticRun({ ...context, eventName: 'release', ref: 'refs/tags/v0.5.6-beta' }), /unsupported event release/)
+  assert.throws(() => requireProtectedAutomaticRun({ ...context, workflowSha: 'a'.repeat(40) }), /GITHUB_WORKFLOW_SHA/)
+  assert.throws(() => requireProtectedAutomaticRun({ ...context, sha: 'main' }), /GITHUB_SHA/)
   assert.equal(activationState(undefined).active, false)
   assert.match(activationState(undefined).label, /DISABLED/)
   assert.equal(activationState('true').active, false)
@@ -238,8 +238,8 @@ test('manual rehearsal admission: only a workflow_dispatch of the rehearsal file
   for (const workflowSha of ['a'.repeat(40), undefined, '']) assert.throws(() => requireManualRehearsal({ ...context, workflowSha }), /GITHUB_WORKFLOW_SHA/, String(workflowSha))
   assert.throws(() => requireManualRehearsal({ ...context, sha: 'main', workflowSha: 'main' }), /GITHUB_SHA/)
   assert.throws(() => admitTrigger('workflow_dispatch'), /unsupported event/)
-  assert.throws(() => requireProtectedSchedule(context), /unsupported event workflow_dispatch/)
-  assert.throws(() => requireProtectedSchedule({ ...context, eventName: 'schedule' }), /is not \.github\/workflows\/zapstore-publish\.yml/)
+  assert.throws(() => requireProtectedAutomaticRun(context), /unsupported event workflow_dispatch/)
+  assert.throws(() => requireProtectedAutomaticRun({ ...context, eventName: 'schedule' }), /is not \.github\/workflows\/zapstore-publish\.yml/)
 })
 
 test('the identity helper sees the real GITHUB_REF and is never handed a fabricated one', () => {
