@@ -65,27 +65,39 @@ const STATUS_OPTIONS: TaskStatus[] = ['needs-action', 'in-process', 'completed',
 
 // ── Helpers ──
 
-// A completed task is never overdue: past dates show as a plain date in neutral text.
-function formatDueDate(date: Date, completed = false): string {
-  const now = new Date()
+/**
+ * Calendar days from today to `date` in the browser's time zone (negative = past). The due
+ * labels and the list headings both use this, so they cannot disagree about which day a task
+ * is due. A date-only due date is stored as local midnight, so it keeps its own day; a timed
+ * deadline counts on the local day it falls on. Rounding absorbs 23- and 25-hour DST days.
+ */
+function dueDayOffset(date: Date, now: Date = new Date()): number {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const due = new Date(date.getFullYear(), date.getMonth(), date.getDate())
-  const diffDays = Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
+  return Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
+}
+
+/** Completed and cancelled tasks are closed: never overdue and never in a due-date heading. */
+function isClosedTask(task: Task): boolean {
+  return task.completed || task.status === 'completed' || task.status === 'cancelled'
+}
+
+// A closed task is never overdue: past dates show as a plain date in neutral text.
+// "In Nd" stops at 6 so it matches the Next 7 days heading (today plus the next six days).
+function formatDueDate(date: Date, closed = false, now: Date = new Date()): string {
+  const diffDays = dueDayOffset(date, now)
 
   if (diffDays === 0) return 'Today'
   if (diffDays === 1) return 'Tomorrow'
   if (diffDays === -1) return 'Yesterday'
-  if (diffDays < -1 && !completed) return `${Math.abs(diffDays)}d overdue`
-  if (diffDays >= 0 && diffDays <= 7) return `In ${diffDays}d`
+  if (diffDays < -1 && !closed) return `${Math.abs(diffDays)}d overdue`
+  if (diffDays >= 2 && diffDays <= 6) return `In ${diffDays}d`
   return formatDate(date, 'system', { month: 'short', day: 'numeric' })
 }
 
-function dueDateColor(date: Date, completed = false): string {
-  if (completed) return 'text-[rgb(var(--muted))]'
-  const now = new Date()
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const due = new Date(date.getFullYear(), date.getMonth(), date.getDate())
-  const diffDays = Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
+function dueDateColor(date: Date, closed = false, now: Date = new Date()): string {
+  if (closed) return 'text-[rgb(var(--muted))]'
+  const diffDays = dueDayOffset(date, now)
 
   if (diffDays < 0) return 'text-red-400'
   if (diffDays === 0) return 'text-amber-400'
@@ -134,6 +146,61 @@ function sortTasks(tasks: Task[]): Task[] {
     // By priority (urgent > high > medium > low)
     return PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority]
   })
+}
+
+// ── Due-date headings ──
+
+type TaskGroupKey = 'overdue' | 'today' | 'next7' | 'later' | 'none' | 'closed'
+
+// Overdue sits above Today so missed work is seen first. Next 7 days is today plus the next six
+// local dates, so its heading holds days 1–6 (day 0 is Today). Closed tasks keep their own
+// heading at the end so they stay reachable without counting as due.
+const TASK_GROUPS: { key: TaskGroupKey; label: string }[] = [
+  { key: 'overdue', label: 'Overdue' },
+  { key: 'today', label: 'Today' },
+  { key: 'next7', label: 'Next 7 days' },
+  { key: 'later', label: 'Later' },
+  { key: 'none', label: 'No date' },
+  { key: 'closed', label: 'Completed or cancelled' },
+]
+
+function taskGroupKey(task: Task, now: Date): TaskGroupKey {
+  if (isClosedTask(task)) return 'closed'
+  if (!task.due_date) return 'none'
+  const offset = dueDayOffset(task.due_date, now)
+  if (offset < 0) return 'overdue'
+  if (offset === 0) return 'today'
+  if (offset <= 6) return 'next7'
+  return 'later'
+}
+
+/** Splits already-sorted tasks into the non-empty headings, keeping their order inside each. */
+function groupTasksByDue(tasks: Task[], now: Date) {
+  const byKey = new Map<TaskGroupKey, Task[]>()
+  for (const task of tasks) {
+    const key = taskGroupKey(task, now)
+    const group = byKey.get(key)
+    if (group) group.push(task)
+    else byKey.set(key, [task])
+  }
+  return TASK_GROUPS.flatMap(({ key, label }) => {
+    const groupTasks = byKey.get(key)
+    return groupTasks ? [{ key, label, tasks: groupTasks }] : []
+  })
+}
+
+/**
+ * The current time, refreshed just after each local midnight so headings and due labels move
+ * to the new day while the page stays open. A timer delayed by sleep fires on wake.
+ */
+function useLocalNow(): Date {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+    const id = window.setTimeout(() => setNow(new Date()), nextMidnight.getTime() - Date.now() + 1000)
+    return () => window.clearTimeout(id)
+  }, [now])
+  return now
 }
 
 // ── TaskQuickAdd ──
@@ -756,7 +823,8 @@ function DateInput({
 
 // ── TaskItem ──
 
-function TaskItem({ task, onEdit }: { task: Task; onEdit: (task: Task) => void }) {
+function TaskItem({ task, onEdit, now }: { task: Task; onEdit: (task: Task) => void; now?: Date }) {
+  const closed = isClosedTask(task)
   const updateTask = useTaskStore((s) => s.updateTask)
   const deleteTask = useTaskStore((s) => s.deleteTask)
   const toggleComplete = useTaskStore((s) => s.toggleComplete)
@@ -881,8 +949,8 @@ function TaskItem({ task, onEdit }: { task: Task; onEdit: (task: Task) => void }
           {!expanded && (
             <div className="mt-0.5 flex items-center gap-2 md:hidden">
               {task.due_date && (
-                <span className={`text-xs ${dueDateColor(task.due_date, task.completed)}`}>
-                  {formatDueDate(task.due_date, task.completed)}
+                <span className={`text-xs ${dueDateColor(task.due_date, closed, now)}`}>
+                  {formatDueDate(task.due_date, closed, now)}
                 </span>
               )}
               <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium ${PRIORITY_COLORS[task.priority]}`}>
@@ -896,8 +964,8 @@ function TaskItem({ task, onEdit }: { task: Task; onEdit: (task: Task) => void }
         {/* Badges */}
         <div className="flex items-center gap-2 shrink-0 max-md:gap-1.5 max-md:min-w-0">
           {task.due_date && !expanded && (
-            <span className={`text-xs max-md:hidden ${dueDateColor(task.due_date, task.completed)}`}>
-              {formatDueDate(task.due_date, task.completed)}
+            <span className={`text-xs max-md:hidden ${dueDateColor(task.due_date, closed, now)}`}>
+              {formatDueDate(task.due_date, closed, now)}
             </span>
           )}
           {!expanded && (
@@ -1049,6 +1117,8 @@ export default function TasksPage() {
     })
   }, [visibleTasks, taskQuery])
   const sortedTasks = useMemo(() => sortTasks(searchedTasks), [searchedTasks])
+  const now = useLocalNow()
+  const taskGroups = useMemo(() => groupTasksByDue(sortedTasks, now), [sortedTasks, now])
   const isEmpty = tasks.length === 0 && !isLoading
   const loadFailed = isEmpty && !tasksLoaded
 
@@ -1117,9 +1187,21 @@ export default function TasksPage() {
         <p>No tasks match your search</p>
       ) : (
         <PullToRefresh>
-          <div className="space-y-1.5">
-            {sortedTasks.map((task) => (
-              <TaskItem key={task.id} task={task} onEdit={setEditTask} />
+          <div className="space-y-4">
+            {taskGroups.map((group) => (
+              <section key={group.key} aria-labelledby={`task-group-${group.key}`}>
+                <h3
+                  id={`task-group-${group.key}`}
+                  className="mb-1.5 px-1 text-xs font-medium text-[rgb(var(--muted))]"
+                >
+                  {group.label} · {group.tasks.length}
+                </h3>
+                <div className="space-y-1.5">
+                  {group.tasks.map((task) => (
+                    <TaskItem key={task.id} task={task} onEdit={setEditTask} now={now} />
+                  ))}
+                </div>
+              </section>
             ))}
           </div>
         </PullToRefresh>
