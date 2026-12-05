@@ -141,9 +141,9 @@ Sibling paths:
 | Path | Behaviour |
 |------|-----------|
 | Activation variable absent or not `enabled` | `admit` reports `DISABLED`; nothing after it runs except in `rehearsal`. |
-| `release`, `repository_dispatch`, `workflow_dispatch`, `push` | Not declared; admission refuses any event but `schedule`. |
+| `release`, `repository_dispatch`, `workflow_dispatch`, `push` | The automatic publisher admits only a verified `workflow_run` signal or its fallback schedule. |
 | `workflow_dispatch` of `zapstore-manual-publish.yml` | A separate definition with its own admission (section 10); the scheduled `admit` refuses it, and it refuses `schedule`. |
-| Schedule with `GITHUB_REF`/`GITHUB_WORKFLOW_REF` not protected main, or `GITHUB_WORKFLOW_SHA != GITHUB_SHA` | Refused. |
+| Automatic run with `GITHUB_REF`/`GITHUB_WORKFLOW_REF` not protected main, or `GITHUB_WORKFLOW_SHA != GITHUB_SHA` | Refused. |
 | Job checkout `HEAD` differs from the admitted revision | `checkout-guard` fails the job. |
 | Draft, `-rc`, `-alpha`, nightly, stable with `prerelease=true` | Ineligible, listed as omitted with a reason. |
 | Eligible but not the newest tag | Verify-only: reconciled and CDN-checked if present, never published. |

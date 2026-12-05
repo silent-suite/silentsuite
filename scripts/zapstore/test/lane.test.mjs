@@ -1146,6 +1146,7 @@ test('issues for states a re-run cannot fix say stop, preserve the event ids, an
   for (const reason of ['incomplete', 'partial-not-newest', undefined, 'partial-unrecoverable; rm -rf']) {
     const retry = buildIssue({ ...base, outcome: 'incomplete', reason })
     assert.match(retry.body, /### Exact retry/, String(reason))
+    assert.match(retry.body, /open the failed run .*next three-hour fallback/)
     assert.doesNotMatch(retry.body, /STOP: outcome/, String(reason))
   }
   assert.match(buildIssue({ ...base, reason: '<script>' }).body, /- Decision: script/, 'the decision text is sanitised')
