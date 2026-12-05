@@ -261,6 +261,12 @@ describe('Place form values', () => {
     expect(santiago).toEqual({ date: '2026-09-06', time: '01:00' })
     expect(placeSlotStart(santiago.date, santiago.time, 'America/Santiago')).toEqual(new Date('2026-09-06T04:00:00Z'))
     expect(defaultPlaceSlot(new Date(2026, 2, 2), 'America/New_York', new Date('2026-03-08T06:30:00Z'))).toEqual({ date: '2026-03-08', time: '03:00' }) // 01:30; 02:00 is skipped
+    // Fall-back: 01:00–02:00 happens twice. From either 01:30 the suggestion, as Add resolves it, is later.
+    for (const now of ['2026-11-01T05:30:00Z', '2026-11-01T06:30:00Z']) {
+      const slot = defaultPlaceSlot(new Date(2026, 9, 26), 'America/New_York', new Date(now))
+      expect(slot).toEqual({ date: '2026-11-01', time: '02:00' })
+      expect(placeSlotStart(slot.date, slot.time, 'America/New_York')!.getTime()).toBeGreaterThan(new Date(now).getTime())
+    }
     expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-25T10:00:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })
     // "Today" is the calendar's day: 23:30 UTC on Sunday Nov 22 is already Monday in Auckland.
     expect(defaultPlaceSlot(monday, 'Pacific/Auckland', new Date('2026-11-22T23:30:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })

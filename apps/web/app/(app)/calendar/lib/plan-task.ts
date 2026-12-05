@@ -102,10 +102,12 @@ export function defaultPlaceSlot(weekStart: Date, timeZone: string, now: Date = 
   })
   const today = formatDateForInputInZone(now, timeZone)
   if (!days.includes(today)) return { date: days[0], time: '09:00' }
-  // One hour after the start of the current local hour, as an instant: after 23:00 that is the next
-  // day, and across a daylight-saving gap it is the first time that exists (01:00 or 03:00).
+  // The next local full hour (after 23:00, midnight on the next day), resolved the way Add will
+  // resolve it and shown as that instant: a skipped hour becomes the first time that exists, and a
+  // repeated hour is never in the past.
   const p = partsInZone(now, timeZone)
-  const next = new Date(now.getTime() - (p.minute * 60 + p.second) * 1000 - now.getMilliseconds() + 3_600_000)
+  const wall = new Date(Date.UTC(p.year, p.month - 1, p.day, p.hour + 1))
+  const next = instantFromWallClock(wall.getUTCFullYear(), wall.getUTCMonth() + 1, wall.getUTCDate(), wall.getUTCHours(), 0, timeZone)
   return { date: formatDateForInputInZone(next, timeZone), time: formatTimeForInputInZone(next, timeZone) }
 }
 
