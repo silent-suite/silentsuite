@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { PanelRightClose } from 'lucide-react'
 import type { Task } from '@silentsuite/core'
 import { findItemCollection } from '@/app/lib/collection-access'
@@ -8,7 +8,7 @@ import { useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
-import { hasScheduledLabel, isOpenTask, planBlockReason, plannableCalendars, TASK_DRAG_TYPE } from '../lib/plan-task'
+import { formatPlanDue, hasScheduledLabel, isOpenTask, isOverdue, planBlockReason, plannableCalendars, TASK_DRAG_TYPE } from '../lib/plan-task'
 
 const PRIORITY_ORDER: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 }
 
@@ -21,6 +21,13 @@ function comparePlanningTasks(a: Task, b: Task): number {
   return a.title.localeCompare(b.title)
 }
 
+/** What the last placement did; `hidesTask` means the default filter now hides the task. */
+export interface PlanNote {
+  taskId: string
+  message: string
+  hidesTask: boolean
+}
+
 interface PlanningPanelProps {
   calendarId: string | undefined
   onCalendarChange: (calendarId: string) => void
@@ -30,10 +37,12 @@ interface PlanningPanelProps {
   /** False outside the week view: tasks are listed but cannot be placed. */
   canPlace: boolean
   onClose: () => void
+  note: PlanNote | null
+  onNoteDone: () => void
 }
 
 /** Open tasks that can be dragged onto the week grid, or armed and placed with a slot click. */
-export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm, pendingTaskIds, canPlace, onClose }: PlanningPanelProps) {
+export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm, pendingTaskIds, canPlace, onClose, note, onNoteDone }: PlanningPanelProps) {
   const tasks = useTaskStore((s) => s.tasks)
   const taskLists = useTaskListStore((s) => s.lists)
   const calendarLists = useCalendarListStore((s) => s.calendars)
@@ -41,15 +50,36 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
   // plannableCalendars reads both stores; these subscriptions keep the list current.
   const calendars = useMemo(() => plannableCalendars(), [calendarLists, birthdayMarkers]) // eslint-disable-line react-hooks/exhaustive-deps
   const [showScheduled, setShowScheduled] = useState(false)
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null)
+  const showButtonRef = useRef<HTMLButtonElement>(null)
+  const showScheduledRef = useRef<HTMLInputElement>(null)
+  const rows = useRef(new Map<string, HTMLLIElement>())
+  const listable = (task: Task) => isOpenTask(task) && (findItemCollection(taskLists, task.listId)?.visible ?? true)
 
   const visibleTasks = useMemo(
     () => tasks
-      .filter((task) => isOpenTask(task)
-        && (findItemCollection(taskLists, task.listId)?.visible ?? true)
-        && (showScheduled || !hasScheduledLabel(task)))
+      .filter((task) => listable(task) && (showScheduled || !hasScheduledLabel(task)))
       .sort(comparePlanningTasks),
-    [tasks, taskLists, showScheduled],
+    [tasks, taskLists, showScheduled], // eslint-disable-line react-hooks/exhaustive-deps
   )
+  // Offer Show only while the filter is what hides the task: since the placement it may have been
+  // completed, deleted, unlabelled or its list hidden (from another device, for example).
+  const offerShow = !!note?.hidesTask && !showScheduled
+    && tasks.some((task) => task.id === note.taskId && listable(task) && hasScheduledLabel(task))
+
+  // A new note offering Show takes focus so keyboard users reach it without hunting for it.
+  useEffect(() => {
+    showButtonRef.current?.focus()
+  }, [note])
+
+  // After Show, focus moves to the revealed task: its Place button, or the row itself where
+  // placing is unavailable (Month view); the filter if the row is gone.
+  useEffect(() => {
+    if (!focusTaskId) return
+    const row = rows.current.get(focusTaskId)
+    ;(row?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? row ?? showScheduledRef.current)?.focus()
+    setFocusTaskId(null)
+  }, [focusTaskId])
 
   useEffect(() => {
     if (!armedTaskId) return
@@ -81,6 +111,27 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
             : 'Switch to the week view to place tasks in a time slot.'}
         </p>
       </div>
+      <div role="status">
+        {note && (
+          <div className="space-y-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1.5 text-xs text-[rgb(var(--foreground))]">
+            <p>{note.message}</p>
+            {offerShow && (
+              <button
+                ref={showButtonRef}
+                type="button"
+                onClick={() => {
+                  setShowScheduled(true)
+                  setFocusTaskId(note.taskId)
+                  onNoteDone()
+                }}
+                className="no-min-size rounded px-1 py-0.5 font-medium text-[rgb(var(--primary-text))] hover:bg-[rgb(var(--surface))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
+                Show scheduled tasks
+              </button>
+            )}
+          </div>
+        )}
+      </div>
       <label className="flex flex-col gap-1 text-xs text-[rgb(var(--muted))]">
         Add events to
         <select
@@ -94,7 +145,7 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
         </select>
       </label>
       <label className="flex items-center gap-2 text-xs text-[rgb(var(--muted))]">
-        <input type="checkbox" checked={showScheduled} onChange={(e) => setShowScheduled(e.target.checked)} className="accent-emerald-600" />
+        <input ref={showScheduledRef} type="checkbox" checked={showScheduled} onChange={(e) => setShowScheduled(e.target.checked)} className="accent-emerald-600" />
         Show tasks labelled &ldquo;Scheduled&rdquo;
       </label>
       {armedTaskId && (
@@ -109,15 +160,24 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
           return (
             <li
               key={task.id}
+              ref={(el) => { if (el) rows.current.set(task.id, el); else rows.current.delete(task.id) }}
+              tabIndex={-1}
               draggable={usable}
               onDragStart={(e) => {
                 e.dataTransfer.setData(TASK_DRAG_TYPE, task.id)
                 e.dataTransfer.effectAllowed = 'move'
               }}
-              className={`rounded-md border px-2 py-1.5 text-sm ${armed ? 'border-emerald-500 bg-emerald-500/10' : 'border-[rgb(var(--border))] bg-[rgb(var(--background))]'} ${usable ? 'cursor-grab' : 'opacity-60'}`}
+              className={`rounded-md border px-2 py-1.5 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${armed ? 'border-emerald-500 bg-emerald-500/10' : 'border-[rgb(var(--border))] bg-[rgb(var(--background))]'} ${usable ? 'cursor-grab' : 'opacity-60'}`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-[rgb(var(--foreground))]">{task.title || 'Untitled'}</span>
+                <span className="flex min-w-0 items-baseline gap-1">
+                  <span className="truncate text-[rgb(var(--foreground))]">{task.title || 'Untitled'}</span>
+                  {task.due_date && (
+                    <span className={`shrink-0 text-xs ${isOverdue(new Date(task.due_date)) ? 'text-red-400' : 'text-[rgb(var(--muted))]'}`}>
+                      · Due {formatPlanDue(new Date(task.due_date))}
+                    </span>
+                  )}
+                </span>
                 <button
                   type="button"
                   onClick={() => onArm(armed ? null : task.id)}

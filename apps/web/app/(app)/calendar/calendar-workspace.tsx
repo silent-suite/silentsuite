@@ -26,7 +26,7 @@ import { logCalendarPaintTiming } from '@/app/lib/sync-timing'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import { usePlanningDisposition, usePlanningDuration, usePlanningEnabled } from '@/app/hooks/use-planning-enabled'
 import { showErrorToast, showSuccessToast } from '@/app/stores/use-toast-store'
-import { PlanningPanel } from './components/PlanningPanel'
+import { PlanningPanel, type PlanNote } from './components/PlanningPanel'
 import { RightSidebarPortal } from '@/app/components/right-sidebar'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { planTask, plannableCalendars, TASK_DRAG_TYPE } from './lib/plan-task'
@@ -201,12 +201,22 @@ function CalendarPageBody() {
   const [planCalendarId, setPlanCalendarId] = useState<string | undefined>(undefined)
   const [armedTaskId, setArmedTaskId] = useState<string | null>(null)
   const [pendingTaskIds, setPendingTaskIds] = useState<ReadonlySet<string>>(new Set())
+  // The last placement's outcome, shown in the sidebar until the next planning action.
+  const [planNote, setPlanNote] = useState<PlanNote | null>(null)
   const showPlanning = planningEnabled && planningOpen && canWrite
+  // A placement's result goes to the sidebar only while the sidebar is shown and nothing newer
+  // happened there; otherwise (another placement, a new Place, closing it, leaving Calendar) it is a toast.
+  const showPlanningRef = useRef(showPlanning)
+  const planActionRef = useRef(0)
+  useEffect(() => { showPlanningRef.current = showPlanning }, [showPlanning])
+  useEffect(() => () => { showPlanningRef.current = false }, [])
   // Tasks land in a time slot, so placing works only in the week view; the sidebar stays open in month view.
   const canPlace = showPlanning && currentView === 'week'
   const setPlanningOpen = useCallback((open: boolean) => {
     setPlanningOpenState(open)
     setArmedTaskId(null)
+    setPlanNote(null)
+    planActionRef.current += 1
     try { localStorage.setItem(PLANNING_SIDEBAR_KEY, open ? '1' : '0') } catch { /* this browser only; not saving is harmless */ }
   }, [])
   const effectivePlanCalendarId = useMemo(() => {
@@ -219,14 +229,17 @@ function CalendarPageBody() {
   const placeTask = useCallback(async (taskId: string, start: Date) => {
     if (!effectivePlanCalendarId) return
     setArmedTaskId(null)
+    setPlanNote(null)
+    const action = ++planActionRef.current
     setPendingTaskIds((ids) => new Set(ids).add(taskId))
     const epoch = getAccountEpoch()
     try {
       const result = await planTask(taskId, start, effectivePlanCalendarId, planningDisposition, planningDuration)
-      // Results name the task: never show them after a sign-out or account switch.
+      // Results describe this account's data: never show them after a sign-out or account switch.
       if (!isCurrentAccountEpoch(epoch)) return
-      if (result.kind === 'done') showSuccessToast(result.message)
-      else showErrorToast(result.message)
+      if (result.kind === 'error') showErrorToast(result.message)
+      else if (showPlanningRef.current && planActionRef.current === action) setPlanNote({ taskId, message: result.message, hidesTask: !!result.hidesTask })
+      else showSuccessToast(`${result.title || 'Untitled'}: ${result.message}`)
     } finally {
       setPendingTaskIds((ids) => {
         const next = new Set(ids)
@@ -235,6 +248,13 @@ function CalendarPageBody() {
       })
     }
   }, [effectivePlanCalendarId, planningDisposition, planningDuration])
+  const armTask = useCallback((taskId: string | null) => {
+    if (taskId) {
+      setPlanNote(null)
+      planActionRef.current += 1
+    }
+    setArmedTaskId(taskId)
+  }, [])
 
   const handleTaskDrop = useCallback((start: Date, dataTransfer: DataTransfer) => {
     const taskId = dataTransfer.getData(TASK_DRAG_TYPE)
@@ -617,8 +637,10 @@ function CalendarPageBody() {
                     calendarId={effectivePlanCalendarId}
                     onCalendarChange={setPlanCalendarId}
                     armedTaskId={armedTaskId}
-                    onArm={setArmedTaskId}
+                    onArm={armTask}
                     pendingTaskIds={pendingTaskIds}
+                    note={planNote}
+                    onNoteDone={() => setPlanNote(null)}
                     canPlace={canPlace}
                     onClose={() => setPlanningOpen(false)}
                   />

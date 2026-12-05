@@ -5,7 +5,8 @@ import { CalendarSaveError, useCalendarStore } from '@/app/stores/use-calendar-s
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
-import { planTask, SCHEDULED_LABEL } from '../plan-task'
+import { usePreferencesStore } from '@/app/stores/use-preferences-store'
+import { formatPlanDue, formatPlacedSlot, planTask, SCHEDULED_LABEL } from '../plan-task'
 
 const auth = vi.hoisted(() => ({ canWrite: vi.fn(() => true) }))
 vi.mock('@/app/stores/use-auth-store', () => ({ useAuthStore: { getState: () => ({ canWrite: auth.canWrite }) } }))
@@ -41,6 +42,7 @@ beforeEach(() => {
     calendars: [{ id: 'cal-a', name: 'Personal', color: '#10b981', visible: true, accessLevel: 2 }],
     defaultCalendarId: 'cal-a',
   })
+  usePreferencesStore.setState({ defaultTimezone: 'UTC', timeFormat: '24h' })
 })
 
 describe('planTask', () => {
@@ -61,8 +63,21 @@ describe('planTask', () => {
   })
 
   it('marks the task completed when that is the chosen disposition', async () => {
-    await planTask('task-1', START, 'cal-a', 'complete')
+    const result = await planTask('task-1', START, 'cal-a', 'complete')
     expect(updateTask).toHaveBeenCalledExactlyOnceWith('task-1', { completed: true, status: 'completed', percent_complete: 100 })
+    expect(result).toEqual({ kind: 'done', title: 'Write report', message: 'Added Mon 09:00–09:30 to Personal. Task marked completed.', hidesTask: false })
+  })
+
+  it('says where a labelled task went, with its deadline, and that the filter now hides it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 10, 16, 8))
+    try {
+      expect(await planTask('task-1', START, 'cal-a', 'label')).toEqual({ kind: 'done', title: 'Write report', message: 'Added Mon 09:00–09:30 to Personal. Task still open.', hidesTask: true })
+      useTaskStore.setState({ tasks: [task({ due_date: new Date(2026, 10, 20) })] })
+      expect(await planTask('task-1', START, 'cal-a', 'label')).toMatchObject({ message: 'Added Mon 09:00–09:30 to Personal. Task still open, due Fri.' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('deletes the task only after the event is acknowledged', async () => {
@@ -186,6 +201,29 @@ describe('planTask', () => {
   it('falls back to 30 minutes for an invalid length', async () => {
     await planTask('task-1', START, 'cal-a', 'label', 0)
     expect(createEvent).toHaveBeenCalledWith(expect.objectContaining({ endDate: new Date('2026-11-16T09:30:00Z') }))
+  })
+})
+
+describe('Planning date labels', () => {
+  const now = new Date(2026, 10, 16, 15) // Monday afternoon, local time
+
+  it.each([
+    [new Date(2026, 10, 16), 'today'],
+    [new Date(2026, 10, 17, 23, 59), 'tomorrow'],
+    [new Date(2026, 10, 15), 'yesterday'],
+    [new Date(2026, 10, 20), 'Fri'],
+    [new Date(2026, 10, 22), 'Sun'],
+    [new Date(2026, 10, 23), 'Nov 23'],
+    [new Date(2026, 10, 10), 'Nov 10'],
+  ])('labels a deadline of %s as %s', (due, label) => {
+    expect(formatPlanDue(due, now)).toBe(label)
+  })
+
+  it('formats the placed slot in the event zone and the chosen clock', () => {
+    const end = new Date('2026-11-16T09:30:00Z')
+    expect(formatPlacedSlot(START, end, '24h', 'UTC')).toBe('Mon 09:00–09:30')
+    expect(formatPlacedSlot(START, end, '12h', 'UTC')).toBe('Mon 9:00 AM–9:30 AM')
+    expect(formatPlacedSlot(START, end, '24h', 'Pacific/Auckland')).toBe('Mon 22:00–22:30')
   })
 })
 
