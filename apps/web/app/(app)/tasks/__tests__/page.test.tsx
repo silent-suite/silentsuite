@@ -1269,3 +1269,125 @@ describe('TasksPage tasks in a list shared read-only', () => {
     expect(storeMock.taskState.updateTask).not.toHaveBeenCalled()
   })
 })
+
+// Open tasks sit under Overdue, Today, Next 7 days (today plus the next six local dates),
+// Later and No date, by the browser's local day; completed and cancelled tasks sit under their
+// own last heading. The fake clock pins "today" to Sat 5 Dec 2026, 10:00 local time.
+describe('TasksPage due-date headings', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    vi.setSystemTime(new Date(2026, 11, 5, 10, 0))
+    onTestFinished(() => { vi.useRealTimers() })
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    storeMock.authState.canWrite.mockReturnValue(true)
+    visibleLists()
+  })
+
+  function headings(): string[] {
+    return screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent ?? '')
+  }
+
+  // Headings and rows are siblings, so a heading's tasks are the rows up to the next heading.
+  function titlesIn(label: string): string[] {
+    const heading = screen.getAllByRole('heading', { level: 3 }).find((h) => h.textContent?.startsWith(`${label} · `))!
+    const titles: string[] = []
+    for (let row = heading.nextElementSibling; row && row.tagName !== 'H3'; row = row.nextElementSibling) {
+      titles.push(row.querySelector('span.truncate')?.textContent ?? '')
+    }
+    return titles
+  }
+
+  function dueLabel(title: string): string {
+    const titleColumn = screen.getByText(title).parentElement!
+    return titleColumn.querySelector<HTMLElement>('.md\\:hidden > span')!.textContent ?? ''
+  }
+
+  it('groups open tasks by local due day and keeps closed tasks out of the date headings', () => {
+    storeMock.taskState.tasks = [
+      taskFixture({ id: 'none', title: 'Someday' }),
+      taskFixture({ id: 'later', title: 'Day seven', due_date: new Date(2026, 11, 12) }),
+      taskFixture({ id: 'six', title: 'Day six', due_date: new Date(2026, 11, 11) }),
+      taskFixture({ id: 'tomorrow', title: 'Day one', due_date: new Date(2026, 11, 6) }),
+      taskFixture({ id: 'late-today', title: 'Tonight', due_date: new Date(2026, 11, 5, 23, 30) }),
+      taskFixture({ id: 'today', title: 'Date-only today', due_date: new Date(2026, 11, 5), status: 'in-process' }),
+      taskFixture({ id: 'last-night', title: 'Last night', due_date: new Date(2026, 11, 4, 23, 59) }),
+      taskFixture({ id: 'old', title: 'Old', due_date: new Date(2026, 10, 20) }),
+      taskFixture({ id: 'done', title: 'Done', due_date: new Date(2026, 10, 20), completed: true, status: 'completed', percent_complete: 100 }),
+      taskFixture({ id: 'cancelled', title: 'Dropped', due_date: new Date(2026, 10, 20), status: 'cancelled' }),
+      taskFixture({ id: 'hidden', title: 'Hidden list', due_date: new Date(2026, 11, 5), listId: 'secret' }),
+    ]
+    renderWithIntl(<TasksPage />)
+
+    expect(headings()).toEqual([
+      'Overdue · 2', 'Today · 2', 'Next 7 days · 2', 'Later · 1', 'No date · 1', 'Completed or cancelled · 2',
+    ])
+    expect(titlesIn('Overdue')).toEqual(['Old', 'Last night'])
+    expect(titlesIn('Today')).toEqual(['Date-only today', 'Tonight'])
+    expect(titlesIn('Next 7 days')).toEqual(['Day one', 'Day six'])
+    expect(titlesIn('Later')).toEqual(['Day seven'])
+    expect(titlesIn('No date')).toEqual(['Someday'])
+    expect(titlesIn('Completed or cancelled')).toEqual(['Dropped', 'Done'])
+    expect(screen.queryByText('Hidden list')).not.toBeInTheDocument()
+
+    // Labels agree with the headings: "In Nd" ends at day six, day seven is a plain date.
+    expect(dueLabel('Day one')).toBe('Tomorrow')
+    expect(dueLabel('Day six')).toBe('In 6d')
+    expect(dueLabel('Day seven')).toBe(formatDate(new Date(2026, 11, 12), 'system', { month: 'short', day: 'numeric' }))
+    expect(dueLabel('Last night')).toBe('Yesterday')
+    expect(dueLabel('Old')).toBe('15d overdue')
+    // A cancelled task is never overdue.
+    expect(dueLabel('Dropped')).toBe(formatDate(new Date(2026, 10, 20), 'system', { month: 'short', day: 'numeric' }))
+    expect(screen.getByText('Dropped').parentElement!.querySelector('.md\\:hidden > span')!.className).not.toContain('text-red-400')
+  })
+
+  it('moves tasks to the new day just after local midnight while the page stays open', () => {
+    storeMock.taskState.tasks = [
+      taskFixture({ id: 'today', title: 'Due Saturday', due_date: new Date(2026, 11, 5) }),
+      taskFixture({ id: 'tomorrow', title: 'Due Sunday', due_date: new Date(2026, 11, 6) }),
+      taskFixture({ id: 'twelfth', title: 'Due next Saturday', due_date: new Date(2026, 11, 12) }),
+    ]
+    renderWithIntl(<TasksPage />)
+    expect(headings()).toEqual(['Today · 1', 'Next 7 days · 1', 'Later · 1'])
+
+    // 10:00 to 23:59:59 the same day.
+    act(() => { vi.advanceTimersByTime((14 * 3600 - 1) * 1000) })
+    expect(new Date().getHours()).toBe(23)
+    expect(headings()).toEqual(['Today · 1', 'Next 7 days · 1', 'Later · 1'])
+
+    act(() => { vi.advanceTimersByTime(2_000) })
+    expect(headings()).toEqual(['Overdue · 1', 'Today · 1', 'Next 7 days · 1'])
+    expect(titlesIn('Overdue')).toEqual(['Due Saturday'])
+    expect(dueLabel('Due Saturday')).toBe('Yesterday')
+    expect(titlesIn('Next 7 days')).toEqual(['Due next Saturday'])
+    expect(dueLabel('Due next Saturday')).toBe('In 6d')
+  })
+
+  it('keeps an open row and its unsaved draft when midnight moves it to another heading', () => {
+    storeMock.taskState.updateTask.mockReset()
+    storeMock.taskState.tasks = [
+      taskFixture({ id: 'today', title: 'Write report', description: 'Original description', due_date: new Date(2026, 11, 5) }),
+    ]
+    renderWithIntl(<TasksPage />)
+    fireEvent.click(screen.getByText('Write report'))
+    fireEvent.change(screen.getByPlaceholderText('Add a description...'), { target: { value: 'My unfinished draft' } })
+
+    act(() => { vi.advanceTimersByTime(14 * 3600 * 1000 + 1_000) })
+    expect(headings()).toEqual(['Overdue · 1'])
+    const draft = screen.getByPlaceholderText('Add a description...')
+    expect(draft).toHaveValue('My unfinished draft')
+    fireEvent.blur(draft)
+    expect(storeMock.taskState.updateTask).toHaveBeenCalledWith('today', { description: 'My unfinished draft' })
+  })
+
+  it('applies search across headings and hides headings left empty', () => {
+    storeMock.taskState.tasks = [
+      taskFixture({ id: 'a', title: 'Call plumber', due_date: new Date(2026, 11, 3) }),
+      taskFixture({ id: 'b', title: 'Call bank', due_date: new Date(2026, 11, 8) }),
+      taskFixture({ id: 'c', title: 'Water plants' }),
+    ]
+    renderWithIntl(<TasksPage />)
+    fireEvent.change(screen.getByLabelText('Search tasks'), { target: { value: 'call' } })
+    expect(headings()).toEqual(['Overdue · 1', 'Next 7 days · 1'])
+    expect(screen.queryByText('Water plants')).not.toBeInTheDocument()
+  })
+})
