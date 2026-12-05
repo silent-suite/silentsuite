@@ -62,8 +62,10 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
       .sort(comparePlanningTasks),
     [tasks, taskLists, showScheduled], // eslint-disable-line react-hooks/exhaustive-deps
   )
-  // Offer Show only if it would reveal the task: it may have been completed, deleted or its list hidden since.
-  const offerShow = !!note?.hidesTask && !showScheduled && tasks.some((task) => task.id === note.taskId && listable(task))
+  // Offer Show only while the filter is what hides the task: since the placement it may have been
+  // completed, deleted, unlabelled or its list hidden (from another device, for example).
+  const offerShow = !!note?.hidesTask && !showScheduled
+    && tasks.some((task) => task.id === note.taskId && listable(task) && hasScheduledLabel(task))
 
   // A new note offering Show takes focus so keyboard users reach it without hunting for it.
   useEffect(() => {
