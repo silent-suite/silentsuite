@@ -65,12 +65,13 @@ allprojects {
             }
         }
         // Emulator jobs resolve the same test-host dependencies concurrently on shared runners.
-        // Use Google's Maven Central mirror for this AGP configuration when running in Actions.
+        // Use Google's Maven Central mirror for the affected AGP configurations in Actions.
         if (System.getenv('GITHUB_ACTIONS') == 'true') {
             maven {
                 url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
                 content {
-                    onlyForConfigurations('_internal-unified-test-platform-android-test-plugin-host-additional-test-output')
+                    onlyForConfigurations('_internal-unified-test-platform-android-test-plugin-host-additional-test-output',
+                            '_internal-unified-test-platform-core')
                 }
             }
         }
