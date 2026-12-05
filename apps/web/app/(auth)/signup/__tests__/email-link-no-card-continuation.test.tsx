@@ -1937,5 +1937,56 @@ describe('email-link seven-day no-card continuation', () => {
         now.mockRestore()
       }
     })
+
+    it('keeps the waiting screen after a reload while the same request is unexpired, and resumes the cooldown', async () => {
+      const fetchMock = vi.fn(async () => new Response('{}', { status: 202 }))
+      const start = Date.now()
+      const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+      try {
+        await submitEmail(fetchMock)
+        now.mockReturnValue(start + 60_000)
+        cleanup()
+        render(<SignupPage />)
+        const panel = await screen.findByRole('region', { name: 'Email verification' })
+        expect(panel).toHaveTextContent('We sent a link to first@example.test.')
+        expect(screen.getByRole('button', { name: 'Resend email in 2:00' })).toBeDisabled()
+        expect(screen.queryByRole('heading', { name: 'Continue your signup safely' })).not.toBeInTheDocument()
+        expect(screen.queryByText(/Your password and email verification were not saved/)).not.toBeInTheDocument()
+        // A reload sends nothing; the original link stays the only one.
+        expect(sentRequests(fetchMock)).toHaveLength(1)
+
+        now.mockReturnValue(start + 3 * 60_000)
+        fireEvent.click(await screen.findByRole('button', { name: 'Resend email' }, { timeout: 2000 }))
+        await waitFor(() => expect(sentRequests(fetchMock)).toHaveLength(2))
+        await screen.findByRole('button', { name: 'Resend email in 3:00' })
+        // A reload after a resend names the replacement request.
+        cleanup()
+        render(<SignupPage />)
+        expect(await screen.findByRole('region', { name: 'Email verification' })).toHaveTextContent('We sent a link to first@example.test.')
+        expect(window.history.state.silentsuiteSignup.request).toBe(sentRequests(fetchMock)[1].requestId)
+        expect(sentRequests(fetchMock)).toHaveLength(2)
+      } finally {
+        now.mockRestore()
+      }
+    })
+
+    it.each([
+      ['expired', () => vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60_000)],
+      ['started setup', () => { sessionStorage.setItem(`silentsuiteSignup:${window.history.state.silentsuiteSignup.journey}`, 'setup'); return null }],
+    ] as const)('shows recovery after a reload when the waiting request is %s', async (_case, change) => {
+      const fetchMock = vi.fn(async () => new Response('{}', { status: 202 }))
+      let clock: { mockRestore: () => void } | null = null
+      try {
+        await submitEmail(fetchMock)
+        clock = change()
+        cleanup()
+        render(<SignupPage />)
+        expect(await screen.findByRole('heading', { name: 'Continue your signup safely' })).toBeInTheDocument()
+        expect(screen.queryByRole('region', { name: 'Email verification' })).not.toBeInTheDocument()
+        expect(sentRequests(fetchMock)).toHaveLength(1)
+      } finally {
+        clock?.mockRestore()
+      }
+    })
   })
 })
