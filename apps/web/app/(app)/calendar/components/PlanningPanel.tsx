@@ -8,6 +8,9 @@ import { useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
+import { usePreferencesStore } from '@/app/stores/use-preferences-store'
+import { resolveUserTimezone } from '@/app/lib/tz'
+import { PlaceTaskForm, type ArmedPlaceOptions, type PlaceOptions } from './PlaceTaskForm'
 import { formatPlanDue, hasScheduledLabel, isOpenTask, isOverdue, planBlockReason, plannableCalendars, TASK_DRAG_TYPE } from '../lib/plan-task'
 
 const PRIORITY_ORDER: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 }
@@ -39,10 +42,24 @@ interface PlanningPanelProps {
   onClose: () => void
   note: PlanNote | null
   onNoteDone: () => void
+  /** Default length of a placed task's event, in minutes. */
+  duration: number
+  /** First day of the week on screen, at local midnight. */
+  weekStart: Date
+  /** Places a task from the Place form; resolves to the outcome, or undefined when nothing was shown. */
+  onPlace: (taskId: string, start: Date, options: PlaceOptions) => Promise<'done' | 'error' | undefined>
+  onArmedOptionsChange: (options: ArmedPlaceOptions | null) => void
+}
+
+/** Where focus goes once a Place form submission settles; `index` is the task's position when submitted. */
+interface FocusAfterPlace {
+  taskId: string
+  index: number
+  kind: 'done' | 'error' | undefined
 }
 
 /** Open tasks that can be dragged onto the week grid, or armed and placed with a slot click. */
-export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm, pendingTaskIds, canPlace, onClose, note, onNoteDone }: PlanningPanelProps) {
+export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm, pendingTaskIds, canPlace, onClose, note, onNoteDone, duration, weekStart, onPlace, onArmedOptionsChange }: PlanningPanelProps) {
   const tasks = useTaskStore((s) => s.tasks)
   const taskLists = useTaskListStore((s) => s.lists)
   const calendarLists = useCalendarListStore((s) => s.calendars)
@@ -54,6 +71,11 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
   const showButtonRef = useRef<HTMLButtonElement>(null)
   const showScheduledRef = useRef<HTMLInputElement>(null)
   const rows = useRef(new Map<string, HTMLLIElement>())
+  const asideRef = useRef<HTMLElement>(null)
+  const hideButtonRef = useRef<HTMLButtonElement>(null)
+  const [focusAfterPlace, setFocusAfterPlace] = useState<FocusAfterPlace | null>(null)
+  const timeZone = resolveUserTimezone(usePreferencesStore((s) => s.defaultTimezone))
+  const placeButton = (taskId: string) => rows.current.get(taskId)?.querySelector<HTMLButtonElement>('button[data-place]:not(:disabled)')
   const listable = (task: Task) => isOpenTask(task) && (findItemCollection(taskLists, task.listId)?.visible ?? true)
 
   const visibleTasks = useMemo(
@@ -81,19 +103,49 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
     setFocusTaskId(null)
   }, [focusTaskId])
 
+  // A Place form submission removes the form, and often the row: keep keyboard focus in the list.
+  useEffect(() => {
+    if (!focusAfterPlace) return
+    setFocusAfterPlace(null)
+    const { taskId, index, kind } = focusAfterPlace
+    // Leave focus alone if the person has moved on: another Place form, or somewhere outside the sidebar.
+    const active = document.activeElement
+    if (armedTaskId || (active && active !== document.body && !asideRef.current?.contains(active))) return
+    // The note's Show button already took focus (see above).
+    if (kind === 'done' && document.activeElement === showButtonRef.current) return
+    // An error, or a task that stays listed, returns to its own Place button.
+    const own = placeButton(taskId)
+    if (own) { own.focus(); return }
+    const after = visibleTasks.slice(index)
+    const before = visibleTasks.slice(0, index).reverse()
+    for (const task of [...after, ...before]) {
+      const button = placeButton(task.id)
+      if (button) { button.focus(); return }
+    }
+    hideButtonRef.current?.focus()
+  }, [focusAfterPlace]) // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!armedTaskId) return
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') onArm(null) }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      // Leaving the form removes the focused field; return focus to the task's Place button.
+      const button = placeButton(armedTaskId)
+      const inPanel = !!asideRef.current?.contains(document.activeElement)
+      onArm(null)
+      if (inPanel) button?.focus()
+    }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [armedTaskId, onArm])
 
   return (
-    <aside id="planning-sidebar" aria-label="Tasks to plan" className="flex w-72 shrink-0 flex-col gap-3 overflow-hidden border-l border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3">
+    <aside ref={asideRef} id="planning-sidebar" aria-label="Tasks to plan" className="flex w-72 shrink-0 flex-col gap-3 overflow-hidden border-l border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3">
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-[rgb(var(--foreground))]">Tasks</h3>
           <button
+            ref={hideButtonRef}
             type="button"
             onClick={onClose}
             aria-label="Hide tasks sidebar"
@@ -148,11 +200,8 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
         <input ref={showScheduledRef} type="checkbox" checked={showScheduled} onChange={(e) => setShowScheduled(e.target.checked)} className="accent-emerald-600" />
         Show tasks labelled &ldquo;Scheduled&rdquo;
       </label>
-      {armedTaskId && (
-        <p role="status" className="text-xs text-[rgb(var(--foreground))]">Click a time slot to place the task. Press Escape to cancel.</p>
-      )}
       <ul className="-mx-1 flex-1 space-y-1 overflow-y-auto px-1">
-        {visibleTasks.map((task) => {
+        {visibleTasks.map((task, index) => {
           const reason = planBlockReason(task)
           const pending = pendingTaskIds.has(task.id)
           const armed = armedTaskId === task.id
@@ -162,14 +211,17 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
               key={task.id}
               ref={(el) => { if (el) rows.current.set(task.id, el); else rows.current.delete(task.id) }}
               tabIndex={-1}
-              draggable={usable}
-              onDragStart={(e) => {
-                e.dataTransfer.setData(TASK_DRAG_TYPE, task.id)
-                e.dataTransfer.effectAllowed = 'move'
-              }}
-              className={`rounded-md border px-2 py-1.5 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${armed ? 'border-emerald-500 bg-emerald-500/10' : 'border-[rgb(var(--border))] bg-[rgb(var(--background))]'} ${usable ? 'cursor-grab' : 'opacity-60'}`}
+              className={`rounded-md border px-2 py-1.5 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${armed ? 'border-emerald-500 bg-emerald-500/10' : 'border-[rgb(var(--border))] bg-[rgb(var(--background))]'} ${usable ? '' : 'opacity-60'}`}
             >
-              <div className="flex items-center justify-between gap-2">
+              {/* Only the header drags: a draggable ancestor would break selecting text in the Place form. */}
+              <div
+                draggable={usable}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(TASK_DRAG_TYPE, task.id)
+                  e.dataTransfer.effectAllowed = 'move'
+                }}
+                className={`flex items-center justify-between gap-2 ${usable ? 'cursor-grab' : ''}`}
+              >
                 <span className="flex min-w-0 items-baseline gap-1">
                   <span className="truncate text-[rgb(var(--foreground))]">{task.title || 'Untitled'}</span>
                   {task.due_date && (
@@ -179,6 +231,7 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
                   )}
                 </span>
                 <button
+                  data-place=""
                   type="button"
                   onClick={() => onArm(armed ? null : task.id)}
                   disabled={!usable}
@@ -190,6 +243,19 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
                 </button>
               </div>
               {reason && <p className="mt-0.5 text-xs text-[rgb(var(--muted))]">{reason}</p>}
+              {armed && canPlace && calendarId && (
+                <PlaceTaskForm
+                  calendars={calendars}
+                  defaultCalendarId={calendarId}
+                  defaultDuration={duration}
+                  weekStart={weekStart}
+                  timeZone={timeZone}
+                  onOptionsChange={onArmedOptionsChange}
+                  onAdd={(start, options) => {
+                    void onPlace(task.id, start, options).then((kind) => setFocusAfterPlace({ taskId: task.id, index, kind }))
+                  }}
+                />
+              )}
             </li>
           )
         })}

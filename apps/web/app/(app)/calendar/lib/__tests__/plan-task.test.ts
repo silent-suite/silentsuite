@@ -6,7 +6,7 @@ import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { formatPlanDue, formatPlacedSlot, planTask, SCHEDULED_LABEL } from '../plan-task'
+import { defaultPlaceSlot, formatPlanDue, formatPlacedSlot, parsePlanDuration, placeSlotStart, planTask, SCHEDULED_LABEL } from '../plan-task'
 
 const auth = vi.hoisted(() => ({ canWrite: vi.fn(() => true) }))
 vi.mock('@/app/stores/use-auth-store', () => ({ useAuthStore: { getState: () => ({ canWrite: auth.canWrite }) } }))
@@ -245,5 +245,29 @@ describe('plannableCalendars and Birthdays calendars', () => {
     useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: ['bday-1'], retiredIds: ['bday-old'] } })
     expect(plannableCalendars().map((calendar) => calendar.id)).toEqual(['cal-a', 'cal-named'])
     useBirthdayMarkerStore.setState({ snapshot: null })
+  })
+})
+
+describe('Place form values', () => {
+  const monday = new Date(2026, 10, 16)
+
+  it('starts at the next full hour today when the week on screen contains today, else 09:00 on its first day', () => {
+    expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-18T10:20:00Z'))).toEqual({ date: '2026-11-18', time: '11:00' })
+    expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-18T23:40:00Z'))).toEqual({ date: '2026-11-18', time: '23:00' })
+    expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-25T10:00:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })
+    // "Today" is the calendar's day: 23:30 UTC on Sunday Nov 22 is already Monday in Auckland.
+    expect(defaultPlaceSlot(monday, 'Pacific/Auckland', new Date('2026-11-22T23:30:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })
+  })
+
+  it('reads the date and time in the calendar time zone', () => {
+    expect(placeSlotStart('2026-11-18', '13:30', 'UTC')).toEqual(new Date('2026-11-18T13:30:00Z'))
+    expect(placeSlotStart('2026-11-18', '13:30', 'Europe/Berlin')).toEqual(new Date('2026-11-18T12:30:00Z'))
+    expect(placeSlotStart('', '13:30', 'UTC')).toBeNull()
+    expect(placeSlotStart('2026-11-18', '', 'UTC')).toBeNull()
+  })
+
+  it('accepts only whole minutes from 5 to 1440', () => {
+    expect(parsePlanDuration('45')).toBe(45)
+    for (const text of ['', ' ', '4', '1441', '7.5', 'abc']) expect(parsePlanDuration(text)).toBeNull()
   })
 })
