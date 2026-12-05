@@ -115,17 +115,79 @@ describe('Planning view', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Show tasks sidebar' }))
     const drop = (id: string) => act(() => grid.props!.onExternalDrop!(new Date('2026-11-16T09:30:00Z'), { getData: () => id } as unknown as DataTransfer))
 
+    const status = within(screen.getByRole('complementary', { name: 'Tasks to plan' })).getByRole('status')
     drop('open')
-    await waitFor(() => expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Added', variant: 'success' })]))
+    await waitFor(() => expect(status).toHaveTextContent('Added'))
 
-    useToastStore.setState({ toasts: [] })
     let finish!: (value: unknown) => void
     plan.planTask.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
     drop('open')
     await waitFor(() => expect(plan.planTask).toHaveBeenCalledTimes(2))
+    expect(status).toBeEmptyDOMElement()
     bumpAccountEpoch()
     await act(async () => { finish({ kind: 'done', message: 'Added Open task' }) })
+    expect(status).toBeEmptyDOMElement()
     expect(useToastStore.getState().toasts).toEqual([])
+  })
+
+  it('keeps the outcome in the sidebar and offers to show a task the filter now hides', async () => {
+    useExperimentalStore.setState({ planningAccounts: ['account-a'] })
+    plan.planTask.mockResolvedValue({ kind: 'done', message: 'Added Mon 09:30–10:00 to Personal. Task still open.', hidesTask: true })
+    renderWithIntl(<CalendarPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show tasks sidebar' }))
+    const panel = screen.getByRole('complementary', { name: 'Tasks to plan' })
+    act(() => grid.props!.onExternalDrop!(new Date('2026-11-16T09:30:00Z'), { getData: () => 'scheduled' } as unknown as DataTransfer))
+
+    const show = await within(panel).findByRole('button', { name: 'Show scheduled tasks' })
+    expect(within(panel).getByRole('status')).toHaveTextContent('Added Mon 09:30–10:00 to Personal. Task still open.')
+    expect(show).toHaveFocus()
+    expect(useToastStore.getState().toasts).toEqual([])
+
+    fireEvent.click(show)
+    expect(within(panel).getByRole('checkbox', { name: /Show tasks labelled/ })).toBeChecked()
+    expect(within(panel).getByRole('button', { name: 'Place Scheduled task' })).toHaveFocus()
+    expect(within(panel).queryByText(/Task still open/)).not.toBeInTheDocument()
+  })
+
+  it('clears the note on the next action, and offers no Show when nothing is hidden', async () => {
+    useExperimentalStore.setState({ planningAccounts: ['account-a'] })
+    plan.planTask.mockResolvedValue({ kind: 'done', message: 'Added Mon 09:30–10:00 to Personal. Task marked completed.', hidesTask: false })
+    renderWithIntl(<CalendarPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show tasks sidebar' }))
+    const panel = screen.getByRole('complementary', { name: 'Tasks to plan' })
+    act(() => grid.props!.onExternalDrop!(new Date('2026-11-16T09:30:00Z'), { getData: () => 'open' } as unknown as DataTransfer))
+
+    expect(await within(panel).findByText(/Task marked completed/)).toBeInTheDocument()
+    expect(within(panel).queryByRole('button', { name: 'Show scheduled tasks' })).not.toBeInTheDocument()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Place Open task' }))
+    expect(within(panel).queryByText(/Task marked completed/)).not.toBeInTheDocument()
+  })
+
+  it('falls back to a toast when the sidebar was closed while the event saved', async () => {
+    useExperimentalStore.setState({ planningAccounts: ['account-a'] })
+    let finish!: (value: unknown) => void
+    plan.planTask.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    renderWithIntl(<CalendarPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show tasks sidebar' }))
+    act(() => grid.props!.onExternalDrop!(new Date('2026-11-16T09:30:00Z'), { getData: () => 'open' } as unknown as DataTransfer))
+    await waitFor(() => expect(plan.planTask).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'Hide tasks sidebar' }))
+    await act(async () => { finish({ kind: 'done', message: 'Added', hidesTask: true }) })
+    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Added', variant: 'success' })])
+  })
+
+  it('shows each task\'s deadline in its row', async () => {
+    useExperimentalStore.setState({ planningAccounts: ['account-a'] })
+    useTaskStore.setState({ tasks: [task({ id: 'open', title: 'Open task', due_date: new Date(2026, 10, 16) })] })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 10, 16, 8))
+    try {
+      renderWithIntl(<CalendarPage />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Show tasks sidebar' }))
+      expect(within(screen.getByRole('complementary', { name: 'Tasks to plan' })).getByText('· Due today')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('remembers whether the sidebar is open, and lists but does not place tasks in month view', async () => {
