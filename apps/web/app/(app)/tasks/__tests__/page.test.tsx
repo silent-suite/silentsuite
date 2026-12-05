@@ -492,7 +492,11 @@ describe('TasksPage quick add due date', () => {
 
     fireEvent.submit(titleInput())
     await waitFor(() => expect(storeMock.taskState.createTask).toHaveBeenCalledTimes(1))
-    expect(storeMock.taskState.createTask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Renew passport', due_date: expected }))
+    expect(storeMock.taskState.createTask).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Renew passport',
+      due_date: expected,
+      due_ical: { kind: 'date', value: item === 'Today' ? '20261205' : '20261206' },
+    }))
     await waitFor(() => expect(titleInput()).toHaveValue(''))
     expect(dueButton()).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Remove due date' })).toBeNull()
@@ -521,7 +525,11 @@ describe('TasksPage quick add due date', () => {
     fireEvent.submit(field)
 
     await waitFor(() => expect(storeMock.taskState.createTask).toHaveBeenCalledTimes(1))
-    expect(storeMock.taskState.createTask).toHaveBeenCalledWith(expect.objectContaining({ title: 'Renew passport', due_date: new Date(2026, 11, 24) }))
+    expect(storeMock.taskState.createTask).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Renew passport',
+      due_date: new Date(2026, 11, 24),
+      due_ical: { kind: 'date', value: '20261224' },
+    }))
     await waitFor(() => expect(titleInput()).toHaveValue(''))
     expect(screen.queryByRole('textbox', { name: 'Due date' })).toBeNull()
     expect(dueButton()).toBeInTheDocument()
@@ -559,6 +567,17 @@ describe('TasksPage quick add due date', () => {
     fireEvent.keyDown(menu, { key: 'Escape' })
     expect(screen.queryByRole('menu')).toBeNull()
     expect(document.activeElement).toBe(dueButton())
+  })
+
+  it('the Due menu closes when focus tabs out of it, and stays open while focus moves within it', () => {
+    renderWithIntl(<TasksPage />)
+    fireEvent.click(dueButton())
+    const menu = screen.getByRole('menu', { name: 'Due date' })
+    const [today, tomorrow] = within(menu).getAllByRole('menuitem')
+    fireEvent.blur(today!, { relatedTarget: tomorrow })
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.blur(tomorrow!, { relatedTarget: screen.getByRole('button', { name: 'Add' }) })
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('the Due button is disabled when quick add is read-only', () => {

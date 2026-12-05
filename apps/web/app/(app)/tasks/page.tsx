@@ -180,6 +180,11 @@ function QuickDueControl({
     return () => document.removeEventListener('mousedown', handleClick)
   }, [open])
 
+  // A save in flight or a read-only list closes the menu, so a pick cannot land mid-save.
+  useEffect(() => {
+    if (disabled || readOnly) setOpen(false)
+  }, [disabled, readOnly])
+
   const close = () => {
     setOpen(false)
     buttonRef.current?.focus()
@@ -273,6 +278,10 @@ function QuickDueControl({
           role="menu"
           aria-label="Due date"
           onKeyDown={handleMenuKeyDown}
+          // Tab or Shift+Tab out of the menu closes it; native focus order is kept.
+          onBlur={(e) => {
+            if (!ref.current?.contains(e.relatedTarget as Node | null)) setOpen(false)
+          }}
           className="absolute right-0 top-full z-[100] mt-1 w-40 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] py-1 shadow-lg"
         >
           {[
@@ -330,7 +339,10 @@ function TaskQuickAdd() {
       setError(null)
       try {
         const due = parseDateInput(dueDate)
-        await createTask({ title: trimmed, listId: defaultListId, ...(due ? { due_date: due } : {}) })
+        // The explicit DATE identity keeps it date-only even where DST skips local midnight
+        // and the parsed Date lands at 01:00.
+        const dueFields = due ? { due_date: due, due_ical: { kind: 'date' as const, value: dueDate.replaceAll('-', '') } } : {}
+        await createTask({ title: trimmed, listId: defaultListId, ...dueFields })
         setTitle('')
         setDueDate('')
         setTypingDue(false)
@@ -355,7 +367,7 @@ function TaskQuickAdd() {
           aria-label="Add a task"
           disabled={!canWrite}
           readOnly={pending}
-          className={`flex-1 max-md:min-w-0 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent ${!canWrite ? 'opacity-50 cursor-not-allowed' : ''}`}
+          className={`flex-1 max-md:min-w-0 max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent ${!canWrite ? 'opacity-50 cursor-not-allowed' : ''}`}
           title={!canWrite ? readOnlyTitle : undefined}
         />
         <QuickDueControl
