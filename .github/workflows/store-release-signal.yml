@@ -1,0 +1,14 @@
+name: Store Release Signal
+
+# GitHub loads this definition from the release tag. Only signal completion.
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "GitHub release published"

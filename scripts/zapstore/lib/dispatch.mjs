@@ -1,13 +1,9 @@
 // Trigger admission for the Zapstore lane.
 //
-// Exactly one trigger is admitted: a `schedule` run whose definition was loaded
-// from protected main. GitHub loads scheduled workflows from the default
-// branch, so `GITHUB_SHA` is both the definition revision and the code revision
-// every job checks out. `release` events are refused because GitHub loads that
-// workflow from the tagged commit; `repository_dispatch` and `workflow_dispatch`
-// are refused because they would be a second control plane or a selected-ref
-// load. Nothing here fabricates a ref: every value comes from the run context.
+// The fallback timer and the release signal load the publisher from main.
+// The signal's tag and commit never select what the publisher runs or signs.
 
+import { requireStoreReleaseSignal } from '../../store-release-signal.mjs'
 import { requireProtectedWorkflow } from './identity.mjs'
 
 export const PROTECTED_REF = 'refs/heads/main'
@@ -21,11 +17,15 @@ export { requireProtectedWorkflow }
 
 export function admitTrigger(eventName) {
   if (eventName === 'schedule') return 'schedule'
-  throw new Error(`unsupported event ${String(eventName)}; Zapstore admits only protected-main schedule runs (no release, repository_dispatch or workflow_dispatch)`)
+  if (eventName === 'workflow_run') {
+    requireStoreReleaseSignal()
+    return eventName
+  }
+  throw new Error(`unsupported event ${String(eventName)}; Zapstore requires a protected-main timer or release signal`)
 }
 
 // Returns the protected revision the whole run is bound to.
-export function requireProtectedSchedule({ eventName, ref, workflowRef, sha, workflowSha, repository }) {
+export function requireProtectedAutomaticRun({ eventName, ref, workflowRef, sha, workflowSha, repository }) {
   admitTrigger(eventName)
   requireProtectedRef(ref)
   requireProtectedWorkflow(workflowRef, { repository })
@@ -36,7 +36,7 @@ export function requireProtectedSchedule({ eventName, ref, workflowRef, sha, wor
 
 // Manual, assessment-only rehearsal (.github/workflows/zapstore-rehearsal.yml).
 // A separate admission for a separate definition file: it is not an alternative
-// to requireProtectedSchedule, admits no schedule, and returns nothing that can
+// to requireProtectedAutomaticRun, admits no schedule, and returns nothing that can
 // activate publication. Main-only: the release identity helper refuses any
 // other GITHUB_REF, and the definition must come from protected main.
 export const REHEARSAL_WORKFLOW_PATH = '.github/workflows/zapstore-rehearsal.yml'
@@ -59,7 +59,7 @@ export function requireManualRehearsal(context) {
 // Owner-authorized manual publication
 // (.github/workflows/zapstore-manual-publish.yml). A third admission for a
 // third definition file: main-only like the rehearsals, never an alternative to
-// requireProtectedSchedule, and additionally bound to the workflow commit the
+// requireProtectedAutomaticRun, and additionally bound to the workflow commit the
 // owner named when dispatching. Activation is still decided separately.
 export const MANUAL_PUBLISH_WORKFLOW_PATH = '.github/workflows/zapstore-manual-publish.yml'
 

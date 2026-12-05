@@ -193,8 +193,32 @@ def test_paired_image_inputs_remain_digest_bound(tmp_path: Path, relative: Path)
 # ── Release authority: the controller, and only the controller ────────
 
 
+@pytest.mark.parametrize("event", ["release", "[push, release]", "{release: {types: [published]}}"])
+def test_only_store_signal_may_subscribe_to_release(tmp_path: Path, event: str) -> None:
+    root = fixture_root(tmp_path)
+    (root / ".github/workflows/other.yml").write_text(
+        f"name: Other\non: {event}\njobs:\n  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+        encoding="utf-8",
+    )
+    assert_rejected(run_checker(root), "must not subscribe to release outside the store signal")
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("permissions: {}", "permissions: {contents: read}"),
+    ("runs-on: ubuntu-24.04", "runs-on: self-hosted"),
+    ("steps:", "environment: play-production\n    steps:"),
+    ("steps:", "steps:\n      - uses: actions/checkout@v4"),
+    ("on:\n", "on:\n  workflow_dispatch:\n"),
+    ("types: [published]", "types: [published, edited]"),
+])
+def test_store_release_signal_is_fixed(tmp_path: Path, before: str, after: str) -> None:
+    root = fixture_root(tmp_path)
+    mutate(root / ".github/workflows/store-release-signal.yml", before, after)
+    assert_rejected(run_checker(root), "must be the exact credential-free release signal")
+
+
 def test_a_tag_push_trigger_anywhere_is_rejected(tmp_path: Path) -> None:
-    """The premise of the whole design: no workflow code is loaded from a tag."""
+    """A tag push cannot start a workflow."""
 
     root = fixture_root(tmp_path)
     mutate(
