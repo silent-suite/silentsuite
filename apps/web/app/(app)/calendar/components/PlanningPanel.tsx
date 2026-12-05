@@ -53,27 +53,29 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
   const [focusTaskId, setFocusTaskId] = useState<string | null>(null)
   const showButtonRef = useRef<HTMLButtonElement>(null)
   const showScheduledRef = useRef<HTMLInputElement>(null)
-  const placeButtons = useRef(new Map<string, HTMLButtonElement>())
-  const offerShow = !!note?.hidesTask && !showScheduled
+  const rows = useRef(new Map<string, HTMLLIElement>())
+  const listable = (task: Task) => isOpenTask(task) && (findItemCollection(taskLists, task.listId)?.visible ?? true)
 
   const visibleTasks = useMemo(
     () => tasks
-      .filter((task) => isOpenTask(task)
-        && (findItemCollection(taskLists, task.listId)?.visible ?? true)
-        && (showScheduled || !hasScheduledLabel(task)))
+      .filter((task) => listable(task) && (showScheduled || !hasScheduledLabel(task)))
       .sort(comparePlanningTasks),
-    [tasks, taskLists, showScheduled],
+    [tasks, taskLists, showScheduled], // eslint-disable-line react-hooks/exhaustive-deps
   )
+  // Offer Show only if it would reveal the task: it may have been completed, deleted or its list hidden since.
+  const offerShow = !!note?.hidesTask && !showScheduled && tasks.some((task) => task.id === note.taskId && listable(task))
 
   // A new note offering Show takes focus so keyboard users reach it without hunting for it.
   useEffect(() => {
-    if (note?.hidesTask) showButtonRef.current?.focus()
+    showButtonRef.current?.focus()
   }, [note])
 
-  // After Show, focus moves to the revealed task (or the filter, if its list is hidden).
+  // After Show, focus moves to the revealed task: its Place button, or the row itself where
+  // placing is unavailable (Month view); the filter if the row is gone.
   useEffect(() => {
     if (!focusTaskId) return
-    ;(placeButtons.current.get(focusTaskId) ?? showScheduledRef.current)?.focus()
+    const row = rows.current.get(focusTaskId)
+    ;(row?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? row ?? showScheduledRef.current)?.focus()
     setFocusTaskId(null)
   }, [focusTaskId])
 
@@ -156,12 +158,14 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
           return (
             <li
               key={task.id}
+              ref={(el) => { if (el) rows.current.set(task.id, el); else rows.current.delete(task.id) }}
+              tabIndex={-1}
               draggable={usable}
               onDragStart={(e) => {
                 e.dataTransfer.setData(TASK_DRAG_TYPE, task.id)
                 e.dataTransfer.effectAllowed = 'move'
               }}
-              className={`rounded-md border px-2 py-1.5 text-sm ${armed ? 'border-emerald-500 bg-emerald-500/10' : 'border-[rgb(var(--border))] bg-[rgb(var(--background))]'} ${usable ? 'cursor-grab' : 'opacity-60'}`}
+              className={`rounded-md border px-2 py-1.5 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${armed ? 'border-emerald-500 bg-emerald-500/10' : 'border-[rgb(var(--border))] bg-[rgb(var(--background))]'} ${usable ? 'cursor-grab' : 'opacity-60'}`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="flex min-w-0 items-baseline gap-1">
@@ -173,7 +177,6 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
                   )}
                 </span>
                 <button
-                  ref={(el) => { if (el) placeButtons.current.set(task.id, el); else placeButtons.current.delete(task.id) }}
                   type="button"
                   onClick={() => onArm(armed ? null : task.id)}
                   disabled={!usable}

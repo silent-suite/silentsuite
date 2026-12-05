@@ -65,14 +65,14 @@ describe('planTask', () => {
   it('marks the task completed when that is the chosen disposition', async () => {
     const result = await planTask('task-1', START, 'cal-a', 'complete')
     expect(updateTask).toHaveBeenCalledExactlyOnceWith('task-1', { completed: true, status: 'completed', percent_complete: 100 })
-    expect(result).toEqual({ kind: 'done', message: 'Added Mon 09:00–09:30 to Personal. Task marked completed.', hidesTask: false })
+    expect(result).toEqual({ kind: 'done', title: 'Write report', message: 'Added Mon 09:00–09:30 to Personal. Task marked completed.', hidesTask: false })
   })
 
   it('says where a labelled task went, with its deadline, and that the filter now hides it', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 10, 16, 8))
     try {
-      expect(await planTask('task-1', START, 'cal-a', 'label')).toEqual({ kind: 'done', message: 'Added Mon 09:00–09:30 to Personal. Task still open.', hidesTask: true })
+      expect(await planTask('task-1', START, 'cal-a', 'label')).toEqual({ kind: 'done', title: 'Write report', message: 'Added Mon 09:00–09:30 to Personal. Task still open.', hidesTask: true })
       useTaskStore.setState({ tasks: [task({ due_date: new Date(2026, 10, 20) })] })
       expect(await planTask('task-1', START, 'cal-a', 'label')).toMatchObject({ message: 'Added Mon 09:00–09:30 to Personal. Task still open, due Fri.' })
     } finally {

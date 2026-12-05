@@ -172,8 +172,79 @@ describe('Planning view', () => {
     act(() => grid.props!.onExternalDrop!(new Date('2026-11-16T09:30:00Z'), { getData: () => 'open' } as unknown as DataTransfer))
     await waitFor(() => expect(plan.planTask).toHaveBeenCalled())
     fireEvent.click(screen.getByRole('button', { name: 'Hide tasks sidebar' }))
-    await act(async () => { finish({ kind: 'done', message: 'Added', hidesTask: true }) })
-    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Added', variant: 'success' })])
+    await act(async () => { finish({ kind: 'done', title: 'Open task', message: 'Added', hidesTask: true }) })
+    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Open task: Added', variant: 'success' })])
+  })
+
+  it('falls back to a toast when Calendar was left while the event saved', async () => {
+    useExperimentalStore.setState({ planningAccounts: ['account-a'] })
+    let finish!: (value: unknown) => void
+    plan.planTask.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    const view = renderWithIntl(<CalendarPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show tasks sidebar' }))
+    act(() => grid.props!.onExternalDrop!(new Date('2026-11-16T09:30:00Z'), { getData: () => 'open' } as unknown as DataTransfer))
+    await waitFor(() => expect(plan.planTask).toHaveBeenCalled())
+    view.unmount()
+    await act(async () => { finish({ kind: 'done', title: 'Open task', message: 'Added' }) })
+    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Open task: Added', variant: 'success' })])
+  })
+
+  it('keeps the newest placement in the note; an older one that finishes later becomes a toast', async () => {
+    useExperimentalStore.setState({ planningAccounts: ['account-a'] })
+    const finish: Record<string, (value: unknown) => void> = {}
+    plan.planTask.mockImplementation((id: string) => new Promise((resolve) => { finish[id] = resolve }))
+    useTaskStore.setState({ tasks: [task({ id: 'open', title: 'Open task' }), task({ id: 'other', title: 'Other task' })] })
+    renderWithIntl(<CalendarPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show tasks sidebar' }))
+    const panel = screen.getByRole('complementary', { name: 'Tasks to plan' })
+    const drop = (id: string) => act(() => grid.props!.onExternalDrop!(new Date('2026-11-16T09:30:00Z'), { getData: () => id } as unknown as DataTransfer))
+    drop('open')
+    drop('other')
+    await waitFor(() => expect(plan.planTask).toHaveBeenCalledTimes(2))
+    await act(async () => { finish.other!({ kind: 'done', title: 'Other task', message: 'Added B.', hidesTask: true }) })
+    const show = within(panel).getByRole('button', { name: 'Show scheduled tasks' })
+    expect(show).toHaveFocus()
+    await act(async () => { finish.open!({ kind: 'done', title: 'Open task', message: 'Added A.', hidesTask: true }) })
+    expect(within(panel).getByRole('status')).toHaveTextContent('Added B.')
+    expect(show).toHaveFocus()
+    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Open task: Added A.' })])
+
+    // Arming another task while a save is pending also sends that result to a toast.
+    useToastStore.setState({ toasts: [] })
+    drop('open')
+    await waitFor(() => expect(plan.planTask).toHaveBeenCalledTimes(3))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Place Other task' }))
+    await act(async () => { finish.open!({ kind: 'done', title: 'Open task', message: 'Added A again.', hidesTask: true }) })
+    // The first status region is the note; the second is the armed hint.
+    expect(within(panel).getAllByRole('status')[0]).toBeEmptyDOMElement()
+    expect(within(panel).getByRole('button', { name: 'Cancel placing Other task' })).toBeInTheDocument()
+    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Open task: Added A again.' })])
+  })
+
+  it('focuses the revealed row in Month view, where it cannot be placed', async () => {
+    useExperimentalStore.setState({ planningAccounts: ['account-a'] })
+    plan.planTask.mockResolvedValue({ kind: 'done', title: 'Scheduled task', message: 'Added.', hidesTask: true })
+    renderWithIntl(<CalendarPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show tasks sidebar' }))
+    const panel = screen.getByRole('complementary', { name: 'Tasks to plan' })
+    act(() => grid.props!.onExternalDrop!(new Date('2026-11-16T09:30:00Z'), { getData: () => 'scheduled' } as unknown as DataTransfer))
+    const show = await within(panel).findByRole('button', { name: 'Show scheduled tasks' })
+    act(() => useCalendarStore.setState({ currentView: 'month' }))
+    fireEvent.click(show)
+    expect(within(panel).getByText('Scheduled task').closest('li')).toHaveFocus()
+  })
+
+  it('stops offering Show once the task can no longer be revealed', async () => {
+    useExperimentalStore.setState({ planningAccounts: ['account-a'] })
+    plan.planTask.mockResolvedValue({ kind: 'done', title: 'Scheduled task', message: 'Added.', hidesTask: true })
+    renderWithIntl(<CalendarPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show tasks sidebar' }))
+    const panel = screen.getByRole('complementary', { name: 'Tasks to plan' })
+    act(() => grid.props!.onExternalDrop!(new Date('2026-11-16T09:30:00Z'), { getData: () => 'scheduled' } as unknown as DataTransfer))
+    await within(panel).findByRole('button', { name: 'Show scheduled tasks' })
+    act(() => useTaskStore.setState((s) => ({ tasks: s.tasks.map((t) => (t.id === 'scheduled' ? { ...t, completed: true, status: 'completed' as const } : t)) })))
+    expect(within(panel).queryByRole('button', { name: 'Show scheduled tasks' })).not.toBeInTheDocument()
+    expect(within(panel).getByRole('status')).toHaveTextContent('Added.')
   })
 
   it('shows each task\'s deadline in its row', async () => {

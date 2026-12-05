@@ -49,7 +49,7 @@ export function plannableCalendars() {
 
 export type PlanTaskResult =
   /** `hidesTask`: the task got the Scheduled label, so the default Planning filter now hides it. */
-  | { kind: 'done'; message: string; hidesTask?: boolean }
+  | { kind: 'done'; message: string; title: string; hidesTask?: boolean }
   | { kind: 'error'; message: string }
 
 const WEEKDAY: Intl.DateTimeFormatOptions = { weekday: 'short' }
@@ -156,7 +156,7 @@ export async function planTask(
     // An acknowledged create carries the server item id; a create held in the offline queue keeps
     // its temporary id, which is also its UID. Only an acknowledged event may change the task.
     if (created.id === created.uid) {
-      return { kind: 'done', message: `${added} Queued to sync; the task was left unchanged.` }
+      return { kind: 'done', title: task.title, message: `${added} Queued to sync; the task was left unchanged.` }
     }
     if (!isCurrentAccountEpoch(epoch)) return { kind: 'error', message: 'The account changed; the task was not changed.' }
     // Re-check: the task or its list may have changed while the event was saving.
@@ -165,7 +165,7 @@ export async function planTask(
     // Labelling and completing act on the current task, so newer labels survive. Deleting would
     // lose anything edited since the event was copied, so it needs the task exactly as copied.
     if (!current || planBlockReason(current) || !useAuthStore.getState().canWrite() || (disposition === 'delete' && !unchanged)) {
-      return { kind: 'done', message: `${added} The task was not changed because it was edited meanwhile.` }
+      return { kind: 'done', title: task.title, message: `${added} The task was not changed because it was edited meanwhile.` }
     }
     let outcome: TaskSyncOutcome
     try {
@@ -177,7 +177,7 @@ export async function planTask(
       return { kind: 'error', message: `Added \u201c${task.title}\u201d to the calendar, but the task could not be updated.` }
     }
     const pendingSync = outcome === 'queued' ? ' The task change will sync when you are back online.' : ''
-    return { kind: 'done', message: `${added} ${dispositionDone(current, disposition)}${pendingSync}`, hidesTask: disposition === 'label' }
+    return { kind: 'done', title: task.title, message: `${added} ${dispositionDone(current, disposition)}${pendingSync}`, hidesTask: disposition === 'label' }
   } finally {
     inFlight.delete(taskId)
   }

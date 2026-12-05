@@ -204,14 +204,19 @@ function CalendarPageBody() {
   // The last placement's outcome, shown in the sidebar until the next planning action.
   const [planNote, setPlanNote] = useState<PlanNote | null>(null)
   const showPlanning = planningEnabled && planningOpen && canWrite
+  // A placement's result goes to the sidebar only while the sidebar is shown and nothing newer
+  // happened there; otherwise (another placement, a new Place, closing it, leaving Calendar) it is a toast.
   const showPlanningRef = useRef(showPlanning)
+  const planActionRef = useRef(0)
   useEffect(() => { showPlanningRef.current = showPlanning }, [showPlanning])
+  useEffect(() => () => { showPlanningRef.current = false }, [])
   // Tasks land in a time slot, so placing works only in the week view; the sidebar stays open in month view.
   const canPlace = showPlanning && currentView === 'week'
   const setPlanningOpen = useCallback((open: boolean) => {
     setPlanningOpenState(open)
     setArmedTaskId(null)
     setPlanNote(null)
+    planActionRef.current += 1
     try { localStorage.setItem(PLANNING_SIDEBAR_KEY, open ? '1' : '0') } catch { /* this browser only; not saving is harmless */ }
   }, [])
   const effectivePlanCalendarId = useMemo(() => {
@@ -225,6 +230,7 @@ function CalendarPageBody() {
     if (!effectivePlanCalendarId) return
     setArmedTaskId(null)
     setPlanNote(null)
+    const action = ++planActionRef.current
     setPendingTaskIds((ids) => new Set(ids).add(taskId))
     const epoch = getAccountEpoch()
     try {
@@ -232,9 +238,8 @@ function CalendarPageBody() {
       // Results describe this account's data: never show them after a sign-out or account switch.
       if (!isCurrentAccountEpoch(epoch)) return
       if (result.kind === 'error') showErrorToast(result.message)
-      // The sidebar may have been closed while the event saved; the note would never be seen.
-      else if (showPlanningRef.current) setPlanNote({ taskId, message: result.message, hidesTask: !!result.hidesTask })
-      else showSuccessToast(result.message)
+      else if (showPlanningRef.current && planActionRef.current === action) setPlanNote({ taskId, message: result.message, hidesTask: !!result.hidesTask })
+      else showSuccessToast(`${result.title || 'Untitled'}: ${result.message}`)
     } finally {
       setPendingTaskIds((ids) => {
         const next = new Set(ids)
@@ -244,7 +249,10 @@ function CalendarPageBody() {
     }
   }, [effectivePlanCalendarId, planningDisposition, planningDuration])
   const armTask = useCallback((taskId: string | null) => {
-    if (taskId) setPlanNote(null)
+    if (taskId) {
+      setPlanNote(null)
+      planActionRef.current += 1
+    }
     setArmedTaskId(taskId)
   }, [])
 
