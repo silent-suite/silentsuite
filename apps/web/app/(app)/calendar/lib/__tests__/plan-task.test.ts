@@ -256,6 +256,11 @@ describe('Place form values', () => {
     expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-18T23:40:00Z'))).toEqual({ date: '2026-11-19', time: '00:00' })
     expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-22T23:40:00Z'))).toEqual({ date: '2026-11-23', time: '00:00' })
     expect(defaultPlaceSlot(monday, 'Asia/Kolkata', new Date('2026-11-18T10:20:00Z'))).toEqual({ date: '2026-11-18', time: '16:00' })
+    // Daylight-saving gaps: the suggestion is a time that exists, so it is also what Add saves.
+    const santiago = defaultPlaceSlot(new Date(2026, 7, 31), 'America/Santiago', new Date('2026-09-06T03:35:00Z')) // Sat 23:35; midnight is skipped
+    expect(santiago).toEqual({ date: '2026-09-06', time: '01:00' })
+    expect(placeSlotStart(santiago.date, santiago.time, 'America/Santiago')).toEqual(new Date('2026-09-06T04:00:00Z'))
+    expect(defaultPlaceSlot(new Date(2026, 2, 2), 'America/New_York', new Date('2026-03-08T06:30:00Z'))).toEqual({ date: '2026-03-08', time: '03:00' }) // 01:30; 02:00 is skipped
     expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-25T10:00:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })
     // "Today" is the calendar's day: 23:30 UTC on Sunday Nov 22 is already Monday in Auckland.
     expect(defaultPlaceSlot(monday, 'Pacific/Auckland', new Date('2026-11-22T23:30:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })

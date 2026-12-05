@@ -2,7 +2,7 @@ import type { Task } from '@silentsuite/core'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { canWriteCollection, findItemCollection } from '@/app/lib/collection-access'
 import { selectManagedBirthdayCalendarIds, useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
-import { formatDateForInputInZone, instantFromWallClock, partsInZone, resolveUserTimezone } from '@/app/lib/tz'
+import { formatDateForInputInZone, formatTimeForInputInZone, instantFromWallClock, partsInZone, resolveUserTimezone } from '@/app/lib/tz'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { CalendarSaveError, useCalendarStore } from '@/app/stores/use-calendar-store'
@@ -102,10 +102,11 @@ export function defaultPlaceSlot(weekStart: Date, timeZone: string, now: Date = 
   })
   const today = formatDateForInputInZone(now, timeZone)
   if (!days.includes(today)) return { date: days[0], time: '09:00' }
-  // After 23:00 the next full hour is midnight, on the next day.
+  // One hour after the start of the current local hour, as an instant: after 23:00 that is the next
+  // day, and across a daylight-saving gap it is the first time that exists (01:00 or 03:00).
   const p = partsInZone(now, timeZone)
-  const next = new Date(Date.UTC(p.year, p.month - 1, p.day, p.hour + 1))
-  return { date: next.toISOString().slice(0, 10), time: `${pad(next.getUTCHours())}:00` }
+  const next = new Date(now.getTime() - (p.minute * 60 + p.second) * 1000 - now.getMilliseconds() + 3_600_000)
+  return { date: formatDateForInputInZone(next, timeZone), time: formatTimeForInputInZone(next, timeZone) }
 }
 
 /** The instant a date and time typed into the Place form mean in the calendar's time zone, or null if incomplete. */
