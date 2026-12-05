@@ -932,31 +932,26 @@ def test_dashboard_account_login_rejects_invalid_json():
     assert json.loads(response_body)["error"] == "Invalid JSON"
 
 
-def test_dashboard_dav_password_rotation_requires_csrf_and_returns_no_store(monkeypatch):
-    from silentsuite_bridge import accounts
-
-    updates = []
-
-    def rotate(username):
-        updates.append(username)
-        return "new-dav-password"
-
-    monkeypatch.setattr(accounts, "rotate_dav_password", rotate)
+def test_dashboard_cannot_reset_dav_password(tmp_path, monkeypatch):
+    # Any loopback caller can reach the dashboard, so reset is CLI-only.
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    creds = Credentials()
+    creds.set_etebase("alice@example.com", "alice-session", "https://server.test")
+    creds.set_dav_password("alice@example.com", "salt", "verifier")
+    creds.save()
+    before = Credentials().content["users"]["alice@example.com"]
     web = Web.__new__(Web)
-    path = "/.web/api/accounts/dav-password"
     body = json.dumps({"username": "alice@example.com"}).encode()
 
-    denied, _, _ = web.post(_post_environ(body=body), "", path, None)
-    assert denied == 403
-    assert updates == []
-
-    status, headers, response = web.post(
-        _post_environ(body=body, csrf_token=_dashboard_csrf_token), "", path, None,
+    status, _, response = web.post(
+        _post_environ(body=body, csrf_token=_dashboard_csrf_token),
+        "",
+        "/.web/api/accounts/dav-password",
+        None,
     )
-    assert status == 200
-    assert headers["Cache-Control"] == "no-store"
-    assert json.loads(response) == {"davPassword": "new-dav-password"}
-    assert updates == ["alice@example.com"]
+
+    assert (status, response) == (404, b"Not found")
+    assert Credentials().content["users"]["alice@example.com"] == before
 
 
 @pytest.mark.parametrize("payload", [{"email": "", "password": "secret"}, {"email": "alice@example.com"}])

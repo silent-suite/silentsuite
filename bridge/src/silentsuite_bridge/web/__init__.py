@@ -758,25 +758,6 @@ def _handle_account_login(environ):
     return _json_response(200, response)
 
 
-def _handle_dav_password_rotation(environ):
-    from ..accounts import rotate_dav_password
-
-    data, error_response = _read_json_body(environ)
-    if error_response:
-        return error_response
-    username = data.get("username") if isinstance(data, dict) else None
-    if not isinstance(username, str) or not username.strip():
-        return _json_response(400, {"error": "Account username is required"})
-    try:
-        password = rotate_dav_password(username)
-    except OSError:
-        logger.warning("Could not save the new DAV password")
-        return _json_response(500, {"error": "Could not save the new DAV password"})
-    if password is None:
-        return _json_response(404, {"error": "Account is not configured"})
-    return _json_response(200, {"davPassword": password})
-
-
 def log_sync_event(event_type, message):
     """Add an entry to the sync log."""
     _sync_log.appendleft({
@@ -1364,20 +1345,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     .then(handleJsonResponse)
                     .then(function(data) {
                         setAccountStatus(data.message || 'Account updated.', false);
-                        if (data.davPassword) {
-                            showDavPassword(data.davPassword);
-                        } else {
-                            setTimeout(function() { location.reload(); }, 900);
-                        }
+                        setTimeout(function() { location.reload(); }, 900);
                     })
                     .catch(function(error) {
                         setAccountStatus(error.message || 'Account update failed.', true);
                         button.disabled = false;
                     });
-            }
-            function changeDavPassword(button) {
-                accountAction('/.web/api/accounts/dav-password', button,
-                    'Generate a DAV password for {account}? Update all calendar and contacts apps using this account.');
             }
             function logoutAccount(button) {
                 accountAction(
@@ -1961,7 +1934,6 @@ def _render_dashboard():
         for index, user in enumerate(users):
             dedicated_dav_password = creds.has_dedicated_dav_password(user)
             dav_password_label = "your Bridge DAV password" if dedicated_dav_password else "your current DAV password"
-            dav_password_action = "Reset DAV password" if dedicated_dav_password else "Generate DAV password"
             # url_id is assigned for EVERY account before any branch so the
             # successful-bind branch (which uses it in the copy button) cannot
             # raise UnboundLocalError when base_url is not None.
@@ -2069,9 +2041,11 @@ def _render_dashboard():
                 f'{fingerprint_html}'
                 f'{dav_url_html}'
                 f'{ssl_note}'
+                # DAV password reset stays on the command line: the dashboard admits any
+                # loopback connection, which does not prove which OS user is calling.
+                '<div class="fingerprint-help">To get a new DAV password, run '
+                f'<code>silentsuite-bridge --reset-dav-password {account_attr}</code> in a terminal.</div>'
                 '<div class="account-actions">'
-                f'<button class="account-action-btn" data-account="{account_attr}" '
-                f'onclick="changeDavPassword(this)">{dav_password_action}</button>'
                 f'{clear_history}'
                 f'<button class="account-action-btn" data-account="{account_attr}" '
                 'onclick="logoutAccount(this)">Log out locally</button>'
@@ -2973,11 +2947,6 @@ class Web(BaseWeb):
             if not _has_valid_csrf(environ):
                 return _csrf_error()
             return _handle_account_login(environ)
-
-        if path == "/.web/api/accounts/dav-password":
-            if not _has_valid_csrf(environ):
-                return _csrf_error()
-            return _handle_dav_password_rotation(environ)
 
         # Local account actions
         if path == "/.web/api/accounts/logout":
