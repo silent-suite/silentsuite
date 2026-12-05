@@ -22,7 +22,7 @@ silentsuite-bridge --remove-account user@example.com
 - `--remove-account <email>` also clears the account's ordinary Bridge cache. Disconnect each connected calendar before removing the account.
 - DAV URLs are namespaced per account: `http://localhost:37358/user@example.com/`.
 
-The dashboard exposes the same account-management flow without terminal commands:
+The dashboard covers sign-in, log out and account removal without terminal commands:
 
 - **Add / Re-authenticate Account** shows the dashboard sign-in form and starts that account's sync thread after login succeeds.
 - New accounts get a generated DAV password during sign-in. Save it when displayed and use it in each calendar or contacts app. Re-authentication keeps a previously generated DAV password. To replace it, run `--reset-dav-password <email>` in a terminal; the dashboard does not offer this because any local program can reach it.

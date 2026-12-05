@@ -98,7 +98,7 @@ def manual_login():
     if result.dav_password is not None and sys.stdout.isatty():
         _display_dav_password(result.dav_password)
     elif result.dav_password is not None:
-        print("Run --reset-dav-password ACCOUNT in a terminal to get a DAV password.")
+        print("To get a DAV password, start Bridge in a terminal with --reset-dav-password ACCOUNT.")
     else:
         print("Use your existing DAV password in your calendar and contacts apps.")
     print()

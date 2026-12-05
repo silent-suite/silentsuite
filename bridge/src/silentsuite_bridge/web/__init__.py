@@ -2043,8 +2043,9 @@ def _render_dashboard():
                 f'{ssl_note}'
                 # DAV password reset stays on the command line: the dashboard admits any
                 # loopback connection, which does not prove which OS user is calling.
-                '<div class="fingerprint-help">To get a new DAV password, run '
-                f'<code>silentsuite-bridge --reset-dav-password {account_attr}</code> in a terminal.</div>'
+                # The text names no stored account, so nothing from it ends up in a pasted command.
+                '<div class="fingerprint-help">To get a new DAV password, start Bridge in a terminal '
+                'with <code>--reset-dav-password</code> followed by this account\'s email.</div>'
                 '<div class="account-actions">'
                 f'{clear_history}'
                 f'<button class="account-action-btn" data-account="{account_attr}" '
