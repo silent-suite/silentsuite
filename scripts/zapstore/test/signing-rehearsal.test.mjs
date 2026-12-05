@@ -15,7 +15,7 @@ import { bytesToHex, conversationKey, decrypt, encrypt, hexToBytes } from '../li
 import { BunkerConversation, KIND_NOSTR_CONNECT, MAX_UPLOAD_AUTH_LIFETIME_SECONDS, READ_ONLY_METHODS, requireUploadAuthTemplate, UPLOAD_AUTH_METHODS } from '../lib/nip46.mjs'
 import { rehearseUploadAuthorization, unpreimageableHash, uploadAuthTemplate } from '../lib/upload-auth.mjs'
 import { runSigningRehearsal, verifySignedReleaseSet } from '../lib/signing-rehearsal.mjs'
-import { requireManualRehearsal, requireManualSigningRehearsal, requireProtectedSchedule, SIGNING_REHEARSAL_WORKFLOW_PATH } from '../lib/dispatch.mjs'
+import { requireManualRehearsal, requireManualSigningRehearsal, requireProtectedAutomaticRun, SIGNING_REHEARSAL_WORKFLOW_PATH } from '../lib/dispatch.mjs'
 import { eventId, verifyEvent } from '../lib/nostr.mjs'
 import { zspArgs, zspEnv } from '../lib/zsp.mjs'
 
@@ -46,6 +46,7 @@ test('signing rehearsal admission: only a main workflow_dispatch of its own file
   const base = { eventName: 'workflow_dispatch', ref: 'refs/heads/main', workflowRef: `${repository}/${SIGNING_REHEARSAL_WORKFLOW_PATH}@refs/heads/main`, sha, workflowSha: sha, repository }
   assert.deepEqual(requireManualSigningRehearsal(base), { revision: sha })
   const refusals = [
+    [{ eventName: 'workflow_run' }, /is not workflow_dispatch/],
     [{ eventName: 'schedule' }, /is not workflow_dispatch/],
     [{ eventName: 'repository_dispatch' }, /is not workflow_dispatch/],
     [{ ref: 'refs/heads/feat' }, /is not refs\/heads\/main/],
@@ -58,7 +59,7 @@ test('signing rehearsal admission: only a main workflow_dispatch of its own file
   ]
   for (const [override, pattern] of refusals) assert.throws(() => requireManualSigningRehearsal({ ...base, ...override }), pattern, JSON.stringify(override))
   assert.throws(() => requireManualRehearsal(base), /GITHUB_WORKFLOW_REF/, 'the assessment rehearsal refuses the signing file')
-  assert.throws(() => requireProtectedSchedule({ ...base, eventName: 'schedule' }), /zapstore-publish\.yml/, 'the scheduled admission refuses the signing file')
+  assert.throws(() => requireProtectedAutomaticRun({ ...base, eventName: 'schedule' }), /zapstore-publish\.yml/, 'the scheduled admission refuses the signing file')
 })
 
 function run(command, extraArgs = [], env = {}) {
