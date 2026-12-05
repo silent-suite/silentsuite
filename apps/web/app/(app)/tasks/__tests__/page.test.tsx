@@ -8,6 +8,7 @@ import type { Task } from '@silentsuite/core'
 import type { TaskList } from '@/app/stores/use-task-list-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { formatDate } from '@/app/lib/date'
+import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 
 // Mobile reachability smoke test for the Tasks page (epic #295). jsdom does not
 // evaluate CSS media queries, so these assert that the primary create action and
@@ -57,6 +58,11 @@ vi.mock('@/app/stores/use-sync-store', () => ({
 
 vi.mock('@/app/stores/use-auth-store', () => ({
   useAuthStore: (selector: (state: typeof storeMock.authState) => unknown) => selector(storeMock.authState),
+}))
+
+const preferencesSync = vi.hoisted(() => ({ pushNow: vi.fn(async () => true) }))
+vi.mock('@/app/stores/use-preferences-sync-store', () => ({
+  usePreferencesSyncStore: { getState: () => preferencesSync },
 }))
 
 vi.mock('@/app/components/PullToRefresh', () => ({
@@ -846,6 +852,8 @@ describe('TasksPage due date on completed tasks', () => {
       taskFixture({ id: 'done', title: 'Done task', due_date: due, completed: true, status: 'completed', percent_complete: 100 }),
       taskFixture({ id: 'open', title: 'Open task', due_date: due }),
     ]
+    usePreferencesStore.setState({ tasksCompletedExpanded: true })
+    onTestFinished(() => usePreferencesStore.setState({ tasksCompletedExpanded: false }))
     renderWithIntl(<TasksPage />)
 
     const doneBadges = dueBadges('Done task')
@@ -1102,7 +1110,7 @@ describe('TasksPage tasks in a list shared read-only', () => {
 
 // Open tasks sit under Overdue, Today, Next 7 days (today plus the next six local dates),
 // Later and No date, by the browser's local day; completed and cancelled tasks sit under their
-// own last heading. The fake clock pins "today" to Sat 5 Dec 2026, 10:00 local time.
+// own collapsible headings at the end. The fake clock pins "today" to Sat 5 Dec 2026, 10:00 local time.
 describe('TasksPage due-date headings', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
@@ -1111,6 +1119,7 @@ describe('TasksPage due-date headings', () => {
     useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
     storeMock.authState.canWrite.mockReturnValue(true)
     visibleLists()
+    usePreferencesStore.setState(usePreferencesStore.getInitialState(), true)
   })
 
   function headings(): string[] {
@@ -1146,17 +1155,19 @@ describe('TasksPage due-date headings', () => {
       taskFixture({ id: 'cancelled', title: 'Dropped', due_date: new Date(2026, 10, 20), status: 'cancelled' }),
       taskFixture({ id: 'hidden', title: 'Hidden list', due_date: new Date(2026, 11, 5), listId: 'secret' }),
     ]
+    usePreferencesStore.setState({ tasksCompletedExpanded: true, tasksCancelledExpanded: true })
     renderWithIntl(<TasksPage />)
 
     expect(headings()).toEqual([
-      'Overdue · 2', 'Today · 2', 'Next 7 days · 2', 'Later · 1', 'No date · 1', 'Completed or cancelled · 2',
+      'Overdue · 2', 'Today · 2', 'Next 7 days · 2', 'Later · 1', 'No date · 1', 'Completed · 1', 'Cancelled · 1',
     ])
     expect(titlesIn('Overdue')).toEqual(['Old', 'Last night'])
     expect(titlesIn('Today')).toEqual(['Date-only today', 'Tonight'])
     expect(titlesIn('Next 7 days')).toEqual(['Day one', 'Day six'])
     expect(titlesIn('Later')).toEqual(['Day seven'])
     expect(titlesIn('No date')).toEqual(['Someday'])
-    expect(titlesIn('Completed or cancelled')).toEqual(['Dropped', 'Done'])
+    expect(titlesIn('Completed')).toEqual(['Done'])
+    expect(titlesIn('Cancelled')).toEqual(['Dropped'])
     expect(screen.queryByText('Hidden list')).not.toBeInTheDocument()
 
     // Labels agree with the headings: "In Nd" ends at day six, day seven is a plain date.
@@ -1219,5 +1230,101 @@ describe('TasksPage due-date headings', () => {
     fireEvent.change(screen.getByLabelText('Search tasks'), { target: { value: 'call' } })
     expect(headings()).toEqual(['Overdue · 1', 'Next 7 days · 1'])
     expect(screen.queryByText('Water plants')).not.toBeInTheDocument()
+  })
+})
+
+// #1558: completed and cancelled tasks sit under their own headings after the open work,
+// collapsed until opened. Which ones are open is a synced preference.
+describe('TasksPage Completed and Cancelled sections', () => {
+  beforeEach(() => {
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    usePreferencesStore.setState(usePreferencesStore.getInitialState(), true)
+    preferencesSync.pushNow.mockClear()
+    storeMock.authState.canWrite.mockReturnValue(true)
+    visibleLists()
+    storeMock.taskState.tasks = [
+      taskFixture({ id: 'open', title: 'Call the plumber' }),
+      taskFixture({ id: 'doing', title: 'Renew passport', status: 'in-process', percent_complete: 40 }),
+      taskFixture({ id: 'done', title: 'Pay the invoice', completed: true, status: 'completed', percent_complete: 100 }),
+      taskFixture({ id: 'dropped', title: 'Book the venue', status: 'cancelled' }),
+    ]
+  })
+
+  it('shows open work and collapsed Completed and Cancelled headings on the first visit', () => {
+    renderWithIntl(<TasksPage />)
+
+    expect(screen.getByText('Call the plumber')).toBeInTheDocument()
+    expect(screen.getByText('Renew passport')).toBeInTheDocument()
+    expect(screen.queryByText('Pay the invoice')).not.toBeInTheDocument()
+    expect(screen.queryByText('Book the venue')).not.toBeInTheDocument()
+    const completed = screen.getByRole('button', { name: 'Completed · 1' })
+    expect(completed).toHaveAttribute('aria-expanded', 'false')
+    expect(completed.closest('h3')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Cancelled · 1' })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('opens each section on its own, remembers it and saves it for other devices once', () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    renderWithIntl(<TasksPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Completed · 1' }))
+    expect(screen.getByRole('button', { name: 'Completed · 1' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Pay the invoice')).toBeInTheDocument()
+    expect(screen.queryByText('Book the venue')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelled · 1' }))
+    expect(screen.getByText('Book the venue')).toBeInTheDocument()
+    expect(usePreferencesStore.getState()).toMatchObject({ tasksCompletedExpanded: true, tasksCancelledExpanded: true })
+
+    // Quick toggles go out as one save, a second after the last one.
+    expect(preferencesSync.pushNow).not.toHaveBeenCalled()
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(preferencesSync.pushNow).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Completed · 1' }))
+    expect(screen.queryByText('Pay the invoice')).not.toBeInTheDocument()
+    expect(usePreferencesStore.getState().tasksCompletedExpanded).toBe(false)
+  })
+
+  it('opens a section that another device opened', () => {
+    usePreferencesStore.setState({ tasksCancelledExpanded: true })
+    renderWithIntl(<TasksPage />)
+
+    expect(screen.getByText('Book the venue')).toBeInTheDocument()
+    expect(screen.queryByText('Pay the invoice')).not.toBeInTheDocument()
+  })
+
+  it('moves a task between open work and Completed when its status changes', () => {
+    const view = renderWithIntl(<TasksPage />)
+    storeMock.taskState.tasks = storeMock.taskState.tasks.map((task) =>
+      task.id === 'open' ? { ...task, completed: true, status: 'completed', percent_complete: 100 } : task,
+    )
+    view.rerender(<TasksPage />)
+    expect(screen.queryByText('Call the plumber')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Completed · 2' })).toBeInTheDocument()
+
+    storeMock.taskState.tasks = storeMock.taskState.tasks.map((task) =>
+      task.id === 'done' ? { ...task, completed: false, status: 'needs-action', percent_complete: 0 } : task,
+    )
+    view.rerender(<TasksPage />)
+    expect(screen.getByText('Pay the invoice')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Completed · 1' })).toBeInTheDocument()
+  })
+
+  it('counts search matches per section, keeps the search text and leaves out an empty section', () => {
+    renderWithIntl(<TasksPage />)
+    const search = screen.getByRole('searchbox', { name: 'Search tasks' })
+
+    fireEvent.change(search, { target: { value: 'invoice' } })
+    expect(search).toHaveValue('invoice')
+    expect(screen.queryByText('Call the plumber')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Completed · 1' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Cancelled/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('No tasks match your search')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Completed · 1' }))
+    expect(screen.getByText('Pay the invoice')).toBeInTheDocument()
+    expect(search).toHaveValue('invoice')
   })
 })

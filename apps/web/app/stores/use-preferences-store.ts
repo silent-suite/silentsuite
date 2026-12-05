@@ -35,6 +35,8 @@ function zeroTimestamps(): SyncedPreferenceTimestamps {
     dateFormat: 0,
     dayStartHour: 0,
     dayEndHour: 0,
+    tasksCompletedExpanded: 0,
+    tasksCancelledExpanded: 0,
   }
 }
 
@@ -76,6 +78,8 @@ interface PreferencesState {
   dateFormat: import('@silentsuite/core').DateFormat
   dayStartHour: DayBoundaryHour
   dayEndHour: DayBoundaryHour
+  tasksCompletedExpanded: boolean
+  tasksCancelledExpanded: boolean
   syncedPreferenceUpdatedAt: SyncedPreferenceTimestamps
   setTimeFormat: (format: TimeFormat) => void
   setDateFormat: (format: import('@silentsuite/core').DateFormat) => void
@@ -84,6 +88,7 @@ interface PreferencesState {
   setDefaultReminder: (value: DefaultReminder) => void
   setNotificationSound: (enabled: boolean) => void
   setDefaultTimezone: (tz: string) => void
+  setTaskSectionExpanded: (section: 'completed' | 'cancelled', expanded: boolean) => void
   toSyncedPreferences: () => SyncedPreferencesV1
   applySyncedPreferences: (preferences: SyncedPreferencesV1) => boolean
   resetSyncedPreferences: () => void
@@ -135,6 +140,13 @@ export const usePreferencesStore = create<PreferencesState>()(
           syncedPreferenceUpdatedAt: { ...state.syncedPreferenceUpdatedAt, defaultTimezone: Date.now() },
         }
       }),
+      setTaskSectionExpanded: (section, expanded) => set((state) => {
+        const key = section === 'completed' ? 'tasksCompletedExpanded' : 'tasksCancelledExpanded'
+        return {
+          [key]: expanded,
+          syncedPreferenceUpdatedAt: { ...state.syncedPreferenceUpdatedAt, [key]: Date.now() },
+        }
+      }),
       toSyncedPreferences: () => {
         const state = get()
         return createSyncedPreferences(
@@ -146,6 +158,8 @@ export const usePreferencesStore = create<PreferencesState>()(
             dateFormat: (state as any).dateFormat,
             dayStartHour: state.dayStartHour,
             dayEndHour: state.dayEndHour,
+            tasksCompletedExpanded: state.tasksCompletedExpanded,
+            tasksCancelledExpanded: state.tasksCancelledExpanded,
           },
           state.syncedPreferenceUpdatedAt,
           0,
@@ -163,6 +177,8 @@ export const usePreferencesStore = create<PreferencesState>()(
           || values.dateFormat !== (state as any).dateFormat
           || values.dayStartHour !== state.dayStartHour
           || values.dayEndHour !== state.dayEndHour
+          || values.tasksCompletedExpanded !== state.tasksCompletedExpanded
+          || values.tasksCancelledExpanded !== state.tasksCancelledExpanded
           || timestamps.timeFormat !== state.syncedPreferenceUpdatedAt.timeFormat
           || timestamps.firstDayOfWeek !== state.syncedPreferenceUpdatedAt.firstDayOfWeek
           || timestamps.defaultReminder !== state.syncedPreferenceUpdatedAt.defaultReminder
@@ -170,6 +186,8 @@ export const usePreferencesStore = create<PreferencesState>()(
           || timestamps.dateFormat !== state.syncedPreferenceUpdatedAt.dateFormat
           || timestamps.dayStartHour !== state.syncedPreferenceUpdatedAt.dayStartHour
           || timestamps.dayEndHour !== state.syncedPreferenceUpdatedAt.dayEndHour
+          || timestamps.tasksCompletedExpanded !== state.syncedPreferenceUpdatedAt.tasksCompletedExpanded
+          || timestamps.tasksCancelledExpanded !== state.syncedPreferenceUpdatedAt.tasksCancelledExpanded
 
         if (changed) {
           set({ ...values, syncedPreferenceUpdatedAt: timestamps })
