@@ -1,0 +1,301 @@
+"""Read-only iCal feed provider, alone and driven by the external sync engine."""
+
+from email.message import Message
+
+import pytest
+
+from silentsuite_bridge import external_feed
+from silentsuite_bridge.external_caldav_wire import ReplicaRecord
+from silentsuite_bridge.external_caldav_write import source_key
+from silentsuite_bridge.external_feed import ICalFeedProvider, normalize_url, redact_url, split_feed
+from silentsuite_bridge.external_provider import ProviderError, WriteNotAppliedError
+from silentsuite_bridge.external_sync import ExternalSync
+from tests.test_external_sync import BINDING, COMMON, HOST, Journal, Replica
+
+FEED_URL = "https://indico.example.invalid/category/1/events.ics?user_token=secret"
+TZ = (
+    "BEGIN:VTIMEZONE\r\nTZID:Europe/Zurich\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n"
+    "TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+)
+UNUSED_TZ = TZ.replace("Europe/Zurich", "America/Chicago")
+
+
+def event(uid, summary="Meeting", stamp="20261205T193300Z", extra=""):
+    return (
+        f"BEGIN:VEVENT\r\nSUMMARY:{summary}\r\nDTSTART:20261110T090000Z\r\nDTEND:20261110T100000Z\r\n"
+        f"DTSTAMP:{stamp}\r\nUID:{uid}\r\n{extra}END:VEVENT\r\n"
+    )
+
+
+def feed(*parts, prelude="METHOD:PUBLISH\r\nX-WR-CALNAME:Category\r\n"):
+    return ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Indico//EN\r\n" + prelude
+            + "".join(parts) + "END:VCALENDAR\r\n").encode()
+
+
+def uids(resources):
+    return sorted(uid for uid, _ in resources.values())
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("webcal://example.invalid/a.ics?t=1", "https://example.invalid/a.ics?t=1"),
+    ("WEBCALS://example.invalid/a.ics", "https://example.invalid/a.ics"),
+    ("https://example.invalid:8443/a.ics", "https://example.invalid:8443/a.ics"),
+])
+def test_feed_urls_normalize_to_https(value, expected):
+    assert normalize_url(value) == expected
+
+
+@pytest.mark.parametrize("value", [
+    "http://example.invalid/a.ics", "https://user:pw@example.invalid/a.ics", "https://example.invalid/a.ics#x",
+    "https://example.invalid", "ftp://example.invalid/a.ics", "https://exa mple.invalid/a.ics", "",
+])
+def test_unsafe_feed_urls_are_refused(value):
+    with pytest.raises(ProviderError, match="invalid"):
+        normalize_url(value)
+
+
+def test_redaction_drops_the_token():
+    assert redact_url(FEED_URL) == "https://indico.example.invalid/category/1/events.ics?…"
+    assert redact_url("https://example.invalid/a.ics") == "https://example.invalid/a.ics"
+
+
+def test_split_groups_overrides_and_carries_only_referenced_timezones():
+    override = event("series", "Moved", extra="RECURRENCE-ID;TZID=Europe/Zurich:20261117T100000\r\n")
+    master = event("series", extra="RRULE:FREQ=WEEKLY\r\n").replace(
+        "DTSTART:20261110T090000Z", "DTSTART;TZID=Europe/Zurich:20261110T100000")
+    resources = split_feed(feed(UNUSED_TZ, TZ, override, master, event("single")))
+    assert uids(resources) == ["series", "single"]
+    body = next(raw for uid, raw in resources.values() if uid == "series").decode()
+    assert "TZID:Europe/Zurich" in body and "America/Chicago" not in body
+    assert body.index("RRULE") < body.index("RECURRENCE-ID")  # master first
+    assert "METHOD" not in body and "X-WR-CALNAME" not in body
+    assert body.startswith("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//SilentSuite//Bridge iCal feed//EN\r\n")
+
+
+def test_regenerated_dtstamp_does_not_change_resources():
+    first = split_feed(feed(event("a", stamp="20261205T193300Z")))
+    again = split_feed(feed(event("a", stamp="20261206T080000Z")))
+    edited = split_feed(feed(event("a", "Renamed", stamp="20261206T080000Z")))
+    assert first == again != edited
+    assert b"DTSTAMP:19700101T000000Z\r\n" in next(iter(first.values()))[1]
+
+
+def test_last_modified_becomes_the_stable_dtstamp():
+    resources = split_feed(feed(event("a", extra="LAST-MODIFIED:20261101T120000Z\r\n")))
+    assert b"DTSTAMP:20261101T120000Z\r\n" in next(iter(resources.values()))[1]
+
+
+def test_folded_lf_feed_keeps_content_and_uses_crlf():
+    raw = feed(event("a", extra="DESCRIPTION:long\r\n  text\r\n")).replace(b"\r\n", b"\n")
+    body = next(iter(split_feed(raw).values()))[1]
+    assert b"DESCRIPTION:long\r\n  text\r\n" in body and b"\r\n" in body and b"\n\n" not in body
+
+
+def test_unmappable_components_are_skipped():
+    todo = "BEGIN:VTODO\r\nUID:task\r\nSUMMARY:Task\r\nEND:VTODO\r\n"
+    no_uid = event("x").replace("UID:x\r\n", "")
+    two_uids = event("y", extra="UID:z\r\n")
+    assert uids(split_feed(feed(todo, no_uid, two_uids, event("ok")))) == ["ok"]
+
+
+def test_an_empty_feed_has_no_events():
+    assert split_feed(feed()) == {}
+
+
+@pytest.mark.parametrize("raw, code", [
+    (feed(event("a"))[:-15], "incomplete"),  # truncated: END:VCALENDAR missing
+    (b"<html>login</html>", "unsupported"),
+    (feed(event("a")).replace(b"END:VEVENT", b"END:VTODO"), "unsupported"),
+])
+def test_broken_feeds_never_read_as_removals(raw, code):
+    with pytest.raises(ProviderError, match=code):
+        split_feed(raw)
+
+
+class FakeResponse:
+    def __init__(self, status, body=b"", content_type="text/calendar; charset=utf-8", headers=None):
+        self.status = status
+        self.body = body
+        self.headers = Message()
+        self.headers["Content-Type"] = content_type
+        self.extra = headers or {}
+
+    def getheader(self, name, default=None):
+        return self.extra.get(name, default)
+
+    def read(self, limit):
+        return self.body[:limit]
+
+
+@pytest.fixture
+def http(monkeypatch):
+    calls = []
+    state = {"response": FakeResponse(200, feed(event("a")))}
+
+    class Connection:
+        def __init__(self, host, port, *, timeout, context):
+            calls.append((host, port))
+
+        def request(self, method, target, headers):
+            calls.append((method, target))
+
+        def getresponse(self):
+            response = state["response"]
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(external_feed.http.client, "HTTPSConnection", Connection)
+    return state, calls
+
+
+def test_one_get_per_cycle_with_the_full_query(http):
+    state, calls = http
+    provider = ICalFeedProvider(FEED_URL)
+    info = provider.discover()
+    provider.inventory()
+    provider.read(next(iter(provider.inventory().members)))
+    assert calls == [("indico.example.invalid", None), ("GET", "/category/1/events.ics?user_token=secret")]
+    assert info.url == "https://indico.example.invalid/category/1/events.ics?…"
+    assert "secret" not in info.principal and info.capabilities == external_feed.READ_ONLY
+    assert source_key(info.url, info.principal) != source_key(*_info("https://indico.example.invalid/x?t=2"))
+
+
+def _info(url):
+    provider = ICalFeedProvider(url)
+    provider._resources = {}
+    info = provider.discover()
+    return info.url, info.principal
+
+
+@pytest.mark.parametrize("response, code", [
+    (FakeResponse(302, headers={"Location": "/login"}), "denied"),
+    (FakeResponse(403), "denied"),
+    (FakeResponse(401), "unauthorized"),
+    (FakeResponse(404), "missing"),
+    (FakeResponse(503), "unavailable"),
+    (FakeResponse(200, b"<html/>", "text/html"), "unsupported"),
+    (FakeResponse(200, b"x" * (8 << 20) + b"x"), "incomplete"),
+    (TimeoutError(), "unavailable"),
+])
+def test_http_failures_map_to_provider_codes(http, response, code):
+    http[0]["response"] = response
+    with pytest.raises(ProviderError, match=code):
+        ICalFeedProvider(FEED_URL).discover()
+
+
+def test_rate_limit_keeps_retry_after(http):
+    http[0]["response"] = FakeResponse(429, headers={"Retry-After": "120"})
+    with pytest.raises(ProviderError) as error:
+        ICalFeedProvider(FEED_URL).discover()
+    assert (error.value.code, error.value.retry_after) == ("rate_limited", 120)
+
+
+def test_another_feed_cannot_take_over_a_connection(http):
+    principal = ICalFeedProvider(FEED_URL).discover().principal
+    with pytest.raises(ProviderError, match="denied"):
+        ICalFeedProvider(FEED_URL.replace("secret", "other"), expected_principal=principal).discover()
+
+
+def test_writes_are_refused_without_being_sent(http):
+    provider = ICalFeedProvider(FEED_URL)
+    for call in (lambda: provider.create("x", b"", authorize=None), lambda: provider.update("x", b"", '"e"',
+                 authorize=None), lambda: provider.delete("x", '"e"', authorize=None)):
+        with pytest.raises(WriteNotAppliedError, match="denied"):
+            call()
+    with pytest.raises(ProviderError, match="denied"):
+        provider.new_href()
+    assert http[1] == []
+
+
+def test_later_inventories_report_removals_against_the_cursor(http):
+    state, _ = http
+    state["response"] = FakeResponse(200, feed(event("a"), event("b"), event("c")))
+    first = ICalFeedProvider(FEED_URL).inventory()
+    assert first.full and len(first.members) == 3 and not first.deleted
+    state["response"] = FakeResponse(200, feed(event("c"), event("d")))
+    second = ICalFeedProvider(FEED_URL).inventory(first.token)
+    assert not second.full and len(second.members) == 2
+    assert second.deleted == set(first.members) - set(second.members) and len(second.deleted) == 2
+    assert ICalFeedProvider(FEED_URL).inventory("garbage").full
+
+
+class Feed:
+    """Serves a mutable feed through ICalFeedProvider without the network."""
+
+    def __init__(self, monkeypatch, *events):
+        self.raw = feed(*events)
+        monkeypatch.setattr(ICalFeedProvider, "_fetch", lambda provider: self.raw)
+
+    def set(self, *events):
+        self.raw = feed(*events)
+
+
+def _engine(journal, replica):
+    return ExternalSync(ICalFeedProvider(FEED_URL), replica, journal, **BINDING)
+
+
+def _live(replica):
+    return sorted(r.body.decode().split("UID:")[1].split("\r\n")[0] for r in replica.records.values()
+                  if r.kind == "event" and r.meta["visibility"] == "live")
+
+
+@pytest.fixture
+def mirror(monkeypatch):
+    source = Feed(monkeypatch, event("a"), event("b"), event("c"))
+    info = ICalFeedProvider(FEED_URL).discover()
+    journal, replica = Journal(), Replica()
+    replica.records["control"] = ReplicaRecord(
+        "control", "control", dict(COMMON, externalKind="control"),
+        dict(COMMON, ownerHostId=HOST, state="active", sourceKey=source_key(info.url, info.principal),
+             capabilities=dict(external_feed.READ_ONLY), lastConfirmedExchange=None))
+    ExternalSync.initialize(journal, **BINDING)
+    return source, journal, replica
+
+
+def test_engine_mirrors_a_feed_without_dtstamp_churn(mirror):
+    source, journal, replica = mirror
+    result = _engine(journal, replica).cycle()
+    assert (result.changed, result.held) == (3, 0) and _live(replica) == ["a", "b", "c"]
+    assert all(not any(r.meta["capabilities"][k] for k in ("create", "update", "delete"))
+               for r in replica.records.values() if r.kind == "event")
+    commits = len(replica.commits)
+    source.set(event("a", stamp="20261224T000000Z"), event("b", stamp="20261224T000000Z"),
+               event("c", stamp="20261224T000000Z"))
+    assert _engine(journal, replica).cycle().changed == 0 and len(replica.commits) == commits
+
+
+def test_engine_applies_edits_additions_and_batch_removals(mirror):
+    source, journal, replica = mirror
+    _engine(journal, replica).cycle()
+    source.set(event("a", "Renamed"), event("d"))
+    result = _engine(journal, replica).cycle()
+    assert result.held == 0 and _live(replica) == ["a", "d"]
+    renamed = [r for r in replica.records.values() if r.kind == "event" and b"UID:a" in r.body]
+    assert b"SUMMARY:Renamed" in renamed[0].body
+    assert _engine(journal, replica).cycle().changed == 0
+
+
+def test_engine_follows_a_moved_event(mirror):
+    source, journal, replica = mirror
+    _engine(journal, replica).cycle()
+    moved = event("b").replace("20261110T090000Z", "20261111T140000Z").replace("20261110T100000Z", "20261111T150000Z")
+    source.set(event("a"), moved, event("c"))
+    assert _engine(journal, replica).cycle().changed == 1
+    body, = [r.body for r in replica.records.values() if r.kind == "event" and b"UID:b" in r.body]
+    assert b"DTSTART:20261111T140000Z" in body and b"DTEND:20261111T150000Z" in body
+
+
+def test_engine_keeps_events_while_the_feed_fails(mirror, monkeypatch):
+    _, journal, replica = mirror
+    _engine(journal, replica).cycle()
+
+    def fail(provider):
+        raise ProviderError("denied")
+    monkeypatch.setattr(ICalFeedProvider, "_fetch", fail)
+    with pytest.raises(ProviderError, match="denied"):
+        _engine(journal, replica).cycle()
+    assert _live(replica) == ["a", "b", "c"]

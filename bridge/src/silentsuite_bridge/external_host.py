@@ -1,4 +1,4 @@
-"""Enroll and run a designated CalDAV host with its local credential store unlocked."""
+"""Enroll and run a designated CalDAV or iCal feed host with its local credential store unlocked."""
 
 import base64
 import hashlib
@@ -21,6 +21,7 @@ from . import config, etebase_transport
 from . import external_ical as ical
 from .external_caldav_wire import COLLECTION_TYPE, ReplicaHeader, ReplicaRecord, read_replica_header, read_replica_record
 from .external_caldav_write import header_bytes, json_bytes, record_bytes, source_key
+from .external_feed import ICalFeedProvider, normalize_url
 from .external_host_store import HostScope, HostStore, StoreBusy, StoreUnavailable
 from .external_provider import CalDAVProvider, ProviderError, parse_collection_url
 from .external_replica import LinkedReplica, ReplicaUnavailable, _inventory, _owner, _pages, require
@@ -36,6 +37,13 @@ def _profile(journal):
     return json.loads(data)
 
 
+def _provider(profile, secret):
+    """The native secret is the CalDAV app password, or the full feed URL."""
+    if profile.get("kind", "caldav") == "ical":
+        return ICalFeedProvider(secret, expected_principal=profile["principal"])
+    return CalDAVProvider(profile["url"], profile["username"], secret, expected_principal=profile["principal"])
+
+
 def _control_state(replica, snap, state, **fields):
     old = snap.control
     body = dict(old.body, state=state, **fields)
@@ -44,8 +52,12 @@ def _control_state(replica, snap, state, **fields):
 
 
 def connect(account, username, server, store, provider, provider_username, password, *,
-            current, confirm, session_binding=None, display_name="Connected calendar"):
-    """Enroll a new encrypted calendar. confirm receives verified provider discovery."""
+            current, confirm, session_binding=None, display_name="Connected calendar", kind="caldav"):
+    """Enroll a new encrypted calendar. confirm receives verified provider discovery.
+
+    For kind "ical", password is the full feed URL and provider_username is None.
+    """
+    require(kind in ("caldav", "ical"), "invalid_kind")
     with store.account_lock(server, username):
         require(current() is True, "session_changed")
         manager = account.get_collection_manager()
@@ -84,7 +96,7 @@ def connect(account, username, server, store, provider, provider_username, passw
             item.content = record_bytes(header, control)
             journal.put("host", "profile", json_bytes(dict(
                 url=info.url, principal=info.principal, username=provider_username, source=source,
-                host=host_id, epoch=1, session=session_binding,
+                host=host_id, epoch=1, session=session_binding, kind=kind,
             )))
             journal.put("host", "enrolled", b"1")
             ExternalSync.initialize(journal, connection_id=connection_id, epoch=1, host_id=host_id)
@@ -193,8 +205,7 @@ def run_scope(account, scope, store, *, current, action="sync", session_binding=
         provider = None
         if action != "resolve":
             replica.current = admitted
-            provider = CalDAVProvider(profile["url"], profile["username"], journal.password(),
-                                      expected_principal=profile["principal"])
+            provider = _provider(profile, journal.password())
         engine = ExternalSync(provider, replica, journal, connection_id=scope.connection_id,
                               epoch=profile["epoch"], host_id=profile["host"])
         if action == "resolve":
@@ -367,32 +378,54 @@ def cli():
         store = HostStore(Path(config.DATA_DIR))
         action = input("Action (connect, list, status, pause, resume, disconnect, resolve): ").strip()
         if action == "connect":
-            url = input("Selected calendar HTTPS URL: ").strip()
-            try:
-                parse_collection_url(url)
-            except ProviderError:
-                if "?" in url:
-                    print("The CalDAV calendar URL can’t contain a query string.")
-                else:
-                    print("Enter a valid HTTPS URL for the CalDAV calendar.")
+            kind = input("Calendar type (caldav, ical) [caldav]: ").strip().lower() or "caldav"
+            if kind not in ("caldav", "ical"):
+                print("Enter caldav or ical.")
                 return 1
-            user = input("Provider username: ")
-            if not user:
-                print("Enter the provider username.")
-                return 1
-            if ":" in user:
-                print("The provider username can’t contain a colon.")
-                return 1
+            if kind == "ical":
+                # Feed URLs often carry an access token, so read it like a password.
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", GetPassWarning)
+                    entered = getpass("iCal feed URL (hidden): ").strip()
+                try:
+                    url = password = normalize_url(entered)
+                except ProviderError:
+                    print("Enter a valid HTTPS or webcal URL for the iCal feed.")
+                    return 1
+                user = None
+                provider = ICalFeedProvider(url)
+            else:
+                url = input("Selected calendar HTTPS URL: ").strip()
+                try:
+                    parse_collection_url(url)
+                except ProviderError:
+                    if "?" in url:
+                        print("The CalDAV calendar URL can’t contain a query string. "
+                              "For an iCal feed link, choose the ical type.")
+                    else:
+                        print("Enter a valid HTTPS URL for the CalDAV calendar.")
+                    return 1
+                user = input("Provider username: ")
+                if not user:
+                    print("Enter the provider username.")
+                    return 1
+                if ":" in user:
+                    print("The provider username can’t contain a colon.")
+                    return 1
             display_name = input("Calendar name in SilentSuite [Connected calendar]: ").strip() or "Connected calendar"
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", GetPassWarning)
-                password = getpass("Provider app password: ")
+            if kind == "caldav":
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", GetPassWarning)
+                    password = getpass("Provider app password: ")
+                provider = CalDAVProvider(url, user, password)
             def confirm(info):
                 print("Verified calendar:", ascii(info.url))
                 print("Provider permissions:", ", ".join(k for k, v in info.capabilities.items() if v))
+                if kind == "ical":
+                    print("Events from this feed are view-only in SilentSuite.")
                 return input("Connect this private calendar on this Bridge? [y/N] ").strip().lower() == "y"
-            connect(account, username, server, store, CalDAVProvider(url, user, password), user, password,
-                    current=current, confirm=confirm, session_binding=binding, display_name=display_name)
+            connect(account, username, server, store, provider, user, password, current=current, confirm=confirm,
+                    session_binding=binding, display_name=display_name, kind=kind)
             print("Calendar connected. Bridge will sync it while running.")
             return 0
         require(action in ("list", "status", "pause", "resume", "disconnect", "resolve"), "invalid_action")

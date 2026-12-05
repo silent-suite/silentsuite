@@ -37,7 +37,7 @@ On the computer that will sync the work calendar, sign in to your SilentSuite ac
 silentsuite-bridge --external-calendar
 ```
 
-Select your Bridge account by number and type `connect`. Enter the HTTPS CalDAV URL for the specific calendar, your provider username, and the name to show in SilentSuite. Enter your provider app password at the hidden prompt. Check the verified URL and permissions, then type `y` to connect.
+Select your Bridge account by number and type `connect`. Press Enter to keep the `caldav` calendar type. Enter the HTTPS CalDAV URL for the specific calendar, your provider username, and the name to show in SilentSuite. Enter your provider app password at the hidden prompt. Check the verified URL and permissions, then type `y` to connect.
 
 Only this Bridge host exchanges changes with the provider. While it sleeps or is offline, edits already queued in the encrypted replica wait for it to reconnect. After a restart, Bridge needs access to its native credential store to sync. If the store is locked or unavailable, unlock it or restore access in the host user's session. Meetings with an organizer or attendees are view-only in Bridge. Use the provider’s calendar to edit them or RSVP.
 
@@ -63,6 +63,16 @@ compatible self-hosted servers. The Etebase SDK obtains a fresh token by signing
 a login challenge with the key in the saved session. It does not prove that the
 server still authorizes the old session. Bridge therefore requires explicit
 sign-in when the server rejects a session.
+
+## Subscribe to an iCal feed
+
+Bridge can also mirror a read-only iCal feed, such as an Indico category or event export, into SilentSuite. Like a CalDAV calendar, the Bridge host fetches it and keeps an encrypted copy that your devices sync. The SilentSuite server never sees the feed URL or its events.
+
+Run `silentsuite-bridge --external-calendar`, select your account and type `connect`. At the type prompt, type `ical`. Paste the feed URL at the hidden prompt. Feed URLs often contain a private access token, so Bridge reads the URL like a password and keeps it in the operating system's credential store, in its own entry for this connection, just like a CalDAV app password. The URL stays on this Bridge host: the synced calendar, logs and the connection list only show it without the query string. `webcal://` links are accepted and fetched over HTTPS. Enter the name to show in SilentSuite, check the verified URL, then type `y` to connect.
+
+Bridge fetches the feed once per sync interval. Events are view-only in your apps: editing or deleting one is refused. When an event leaves the feed, it is removed from SilentSuite. If the feed cannot be fetched, for example because its token has expired, the events already mirrored stay in place and `status` shows the error. Indico answers a request without a valid token with a redirect to its login page, which Bridge reports as `denied`. Create a new link in Indico, then `disconnect` and `connect` again with it.
+
+Feed exporters such as Indico stamp every event with the time of the export. Bridge replaces that `DTSTAMP` with the event's `LAST-MODIFIED` time, or with a fixed value when the feed has none, so a refresh changes only the events that actually changed.
 
 ## Lock indicator in your apps
 
