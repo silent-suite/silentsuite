@@ -138,8 +138,187 @@ function sortTasks(tasks: Task[]): Task[] {
 
 // ── TaskQuickAdd ──
 
+/** Local calendar day `offset` days from now, as an ISO day. */
+function localIsoDay(offset: number): string {
+  const now = new Date()
+  return dateInputValue(new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset))
+}
+
+/**
+ * Optional due date for quick add: a Due menu with Today, Tomorrow and Choose date.
+ * Today and Tomorrow resolve to a real local day when picked and the button shows that day,
+ * so the saved date is the one on screen. Choose date shows the editor's typed date field.
+ * `value` follows TaskDateInput: '' no date, an ISO day, or null while the typed text is invalid.
+ */
+function QuickDueControl({
+  value,
+  onChange,
+  typing,
+  onTypingChange,
+  disabled,
+  readOnly,
+}: {
+  value: string | null
+  onChange: (isoDate: string | null) => void
+  typing: boolean
+  onTypingChange: (typing: boolean) => void
+  disabled: boolean
+  readOnly: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const itemsRef = useRef<(HTMLButtonElement | null)[]>([])
+
+  useEffect(() => {
+    if (!open) return
+    function handleClick(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', handleClick)
+    requestAnimationFrame(() => itemsRef.current[0]?.focus())
+    return () => document.removeEventListener('mousedown', handleClick)
+  }, [open])
+
+  // A save in flight or a read-only list closes the menu, so a pick cannot land mid-save.
+  useEffect(() => {
+    if (disabled || readOnly) setOpen(false)
+  }, [disabled, readOnly])
+
+  const close = () => {
+    setOpen(false)
+    buttonRef.current?.focus()
+  }
+
+  const pick = (offset: number) => {
+    onChange(localIsoDay(offset))
+    onTypingChange(false)
+    close()
+  }
+
+  const chooseDate = () => {
+    setOpen(false)
+    onTypingChange(true)
+    requestAnimationFrame(() => ref.current?.querySelector<HTMLInputElement>('input')?.focus())
+  }
+
+  const clear = () => {
+    onChange('')
+    onTypingChange(false)
+    requestAnimationFrame(() => buttonRef.current?.focus())
+  }
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent) => {
+    const items = itemsRef.current.filter(Boolean) as HTMLElement[]
+    const idx = items.indexOf(document.activeElement as HTMLElement)
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      items[(idx + 1) % items.length]?.focus()
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      items[(idx - 1 + items.length) % items.length]?.focus()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      close()
+    }
+  }
+
+  const controlClass = 'rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-sm text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed'
+  const clearButton = (
+    <button
+      type="button"
+      onClick={clear}
+      disabled={disabled || readOnly}
+      aria-label="Remove due date"
+      className="flex shrink-0 items-center justify-center rounded-md p-1 max-md:min-h-[44px] max-md:min-w-[44px] text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-40"
+    >
+      <X className="h-4 w-4" />
+    </button>
+  )
+
+  if (typing) {
+    // Below md a set or typed date takes its own line so the title keeps the row's width.
+    return (
+      <div ref={ref} className="flex shrink-0 items-start gap-1 max-md:order-last max-md:basis-full">
+        <TaskDateInput
+          value={value}
+          onChange={onChange}
+          aria-label="Due date"
+          readOnly={readOnly}
+          containerClassName="max-md:flex-1"
+          className={`${controlClass} w-32 max-md:w-full px-3 py-2 max-md:min-h-[44px] placeholder:text-[rgb(var(--muted))]`}
+        />
+        <span className="flex max-md:min-h-[44px] md:h-[38px] items-center">{clearButton}</span>
+      </div>
+    )
+  }
+
+  const day = value ? parseDateInput(value)! : null
+  const label = day ? `Due ${formatDate(day, 'system', { weekday: 'short', month: 'short', day: 'numeric' })}` : 'Due'
+
+  return (
+    <div
+      ref={ref}
+      className={`relative flex shrink-0 items-center gap-1 ${day ? 'max-md:order-last max-md:basis-full' : ''}`}
+      // Focus moving to another element outside the control (Tab or Shift+Tab, from a menu item
+      // or the trigger) closes the menu; moves between the trigger and its items keep it open.
+      // A blur with no new target (Safari does not focus a clicked button) is left to the
+      // outside-mousedown handler, so a click on the trigger or an item still lands.
+      onBlur={(e) => {
+        const next = e.relatedTarget as Node | null
+        if (next && !e.currentTarget.contains(next)) setOpen(false)
+      }}
+    >
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        disabled={disabled || readOnly}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={`${controlClass} flex items-center gap-1.5 whitespace-nowrap px-3 py-2 max-md:min-h-[44px] max-md:min-w-[44px] max-md:justify-center ${disabled || readOnly ? '' : 'hover:bg-[rgb(var(--background))]'}`}
+      >
+        <Calendar className="h-4 w-4 shrink-0 text-[rgb(var(--muted))]" aria-hidden="true" />
+        {/* Below md an unset Due is the icon alone, so the title keeps the row's width. */}
+        <span className={day ? undefined : 'max-md:hidden'}>{label}</span>
+      </button>
+      {value && clearButton}
+      {open && (
+        <div
+          role="menu"
+          aria-label="Due date"
+          onKeyDown={handleMenuKeyDown}
+          className="absolute right-0 top-full z-[100] mt-1 w-40 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] py-1 shadow-lg"
+        >
+          {[
+            { label: 'Today', onSelect: () => pick(0) },
+            { label: 'Tomorrow', onSelect: () => pick(1) },
+            { label: 'Choose date…', onSelect: chooseDate },
+          ].map((item, i) => (
+            <button
+              key={item.label}
+              ref={(el) => { itemsRef.current[i] = el }}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              onClick={item.onSelect}
+              className="flex w-full items-center px-3 py-2 max-md:min-h-[44px] text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none"
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function TaskQuickAdd() {
   const [title, setTitle] = useState('')
+  // Optional due date ('' none, ISO day, or null while a typed date is invalid); kept with the title on failure.
+  const [dueDate, setDueDate] = useState<string | null>('')
+  const [typingDue, setTypingDue] = useState(false)
   // The submitted title stays, read-only, until its create settles.
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -159,26 +338,33 @@ function TaskQuickAdd() {
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault()
-      if (pending || !canWrite) return
+      // An invalid typed date blocks the save; the field already says which format it needs.
+      if (pending || !canWrite || dueDate === null) return
       const trimmed = title.trim()
       if (!trimmed) return
       setPending(true)
       setError(null)
       try {
-        await createTask({ title: trimmed, listId: defaultListId })
+        const due = parseDateInput(dueDate)
+        // The explicit DATE identity keeps it date-only even where DST skips local midnight
+        // and the parsed Date lands at 01:00.
+        const dueFields = due ? { due_date: due, due_ical: { kind: 'date' as const, value: dueDate.replaceAll('-', '') } } : {}
+        await createTask({ title: trimmed, listId: defaultListId, ...dueFields })
         setTitle('')
+        setDueDate('')
+        setTypingDue(false)
       } catch (err) {
         setError(createFailureMessage(err))
       } finally {
         setPending(false)
       }
     },
-    [pending, canWrite, title, createTask, defaultListId],
+    [pending, canWrite, title, dueDate, createTask, defaultListId],
   )
 
   return (
     <div>
-      <form onSubmit={handleSubmit} className="flex gap-2">
+      <form onSubmit={handleSubmit} className="flex items-start gap-2 max-md:flex-wrap">
         <input
           ref={inputRef}
           type="text"
@@ -188,12 +374,20 @@ function TaskQuickAdd() {
           aria-label="Add a task"
           disabled={!canWrite}
           readOnly={pending}
-          className={`flex-1 max-md:min-w-0 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent ${!canWrite ? 'opacity-50 cursor-not-allowed' : ''}`}
+          className={`flex-1 max-md:min-w-0 max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent ${!canWrite ? 'opacity-50 cursor-not-allowed' : ''}`}
           title={!canWrite ? readOnlyTitle : undefined}
+        />
+        <QuickDueControl
+          value={dueDate}
+          onChange={setDueDate}
+          typing={typingDue}
+          onTypingChange={setTypingDue}
+          disabled={!canWrite}
+          readOnly={pending}
         />
         <button
           type="submit"
-          disabled={!title.trim() || !canWrite || pending}
+          disabled={!title.trim() || !canWrite || pending || dueDate === null}
           className={`rounded-lg bg-emerald-700 px-4 py-2 max-md:min-h-[44px] text-sm font-medium text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 ${canWrite ? 'hover:bg-emerald-800' : ''}`}
           title={!canWrite ? readOnlyTitle : undefined}
         >
