@@ -92,7 +92,7 @@ const pad = (n: number) => String(n).padStart(2, '0')
 
 /**
  * Where the Place form starts, as `<input type="date">`/`<input type="time">` values in the
- * calendar's time zone: the next full hour today when the week on screen contains today,
+ * calendar's time zone: the next full hour when the week on screen contains today,
  * otherwise 09:00 on the week's first day.
  */
 export function defaultPlaceSlot(weekStart: Date, timeZone: string, now: Date = new Date()): { date: string; time: string } {
@@ -102,7 +102,10 @@ export function defaultPlaceSlot(weekStart: Date, timeZone: string, now: Date = 
   })
   const today = formatDateForInputInZone(now, timeZone)
   if (!days.includes(today)) return { date: days[0], time: '09:00' }
-  return { date: today, time: `${pad(Math.min(partsInZone(now, timeZone).hour + 1, 23))}:00` }
+  // After 23:00 the next full hour is midnight, on the next day.
+  const p = partsInZone(now, timeZone)
+  const next = new Date(Date.UTC(p.year, p.month - 1, p.day, p.hour + 1))
+  return { date: next.toISOString().slice(0, 10), time: `${pad(next.getUTCHours())}:00` }
 }
 
 /** The instant a date and time typed into the Place form mean in the calendar's time zone, or null if incomplete. */

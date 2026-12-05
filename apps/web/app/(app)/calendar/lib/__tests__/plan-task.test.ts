@@ -251,9 +251,11 @@ describe('plannableCalendars and Birthdays calendars', () => {
 describe('Place form values', () => {
   const monday = new Date(2026, 10, 16)
 
-  it('starts at the next full hour today when the week on screen contains today, else 09:00 on its first day', () => {
+  it('starts at the next full hour when the week on screen contains today, else 09:00 on its first day', () => {
     expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-18T10:20:00Z'))).toEqual({ date: '2026-11-18', time: '11:00' })
-    expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-18T23:40:00Z'))).toEqual({ date: '2026-11-18', time: '23:00' })
+    expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-18T23:40:00Z'))).toEqual({ date: '2026-11-19', time: '00:00' })
+    expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-22T23:40:00Z'))).toEqual({ date: '2026-11-23', time: '00:00' })
+    expect(defaultPlaceSlot(monday, 'Asia/Kolkata', new Date('2026-11-18T10:20:00Z'))).toEqual({ date: '2026-11-18', time: '16:00' })
     expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-25T10:00:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })
     // "Today" is the calendar's day: 23:30 UTC on Sunday Nov 22 is already Monday in Auckland.
     expect(defaultPlaceSlot(monday, 'Pacific/Auckland', new Date('2026-11-22T23:30:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })
