@@ -7,6 +7,7 @@ import messages from '@/messages/en.json'
 import type { Task } from '@silentsuite/core'
 import type { TaskList } from '@/app/stores/use-task-list-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { formatDate } from '@/app/lib/date'
 
 // Mobile reachability smoke test for the Tasks page (epic #295). jsdom does not
@@ -434,6 +435,175 @@ describe('C3b task drafts survive an unsaved or unconfirmed create', () => {
     await waitFor(() => expect(input).toHaveValue(''))
     expect(screen.queryByText(unconfirmedMessage)).toBeNull()
     expect(screen.queryByText(definiteMessage)).toBeNull()
+  })
+})
+
+// Quick add takes an optional due date from a Due menu (Today, Tomorrow, Choose date) in the
+// same submission as the title. Enter with no date still saves the title alone.
+describe('TasksPage quick add due date', () => {
+  let TaskSaveError: typeof import('@/app/stores/use-task-store').TaskSaveError
+
+  beforeAll(async () => {
+    ;({ TaskSaveError } = await vi.importActual<typeof import('@/app/stores/use-task-store')>('@/app/stores/use-task-store'))
+  })
+
+  beforeEach(() => {
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    usePreferencesStore.setState({ dateFormat: 'YYYY-MM-DD' })
+    storeMock.taskState.tasks = []
+    writableList()
+    storeMock.authState.canWrite.mockReturnValue(true)
+    storeMock.taskState.createTask.mockReset()
+    // Late evening: Today and Tomorrow must be local calendar days, not UTC ones.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 5, 23, 30))
+    onTestFinished(() => { vi.useRealTimers() })
+  })
+
+  const titleInput = () => screen.getByRole('textbox', { name: 'Add a task' })
+  const dueButton = (name: string | RegExp = 'Due') => screen.getByRole('button', { name })
+  const dueLabel = (date: Date) => `Due ${formatDate(date, 'system', { weekday: 'short', month: 'short', day: 'numeric' })}`
+
+  function pickDue(item: 'Today' | 'Tomorrow' | 'Choose date…') {
+    fireEvent.click(dueButton())
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Due date' })).getByRole('menuitem', { name: item }))
+  }
+
+  it('saves a title alone with Enter and sends no due date', async () => {
+    storeMock.taskState.createTask.mockResolvedValueOnce({ id: 't1', title: 'Renew passport' } as Task)
+    renderWithIntl(<TasksPage />)
+    fireEvent.change(titleInput(), { target: { value: 'Renew passport' } })
+    fireEvent.submit(titleInput())
+    await waitFor(() => expect(storeMock.taskState.createTask).toHaveBeenCalledTimes(1))
+    expect(storeMock.taskState.createTask.mock.calls[0]![0]).not.toHaveProperty('due_date')
+  })
+
+  it.each([
+    ['Today', new Date(2026, 11, 5)],
+    ['Tomorrow', new Date(2026, 11, 6)],
+  ] as const)('%s shows the local day on the button and saves it with the title, then clears both', async (item, expected) => {
+    storeMock.taskState.createTask.mockResolvedValueOnce({ id: 't1', title: 'Renew passport' } as Task)
+    renderWithIntl(<TasksPage />)
+    fireEvent.change(titleInput(), { target: { value: 'Renew passport' } })
+    pickDue(item)
+
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(dueButton(dueLabel(expected))).toBeInTheDocument()
+
+    fireEvent.submit(titleInput())
+    await waitFor(() => expect(storeMock.taskState.createTask).toHaveBeenCalledTimes(1))
+    expect(storeMock.taskState.createTask).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Renew passport',
+      due_date: expected,
+      due_ical: { kind: 'date', value: item === 'Today' ? '20261205' : '20261206' },
+    }))
+    await waitFor(() => expect(titleInput()).toHaveValue(''))
+    expect(dueButton()).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove due date' })).toBeNull()
+  })
+
+  it('keeps the title and the chosen date when the save fails', async () => {
+    storeMock.taskState.createTask.mockRejectedValueOnce(new TaskSaveError(false))
+    renderWithIntl(<TasksPage />)
+    fireEvent.change(titleInput(), { target: { value: 'Renew passport' } })
+    pickDue('Tomorrow')
+    fireEvent.submit(titleInput())
+
+    await screen.findByText(/Task not saved/i)
+    expect(titleInput()).toHaveValue('Renew passport')
+    expect(dueButton(dueLabel(new Date(2026, 11, 6)))).toBeEnabled()
+  })
+
+  it('Choose date shows the typed date field; Enter there saves the title with that date', async () => {
+    storeMock.taskState.createTask.mockResolvedValueOnce({ id: 't1', title: 'Renew passport' } as Task)
+    renderWithIntl(<TasksPage />)
+    fireEvent.change(titleInput(), { target: { value: 'Renew passport' } })
+    pickDue('Choose date…')
+
+    const field = screen.getByRole('textbox', { name: 'Due date' })
+    fireEvent.change(field, { target: { value: '2026-12-24' } })
+    fireEvent.submit(field)
+
+    await waitFor(() => expect(storeMock.taskState.createTask).toHaveBeenCalledTimes(1))
+    expect(storeMock.taskState.createTask).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Renew passport',
+      due_date: new Date(2026, 11, 24),
+      due_ical: { kind: 'date', value: '20261224' },
+    }))
+    await waitFor(() => expect(titleInput()).toHaveValue(''))
+    expect(screen.queryByRole('textbox', { name: 'Due date' })).toBeNull()
+    expect(dueButton()).toBeInTheDocument()
+  })
+
+  it('an invalid typed date blocks the save until it is fixed or removed', async () => {
+    storeMock.taskState.createTask.mockResolvedValueOnce({ id: 't1', title: 'Renew passport' } as Task)
+    renderWithIntl(<TasksPage />)
+    fireEvent.change(titleInput(), { target: { value: 'Renew passport' } })
+    pickDue('Choose date…')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Due date' }), { target: { value: '24 Dec' } })
+
+    expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+    fireEvent.submit(titleInput())
+    expect(storeMock.taskState.createTask).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove due date' }))
+    expect(screen.queryByRole('textbox', { name: 'Due date' })).toBeNull()
+    fireEvent.submit(titleInput())
+    await waitFor(() => expect(storeMock.taskState.createTask).toHaveBeenCalledTimes(1))
+    expect(storeMock.taskState.createTask.mock.calls[0]![0]).not.toHaveProperty('due_date')
+  })
+
+  it('Remove due date clears a picked day before saving', () => {
+    renderWithIntl(<TasksPage />)
+    pickDue('Today')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove due date' }))
+    expect(dueButton()).toBeInTheDocument()
+  })
+
+  it('the Due menu closes on Escape and returns focus to the Due button', () => {
+    renderWithIntl(<TasksPage />)
+    fireEvent.click(dueButton())
+    const menu = screen.getByRole('menu', { name: 'Due date' })
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(dueButton())
+  })
+
+  it('the Due menu closes when focus tabs out of it, and stays open while focus moves within it', () => {
+    renderWithIntl(<TasksPage />)
+    fireEvent.click(dueButton())
+    const menu = screen.getByRole('menu', { name: 'Due date' })
+    const [today, tomorrow] = within(menu).getAllByRole('menuitem')
+    fireEvent.blur(today!, { relatedTarget: tomorrow })
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.blur(tomorrow!, { relatedTarget: screen.getByRole('button', { name: 'Add' }) })
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('Shift+Tab back through the Due button to the title closes the menu', () => {
+    renderWithIntl(<TasksPage />)
+    fireEvent.click(dueButton())
+    const [today] = within(screen.getByRole('menu', { name: 'Due date' })).getAllByRole('menuitem')
+    fireEvent.blur(today!, { relatedTarget: dueButton() })
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.blur(dueButton(), { relatedTarget: titleInput() })
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('a blur with no new focus target (a click in Safari) leaves the menu open so the click lands', () => {
+    storeMock.taskState.createTask.mockResolvedValueOnce({ id: 't1', title: 'Renew passport' } as Task)
+    renderWithIntl(<TasksPage />)
+    fireEvent.click(dueButton())
+    const [today, tomorrow] = within(screen.getByRole('menu', { name: 'Due date' })).getAllByRole('menuitem')
+    fireEvent.blur(today!, { relatedTarget: null })
+    fireEvent.click(tomorrow!)
+    expect(dueButton(dueLabel(new Date(2026, 11, 6)))).toBeInTheDocument()
+  })
+
+  it('the Due button is disabled when quick add is read-only', () => {
+    storeMock.authState.canWrite.mockReturnValue(false)
+    renderWithIntl(<TasksPage />)
+    expect(dueButton()).toBeDisabled()
   })
 })
 

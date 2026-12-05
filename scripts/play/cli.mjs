@@ -11,6 +11,7 @@
 // then discards the edit; mode `publish` commits it, which sends it to Google's
 // review, and reads the track back.
 
+import { requireStoreReleaseSignal } from '../store-release-signal.mjs'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -129,7 +130,8 @@ async function main() {
   const workspace = args[0] === 'run' && args[1] === '--workspace' ? args[2] : null
   if (!workspace) throw new Error('usage: cli.mjs run --workspace <checkout>')
   const event = process.env.GITHUB_EVENT_NAME
-  if (event !== 'schedule' && event !== 'workflow_dispatch') throw new Error(`refusing trigger ${event}`)
+  if (event === 'workflow_run') requireStoreReleaseSignal()
+  else if (event !== 'schedule' && event !== 'workflow_dispatch') throw new Error(`refusing trigger ${event}`)
   if (process.env.GITHUB_REF !== 'refs/heads/main') throw new Error(`refusing ref ${process.env.GITHUB_REF}`)
   const account = parseServiceAccount(process.env.PLAY_SERVICE_ACCOUNT_JSON ?? '')
   const play = createPlayClient({ token: await accessToken(account) })

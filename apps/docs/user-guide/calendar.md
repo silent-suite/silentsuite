@@ -17,6 +17,8 @@ You can create multiple calendars. Each calendar is a separate encrypted collect
 3. Enter the event details (title, location, notes, reminders).
 4. Save. The event is encrypted on your device and synced.
 
+To block time for a task in the week view, see [Plan Time for a Task](./tasks.md#plan-time-for-a-task-experimental) (experimental).
+
 Each event can be all-day or have a start and end time. The time zone defaults to your browser's and can be changed per event. Reminders (`VALARM`) can be relative, such as 15 minutes before the start, or at a fixed time.
 
 ## Edit an Event

@@ -5,14 +5,16 @@ name: Google Play Publication
 #
 # Off until the repository variable PLAY_AUTOMATION_MODE is `validate` (upload,
 # validate and discard the Play edit) or `publish` (commit it, which sends the
-# release to Google's review). Scheduled and manual runs both load this file
-# from main; the job refuses any other ref, and the play-production environment
-# that holds the service-account key only admits main.
+# release to Google's review). Automatic runs load this publisher from main. The
+# play-production environment and the manual dispatch guard admit main only.
 
 on:
   schedule:
     - cron: '47 */3 * * *'
   workflow_dispatch:
+  workflow_run:
+    workflows: [Store Release Signal]
+    types: [completed]
 
 concurrency:
   group: play-publish-io-silentsuite-android
@@ -21,9 +23,26 @@ concurrency:
 permissions: {}
 
 jobs:
+  verify-signal:
+    if: github.event_name == 'workflow_run' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: node scripts/store-release-signal.mjs
+
   publish:
     name: Publish the newest release to Google Play
-    if: github.ref == 'refs/heads/main' && (vars.PLAY_AUTOMATION_MODE == 'validate' || vars.PLAY_AUTOMATION_MODE == 'publish')
+    needs: verify-signal
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+      (vars.PLAY_AUTOMATION_MODE == 'validate' || vars.PLAY_AUTOMATION_MODE == 'publish') &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' && needs.verify-signal.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: play-production

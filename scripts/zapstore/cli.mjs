@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { retiredHistoricalReason, selectScheduleCandidates } from './lib/eligibility.mjs'
-import { activationState, requireManualPublish, requireManualRehearsal, requireManualSigningRehearsal, requireProtectedSchedule } from './lib/dispatch.mjs'
+import { activationState, requireManualPublish, requireManualRehearsal, requireManualSigningRehearsal, requireProtectedAutomaticRun } from './lib/dispatch.mjs'
 import { MANUAL_REQUEST_FIELDS, parseManualPublishRequest, requireApprovedBinding, selectManualCandidate } from './lib/manual-publish.mjs'
 import { createGitHubClient, hashFromChecksumText } from './lib/github.mjs'
 import { buildBinding, revalidateBinding, verifyApkHashes } from './lib/binding.mjs'
@@ -103,7 +103,7 @@ function phasesFromEnv(order) {
 const commands = {
   admit() {
     const state = activationState(process.env.ZAPSTORE_AUTOMATION_ENABLED)
-    const { revision } = requireProtectedSchedule({
+    const { revision } = requireProtectedAutomaticRun({
       eventName: process.env.GITHUB_EVENT_NAME,
       ref: process.env.GITHUB_REF,
       workflowRef: process.env.GITHUB_WORKFLOW_REF,
