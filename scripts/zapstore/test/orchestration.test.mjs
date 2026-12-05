@@ -53,7 +53,7 @@ function tempRepo() {
   return { dir, head: git('rev-parse', 'HEAD').trim() }
 }
 
-test('cli admit: only a protected-main schedule with workflow_sha == sha is admitted; release and dispatch events are refused', () => {
+test('cli admit: the three-hour fallback requires protected main with workflow_sha == sha; release and dispatch events are refused', () => {
   const { dir, head } = tempRepo()
   const base = { GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'silent-suite/silentsuite', GITHUB_WORKFLOW_REF: WORKFLOW_REF, GITHUB_SHA: head, GITHUB_WORKFLOW_SHA: head }
   const disabled = run('admit', ['--workspace', dir], base)
@@ -78,6 +78,60 @@ test('cli admit: only a protected-main schedule with workflow_sha == sha is admi
   assert.match(wrongCheckout.stderr, /not the admitted protected revision/)
 })
 
+test('a completed release signal wakes both main publishers without selecting a tag or revision', () => {
+  const { dir, head } = tempRepo()
+  const repository = { id: 123, full_name: 'silent-suite/silentsuite' }
+  const workflow = { id: 456, name: 'Store Release Signal', path: '.github/workflows/store-release-signal.yml' }
+  const payload = {
+    action: 'completed', workflow, repository,
+    workflow_run: {
+      workflow_id: workflow.id, path: workflow.path, event: 'release', status: 'completed', conclusion: 'success',
+      repository, head_repository: repository, head_branch: 'v0.5.6-beta', head_sha: 'f'.repeat(40),
+    },
+  }
+  const path = join(dir, 'event.json')
+  const env = {
+    GITHUB_EVENT_NAME: 'workflow_run', GITHUB_EVENT_PATH: path, GITHUB_REF: 'refs/heads/main',
+    GITHUB_REPOSITORY: repository.full_name, GITHUB_REPOSITORY_ID: String(repository.id),
+    GITHUB_SHA: head, GITHUB_WORKFLOW_SHA: head, GITHUB_WORKFLOW_REF: WORKFLOW_REF,
+  }
+  const verifyPlay = (overrides = {}) => spawnSync(process.execPath, [resolve(here, '../../store-release-signal.mjs')], { cwd: dir, env: { ...env, ...overrides }, encoding: 'utf8' })
+  writeFileSync(path, JSON.stringify(payload))
+  const verified = verifyPlay()
+  assert.equal(verified.status, 0, verified.stderr)
+  assert.notEqual(verifyPlay({ GITHUB_REF: 'refs/heads/topic' }).status, 0)
+  assert.notEqual(verifyPlay({ GITHUB_EVENT_NAME: 'schedule' }).status, 0)
+  for (const [mode, active, rehearsal] of [['', false, false], ['rehearsal', false, true], ['enabled', true, false]]) {
+    const admitted = run('admit', ['--workspace', dir], { ...env, ZAPSTORE_AUTOMATION_ENABLED: mode })
+    assert.equal(admitted.status, 0, admitted.stderr)
+    assert.equal(admitted.outputs, `active=${active}\nrehearsal=${rehearsal}\nrevision=${head}\n`)
+  }
+  // With no credentials, Play stops at account parsing after signal admission.
+  const playRun = () => spawnSync(process.execPath, [resolve(here, '../../play/cli.mjs'), 'run', '--workspace', dir], { cwd: dir, env, encoding: 'utf8' })
+  assert.match(playRun().stderr, /PLAY_SERVICE_ACCOUNT_JSON is not valid JSON/)
+  for (const [field, value] of [
+    ['action', 'requested'], ['workflow_run.event', 'push'], ['workflow_run.status', 'queued'],
+    ['workflow_run.conclusion', null], ['workflow_run.conclusion', 'failure'], ['workflow_run.conclusion', 'cancelled'],
+    ['workflow.path', '.github/workflows/other.yml'], ['workflow_run.path', undefined],
+    ['workflow_run.path', workflow.path.toUpperCase()], ['workflow.name', 'Other'], ['workflow.id', undefined], ['workflow_run.workflow_id', undefined], ['workflow_run.workflow_id', 789],
+    ['repository.id', undefined], ['workflow_run.repository', undefined],
+    ['workflow_run.head_repository', { ...repository, id: 999 }],
+    ['workflow_run.repository', { ...repository, full_name: 'fork/silentsuite' }],
+  ]) {
+    const changed = JSON.parse(JSON.stringify(payload))
+    const keys = field.split('.')
+    const key = keys.pop()
+    keys.reduce((obj, part) => obj[part], changed)[key] = value
+    writeFileSync(path, JSON.stringify(changed))
+    assert.notEqual(verifyPlay().status, 0, field)
+  }
+  // Both CLI entry points enforce the same source check before any side effect.
+  const refused = run('admit', ['--workspace', dir], { ...env, ZAPSTORE_AUTOMATION_ENABLED: 'enabled' })
+  assert.notEqual(refused.status, 0)
+  assert.equal(refused.outputs, '')
+  assert.match(playRun().stderr, /signal repository mismatch/)
+})
+
 test('cli admit-rehearsal: only a main workflow_dispatch of the rehearsal file bound to its checkout; no activation state; the scheduled admit refuses it', () => {
   const { dir, head } = tempRepo()
   const REHEARSAL_REF = 'silent-suite/silentsuite/.github/workflows/zapstore-rehearsal.yml@refs/heads/main'
@@ -91,6 +145,7 @@ test('cli admit-rehearsal: only a main workflow_dispatch of the rehearsal file b
   assert.match(ok.summary, /not evidence that the scheduled lane triggers, and not signing proof/)
   const cases = [
     ['schedule', { GITHUB_EVENT_NAME: 'schedule' }, /is not workflow_dispatch/],
+    ['signal', { GITHUB_EVENT_NAME: 'workflow_run' }, /is not workflow_dispatch/],
     ['schedule with the production definition', { GITHUB_EVENT_NAME: 'schedule', GITHUB_WORKFLOW_REF: WORKFLOW_REF }, /is not workflow_dispatch/],
     ['repository_dispatch', { GITHUB_EVENT_NAME: 'repository_dispatch' }, /is not workflow_dispatch/],
     ['missing event', { GITHUB_EVENT_NAME: '' }, /is not workflow_dispatch/],

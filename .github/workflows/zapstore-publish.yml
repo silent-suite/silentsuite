@@ -1,25 +1,22 @@
 name: Zapstore Publication
 
-# Dormant publication lane for the Android app on Zapstore. See
+# Publication lane for the Android app on Zapstore. See
 # runbooks/zapstore-automation.md for the architecture, surface map, retry and
 # rollback procedures.
 #
-# This is not a second GitHub-release control plane. The release controller
-# remains the only `repository_dispatch` workflow. The only trigger here is
-# `schedule`: GitHub loads scheduled workflows from the default branch, so
-# `github.sha` is both the revision that supplied this definition and the only
-# revision any job checks out. `release` events are not used because GitHub
-# loads that workflow from the tagged commit; `workflow_dispatch` is not used
-# because it loads from a selected ref. Exact manual retry is GitHub's native
-# "Re-run failed jobs" on a scheduled run.
+# The release signal and fallback timer both load this publisher from main.
+# Admission verifies the signal before enumeration. All jobs use github.sha
+# from this run; the tag supplies no publisher code or artifacts.
 #
-# Disabled by default: the repository variable ZAPSTORE_AUTOMATION_ENABLED does
-# not exist. Creating it, the zapstore-production environment, and its two
-# secrets are separate owner actions.
+# Publication requires ZAPSTORE_AUTOMATION_ENABLED=enabled and the
+# zapstore-production environment. The owner controls activation.
 
 on:
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '17 */3 * * *'
+  workflow_run:
+    workflows: [Store Release Signal]
+    types: [completed]
 
 # One group for the whole publisher/app: two runs must never publish
 # concurrently. Never cancels; a pending run GitHub discards is picked up by the
@@ -35,7 +32,7 @@ env:
 
 jobs:
   admit:
-    name: Admit the scheduled run
+    name: Admit the automatic run
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

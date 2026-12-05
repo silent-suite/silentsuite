@@ -55,11 +55,16 @@ test('publication survives a historical assessment failure but requires successf
   }
 })
 
-test('the only trigger is schedule; the definition revision is the only checkout', () => {
-  const on = workflow.slice(workflow.indexOf('\non:'), workflow.indexOf('\nconcurrency:'))
-  assert.match(on, /\non:\n  schedule:\n    - cron: '17 \*\/6 \* \* \*'\n/)
-  assert.deepEqual(on.match(/^  [a-z_]+:/gm), ['  schedule:'], 'schedule is the only trigger key')
-  assert.doesNotMatch(on.replace(/^#.*$/gm, ''), /release|repository_dispatch|workflow_dispatch|pull_request|push|workflow_call|tags:/)
+test('the automatic lanes subscribe to the published release signal and three-hour timers; only Play also admits manual dispatch', () => {
+  const producer = strictWorkflow(readFileSync(join(root, '.github/workflows/store-release-signal.yml'), 'utf8'), 'signal')
+  assert.deepEqual(producer.on, { release: { types: ['published'] } })
+  const signalTrigger = { workflows: [producer.name], types: ['completed'] }
+  const play = readFileSync(join(root, '.github/workflows/play-publish.yml'), 'utf8')
+  assert.deepEqual(strictWorkflow(play, 'play').on, { schedule: [{ cron: '47 */3 * * *' }], workflow_dispatch: null, workflow_run: signalTrigger })
+  assert.deepEqual(strictWorkflow(workflow, 'zapstore').on, { schedule: [{ cron: '17 */3 * * *' }], workflow_run: signalTrigger })
+})
+
+test('the automatic Zapstore lane checks out only its own definition revision', () => {
   assert.equal(workflow.split(shaCheckout).length - 1, JOBS.length, 'every job checks out github.sha exactly once')
   assert.equal(workflow.split('actions/checkout@').length - 1, JOBS.length)
   assert.doesNotMatch(workflow, /refs\/heads\/main|refs\/tags|github\.workflow_sha|github\.ref\b|github\.event\.release|github\.head_ref/)
@@ -70,6 +75,12 @@ test('the only trigger is schedule; the definition revision is the only checkout
     else assert.match(body, /cli\.mjs checkout-guard --workspace "\$GITHUB_WORKSPACE" --revision "\$REVISION"/, `${name} binds its checkout`)
     if (name !== 'admit') assert.match(body, /REVISION: \$\{\{ needs\.admit\.outputs\.revision \}\}/)
   }
+  for (const job of Object.values(strictWorkflow(workflow, 'zapstore').jobs)) {
+    for (const step of job.steps.filter(step => step.uses?.startsWith('actions/download-artifact@'))) {
+      assert.ok(Object.keys(step.with).every(key => ['name', 'pattern', 'path', 'merge-multiple'].includes(key)), 'only artifacts from this publisher run')
+    }
+  }
+  assert.doesNotMatch(code(workflow), /github\.event\.workflow_run|GITHUB_EVENT_PATH|actions\/cache/)
   assert.match(workflow, /prepare[\s\S]*--source-root "\$GITHUB_WORKSPACE" --revision "\$REVISION"/)
 })
 
@@ -221,7 +232,7 @@ test('manual rehearsal reuses the production assessment verbatim and uploads evi
 
 test('the production lane is unchanged by the rehearsal and never references it', () => {
   assert.doesNotMatch(workflow, /zapstore-rehearsal|admit-rehearsal|workflow_dispatch:/)
-  assert.match(workflow, /\non:\n  schedule:\n    - cron: '17 \*\/6 \* \* \*'\n/)
+  assert.match(workflow, /\non:\n  schedule:\n    - cron: '17 \*\/3 \* \* \*'\n/)
 })
 
 const signing = readFileSync(join(root, '.github', 'workflows', 'zapstore-signing-rehearsal.yml'), 'utf8')
