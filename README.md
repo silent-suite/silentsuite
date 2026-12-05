@@ -73,7 +73,7 @@ SilentSuite takes a different approach:
 3. The sync server stores and distributes encrypted blobs.
 4. Another trusted client downloads and decrypts the records locally.
 
-The local Bridge exposes plaintext DAV only on `localhost`, then sends encrypted records upstream. Hosted operation still requires account, billing, storage-size, sync-timing, IP-level, and other operational metadata. Event titles, contact fields, task contents, notes, descriptions, locations, and reminders remain encrypted.
+By default the local Bridge serves plaintext DAV only on `localhost`; you can opt in to a [private-network listener](https://docs.silentsuite.io/user-guide/apps/dav-bridge). It sends encrypted records upstream. Hosted operation still requires account, billing, storage-size, sync-timing, IP-level, and other operational metadata. Event titles, contact fields, task contents, notes, descriptions, locations, and reminders remain encrypted.
 
 Cryptographic building blocks include XChaCha20-Poly1305, Argon2id, libsodium, and the Etebase protocol.
 
@@ -133,7 +133,7 @@ Useful contributions include:
 
 Browse the open [good first issues](https://github.com/silent-suite/silentsuite/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22), read the [contributing guide](./CONTRIBUTING.md), or open a [GitHub issue](https://github.com/silent-suite/silentsuite/issues).
 
-Do not include passwords, recovery material, private calendar/contact data, or other secrets in reports. Send security disclosures to <info@silentsuite.io> rather than opening a public issue.
+Do not include passwords, recovery material, private calendar/contact data, or other secrets in reports. Send security disclosures to <info@silentsuite.io> rather than opening a public issue. See the [security policy](./SECURITY.md).
 
 ### Contributors
 
