@@ -205,6 +205,7 @@ def test_only_store_signal_may_subscribe_to_release(tmp_path: Path, event: str) 
 
 @pytest.mark.parametrize(("before", "after"), [
     ("permissions: {}", "permissions: {contents: read}"),
+    ("runs-on: ubuntu-24.04", "runs-on: self-hosted"),
     ("steps:", "environment: play-production\n    steps:"),
     ("steps:", "steps:\n      - uses: actions/checkout@v4"),
     ("on:\n", "on:\n  workflow_dispatch:\n"),
