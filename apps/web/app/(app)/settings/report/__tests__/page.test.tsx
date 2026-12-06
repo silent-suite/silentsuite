@@ -15,11 +15,14 @@ const state = vi.hoisted(() => ({
   },
   etebase: {
     isInitialized: true,
+    restoreBlocked: false,
     domainLoadState: { calendar: 'loaded', contacts: 'loaded', tasks: 'loaded', notes: 'unknown' } as Record<string, string>,
   },
 }))
 
-vi.mock('@/app/stores/use-sync-store', () => ({ useSyncStore: { getState: () => state.sync } }))
+vi.mock('@/app/stores/use-sync-store', () => ({ useSyncStore: Object.assign(
+  (select: (s: typeof state.sync) => unknown) => select(state.sync), { getState: () => state.sync },
+) }))
 vi.mock('@/app/stores/use-etebase-store', () => ({ useEtebaseStore: Object.assign(
   (select: (s: typeof state.etebase) => unknown) => select(state.etebase), { getState: () => state.etebase },
 ) }))
@@ -68,6 +71,7 @@ describe('Report a problem page', () => {
     state.sync.error = null
     state.sync.syncStatus = 'synced'
     state.etebase.isInitialized = true
+    state.etebase.restoreBlocked = false
     state.etebase.domainLoadState = { calendar: 'loaded', contacts: 'loaded', tasks: 'loaded', notes: 'unknown' }
     localStorage.clear()
     sessionStorage.clear()
@@ -157,26 +161,54 @@ describe('Report a problem page', () => {
     expect(body.contact_email).toBe('me@example.com')
   })
 
-  it('shows unknown values while the tab is loading and takes the snapshot again once it has loaded', async () => {
+  it('shows unknown values while the tab is loading and freezes the snapshot once loading has settled', async () => {
+    const LOADING = 'Still loading your data. This preview updates when loading finishes.'
+    const shown = () => JSON.parse(screen.getByTestId('report-diagnostics-preview').textContent!)
     state.etebase.isInitialized = false
     state.etebase.domainLoadState = { calendar: 'unknown', contacts: 'unknown', tasks: 'unknown', notes: 'unknown' }
+    state.sync.syncStatus = 'syncing'
     const view = renderWithIntl(<ReportProblemPage />)
     const loading = JSON.parse(await previewText())
     expect([loading.sync_status, loading.last_success, loading.fields.domain_calendar]).toEqual(['unknown', 'unknown', 'unknown'])
-    expect(screen.getByText('Still loading your data. This preview updates when loading finishes.')).toBeInTheDocument()
+    expect(screen.getByText(LOADING)).toBeInTheDocument()
 
+    // Discovery failed: the store is initialized, but the provider still replays queued changes before
+    // it publishes the error. Nothing may freeze in between.
     state.etebase.isInitialized = true
-    state.etebase.domainLoadState = { calendar: 'failed', contacts: 'loaded', tasks: 'loaded', notes: 'unknown' }
+    state.etebase.domainLoadState = { calendar: 'failed', contacts: 'failed', tasks: 'failed', notes: 'unknown' }
     view.rerender(<ReportProblemPage />)
-    await waitFor(() => expect(JSON.parse(screen.getByTestId('report-diagnostics-preview').textContent!).sync_status).toBe('synced'))
-    expect(screen.queryByText('Still loading your data. This preview updates when loading finishes.')).toBeNull()
-    const shown = screen.getByTestId('report-diagnostics-preview').textContent!
-    expect(JSON.parse(shown).error_codes).toEqual(['calendar_load_failed'])
+    await waitFor(() => expect(shown().fields.domain_calendar).toBe('failed'))
+    expect(shown().sync_status).toBe('syncing')
+    expect(screen.getByText(LOADING)).toBeInTheDocument()
+
+    state.sync.syncStatus = 'error'
+    view.rerender(<ReportProblemPage />)
+    await waitFor(() => expect(shown().sync_status).toBe('error'))
+    expect(screen.queryByText(LOADING)).toBeNull()
+
+    // Settled: later store changes leave the preview alone.
+    state.sync.syncStatus = 'synced'
+    view.rerender(<ReportProblemPage />)
+    const frozen = screen.getByTestId('report-diagnostics-preview').textContent!
+    expect(JSON.parse(frozen).sync_status).toBe('error')
 
     fillForm()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(await screen.findByText('Thanks, your report was sent.')).toBeInTheDocument()
-    expect(formatDiagnostics(JSON.parse(relayCalls()[0]![1]!.body as string).diagnostics)).toBe(shown)
+    expect(formatDiagnostics(JSON.parse(relayCalls()[0]![1]!.body as string).diagnostics)).toBe(frozen)
+  })
+
+  it('drops the loading line when restore stops without finishing', async () => {
+    const LOADING = 'Still loading your data. This preview updates when loading finishes.'
+    state.etebase.isInitialized = false
+    state.sync.syncStatus = 'syncing'
+    const view = renderWithIntl(<ReportProblemPage />)
+    await previewText()
+    expect(screen.getByText(LOADING)).toBeInTheDocument()
+    state.etebase.restoreBlocked = true
+    view.rerender(<ReportProblemPage />)
+    await waitFor(() => expect(screen.queryByText(LOADING)).toBeNull())
+    expect(JSON.parse(screen.getByTestId('report-diagnostics-preview').textContent!).sync_status).toBe('unknown')
   })
 
   it('shows the unknown-outcome message after a timeout and makes exactly one request', async () => {

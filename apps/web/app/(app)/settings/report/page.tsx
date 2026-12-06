@@ -37,6 +37,17 @@ function storedServerIsCustom(): boolean {
   }
 }
 
+/**
+ * Loading has settled once restore stopped, or the account loaded and the sync provider published
+ * a status other than "syncing" (after a failed discovery it first replays queued changes). A later
+ * routine poll shows "syncing" too, but by then a sync has succeeded in this tab.
+ */
+function loadSettled(): boolean {
+  const etebase = useEtebaseStore.getState()
+  const sync = useSyncStore.getState()
+  return etebase.restoreBlocked || (etebase.isInitialized && (sync.syncStatus !== 'syncing' || sync.lastSyncedAt != null))
+}
+
 /** Reads the current store values once; the result is frozen for the preview and the send. */
 function collectDiagnostics(): WebDiagnostics {
   const sync = useSyncStore.getState()
@@ -84,11 +95,17 @@ export default function ReportProblemPage() {
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const sendStarted = useRef(false)
   const clearRevision = useRef(0)
-  const snapshotBeforeLoad = useRef(false)
+  // True while the shown snapshot was taken before loading settled: it then follows the stores until
+  // loading settles, and stays frozen from then on.
+  const [snapshotLoading, setSnapshotLoading] = useState(false)
   const takeSnapshot = () => {
-    snapshotBeforeLoad.current = !useEtebaseStore.getState().isInitialized
+    setSnapshotLoading(!loadSettled())
     return collectDiagnostics()
   }
+  const restoreBlocked = useEtebaseStore(s => s.restoreBlocked)
+  const domainLoadState = useEtebaseStore(s => s.domainLoadState)
+  const syncStatus = useSyncStore(s => s.syncStatus)
+  const lastSyncedAt = useSyncStore(s => s.lastSyncedAt)
 
   // Built from local state only (no network). Frozen when the preview is shown; Send uses it unchanged.
   // Collected after mount because the stores and storage exist only in the browser.
@@ -179,13 +196,13 @@ export default function ReportProblemPage() {
     }
   }
 
-  // A snapshot taken while this tab was still loading holds only defaults. Take it again once, when
-  // loading finishes; the preview still shows exactly what Send, Email and Copy use.
+  // A snapshot taken while this tab was still loading holds only defaults. Take it again as loading
+  // progresses; the preview still shows exactly what Send, Email and Copy use.
   useEffect(() => {
-    if (!initialized || !snapshotBeforeLoad.current || sendState !== 'editing') return
-    setDiagnostics(current => current ? takeSnapshot() : current)
+    if (!snapshotLoading || !includeDiagnostics || sendState !== 'editing') return
+    setDiagnostics(takeSnapshot())
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialized])
+  }, [initialized, restoreBlocked, domainLoadState, syncStatus, lastSyncedAt])
 
   const setInclude = (on: boolean) => {
     setIncludeDiagnostics(on)
@@ -403,7 +420,7 @@ export default function ReportProblemPage() {
           {includeDiagnostics && diagnostics && (
             <div className="space-y-1">
               <p className="text-xs text-[rgb(var(--muted))]">{t('previewHint')}</p>
-              {!initialized && <p className="text-xs text-[rgb(var(--muted))]">{t('previewLoading')}</p>}
+              {snapshotLoading && <p className="text-xs text-[rgb(var(--muted))]">{t('previewLoading')}</p>}
               <pre
                 aria-label={t('previewLabel')}
                 data-testid="report-diagnostics-preview"
