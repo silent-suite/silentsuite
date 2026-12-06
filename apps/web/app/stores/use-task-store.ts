@@ -407,7 +407,7 @@ export const useTaskStore = create<TaskState & TaskActions>()(
         }
       },
 
-      importTasks: (newTasks: NewTask[]) => withImportReport('tasks', async (facts) => {
+      importTasks: (newTasks: NewTask[]) => withImportReport('tasks', newTasks.length, async (facts) => {
           if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
           if (newTasks.length === 0) return 0
 

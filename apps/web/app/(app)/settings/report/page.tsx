@@ -56,7 +56,7 @@ function collectDiagnostics(): WebDiagnostics {
     userAgent: typeof navigator === 'undefined' ? undefined : navigator.userAgent,
     customServer: storedServerIsCustom(),
     isOnline: sync.isOnline,
-    initialized: useEtebaseStore.getState().isInitialized,
+    initialized: useEtebaseStore.getState().isInitialized && loadSettled(),
     syncStatus: sync.syncStatus,
     syncError: sync.error,
     lastSyncedAt: sync.lastSyncedAt,

@@ -13,6 +13,8 @@ const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn(), showToast: vi.fn(
 vi.mock('@/app/stores/use-toast-store', async (importOriginal) => ({ ...(await importOriginal<object>()), ...toastMock }))
 const queueMock = vi.hoisted(() => ({ enqueue: vi.fn(async () => 'never') }))
 vi.mock('@/app/lib/offline-queue', async (importOriginal) => ({ ...(await importOriginal<object>()), ...queueMock }))
+const importReports = vi.hoisted(() => vi.fn())
+vi.mock('@/app/lib/sync-activity', async (importOriginal) => ({ ...(await importOriginal<object>()), recordWebImport: importReports }))
 vi.mock('@/app/stores/use-label-suggestions-store', () => ({
   useLabelSuggestionsStore: { getState: () => ({ recordUsage: vi.fn(async () => {}) }) },
 }))
@@ -237,6 +239,7 @@ describe('file contact import: same-page retries never double-create', () => {
 
   it('registry 2: a 413 on a manual retry keeps the entry while the first request can still commit', async () => {
     vi.useFakeTimers()
+    importReports.mockClear()
     server.plan = ['hang', 'hang', 'hang', 'hang']
     const first = outcomeOf(importFile([card('Ada', 'a')]))
     await vi.advanceTimersByTimeAsync(5 * FILE_IMPORT_TIMEOUT_MS)
@@ -253,6 +256,13 @@ describe('file contact import: same-page retries never double-create', () => {
     expect(skipped).toHaveBeenCalledWith(1)
     expect(server.attempts).toHaveLength(attempts)
     expect(server.items('col-1')).toHaveLength(1)
+    // The report history ends where the import screen does: confirmed.
+    expect(importReports.mock.calls.map(([, service, outcome, retried, , error]) =>
+      [service, outcome, retried, (error as { name?: string } | undefined)?.name])).toEqual([
+      ['contacts', 'uncertain', true, 'FileImportTimeoutError'],
+      ['contacts', 'uncertain', false, 'HTTPError'],
+      ['contacts', 'saved', false, undefined],
+    ])
   })
 
   it('registry 3: a different payload for an uncertain UID is not uploaded; the original is replayed', async () => {

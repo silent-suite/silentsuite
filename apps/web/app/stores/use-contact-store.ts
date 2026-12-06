@@ -762,7 +762,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
 
       setSearchQuery: (query: string) => set({ searchQuery: query }),
 
-      importContacts: (newContacts: NewContact[], options?: { fileImport?: FileImportOptions }) => withImportReport('contacts', async (facts) => {
+      importContacts: (newContacts: NewContact[], options?: { fileImport?: FileImportOptions }) => withImportReport('contacts', newContacts.length, async (facts) => {
           if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
           if (newContacts.length === 0) return 0
           if (options?.fileImport) return importFileContacts(newContacts, options.fileImport, facts)

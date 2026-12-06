@@ -74,6 +74,19 @@ export function recordWebSyncStep(epoch: number, stage: Exclude<WebSyncStage, 'i
 }
 
 /**
+ * A failed step for the report history only: it never becomes a guided report's selected failure.
+ * Used where the step's list state is left alone, such as a startup parse failure.
+ */
+export function recordWebHistoryFailure(epoch: number, stage: Exclude<WebSyncStage, 'import'>,
+  startedAt: number, service: ActivityDomain, error: unknown) {
+  if (isAndroidBundle || !isCurrentAccountEpoch(epoch) || !navigator.onLine || !useAuthStore.getState().isAuthenticated) return
+  const owner = activityOwner(epoch)
+  if (!owner) return
+  const observation = { ...webSyncObservation(stage, 'failed', service, error), startedAt, at: Date.now() }
+  void accessReportActivity(owner, observation).catch(() => undefined)
+}
+
+/**
  * One finished import, for the report history only: it never becomes the selected failure. Unlike
  * sync steps it is recorded offline too, since an import queued offline is a result the user saw.
  */

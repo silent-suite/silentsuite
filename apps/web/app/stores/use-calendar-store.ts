@@ -921,7 +921,7 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
 
   navigateToday: () => set({ currentDate: new Date() }),
 
-  importEvents: (newEvents: NewCalendarEvent[]) => withImportReport('calendar', async (facts) => {
+  importEvents: (newEvents: NewCalendarEvent[]) => withImportReport('calendar', newEvents.length, async (facts) => {
       if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
       if (newEvents.length === 0) return 0
       for (const newEvent of newEvents) {

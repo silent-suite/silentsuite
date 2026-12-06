@@ -178,8 +178,19 @@ describe('Report a problem page', () => {
     state.etebase.domainLoadState = { calendar: 'failed', contacts: 'failed', tasks: 'failed', notes: 'unknown' }
     view.rerender(<ReportProblemPage />)
     await waitFor(() => expect(shown().fields.domain_calendar).toBe('failed'))
-    expect(shown().sync_status).toBe('syncing')
+    expect(shown().sync_status).toBe('unknown')
     expect(screen.getByText(LOADING)).toBeInTheDocument()
+    // Email and Copy at this point carry exactly what the preview shows.
+    fillForm()
+    const interim = screen.getByTestId('report-diagnostics-preview').textContent!
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining(interim)))
+    Reflect.deleteProperty(navigator, 'clipboard')
+    fireEvent.click(screen.getByRole('button', { name: 'Email instead' }))
+    await waitFor(() => expect(activity.mailto).toHaveBeenCalled())
+    expect(formatDiagnostics((activity.mailto.mock.calls.at(-1) as unknown as [{ diagnostics: never }])[0].diagnostics)).toBe(interim)
 
     state.sync.syncStatus = 'error'
     view.rerender(<ReportProblemPage />)
@@ -192,7 +203,6 @@ describe('Report a problem page', () => {
     const frozen = screen.getByTestId('report-diagnostics-preview').textContent!
     expect(JSON.parse(frozen).sync_status).toBe('error')
 
-    fillForm()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(await screen.findByText('Thanks, your report was sent.')).toBeInTheDocument()
     expect(formatDiagnostics(JSON.parse(relayCalls()[0]![1]!.body as string).diagnostics)).toBe(frozen)

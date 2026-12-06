@@ -540,6 +540,20 @@ describe('useCalendarStore.importEvents', () => {
       .toEqual([['calendar', 'partly_saved', false]])
   })
 
+  it('reports one row per import: not confirmed for a queued remainder, saved across calendars', async () => {
+    const valid = { title: 'Valid', startDate: new Date('2026-11-17T10:00Z'), endDate: new Date('2026-11-17T11:00Z') }
+    etebaseMock.state.account = {}
+    // The second create was queued offline: no item id yet.
+    etebaseMock.state.createItemsBatch.mockImplementation(async (_type: unknown, contents: unknown[]) =>
+      contents.map((_, index) => (index === 0 ? 'acknowledged-0' : null)))
+    await expect(useCalendarStore.getState().importEvents([valid, { ...valid, title: 'Queued' }]))
+      .rejects.toMatchObject({ saved: 1, uncertain: true })
+    acknowledgeImports()
+    await useCalendarStore.getState().importEvents([{ ...valid, calendarId: 'cal-a' }, { ...valid, calendarId: 'cal-b' }])
+    expect(importReports.mock.calls.map(([, service, outcome]) => [service, outcome]))
+      .toEqual([['calendar', 'uncertain'], ['calendar', 'saved']])
+  })
+
   it('preserves source TZID on imported events', async () => {
     acknowledgeImports()
     const { importEvents } = useCalendarStore.getState()

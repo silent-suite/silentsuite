@@ -15,14 +15,15 @@ export interface ImportFacts {
  * includes work queued offline). The account and start time are fixed before anything is sent,
  * so a log cleared or an account switched during the import keeps that import out.
  */
-export async function withImportReport(service: ImportService,
+export async function withImportReport(service: ImportService, inputCount: number,
   run: (facts: ImportFacts) => Promise<number>): Promise<number> {
   const epoch = getAccountEpoch()
   const startedAt = Date.now()
   const facts: ImportFacts = { retried: false }
   try {
     const saved = await run(facts)
-    if (saved > 0) recordWebImport(epoch, service, 'saved', facts.retried, startedAt)
+    // A file whose records are all on the server already returns 0 and is still a finished import.
+    if (inputCount > 0) recordWebImport(epoch, service, 'saved', facts.retried, startedAt)
     return saved
   } catch (error) {
     if (error instanceof ImportIncompleteError) {

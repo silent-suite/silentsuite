@@ -177,7 +177,7 @@ export interface DiagnosticsInput {
   userAgent: string | undefined
   customServer: boolean
   isOnline: boolean
-  /** False until this tab has finished loading the account; the sync status is only a default before that. */
+  /** False until loading has settled in this tab; the sync status is only a default or passing value before. */
   initialized: boolean
   syncStatus: unknown
   syncError: unknown
