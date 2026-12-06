@@ -198,7 +198,7 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                         }
                         if (!allowed()) return@launch
                         if (block == ContactsWriterBlock.STALE) {
-                            complete(null, Error.STALE)
+                            complete(null, WebSettingsProtocol.Error.STALE)
                             return@launch
                         }
                         complete(JSONObject().put("enabled", when (state) {
@@ -220,7 +220,7 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                             val state = AppSettingsActivity.readNativeBirthdays(activity, account, row.creationId, stillWanted)
                             val confirmed = (outcome as? ContactsWrite.Admitted)?.result?.status == BirthdayReconciler.RunStatus.DONE ||
                                 state == if (request.enabled) BirthdayMaintenance.State.ON else BirthdayMaintenance.State.OFF
-                            if (confirmed) null else Error.FAILED
+                            if (confirmed) null else WebSettingsProtocol.Error.FAILED
                         }
                         if (allowed()) complete(null, error)
                     }
@@ -484,10 +484,10 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
             .put("canRemoveAccount", active && records.any { it.owner == row && it.live })
     }
 
-    private fun ContactsWriterBlock.birthdaysError(): Error = when (this) {
-        ContactsWriterBlock.PAUSED -> Error.CONTACTS_SYNC_PAUSED
-        ContactsWriterBlock.ENABLING -> Error.CONTACTS_SYNC_ENABLING
-        ContactsWriterBlock.STALE -> Error.STALE
+    private fun ContactsWriterBlock.birthdaysError(): WebSettingsProtocol.Error = when (this) {
+        ContactsWriterBlock.PAUSED -> WebSettingsProtocol.Error.CONTACTS_SYNC_PAUSED
+        ContactsWriterBlock.ENABLING -> WebSettingsProtocol.Error.CONTACTS_SYNC_ENABLING
+        ContactsWriterBlock.STALE -> WebSettingsProtocol.Error.STALE
     }
 
     private data class Integration(val authority: String, val permissions: List<String>, val title: Int)
