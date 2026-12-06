@@ -612,6 +612,9 @@
     </string-array>
     <string name="settings_birthdays_enabled">Geburtstagskalender</string>
     <string name="settings_birthdays_failed">Die Einstellung konnte nicht geändert werden. Versuche es später erneut.</string>
+    <string name="settings_birthdays_contacts_paused">Synchronisiere Kontakte mit Android, um den Geburtstagskalender zu ändern.</string>
+    <string name="settings_birthdays_contacts_enabling">Android aktiviert noch die Kontaktsynchronisierung.</string>
+    <string name="settings_birthdays_open_contacts">Kontaktsynchronisierung öffnen</string>
     <string name="create_notebook">Notizbuch erstellen</string>
     <string name="create_notebook_display_name_hint">Name des Notizbuchs</string>
     <string name="web_calendar_title">Web-Kalender</string>

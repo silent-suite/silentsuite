@@ -540,6 +540,12 @@ jobs:
             "silentsuite-server:ci-${{ matrix.arch }}" \
             /check.py --requirements /requirements.txt
 
+      - name: Check the published server volume identity
+        run: |
+          image="silentsuite-server:ci-${{ matrix.arch }}"
+          test "$(docker run --rm "$image" id -u)" = 101
+          test "$(docker run --rm "$image" id -g)" = 102
+
       - name: Run the self-host image smoke contract
         run: |
           scripts/self-host-image-smoke.sh \

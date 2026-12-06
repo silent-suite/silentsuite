@@ -168,6 +168,8 @@ describe('subscription card clarity', () => {
     await screen.findByText('Plan')
     expect(within(card()).getByText('Access until')).toBeInTheDocument()
     expect(within(card()).getByText("It won't renew automatically, so you won't be charged.")).toBeInTheDocument()
+    // Prepaid access has no recurring subscription for Billing to cancel.
+    expect(screen.queryByRole('button', { name: /cancel subscription/i })).not.toBeInTheDocument()
     cleanup()
 
     route({ renewalDate: until, accountNotice: null, billingDate: { kind: 'renews', at: until } })
@@ -175,6 +177,7 @@ describe('subscription card clarity', () => {
     await screen.findByText('Plan')
     expect(within(card()).getByText('Renews on')).toBeInTheDocument()
     expect(screen.queryByText(/won't be charged/)).not.toBeInTheDocument()
+    expect(within(card()).getByRole('button', { name: /cancel subscription/i })).toBeInTheDocument()
   })
 
   it('does not repeat the no-charge line under the cancel-at-period-end notice', async () => {

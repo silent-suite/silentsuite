@@ -60,11 +60,17 @@ import androidx.test.uiautomator.Until
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import com.google.android.material.navigation.NavigationView
+import com.etebase.client.Client
+import com.etebase.client.ItemMetadata
+import com.etebase.client.User
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
+import io.silentsuite.sync.Constants
+import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.R
 import io.silentsuite.sync.billing.BillingManager
 import io.silentsuite.sync.model.CollectionInfo
+import io.silentsuite.sync.notes.FakeEtebaseServer
 import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.syncadapter.SyncStatusStore
@@ -90,6 +96,7 @@ import io.silentsuite.sync.ui.setup.PostLoginSyncConfigurator
 import io.silentsuite.sync.utils.AndroidCompat
 import io.silentsuite.sync.utils.NotificationUtils
 import io.silentsuite.sync.utils.TaskProviderHandling
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
@@ -832,6 +839,74 @@ class WebAppActivityRuntimeTest {
             assertFalse(settingsCommand(scenario, "readPresentation").getJSONObject("result").getBoolean("calendar"))
             assertEquals("unavailable", settingsCommand(scenario, "setNotesEnabled", """{"enabled":false}""").getString("error"))
             assertTrue(AccountSettings.notesEnabled(manager, account))
+        }
+    }
+
+    @Test
+    fun settingsChannelRefusesBirthdaysChangesWhileContactsIsPausedOrEnabling() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("channel-birthdays")
+        val row = identity(account)
+        val fake = FakeEtebaseServer(HOSTED_SERVER)
+        val username = "channel-birthdays"
+        val client = Client.create(OkHttpClient.Builder().addInterceptor(fake).build(), fake.baseUrl)
+        val server = com.etebase.client.Account.signup(
+            client, User(username, "$username@example.invalid"), "stand-in-server-only")
+        val colMgr = server.collectionManager
+        val active = """{"type":"silentsuite.birthdays","v":1,"state":"active"}"""
+        val retired = """{"type":"silentsuite.birthdays","v":1,"state":"retired"}"""
+        val calendar = colMgr.create(Constants.ETEBASE_TYPE_CALENDAR, ItemMetadata().apply { name = "Birthdays" }, active)
+        colMgr.upload(calendar)
+        fake.setMembers(calendar.uid, listOf(username to 1L))
+
+        val previousPermission = SystemSyncPolicy.permissionGrantedForTesting
+        val previousInterceptor = HttpClient.testInterceptor
+        try {
+            SystemSyncPolicy.permissionGrantedForTesting = { false }
+            HttpClient.testInterceptor = fake
+            AccountSettings(context, account).apply {
+                username(username)
+                etebaseSession = server.save(null)
+            }
+            val policy = SystemSyncPolicy(context)
+            val contacts = SystemSyncPolicy.Type.CONTACTS
+            launch(account).use { scenario ->
+                awaitPage(scenario, START_TITLE)
+                loadSettings(scenario)
+                fun assertState(enabled: Boolean, blockedBy: String?) {
+                    val state = settingsCommand(scenario, "readBirthdaysState").getJSONObject("result")
+                    assertEquals(enabled, state.getBoolean("enabled"))
+                    if (blockedBy == null) assertTrue(state.isNull("blockedBy"))
+                    else assertEquals(blockedBy, state.getString("blockedBy"))
+                }
+                fun assertRefusal(enabled: Boolean, code: String, marker: String) {
+                    val requestCount = fake.requests.size
+                    val uploads = fake.uploadDeps.size
+                    val reply = settingsCommand(scenario, "setBirthdaysEnabled", """{"enabled":$enabled}""")
+                    assertEquals(code, reply.getString("error"))
+                    assertEquals(setOf("version", "id", "ok", "error"), reply.keys().asSequence().toSet())
+                    assertEquals("a refusal skips both the write and its verification read", requestCount, fake.requests.size)
+                    assertEquals(marker, String(colMgr.fetch(calendar.uid).content, Charsets.UTF_8))
+                    assertEquals(uploads, fake.uploadDeps.size)
+                }
+
+                assertState(enabled = true, blockedBy = null)
+                policy.setMode(account, row.creationId, contacts, SystemSyncPolicy.Mode.WEB_ONLY)
+                await("Contacts pause settles") {
+                    true.takeIf { policy.reconcile(account, row.creationId, contacts) == SystemSyncPolicy.Result.APPLIED }
+                }
+                assertRefusal(false, "contactsSyncPaused", active)
+                assertState(enabled = true, blockedBy = "contactsSyncPaused")
+
+                colMgr.upload(colMgr.fetch(calendar.uid).also { it.setContent(retired) })
+                assertEquals(SystemSyncPolicy.Result.WAITING,
+                    policy.setMode(account, row.creationId, contacts, SystemSyncPolicy.Mode.BOTH))
+                assertState(enabled = false, blockedBy = "contactsSyncEnabling")
+                assertRefusal(true, "contactsSyncEnabling", retired)
+            }
+        } finally {
+            HttpClient.testInterceptor = previousInterceptor
+            SystemSyncPolicy.permissionGrantedForTesting = previousPermission
         }
     }
 
