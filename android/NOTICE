@@ -25,6 +25,8 @@ Builds with the bundled web app also include:
 - SilentSuite web app, AGPL-3.0-only. Corresponding source is in apps/web
   and packages at https://github.com/silent-suite/silentsuite. See
   assets/webapp/LICENSE-AGPL-3.0.txt and assets/webapp/THIRD-PARTY-NOTICES.txt.
+  The third-party notices include the CodeMirror editor and the Markdown worker's
+  parser and dependencies. The notices are also available in the app's About screen.
 - Inter, SIL Open Font License 1.1. Copyright 2020 The Inter Project Authors.
   Source: https://github.com/rsms/inter. The bundled font inputs are in
   apps/web/app/fonts/inter in the SilentSuite source. See assets/webapp/OFL.txt.

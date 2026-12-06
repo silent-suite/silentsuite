@@ -743,6 +743,15 @@ class WebAppActivityRuntimeTest {
             assertTrue("A service worker must not register: $boundary", worker == "unavailable" || worker.startsWith("rejected:"))
 
             assertEquals("The page is still the start page", START_TITLE, evaluate(scenario, "document.title"))
+
+            scenario.onActivity { checkNotNull(it.webViewForTesting).loadUrl("$ORIGIN/notes/") }
+            awaitPage(scenario, "fixture notes")
+            assertEquals("$ORIGIN/notes/", url(scenario))
+            val notesWorker = probe(scenario, "notesWorker")
+            assertEquals(200, notesWorker.getInt("status"))
+            assertEquals("default-src 'none'; script-src 'self'", notesWorker.getString("csp"))
+            assertTrue(notesWorker.isNull("chunkCsp"))
+            assertEquals("worker chunk ran", notesWorker.getString("message"))
         }
     }
 
