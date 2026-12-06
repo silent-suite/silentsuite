@@ -10,6 +10,8 @@ const flagProps = {
   'aria-hidden': true,
   focusable: false,
   width: 20,
+  height: 14,
+  preserveAspectRatio: 'xMidYMid slice',
   className: 'shrink-0 rounded-[2px] outline outline-1 -outline-offset-1 outline-[rgb(var(--border))]',
 } as const
 
@@ -17,7 +19,7 @@ const languages = [
   {
     value: 'en', label: 'English',
     flag: (
-      <svg {...flagProps} height="10" viewBox="0 0 60 30">
+      <svg {...flagProps} viewBox="0 0 60 30">
         <path fill="#012169" d="M0 0h60v30H0z" />
         <path stroke="white" strokeWidth="6" d="m0 0 60 30m0-30L0 30" />
         <path fill="#C8102E" d="M0 0 30 15h-4.47L0 2.24zM60 0 30 15v-2.24L55.53 0zM60 30 30 15h4.47L60 27.76zM0 30l30-15v2.24L4.47 30z" />
@@ -29,7 +31,7 @@ const languages = [
   {
     value: 'de', label: 'Deutsch',
     flag: (
-      <svg {...flagProps} height="12" viewBox="0 0 5 3">
+      <svg {...flagProps} viewBox="0 0 5 3">
         <path d="M0 0h5v1H0z" />
         <path fill="#D00" d="M0 1h5v1H0z" />
         <path fill="#FFCE00" d="M0 2h5v1H0z" />
@@ -39,7 +41,7 @@ const languages = [
   {
     value: 'it', label: 'Italiano',
     flag: (
-      <svg {...flagProps} height="13.33" viewBox="0 0 3 2">
+      <svg {...flagProps} viewBox="0 0 3 2">
         <path fill="#009246" d="M0 0h1v2H0z" />
         <path fill="white" d="M1 0h1v2H1z" />
         <path fill="#CE2B37" d="M2 0h1v2H2z" />
