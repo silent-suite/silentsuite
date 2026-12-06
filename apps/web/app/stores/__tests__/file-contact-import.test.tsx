@@ -7,6 +7,8 @@ import { useAuthStore } from '../use-auth-store'
 import { bumpAccountEpoch, AccountBoundaryChangedError } from '@/app/lib/account-epoch'
 import { ImportIncompleteError } from '@/app/lib/import-outcome'
 import type { ImportFacts } from '@/app/lib/import-report'
+const importReports = vi.hoisted(() => vi.fn())
+vi.mock('@/app/lib/sync-activity', async (importOriginal) => ({ ...(await importOriginal<object>()), recordWebImport: importReports }))
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import ContactImport from '@/app/components/import/ContactImport'
 
@@ -422,6 +424,27 @@ describe('file contact import: progress and leave guard (real stores)', () => {
     'contacts.vcf',
     { type: 'text/vcard' },
   )
+
+  it('records one report row per click, ending saved when the retry finds every card on the server', async () => {
+    importReports.mockClear()
+    server.plan = [{ status: 413 }]
+    const view = renderWithIntl(<ContactImport onImportComplete={vi.fn()} />)
+    fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [vcf(1)] } })
+    fireEvent.click(await screen.findByRole('button', { name: /^Import 1 contact/ }))
+    await waitFor(() => expect(importReports).toHaveBeenCalledTimes(1))
+    // The card reached the server another way; the retry's check finds it and uploads nothing.
+    server.seed('col-1', 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:p0\r\nFN:Person 0\r\nEND:VCARD')
+    const attempts = server.attempts.length
+    fireEvent.click(await screen.findByRole('button', { name: /^Import 1 contact/ }))
+    expect(await screen.findByText('1 already imported contact was skipped.')).toBeInTheDocument()
+    expect(server.attempts).toHaveLength(attempts)
+    expect(importReports.mock.calls.map(([, service, outcome, retried, , error]) =>
+      [service, outcome, retried, (error as { name?: string } | undefined)?.name])).toEqual([
+      ['contacts', 'not_saved', false, 'HTTPError'],
+      ['contacts', 'saved', false, undefined],
+    ])
+    view.unmount()
+  })
 
   it('shows "Importing X of N…" and keeps the unload prompt after the page unmounts, until the import settles', async () => {
     for (const ending of ['success', 'failure'] as const) {
