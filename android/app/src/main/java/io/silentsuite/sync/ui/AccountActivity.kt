@@ -1310,8 +1310,20 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
 
     private fun launchDashboardExternalApp(intent: Intent) {
         if (!exactAccountStillCurrent()) return
+        val launch: (Intent) -> Unit = dashboardExternalAppLauncherOverride ?: ::startActivity
+        if (intent.selector?.hasCategory(Intent.CATEGORY_APP_CALENDAR) == true) {
+            // Fossify and some other calendars declare APP_CALENDAR without DEFAULT, so the selector skips them.
+            val today = CalendarContract.CONTENT_URI.buildUpon()
+                .appendPath("time").appendPath(System.currentTimeMillis().toString()).build()
+            try {
+                launch(Intent(Intent.ACTION_VIEW, today))
+                return
+            } catch (_: ActivityNotFoundException) {
+                // Fall through to the selector for apps that only support opening the calendar.
+            }
+        }
         try {
-            dashboardExternalAppLauncherOverride?.invoke(intent) ?: startActivity(intent)
+            launch(intent)
         } catch (_: ActivityNotFoundException) {
             Snackbar.make(
                 findViewById(R.id.coordinator),
