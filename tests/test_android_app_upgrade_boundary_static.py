@@ -61,7 +61,19 @@ def test_upgrade_steps_run_last_around_their_own_in_place_reinstall():
 
     steps = re.findall(r"^run_upgrade_step (\S+) (\S+)$", script, flags=re.MULTILINE)
     assert tuple(steps) == checker.EXPECTED_STEPS
-    assert set(re.findall(r"@Test fun (\w+)\(", runtime)) == {method for _, method in checker.EXPECTED_STEPS}
+    previous_build_methods = (
+        "priorBuildStoresPendingNativeNotes",
+        "existingNativeNotesKeepTheirPendingTextAndNativeCustodyAfterUpgrade",
+    )
+    assert set(re.findall(r"@Test fun (\w+)\(", runtime)) == (
+        {method for _, method in checker.EXPECTED_STEPS} | set(previous_build_methods)
+    )
+    previous_build_lane = script.split('if [[ "${api_level}" == 35 &&', 1)[1]
+    previous_steps = re.findall(r'^  run_checked_step "\$\{upgrade_class\}" (\S+)$', previous_build_lane, re.MULTILINE)
+    assert tuple(previous_steps) == previous_build_methods
+    assert (previous_build_lane.index(previous_build_methods[0])
+            < previous_build_lane.index('adb install -r "${candidate_apk}"')
+            < previous_build_lane.index(previous_build_methods[1]))
     assert f'upgrade_class="{checker.TEST_CLASS}"' in script
     assert "AppUpgradeProcessBoundaryRuntimeTest" not in json.loads(LEDGER.read_text(encoding="utf-8"))["classes"]
 
@@ -74,7 +86,9 @@ def test_upgrade_steps_run_last_around_their_own_in_place_reinstall():
     revoked = script.index("run_upgrade_step revoked ")
     grant = script.index('set_upgrade_permissions grant > "${upgrade_output}/grant.txt"')
     check = script.index("run_upgrade_step check ")
-    assert script.index("run_step malformed-read") < seed < revoke < install < revoked < grant < check
+    tester_seed = script.index("run_upgrade_step tester-seed ")
+    tester_check = script.index("run_upgrade_step tester-check ")
+    assert script.index("run_step malformed-read") < tester_seed < seed < revoke < install < revoked < grant < check < tester_check
     for permission in ("READ_CALENDAR", "WRITE_CALENDAR", "READ_CONTACTS", "WRITE_CONTACTS"):
         assert f"android.permission.{permission}" in script[seed:revoke]
     assert script.index('adb install -r "${apk}"') < script.index("run_step reinstall-read") < seed
@@ -134,7 +148,7 @@ def test_app_upgrade_boundary_checker_fails_closed(tmp_path):
     assert checker.main(["checker", str(good), "36"]) == 0
     inventory = json.loads((good / checker.INVENTORY).read_text(encoding="utf-8"))
     assert inventory["outcome"] == "PASS" and inventory["upgrade"]["outcome"] == "PASS"
-    assert [item["step"] for item in inventory["steps"]] == ["seed", "revoked", "check"]
+    assert [item["step"] for item in inventory["steps"]] == ["tester-seed", "seed", "revoked", "check", "tester-check"]
 
     def failing(name, mutate):
         directory = tmp_path / name

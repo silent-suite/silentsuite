@@ -21,6 +21,8 @@ import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { heldNoteRecordDiscarded, useNoteStore } from '@/app/stores/use-note-store'
 import { useContactStore } from '@/app/stores/use-contact-store'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { captureAndroidNotesAccess, useAndroidNotesVisible } from '@/app/lib/android-presentation'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
 
 type HeldReason = NonNullable<QueueEntry['held']>
 
@@ -58,9 +60,11 @@ export function PendingSyncBanner() {
   const accountFingerprint = useEtebaseStore((s) => s.accountFingerprint)
   const notes = useNoteStore((s) => s.notes)
   const contacts = useContactStore((s) => s.contacts)
+  const notesVisible = useAndroidNotesVisible()
 
   const [hasStaleEntries, setHasStaleEntries] = useState(false)
-  const [notices, setNotices] = useState<QueueNotice[]>([])
+  const [allNotices, setNotices] = useState<QueueNotice[]>([])
+  const notices = isAndroidBundle && !notesVisible ? allNotices.filter(notice => notice.collectionType !== 'notes') : allNotices
   const [noticeReads, setNoticeReads] = useState(0)
   const rereadNotices = useCallback(() => setNoticeReads((count) => count + 1), [])
 
@@ -152,19 +156,24 @@ export function PendingSyncBanner() {
 
   // Retry never forces a write: it only makes the record eligible, and replay proves it again.
   const handleRetryHeld = (guard: OfflineQueueAccountGuard, notice: QueueNotice) => runNoticeAction(guard, async () => {
-    if (!await casStub(notice.id, notice.rev, { held: undefined, retryCount: 0 }, guard)) return
+    const notesAccess = captureAndroidNotesAccess(notice.collectionType, guard.accountFingerprint)
+    if (!notesAccess()) return
+    if (!await casStub(notice.id, notice.rev, { held: undefined, retryCount: 0 }, { ...guard, notesAccess })) return
     await replayOfflineQueue()
     simulateSyncCycle()
   })
 
   const handleDiscardHeld = (guard: OfflineQueueAccountGuard, notice: QueueNotice) => runNoticeAction(guard, async () => {
-    const discarded = await casStub(notice.id, notice.rev, 'delete', guard)
+    const notesAccess = captureAndroidNotesAccess(notice.collectionType, guard.accountFingerprint)
+    if (!notesAccess()) return
+    const discarded = await casStub(notice.id, notice.rev, 'delete', { ...guard, notesAccess })
     // Refused note text still open here is then only in this page (#1113 D1).
     if (discarded && notice.collectionType === 'notes' && notice.itemUid) heldNoteRecordDiscarded(notice.itemUid, notice.id)
   })
 
   const handleDismissLegacy = (guard: OfflineQueueAccountGuard, notice: QueueNotice) => runNoticeAction(guard, async () => {
-    await dismissLegacy(notice.id, guard)
+    const notesAccess = captureAndroidNotesAccess(notice.collectionType, guard.accountFingerprint)
+    if (notesAccess()) await dismissLegacy(notice.id, { ...guard, notesAccess })
   })
 
   const handleRetryFailed = async () => {

@@ -107,7 +107,8 @@ internal object NotesSyncRunner {
         // off), Notes is off, or the exact account generation is gone: a same-name account that
         // replaced this one shares the cache directory, its cursors, and the discovery key.
         fun cancelled() = Thread.currentThread().isInterrupted || !request.stillScheduled()
-        fun stillWanted() = !cancelled() && AccountSettings.notesEnabled(manager, account)
+        fun stillWanted() = !cancelled() && NativeNotesCustody.canWrite(manager, account, creationId) &&
+            AccountSettings.notesEnabled(manager, account)
         val guard = SyncRunGuard(appContext, account, creationId, ::stillWanted)
         var listedCollections = false
         var push: NotePushStep.Result? = null
@@ -242,6 +243,7 @@ internal object NotesSyncRunner {
         colMgr: CollectionManager,
         guard: SyncRunGuard,
     ): NotePushStep.Result? {
+        if (!guard.mayWrite()) return null
         val store = PendingNotesStore.forIdentity(context, account.type, account.name, creationId)
         val waiting = waitingIn(store) ?: return null
         if (nothingToPush(waiting)) return null
@@ -251,6 +253,8 @@ internal object NotesSyncRunner {
         // written: no screen of another generation shows it.
         val notices = NoteDeleteNotices.of(context)
         val identity = ExactAccountIdentity(account.type, account.name, creationId)
+        // The guard rereads custody after refreshing the notebook copies.
+        if (!guard.mayWrite()) return null
         val result = NotePushStep(store, EtebasePushRemote(cache, colMgr, store, guard), memory,
             userInitiated = request.manual, mayWrite = guard::mayWrite,
             onDeleteNotDone = { reason -> notices.add(identity, mapOf(reason to 1)) }).pass()

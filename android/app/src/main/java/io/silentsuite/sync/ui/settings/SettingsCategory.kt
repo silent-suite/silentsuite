@@ -6,12 +6,12 @@ enum class SettingsCategory(val route: String) {
     SYNC("sync"),
     NOTIFICATIONS("notifications"),
     APPEARANCE("appearance"),
-    PRIVACY_SECURITY("privacy-security"),
+    EXPERIMENTAL("experimental"),
     HELP("help"),
     ADVANCED("advanced");
 
     companion object {
         fun fromRoute(route: String?): SettingsCategory =
-            values().firstOrNull { it.route == route } ?: HOME
+            if (route == "privacy-security") ACCOUNT else values().firstOrNull { it.route == route } ?: HOME
     }
 }

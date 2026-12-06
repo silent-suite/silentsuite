@@ -101,6 +101,23 @@
     "openNoteFailed": "This linked note is unavailable.",
     "openContactFailed": "This linked contact is unavailable."
   },
+  "AndroidNotes": {
+    "nativeOwns": "Notes opens in the Android editor on this device. To use Notes here, switch to the web editor.",
+    "useWeb": "Use web Notes editor",
+    "webOwns": "Notes opens in the web editor on this device.",
+    "openNotes": "Open Notes",
+    "useAndroid": "Use Android Notes editor",
+    "checking": "Checking for unsynced Notes changes…",
+    "nativeBlocked": "Sync or review your Android Notes changes before switching editors.",
+    "syncNow": "Sync now",
+    "unsyncedNotes": "Unsynced Notes",
+    "webBlocked": "Open the web editor to finish syncing or review your Notes changes, then try again.",
+    "checkFailed": "Couldn’t check for unsynced Notes changes. Try again.",
+    "nativeRefusal": "Notes uses the web editor on this device.",
+    "setupOffline": "Connect to create your first notebook.",
+    "setupFailed": "Couldn’t set up your first notebook. Try again.",
+    "retry": "Retry"
+  },
   "Notes": {
     "title": "Notes",
     "newNote": "New note",

@@ -59,6 +59,7 @@ export async function createCollection(
   account: Etebase.Account,
   collectionType: string,
   meta: CollectionMeta,
+  beforeDispatch?: () => void,
 ): Promise<Etebase.Collection> {
   const collectionManager = account.getCollectionManager();
   const collection = await collectionManager.create(
@@ -71,6 +72,7 @@ export async function createCollection(
     },
     '',
   );
+  beforeDispatch?.();
   await collectionManager.upload(collection);
   return collection;
 }
@@ -132,6 +134,7 @@ export async function updateCollectionMeta(
   account: Etebase.Account,
   collection: Etebase.Collection,
   meta: CollectionMetaUpdate,
+  beforeDispatch?: () => void,
 ): Promise<Etebase.Collection> {
   const collectionManager = account.getCollectionManager();
   const currentMeta = (collection as any).getMeta?.() ?? {};
@@ -149,6 +152,7 @@ export async function updateCollectionMeta(
     (collection as any).meta = nextMeta;
   }
 
+  beforeDispatch?.();
   await collectionManager.upload(collection);
   return collection;
 }
@@ -176,10 +180,12 @@ export async function createItem(
   collection: Etebase.Collection,
   content: string,
   meta?: ItemMeta,
+  beforeDispatch?: () => void,
 ): Promise<Etebase.Item> {
   const collectionManager = account.getCollectionManager();
   const itemManager = collectionManager.getItemManager(collection);
   const item = await prepareItem(itemManager, content, meta);
+  beforeDispatch?.();
   await itemManager.batch([item]);
   return item;
 }
@@ -225,6 +231,7 @@ export async function updateItem(
   item: Etebase.Item,
   content: string,
   meta?: ItemMeta,
+  beforeDispatch?: () => void,
 ): Promise<Etebase.Item> {
   const collectionManager = account.getCollectionManager();
   const itemManager = collectionManager.getItemManager(collection);
@@ -233,6 +240,7 @@ export async function updateItem(
     await item.setMeta(mergedItemMeta(item.getMeta?.(), meta));
   }
   await item.setContent(content);
+  beforeDispatch?.();
   await itemManager.batch([item]);
   return item;
 }

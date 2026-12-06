@@ -1,5 +1,7 @@
 package io.silentsuite.sync.notes.edit
 
+import android.accounts.Account
+import android.accounts.AccountManager
 import android.annotation.SuppressLint
 import android.content.Context
 import android.system.ErrnoException
@@ -7,6 +9,7 @@ import android.system.Os
 import android.system.OsConstants
 import androidx.annotation.VisibleForTesting
 import io.silentsuite.sync.log.Logger
+import io.silentsuite.sync.notes.NativeNotesCustody
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -79,6 +82,7 @@ internal class PendingNotesStore private constructor(
     private val link: (File) -> Boolean?,
 ) {
     private val lock = Any()
+    @Volatile private var nativeOwnership: (() -> Boolean)? = null
     private var closed = false
     private var recovered = false
     private var recoveryProblems: List<Read.Unreadable> = emptyList()
@@ -486,7 +490,7 @@ internal class PendingNotesStore private constructor(
         blob: ByteArray,
         isCreate: Boolean,
         notebookCopy: ByteArray? = null,
-    ): SaveOutcome = locked {
+    ): SaveOutcome = nativeMutation<SaveOutcome>(SaveOutcome.RemovalPending) locked@{
         movedTo(editor, noteUid)?.let { return@locked SaveOutcome.Moved(it) }
         if (editor.movedAway) return@locked SaveOutcome.MovedAway
         // Set before the write: a save that throws after its rename leaves that version on disk as the editor's.
@@ -531,7 +535,7 @@ internal class PendingNotesStore private constructor(
         isCreate: Boolean,
         notebookCopy: ByteArray? = null,
         base: Long? = null,
-    ): SaveOutcome = locked {
+    ): SaveOutcome = nativeMutation<SaveOutcome>(SaveOutcome.RemovalPending) {
         saveLocal(noteUid, notebookUid, revision, blob, isCreate, notebookCopy, owns = { base != null && it == base }) {}
     }
 
@@ -546,7 +550,6 @@ internal class PendingNotesStore private constructor(
         owns: (Long) -> Boolean,
         writing: (Long) -> Unit,
     ): SaveOutcome {
-        if (heldForRemoval()) return SaveOutcome.RemovalPending
         if (blob.size > PendingCodec.MAX_BLOB) return SaveOutcome.TooLarge
         var outcome: SaveOutcome = SaveOutcome.Blocked
         update(noteUid) { read ->
@@ -624,7 +627,8 @@ internal class PendingNotesStore private constructor(
      * nothing back. Once this instance has shown the permit gone, nothing is held back until a [discardStore],
      * which has it read the permit again.
      */
-    fun startSend(noteUid: String, copyShown: PendingEntry.Move? = null): SendStart = locked {
+    fun startSend(noteUid: String, copyShown: PendingEntry.Move? = null): SendStart =
+        nativeMutation<SendStart>(SendStart.Refused(Refusal.WRITER_UNAVAILABLE)) locked@{
         val confirmed = permitNames()
         if (confirmed == null || noteFile(noteUid).name in confirmed) {
             return@locked SendStart.Refused(Refusal.DISCARD_CONFIRMED)
@@ -679,6 +683,8 @@ internal class PendingNotesStore private constructor(
     enum class Refusal {
         /** No entry, or held text: nothing to push. */
         NOTHING,
+        /** The store is held or native Notes no longer owns writes. */
+        WRITER_UNAVAILABLE,
         /** The entry's file cannot be read. */
         UNREADABLE,
         /** An original that a conflict copy has not finished replacing. */
@@ -1066,8 +1072,7 @@ internal class PendingNotesStore private constructor(
         deleted: ByteArray,
         notebookCopy: ByteArray? = null,
         landedRevision: String? = null,
-    ): NoteDelete = locked {
-        if (heldForRemoval()) return@locked NoteDelete.RemovalPending
+    ): NoteDelete = nativeMutation<NoteDelete>(NoteDelete.RemovalPending) locked@{
         if (namedThere(permitNames())) return@locked NoteDelete.Refused(DeleteRefusal.DISCARD_UNFINISHED)
         if (noteUid in unfinishedOriginals) {
             recovered = false
@@ -1286,11 +1291,10 @@ internal class PendingNotesStore private constructor(
         notebookCopy: ByteArray? = null,
         targetCopy: ByteArray? = null,
         landedRevision: String? = null,
-    ): NoteMove = locked {
+    ): NoteMove = nativeMutation<NoteMove>(NoteMove.RemovalPending) locked@{
         require(copy.noteUid != noteUid && copy.notebookUid != notebookUid) { "a move makes a new note in another notebook" }
         require(copy.state == PendingEntry.State.UPSERT && copy.isCreate && copy.sent.isEmpty() && copy.origin == null &&
             !copy.fromConflict) { "the copy is a plain pending create" }
-        if (heldForRemoval()) return@locked NoteMove.RemovalPending
         if (namedThere(permitNames())) return@locked NoteMove.Refused(DeleteRefusal.DISCARD_UNFINISHED)
         if (noteUid in unfinishedOriginals) {
             recovered = false
@@ -2151,6 +2155,16 @@ internal class PendingNotesStore private constructor(
         }
     }
 
+    /** A clean count alone does not read the discard permit or detect interrupted recovery. */
+    fun handoffRecoveryClear(): Boolean = synchronized(lock) {
+        checkNotDropped()
+        if (!heldForRemoval() || !followable() || clearStopped() || unlinkUnsynced ||
+            editors.isNotEmpty() || unsyncedLevels.isNotEmpty() || recoveryProblems.isNotEmpty() ||
+            unfinishedOriginals.isNotEmpty()) return false
+        val files = listDirectory(dir) ?: if (shownGone(dir)) emptyArray() else return false
+        files.none { isKnownWrite(it.name) } && permits.lookup(dir.name) == PendingNotesDiscardPermits.Lookup.Absent
+    }
+
     /**
      * Test seam: records a permit for what the store holds now, by its count alone, and deletes nothing and leaves the
      * store open; the next new version withdraws it, as it withdraws a discard's. A confirmed discard ([discardStore],
@@ -2902,13 +2916,18 @@ internal class PendingNotesStore private constructor(
      * recovery can remove an original and move editors, and what the outer call read or decided before
      * the inner one must still hold when the inner one writes.
      */
+    private inline fun <T> nativeMutation(refused: T, block: () -> T): T = synchronized(lock) {
+        if (closed) throw Cleared()
+        if (heldForRemoval() || nativeOwnership?.invoke() == false) refused else locked(block)
+    }
+
     private inline fun <T> locked(block: () -> T): T = synchronized(lock) {
         if (closed) throw Cleared()
         if (depth == 0 && !followable()) {
             recovered = false
             throw IOException(LINKED)
         }
-        if (depth == 0 && !recovered) {
+        if (depth == 0 && !recovered && nativeOwnership?.invoke() != false) {
             // Done only once it returned with nothing left over: a recovery that ends with an error
             // that is not an I/O failure (out of memory on a large entry) runs again as well.
             recoveryProblems = recoverLocked()
@@ -3945,7 +3964,13 @@ internal class PendingNotesStore private constructor(
         /** Outside backup and device transfer, and outside the Etebase cache's per-username directories. */
         fun forIdentity(context: Context, accountType: String, accountName: String, creationId: String) =
             forNoBackup(context.noBackupFilesDir, accountType, accountName, creationId, androidDirectorySync,
-                androidRename, lstatPresence, lstatIdentity, lstatLink)
+                androidRename, lstatPresence, lstatIdentity, lstatLink).apply {
+                if (nativeOwnership == null) {
+                    val manager = AccountManager.get(context.applicationContext)
+                    val account = Account(accountName, accountType)
+                    nativeOwnership = { NativeNotesCustody.canWrite(manager, account, creationId) }
+                }
+            }
 
         /**
          * The store in folder [name] of notes-pending ([storeDirectories]), opened as [forIdentity] opens it, for a

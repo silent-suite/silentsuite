@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.provider.CalendarContract
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.utils.TaskProviderHandling
@@ -51,7 +52,7 @@ fun requestSync(
     val notesEnabled = account != null && AccountSettings.notesEnabled(accountManager, account)
     val notesCreationId = account?.takeIf { notesEnabled }
         ?.let { accountManager.getUserData(it, AccountSettings.KEY_CREATION_ID) }
-        ?.takeIf { it.isNotBlank() }
+        ?.takeIf { account != null && NativeNotesCustody.canWrite(accountManager, account, it) }
 
     policy.whileScheduling {
         if (account != null)

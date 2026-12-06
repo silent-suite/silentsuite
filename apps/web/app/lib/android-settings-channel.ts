@@ -34,6 +34,7 @@ export interface AndroidSettingsArgs {
   openSubscription: NoArgs
   setUseWebHome: { enabled: boolean }
   reviewWebAppData: NoArgs
+  syncNativeNotesForHandoff: NoArgs
   beginNotesHandoff: { owner: 'native' | 'web' }
   settleWebNotesHandoff: { attemptId: string; result: 'clean' | 'blocked' }
   setNotesEnabled: { enabled: boolean }
@@ -131,7 +132,7 @@ export type AndroidSettingsResult<O extends AndroidSettingsOperation> =
 export type AndroidDeviceSettings = AndroidSettingsResult<'readDeviceSettings'>
 export type AndroidAccountSettings = AndroidSettingsResult<'readAccountSettings'>
 
-const errorCode = z.enum(['invalid', 'unavailable', 'stale', 'cancelled', 'failed', ...birthdaysBlockCodes])
+const errorCode = z.enum(['invalid', 'unavailable', 'stale', 'cancelled', 'failed', 'blocked', 'webNotes', ...birthdaysBlockCodes])
 export type AndroidSettingsErrorCode = z.infer<typeof errorCode>
 const envelope = { version: z.literal(ANDROID_SETTINGS_VERSION), id: z.string().uuid() }
 const replySchema = z.discriminatedUnion('ok', [
