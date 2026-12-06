@@ -323,9 +323,9 @@ describe('useEtebaseStore collection discovery error state', () => {
     await waitFor(() => expect(useSyncStore.getState().syncStatus).not.toBe('syncing'))
 
     expect(useTaskStore.getState().tasks.map((task) => task.id)).toContain('cached-task')
-    expect(screen.queryByText(/Some of your data could not be loaded/i)).toBeInTheDocument()
+    expect(screen.queryByText(/couldn't be loaded just now/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /retry sync/i })).toBeEnabled()
-    expect(screen.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=domain')
+    expect(screen.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', expect.stringMatching(/^\/settings\/report\?reason=domain&domains=calendar(,\w+)*$/))
     const owner = activityOwner()
     expect(owner).not.toBeNull()
     await waitFor(async () => {
@@ -430,7 +430,7 @@ describe('useEtebaseStore collection discovery error state', () => {
 
     act(() => useSyncStore.getState().simulateSyncCycle())
 
-    await waitFor(() => expect(screen.queryByText(/Some of your data could not be loaded/i)).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText(/couldn't be loaded just now/i)).not.toBeInTheDocument())
     expect(engineControl.instances).toHaveLength(1)
     const engine = engineControl.instances[0]
     await waitFor(() => expect(engine.onChange).toHaveBeenCalledTimes(1))
