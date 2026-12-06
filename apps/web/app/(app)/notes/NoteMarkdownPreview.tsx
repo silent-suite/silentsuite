@@ -212,7 +212,8 @@ export function NoteMarkdownPreview({
 // are missing or blocked, and the client then shows plain text.
 function createNoteMarkdownWorker(): ProbeWorker {
   // Typed as the few members the client uses, which a Worker has with wider event types.
-  return new Worker(new URL('./note-markdown-probe.worker.ts', import.meta.url)) as unknown as ProbeWorker
+  // The Android bundle uses this chunk name to identify the worker's response policy.
+  return new Worker(new URL(/* webpackChunkName: "note-markdown-probe" */ './note-markdown-probe.worker.ts', import.meta.url)) as unknown as ProbeWorker
 }
 
 interface ProbeState {

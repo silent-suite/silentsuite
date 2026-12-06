@@ -246,15 +246,20 @@ class UnsyncedNotesRemovalContractTest {
             sources.filterValues { alias.containsMatchIn(it) && named.containsMatchIn(it) }.keys.map { it.name })
     }
 
-    @Test fun `only the guard asks a removal check, and the files that act on its verdict delete nothing`() {
-        // An absent answer is one check, which a removal of that account alone may take as nothing to lose: no other
-        // code asks a removal check or names that answer, so no clear, discard or sweep can take it for gone.
-        val asking = listOf("PendingNotesRemovalGuard.kt", "PendingNotesStore.kt")
-        assertEquals(asking, naming(Regex("""\bremovalCheck\b""")))
-        assertEquals(asking, naming(Regex("""\bUnlistedAbsent\b""")))
-        // Only the two questions that decide a removal hold the checked stores' saves back: a hold is made by a call
-        // or a constructor reference (Kotlin's or Java's), either in backticks or not.
-        assertEquals(listOf("GuardedRecoveryRemoval.kt", "NotesRemovalAnswer.kt"),
+    @Test fun `only account removal and Notes custody may hold and check a store`() {
+        // Account removal alone may accept an absent answer. A Notes handoff requires Clean and
+        // checks recovery before committing while the hold is still active.
+        assertEquals(listOf("NativeNotesCustody.kt", "PendingNotesRemovalGuard.kt", "PendingNotesStore.kt"),
+            naming(Regex("""\bremovalCheck\b""")))
+        assertEquals(listOf("PendingNotesRemovalGuard.kt", "PendingNotesStore.kt"),
+            naming(Regex("""\bUnlistedAbsent\b""")))
+        val custody = code(File(ui, "../notes/NativeNotesCustody.kt"))
+        val clean = custody.indexOf("store.removalCheck(hold) != PendingNotesStore.RemovalCheck.Clean")
+        val recovery = custody.indexOf("!store.handoffRecoveryClear()")
+        val commit = custody.indexOf("commit()")
+        val release = custody.indexOf("hold.release()")
+        assertTrue(clean >= 0 && clean < recovery && recovery < commit && commit < release)
+        assertEquals(listOf("GuardedRecoveryRemoval.kt", "NativeNotesCustody.kt", "NotesRemovalAnswer.kt"),
             naming(Regex("""\bRemovalHold`?\s*(\(\s*\)|::\s*new\b)|::\s*`?RemovalHold\b""")))
         // Every file whose code names the guard, so a file that starts to use it, by any call, reference or import,
         // shows here.

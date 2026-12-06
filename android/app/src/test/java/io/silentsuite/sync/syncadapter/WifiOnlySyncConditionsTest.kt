@@ -69,7 +69,6 @@ class WifiOnlySyncConditionsTest {
         val row = syncXml.substringAfter("android:key=\"sync_wifi_only_ssid\"").substringBefore("/>")
         assertTrue(syncXml.contains("<Preference android:key=\"sync_wifi_only_ssid\""))
         assertFalse(row.contains("dialogMessage"))
-        assertFalse(File(resRoot, "xml/settings_account_legacy.xml").readText().contains("sync_wifi_only_ssid"))
 
         val activity = File(sourceRoot, "ui/AppSettingsActivity.kt").readText()
         val writes = Regex("syncWifiOnlySSID = (\\w+)").findAll(activity).map { it.groupValues[1] }.toList()

@@ -9,6 +9,15 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.WebViewFeature
+import io.silentsuite.sync.AccountSettings.Companion.NotesEditor
+import io.silentsuite.sync.notes.edit.PendingNotesStore
+import io.silentsuite.sync.ui.ExactAccountIdentity
+import io.silentsuite.sync.ui.webapp.WebAppActivity
+import io.silentsuite.sync.ui.webapp.WebCalendar
+import io.silentsuite.sync.ui.webapp.WebCalendarProfileState
+import io.silentsuite.sync.ui.webapp.offer
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -65,6 +74,88 @@ class AppUpgradeProcessBoundaryRuntimeTest {
         }
     }
 
+    @Test fun priorBuildStoresPendingNativeNotes() {
+        val account = Account(PRIOR_NOTES_ACCOUNT, App.accountType)
+        seedNotesRow(account, PRIOR_NOTES_ROW)
+        val store = PendingNotesStore.forIdentity(context, account.type, account.name, PRIOR_NOTES_ROW)
+        assertTrue(store.saveLocal("prior-note", "prior-notebook", "r1", byteArrayOf(1, 2, 3), isCreate = false)
+            is PendingNotesStore.SaveOutcome.Saved)
+        assertTrue(store.unsynced().anything)
+    }
+
+    @Test fun existingNativeNotesKeepTheirPendingTextAndNativeCustodyAfterUpgrade() {
+        val account = Account(PRIOR_NOTES_ACCOUNT, App.accountType)
+        val manager = AccountManager.get(context)
+        val store = PendingNotesStore.forIdentity(context, account.type, account.name, PRIOR_NOTES_ROW)
+        try {
+            assertTrue(account in manager.getAccountsByType(App.accountType))
+            assertEquals(NotesEditor.NATIVE, AccountSettings.notesEditor(manager, account, PRIOR_NOTES_ROW))
+            assertEquals(1, store.unsynced().count)
+            assertTrue(store.startSend("prior-note") is PendingNotesStore.SendStart.Ready)
+        } finally {
+            store.discard("prior-note")
+            assertTrue(manager.removeAccountExplicitly(account))
+        }
+    }
+
+    @Test fun seedsAnIndependentWebNotesTesterProfileBeforeReinstall() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val account = Account(TESTER_NOTES_ACCOUNT, App.accountType)
+        seedNotesRow(account, TESTER_NOTES_ROW)
+        val row = ExactAccountIdentity(account.type, account.name, TESTER_NOTES_ROW)
+        WebAppActivity.assetsOverride = instrumentation.context.assets
+        try {
+            instrumentation.runOnMainSync {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                    val calendar = WebCalendar.get()
+                    assertTrue(calendar.enable(row))
+                    val profile = checkNotNull(calendar.enabledProfile(row))
+                    assertTrue(AccountSettings.writeNotesEditor(AccountManager.get(context), account, row.creationId,
+                        profile.name, NotesEditor.WEB))
+                } else assertEquals(WebCalendar.Availability.UNSUPPORTED_WEBVIEW, WebCalendar.get().availability(row))
+            }
+        } finally {
+            WebAppActivity.assetsOverride = null
+        }
+    }
+
+    @Test fun theTesterProfileKeepsWebNotesCustodyDuringAReinstallWithoutTheBundle() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val account = Account(TESTER_NOTES_ACCOUNT, App.accountType)
+        val manager = AccountManager.get(context)
+        val row = ExactAccountIdentity(account.type, account.name, TESTER_NOTES_ROW)
+        try {
+            instrumentation.runOnMainSync {
+                val calendar = WebCalendar.get()
+                assertNull(calendar.bundle())
+                assertTrue(calendar.current(row))
+                assertNull(calendar.enabledProfile(row))
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                    val profile = checkNotNull(calendar.ownProfile(row))
+                    assertEquals(WebCalendarProfileState.KEPT, profile.state)
+                    assertTrue(calendar.notesLossWarning(profile))
+                    assertTrue(AccountSettings.notesOwnsWebProfile(manager, account, row.creationId, profile.name))
+                    assertTrue(calendar.deleteKept(profile.offer()))
+                } else assertEquals(NotesEditor.NATIVE, AccountSettings.notesEditor(manager, account, row.creationId))
+            }
+        } finally {
+            assertTrue(manager.removeAccountExplicitly(account))
+        }
+    }
+
+    private fun seedNotesRow(account: Account, creationId: String) {
+        val manager = AccountManager.get(context)
+        assertTrue(manager.addAccountExplicitly(account, null, null))
+        for (adapter in ContentResolver.getSyncAdapterTypes().filter { it.accountType == account.type }) {
+            ContentResolver.setSyncAutomatically(account, adapter.authority, false)
+            ContentResolver.setIsSyncable(account, adapter.authority, 0)
+        }
+        assertTrue(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_SETTINGS_VERSION,
+            AccountSettings.CURRENT_VERSION.toString()))
+        assertTrue(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_CREATION_ID, creationId))
+        assertTrue(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_URI, "https://server.silentsuite.io/"))
+    }
+
     private fun account() = Account(ACCOUNT_NAME, App.accountType)
 
     private fun granted(permission: String) =
@@ -82,5 +173,9 @@ class AppUpgradeProcessBoundaryRuntimeTest {
         const val HINT = "AddAccount"
         const val SEEDED_VERSION = 2
         const val ACCOUNT_NAME = "upgrade-boundary@example.invalid"
+        const val PRIOR_NOTES_ACCOUNT = "native-notes-upgrade@example.invalid"
+        const val PRIOR_NOTES_ROW = "prior-native-notes"
+        const val TESTER_NOTES_ACCOUNT = "web-notes-tester-upgrade@example.invalid"
+        const val TESTER_NOTES_ROW = "tester-web-notes"
     }
 }

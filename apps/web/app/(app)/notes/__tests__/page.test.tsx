@@ -169,6 +169,16 @@ describe('NotesPage loading skeleton (#747)', () => {
     storeMock.authState.canWrite.mockReturnValue(true)
   })
 
+  it('renders the disabled branch on direct entry with the Notes flag off', () => {
+    useExperimentalStore.setState({ notesAccounts: [] })
+    renderWithIntl(<NotesPage />)
+    expect(screen.getByRole('heading', { name: 'Notes is experimental' })).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Open Experimental settings' }))
+      .toHaveAttribute('href', '/settings/experimental')
+    expect(screen.queryByRole('button', { name: 'New note' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Note body' })).not.toBeInTheDocument()
+  })
+
   // The legacy note-store flag is set opposite to the expected outcome each
   // time, so only the domain initialization state can produce the result.
   it('shows the skeleton during a cold session restore before any account is restored', () => {

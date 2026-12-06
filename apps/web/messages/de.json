@@ -101,6 +101,23 @@
     "openNoteFailed": "Diese verknüpfte Notiz ist nicht verfügbar.",
     "openContactFailed": "Dieser verknüpfte Kontakt ist nicht verfügbar."
   },
+  "AndroidNotes": {
+    "nativeOwns": "Notizen werden auf diesem Gerät im Android-Editor geöffnet. Wechsle zum Web-Editor, um Notizen hier zu verwenden.",
+    "useWeb": "Web-Editor für Notizen verwenden",
+    "webOwns": "Notizen werden auf diesem Gerät im Web-Editor geöffnet.",
+    "openNotes": "Notizen öffnen",
+    "useAndroid": "Android-Editor für Notizen verwenden",
+    "checking": "Notizen werden auf nicht synchronisierte Änderungen geprüft …",
+    "nativeBlocked": "Synchronisiere oder überprüfe deine Android-Notizen, bevor du den Editor wechselst.",
+    "syncNow": "Jetzt synchronisieren",
+    "unsyncedNotes": "Nicht synchronisierte Notizen",
+    "webBlocked": "Öffne den Web-Editor, um deine Änderungen zu synchronisieren oder zu überprüfen. Versuche es dann erneut.",
+    "checkFailed": "Notizen konnten nicht auf nicht synchronisierte Änderungen geprüft werden. Versuche es erneut.",
+    "nativeRefusal": "Notizen verwenden auf diesem Gerät den Web-Editor.",
+    "setupOffline": "Stelle eine Verbindung her, um dein erstes Notizbuch zu erstellen.",
+    "setupFailed": "Dein erstes Notizbuch konnte nicht erstellt werden. Versuche es erneut.",
+    "retry": "Erneut versuchen"
+  },
   "Notes": {
     "title": "Notizen",
     "newNote": "Neue Notiz",

@@ -86,13 +86,13 @@ class BirthdayOptInTest {
         assertTrue("every passive pass checks the cached gate first", runOnce.contains("if (!optedIn(context, main))"))
     }
 
-    @Test fun theSwitchIsATopLevelAccountSettingWithATitleOnly() {
-        val xml = File(main, "res/xml/settings_account.xml").readText()
+    @Test fun theSwitchIsATopLevelSyncSettingWithATitleOnly() {
+        val xml = File(main, "res/xml/settings_sync.xml").readText()
         val row = xml.substringAfter("android:key=\"birthdays_enabled\"").substringBefore("/>")
         assertTrue("the switch is present", xml.contains("android:key=\"birthdays_enabled\""))
         assertTrue("the switch stores nothing itself", row.contains("android:persistent=\"false\""))
         assertFalse("the switch has no summary", row.contains("android:summary"))
-        val experimental = xml.substringAfter("@string/settings_experimental_title").substringBefore("</PreferenceCategory>")
+        val experimental = File(main, "res/xml/settings_experimental.xml").readText()
         assertFalse("the switch is not in the Experimental category", experimental.contains("birthdays_enabled"))
         val strings = File(main, "res/values/strings.xml").readText()
         fun text(name: String) = strings.substringAfter("<string name=\"$name\">").substringBefore("</string>")

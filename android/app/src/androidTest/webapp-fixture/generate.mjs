@@ -11,7 +11,9 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { contentSecurityPolicy, inlineScriptHashes } from '../../../../../apps/web/android-bundle/bundle-contract.mjs'
+import {
+  contentSecurityPolicy, inlineScriptHashes, NOTES_MARKDOWN_WORKER, NOTES_MARKDOWN_WORKER_POLICY,
+} from '../../../../../apps/web/android-bundle/bundle-contract.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const outDir = path.join(here, '..', 'assets', 'webapp')
@@ -82,6 +84,25 @@ const sources = [
   { urlPath: '/tasks/', extension: '.html', contentType: 'text/html',
     ...page('fixture tasks', '<script defer src="/overlay-back.js"></script>\n') },
   { urlPath: '/contacts/', extension: '.html', contentType: 'text/html', ...page('fixture contacts') },
+  { urlPath: '/notes/', extension: '.html', contentType: 'text/html', ...page('fixture notes') },
+  { urlPath: '/notes/index.txt', extension: '.txt', contentType: 'text/plain', content: Buffer.from('fixture notes payload') },
+  { urlPath: '/_next/static/chunks/note-markdown-probe.feed.js', extension: '.js', contentType: 'text/javascript',
+    content: Buffer.from(`
+      importScripts('./note-probe-dependency.js');
+      const connectOrigin = ${JSON.stringify(connectOrigins[1])};
+      const violation = new Promise(resolve => {
+        self.addEventListener('securitypolicyviolation', event => {
+          if (event.effectiveDirective === 'connect-src' && event.blockedURI.startsWith(connectOrigin)) resolve(true);
+        });
+      });
+      const refused = fetch(connectOrigin + '/.well-known/worker-csp-fixture', { credentials: 'omit' })
+        .then(() => false, () => true);
+      Promise.all([violation, refused]).then(([blockedByCsp, fetchRefused]) => {
+        self.postMessage({ chunk: self.fixtureChunk, blockedByCsp, fetchRefused });
+      });
+    `.trim() + "\n") },
+  { urlPath: '/_next/static/chunks/note-probe-dependency.js', extension: '.js', contentType: 'text/javascript',
+    content: Buffer.from("self.fixtureChunk = 'worker chunk ran'") },
   { urlPath: '/settings/android/', extension: '.html', contentType: 'text/html', ...page('fixture settings'),
     cspOverride: ["frame-src 'none'", "frame-src 'self'"] },
   { urlPath: '/settings/channel-test-frame.html', extension: '.html', contentType: 'text/html', ...page('fixture frame', frameScript),
@@ -108,6 +129,8 @@ for (const source of sources) {
     })
     // Test the listener's own frame check even if a fixture is allowed to embed a same-origin frame.
     if (source.cspOverride) entry.contentSecurityPolicy = entry.contentSecurityPolicy.replace(...source.cspOverride)
+  } else if (NOTES_MARKDOWN_WORKER.test(source.urlPath)) {
+    entry.contentSecurityPolicy = NOTES_MARKDOWN_WORKER_POLICY
   }
   writeFileSync(path.join(outDir, asset), content)
   files[source.urlPath] = entry
