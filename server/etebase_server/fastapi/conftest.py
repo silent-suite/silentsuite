@@ -18,6 +18,7 @@ from typing import Any
 import nacl.public
 import nacl.signing
 import pytest
+from django.db import connections
 from django.db.backends.signals import connection_created
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -57,13 +58,16 @@ def auth_client(auth_app: FastAPI) -> TestClient:
 
 
 @pytest.fixture
-def worker_db_handles():
+def worker_db_handles(monkeypatch):
     """Track physical PostgreSQL handles opened outside the test thread."""
+    max_age = 600
+    monkeypatch.setitem(connections["default"].settings_dict, "CONN_MAX_AGE", max_age)
     test_thread = get_ident()
     handles = []
 
     def record_connection(sender, connection, **kwargs):
         if get_ident() != test_thread:
+            assert connection.settings_dict["CONN_MAX_AGE"] == max_age
             handles.append(connection.connection)
 
     connection_created.connect(record_connection)
