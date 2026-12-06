@@ -420,7 +420,8 @@ class NotesSyncBoundaryRuntimeTest {
                 edit.onOptionsItemSelected(menu.findItem(R.id.on_save))
             }
             waitUntil("the stale notebook edit to close") { scenario.state == Lifecycle.State.DESTROYED }
-            assertEquals(emptyList<String>(), fake.requests.drop(requestsBefore))
+            assertEquals("only the metadata read reached the server", listOf("GET collection/$uid/"),
+                fake.requests.drop(requestsBefore).map { it.substringBefore('?') })
             assertEquals("Work", server.collectionManager.fetch(uid).meta.name)
         }
     }
