@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { PartialLoadBanner } from '../partial-load-banner'
 
@@ -44,7 +44,7 @@ describe('PartialLoadBanner', () => {
     authState.isAuthenticated = true
     syncState.partialLoad = true
 
-    render(<PartialLoadBanner />)
+    renderWithIntl(<PartialLoadBanner />)
 
     expect(screen.getByText(/Some of your data could not be loaded/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /retry sync/i })).toBeEnabled()
@@ -54,7 +54,7 @@ describe('PartialLoadBanner', () => {
     authState.isAuthenticated = true
     syncState.partialLoad = true
     etebaseState.restoreBlocked = true
-    const { container, rerender } = render(<PartialLoadBanner />)
+    const { container, rerender } = renderWithIntl(<PartialLoadBanner />)
     expect(container).toBeEmptyDOMElement()
 
     etebaseState.restoreBlocked = false
@@ -80,7 +80,7 @@ describe('PartialLoadBanner', () => {
     authState.isAuthenticated = true
     syncState.partialLoad = true
 
-    const { container } = render(<PartialLoadBanner />)
+    const { container } = renderWithIntl(<PartialLoadBanner />)
     const text = container.textContent ?? ''
     expect(text).not.toMatch(/restoreSession|sessionRead|listItems|syncEngine|item-|col-|uid|token/i)
     expect(text).not.toMatch(/error|failed/i)
@@ -93,7 +93,7 @@ describe('PartialLoadBanner', () => {
     authState.isAuthenticated = true
     syncState.partialLoad = true
 
-    render(<PartialLoadBanner />)
+    renderWithIntl(<PartialLoadBanner />)
 
     expect(screen.getByText(/Some of your data could not be loaded/i)).toHaveClass(
       'text-amber-800',
@@ -110,7 +110,7 @@ describe('PartialLoadBanner', () => {
     syncState.partialLoad = true
     syncState.syncStatus = 'syncing'
 
-    const { rerender } = render(<PartialLoadBanner />)
+    const { rerender } = renderWithIntl(<PartialLoadBanner />)
     expect(screen.getByRole('button', { name: /retry sync/i })).toBeDisabled()
 
     syncState.syncStatus = 'offline'

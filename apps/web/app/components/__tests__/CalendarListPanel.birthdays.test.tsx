@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn(), showSuccessToast: vi.fn(), showWarningToast: vi.fn() }))
@@ -50,7 +51,7 @@ describe('CalendarListPanel Birthdays control (#738)', () => {
     ['this account\u2019s active Birthdays calendar', ['bday-1'], ['bday-1']],
   ])('shows no Birthdays control with %s', (_label, active, own) => {
     setup({ active, own })
-    render(<CalendarListPanel />)
+    renderWithIntl(<CalendarListPanel />)
     expectNoBirthdaysControl()
     expect(lifecycle.enable).not.toHaveBeenCalled()
     expect(lifecycle.disable).not.toHaveBeenCalled()
@@ -67,7 +68,7 @@ describe('CalendarListPanel Birthdays control (#738)', () => {
       ],
     })
     useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: [], retiredIds: ['bday-old'] } })
-    render(<CalendarListPanel />)
+    renderWithIntl(<CalendarListPanel />)
     expect(screen.queryByText('Old Birthdays')).toBeNull()
     expect(screen.getByText('Birthdays')).toBeTruthy()
     expect(screen.getByText('Personal')).toBeTruthy()
@@ -78,7 +79,7 @@ describe('CalendarListPanel Birthdays control (#738)', () => {
 
   it('hiding the Birthdays calendar only changes visibility', () => {
     setup({ active: ['bday-1'], own: ['bday-1'] })
-    render(<CalendarListPanel />)
+    renderWithIntl(<CalendarListPanel />)
     fireEvent.click(screen.getByRole('button', { name: 'Hide Birthdays' }))
     expect(useCalendarListStore.getState().calendars.find((c) => c.id === 'bday-1')?.visible).toBe(false)
     expect(lifecycle.enable).not.toHaveBeenCalled()
@@ -88,7 +89,7 @@ describe('CalendarListPanel Birthdays control (#738)', () => {
   it('a managed calendar cannot be made the default or deleted around the safe turn-off', () => {
     setup({ active: ['bday-1'], own: ['bday-1'] })
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    render(<CalendarListPanel />)
+    renderWithIntl(<CalendarListPanel />)
     fireEvent.click(screen.getByRole('button', { name: 'Open Birthdays actions' }))
     const deleteItem = screen.getByRole('menuitem', { name: /delete calendar/i })
     expect((deleteItem as HTMLButtonElement).disabled).toBe(true)
@@ -103,7 +104,7 @@ describe('CalendarListPanel Birthdays control (#738)', () => {
   it('the mobile collection sheet embeds the real panel without a Birthdays control', async () => {
     setup({ active: ['bday-1'], own: ['bday-1'] })
     const { MobileCollectionSheet } = await import('../MobileCollectionSheet')
-    render(<MobileCollectionSheet type="calendar" open onClose={vi.fn()} />)
+    renderWithIntl(<MobileCollectionSheet type="calendar" open onClose={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Hide Birthdays' })).toBeTruthy()
     expectNoBirthdaysControl()
   })

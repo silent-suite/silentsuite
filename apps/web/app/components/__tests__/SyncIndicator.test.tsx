@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, render, fireEvent, screen } from '@testing-library/react'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import { NextIntlClientProvider } from 'next-intl'
+import { getMessagesForLocale } from '@/i18n/messages'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { getAccountEpoch, bumpAccountEpoch } from '@/app/lib/account-epoch'
 import { recordSyncOutcome } from '@/app/lib/sync-activity'
@@ -46,7 +48,7 @@ describe('SyncIndicator', () => {
 
   it('renders synced status with emerald color', () => {
     mockSyncState.syncStatus = 'synced'
-    render(<SyncIndicator />)
+    renderWithIntl(<SyncIndicator />)
     const dot = screen.getByRole('status')
     expect(dot).toHaveAttribute('aria-label', 'Sync status: synced')
     expect(dot.className).toContain('bg-success-500')
@@ -78,7 +80,7 @@ describe('SyncIndicator', () => {
 
   it('renders syncing status with amber color', () => {
     mockSyncState.syncStatus = 'syncing'
-    render(<SyncIndicator />)
+    renderWithIntl(<SyncIndicator />)
     const dot = screen.getByRole('status')
     expect(dot).toHaveAttribute('aria-label', 'Sync status: syncing')
     expect(dot.className).toContain('bg-amber-400')
@@ -87,7 +89,7 @@ describe('SyncIndicator', () => {
   it('renders a synced warning affordance when partial load is active', () => {
     mockSyncState.syncStatus = 'synced'
     mockSyncState.partialLoad = true
-    render(<SyncIndicator />)
+    renderWithIntl(<SyncIndicator />)
     const dot = screen.getByRole('status')
     expect(dot).toHaveAttribute('aria-label', 'Sync status: synced with warning')
     expect(dot.className).toContain('bg-amber-400')
@@ -96,7 +98,7 @@ describe('SyncIndicator', () => {
   it('never shows synced green while kept changes wait for the user', () => {
     mockSyncState.syncStatus = 'synced'
     mockSyncState.heldQueueCount = 2
-    render(<SyncIndicator />)
+    renderWithIntl(<SyncIndicator />)
     const dot = screen.getByRole('status')
     expect(dot).toHaveAttribute('aria-label', 'Sync status: changes need your attention')
     expect(dot.className).not.toContain('bg-emerald-500')
@@ -108,14 +110,14 @@ describe('SyncIndicator', () => {
   it('keeps the error state ahead of kept changes', () => {
     mockSyncState.syncStatus = 'error'
     mockSyncState.heldQueueCount = 2
-    render(<SyncIndicator />)
+    renderWithIntl(<SyncIndicator />)
     expect(screen.getByRole('status')).toHaveAttribute('aria-label', 'Sync status: error')
     expect(screen.getByRole('status').className).toContain('bg-red-500')
   })
 
   it('renders offline status with gray color', () => {
     mockSyncState.syncStatus = 'offline'
-    render(<SyncIndicator />)
+    renderWithIntl(<SyncIndicator />)
     const dot = screen.getByRole('status')
     expect(dot).toHaveAttribute('aria-label', 'Sync status: offline')
     expect(dot.className).toContain('bg-gray-400')
@@ -123,7 +125,7 @@ describe('SyncIndicator', () => {
 
   it('renders error status with red color', () => {
     mockSyncState.syncStatus = 'error'
-    render(<SyncIndicator />)
+    renderWithIntl(<SyncIndicator />)
     const dot = screen.getByRole('status')
     expect(dot).toHaveAttribute('aria-label', 'Sync status: error')
     expect(dot.className).toContain('bg-red-500')
@@ -141,7 +143,7 @@ describe('SyncIndicator', () => {
       entries: [{ phase: 'restoreSession', status: 'failed', errorName: 'Error' }],
     }))
 
-    render(<SyncIndicator />)
+    renderWithIntl(<SyncIndicator />)
 
     expect(screen.queryByRole('button', { name: 'Copy sync restore diagnostics' })).toBeNull()
     expect(screen.queryByText('Copy diagnostics')).toBeNull()
@@ -149,7 +151,7 @@ describe('SyncIndicator', () => {
 
   it('clicking sync button triggers simulateSyncCycle when available', () => {
     mockSyncState.syncStatus = 'synced'
-    render(<SyncIndicator />)
+    renderWithIntl(<SyncIndicator />)
     const button = screen.getByRole('button', { name: 'Sync now' })
     fireEvent.click(button)
     expect(mockSyncState.simulateSyncCycle).toHaveBeenCalledTimes(1)
@@ -157,7 +159,7 @@ describe('SyncIndicator', () => {
 
   it('shows a privacy-safe preference warning with the keyboard-accessible retry action', () => {
     mockPreferenceState.integrity = 'failed'
-    render(<SyncIndicator />)
+    renderWithIntl(<SyncIndicator />)
 
     const warning = screen.getByRole('status', { name: 'Account preferences could not be verified' })
     expect(warning).toBeInTheDocument()
@@ -167,5 +169,23 @@ describe('SyncIndicator', () => {
     retry.focus()
     expect(retry).toHaveFocus()
     expect(document.body.textContent).not.toMatch(/item|account-a|24h/i)
+  })
+
+  it('translates the sync store error codes in the tooltip and passes other text through', () => {
+    mockSyncState.syncStatus = 'error'
+    mockSyncState.error = 'Sync failed'
+    const view = render(<SyncIndicator />, {
+      wrapper: ({ children }) => (
+        <NextIntlClientProvider locale="de" messages={getMessagesForLocale('de')}>{children}</NextIntlClientProvider>
+      ),
+    })
+    fireEvent.mouseEnter(screen.getByRole('status').closest('div.relative.flex')!)
+    expect(screen.getByText('Synchronisierung fehlgeschlagen')).toBeInTheDocument()
+    view.unmount()
+
+    mockSyncState.error = 'Unrecognised detail'
+    renderWithIntl(<SyncIndicator />)
+    fireEvent.mouseEnter(screen.getByRole('status').closest('div.relative.flex')!)
+    expect(screen.getByText('Unrecognised detail')).toBeInTheDocument()
   })
 })
