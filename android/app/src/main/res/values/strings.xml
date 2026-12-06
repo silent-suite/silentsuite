@@ -92,7 +92,7 @@
     <string name="app_settings_reset_hints">Reset hints</string>
     <string name="app_settings_reset_hints_summary">Re-enables hints which have been dismissed previously</string>
     <string name="app_settings_reset_hints_success">All hints will be shown again</string>
-    <string name="app_settings_prefer_tasksorg">Prefer Tasks.org tasks provider</string>
+    <string name="app_settings_prefer_tasksorg">Prefer Tasks.org</string>
     <string name="app_settings_prefer_tasksorg_on">Syncs tasks with Tasks.org if available</string>
     <string name="app_settings_prefer_tasksorg_off">Syncs tasks with OpenTasks if available</string>
     <string name="app_settings_prefer_tasksorg_snack">You may need to remove and re-add your account for these changes to take effect.</string>
@@ -403,16 +403,9 @@
     <string name="choose_file">Choose file</string>
 
     <!-- AccountSettingsActivity -->
-    <string name="settings_manage_account">Manage account</string>
     <string name="settings_account_dashboard">Account dashboard</string>
-    <string name="settings_manage_account_summary">Manage your payment and account settings</string>
-    <string name="settings_encryption">Encryption</string>
-    <string name="settings_password">Authentication password</string>
-    <string name="settings_password_summary">Use a different authentication password</string>
-    <string name="settings_enter_password">Enter your password:</string>
     <string name="settings_encryption_password">Password</string>
     <string name="settings_encryption_password_summary">Change the password for all your devices</string>
-    <string name="settings_sync">Synchronization</string>
     <string name="settings_sync_interval">Sync interval</string>
     <string name="settings_sync_summary_manually">Only manually</string>
     <string name="settings_sync_summary_periodically" tools:ignore="PluralsCandidate">%s and immediately on local changes</string>
@@ -565,6 +558,19 @@
     <!-- Theme mode arrays -->
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_dark">Dark</string>
+    <string name="settings_language">Language</string>
+    <string name="language_english" translatable="false">English</string>
+    <string name="language_german" translatable="false">Deutsch</string>
+    <string-array name="settings_language_names" translatable="false">
+        <item>@string/settings_theme_system</item>
+        <item>@string/language_english</item>
+        <item>@string/language_german</item>
+    </string-array>
+    <string-array name="settings_language_values" translatable="false">
+        <item>""</item>
+        <item>en</item>
+        <item>de</item>
+    </string-array>
     <string name="settings_theme_system">System default</string>
     <string-array name="theme_mode_names">
         <item>@string/settings_theme_light</item>
@@ -669,15 +675,12 @@
     <string name="settings_category_account">Account</string>
     <string name="settings_category_account_summary">Account identity and account dashboard</string>
     <string name="settings_category_sync">Sync</string>
-    <string name="settings_category_sync_summary">Schedule, network restrictions, and task provider</string>
+    <string name="settings_category_sync_summary">What syncs, schedule, Wi-Fi</string>
     <string name="settings_category_notifications">Notifications</string>
-    <string name="settings_category_notifications_summary">Android notification channels and change alerts</string>
-    <string name="settings_category_appearance">Appearance</string>
-    <string name="settings_category_appearance_summary">Theme and interface hints</string>
-    <string name="settings_category_privacy_security">Privacy and security</string>
-    <string name="settings_category_privacy_security_summary">Encryption and local privacy protections</string>
-    <string name="settings_category_help">Help and troubleshooting</string>
-    <string name="settings_category_help_summary">Advanced connection, certificate, and diagnostic options</string>
+    <string name="settings_category_notifications_summary">Channels and change alerts</string>
+    <string name="settings_category_appearance">Language and appearance</string>
+    <string name="settings_category_appearance_summary">Language, theme, hints</string>
+    <string name="settings_category_help_summary">Report a problem, advanced tools</string>
     <string name="settings_recover_deleted_contacts">Recover deleted contacts</string>
     <string name="settings_recover_deleted_contacts_summary">Choose an address book to view and restore deleted contacts</string>
     <string name="settings_recover_deleted_contacts_none">No address books available</string>
@@ -726,8 +729,12 @@
     <string name="settings_notes">Notes</string>
     <string name="navigation_drawer_notes">Notes</string>
     <string name="dashboard_notes_destination">Syncs notebooks for the Notes screen in this app</string>
+    <string name="settings_experimental_summary">Features still being tested</string>
+    <string name="settings_tools">Tools</string>
+    <string name="settings_what_syncs_title">Choose what syncs</string>
+    <string name="settings_web_home">Web home</string>
+    <string name="settings_home_widgets">Home screen widgets</string>
     <string name="settings_experimental_title">Experimental</string>
-    <string name="settings_notes_enabled">Notes (experimental)</string>
     <string name="settings_notes_enabled_summary">Read and edit your encrypted notebooks here; they sync when you open Notes, save a note or tap Sync now.</string>
     <string name="settings_notes_automatic_network">Automatic Notes sync</string>
     <string name="settings_notes_automatic_network_wifi">Wi-Fi only. Notes sync by themselves when you open Notes, after you save a note, and after a calendar, contact, or task sync, only on Wi-Fi.</string>
@@ -752,7 +759,7 @@
     <string name="create_notebook">Create notebook</string>
     <string name="create_notebook_display_name_hint">Notebook name</string>
     <string name="web_calendar_title">Calendar, Tasks &amp; Contacts</string>
-    <string name="web_calendar_experimental">Calendar, Tasks &amp; Contacts in the app (experimental)</string>
+    <string name="settings_in_app_calendar">Calendar, Tasks &amp; Contacts in the app</string>
     <string name="web_calendar_summary">Sign in separately to open Calendar, Tasks and Contacts. Opening the web app offline shows no items until you reconnect. Creating and editing need a connection. Deletions saved offline are sent when you’re back online with the web app open.</string>
     <string name="web_calendar_missing_bundle">Calendar, Tasks and Contacts are unavailable in this build.</string>
     <string name="web_calendar_unsupported_webview">This screen needs a newer Android System WebView.</string>

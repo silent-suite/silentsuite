@@ -51,7 +51,8 @@ class App : Application() {
         StrictMode.enableDefaults()
         initPrefVersion()
 
-        NotificationUtils.createChannels(this)
+        // Below Android 13, background strings read directly from the service context use the device language.
+        NotificationUtils.createChannels(ContextCompat.getContextForLanguage(this))
 
         appName = getString(R.string.app_name)
         accountType = getString(R.string.account_type)
@@ -69,7 +70,7 @@ class App : Application() {
         postLoginBootstrapSucceeded = io.silentsuite.sync.ui.setup.PostLoginStartupChecks.runAtLaunch(this)
         WebCalendar.start(this)
 
-        loadLanguage()
+        clearLegacyLanguage()
         loadTheme()
 
         // don't block UI for some background checks
@@ -119,9 +120,8 @@ class App : Application() {
         androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(AppPreferences(this).themeMode)
     }
 
-    private fun loadLanguage() {
-        // The app ships English strings only, so there is no language setting any more.
-        // Clear a locale saved by older builds: users could no longer see or undo it.
+    private fun clearLegacyLanguage() {
+        // Older builds stored a separate override. AppCompat owns the current language choice.
         val preferences = AppPreferences(this)
         if (preferences.forcedLanguage != DEFAULT_LANGUAGE)
             preferences.forcedLanguage = DEFAULT_LANGUAGE

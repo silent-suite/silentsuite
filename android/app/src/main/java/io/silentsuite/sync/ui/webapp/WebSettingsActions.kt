@@ -180,7 +180,7 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                     }
                 }
                 WebSettingsProtocol.Operation.reviewWebAppData ->
-                    done(open(AppSettingsActivity.newIntent(activity, account, row.creationId, SettingsCategory.ACCOUNT)))
+                    done(open(AppSettingsActivity.newIntent(activity, account, row.creationId, SettingsCategory.EXPERIMENTAL)))
                 WebSettingsProtocol.Operation.setNotesEnabled ->
                     done(AppSettingsActivity.setNativeNotesEnabled(activity, account, row.creationId, request.enabled))
                 WebSettingsProtocol.Operation.setNotesAutomaticNetwork ->
