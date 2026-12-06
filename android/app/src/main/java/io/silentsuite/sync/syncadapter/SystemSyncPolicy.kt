@@ -22,6 +22,8 @@ import io.silentsuite.sync.ui.setup.PostLoginSetupState
 import io.silentsuite.sync.utils.TaskProviderHandling
 import io.silentsuite.sync.widgets.AgendaWidgetProvider
 import io.silentsuite.sync.widget.month.MonthWidgetProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
 /** Device-local intent. The current Android settings remain authoritative for automatic sync. */
@@ -39,6 +41,11 @@ internal class SystemSyncPolicy(
     }
 
     enum class Result { APPLIED, WAITING, UNAVAILABLE, STALE }
+    enum class ContactsWriterBlock { PAUSED, ENABLING, STALE }
+    sealed interface ContactsWrite<out T> {
+        data class Admitted<T>(val result: T) : ContactsWrite<T>
+        data class Refused(val block: ContactsWriterBlock) : ContactsWrite<Nothing>
+    }
     data class Effective(
         val mode: Mode,
         val providerAvailable: Boolean,
@@ -115,8 +122,11 @@ internal class SystemSyncPolicy(
                 .put("change", setting.change?.name ?: JSONObject.NULL)
                 .put("revision", setting.revision))
         }
-        return AccountSettings.writeVerified(manager, row.account, KEY, json.toString()) &&
+        val eligibilityChanged = contactsWriterBlock(row) != contactsWriterBlock(record.settings.getValue(Type.CONTACTS))
+        val saved = AccountSettings.writeVerified(manager, row.account, KEY, json.toString()) &&
             row(row.account) == row
+        if (saved && eligibilityChanged) writerChanges.value++
+        return saved
     }
 
     private fun initial(row: Row): Record {
@@ -449,16 +459,30 @@ internal class SystemSyncPolicy(
         return true
     }
 
+    private fun contactsWriterBlock(setting: Setting?): ContactsWriterBlock? = when {
+        setting?.mode?.allowsAndroid == false -> ContactsWriterBlock.PAUSED
+        setting?.change == Change.ENABLE -> ContactsWriterBlock.ENABLING
+        else -> null
+    }
+
+    private fun contactsWriterBlock(row: Row): ContactsWriterBlock? =
+        contactsWriterBlock(runCatching { load(row) }.getOrNull()?.settings?.getValue(Type.CONTACTS))
+
+    /** Read the writer's exact eligibility without acquiring a lease. */
+    internal fun contactsWriterBlock(account: Account, creationId: String): ContactsWriterBlock? = synchronized(lock) {
+        val row = current(account, creationId) ?: return@synchronized ContactsWriterBlock.STALE
+        contactsWriterBlock(row)
+    }
+
     /** Explicit Birthdays maintenance is independent of the adapter callback. */
-    internal fun <T> runContactsWriter(account: Account, creationId: String, work: () -> T): T? {
+    internal fun <T> runContactsWriter(account: Account, creationId: String, work: () -> T): ContactsWrite<T> {
         synchronized(lock) {
-            val row = current(account, creationId) ?: return null
-            val allowed = runCatching { load(row) }.getOrNull()?.settings?.getValue(Type.CONTACTS)
-            if (allowed?.mode?.allowsAndroid == false || allowed?.change == Change.ENABLE) return null
+            val row = current(account, creationId) ?: return ContactsWrite.Refused(ContactsWriterBlock.STALE)
+            contactsWriterBlock(row)?.let { return ContactsWrite.Refused(it) }
             registerRun(row, Type.CONTACTS, App.addressBooksAuthority)
         }
         try {
-            return work()
+            return ContactsWrite.Admitted(work())
         } finally {
             end()
             // Birthdays has no Android adapter callback to wake the observer when its lease ends.
@@ -531,6 +555,9 @@ internal class SystemSyncPolicy(
         internal const val EXTRA_USER_REQUEST = "io.silentsuite.sync.SYSTEM_USER_REQUEST"
         private val INTERVALS = setOf(-1L, 900L, 1800L, 3600L, 7200L, 14400L, 86400L)
         private val lock = Any()
+        // Changes to the persisted writer decision, independent of OS scheduling notifications.
+        private val writerChanges = MutableStateFlow(0L)
+        internal val contactsWriterChanges = writerChanges.asStateFlow()
         private const val EXTRA_REVISION = "io.silentsuite.sync.SYSTEM_MODE_REVISION"
         private val PRE_CONFIGURATION = setOf(PostLoginSetupState.CREATING,
             PostLoginSetupState.ACCOUNT_CREATED, PostLoginSetupState.RECOVERY_REQUIRED)

@@ -15,11 +15,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.CalendarContract
+import android.view.View
 import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.Preference
@@ -44,6 +47,8 @@ import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.syncadapter.SyncStatusStore
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy.ContactsWrite
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy.ContactsWriterBlock
 import io.silentsuite.sync.ui.report.ProblemReport
 import io.silentsuite.sync.ui.report.ReportProblemActivity
 import io.silentsuite.sync.ui.settings.AppPreferences
@@ -127,7 +132,7 @@ class AppSettingsActivity : BaseActivity() {
             BirthdayMaintenance.check(context, account, creationId, stillWanted)
 
         internal fun setNativeBirthdaysEnabled(context: Context, account: Account, creationId: String, enabled: Boolean,
-            stillWanted: () -> Boolean) = BirthdayMaintenance.turn(context, account, creationId, enabled, stillWanted)?.status
+            stillWanted: () -> Boolean) = BirthdayMaintenance.turn(context, account, creationId, enabled, stillWanted)
 
         internal fun setNativeNotesEnabled(context: Context, account: Account, creationId: String, enabled: Boolean): Boolean {
             val appContext = context.applicationContext
@@ -453,6 +458,20 @@ class AppSettingsActivity : BaseActivity() {
         /** Whether the Birthdays switch's state check or turn is still running, for the runtime tests. */
         @VisibleForTesting internal val birthdaysBusy: Boolean get() = birthdaysWork?.isActive == true
 
+        override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+            super.onViewCreated(view, savedInstanceState)
+            if (category != SettingsCategory.SYNC) return
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    SystemSyncPolicy.contactsWriterChanges.collect {
+                        birthdaysWork?.join()
+                        renderManagedSyncSettings()
+                        runBirthdays(null)
+                    }
+                }
+            }
+        }
+
         override fun onDestroyView() {
             // A plain dialog does not survive recreation; close it rather than leak its window.
             savedNetworkDialog?.dismiss()
@@ -588,15 +607,13 @@ class AppSettingsActivity : BaseActivity() {
         }
 
         /**
-         * Settings → Birthdays calendar, for the exact account and generation this screen holds. With [asked] null it
-         * only reads the state ([BirthdayMaintenance.check], read-only); otherwise it first turns the calendar on or off
-         * ([BirthdayMaintenance.turn]) and then always reads the state again, whatever the turn returned. Both run off
-         * the main thread with the screen's own exact-generation check; the switch stays disabled meanwhile, and the
-         * result is shown only while this screen is attached and its account still current ([showBirthdays]).
+         * Refresh the server checkmark and writer eligibility for this account generation. A policy
+         * refusal skipped the writer entirely, so keep the last verified checkmark without a reread.
          */
         private fun runBirthdays(asked: Boolean?) {
             if (birthdaysBusy) return
             val switch = findPreference<SwitchPreferenceCompat>("birthdays_enabled") ?: return
+            if (asked != null && !switch.isEnabled) return
             // Revalidated before any work; a replaced account finishes the screen.
             val exact = exactSelectedAccount() ?: return
             val creationId = host.selectedCreationId ?: return
@@ -605,11 +622,16 @@ class AppSettingsActivity : BaseActivity() {
             val stillWanted = { ExactAccountRouting.validate(exact, creationId, App.accountType, manager) != null }
             switch.isEnabled = false
             birthdaysWork = lifecycleScope.launch {
-                val (outcome, state) = withContext(Dispatchers.IO) {
+                val (status, state, block) = withContext(Dispatchers.IO) {
                     val turned = asked?.let { setNativeBirthdaysEnabled(appContext, exact, creationId, it, stillWanted) }
-                    turned to readNativeBirthdays(appContext, exact, creationId, stillWanted)
+                    val refusal = (turned as? ContactsWrite.Refused)?.block
+                    if (refusal == ContactsWriterBlock.PAUSED || refusal == ContactsWriterBlock.ENABLING)
+                        return@withContext Triple(null, null, refusal)
+                    val state = readNativeBirthdays(appContext, exact, creationId, stillWanted)
+                    Triple((turned as? ContactsWrite.Admitted)?.result?.status, state,
+                        SystemSyncPolicy(appContext).contactsWriterBlock(exact, creationId))
                 }
-                showBirthdays(switch, asked, outcome, state)
+                showBirthdays(switch, asked, status, state, block)
             }
         }
 
@@ -620,18 +642,28 @@ class AppSettingsActivity : BaseActivity() {
          * alone never reads as on.
          */
         private fun showBirthdays(switch: SwitchPreferenceCompat, asked: Boolean?, outcome: BirthdayReconciler.RunStatus?,
-            state: BirthdayMaintenance.State) {
+            state: BirthdayMaintenance.State?, block: ContactsWriterBlock?) {
             if (!isAdded || exactSelectedAccount() == null) return
             val on = when (state) {
                 BirthdayMaintenance.State.ON -> true
                 BirthdayMaintenance.State.OFF -> false
-                BirthdayMaintenance.State.UNKNOWN -> null
+                BirthdayMaintenance.State.UNKNOWN, null -> null
+            }
+            val reason = when (block) {
+                ContactsWriterBlock.PAUSED -> R.string.settings_birthdays_contacts_paused
+                ContactsWriterBlock.ENABLING -> R.string.settings_birthdays_contacts_enabling
+                else -> null
             }
             if (on != null) switch.isChecked = on
-            switch.isEnabled = on != null
-            if (asked != null && outcome != BirthdayReconciler.RunStatus.DONE && on != asked)
+            switch.isEnabled = on != null && block == null
+            val contactsLink = requirePreference<Preference>("open_birthdays_contacts_sync")
+            val wasBlocked = contactsLink.isVisible
+            contactsLink.isVisible = reason != null
+            if (reason != null)
+                switch.setSummary(reason)
+            else if (asked != null && outcome != BirthdayReconciler.RunStatus.DONE && on != asked)
                 switch.summary = getString(R.string.settings_birthdays_failed)
-            else if (on != null)
+            else if (on != null || wasBlocked)
                 switch.summary = null
         }
 
@@ -858,7 +890,14 @@ class AppSettingsActivity : BaseActivity() {
                     false
                 }
             }
-            runBirthdays(null)
+            requirePreference<Preference>("open_birthdays_contacts_sync").apply {
+                isVisible = false
+                setOnPreferenceClickListener {
+                    if (exactSelectedAccount() == null) return@setOnPreferenceClickListener false
+                    scrollToPreference("managed_contacts")
+                    true
+                }
+            }
             requirePreference<SwitchPreferenceCompat>("prefer_tasksorg").apply {
                 isChecked = appPreferences.preferTasksOrg
                 setOnPreferenceChangeListener { _, value ->
@@ -903,6 +942,7 @@ class AppSettingsActivity : BaseActivity() {
                     SystemSyncPolicy.Type.TASKS -> R.string.settings_taskdav
                 }
                 category.addPreference(Preference(requireContext()).apply {
+                    if (type == SystemSyncPolicy.Type.CONTACTS) key = "managed_contacts"
                     setTitle(title)
                     setSummary(if (state.waiting) R.string.web_home_sync_change_waiting else when (state.mode) {
                         SystemSyncPolicy.Mode.BOTH -> R.string.web_home_mode_both

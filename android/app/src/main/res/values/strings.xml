@@ -731,7 +731,7 @@
     <string name="dashboard_notes_destination">Syncs notebooks for the Notes screen in this app</string>
     <string name="settings_experimental_summary">Features still being tested</string>
     <string name="settings_tools">Tools</string>
-    <string name="settings_sync_modes_title">Choose what syncs</string>
+    <string name="settings_what_syncs_title">Choose what syncs</string>
     <string name="settings_web_home">Web home</string>
     <string name="settings_home_widgets">Home screen widgets</string>
     <string name="settings_experimental_title">Experimental</string>
@@ -753,6 +753,9 @@
     </string-array>
     <string name="settings_birthdays_enabled">Birthdays calendar</string>
     <string name="settings_birthdays_failed">Couldn’t change this. Try again later.</string>
+    <string name="settings_birthdays_contacts_paused">To change Birthdays, sync Contacts to Android.</string>
+    <string name="settings_birthdays_contacts_enabling">Android is still turning on Contacts sync.</string>
+    <string name="settings_birthdays_open_contacts">Open Contacts sync</string>
     <string name="create_notebook">Create notebook</string>
     <string name="create_notebook_display_name_hint">Notebook name</string>
     <string name="web_calendar_title">Calendar, Tasks &amp; Contacts</string>

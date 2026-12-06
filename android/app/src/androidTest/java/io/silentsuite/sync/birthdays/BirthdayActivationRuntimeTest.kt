@@ -15,8 +15,13 @@ import androidx.appcompat.view.menu.MenuBuilder
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.ViewModelProvider
+import androidx.preference.Preference
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -37,6 +42,8 @@ import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.notes.FakeEtebaseServer
 import io.silentsuite.sync.syncadapter.CollectionListRefresh
 import io.silentsuite.sync.syncadapter.SyncStatusStore
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy.ContactsWrite
 import io.silentsuite.sync.syncadapter.requestSyncDispatchOverride
 import io.silentsuite.sync.syncadapter.syncMainIdentity
 import io.silentsuite.sync.ui.AccountActivity
@@ -440,6 +447,105 @@ class BirthdayActivationRuntimeTest {
         }
     }
 
+    @Test fun pausedContactsLeavesBirthdaysCheckedAndLinksToTheSameAccount() {
+        val colMgr = server.collectionManager
+        val calendar = collection(colMgr, Constants.ETEBASE_TYPE_CALENDAR, "Birthdays", MARKER_ACTIVE)
+        fake.setMembers(calendar.uid, listOf(username to ADMIN))
+        withActivationAccount(fake.collectionUids()) {
+            val (account, generation) = checkNotNull(activationIdentity)
+            val policy = SystemSyncPolicy(context)
+            val contacts = SystemSyncPolicy.Type.CONTACTS
+            policy.setMode(account, generation, contacts, SystemSyncPolicy.Mode.WEB_ONLY)
+            waitUntil("Contacts pause settles") {
+                policy.reconcile(account, generation, contacts) == SystemSyncPolicy.Result.APPLIED
+            }
+            val uploads = fake.uploadDeps.size
+            withSettings { settings ->
+                assertBirthdaysBlocked(settings, R.string.settings_birthdays_contacts_paused, checked = true)
+                assertEquals(MARKER_ACTIVE, String(colMgr.fetch(calendar.uid).content, Charsets.UTF_8))
+                assertEquals(uploads, fake.uploadDeps.size)
+                openContacts(settings)
+                policy.setMode(account, generation, contacts, SystemSyncPolicy.Mode.BOTH)
+                waitUntil("Contacts enablement settles") {
+                    policy.reconcile(account, generation, contacts) == SystemSyncPolicy.Result.APPLIED
+                }
+                waitUntil("Birthdays rechecks Contacts on the same screen") { switchState(settings).enabled }
+                tapSwitch(settings, on = false)
+                awaitSwitch(settings, on = false, "Birthdays turns off after Contacts settles")
+                assertEquals(MARKER_RETIRED, String(colMgr.fetch(calendar.uid).content, Charsets.UTF_8))
+            }
+        }
+    }
+
+    @Test fun enablingContactsLeavesBirthdaysUncheckedUntilTheTransitionSettles() {
+        val colMgr = server.collectionManager
+        val calendar = collection(colMgr, Constants.ETEBASE_TYPE_CALENDAR, "Birthdays", MARKER_RETIRED)
+        fake.setMembers(calendar.uid, listOf(username to ADMIN))
+        withActivationAccount(fake.collectionUids()) {
+            val (account, generation) = checkNotNull(activationIdentity)
+            val policy = SystemSyncPolicy(context)
+            val contacts = SystemSyncPolicy.Type.CONTACTS
+            val previousPermission = SystemSyncPolicy.permissionGrantedForTesting
+            SystemSyncPolicy.permissionGrantedForTesting = { false }
+            try {
+                policy.setMode(account, generation, contacts, SystemSyncPolicy.Mode.WEB_ONLY)
+                waitUntil("Contacts pause settles") {
+                    policy.reconcile(account, generation, contacts) == SystemSyncPolicy.Result.APPLIED
+                }
+                assertEquals(SystemSyncPolicy.Result.WAITING,
+                    policy.setMode(account, generation, contacts, SystemSyncPolicy.Mode.BOTH))
+                val uploads = fake.uploadDeps.size
+                withSettings { settings ->
+                    assertBirthdaysBlocked(settings, R.string.settings_birthdays_contacts_enabling, checked = false)
+                    assertEquals(MARKER_RETIRED, String(colMgr.fetch(calendar.uid).content, Charsets.UTF_8))
+                    assertEquals(uploads, fake.uploadDeps.size)
+                    openContacts(settings)
+                    waitUntil("Birthdays still shows Contacts enabling") {
+                        switchState(settings).summary == context.getString(R.string.settings_birthdays_contacts_enabling)
+                    }
+
+                    SystemSyncPolicy.permissionGrantedForTesting = { true }
+                    waitUntil("Contacts enablement settles") {
+                        policy.reconcile(account, generation, contacts) == SystemSyncPolicy.Result.APPLIED
+                    }
+                    waitUntil("Birthdays refreshes on the visible screen") { switchState(settings).enabled }
+                    assertFalse(switchState(settings).checked)
+                    assertNull(switchState(settings).summary)
+                }
+            } finally {
+                SystemSyncPolicy.permissionGrantedForTesting = previousPermission
+            }
+        }
+    }
+
+    private fun assertBirthdaysBlocked(settings: ActivityScenario<AppSettingsActivity>, reason: Int, checked: Boolean) {
+        waitUntil("Birthdays reads the Contacts blocker") {
+            switchState(settings).summary == context.getString(reason)
+        }
+        settings.onActivity { activity ->
+            val switch = birthdaysSwitch(activity)
+            assertFalse(switch.isEnabled)
+            assertEquals(checked, switch.isChecked)
+            switch.performClick()
+            assertEquals(checked, switch.isChecked)
+            assertFalse(settingsCategory(activity).birthdaysBusy)
+        }
+    }
+
+    private fun openContacts(settings: ActivityScenario<AppSettingsActivity>) {
+        val (account, generation) = checkNotNull(activationIdentity)
+        settings.onActivity { activity ->
+            val link = checkNotNull(settingsCategory(activity).findPreference<Preference>("open_birthdays_contacts_sync"))
+            assertTrue(link.isVisible)
+            assertEquals(activity.getString(R.string.settings_birthdays_open_contacts), link.title)
+            link.performClick()
+            assertEquals(SettingsCategory.SYNC, settingsCategory(activity).category)
+            assertEquals(account, activity.selectedAccount)
+            assertEquals(generation, activity.selectedCreationId)
+        }
+        onView(withText(R.string.settings_carddav)).check(matches(isDisplayed()))
+    }
+
     @Test fun anActiveBirthdaysCalendarScreenOffersNeitherImportNorMemberManagement() {
         val colMgr = server.collectionManager
         val active = collection(colMgr, Constants.ETEBASE_TYPE_CALENDAR, "Birthdays", MARKER_ACTIVE)
@@ -629,7 +735,7 @@ class BirthdayActivationRuntimeTest {
             // A genuine explicit turn-off pass is parked at its member check; a maintenance trigger arrives meanwhile.
             val turnCheck = fake.hold("GET", memberCheck)
             val start = passes()
-            val turnResult = java.util.concurrent.atomic.AtomicReference<BirthdayReconciler.RunResult?>()
+            val turnResult = java.util.concurrent.atomic.AtomicReference<SystemSyncPolicy.ContactsWrite<BirthdayReconciler.RunResult?>>()
             val turnRun = Thread { turnResult.set(BirthdayMaintenance.turn(context, account, generation, false) { true }) }
             val maintenance = Thread { BirthdayMaintenance.run(context, account, admitted, "address-book sync") }
             try {
@@ -656,7 +762,7 @@ class BirthdayActivationRuntimeTest {
             assertTrue("no Birthdays thread is still running", listOf(turnRun, maintenance).none { it.isAlive })
 
             // The explicit action's own outcome is kept.
-            val result = turnResult.get()
+            val result = (turnResult.get() as? ContactsWrite.Admitted)?.result
             assertEquals("the turn-off finished", BirthdayReconciler.RunStatus.DONE, result?.status)
             assertEquals("the turn-off wrote exactly the qualifying calendar", listOf(qualifying.uid), result?.written)
             assertEquals("the qualifying calendar is retired", MARKER_RETIRED, String(colMgr.fetch(qualifying.uid).content, Charsets.UTF_8))
@@ -722,7 +828,8 @@ class BirthdayActivationRuntimeTest {
                 assertEquals("a run that wrote nothing requests no further sync", 1, calendarRequests().size)
 
                 // The explicit turn-off writes (retirement, then cleanup of the generated event).
-                BirthdayMaintenance.turn(context, account, generation, false) { true }
+                val turn = BirthdayMaintenance.turn(context, account, generation, false) { true }
+                assertEquals(BirthdayReconciler.RunStatus.DONE, (turn as? ContactsWrite.Admitted)?.result?.status)
                 assertEquals("the turn-off removed the generated birthday", 0, generatedLive())
                 assertEquals("FEATURE_BIRTHDAY_CALENDAR_SYNC: an explicit turn-off that wrote requests a calendar sync for its own account",
                     listOf(account, account), calendarRequests().map { it.first })

@@ -47,7 +47,9 @@ can omit it and show that these screens are unavailable in that build.
 that variable the hosted and self-hosted builds are unchanged.
 
 - Static export, no server: `app/api/**` route handlers and `middleware.ts`
-  are left out, and the language is always the default (no cookie to read).
+  are left out. A fixed marker in each local HTML document tells the client
+  to use German or Italian when Android uses that language for SilentSuite.
+  Other languages fall back to English.
 - The packaged app routes are `/login/` and the exact paths in
   `app/lib/android-pages.json`. Settings includes Account, Security, Sharing,
   Experimental and Android settings. The Android controls need the native
