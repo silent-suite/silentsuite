@@ -26,10 +26,7 @@ vi.mock('@/app/stores/use-etebase-store', () => ({ useEtebaseStore: Object.assig
 const activity = vi.hoisted(() => ({
   owner: vi.fn(), access: vi.fn(), selected: vi.fn(), mailto: vi.fn(() => "#email-draft"),
 }))
-const takeSelection = vi.hoisted(() => vi.fn((): unknown => undefined))
-vi.mock('@/app/lib/sync-activity', () => ({ activityOwner: activity.owner, takeReportSelection: takeSelection, snapshotReportFailure: activity.selected }))
-// The App Router search params, read from the test's current URL on each render.
-vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(window.location.search) }))
+vi.mock('@/app/lib/sync-activity', () => ({ activityOwner: activity.owner, takeReportSelection: () => undefined, snapshotReportFailure: activity.selected }))
 vi.mock('@/app/lib/data-cache', () => ({ accessReportActivity: activity.access }))
 vi.mock('@/app/lib/self-hosted', () => ({ isSelfHosted: false, isCustomServer: (url?: string) => !!url }))
 vi.mock('@/app/lib/config', () => ({
@@ -72,7 +69,6 @@ describe('Report a problem page', () => {
     state.sync.syncStatus = 'synced'
     state.etebase.syncEngine = {}
     state.sync.lastSyncedAt = null
-    takeSelection.mockReset().mockReturnValue(undefined)
     localStorage.clear()
     sessionStorage.clear()
     relayResponse = () => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 201 }))
@@ -310,42 +306,6 @@ describe('recent activity on the report form', () => {
     expect(body).toMatchObject({ kind: 'problem', summary: 'My contacts could not be loaded', description: NO_DESCRIPTION, activity_log: log })
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     await waitFor(() => expect(clipboard).toHaveBeenCalledWith(expect.stringContaining(`Description:\n${NO_DESCRIPTION}`)))
-  })
-  it('fills the summary from a failure link followed while the form is open, keeping typed text', async () => {
-    window.history.replaceState(null, '', '/settings/report')
-    const view = renderWithIntl(<ReportProblemPage />)
-    await screen.findByRole('checkbox', { name: /Include recent activity log/ })
-    const summary = screen.getByLabelText('Summary')
-    expect(summary).toHaveValue('')
-
-    window.history.replaceState(null, '', '/settings/report?reason=domain&domains=calendar')
-    view.rerender(<ReportProblemPage />)
-    await waitFor(() => expect(summary).toHaveValue('My calendar could not be loaded'))
-
-    window.history.replaceState(null, '', '/settings/report?reason=domain&domains=tasks')
-    view.rerender(<ReportProblemPage />)
-    await waitFor(() => expect(summary).toHaveValue('My tasks could not be loaded'))
-
-    fireEvent.change(summary, { target: { value: 'Tasks gone after import' } })
-    const calls = takeSelection.mock.calls.length
-    window.history.replaceState(null, '', '/settings/report?reason=domain&domains=notes')
-    view.rerender(<ReportProblemPage />)
-    await waitFor(() => expect(takeSelection).toHaveBeenCalledTimes(calls + 1))
-    expect(summary).toHaveValue('Tasks gone after import')
-  })
-  it('attaches the failure selected by a link followed after the activity has loaded', async () => {
-    window.history.replaceState(null, '', '/settings/report')
-    const view = renderWithIntl(<ReportProblemPage />)
-    await screen.findByRole('checkbox', { name: /Include recent activity log/ })
-
-    const failure = { kind: 'failed', hours_ago: 0, stage: 'download', reason: 'download_failed', service: 'calendar' }
-    takeSelection.mockReturnValue({ reason: 'domain' })
-    activity.selected.mockReturnValue(failure)
-    window.history.replaceState(null, '', '/settings/report?reason=domain&domains=calendar')
-    view.rerender(<ReportProblemPage />)
-    const preview = await screen.findByLabelText('Activity log that will be included')
-    await waitFor(() => expect(preview).toHaveTextContent('download_failed'))
-    expect(activity.selected).toHaveBeenCalledWith({ reason: 'domain' }, owner, 0)
   })
   it('keeps Send usable when device storage is unavailable', async () => {
     activity.access.mockRejectedValueOnce(new Error('denied'))

@@ -1,7 +1,6 @@
 'use client'
 
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'next/navigation'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button, Input } from '@silentsuite/ui'
 import { accessReportActivity, type ActivityOwner } from '@/app/lib/data-cache'
@@ -64,25 +63,8 @@ const CLEAR_CHANNEL = 'silentsuite-report-log-cleared'
 const fieldClass =
   'w-full rounded-md border border-[rgb(var(--border))] bg-transparent px-3 py-2 text-sm text-[rgb(var(--foreground))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-teal-500'
 
-/** The guided summary for a failure link, naming the failed list when there is exactly one. */
-function guidedSummary(t: ReturnType<typeof useTranslations<'SettingsReport'>>, reason: 'sync' | 'domain', domainsParam: string): string {
-  if (reason === 'sync') return t('summarySync')
-  // Only the four known list names are used from the link.
-  const named = domainsParam.split(',')
-  const domains = ACTIVITY_DOMAINS.filter(domain => named.includes(domain))
-  return t('summaryDomain', { domain: domains.length === 1 ? domains[0]! : 'several' })
-}
-
-// useSearchParams needs a Suspense boundary in the static export.
 export default function ReportProblemPage() {
-  return <Suspense fallback={null}><ReportProblemForm /></Suspense>
-}
-
-function ReportProblemForm() {
   const t = useTranslations('SettingsReport')
-  const searchParams = useSearchParams()
-  const guidedReason = searchParams?.get('reason')
-  const guidedDomains = searchParams?.get('domains') ?? ''
   const [kind, setKind] = useState<ReportKind>('problem')
   const [summary, setSummary] = useState('')
   const [description, setDescription] = useState('')
@@ -108,35 +90,21 @@ function ReportProblemForm() {
   // Collected after mount because the stores and storage exist only in the browser.
   useEffect(() => {
     setDiagnostics(collectDiagnostics())
-  }, [])
-
-  // A failure link can be followed while this form is open (the banner stays above it), so a
-  // new guided query fills the summary again unless the user has typed their own.
-  const guidedFill = useRef<string | null>(null)
-  useEffect(() => {
-    const reason = guidedReason
-    if (reason !== 'sync' && reason !== 'domain') return
-    const next = guidedSummary(t, reason, guidedDomains)
-    const previous = guidedFill.current
-    guidedFill.current = next
-    setSummary(current => current === '' || current === previous ? next : current)
-    guided.current = true
-    const selection = takeReportSelection(reason)
-    if (!loadedOwner.current) {
-      failureSelection.current = selection ?? failureSelection.current
-      return
+    const reason = new URLSearchParams(window.location.search).get('reason')
+    if (reason === 'sync' || reason === 'domain') {
+      guided.current = true
+      failureSelection.current ??= takeReportSelection(reason)
+      if (reason === 'sync') setSummary(t('summarySync'))
+      else {
+        // The banner link names the failed lists; only known names are used.
+        const named = new URLSearchParams(window.location.search).get('domains')?.split(',') ?? []
+        const domains = ACTIVITY_DOMAINS.filter(domain => named.includes(domain))
+        setSummary(t('summaryDomain', { domain: domains.length === 1 ? domains[0]! : 'several' }))
+      }
     }
-    // The activity is already shown: attach the newly selected failure to it.
-    if (!selection) return
-    setActivity(current => {
-      if (!current) return current
-      const failure = snapshotReportFailure(selection, current.owner, current.clearedAt)
-      return failure ? { ...current, failure } : current
-    })
-    setIncludeActivity(true)
     // A locale change must not replace the user's edited summary.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [guidedReason, guidedDomains])
+  }, [])
 
   useEffect(() => {
     if (loadedOwner.current?.isCurrent()) return
