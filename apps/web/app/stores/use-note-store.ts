@@ -29,6 +29,7 @@ import { useAuthStore } from '@/app/stores/use-auth-store'
 import { AccountBoundaryChangedError, getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { NoteNotCreatedError, type NoteNotCreatedReason } from '@/app/lib/note-not-created'
+import { androidDomainCanWrite, androidDomainVisible, captureAndroidNotesAccess, runAndroidDomainWrite } from '@/app/lib/android-presentation'
 import { clearNotePreviewVerdict } from '@/app/lib/note-preview-verdict'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { canWriteNotebook, newNoteNotebook, useNotebookStore } from '@/app/stores/use-notebook-store'
@@ -528,6 +529,7 @@ async function runNoteCopy(
   get: () => NoteState & NoteActions,
   set: (partial: (state: NoteState & NoteActions) => Partial<NoteState>) => void,
 ): Promise<NoteCopyResult> {
+  const notesAccess = captureAndroidNotesAccess('notes')
   const failed = (reason: NoteCopyFailure): NoteCopyResult => ({ kind: 'failed', reason })
   try {
     let attempt = getNoteCopyAttempt(id)
@@ -587,6 +589,7 @@ async function runNoteCopy(
     const where = await storeHeldText(id)
     if (!isCurrentAccountEpoch(accountEpoch)) return { kind: 'stale' }
     if (where === 'stored' ? !attempt.stored : hadRecord) return failed('unconfirmed')
+    if (!notesAccess()) return { kind: 'stale' }
     const upload = await uploadNoteCopyItem(attempt.collectionUid, attempt.item, { title: attempt.title, content: attempt.content })
     if (!isCurrentAccountEpoch(accountEpoch)) return { kind: 'stale' }
     if (upload.kind === 'deleted') {
@@ -838,6 +841,8 @@ function heldNoteRow(id: string, notebookId: string, draft: { title: string; con
  * apart; the records stay as they are.
  */
 export function reopenHeldNoteText(): Promise<void> {
+  const notesAccess = captureAndroidNotesAccess('notes')
+  if (!notesAccess()) return Promise.resolve()
   const accountEpoch = getAccountEpoch()
   if (heldTextReopen?.accountEpoch === accountEpoch) {
     if (heldTextReopen.done) return Promise.resolve()
@@ -862,7 +867,7 @@ export function reopenHeldNoteText(): Promise<void> {
         gaveUp = true
         return
       }
-      if (!isCurrentAccountEpoch(accountEpoch) || records === 'not-ready') return
+      if (!isCurrentAccountEpoch(accountEpoch) || !notesAccess() || records === 'not-ready') return
       adoptReopenedHeldNotes(records, accountEpoch)
       done = true
     } catch (err) {
@@ -1055,6 +1060,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
     heldTextReopenGen: 0,
 
     createNote: async (newNote: NewNote = {}) => {
+      if (!androidDomainCanWrite('notes')) throw new NoteNotCreatedError('unavailable')
       if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
       const notebookId = newNote.notebookId ?? defaultNotebookId()
       const notebook = useNotebookStore.getState().lists.find((list) => list.id === notebookId)
@@ -1072,6 +1078,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
       // The list only ever shows notes that already have an Etebase item UID,
       // so there is no window in which an entry exists but cannot be saved.
       const accountEpoch = getAccountEpoch()
+      const notesAccess = captureAndroidNotesAccess('notes')
       let itemUid: string | null = null
       // Unknown until the committed item reports its saved revision (#744).
       let committedRevision: string | null = null
@@ -1082,6 +1089,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
         const { noteToItemMeta, savedRevisionOf } = await import('@silentsuite/core')
         // Check before the lower store sees anything: a late call would run as the next account.
         if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+        if (!notesAccess()) throw new AccountBoundaryChangedError()
         const etebase = useEtebaseStore.getState()
         if (!etebase.account) refusal = 'no-session'
         itemUid = etebase.account
@@ -1116,6 +1124,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
       if (!existing || !get().canWriteNote(existing)) return false
 
       const accountEpoch = getAccountEpoch()
+      const notesAccess = captureAndroidNotesAccess('notes')
       if (capture) {
         // The optimistic record has no known revision until its own save is accepted.
         const pending: StoredNote = { ...existing, ...patch, updated_at: new Date(), revision: null }
@@ -1133,6 +1142,10 @@ export const useNoteStore = create<NoteState & NoteActions>()(
         try {
           const { noteToItemMeta } = await import('@silentsuite/core')
           if (!isCurrentAccountEpoch(accountEpoch)) return false
+          if (!notesAccess()) {
+            rollback()
+            return false
+          }
           // Obligated if the captured obligation or the current map entry exists at dispatch (#744 §5).
           const owed = capture.obligation ?? getNoteObligation(id)
           const obligated = Boolean(capture.obligation || getNoteObligation(id))
@@ -1187,6 +1200,10 @@ export const useNoteStore = create<NoteState & NoteActions>()(
         const { noteToItemMeta } = await import('@silentsuite/core')
         // Check before the lower store sees anything: a late call would run as the next account.
         if (!isCurrentAccountEpoch(accountEpoch)) return false
+        if (!notesAccess()) {
+          set(state => ({ notes: state.notes.map(n => n === updated ? existing : n) }))
+          return false
+        }
         const etebase = useEtebaseStore.getState()
         const outcome = await etebase.updateItem('notes', id, updated.content, {
           meta: noteToItemMeta(updated),
@@ -1213,6 +1230,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
       if (!note || !get().canWriteNote(note)) return false
 
       const accountEpoch = getAccountEpoch()
+      const notesAccess = captureAndroidNotesAccess('notes')
       if (!useEtebaseStore.getState().account) return false
       try {
         // Editor-bound authorization first (#744 §9): a mounted editor flushes, then must
@@ -1234,6 +1252,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
           if (!isCurrentAccountEpoch(accountEpoch) || !proved) return false
           revision = proved.revision
         }
+        if (!notesAccess()) return false
         const outcome = await useEtebaseStore.getState().deleteItem('notes', id, {
           collectionUid: shown.notebookId,
           conditional: true,
@@ -1270,6 +1289,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
       if (!target || !canWriteNotebook(target)) return null
 
       const accountEpoch = getAccountEpoch()
+      const notesAccess = captureAndroidNotesAccess('notes')
       const { account, itemCache } = useEtebaseStore.getState()
       if (!account || !itemCache.has(id)) return null
 
@@ -1298,6 +1318,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
         const { isMarkdownNoteItem, noteToItemMeta, savedRevisionOf } = await import('@silentsuite/core')
         // Check before the lower store sees anything: a late call would run as the next account.
         if (!isCurrentAccountEpoch(accountEpoch)) return null
+        if (!notesAccess()) return null
         const etebase = useEtebaseStore.getState()
         // Otherwise the shown revision is paired with the cached item it was read or saved
         // from; a cached item at any other revision cannot supply the copy's metadata.
@@ -1328,7 +1349,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
       }
     },
 
-    saveNoteCopy: (id, held) => {
+    saveNoteCopy: (id, held) => runAndroidDomainWrite<NoteCopyResult>('notes', { kind: 'stale' }, () => {
       const running = getNoteCopyInFlight(id)
       if (running) return running
       const accountEpoch = getAccountEpoch()
@@ -1345,15 +1366,17 @@ export const useNoteStore = create<NoteState & NoteActions>()(
       noteCopiesInFlight.set(id, { running: settled, accountEpoch })
       syncUnloadGuard()
       return settled
-    },
+    }),
 
     canWriteNote: (note) => {
+      if (!androidDomainCanWrite('notes')) return false
       if (!useAuthStore.getState().canWrite()) return false
       const notebook = useNotebookStore.getState().lists.find((list) => list.id === note.notebookId)
       return canWriteNotebook(notebook)
     },
 
     syncFromRemote: (remoteNotes, touched) => {
+      if (!androidDomainVisible('notes')) return get().notes
       const shown = new Map(get().notes.map((n) => [n.id, n]))
       const rows: StoredNote[] = []
       const saved: StoredNote[] = []
