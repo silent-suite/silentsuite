@@ -480,6 +480,7 @@
     <string name="subscription_reactivate">Reaktivieren</string>
     <string name="settings_theme_light">Hell</string>
     <string name="settings_theme_dark">Dunkel</string>
+    <string name="settings_language">Sprache</string>
     <string name="settings_theme_system">Systemstandard</string>
     <string name="post_login_setup_title">Einrichtung abschließen</string>
     <string name="post_login_stage_connect">Konto</string>

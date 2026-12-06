@@ -18,6 +18,7 @@ import android.provider.CalendarContract
 import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
@@ -462,6 +463,11 @@ class AppSettingsActivity : BaseActivity() {
         override fun onResume() {
             super.onResume()
             if (category == SettingsCategory.ACCOUNT) renderWebCalendarSettings()
+            if (category == SettingsCategory.APPEARANCE) {
+                // A restored preference can still carry the choice from before a system language change.
+                requirePreference<ListPreference>("app_language").value =
+                    AppCompatDelegate.getApplicationLocales()[0]?.language.orEmpty()
+            }
         }
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
@@ -920,6 +926,13 @@ class AppSettingsActivity : BaseActivity() {
         }
 
         private fun setupAppearance() {
+            requirePreference<ListPreference>("app_language").apply {
+                summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
+                setOnPreferenceChangeListener { _, value ->
+                    AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(value as String))
+                    true
+                }
+            }
             requirePreference<ListPreference>("theme_mode").apply {
                 value = appPreferences.themeMode.toString()
                 summary = localizedThemeSummary(appPreferences.themeMode)

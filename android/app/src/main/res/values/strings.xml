@@ -565,6 +565,19 @@
     <!-- Theme mode arrays -->
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_dark">Dark</string>
+    <string name="settings_language">Language</string>
+    <string name="language_english" translatable="false">English</string>
+    <string name="language_german" translatable="false">Deutsch</string>
+    <string-array name="settings_language_names" translatable="false">
+        <item>@string/settings_theme_system</item>
+        <item>@string/language_english</item>
+        <item>@string/language_german</item>
+    </string-array>
+    <string-array name="settings_language_values" translatable="false">
+        <item>""</item>
+        <item>en</item>
+        <item>de</item>
+    </string-array>
     <string name="settings_theme_system">System default</string>
     <string-array name="theme_mode_names">
         <item>@string/settings_theme_light</item>
