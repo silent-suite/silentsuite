@@ -209,6 +209,11 @@
     "allDataWithNotes": "Includes every calendar, task list, address book, and notebook in a single archive."
   },
   "SettingsExperimental": {
+    "BirthdaysContacts": {
+      "contactsSyncPaused": "To change Birthdays, sync Contacts to Android.",
+      "contactsSyncEnabling": "Android is still turning on Contacts sync.",
+      "openContactsSync": "Open Contacts sync"
+    },
     "Language": {
       "title": "Language",
       "description": "Most of the app is still in English. Italian covers only some screens for now. This choice applies to this browser only and is not synced to your account or other devices.",
