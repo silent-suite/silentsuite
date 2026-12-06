@@ -13,8 +13,6 @@ export function appPageHref(path: string): string {
 
 export const androidNotesSettingsHref = '/settings/experimental/#notes'
 
-export const androidOfflineMessage = 'Opening the web app offline shows no items until you reconnect. Creating and editing need a connection. Deletions saved offline are sent when you’re back online with the web app open.'
-
 let loginQueueOwner: { epoch: number; fingerprint: string | undefined } | undefined
 
 /** Record the proof for a fresh login in this document. A restored session proves its own key. */

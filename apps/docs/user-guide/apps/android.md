@@ -112,8 +112,8 @@ The app will sync your collections. Your calendars, contacts, and tasks now appe
 
 ## Calendar, Tasks & Contacts (experimental)
 
-On builds with the switch, turn on **Calendar, Tasks & Contacts in the app
-(experimental)** under your account’s **Experimental** settings. Open
+On builds with the switch, open **Settings → Experimental** for your account
+and turn on **Calendar, Tasks & Contacts in the app**. Open
 **Calendar, Tasks & Contacts** from the drawer and sign in once for all three.
 These screens require a hosted SilentSuite account.
 
@@ -125,8 +125,8 @@ web app in your browser.
 
 ### Web home
 
-On experimental builds that include **Use web home (experimental)**, open
-your account’s **Experimental** settings to choose the web home for the
+On experimental builds that offer it, turn on **Web home** under
+**Settings → Experimental** to open your account’s web home from the
 launcher. New eligible accounts can choose it during setup. It requires a
 hosted SilentSuite account and a separate web sign-in, which the app can
 remember on this device. The setting is off in release builds.
@@ -177,8 +177,8 @@ For tasks, use:
 
 The app can show and edit your encrypted [notes](../notes.md). Notes is off by default and is turned on per account:
 
-1. Open **Settings**, then **Account**.
-2. Under **Experimental**, turn on **Notes (experimental)**. The app tries to sync your notebooks right away.
+1. Open **Settings → Experimental** for the account.
+2. Turn on **Notes**. The app tries to sync your notebooks right away.
 3. Open **Notes** from the navigation drawer, and tap a notebook to see its notes.
 4. Tap a note to edit it, or tap **New note**. A note opens read-only when its notebook is read-only, when its change on this device cannot be read, or when its text is kept under **Unsynced text**; in that last case an **Open Unsynced text** button takes you there.
 
@@ -236,7 +236,7 @@ The note leaves the list at once and is deleted on the server at the next Notes 
 
 ### How notes sync
 
-An edit or move saved offline waits on this device until the next Notes sync that is allowed to run. Two settings under **Settings**, **Account**, **Experimental** decide which connections notes use. Each can be set to **Wi-Fi only** or **Wi-Fi or mobile data**.
+An edit or move saved offline waits on this device until the next Notes sync that is allowed to run. When Notes is on for the account, **Settings → Sync → Notes** has two network settings. Each can be set to **Wi-Fi only** or **Wi-Fi or mobile data**.
 
 | Setting | Covers | Default |
 |---|---|---|

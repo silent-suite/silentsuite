@@ -29,6 +29,9 @@ android {
         buildConfigField "boolean", "customCerts", "true"
     }
 
+    // Keep both picker languages available offline on Play installs, including Android 10–12.
+    bundle.language.enableSplit = false
+
     buildTypes {
         debug {
             buildConfigField 'boolean', 'ALLOW_BUNDLED_WEB_HOME', 'true'

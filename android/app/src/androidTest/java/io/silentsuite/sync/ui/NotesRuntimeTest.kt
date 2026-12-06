@@ -85,26 +85,36 @@ class NotesRuntimeTest {
         }
         val effects = mutableListOf<Triple<Account, String, Boolean>>()
         AppSettingsActivity.notesToggleEffectOverride = { _, account, creationId, enabled -> effects += Triple(account, creationId, enabled) }
+        fun open(category: SettingsCategory) = ActivityScenario.launch<AppSettingsActivity>(
+            AppSettingsActivity.newIntent(context, second, "notes-settings-1", category))
         try {
-            ActivityScenario.launch<AppSettingsActivity>(
-                AppSettingsActivity.newIntent(context, second, "notes-settings-1", SettingsCategory.ACCOUNT)
-            ).use { scenario ->
+            open(SettingsCategory.SYNC).use { scenario ->
+                scenario.onActivity { activity ->
+                    val automatic = notesNetworkRow(activity, "notes_automatic_network")
+                    assertFalse("the Notes section is hidden while Notes is off", automatic.parent!!.isVisible)
+                    assertFalse(automatic.isEnabled)
+                    assertFalse(notesNetworkRow(activity, "notes_sync_now_network").isEnabled)
+                }
+            }
+            open(SettingsCategory.EXPERIMENTAL).use { scenario ->
                 scenario.onActivity { activity ->
                     val toggle = notesToggle(activity)
                     assertTrue(toggle.isEnabled)
                     assertFalse(toggle.isChecked)
-                    // The two network rows under the switch: off with it, and showing the defaults.
+                    toggle.performClick()
+                }
+            }
+            open(SettingsCategory.SYNC).use { scenario ->
+                scenario.onActivity { activity ->
                     val automatic = notesNetworkRow(activity, "notes_automatic_network")
                     val syncNow = notesNetworkRow(activity, "notes_sync_now_network")
-                    assertFalse("the automatic row is disabled while Notes is off", automatic.isEnabled)
-                    assertFalse("the Sync now row is disabled while Notes is off", syncNow.isEnabled)
+                    assertTrue("the Notes section is visible once Notes is on", automatic.parent!!.isVisible)
                     assertEquals("WIFI_ONLY", automatic.value)
                     assertEquals("ANY_NETWORK", syncNow.value)
                     assertEquals("the sentence under the automatic row is the one for its default",
                         activity.getString(R.string.settings_notes_automatic_network_wifi), automatic.summary?.toString())
                     assertEquals("the sentence under the Sync now row is the one for its default",
                         activity.getString(R.string.settings_notes_sync_now_network_any), syncNow.summary?.toString())
-                    toggle.performClick()
                     assertTrue("the automatic row is enabled once Notes is on", automatic.isEnabled)
                     assertTrue("the Sync now row is enabled once Notes is on", syncNow.isEnabled)
                     // What the row's dialog does with a choice: ask the listener, then keep the value.
@@ -126,20 +136,22 @@ class NotesRuntimeTest {
                 assertEquals("the sibling account keeps its own network settings",
                     NotesNetworkPolicy.Settings.DEFAULT, AccountSettings.notesNetworkSettings(manager, first))
                 scenario.recreate()
-                val toggleAfterClick = AtomicReference("")
                 scenario.onActivity { activity ->
-                    val toggle = notesToggle(activity)
-                    assertTrue("the opt-in survives recreation", toggle.isChecked)
                     val automatic = notesNetworkRow(activity, "notes_automatic_network")
                     val syncNow = notesNetworkRow(activity, "notes_sync_now_network")
-                    // After recreation the preference library restores each row's own saved value. The
-                    // fresh screen opened after this one is what shows the read of the account row.
-                    assertEquals("after recreation the automatic row has the value the preference library saved", "ANY_NETWORK", automatic.value)
-                    assertEquals("after recreation the Sync now row has the value the preference library saved", "WIFI_ONLY", syncNow.value)
+                    assertEquals("after recreation the automatic row has the chosen value", "ANY_NETWORK", automatic.value)
+                    assertEquals("after recreation the Sync now row has the chosen value", "WIFI_ONLY", syncNow.value)
                     assertEquals("the sentence under the automatic row after recreation",
                         activity.getString(R.string.settings_notes_automatic_network_any), automatic.summary?.toString())
                     assertEquals("the sentence under the Sync now row after recreation",
                         activity.getString(R.string.settings_notes_sync_now_network_wifi), syncNow.summary?.toString())
+                }
+            }
+            open(SettingsCategory.EXPERIMENTAL).use { scenario ->
+                val toggleAfterClick = AtomicReference("")
+                scenario.onActivity { activity ->
+                    val toggle = notesToggle(activity)
+                    assertTrue("the opt-in survives reopening Settings", toggle.isChecked)
                     toggle.performClick()
                     toggleAfterClick.set("checked=${toggle.isChecked} enabled=${toggle.isEnabled} selected=${activity.selectedAccount} " +
                         "exact=${activity.exactSelectedAccount()} raw=${manager.getUserData(second, AccountSettings.KEY_NOTES_ENABLED)}")
@@ -147,10 +159,6 @@ class NotesRuntimeTest {
                 assertEquals("turning Notes off routes through the same exact-account listener; ${toggleAfterClick.get()}",
                     listOf(Triple(second, "notes-settings-1", true), Triple(second, "notes-settings-1", false)), effects)
                 assertFalse("Notes stays enabled after turning it off; ${toggleAfterClick.get()}", AccountSettings.notesEnabled(manager, second))
-                scenario.onActivity { activity ->
-                    assertFalse("the automatic row is disabled again", notesNetworkRow(activity, "notes_automatic_network").isEnabled)
-                    assertFalse("the Sync now row is disabled again", notesNetworkRow(activity, "notes_sync_now_network").isEnabled)
-                }
                 assertEquals("turning Notes off keeps the network choices",
                     NotesNetworkPolicy.Settings(NotesNetworkPolicy.Allowed.ANY_NETWORK, NotesNetworkPolicy.Allowed.WIFI_ONLY),
                     AccountSettings.notesNetworkSettings(manager, second))
@@ -158,12 +166,13 @@ class NotesRuntimeTest {
             }
             // A new screen for the same account has no saved state, so what its two rows show is what
             // it read from the account row.
-            ActivityScenario.launch<AppSettingsActivity>(
-                AppSettingsActivity.newIntent(context, second, "notes-settings-1", SettingsCategory.ACCOUNT)
-            ).use { fresh ->
+            open(SettingsCategory.SYNC).use { fresh ->
                 fresh.onActivity { activity ->
                     val automatic = notesNetworkRow(activity, "notes_automatic_network")
                     val syncNow = notesNetworkRow(activity, "notes_sync_now_network")
+                    assertFalse("the Notes section is hidden again", automatic.parent!!.isVisible)
+                    assertFalse("the automatic row is disabled again", automatic.isEnabled)
+                    assertFalse("the Sync now row is disabled again", syncNow.isEnabled)
                     assertEquals("a new screen shows the stored automatic choice", "ANY_NETWORK", automatic.value)
                     assertEquals("a new screen shows the stored Sync now choice", "WIFI_ONLY", syncNow.value)
                     assertEquals("a new screen shows the sentence for the stored automatic choice",

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 
-type Checkpoint = { step: string; view: string }
+type Checkpoint = { step: string; view: string; request?: string }
 type Recovery = 'review' | 'setup' | 'payment'
 const KEY = 'silentsuiteSignup'
 
@@ -20,18 +20,22 @@ export function retireSignupPaymentCheckpoints() {
 }
 
 /** History contains presentation state only, never proof, password or payment capabilities. */
-export function useSignupNavigation({ enabled, warnOnLeave = true, step, view, restore, intercept }: {
+export function useSignupNavigation({ enabled, warnOnLeave = true, step, view, request, restore, resume, intercept }: {
   enabled: boolean
   warnOnLeave?: boolean
   step: string
   view: string
+  /** Non-secret id of the verification request a waiting screen names. */
+  request?: string | null
   intercept?: () => boolean
   restore: (checkpoint: Checkpoint) => boolean
+  /** After a reload before any write, may reopen the same pre-write screen instead of recovery. */
+  resume?: (checkpoint: Checkpoint) => boolean
 }) {
   const journey = useRef<string | null>(null)
   const phase = useRef<Recovery>('review')
-  const latest = useRef({ step, view, restore, intercept })
-  latest.current = { step, view, restore, intercept }
+  const latest = useRef({ step, view, restore, resume, intercept })
+  latest.current = { step, view, restore, resume, intercept }
   const [recovery, setRecovery] = useState<Recovery | null>(null)
   const [notice, setNotice] = useState(false)
 
@@ -45,6 +49,12 @@ export function useSignupNavigation({ enabled, warnOnLeave = true, step, view, r
       try { mutation = sessionStorage.getItem(`${KEY}:${saved.journey}`) } catch { /* Fall back to the current checkpoint. */ }
       if (mutation === 'retired') return
       const previousPhase = mutation ?? saved.phase
+      // Only a checkpoint from before any write may reopen its screen; setup
+      // and payment always keep their recovery.
+      if (previousPhase !== 'setup' && previousPhase !== 'payment' && latest.current.resume?.(saved)) {
+        journey.current = saved.journey
+        return
+      }
       setRecovery(previousPhase === 'setup' || previousPhase === 'payment' ? previousPhase : 'review')
     }
   }, [])
@@ -53,13 +63,13 @@ export function useSignupNavigation({ enabled, warnOnLeave = true, step, view, r
     if (!enabled || recovery) return
     if (!journey.current) journey.current = crypto.randomUUID()
     const saved = window.history.state?.[KEY]
-    const checkpoint = { version: 1, journey: journey.current, step, view, phase: phase.current }
-    if (saved?.journey !== journey.current) {
+    const checkpoint = { version: 1, journey: journey.current, step, view, phase: phase.current, ...(request ? { request } : {}) }
+    if (saved?.journey !== journey.current || (saved.step === step && saved.view === view && saved.request !== checkpoint.request)) {
       window.history.replaceState({ ...window.history.state, [KEY]: checkpoint }, '')
     } else if (saved.step !== step || saved.view !== view) {
       window.history.pushState({ ...window.history.state, [KEY]: checkpoint }, '')
     }
-  }, [enabled, recovery, step, view])
+  }, [enabled, recovery, step, view, request])
 
   useEffect(() => {
     if (!enabled || recovery) return

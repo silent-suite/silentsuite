@@ -457,6 +457,12 @@ that release’s tag.
 ./update.sh upgrade --version vX.Y.Z
 ```
 
+When upgrading from `v0.5.21-beta.2`, `v0.5.22-beta` or `v0.5.23-beta`,
+skip `v0.5.24-beta`. Its server runs under a different numeric user and cannot
+read the existing private key. Choose a later release that includes the volume
+ownership fix. If a previous attempt left your stack stopped in the migration
+phase, follow the fresh-volume recovery steps below using that attempt's backup.
+
 For your first upgrade from an older supported release, use its installer to
 stage a published target that includes the new updater. The sibling directory
 must be new. Run the updater from the staged release.

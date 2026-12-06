@@ -16,13 +16,14 @@ class SettingsRoutingContractTest {
         val expected = listOf(
             "settings_home.xml", "settings_account.xml", "settings_sync.xml",
             "settings_notifications.xml", "settings_appearance.xml",
-            "settings_privacy_security.xml", "settings_help.xml", "settings_advanced.xml"
+            "settings_experimental.xml", "settings_help.xml", "settings_advanced.xml"
         )
         expected.forEach { assertTrue("Missing $it", File(resourceRoot, it).isFile) }
         val home = File(resourceRoot, "settings_home.xml").readText()
-        listOf("settings_category_account", "settings_category_sync", "settings_category_notifications",
-            "settings_category_appearance", "settings_category_privacy_security", "settings_category_help")
-            .forEach { assertTrue(home.contains("android:key=\"$it\"")) }
+        assertEquals(listOf("settings_category_account", "settings_category_sync", "settings_category_appearance",
+            "settings_category_notifications", "settings_category_experimental", "recover_deleted_contacts",
+            "unsynced_notes", "settings_category_help"),
+            Regex("android:key=\"([^\"]+)\"").findAll(home).map { it.groupValues[1] }.toList())
         assertTrue("the Unsynced Notes row is in the hub and keeps no value", home.substringAfter(
             "android:key=\"unsynced_notes\"", "").substringBefore("/>").contains("android:persistent=\"false\""))
         val help = File(resourceRoot, "settings_help.xml").readText()
@@ -32,9 +33,11 @@ class SettingsRoutingContractTest {
         val advanced = File(resourceRoot, "settings_advanced.xml").readText()
         listOf("override_proxy", "distrust_system_certs", "log_to_file", "log_verbose")
             .forEach { assertTrue(advanced.contains("android:key=\"$it\"")) }
-        // The app ships English strings only: no language picker, and a locale saved by older builds is cleared.
-        assertFalse(advanced.contains("select_language"))
-        assertTrue(File(sourceRoot, "App.kt").readText().contains("preferences.forcedLanguage = DEFAULT_LANGUAGE"))
+    }
+
+    @Test
+    fun legacyPrivacyAndSecurityRouteOpensAccount() {
+        assertEquals(SettingsCategory.ACCOUNT, SettingsCategory.fromRoute("privacy-security"))
     }
 
     @Test
@@ -100,13 +103,10 @@ class SettingsRoutingContractTest {
             assertTrue(keyAt >= 0)
             assertTrue(syncXml.substring(keyAt, minOf(syncXml.length, keyAt + 220)).contains("android:persistent=\"false\""))
         }
-        val accountXml = File(resourceRoot, "settings_account.xml").readText()
+        val notes = syncXml.substringAfter("android:key=\"notes_network\"", "").substringBefore("</PreferenceCategory>")
         listOf("notes_automatic_network", "notes_sync_now_network").forEach { key ->
-            val keyAt = accountXml.indexOf("android:key=\"$key\"")
-            assertTrue(keyAt >= 0)
-            val row = accountXml.substring(keyAt, minOf(accountXml.length, keyAt + 220))
+            val row = notes.substringAfter("android:key=\"$key\"", "").substringBefore("/>")
             assertTrue(row.contains("android:persistent=\"false\""))
-            assertTrue(row.contains("android:dependency=\"notes_enabled\""))
         }
         val activity = File(sourceRoot, "ui/AppSettingsActivity.kt").readText()
         assertTrue(activity.contains("AccountSettings(requireContext(), account)"))
@@ -130,6 +130,6 @@ class SettingsRoutingContractTest {
         assertEquals("a Notes network row takes the exact selected account or refuses the change", 1,
             helper.split("val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false").size - 1)
         assertEquals("a Notes network row writes through the exact account", 1,
-            helper.split("write(AccountManager.get(requireContext().applicationContext), exact, chosen)").size - 1)
+            helper.split("write(manager, exact, chosen)").size - 1)
     }
 }
