@@ -157,12 +157,20 @@ function CreateShare({ session }: { session: Session }) {
             <label className="block space-y-1 text-sm">Timezone for events without a timezone
               <input className={FIELD} value={zone} maxLength={100} required onChange={(e) => { setZone(e.target.value); setConsent(false) }} />
             </label>
-            <p className="text-sm">
-              {mode === 'full'
-                ? 'The recipient can see private event details and can add, edit or delete events in this calendar. Your SilentSuite server can read the calendar copy.'
-                : 'The recipient and your SilentSuite server can see occupied times and the details the recipient submits for their own bookings. Occupied times can reveal your schedule. Use Busy to check availability and Bookings as the destination.'}
-              {' '}Revoking access cannot recall data the recipient has saved.
+            <p role="note" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-[rgb(var(--foreground))]">
+              {mode === 'full' ? (
+                <>
+                  <strong>This calendar will no longer be end-to-end encrypted.</strong>{' '}
+                  SilentSuite keeps a readable copy on its servers so the other app can reach it. The recipient can see every event detail and can add, change or delete events. Revoking access stops future access, but copies the recipient already downloaded stay with them.
+                </>
+              ) : (
+                <>
+                  <strong>Your busy times will no longer be end-to-end encrypted.</strong>{' '}
+                  SilentSuite keeps your busy times and the bookings people make in readable form on its servers. Busy times can reveal your schedule.
+                </>
+              )}
             </p>
+            {mode === 'scheduler' && <p className="text-sm">Use Busy to check availability and Bookings as the destination.</p>}
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" required checked={consent} onChange={(e) => setConsent(e.target.checked)} />
               <span>I confirm this calendar, recipient, access and timezone.</span>

@@ -44,7 +44,8 @@ function SharingPreference({ checked, toggle, failed }: { checked: boolean; togg
           className="h-5 w-5 shrink-0 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2" />
       </div>
       <p id="external-calendar-sharing-description" className="text-sm text-[rgb(var(--muted))]">
-        Share a calendar with a CalDAV app or booking service. This setting applies to this account in this browser.
+        Share a calendar with a CalDAV app or booking service. Shared calendars are not end-to-end encrypted.
+        This setting applies to this account in this browser.
         Turning it off pauses updates from this browser. You can revoke each share below.
       </p>
       {failed && <p role="alert" className="text-sm">Could not save this setting in your browser.</p>}
