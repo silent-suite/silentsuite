@@ -217,11 +217,13 @@ fixed worker count. Each worker can hold eight DAV writes open, and the
 database admits up to 32 live intents across all workers. Set proxy timeouts to allow the ten-second write deadline and its
 response. Limit request body and header sizes at ingress.
 
-Disable access logging for these routes at every proxy and in the ASGI server
-(`uvicorn --no-access-log`). Disable request, body, header and SQL tracing that
-could record private material. Bypass caching for `/outbound-caldav/`,
-`/.well-known/caldav` and `/api/v1/outbound-caldav/`. Forward the established HTTPS
-scheme only from the trusted TLS proxy. Then set:
+Disable access logging for these routes at every proxy. The bundled server image
+automatically starts uvicorn with `--no-access-log` when
+`ETEBASE_OUTBOUND_CALDAV_ENABLED` is set to `1`, `true` or `yes` (case-insensitive).
+If you start uvicorn yourself, pass `--no-access-log`. Disable request, body,
+header and SQL tracing that could record private material. Bypass caching for
+`/outbound-caldav/`, `/.well-known/caldav` and `/api/v1/outbound-caldav/`.
+Forward the established HTTPS scheme only from the trusted TLS proxy. Then set:
 
 ```sh
 ETEBASE_OUTBOUND_CALDAV_ENABLED=1
