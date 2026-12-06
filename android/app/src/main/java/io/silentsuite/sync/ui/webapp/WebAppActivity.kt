@@ -38,6 +38,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.app.LocaleManagerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
@@ -57,6 +59,7 @@ import io.silentsuite.sync.ui.setup.PostLoginSetupState
 import io.silentsuite.sync.utils.NotificationUtils
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.io.SequenceInputStream
 
 /**
  * Shows the web app's login and calendar pages from files packaged into the app.
@@ -229,6 +232,17 @@ class WebAppActivity : BaseActivity() {
             return unsupportedWebView(row)
         }
         settingsChannel = channel
+        // Read the preferred language before Android falls back to matching native resources.
+        val preferredLanguage = AppCompatDelegate.getApplicationLocales()[0]
+            ?: LocaleManagerCompat.getSystemLocales(this)[0]
+        val webLanguage = when (preferredLanguage?.language) {
+            "de" -> "de"
+            "it" -> "it"
+            else -> "en"
+        }
+
+        // A comment preserves the exported HTML and its CSP script hashes.
+        val languageMarker = "<!--android-web-language:$webLanguage-->".toByteArray()
 
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -238,12 +252,18 @@ class WebAppActivity : BaseActivity() {
                     requestObserverForTesting?.invoke(request.url, decision == WebAppRequestPolicy.Request.Network)
                 return when (decision) {
                     is WebAppRequestPolicy.Request.Bundled -> bundled(bundle, decision.path, 200, "OK") { stream ->
-                        if (channel != null && load != null && !request.isRedirect &&
-                            bundle.file(decision.path)?.contentType == "text/html")
+                        if (!request.isForMainFrame || request.isRedirect ||
+                            bundle.file(decision.path)?.contentType != "text/html") return@bundled stream
+                        val document = if (channel != null && load != null)
                             channel.markAssetResponse(load, decision.path, stream)
                         else stream
+                        SequenceInputStream(ByteArrayInputStream(languageMarker), document)
                     }
-                    WebAppRequestPolicy.Request.NotFound -> bundled(bundle, bundle.notFoundPath, 404, "Not Found")
+                    WebAppRequestPolicy.Request.NotFound -> bundled(bundle, bundle.notFoundPath, 404, "Not Found") { stream ->
+                        if (request.isForMainFrame)
+                            SequenceInputStream(ByteArrayInputStream(languageMarker), stream)
+                        else stream
+                    }
                     WebAppRequestPolicy.Request.MethodNotAllowed -> empty(405, "Method Not Allowed")
                     WebAppRequestPolicy.Request.Network -> null
                     WebAppRequestPolicy.Request.Blocked -> blocked()

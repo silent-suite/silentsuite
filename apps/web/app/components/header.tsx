@@ -30,6 +30,7 @@ const titleKeys: Record<string, 'calendar' | 'tasks' | 'notes' | 'contacts' | 's
 export function Header() {
   const pathname = usePathname()
   const t = useTranslations('Navigation')
+  const android = useTranslations('AndroidSettings')
   const { user, logout } = useAuthStore()
   const [menuOpen, setMenuOpen] = useState(false)
   // Changes only on this device that a sign-out would delete, counted for this account.
@@ -178,7 +179,7 @@ export function Header() {
                 className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none transition-colors"
               >
                 <LogOut className="h-4 w-4" />
-                {isAndroidBundle ? 'Sign out of web app' : 'Log out'}
+                {isAndroidBundle ? android('signOut') : 'Log out'}
               </button>
             </div>
           )}

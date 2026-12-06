@@ -3,6 +3,7 @@ import { interVariables } from '@/app/fonts/inter-font'
 import { ThemeProvider } from 'next-themes'
 import { NextIntlClientProvider as WebLocaleProvider } from 'next-intl'
 import { DesktopLocaleProvider } from '@/app/providers/desktop-locale-provider'
+import { AndroidLocaleProvider } from '@/app/providers/android-locale-provider'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { getLocale, getMessages } from 'next-intl/server'
 import { AuthProvider } from '@/app/providers/auth-provider'
@@ -10,7 +11,7 @@ import { APPEARANCE_INIT_SCRIPT } from '@/app/lib/appearance'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
 import './globals.css'
 
-const NextIntlClientProvider = isDesktopBundle ? DesktopLocaleProvider : WebLocaleProvider
+const NextIntlClientProvider = isAndroidBundle ? AndroidLocaleProvider : isDesktopBundle ? DesktopLocaleProvider : WebLocaleProvider
 
 export const metadata: Metadata = {
   title: 'SilentSuite',
@@ -45,7 +46,7 @@ export default async function RootLayout({
 }: {
   children: React.ReactNode
 }) {
-  const [locale, messages] = await Promise.all([getLocale(), isDesktopBundle ? undefined : getMessages()])
+  const [locale, messages] = await Promise.all([getLocale(), isAndroidBundle || isDesktopBundle ? undefined : getMessages()])
 
   return (
     <html lang={locale} className={interVariables} suppressHydrationWarning>
