@@ -12,6 +12,7 @@ import android.view.View
 import android.widget.ListView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.view.menu.MenuBuilder
 import androidx.lifecycle.Lifecycle
 import androidx.preference.ListPreference
 import androidx.preference.SwitchPreferenceCompat
@@ -946,12 +947,15 @@ class NotesRuntimeTest {
                 reload()
                 awaitLine(scenario, "step 11: back on Wi-Fi")
 
-                // 12. The account row is gone: there is nothing to read, and the screen closes. The
-                // fixture still answers for the removed account, so this load reads the network for a
-                // row that is gone, as a real load does when the account goes between its two reads.
+                // 12. Refreshing a retained screen for an account that disappeared closes the screen.
                 removeAccountAndWait(manager, account)
                 assertNull("with the account row gone there is no reading", NotesLoader.network(context, account))
-                reload()
+                scenario.onActivity { activity ->
+                    val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as NotebookListFragment
+                    val menu = MenuBuilder(activity)
+                    activity.menuInflater.inflate(R.menu.notes_notebooks_actions, menu)
+                    assertTrue(fragment.onOptionsItemSelected(menu.findItem(R.id.notes_refresh)))
+                }
                 waitUntil("step 12: the screen to close once its account is gone") { scenario.state == Lifecycle.State.DESTROYED }
             }
         } finally {

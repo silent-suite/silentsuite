@@ -253,8 +253,9 @@ class NotesSyncBoundaryRuntimeTest {
         val store = pending(account, generation)
         val filesBefore = filesOnDisk(store)
         val page = fake.hold("POST", LIST)
+        // Skip the recent collection-list result so this run reliably stops before entering the push step.
         assertEquals(NotesSyncPolicy.Decision.START,
-            NotesSyncCoordinator.request(context, account, generation, NotesSyncPolicy.Trigger.MANUAL))
+            NotesSyncCoordinator.request(context, account, generation, NotesSyncPolicy.Trigger.MANUAL, forceRefresh = true))
         page.awaitArrival()
         val before = fake.requests.size
         assertFalse("a live native run blocks the handoff",
