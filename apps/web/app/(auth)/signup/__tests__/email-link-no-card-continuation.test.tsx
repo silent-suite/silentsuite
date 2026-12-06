@@ -2012,6 +2012,18 @@ describe('email-link seven-day no-card continuation', () => {
       }
     })
 
+    it('keeps a live pending retirement when its last attempt fails after the page closes', async () => {
+      const key = `silentsuite-signup-link-retirement:${requestId}`
+      localStorage.setItem(key, JSON.stringify({ email: 'a@example.test', requestId, expiresAt: Date.now() + 1_000 }))
+      let reject!: (error: Error) => void
+      vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_resolve, fail) => { reject = fail })))
+      const { unmount } = render(<SignupPage />)
+      await waitFor(() => expect(fetch).toHaveBeenCalled())
+      unmount()
+      await act(async () => reject(new TypeError('offline')))
+      expect(localStorage.getItem(key)).not.toBeNull()
+    })
+
     it('waits as long as billing asks after a refused resend', async () => {
       let sends = 0
       const fetchMock = vi.fn(async () => {

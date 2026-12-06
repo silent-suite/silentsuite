@@ -1978,13 +1978,14 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
       retireSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: link.email, requestId: link.requestId }).then(
         () => clearPendingRetirement(link.requestId),
         () => {
-          if (Date.now() + delay > link.expiresAt) {
+          if (Date.now() >= link.expiresAt) {
             clearPendingRetirement(link.requestId)
             return
           }
           // A live entry stays stored for the next page load to finish.
           if (!mountedRef.current) return
-          window.setTimeout(() => attempt(Math.min(delay * 2, 60_000)), delay)
+          // The last retry runs at expiry at the latest, where the check above clears it.
+          window.setTimeout(() => attempt(Math.min(delay * 2, 60_000)), Math.min(delay, link.expiresAt - Date.now()))
         })
     }
     attempt(2_000)
