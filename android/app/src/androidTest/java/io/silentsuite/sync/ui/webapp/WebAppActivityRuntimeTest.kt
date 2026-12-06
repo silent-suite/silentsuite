@@ -67,6 +67,7 @@ import io.silentsuite.sync.App
 import io.silentsuite.sync.R
 import io.silentsuite.sync.billing.BillingManager
 import io.silentsuite.sync.model.CollectionInfo
+import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.syncadapter.SyncStatusStore
@@ -196,6 +197,8 @@ class WebAppActivityRuntimeTest {
                         .filterIsInstance<WebAppActivity>().singleOrNull()?.takeIf { it.matchesBoundRow(row) }
                 }
             }
+            assertTrue(home.intent.flags and Intent.FLAG_ACTIVITY_NEW_DOCUMENT != 0)
+            assertEquals(0, home.intent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
             onView(withText(R.string.web_home_dashboard)).perform(click())
             val dashboard = awaitNativeDashboard(account)
             onMain {
@@ -848,20 +851,33 @@ class WebAppActivityRuntimeTest {
             }
         }
         finishExactOverview(account)
-        launch(account).use { scenario ->
-            loadSettings(scenario)
-            val lost = """{"attemptId":"${checkNotNull(failedRendererToken)}","result":"clean"}"""
-            assertEquals("stale", settingsCommand(scenario, "settleWebNotesHandoff", lost).getString("error"))
-            assertEquals("web", settingsCommand(scenario, "readPresentation").getJSONObject("result").getString("notesEditor"))
-            val confirmation = postSettings(scenario, "beginNotesHandoff", """{"owner":"native"}""")
-            onView(withText(R.string.web_notes_confirm_android)).inRoot(isDialog()).check(matches(isDisplayed()))
-            onView(withText(R.string.web_notes_switch_editor)).inRoot(isDialog()).perform(click())
-            val token = awaitSettingsReply(scenario, confirmation).getJSONObject("result").getString("attemptId")
-            val clean = """{"attemptId":"$token","result":"clean"}"""
-            assertTrue(settingsCommand(scenario, "settleWebNotesHandoff", clean).getBoolean("ok"))
-            assertEquals("native", settingsCommand(scenario, "readPresentation").getJSONObject("result").getString("notesEditor"))
-            assertEquals(AccountSettings.Companion.NotesEditor.NATIVE,
-                AccountSettings.notesEditor(manager, sibling, identity(sibling).creationId))
+        val syncRuns = CopyOnWriteArrayList<Triple<Account, String, Boolean>>()
+        val previousRunner = NotesSyncCoordinator.runnerOverride
+        NotesSyncCoordinator.runnerOverride = { _, exact, generation, request ->
+            syncRuns += Triple(exact, generation, request.manual)
+        }
+        try {
+            launch(account).use { scenario ->
+                loadSettings(scenario)
+                val lost = """{"attemptId":"${checkNotNull(failedRendererToken)}","result":"clean"}"""
+                assertEquals("stale", settingsCommand(scenario, "settleWebNotesHandoff", lost).getString("error"))
+                assertEquals("web", settingsCommand(scenario, "readPresentation").getJSONObject("result").getString("notesEditor"))
+                val confirmation = postSettings(scenario, "beginNotesHandoff", """{"owner":"native"}""")
+                onView(withText(R.string.web_notes_confirm_android)).inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withText(R.string.web_notes_switch_editor)).inRoot(isDialog()).perform(click())
+                val token = awaitSettingsReply(scenario, confirmation).getJSONObject("result").getString("attemptId")
+                val clean = """{"attemptId":"$token","result":"clean"}"""
+                assertTrue(settingsCommand(scenario, "settleWebNotesHandoff", clean).getBoolean("ok"))
+                assertEquals("stale", settingsCommand(scenario, "settleWebNotesHandoff", clean).getString("error"))
+                assertTrue(NotesSyncCoordinator.drainForTesting(10_000))
+                assertEquals(listOf(Triple(account, row.creationId, true)), syncRuns)
+                assertEquals("native", settingsCommand(scenario, "readPresentation").getJSONObject("result").getString("notesEditor"))
+                assertEquals(AccountSettings.Companion.NotesEditor.NATIVE,
+                    AccountSettings.notesEditor(manager, sibling, identity(sibling).creationId))
+            }
+        } finally {
+            NotesSyncCoordinator.cancel(row)
+            NotesSyncCoordinator.runnerOverride = previousRunner
         }
     }
 

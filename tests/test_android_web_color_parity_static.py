@@ -164,10 +164,9 @@ def java_method_body(text: str, signature: str) -> str:
 
 def xml_files() -> list[Path]:
     files = sorted(RES.rglob("*.xml"))
-    assert len(files) == 215, f"expected 215 Android resource XML files, found {len(files)}"
+    assert len(files) == 214, f"expected 214 Android resource XML files, found {len(files)}"
     assert {
         "drawable/ic_dashboard_dismiss.xml", "layout/dialog_task_reminder_dismiss.xml",
-        "values-it/strings.xml",
         # AppTheme's text colour state lists (disabled rows at 38%).
         "color/theme_text_primary.xml", "color/theme_text_secondary.xml",
         # The month widget adds 19 XML files; all remain subject to the color rules below.

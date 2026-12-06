@@ -240,7 +240,11 @@ internal class WebSettingsActions(
                             AccountSettings.writeNotesEditor(manager, account, row.creationId, profile,
                                 NotesEditor.NATIVE, enableNative = true)
                         }
-                        done(notesEditor(row) == "native")
+                        val switched = notesEditor(row) == "native"
+                        if (switched) runCatching {
+                            NotesSyncCoordinator.request(activity, account, row.creationId, NotesSyncPolicy.Trigger.TOGGLE)
+                        }
+                        done(switched)
                     }
                 }
                 WebSettingsProtocol.Operation.syncNativeNotesForHandoff -> {

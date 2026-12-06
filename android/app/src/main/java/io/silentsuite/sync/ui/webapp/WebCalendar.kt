@@ -186,7 +186,8 @@ internal class WebCalendar private constructor(private val context: Context) {
             else WebAppActivity.newIntent(context, row.account(), row.creationId)
         // Each profile has its own document task so repeat Open can foreground the exact writer.
         intent.data = Uri.Builder().scheme("silentsuite-webapp").authority(profile.name).build()
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+        // The launcher activity can finish when web home opens, so its document must stay in Recents.
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
         context.startActivity(intent)
         return true
     }
