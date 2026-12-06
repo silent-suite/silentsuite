@@ -60,6 +60,7 @@ import io.silentsuite.sync.log.Logger
 import io.silentsuite.sync.model.CollectionInfo
 import io.silentsuite.sync.notes.NotesNetwork
 import io.silentsuite.sync.notes.NotesNetworkPolicy
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.notes.edit.UnsyncedNotes
@@ -851,20 +852,23 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         try {
             if (!signOutModel.ownsCurrentGeneration()) return
             val exact = Account(identity.name, identity.type)
-            if (!AccountSettings.notesEnabled(AccountManager.get(this), exact)) {
-                // A run does nothing while Notes is off, and turning Notes off keeps the changes.
-                Toast.makeText(this, R.string.notes_sync_now_notes_off, Toast.LENGTH_LONG).show()
-                return
+            val admission = NativeNotesCustody.acquire(applicationContext, exact, identity.creationId) ?: return
+            admission.use {
+                if (!AccountSettings.notesEnabled(AccountManager.get(this), exact)) {
+                    // A run does nothing while Notes is off, and turning Notes off keeps the changes.
+                    Toast.makeText(this, R.string.notes_sync_now_notes_off, Toast.LENGTH_LONG).show()
+                    return
+                }
+                val requestId = java.util.UUID.randomUUID().toString()
+                val statusStore = SyncStatusStore(applicationContext)
+                // Recorded for the exact generation, the one the run reports under.
+                statusStore.recordRequested(statusStore.identity(exact, identity.creationId),
+                    setOf(SyncStatusStore.Service.NOTES), requestId, System.currentTimeMillis())
+                NotesSyncCoordinator.request(applicationContext, exact, identity.creationId,
+                    NotesSyncPolicy.Trigger.MANUAL, requestId)
+                if (!signOutOnly) model.loadAccount()
+                Toast.makeText(this, R.string.notes_sign_out_sync_asked, Toast.LENGTH_LONG).show()
             }
-            val requestId = java.util.UUID.randomUUID().toString()
-            val statusStore = SyncStatusStore(applicationContext)
-            // Recorded for the exact generation, the one the run reports under.
-            statusStore.recordRequested(statusStore.identity(exact, identity.creationId),
-                setOf(SyncStatusStore.Service.NOTES), requestId, System.currentTimeMillis())
-            NotesSyncCoordinator.request(applicationContext, exact, identity.creationId,
-                NotesSyncPolicy.Trigger.MANUAL, requestId)
-            if (!signOutOnly) model.loadAccount()
-            Toast.makeText(this, R.string.notes_sign_out_sync_asked, Toast.LENGTH_LONG).show()
         } finally {
             onSignOutDialogClosedWithoutSignOut()
         }

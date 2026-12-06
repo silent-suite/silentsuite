@@ -5,6 +5,7 @@ import android.accounts.AccountManager
 import android.content.Context
 import android.os.Bundle
 import io.silentsuite.sync.Constants
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.App
 import io.silentsuite.sync.ui.setup.ExactAccountRouting
 
@@ -57,6 +58,18 @@ data class CollectionLifecycleIdentity(
             val uid = bundle.getString(ARG_COLLECTION_UID)
             return runCatching { CollectionLifecycleIdentity(account, creationId, uid, type) }.getOrNull()
         }
+    }
+
+    fun canWrite(context: Context): Boolean = if (collectionType == Constants.ETEBASE_TYPE_NOTES) {
+        NativeNotesCustody.canWrite(AccountManager.get(context), account, creationId)
+    } else {
+        validate(context)
+    }
+
+    fun <T> withWriteAdmission(context: Context, mutation: () -> T): T? {
+        if (collectionType != Constants.ETEBASE_TYPE_NOTES) return mutation()
+        val admission = NativeNotesCustody.acquire(context, account, creationId) ?: return null
+        return admission.use { mutation() }
     }
 
     fun validate(context: Context): Boolean =

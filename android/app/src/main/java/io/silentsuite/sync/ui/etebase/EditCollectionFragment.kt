@@ -418,27 +418,29 @@ class EditCollectionFragment : Fragment() {
         lifecycleScope.launch {
             try {
                 val after = withContext(Dispatchers.IO) {
-                    val ended = NotebookLeaveOrDelete.remove(shown,
-                        validate = { identity.validate(applicationContext) },
-                        count = { NotebookLeaveOrDelete.count(applicationContext, identity) },
-                        running = { NotebookLeaveOrDelete.running(identity) },
-                        cancel = { NotebookLeaveOrDelete.cancel(identity) },
-                        server = {
-                            stoppedBefore = NotebookLeaveOrDelete.stopped(applicationContext, identity)
-                            val colMgr = model.value!!.colMgr
-                            val col = colMgr.cacheLoad(colMgr.cacheSave(cachedCollection.col))
-                            val meta = col.meta
-                            meta.mtime = System.currentTimeMillis()
-                            col.meta = meta
-                            col.delete()
-                            val uploaded = uploadCollection(identity, applicationContext, col)
-                            // Once the server has the delete, the screen's own collection is marked deleted too, and
-                            // never uploaded: a screen this block outlives, after a rotation or Back, keeps it deleted
-                            // on a Save.
-                            if (uploaded) cachedCollection.col.delete()
-                            uploaded
-                        },
-                        discard = { NotebookLeaveOrDelete.discard(applicationContext, identity, it) })
+                    val ended = identity.withWriteAdmission(applicationContext) {
+                        NotebookLeaveOrDelete.remove(shown,
+                            validate = { identity.canWrite(applicationContext) },
+                            count = { NotebookLeaveOrDelete.count(applicationContext, identity) },
+                            running = { NotebookLeaveOrDelete.running(identity) },
+                            cancel = { NotebookLeaveOrDelete.cancel(identity) },
+                            server = {
+                                stoppedBefore = NotebookLeaveOrDelete.stopped(applicationContext, identity)
+                                val colMgr = model.value!!.colMgr
+                                val col = colMgr.cacheLoad(colMgr.cacheSave(cachedCollection.col))
+                                val meta = col.meta
+                                meta.mtime = System.currentTimeMillis()
+                                col.meta = meta
+                                col.delete()
+                                val uploaded = uploadCollection(identity, applicationContext, col)
+                                // Once the server has the delete, the screen's own collection is marked deleted too, and
+                                // never uploaded: a screen this block outlives, after a rotation or Back, keeps it deleted
+                                // on a Save.
+                                if (uploaded) cachedCollection.col.delete()
+                                uploaded
+                            },
+                            discard = { NotebookLeaveOrDelete.discard(applicationContext, identity, it) })
+                    } ?: Ended.AccountChanged
                     // As before, once the server call went through.
                     val removed = ended is Ended.Removed || ended is Ended.DiscardFailed
                     if (removed && identity.validate(applicationContext)) {
@@ -498,8 +500,10 @@ class EditCollectionFragment : Fragment() {
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    val ended = NotebookLeaveOrDelete.again(now, validate = { identity.validate(applicationContext) },
-                        discard = { NotebookLeaveOrDelete.discard(applicationContext, identity, it) })
+                    val ended = identity.withWriteAdmission(applicationContext) {
+                        NotebookLeaveOrDelete.again(now, validate = { identity.canWrite(applicationContext) },
+                            discard = { NotebookLeaveOrDelete.discard(applicationContext, identity, it) })
+                    } ?: Ended.AccountChanged
                     val after = NotebookLeaveOrDeletePolicy.after(ended, askedAgain = true)
                     if (after is After.Say) NotebookLeaveOrDelete.postResult(applicationContext, after.text)
                 }
@@ -699,8 +703,11 @@ class EditCollectionFragment : Fragment() {
         lifecycleScope.launch {
             try {
                 val uid = withContext(Dispatchers.IO) {
-                    if (!identity.validate(applicationContext)) null else collectionMutationOverride?.invoke(
-                        applicationContext, identity, RuntimeCollectionMutation(name, description, color, isCreating))
+                    if (!identity.validate(applicationContext)) return@withContext null
+                    identity.withWriteAdmission(applicationContext) {
+                        collectionMutationOverride?.invoke(
+                            applicationContext, identity, RuntimeCollectionMutation(name, description, color, isCreating))
+                    }
                 }
                 if (uid == null || !identity.validate(applicationContext)) { activity?.finish(); return@launch }
                 val destination = CollectionLifecycleIdentity.existing(identity.account, identity.creationId, uid, identity.collectionType)
@@ -724,12 +731,14 @@ class EditCollectionFragment : Fragment() {
         if (identity.account != accountHolder.account) return false
         val etebaseLocalCache = accountHolder.etebaseLocalCache
         val colMgr = accountHolder.colMgr
-        colMgr.upload(col)
-        if (!identity.validate(applicationContext)) return false
-        synchronized(etebaseLocalCache) {
-            etebaseLocalCache.collectionSet(colMgr, col)
-        }
-        return true
+        return identity.withWriteAdmission(applicationContext) {
+            colMgr.upload(col)
+            if (!identity.validate(applicationContext)) return@withWriteAdmission false
+            synchronized(etebaseLocalCache) {
+                etebaseLocalCache.collectionSet(colMgr, col)
+            }
+            true
+        } ?: false
     }
 
     companion object {
