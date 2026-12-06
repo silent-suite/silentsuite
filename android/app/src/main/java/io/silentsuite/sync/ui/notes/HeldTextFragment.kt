@@ -19,6 +19,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.silentsuite.sync.App
 import io.silentsuite.sync.R
 import io.silentsuite.sync.log.Logger
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.notes.edit.PendingNotesStore
@@ -349,9 +350,13 @@ class HeldTextFragment : Fragment(), NotesSyncCoordinator.Listener {
         val manager = AccountManager.get(appContext)
         fun current() = ExactAccountRouting.validate(account, creationId, App.accountType, manager) != null
         if (!current()) return StoreCall.Stale
+        val admission = NativeNotesCustody.acquire(appContext, account, creationId) ?: return StoreCall.Failed
         var store: PendingNotesStore? = null
         return try {
-            StoreCall.Done(block(PendingNotesStore.forIdentity(appContext, account.type, account.name, creationId).also { store = it }))
+            admission.use {
+                StoreCall.Done(block(PendingNotesStore.forIdentity(appContext, account.type, account.name, creationId)
+                    .also { store = it }))
+            }
         } catch (_: PendingNotesStore.Cleared) {
             if (!current()) {
                 StoreCall.Stale

@@ -1,10 +1,12 @@
 package io.silentsuite.sync.ui
 
+import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.Context
 import androidx.annotation.WorkerThread
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.notes.edit.PendingNotesStore.Companion.StoreFolders
@@ -228,13 +230,25 @@ internal object UnsyncedNotesStores {
      * reached, for step 2.
      */
     @WorkerThread
-    fun discard(context: Context, directory: String, label: String?, shown: UnsyncedNotes, retry: Boolean): Result =
-        discard(directory, label, shown, retry, ownerOf(context, directory),
-            open = { PendingNotesStore.forDirectory(context, it) },
-            running = { NotesSyncCoordinator.isActive(it) || NotesSyncCoordinator.isPending(it) },
-            cancel = NotesSyncCoordinator::cancel,
-            ownerNow = { ownerOf(context, directory) },
-            stoppedBefore = { directory in PendingNotesStore.stoppedIn(context.noBackupFilesDir) })
+    fun discard(context: Context, directory: String, label: String?, shown: UnsyncedNotes, retry: Boolean): Result {
+        // A failed account read cannot classify a live store as orphaned.
+        val owner = try {
+            ownerOf(context, directory)
+        } catch (_: Exception) {
+            return Result.Reload
+        }
+        val admission = owner?.let {
+            NativeNotesCustody.acquire(context, Account(it.name, it.type), it.creationId) ?: return Result.Reload
+        }
+        return admission.use {
+            discard(directory, label, shown, retry, owner,
+                open = { PendingNotesStore.forDirectory(context, it) },
+                running = { NotesSyncCoordinator.isActive(it) || NotesSyncCoordinator.isPending(it) },
+                cancel = NotesSyncCoordinator::cancel,
+                ownerNow = { ownerOf(context, directory) },
+                stoppedBefore = { directory in PendingNotesStore.stoppedIn(context.noBackupFilesDir) })
+        }
+    }
 
     /**
      * [discard], with the store opened by [open], the Notes job asked through [running] and [cancel], the store's
@@ -308,9 +322,13 @@ internal object UnsyncedNotesStores {
         false
     }
 
-    /** The present account whose store is in [directory], or none, as when its read throws ([presentAccounts]). */
-    private fun ownerOf(context: Context, directory: String): ExactAccountIdentity? =
-        presentAccounts(context).firstOrNull { directoryOf(context.noBackupFilesDir, it) == directory }
+    /** The present account whose store is in [directory]. An uncertain read never grants discard authority. */
+    private fun ownerOf(context: Context, directory: String): ExactAccountIdentity? {
+        val manager = AccountManager.get(context)
+        return manager.getAccountsByType(App.accountType).mapNotNull {
+            identity(it.type, it.name, manager.getUserData(it, AccountSettings.KEY_CREATION_ID))
+        }.firstOrNull { directoryOf(context.noBackupFilesDir, it) == directory }
+    }
 
     private fun directoryOf(noBackup: File, account: ExactAccountIdentity) =
         PendingNotesStore.identityDir(noBackup, account.type, account.name, account.creationId).name

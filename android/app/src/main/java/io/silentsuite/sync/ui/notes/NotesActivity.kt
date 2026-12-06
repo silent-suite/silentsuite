@@ -10,6 +10,7 @@ import androidx.fragment.app.commit
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.R
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.ui.BaseActivity
@@ -36,7 +37,8 @@ class NotesActivity : BaseActivity() {
         val explicit = intent.getParcelableExtra<Account>(EXTRA_ACCOUNT)
         val expectedCreationId = intent.getStringExtra(EXTRA_CREATION_ID)?.takeIf { it.isNotBlank() }
         val resolved = ExactAccountRouting.validate(explicit, expectedCreationId, App.accountType, manager)
-        if (resolved == null || expectedCreationId == null || !AccountSettings.notesEnabled(manager, resolved)) {
+        if (resolved == null || expectedCreationId == null ||
+            !NativeNotesCustody.canWrite(manager, resolved, expectedCreationId) || !AccountSettings.notesEnabled(manager, resolved)) {
             finish()
             return
         }
@@ -67,7 +69,7 @@ class NotesActivity : BaseActivity() {
         val account = exactAccount ?: return false
         val creationId = exactCreationId ?: return false
         val manager = AccountManager.get(this)
-        return ExactAccountRouting.validate(account, creationId, App.accountType, manager) != null &&
+        return NativeNotesCustody.canWrite(manager, account, creationId) &&
             AccountSettings.notesEnabled(manager, account)
     }
 

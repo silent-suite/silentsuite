@@ -5,11 +5,14 @@ import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.ContentResolver
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.os.Build
 import android.view.View
 import android.widget.ListView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.view.menu.MenuBuilder
 import androidx.lifecycle.Lifecycle
 import androidx.preference.ListPreference
 import androidx.preference.SwitchPreferenceCompat
@@ -28,6 +31,7 @@ import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.notes.edit.HeldReason
 import io.silentsuite.sync.notes.edit.PendingNotesStore
+import io.silentsuite.sync.notes.writeNotesEditorForTesting
 import io.silentsuite.sync.syncadapter.SyncStatusStore
 import io.silentsuite.sync.ui.account.SyncLifecycleWindows
 import io.silentsuite.sync.ui.etebase.CollectionActivity
@@ -52,6 +56,7 @@ import java.net.URI
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,6 +77,103 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class NotesRuntimeTest {
     private val generation = "notes-generation"
+
+    @Test fun webOwnershipClosesStaleRoutesAndPreservesNativeRecoveryText() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = AccountManager.get(context)
+        val account = Account("notes-owner-${System.nanoTime()}@example.invalid", App.accountType)
+        check(manager.addAccountExplicitly(account, null, null))
+        AccountSettings.setUserData(manager, account, URI("https://example.invalid/"), account.name)
+        check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_CREATION_ID, generation))
+        check(AccountSettings.writeNotesEnabled(manager, account, true))
+        val store = PendingNotesStore.forIdentity(context, account.type, account.name, generation)
+        val runs = AtomicInteger()
+        NotesSyncCoordinator.runnerOverride = { _, _, _, _ -> runs.incrementAndGet() }
+        try {
+            assertTrue(store.saveLocal("held", "nb", "r1", byteArrayOf(1), isCreate = true)
+                is PendingNotesStore.SaveOutcome.Saved)
+            assertEquals(PendingNotesStore.HoldOutcome.HELD, store.hold("held", HeldReason.READ_ONLY, now = 1))
+            val shown = store.unsynced()
+            val route = NotesActivity.newIntent(context, account, generation)
+            ActivityScenario.launch<NotesActivity>(route).use { scenario ->
+                waitUntil("the recovery entry to load") { notebookFragment(scenario)?.renderedUnsyncedText == 1 }
+                scenario.onActivity { it.findViewById<View>(R.id.notebooks_unsynced).performClick() }
+                waitUntil("the held entry to load") { heldFragment(scenario)?.renderedRows?.size == 1 }
+                assertTrue(NotesSyncCoordinator.drainForTesting(10_000))
+                val before = runs.get()
+                assertTrue(writeNotesEditorForTesting(manager, account, generation, "$generation:web"))
+                scenario.onActivity { it.findViewById<View>(R.id.held_try_again).performClick() }
+                waitUntil("the retained Notes route to close") { scenario.state == Lifecycle.State.DESTROYED }
+                assertTrue(NotesSyncCoordinator.drainForTesting(10_000))
+                assertEquals(before, runs.get())
+                assertEquals(PendingNotesStore.SendStart.Refused(PendingNotesStore.Refusal.NOTHING), store.startSend("held"))
+                assertEquals(shown, store.unsynced())
+            }
+            assertEquals(UnsyncedNotesDiscardPolicy.Result.Reload,
+                UnsyncedNotesStores.discard(context, store.dir.name, account.name, shown, retry = false))
+            assertEquals(UnsyncedNotesDiscardPolicy.Result.Reload,
+                UnsyncedNotesStores.discard(context, store.dir.name, account.name, shown, retry = true))
+            assertEquals(shown, store.unsynced())
+            assertFalse(AppSettingsActivity.setNativeNotesEnabled(context, account, generation, false))
+            assertTrue(AccountSettings.notesEnabled(manager, account))
+            ActivityScenario.launch<NotesActivity>(route).use { scenario ->
+                waitUntil("a fresh Notes route to close") { scenario.state == Lifecycle.State.DESTROYED }
+            }
+
+            val bootstrap = App.postLoginBootstrapSucceeded
+            val loader = AccountActivity.AccountInfoViewModel.accountLoaderOverride
+            val statusStore = SyncStatusStore(context)
+            val runsBeforeSignOut = runs.get()
+            try {
+                check(AccountSettings.writeSetupState(manager, account, PostLoginSetupState.COMPLETE))
+                grantCorePermissions(context)
+                App.postLoginBootstrapSucceeded = true
+                AccountActivity.AccountInfoViewModel.accountLoaderOverride = { _, _, _ -> AccountActivity.AccountInfo() }
+                val signOut = AccountActivity.newIntent(context, account, generation)
+                ActivityScenario.launch<AccountActivity>(signOut).use { scenario ->
+                    waitForModel(scenario)
+                    val before = statusStore.status(account, SyncStatusStore.Service.NOTES)
+                    val tag = UnsyncedNotesDialogFragment.tag(UnsyncedNotesSignOutPolicy.Step.COUNT)
+                    fun countDialog(activity: AccountActivity): AlertDialog? =
+                        (activity.supportFragmentManager.findFragmentByTag(tag) as? UnsyncedNotesDialogFragment)
+                            ?.dialog as? AlertDialog
+                    scenario.onActivity { activity ->
+                        val menu = activity.findViewById<NavigationView>(R.id.nav_view).menu
+                        activity.onNavigationItemSelected(menu.findItem(R.id.nav_logout))
+                    }
+                    waitUntil("the pending Notes sign-out dialog") {
+                        var showing = false
+                        scenario.onActivity { showing = countDialog(it)?.isShowing == true }
+                        showing
+                    }
+                    scenario.onActivity { countDialog(it)!!.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+                    waitUntil("the sign-out Sync now action to finish") {
+                        var done = false
+                        scenario.onActivity { done = countDialog(it) == null && !it.unsyncedNotesReadInFlightForTesting() }
+                        done
+                    }
+                    assertTrue(NotesSyncCoordinator.drainForTesting(10_000))
+                    assertEquals(before, statusStore.status(account, SyncStatusStore.Service.NOTES))
+                    assertEquals(runsBeforeSignOut, runs.get())
+                    assertEquals(shown, store.unsynced())
+                }
+            } finally {
+                App.postLoginBootstrapSucceeded = bootstrap
+                AccountActivity.AccountInfoViewModel.accountLoaderOverride = loader
+            }
+
+            assertTrue(writeNotesEditorForTesting(manager, account, generation, "$generation:native"))
+            assertEquals(UnsyncedNotesDiscardPolicy.Result.Done,
+                UnsyncedNotesStores.discard(context, store.dir.name, account.name, shown, retry = false))
+        } finally {
+            NotesSyncCoordinator.cancelAccount(account.type, account.name)
+            NotesSyncCoordinator.drainForTesting(10_000)
+            NotesSyncCoordinator.runnerOverride = null
+            runCatching { store.clearAll() }
+            removeAccountAndWait(manager, account)
+            ActiveAccountManager.clearActiveAccount(context)
+        }
+    }
 
     @Test fun notesToggleIsExactAccountScopedAndSyncsImmediately() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -845,12 +947,15 @@ class NotesRuntimeTest {
                 reload()
                 awaitLine(scenario, "step 11: back on Wi-Fi")
 
-                // 12. The account row is gone: there is nothing to read, and the screen closes. The
-                // fixture still answers for the removed account, so this load reads the network for a
-                // row that is gone, as a real load does when the account goes between its two reads.
+                // 12. Refreshing a retained screen for an account that disappeared closes the screen.
                 removeAccountAndWait(manager, account)
                 assertNull("with the account row gone there is no reading", NotesLoader.network(context, account))
-                reload()
+                scenario.onActivity { activity ->
+                    val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as NotebookListFragment
+                    val menu = MenuBuilder(activity)
+                    activity.menuInflater.inflate(R.menu.notes_notebooks_actions, menu)
+                    assertTrue(fragment.onOptionsItemSelected(menu.findItem(R.id.notes_refresh)))
+                }
                 waitUntil("step 12: the screen to close once its account is gone") { scenario.state == Lifecycle.State.DESTROYED }
             }
         } finally {

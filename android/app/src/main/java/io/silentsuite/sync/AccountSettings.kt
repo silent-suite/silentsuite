@@ -206,6 +206,7 @@ constructor(internal val context: Context, internal val account: Account) {
         const val KEY_INITIAL_SYNC_REQUEST_ID = "post_login_initial_sync_request_id_v1"
         const val KEY_CONTEXTUAL_PERMISSION_DENIALS = "post_login_contextual_permission_denials_v1"
         const val KEY_NOTES_ENABLED = "notes_enabled_v1"
+        internal const val KEY_NOTES_EDITOR = "android_notes_editor_v1"
         const val KEY_WEB_CALENDAR_ENABLED = "web_calendar_enabled_v1"
         private const val KEY_WEB_HOME = "android_web_home_v1"
         const val KEY_WIDGETS_ENABLED = "home_screen_widgets_enabled_v1"
@@ -336,6 +337,29 @@ constructor(internal val context: Context, internal val account: Account) {
         /** Per-account experimental Notes opt-in. Absent means off; nothing is auto-created. */
         fun notesEnabled(accountManager: AccountManager, account: Account) =
             accountManager.getUserData(account, KEY_NOTES_ENABLED) == "true"
+
+        internal enum class NotesEditor { NATIVE, WEB, UNKNOWN }
+
+        internal fun decodeNotesEditor(creationId: String, value: String?): NotesEditor = when (value) {
+            null, "$creationId:native" -> NotesEditor.NATIVE
+            "$creationId:web" -> NotesEditor.WEB
+            else -> NotesEditor.UNKNOWN
+        }
+
+        internal fun notesEditor(manager: AccountManager, account: Account, creationId: String): NotesEditor {
+            fun current() = io.silentsuite.sync.ui.setup.ExactAccountRouting.validate(
+                account, creationId, App.accountType, manager,
+            ) != null
+            return try {
+                if (!current()) return NotesEditor.UNKNOWN
+                val value = manager.getUserData(account, KEY_NOTES_EDITOR)
+                // Reread on the next action after an uncertain read. A persistent generation mismatch
+                // can only be cleared through guarded account removal and re-add.
+                if (current()) decodeNotesEditor(creationId, value) else NotesEditor.UNKNOWN
+            } catch (_: Exception) {
+                NotesEditor.UNKNOWN
+            }
+        }
 
         /** Stores an explicit value both ways; clearing user data with null is not verifiable everywhere. */
         fun writeNotesEnabled(accountManager: AccountManager, account: Account, enabled: Boolean): Boolean =

@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.annotation.WorkerThread
 import io.silentsuite.sync.AccountSettings
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.notes.edit.PendingNotesStore
@@ -147,15 +148,18 @@ internal object NotebookLeaveOrDelete {
     fun syncNotesNow(context: Context, identity: CollectionLifecycleIdentity): SyncAsked {
         if (!identity.validate(context)) return SyncAsked.NOT_ASKED
         val account = identity.account
-        if (!AccountSettings.notesEnabled(AccountManager.get(context), account)) return SyncAsked.NOTES_OFF
-        val requestId = UUID.randomUUID().toString()
-        val statusStore = SyncStatusStore(context.applicationContext)
-        // Recorded for the exact generation, the one the run reports under.
-        statusStore.recordRequested(statusStore.identity(account, identity.creationId),
-            setOf(SyncStatusStore.Service.NOTES), requestId, System.currentTimeMillis())
-        NotesSyncCoordinator.request(context.applicationContext, account, identity.creationId,
-            NotesSyncPolicy.Trigger.MANUAL, requestId)
-        return SyncAsked.ASKED
+        val admission = NativeNotesCustody.acquire(context, account, identity.creationId) ?: return SyncAsked.NOT_ASKED
+        admission.use {
+            if (!AccountSettings.notesEnabled(AccountManager.get(context), account)) return SyncAsked.NOTES_OFF
+            val requestId = UUID.randomUUID().toString()
+            val statusStore = SyncStatusStore(context.applicationContext)
+            // Recorded for the exact generation, the one the run reports under.
+            statusStore.recordRequested(statusStore.identity(account, identity.creationId),
+                setOf(SyncStatusStore.Service.NOTES), requestId, System.currentTimeMillis())
+            NotesSyncCoordinator.request(context.applicationContext, account, identity.creationId,
+                NotesSyncPolicy.Trigger.MANUAL, requestId)
+            return SyncAsked.ASKED
+        }
     }
 
     /**
