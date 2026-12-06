@@ -208,16 +208,19 @@
     "notesExportFailed": "Notes export failed. Please try again.",
     "allDataWithNotes": "Includes every calendar, task list, address book, and notebook in a single archive."
   },
+  "SettingsAccount": {
+    "Preferences": {
+      "Language": {
+        "title": "Language",
+        "description": "German and Italian are partially translated. Some screens stay in English. This choice is saved in this browser."
+      }
+    }
+  },
   "SettingsExperimental": {
     "BirthdaysContacts": {
       "contactsSyncPaused": "To change Birthdays, sync Contacts to Android.",
       "contactsSyncEnabling": "Android is still turning on Contacts sync.",
       "openContactsSync": "Open Contacts sync"
-    },
-    "Language": {
-      "title": "Language",
-      "description": "Most of the app is still in English. Italian covers only some screens for now. This choice applies to this browser only and is not synced to your account or other devices.",
-      "partialTag": "(partial, experimental)"
     },
       "Appearance": {
         "title": "Appearance",
@@ -385,6 +388,7 @@
     "experimentalDescription": "Try optional features that are still being developed.",
     "security": "Security",
     "accountHint": "Profile, date & time, reminders",
+    "accountHintWithLanguage": "Profile, language, date & time, reminders",
     "securityHint": "Password & account fingerprint",
     "data": "Data",
     "sharing": "Sharing",

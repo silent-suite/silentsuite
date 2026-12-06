@@ -27,7 +27,7 @@ function useVisibleGroups(withAdmin: boolean): SettingsGroup[] {
       id: 'account',
       label: android('account'),
       links: [
-        { label: android('account'), href: '/settings/account', hint: t('accountHint') },
+        { label: android('account'), href: '/settings/account', hint: isAndroidBundle ? t('accountHint') : t('accountHintWithLanguage') },
         { label: t('security'), href: '/settings/security', hint: t('securityHint') },
         { label: 'Subscription', href: '/settings/subscription', hint: 'Plan & billing', hostedOnly: true },
       ],

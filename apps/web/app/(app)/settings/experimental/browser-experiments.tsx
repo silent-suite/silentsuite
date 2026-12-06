@@ -7,7 +7,6 @@ import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
-export { LanguageSetting } from './language-setting'
 
 export function BrowserExperiments() {
   const enabled = useNotesEnabled()

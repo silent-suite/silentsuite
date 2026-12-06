@@ -119,6 +119,7 @@ test('the Android webpack resolver replaces browser-only Settings imports', asyn
   for (const modulePath of [
     'app/(app)/settings/account/birthdays-setting',
     'app/(app)/settings/account/change-login-email',
+    'app/(app)/settings/account/language-setting',
     'app/(app)/settings/experimental/appearance-setting',
     'app/(app)/settings/experimental/browser-experiments',
     'app/(app)/settings/security/delete-account-section',

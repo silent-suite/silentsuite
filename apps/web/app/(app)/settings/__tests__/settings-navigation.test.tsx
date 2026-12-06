@@ -46,7 +46,7 @@ vi.mock('@/app/components/OnboardingChecklist', () => ({
 }))
 
 const hostedLinks = [
-  ['Account', '/settings/account', 'Profile, date & time, reminders'],
+  ['Account', '/settings/account', 'Profile, language, date & time, reminders'],
   ['Security', '/settings/security', 'Password & account fingerprint'],
   ['Subscription', '/settings/subscription', 'Plan & billing'],
   ['Sharing', '/settings/sharing', 'Invitations & members'],
@@ -105,6 +105,7 @@ describe('settings navigation', () => {
     expect(navLinks().map(link => link.getAttribute('href'))).toEqual([
       '/settings/account/', '/settings/security/', '/settings/sharing/', '/settings/experimental/', '/settings/android/',
     ])
+    expect(navLinks()[0]).toHaveTextContent('Profile, date & time, reminders')
     expect(screen.queryByTestId('onboarding-checklist')).not.toBeInTheDocument()
   })
 

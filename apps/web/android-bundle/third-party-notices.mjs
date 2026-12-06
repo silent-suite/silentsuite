@@ -7,7 +7,7 @@ import { hasStaticJavaScriptAttribution, NEXT_GENERATED_MANIFEST, NEXT_NOMODULE,
 const PACKAGE_PATH = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//
 const NEXT_VENDOR_PATH = /^dist\/compiled\/([^/]+)\//
 const NOTICE_FILE = /^(licen[cs]e|copying|notice|copyright)(?:[._-]|$)/i
-const BROWSER_ONLY_SETTINGS = /^app\/\(app\)\/settings\/(account\/(birthdays-setting|change-login-email)|experimental\/(appearance-setting|browser-experiments|language-setting)|security\/delete-account-section)\.tsx$/
+const BROWSER_ONLY_SETTINGS = /^app\/\(app\)\/settings\/(account\/(birthdays-setting|change-login-email|language-setting)|experimental\/(appearance-setting|browser-experiments)|security\/delete-account-section)\.tsx$/
 const OUTBOUND_CALDAV = 'app/lib/outbound-caldav/'
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 // These files contain code already bundled by their publishers. Bind the

@@ -208,16 +208,19 @@
     "notesExportFailed": "Esportazione delle note non riuscita. Riprova.",
     "allDataWithNotes": "Include tutti i calendari, gli elenchi attività, le rubriche e i blocchi appunti in un unico archivio."
   },
+  "SettingsAccount": {
+    "Preferences": {
+      "Language": {
+        "title": "Lingua",
+        "description": "Le traduzioni in tedesco e italiano sono parziali. Alcune schermate restano in inglese. La scelta viene salvata in questo browser."
+      }
+    }
+  },
   "SettingsExperimental": {
     "BirthdaysContacts": {
       "contactsSyncPaused": "Per modificare il calendario dei compleanni, sincronizza i contatti con Android.",
       "contactsSyncEnabling": "Android sta ancora attivando la sincronizzazione dei contatti.",
       "openContactsSync": "Apri la sincronizzazione dei contatti"
-    },
-    "Language": {
-      "title": "Lingua",
-      "description": "Gran parte dell'app è ancora in inglese. Per ora l'italiano copre solo alcune schermate. Questa scelta vale solo per questo browser e non viene sincronizzata con il tuo account o con altri dispositivi.",
-      "partialTag": "(parziale, sperimentale)"
     },
       "Appearance": {
         "title": "Aspetto",
@@ -385,6 +388,7 @@
     "experimentalDescription": "Prova le funzionalità facoltative ancora in sviluppo.",
     "security": "Sicurezza",
     "accountHint": "Profilo, data e ora, promemoria",
+    "accountHintWithLanguage": "Profilo, lingua, data e ora, promemoria",
     "securityHint": "Password e impronta dell’account",
     "data": "Dati",
     "sharing": "Condivisione",

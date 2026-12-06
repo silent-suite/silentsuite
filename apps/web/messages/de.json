@@ -208,16 +208,19 @@
     "notesExportFailed": "Notizexport fehlgeschlagen. Bitte versuche es erneut.",
     "allDataWithNotes": "Enthält alle Kalender, Aufgabenlisten, Adressbücher und Notizbücher in einem einzigen Archiv."
   },
+  "SettingsAccount": {
+    "Preferences": {
+      "Language": {
+        "title": "Sprache",
+        "description": "Die deutsche und die italienische Übersetzung sind unvollständig. Einige Ansichten bleiben auf Englisch. Deine Auswahl wird in diesem Browser gespeichert."
+      }
+    }
+  },
   "SettingsExperimental": {
     "BirthdaysContacts": {
       "contactsSyncPaused": "Synchronisiere Kontakte mit Android, um den Geburtstagskalender zu ändern.",
       "contactsSyncEnabling": "Android aktiviert noch die Kontaktsynchronisierung.",
       "openContactsSync": "Kontaktsynchronisierung öffnen"
-    },
-    "Language": {
-      "title": "Sprache",
-      "description": "Der Großteil der App ist noch auf Englisch. Deutsch deckt bisher nur einige Bildschirme ab. Diese Auswahl gilt nur für diesen Browser und wird nicht mit deinem Konto oder anderen Geräten synchronisiert.",
-      "partialTag": "(teilweise, experimentell)"
     },
     "Appearance": {
       "title": "Darstellung",
@@ -385,6 +388,7 @@
     "experimentalDescription": "Probiere optionale Funktionen aus, die noch in Entwicklung sind.",
     "security": "Sicherheit",
     "accountHint": "Profil, Datum und Uhrzeit, Erinnerungen",
+    "accountHintWithLanguage": "Profil, Sprache, Datum und Uhrzeit, Erinnerungen",
     "securityHint": "Passwort und Konto-Fingerabdruck",
     "data": "Daten",
     "sharing": "Freigaben",

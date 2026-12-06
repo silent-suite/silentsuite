@@ -36,6 +36,12 @@ beforeEach(() => {
   })
 })
 
+it('keeps the language preference off the Experimental page', () => {
+  renderSettings()
+  expect(screen.getByRole('heading', { name: 'Experimental' })).toBeVisible()
+  expect(screen.queryByText('Language')).toBeNull()
+})
+
 describe('Experimental Notes opt-in', () => {
   it('is off without creating anything; enabling creates a notebook once and updates mounted navigation', async () => {
     renderSettings()
