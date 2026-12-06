@@ -1965,6 +1965,25 @@ describe('email-link seven-day no-card continuation', () => {
       await waitFor(() => expect(retired()).toHaveLength(3), { timeout: 5000 })
     })
 
+    it('finishes a retirement left unacknowledged by an offline Back after a reload', async () => {
+      const retireUrl = 'https://billing.test/auth/signup-email-verifications/v2/retire'
+      await submitEmail(vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === retireUrl) throw new TypeError('offline')
+        return new Response('{}', { status: 202 })
+      }))
+      const [sent] = sentRequests(vi.mocked(fetch))
+      fireEvent.click(screen.getByRole('button', { name: /^back$/i }))
+      await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input) === retireUrl)).toBe(true))
+      cleanup()
+      const online = vi.fn(async () => new Response('{"contractVersion":2}', { status: 202 }))
+      vi.stubGlobal('fetch', online)
+      render(<SignupPage />)
+      await waitFor(() => expect(online).toHaveBeenCalledWith(retireUrl, expect.objectContaining({
+        body: JSON.stringify({ contractVersion: 2, email: 'first@example.test', requestId: sent.requestId }),
+      })))
+      await waitFor(() => expect(localStorage.getItem('silentsuite-signup-link-retirements')).toBeNull())
+    })
+
     it('waits as long as billing asks after a refused resend', async () => {
       let sends = 0
       const fetchMock = vi.fn(async () => {

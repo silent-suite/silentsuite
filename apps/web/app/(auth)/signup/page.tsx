@@ -178,6 +178,32 @@ function readEmailVerifiedMarker(raw: string | null): EmailVerifiedMarker | null
   }
 }
 
+/**
+ * Links Back asked Billing to retire that Billing has not yet acknowledged.
+ * Kept in browser-profile storage (address and request id only, like the
+ * signup context above) so a reload after an offline Back still retires them.
+ */
+const PENDING_RETIREMENTS_KEY = 'silentsuite-signup-link-retirements'
+type PendingRetirement = { email: string; requestId: string; expiresAt: number }
+
+function readPendingRetirements(): PendingRetirement[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(PENDING_RETIREMENTS_KEY) ?? '[]')
+    return Array.isArray(parsed) ? parsed.filter((item): item is PendingRetirement => typeof item === 'object' && item !== null
+      && typeof item.email === 'string' && isUuid(item.requestId) && typeof item.expiresAt === 'number' && item.expiresAt > Date.now()) : []
+  } catch { return [] }
+}
+
+function updatePendingRetirements(change: (list: PendingRetirement[]) => PendingRetirement[]) {
+  try {
+    const list = change(readPendingRetirements())
+    if (list.length) localStorage.setItem(PENDING_RETIREMENTS_KEY, JSON.stringify(list))
+    else localStorage.removeItem(PENDING_RETIREMENTS_KEY)
+  } catch {
+    // Without storage the in-page retries below still run.
+  }
+}
+
 /** One consume-then-offer lineage for a link token and the address it is checked against. */
 function emailLinkContinuation(context: EmailProofContext, token: string) {
   return createEmailLinkContinuation(
@@ -1929,22 +1955,29 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     issuedLinksRef.current.set(context.requestId, { email: context.email, expiresAt: context.expiresAt, settled: request.then(() => {}, () => {}) })
     return request
   }, [])
+  const retireLink = useCallback((link: PendingRetirement) => {
+    const attempt = (delay: number) => {
+      retireSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: link.email, requestId: link.requestId }).then(
+        () => updatePendingRetirements(list => list.filter(item => item.requestId !== link.requestId)),
+        () => {
+          if (!mountedRef.current || Date.now() + delay > link.expiresAt) return
+          window.setTimeout(() => attempt(Math.min(delay * 2, 60_000)), delay)
+        })
+    }
+    attempt(2_000)
+  }, [])
+  // Finish retirements an earlier page left unacknowledged (offline Back, then reload).
+  useEffect(() => { for (const link of readPendingRetirements()) retireLink(link) }, [retireLink])
   const retireIssuedLinks = useCallback(() => {
     const links = new Map(issuedLinksRef.current)
     issuedLinksRef.current = new Map()
     // A reload restores the waiting screen from storage without a request in this tab.
     const sent = sentEmailContextRef.current
     if (sent && !links.has(sent.requestId)) links.set(sent.requestId, { email: sent.email, expiresAt: sent.expiresAt, settled: Promise.resolve() })
-    for (const [requestId, link] of links) {
-      const attempt = (delay: number) => {
-        retireSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: link.email, requestId }).catch(() => {
-          if (!mountedRef.current || Date.now() + delay > link.expiresAt) return
-          window.setTimeout(() => attempt(Math.min(delay * 2, 60_000)), delay)
-        })
-      }
-      void link.settled.then(() => attempt(2_000))
-    }
-  }, [])
+    const pending = [...links].map(([requestId, link]) => ({ email: link.email, requestId, expiresAt: link.expiresAt }))
+    updatePendingRetirements(list => [...list.filter(item => !links.has(item.requestId)), ...pending])
+    for (const item of pending) void links.get(item.requestId)!.settled.then(() => retireLink(item))
+  }, [retireLink])
 
   const submitLinkEmail = (email: string) => {
     const entry = linkEntryRef.current
@@ -1974,6 +2007,11 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     setLinkRefusal(null)
     setLinkNeedsEmail(false)
     linkEntryRef.current = null
+    // The link being replaced stays Back's to retire: a reload may have
+    // restored it without a tracked request, and the replacement may be refused.
+    if (!issuedLinksRef.current.has(previous.requestId)) {
+      issuedLinksRef.current.set(previous.requestId, { email: previous.email, expiresAt: previous.expiresAt, settled: Promise.resolve() })
+    }
     resendBusyRef.current = true
     setRequestingEmailProof(true)
     setSendingEmail(true)
