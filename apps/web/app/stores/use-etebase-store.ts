@@ -2,8 +2,8 @@
 
 import { isConnectedId } from '@/app/lib/connected-calendar-id'
 import { resetConnectedCalendars } from './connected-calendars'
-import { recordSyncOutcome, recordWebImport, recordWebSyncStep } from '@/app/lib/sync-activity'
-import type { ImportOutcome, ImportService } from '@/app/lib/web-sync-context'
+import { recordSyncOutcome, recordWebSyncStep } from '@/app/lib/sync-activity'
+import type { ImportFacts } from '@/app/lib/import-report'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
@@ -2350,15 +2350,6 @@ function isDefinitiveRefusal(err: unknown): boolean {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-const IMPORT_SERVICES: Partial<Record<CollectionTypeKey, ImportService>> = { calendar: 'calendar', contacts: 'contacts', tasks: 'tasks' }
-
-/** Records one finished import batch for problem reports: outcome, retry and a fixed cause only. */
-function reportImport(epoch: number, type: CollectionTypeKey, startedAt: number, outcome: ImportOutcome,
-  retried: boolean, error?: unknown) {
-  const service = IMPORT_SERVICES[type]
-  if (service) recordWebImport(epoch, service, outcome, retried, startedAt, error)
-}
-
 async function createItemsForFileImport(
   get: () => EtebaseState,
   set: (partial: Partial<EtebaseState>) => void,
@@ -2367,10 +2358,9 @@ async function createItemsForFileImport(
   collectionUid: string | undefined,
   onCommitted: ((tempId: string, item: any) => void) | undefined,
   upload: FileImportUpload,
+  facts?: ImportFacts,
 ): Promise<(string | null)[]> {
   const accountEpoch = getAccountEpoch()
-  const startedAt = Date.now()
-  let retried = false
   const { account, collections, syncEngine } = get()
   // A replayed item already had an attempt whose outcome is unknown.
   const ambiguous = contents.map((_, index) => upload.replay?.has(index) === true)
@@ -2379,12 +2369,6 @@ async function createItemsForFileImport(
     item: upload.replay?.get(index) ?? null,
   }))
   const settle = () => upload.onSettled?.(results)
-  const report = (error: unknown) => {
-    const saved = results.filter((result) => result.outcome === 'saved').length
-    const outcome: ImportOutcome = saved === results.length ? 'saved'
-      : results.some((result) => result.outcome === 'uncertain') ? 'uncertain' : saved > 0 ? 'partly_saved' : 'not_saved'
-    reportImport(accountEpoch, type, startedAt, outcome, retried, outcome === 'saved' ? undefined : error ?? undefined)
-  }
   const collection = account ? resolveCollection(collections, type, collectionUid) : null
   if (!account || !collection) {
     settle()
@@ -2436,7 +2420,7 @@ async function createItemsForFileImport(
             break batches
           }
           logger.warn(`[etebase-store] File import batch ${start / 20 + 1} failed (attempt ${attempt}/${FILE_IMPORT_ATTEMPTS}), retrying`)
-          retried = true
+          if (facts) facts.retried = true
           await sleep(1000 * 2 ** (attempt - 1))
           assertCurrentAccountEpoch(accountEpoch)
         }
@@ -2469,13 +2453,13 @@ async function createItemsForFileImport(
       console.error('[etebase-store] File import failed', getSafeErrorDetails(failure))
       showErrorToast(saved > 0 ? `Imported ${saved} of ${items.length} ${noun}. Please try again to import the rest.` : `Failed to import ${noun}. Please try again.`)
     }
-    report(failure)
+    if (failure && facts) facts.error = failure
     settle()
     return uids
   } catch (err) {
     settle()
     if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return contents.map(() => null)
-    report(err)
+    if (facts) facts.error = err
     console.error(`[etebase-store] Failed to file-import ${type} items`, getSafeErrorDetails(err))
     showErrorToast(`Failed to import ${noun}. Please try again.`)
     return contents.map(() => null)
@@ -2658,7 +2642,7 @@ interface EtebaseActions {
     /** Receives each acknowledged SDK item with its temp id, after it is published (#744). */
     onCommitted?: (tempId: string, item: any) => void,
     /** File contact import only: bounded requests, retry policy, progress, per-item outcomes. */
-    options?: { fileImport?: FileImportUpload },
+    options?: { fileImport?: FileImportUpload; report?: ImportFacts },
   ) => Promise<(string | null)[]>
 
   /** The concrete collection uid an alias such as 'default' resolves to, or null. */
@@ -4355,11 +4339,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
   },
 
-  createItemsBatch: async (type: CollectionTypeKey, contents: { content: string; tempId: string }[], collectionUid?: string, onCommitted?: (tempId: string, item: any) => void, options?: { fileImport?: FileImportUpload }) => {
-    if (options?.fileImport) return createItemsForFileImport(get, set, type, contents, collectionUid, onCommitted, options.fileImport)
+  createItemsBatch: async (type: CollectionTypeKey, contents: { content: string; tempId: string }[], collectionUid?: string, onCommitted?: (tempId: string, item: any) => void, options?: { fileImport?: FileImportUpload; report?: ImportFacts }) => {
+    if (options?.fileImport) return createItemsForFileImport(get, set, type, contents, collectionUid, onCommitted, options.fileImport, options.report)
+    const report = options?.report
     const accountEpoch = getAccountEpoch()
-    const startedAt = Date.now()
-    let retried = false
     const { account, collections, accountFingerprint } = get()
     const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
     if (!offlineQueueGuard) return contents.map(() => null)
@@ -4449,7 +4432,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
               break
             }
             const backoffMs = 1000 * 2 ** (attempt - 1) // 1s, 2s, 4s
-            retried = true
+            if (report) report.retried = true
             logger.warn(
               `[etebase-store] Batch ${i / BATCH_SIZE + 1} failed (attempt ${attempt}/${MAX_BATCH_RETRIES}), retrying in ${backoffMs}ms:`,
               err,
@@ -4504,14 +4487,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (offlineAfterAck && !await enqueueCreates(contents.slice(lastSuccessfulItemIndex + 1))) {
         return contents.map(() => null)
       }
-      // Queued offline work is not an outcome yet. A refused batch was not committed; any other final
-      // failure (network, timeout, 5xx) may have been.
-      if (!offlineAfterAck) {
-        const saved = lastSuccessfulItemIndex + 1
-        reportImport(accountEpoch, type, startedAt, !permanentFailure ? 'saved'
-          : !isDefinitiveRefusal(permanentFailure) ? 'uncertain' : saved > 0 ? 'partly_saved' : 'not_saved',
-        retried, permanentFailure ?? undefined)
-      }
+      if (permanentFailure && report) report.error = permanentFailure
 
       return uids
     } catch (err) {
@@ -4519,7 +4495,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (isOfflineError(err)) {
         if (!await enqueueCreates(contents)) return contents.map(() => null)
       } else {
-        reportImport(accountEpoch, type, startedAt, 'not_saved', retried, err)
+        if (report) report.error = err
         console.error(`[etebase-store] Failed to batch create ${type} items`, getSafeErrorDetails(err))
         showErrorToast(`Failed to import ${type === 'calendar' ? 'events' : type === 'tasks' ? 'tasks' : type === 'contacts' ? 'contacts' : 'preferences'}. Please try again.`)
       }

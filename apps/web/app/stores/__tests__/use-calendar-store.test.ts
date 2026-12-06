@@ -40,6 +40,12 @@ vi.mock('@/app/stores/use-etebase-store', () => ({
 
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
 
+const importReports = vi.hoisted(() => vi.fn())
+vi.mock('@/app/lib/sync-activity', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  recordWebImport: importReports,
+}))
+
 function resetStore() {
   etebaseMock.state.account = null
   etebaseMock.state.accountFingerprint = 'calendar-test-account'
@@ -520,6 +526,7 @@ describe('useCalendarStore gap-start DTSTART identity (#886 F1)', () => {
 describe('useCalendarStore.importEvents', () => {
   beforeEach(() => {
     resetStore()
+    importReports.mockClear()
   })
 
   it('imports valid siblings when one event cannot be serialized', async () => {
@@ -528,6 +535,9 @@ describe('useCalendarStore.importEvents', () => {
     await expect(useCalendarStore.getState().importEvents([valid, { ...valid, startDate: new Date(NaN), timezone: 'Europe/Berlin' }, { ...valid, title: 'Last' }]))
       .rejects.toMatchObject({ saved: 2, unsaved: [1], uncertain: false })
     expect(useCalendarStore.getState().events.map(e => e.title)).toEqual(['Valid', 'Last'])
+    // The report shows what the import screen shows, not just what the upload acknowledged.
+    expect(importReports.mock.calls.map(([, service, outcome, retried]) => [service, outcome, retried]))
+      .toEqual([['calendar', 'partly_saved', false]])
   })
 
   it('preserves source TZID on imported events', async () => {

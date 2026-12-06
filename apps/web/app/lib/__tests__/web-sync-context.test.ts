@@ -56,7 +56,7 @@ describe('failureCause', () => {
 })
 
 describe('sync history with causes and imports', () => {
-  it('records the approved example: import saved, load failed with a 503, then recovered', () => {
+  it('records an import saved, load failed with a 503, then recovered', () => {
     let raw: unknown
     for (const event of [
       at(2, webImportObservation('calendar', 'saved', true)),

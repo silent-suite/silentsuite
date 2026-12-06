@@ -74,12 +74,12 @@ export function recordWebSyncStep(epoch: number, stage: Exclude<WebSyncStage, 'i
 }
 
 /**
- * One finished import batch, for the report history only: it never becomes the selected failure.
- * Offline imports are queued for later and not recorded, like other offline steps.
+ * One finished import, for the report history only: it never becomes the selected failure. Unlike
+ * sync steps it is recorded offline too, since an import queued offline is a result the user saw.
  */
 export function recordWebImport(epoch: number, service: ImportService, outcome: ImportOutcome, retried: boolean,
   startedAt: number, error?: unknown) {
-  if (isAndroidBundle || !isCurrentAccountEpoch(epoch) || !navigator.onLine || !useAuthStore.getState().isAuthenticated) return
+  if (isAndroidBundle || !isCurrentAccountEpoch(epoch) || !useAuthStore.getState().isAuthenticated) return
   const owner = activityOwner(epoch)
   if (!owner) return
   const observation = { ...webImportObservation(service, outcome, retried, error), startedAt, at: Date.now() }

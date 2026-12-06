@@ -10,6 +10,7 @@ import type { RecurrenceScope } from '@/app/(app)/calendar/components/Recurrence
 import { overriddenOccurrence } from '@/app/(app)/calendar/lib/calendar-grid-events'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
+import { withImportReport } from '@/app/lib/import-report'
 import { ImportIncompleteError } from '@/app/lib/import-outcome'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
@@ -920,122 +921,122 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
 
   navigateToday: () => set({ currentDate: new Date() }),
 
-  importEvents: async (newEvents: NewCalendarEvent[]) => {
-    if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
-    if (newEvents.length === 0) return 0
-    for (const newEvent of newEvents) {
-      if (isConnectedId((newEvent as CalendarEvent).id)) throw new Error('Copying a connected event is unavailable.')
-      assertUserWritableCalendar(newEvent.calendarId ?? defaultCalendarId())
-    }
-
-    const now = new Date()
-    const events: CalendarEvent[] = newEvents.map((ne) => {
-      const tempId = crypto.randomUUID()
-      return {
-        id: tempId,
-        uid: ne.uid ?? tempId,
-        title: ne.title,
-        description: ne.description ?? '',
-        location: ne.location ?? '',
-        startDate: ne.startDate,
-        endDate: ne.endDate,
-        allDay: ne.allDay ?? false,
-        recurrenceRule: ne.recurrenceRule ?? null,
-        exceptions: ne.exceptions ?? [],
-        alarms: ne.alarms ?? [],
-        categories: ne.categories ?? [],
-        calendarId: ne.calendarId ?? defaultCalendarId(),
-        timezone: ne.timezone,
-        ...(ne.vtimezones?.length ? { vtimezones: ne.vtimezones } : {}),
-        ...(ne.unknownComponents?.length ? { unknownComponents: ne.unknownComponents } : {}),
-        ...(ne.floating === true ? { floating: true as const } : {}),
-        ...(ne.startWallClock ? { startWallClock: ne.startWallClock } : {}),
-        ...(ne.unknownProperties && ne.unknownProperties.length > 0 ? { unknownProperties: ne.unknownProperties } : {}),
-        ...(ne.overrides && ne.overrides.length > 0 ? { overrides: ne.overrides } : {}),
-        ...(ne.status ? { status: ne.status } : {}),
-        ...(ne.transp ? { transp: ne.transp } : {}),
-        created: now,
-        updated: now,
+  importEvents: (newEvents: NewCalendarEvent[]) => withImportReport('calendar', async (facts) => {
+      if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
+      if (newEvents.length === 0) return 0
+      for (const newEvent of newEvents) {
+        if (isConnectedId((newEvent as CalendarEvent).id)) throw new Error('Copying a connected event is unavailable.')
+        assertUserWritableCalendar(newEvent.calendarId ?? defaultCalendarId())
       }
-    })
 
-    // Optimistic local update — add all at once
-    set((state) => ({ events: [...state.events, ...events] }))
-
-    // Batch sync to Etebase. Input positions the server acknowledged; the rest are rolled back.
-    const acknowledged = new Set<number>()
-    let uncertain = false
-    const etebase = useEtebaseStore.getState()
-    if (etebase.account) {
-      try {
-        const { serializeCalendarEvent, savedRevisionOf } = await import('@silentsuite/core')
-        const groups = new Map<string | undefined, number[]>()
-        events.forEach((event, position) => {
-          groups.set(event.calendarId, [...(groups.get(event.calendarId) ?? []), position])
-        })
-
-        for (const [targetCollectionUid, positions] of groups) {
-          const validPositions: number[] = []
-          const contents: Array<{ content: string; tempId: string }> = []
-          for (const position of positions) {
-            try {
-              if (newEvents[position]?.importError) continue
-              const event = events[position]!
-              if (!Number.isFinite(event.startDate.getTime()) || !Number.isFinite(event.endDate.getTime())) continue
-              contents.push({ content: serializeCalendarEvent(event), tempId: event.id })
-              validPositions.push(position)
-            } catch {
-              // This event is definitely unsaved; valid siblings still reach the batch.
-            }
-          }
-          if (contents.length === 0) continue
-          const revisions = new Map<string, string>()
-          let uids: Array<string | null>
-          try {
-            uids = await etebase.createItemsBatch('calendar', contents, targetCollectionUid, (tempId, item) => {
-              const revision = savedRevisionOf(item)
-              if (revision) revisions.set(tempId, revision)
-            })
-          } catch {
-            uncertain = true
-            continue
-          }
-          if (uids.filter(Boolean).length < contents.length) uncertain = true
-          // Each acknowledged event takes its item id for this concrete collection and keeps its own VEVENT UID.
-          const itemIds = new Map<string, string>()
-          validPositions.forEach((position, index) => {
-            const itemUid = uids[index]
-            if (!itemUid) return
-            itemIds.set(events[position]!.id, itemUid)
-            acknowledged.add(position)
-          })
-          if (itemIds.size === 0) continue
-          set((state) => ({
-            events: state.events.map((e) => {
-              const itemUid = itemIds.get(e.id)
-              return itemUid ? {
-                ...e, id: itemUid,
-                calendarId: useEtebaseStore.getState().itemCollectionMap.get(itemUid) ?? e.calendarId,
-                ...(events.includes(e) ? { revision: revisions.get(e.id) } : {}),
-              } : e
-            }),
-          }))
+      const now = new Date()
+      const events: CalendarEvent[] = newEvents.map((ne) => {
+        const tempId = crypto.randomUUID()
+        return {
+          id: tempId,
+          uid: ne.uid ?? tempId,
+          title: ne.title,
+          description: ne.description ?? '',
+          location: ne.location ?? '',
+          startDate: ne.startDate,
+          endDate: ne.endDate,
+          allDay: ne.allDay ?? false,
+          recurrenceRule: ne.recurrenceRule ?? null,
+          exceptions: ne.exceptions ?? [],
+          alarms: ne.alarms ?? [],
+          categories: ne.categories ?? [],
+          calendarId: ne.calendarId ?? defaultCalendarId(),
+          timezone: ne.timezone,
+          ...(ne.vtimezones?.length ? { vtimezones: ne.vtimezones } : {}),
+          ...(ne.unknownComponents?.length ? { unknownComponents: ne.unknownComponents } : {}),
+          ...(ne.floating === true ? { floating: true as const } : {}),
+          ...(ne.startWallClock ? { startWallClock: ne.startWallClock } : {}),
+          ...(ne.unknownProperties && ne.unknownProperties.length > 0 ? { unknownProperties: ne.unknownProperties } : {}),
+          ...(ne.overrides && ne.overrides.length > 0 ? { overrides: ne.overrides } : {}),
+          ...(ne.status ? { status: ne.status } : {}),
+          ...(ne.transp ? { transp: ne.transp } : {}),
+          created: now,
+          updated: now,
         }
-      } catch (err) {
-        console.error('[calendar-store] Failed to batch import events', getSafeErrorDetails(err))
-      }
-    }
+      })
 
-    if (acknowledged.size === events.length) return events.length
-    const unsaved = events.map((_, position) => position).filter((position) => !acknowledged.has(position))
-    // Unacknowledged temp events would vanish on the next refresh; the importer keeps their input.
-    const tempIds = new Set(unsaved.map((position) => events[position]!.id))
-    set((state) => {
-      const remaining = state.events.filter((e) => !tempIds.has(e.id))
-      return remaining.length === state.events.length ? state : { events: remaining }
-    })
-    throw new ImportIncompleteError(acknowledged.size, unsaved, uncertain)
-  },
+      // Optimistic local update — add all at once
+      set((state) => ({ events: [...state.events, ...events] }))
+
+      // Batch sync to Etebase. Input positions the server acknowledged; the rest are rolled back.
+      const acknowledged = new Set<number>()
+      let uncertain = false
+      const etebase = useEtebaseStore.getState()
+      if (etebase.account) {
+        try {
+          const { serializeCalendarEvent, savedRevisionOf } = await import('@silentsuite/core')
+          const groups = new Map<string | undefined, number[]>()
+          events.forEach((event, position) => {
+            groups.set(event.calendarId, [...(groups.get(event.calendarId) ?? []), position])
+          })
+
+          for (const [targetCollectionUid, positions] of groups) {
+            const validPositions: number[] = []
+            const contents: Array<{ content: string; tempId: string }> = []
+            for (const position of positions) {
+              try {
+                if (newEvents[position]?.importError) continue
+                const event = events[position]!
+                if (!Number.isFinite(event.startDate.getTime()) || !Number.isFinite(event.endDate.getTime())) continue
+                contents.push({ content: serializeCalendarEvent(event), tempId: event.id })
+                validPositions.push(position)
+              } catch {
+                // This event is definitely unsaved; valid siblings still reach the batch.
+              }
+            }
+            if (contents.length === 0) continue
+            const revisions = new Map<string, string>()
+            let uids: Array<string | null>
+            try {
+              uids = await etebase.createItemsBatch('calendar', contents, targetCollectionUid, (tempId, item) => {
+                const revision = savedRevisionOf(item)
+                if (revision) revisions.set(tempId, revision)
+              }, { report: facts })
+            } catch {
+              uncertain = true
+              continue
+            }
+            if (uids.filter(Boolean).length < contents.length) uncertain = true
+            // Each acknowledged event takes its item id for this concrete collection and keeps its own VEVENT UID.
+            const itemIds = new Map<string, string>()
+            validPositions.forEach((position, index) => {
+              const itemUid = uids[index]
+              if (!itemUid) return
+              itemIds.set(events[position]!.id, itemUid)
+              acknowledged.add(position)
+            })
+            if (itemIds.size === 0) continue
+            set((state) => ({
+              events: state.events.map((e) => {
+                const itemUid = itemIds.get(e.id)
+                return itemUid ? {
+                  ...e, id: itemUid,
+                  calendarId: useEtebaseStore.getState().itemCollectionMap.get(itemUid) ?? e.calendarId,
+                  ...(events.includes(e) ? { revision: revisions.get(e.id) } : {}),
+                } : e
+              }),
+            }))
+          }
+        } catch (err) {
+          console.error('[calendar-store] Failed to batch import events', getSafeErrorDetails(err))
+        }
+      }
+
+      if (acknowledged.size === events.length) return events.length
+      const unsaved = events.map((_, position) => position).filter((position) => !acknowledged.has(position))
+      // Unacknowledged temp events would vanish on the next refresh; the importer keeps their input.
+      const tempIds = new Set(unsaved.map((position) => events[position]!.id))
+      set((state) => {
+        const remaining = state.events.filter((e) => !tempIds.has(e.id))
+        return remaining.length === state.events.length ? state : { events: remaining }
+      })
+      throw new ImportIncompleteError(acknowledged.size, unsaved, uncertain)
+  }),
 
   syncFromRemote: (remoteEvents: StoredCalendarEvent[]) => {
     set({ events: remoteEvents, syncStatus: 'synced' })

@@ -126,10 +126,10 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
   return {
     active,
     owns: type => domains.has(type),
-    observeStage(type, stage, succeeded, startedAt) {
+    observeStage(type, stage, succeeded, startedAt, error) {
       const domain = domains.get(type)
       if (domain && useEtebaseStore.getState().account === account) {
-        recordWebSyncStep(epoch, stage, succeeded ? 'recovered' : 'failed', startedAt, domain)
+        recordWebSyncStep(epoch, stage, succeeded ? 'recovered' : 'failed', startedAt, domain, succeeded ? undefined : error)
       }
     },
     needsDomainSnapshot: type => {
