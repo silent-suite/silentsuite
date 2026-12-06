@@ -177,6 +177,8 @@ export interface DiagnosticsInput {
   syncError: unknown
   lastSyncedAt: Date | null | undefined
   domainLoadState: Partial<Record<string, unknown>> | null | undefined
+  /** False while the sync stores still hold their start-up defaults (before the first restore finishes). */
+  syncStarted: boolean
   restoreSnapshot: Parameters<typeof restoreStatus>[0]
   nowMs: number
 }
@@ -205,8 +207,9 @@ export function buildWebDiagnostics(input: DiagnosticsInput): WebDiagnostics {
     app_version: appVersion,
     platform: platformLabel(input.userAgent),
     server: input.customServer ? 'custom' : 'hosted',
-    sync_status: input.isOnline ? lookup(SYNC_STATUS_BUCKETS, input.syncStatus) ?? 'unknown' : 'offline',
-    last_success: lastSuccessBucket(input.lastSyncedAt, input.nowMs),
+    // Before sync starts the stores hold defaults ('synced', never), so report 'unknown'; the v1 schema has no 'starting'.
+    sync_status: !input.isOnline ? 'offline' : input.syncStarted ? lookup(SYNC_STATUS_BUCKETS, input.syncStatus) ?? 'unknown' : 'unknown',
+    last_success: input.syncStarted ? lastSuccessBucket(input.lastSyncedAt, input.nowMs) : 'unknown',
     error_codes: codes,
     fields: {
       domain_calendar: domainStates.calendar,

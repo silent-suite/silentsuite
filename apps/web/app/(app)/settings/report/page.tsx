@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl'
 import { Button, Input } from '@silentsuite/ui'
 import { accessReportActivity, type ActivityOwner } from '@/app/lib/data-cache'
 import { activityOwner, snapshotReportFailure, takeReportSelection } from '@/app/lib/sync-activity'
+import { ACTIVITY_DOMAINS } from '@/app/lib/activity-log'
 import type { WebSyncContext } from '@/app/lib/web-sync-context'
 import { DISPLAY_VERSION, MS_PER_HOUR } from '@/app/lib/constants'
 import { isCustomServer, isSelfHosted } from '@/app/lib/self-hosted'
@@ -49,6 +50,7 @@ function collectDiagnostics(): WebDiagnostics {
     syncError: sync.error,
     lastSyncedAt: sync.lastSyncedAt,
     domainLoadState: useEtebaseStore.getState().domainLoadState,
+    syncStarted: useEtebaseStore.getState().isInitialized,
     restoreSnapshot: readRestoreDiagnostics(),
     nowMs: Date.now(),
   })
@@ -92,7 +94,13 @@ export default function ReportProblemPage() {
     if (reason === 'sync' || reason === 'domain') {
       guided.current = true
       failureSelection.current ??= takeReportSelection(reason)
-      setSummary(t(reason === 'sync' ? 'summarySync' : 'summaryDomain'))
+      if (reason === 'sync') setSummary(t('summarySync'))
+      else {
+        // The banner link names the failed lists; only known names are used.
+        const named = new URLSearchParams(window.location.search).get('domains')?.split(',') ?? []
+        const domains = ACTIVITY_DOMAINS.filter(domain => named.includes(domain))
+        setSummary(t('summaryDomain', { domain: domains.length === 1 ? domains[0]! : 'several' }))
+      }
     }
     // A locale change must not replace the user's edited summary.
     // eslint-disable-next-line react-hooks/exhaustive-deps

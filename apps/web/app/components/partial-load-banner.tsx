@@ -1,12 +1,23 @@
 'use client'
 
 import { isAndroidBundle } from '@/app/lib/android-bundle'
-import { ACTIVITY_DOMAINS } from '@/app/lib/activity-log'
+import { ACTIVITY_DOMAINS, type ActivityDomain } from '@/app/lib/activity-log'
 import { ReportFailureLink } from './report-failure-link'
 import { TriangleAlert } from 'lucide-react'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
+
+const DOMAIN_NOUNS: Record<ActivityDomain, string> = { calendar: 'calendar', contacts: 'contacts', tasks: 'tasks', notes: 'notes' }
+
+/** Names what failed, e.g. "Your calendar and contacts couldn't be loaded just now." */
+export function partialLoadMessage(failedDomains: readonly ActivityDomain[]): string {
+  const nouns = failedDomains.map(domain => DOMAIN_NOUNS[domain])
+  const subject = nouns.length === 0
+    ? 'Some of your data'
+    : `Your ${nouns.length === 1 ? nouns[0] : `${nouns.slice(0, -1).join(', ')} and ${nouns[nouns.length - 1]}`}`
+  return `${subject} couldn't be loaded just now. Nothing was lost. SilentSuite will try again automatically, or press Retry.`
+}
 
 export function PartialLoadBanner() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
@@ -25,7 +36,7 @@ export function PartialLoadBanner() {
     <div className="mx-3 mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm md:mx-4">
       <TriangleAlert className="h-4 w-4 flex-none text-amber-600 dark:text-amber-300" aria-hidden="true" />
       <p className="min-w-0 flex-1 text-amber-800 dark:text-amber-100">
-        Some of your data could not be loaded and is not shown right now. Your information is safe. Retry to load it again.
+        {partialLoadMessage(failedDomains)}
       </p>
       {!isAndroidBundle && failedDomains.length > 0 && <ReportFailureLink reason="domain" domains={failedDomains} />}
       <button

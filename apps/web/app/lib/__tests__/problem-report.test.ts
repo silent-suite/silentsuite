@@ -36,6 +36,7 @@ function diagnosticsInput(overrides: Partial<DiagnosticsInput> = {}): Diagnostic
     domainLoadState: { calendar: 'loaded', contacts: 'loaded', tasks: 'loaded', notes: 'unknown', preferences: 'loaded' },
     restoreSnapshot: null,
     nowMs: NOW,
+    syncStarted: true,
     ...overrides,
   }
 }
@@ -100,6 +101,20 @@ describe('buildWebDiagnostics', () => {
         restore_status: 'none',
       },
     })
+  })
+
+  it('does not present start-up defaults as real sync state before sync starts', () => {
+    const before = buildWebDiagnostics(diagnosticsInput({
+      syncStarted: false, syncStatus: 'synced', lastSyncedAt: null, domainLoadState: undefined,
+    }))
+    expect(before.sync_status).toBe('unknown')
+    expect(before.last_success).toBe('unknown')
+    expect(before.fields).toMatchObject({ domain_calendar: 'unknown', domain_contacts: 'unknown', domain_tasks: 'unknown', domain_notes: 'unknown' })
+    expect(buildWebDiagnostics(diagnosticsInput({ syncStarted: false, isOnline: false })).sync_status).toBe('offline')
+
+    const after = buildWebDiagnostics(diagnosticsInput({ syncStarted: true, syncStatus: 'synced', lastSyncedAt: null }))
+    expect(after.sync_status).toBe('synced')
+    expect(after.last_success).toBe('never')
   })
 
   it('maps the fixed sync errors, failed domains and a failed restore by table lookup', () => {

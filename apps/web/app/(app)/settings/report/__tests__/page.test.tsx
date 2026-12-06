@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   },
   etebase: {
     domainLoadState: { calendar: 'loaded', contacts: 'loaded', tasks: 'loaded', notes: 'unknown' } as Record<string, string>,
+    isInitialized: true,
   },
 }))
 
@@ -66,6 +67,7 @@ describe('Report a problem page', () => {
     window.history.replaceState(null, '', '/settings/report')
     state.sync.error = null
     state.sync.syncStatus = 'synced'
+    state.etebase.isInitialized = true
     localStorage.clear()
     sessionStorage.clear()
     relayResponse = () => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 201 }))
@@ -89,6 +91,18 @@ describe('Report a problem page', () => {
       ),
     ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Privacy policy' })).toHaveAttribute('href', 'https://silentsuite.io/privacy#problem-reports')
+  })
+
+  it('reports sync state as unknown when opened before sync has started', async () => {
+    state.etebase.isInitialized = false
+    const { unmount } = renderWithIntl(<ReportProblemPage />)
+    const before = JSON.parse(await previewText())
+    expect(before).toMatchObject({ sync_status: 'unknown', last_success: 'unknown' })
+    unmount()
+
+    state.etebase.isInitialized = true
+    renderWithIntl(<ReportProblemPage />)
+    expect(JSON.parse(await previewText())).toMatchObject({ sync_status: 'synced', last_success: 'never' })
   })
 
   it('makes no request of any kind before Send, with diagnostics on, while editing, toggling or switching kind', async () => {
@@ -195,7 +209,7 @@ describe('recent activity on the report form', () => {
   const owner = { isCurrent: vi.fn() }
   const clipboard = vi.fn()
   beforeEach(() => {
-    window.history.replaceState(null, '', '/settings/report?reason=domain')
+    window.history.replaceState(null, '', '/settings/report?reason=domain&domains=contacts')
     owner.isCurrent.mockReturnValue(true)
     activity.owner.mockReturnValue(owner)
     activity.access.mockReset().mockResolvedValue(recent)
@@ -215,7 +229,7 @@ describe('recent activity on the report form', () => {
     renderWithIntl(<ReportProblemPage />)
     const preview = await screen.findByLabelText('Activity log that will be included')
     expect(JSON.parse(preview.textContent!)).toEqual(log)
-    expect(screen.getByLabelText('Summary')).toHaveValue('Some lists could not be loaded')
+    expect(screen.getByLabelText('Summary')).toHaveValue('My contacts could not be loaded')
     expect(screen.getByLabelText('Problem')).toBeChecked()
     fireEvent.change(screen.getByLabelText('Description (optional)'), { target: { value: 'Cannot load.' } })
   }
@@ -255,10 +269,24 @@ describe('recent activity on the report form', () => {
     expect(screen.getByLabelText('Include recent activity log (0 entries)')).toBeDisabled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
+  it('names one failed list and falls back for several or unknown names', async () => {
+    for (const [query, summary] of [
+      ['domains=calendar', 'My calendar could not be loaded'],
+      ['domains=calendar,tasks', 'Some of my data could not be loaded'],
+      ['domains=Private_Meeting,notes', 'My notes could not be loaded'],
+      ['', 'Some of my data could not be loaded'],
+    ] as const) {
+      window.history.replaceState(null, '', `/settings/report?reason=domain&${query}`)
+      const { unmount } = renderWithIntl(<ReportProblemPage />)
+      expect(screen.getByLabelText('Summary')).toHaveValue(summary)
+      await screen.findByLabelText('Activity log that will be included')
+      unmount()
+    }
+  })
   it('sends a guided report with the prefilled summary and no typed description', async () => {
     renderWithIntl(<ReportProblemPage />)
     await screen.findByLabelText('Activity log that will be included')
-    expect(screen.getByLabelText('Summary')).toHaveValue('Some lists could not be loaded')
+    expect(screen.getByLabelText('Summary')).toHaveValue('My contacts could not be loaded')
     expect(screen.getByLabelText('Description (optional)')).toHaveValue('')
     const send = screen.getByRole('button', { name: 'Send' })
     await waitFor(() => expect(send).toBeEnabled())
@@ -266,7 +294,7 @@ describe('recent activity on the report form', () => {
     await screen.findByRole('alert')
     expect(relayCalls()).toHaveLength(1)
     const body = JSON.parse(relayCalls()[0]![1]!.body as string)
-    expect(body).toMatchObject({ kind: 'problem', summary: 'Some lists could not be loaded', description: NO_DESCRIPTION, activity_log: log })
+    expect(body).toMatchObject({ kind: 'problem', summary: 'My contacts could not be loaded', description: NO_DESCRIPTION, activity_log: log })
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     await waitFor(() => expect(clipboard).toHaveBeenCalledWith(expect.stringContaining(`Description:\n${NO_DESCRIPTION}`)))
   })

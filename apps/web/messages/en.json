@@ -240,7 +240,7 @@
     "sendReport": "Report this failure",
     "unsupportedActivity": "This service rejected the report format. To send without sync details, untick the activity log and press Send. You can also copy or email the full report.",
     "summarySync": "Sync keeps failing",
-    "summaryDomain": "Some lists could not be loaded",
+    "summaryDomain": "{domain, select, calendar {My calendar could not be loaded} contacts {My contacts could not be loaded} tasks {My tasks could not be loaded} notes {My notes could not be loaded} other {Some of my data could not be loaded}}",
     "includeActivity": "Include recent activity log ({count, plural, one {# entry} other {# entries}})",
     "timestampHint": "Timestamps show roughly when you used the app, rounded to the hour.",
     "activityPreview": "Activity log that will be included",
