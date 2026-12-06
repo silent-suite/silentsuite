@@ -129,7 +129,10 @@ class SettingsRoutingContractTest {
         val helper = activity.substringAfter(helperStart).substringBefore(" fun ")
         assertEquals("a Notes network row takes the exact selected account or refuses the change", 1,
             helper.split("val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false").size - 1)
-        assertEquals("a Notes network row writes through the exact account", 1,
-            helper.split("write(manager, exact, chosen)").size - 1)
+        val exact = helper.indexOf("val exact = exactSelectedAccount()")
+        val admission = helper.indexOf("NativeNotesCustody.acquire(appContext, exact, creationId)")
+        val write = "admission.use { AccountSettings.notesEnabled(manager, exact) && write(manager, exact, chosen) }"
+        assertEquals("a Notes network row writes through the exact account", 1, helper.split(write).size - 1)
+        assertTrue(exact in 0 until admission && admission < helper.indexOf(write))
     }
 }

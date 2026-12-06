@@ -16,12 +16,12 @@ import com.etebase.client.ItemMetadata
 import com.etebase.client.exceptions.EtebaseException
 import com.etebase.client.CollectionAccessLevel
 import io.silentsuite.sync.AccountSettings
-import io.silentsuite.sync.App
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.EtebaseLocalCache
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.InvalidAccountException
 import io.silentsuite.sync.log.Logger
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.notes.edit.EtebasePushRemote
@@ -33,7 +33,6 @@ import io.silentsuite.sync.notes.edit.PendingEntry
 import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.notes.edit.PendingNotesStore.SaveOutcome
 import io.silentsuite.sync.ui.ProcessIncarnation
-import io.silentsuite.sync.ui.setup.ExactAccountRouting
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -205,12 +204,19 @@ internal class NoteEditorViewModel(
         var closed = false
     }
 
+    private var editorAdmission: AutoCloseable? = null
+
     // ---- opening ----
 
     /** Opens the editor, or finds that the viewer stays. Runs once per ViewModel; later loads go through [reload]. */
     fun open() {
         if (opened != null || openStarted) return
         openStarted = true
+        editorAdmission = NativeNotesCustody.acquire(app, account, creationId)
+        if (editorAdmission == null) {
+            applyOpening(Opening.Stale, first = true)
+            return
+        }
         background.launch {
             steps.withLock {
                 val uid = noteUid
@@ -603,7 +609,7 @@ internal class NoteEditorViewModel(
         EtebaseLocalCache.getEtebase(app, HttpClient.sharedClient, AccountSettings(app, account)).collectionManager
 
     private fun current(): Boolean =
-        ExactAccountRouting.validate(account, creationId, App.accountType, AccountManager.get(app)) != null
+        NativeNotesCustody.canWrite(AccountManager.get(app), account, creationId)
 
     // ---- deleting ----
 
@@ -1220,17 +1226,20 @@ internal class NoteEditorViewModel(
         // The last save, the handle's close, and the request a closing editor makes, in one step of the app's. A leave the
         // user started saved first and asked before leaving with text that is not saved ([requestLeave]); this is one more
         // try after Leave anyway, and the only one for a leave the user did not start (the screen finishing for the account).
+        val admission = editorAdmission
         background.launch {
-            steps.withLock {
-                saveStep()
-                if (session.closed) return@withLock
-                session.closed = true
-                // Closed even after a redirect that did not finish: no save follows, and a handle left open would keep
-                // a landed copy of the note for every later push in this process.
-                val store = session.store
-                val handle = session.handle
-                if (store != null && handle != null) withContext(Dispatchers.IO) { closeHandle(store, handle) }
-                if (session.savedAny) requestSync(0)
+            admission.use {
+                steps.withLock {
+                    saveStep()
+                    if (session.closed) return@withLock
+                    session.closed = true
+                    // Closed even after a redirect that did not finish: no save follows, and a handle left open would keep
+                    // a landed copy of the note for every later push in this process.
+                    val store = session.store
+                    val handle = session.handle
+                    if (store != null && handle != null) withContext(Dispatchers.IO) { closeHandle(store, handle) }
+                    if (session.savedAny) requestSync(0)
+                }
             }
         }
         super.onCleared()

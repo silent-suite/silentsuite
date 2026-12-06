@@ -45,7 +45,9 @@ import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
@@ -70,6 +72,7 @@ import io.silentsuite.sync.R
 import io.silentsuite.sync.billing.BillingManager
 import io.silentsuite.sync.model.CollectionInfo
 import io.silentsuite.sync.notes.FakeEtebaseServer
+import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.syncadapter.SyncStatusStore
@@ -153,6 +156,7 @@ class WebAppActivityRuntimeTest {
         WebHomeGateOverride.forceOff = false
         WebAppActivity.requestObserverForTesting = null
         WebSettingsActions.beforeAccountReadForTesting = null
+        WebSettingsActions.notesClockForTesting = null
         WebSettingsChannel.replyObserverForTesting = null
         var failure: Throwable? = null
         try { markFixtureProfilesForDeletion() } catch (t: Throwable) { failure = t }
@@ -199,6 +203,8 @@ class WebAppActivityRuntimeTest {
                         .filterIsInstance<WebAppActivity>().singleOrNull()?.takeIf { it.matchesBoundRow(row) }
                 }
             }
+            assertTrue(home.intent.flags and Intent.FLAG_ACTIVITY_NEW_DOCUMENT != 0)
+            assertEquals(0, home.intent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
             onView(withText(R.string.web_home_dashboard)).perform(click())
             val dashboard = awaitNativeDashboard(account)
             onMain {
@@ -749,6 +755,18 @@ class WebAppActivityRuntimeTest {
             assertTrue("A service worker must not register: $boundary", worker == "unavailable" || worker.startsWith("rejected:"))
 
             assertEquals("The page is still the start page", START_TITLE, evaluate(scenario, "document.title"))
+
+            scenario.onActivity { checkNotNull(it.webViewForTesting).loadUrl("$ORIGIN/notes/") }
+            awaitPage(scenario, "fixture notes")
+            assertEquals("$ORIGIN/notes/", url(scenario))
+            val notesWorker = probe(scenario, "notesWorker")
+            assertEquals(200, notesWorker.getInt("status"))
+            assertEquals("default-src 'none'; script-src 'self'", notesWorker.getString("csp"))
+            assertTrue(notesWorker.isNull("chunkCsp"))
+            val workerResult = notesWorker.getJSONObject("message")
+            assertEquals("worker chunk ran", workerResult.getString("chunk"))
+            assertTrue(workerResult.getBoolean("fetchRefused"))
+            assertTrue("The Notes worker cannot reach a page connect origin", workerResult.getBoolean("blockedByCsp"))
         }
     }
 
@@ -769,6 +787,154 @@ class WebAppActivityRuntimeTest {
             evaluate(scenario, "location.href = '/calendar/'; 'asked'")
             awaitPage(scenario, SECOND_TITLE)
             assertEquals("$ORIGIN/calendar/", url(scenario))
+        }
+    }
+
+    @Test
+    fun notesHandoffExpiresAndTheExactWebViewKeepsCustodyUntilCleanSettlement() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("notes-handoff")
+        val sibling = addHostedAccount("notes-handoff-sibling")
+        val row = identity(account)
+        val clock = java.util.concurrent.atomic.AtomicLong(1_000)
+        WebSettingsActions.notesClockForTesting = clock::get
+
+        var failedRendererToken: String? = null
+        launch(account).use { scenario ->
+            loadSettings(scenario)
+            fun begin(owner: String): JSONObject {
+                val id = postSettings(scenario, "beginNotesHandoff", """{"owner":"$owner"}""")
+                onView(withText(R.string.web_notes_confirm_title)).inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withText(R.string.web_notes_switch_editor)).inRoot(isDialog()).perform(click())
+                return awaitSettingsReply(scenario, id)
+            }
+            fun owner() = settingsCommand(scenario, "readPresentation").getJSONObject("result").getString("notesEditor")
+            fun nativeToken() = begin("native").getJSONObject("result").getString("attemptId")
+            fun settle(token: String, result: String = "clean") =
+                settingsCommand(scenario, "settleWebNotesHandoff", """{"attemptId":"$token","result":"$result"}""")
+
+            assertEquals("native", owner())
+            assertTrue(begin("web").getBoolean("ok"))
+            assertEquals("web", owner())
+            scenario.onActivity { assertTrue(WebCalendar.get().open(it, row)) }
+            assertEquals("$ORIGIN/settings/android/", url(scenario))
+            assertEquals("webNotes", settingsCommand(scenario, "setNotesEnabled", """{"enabled":true}""").getString("error"))
+
+            val blocked = nativeToken()
+            clock.addAndGet(59_999)
+            assertEquals("blocked", settle(blocked, "blocked").getString("error"))
+            assertEquals("stale", settle(blocked).getString("error"))
+            assertEquals("web", owner())
+
+            val expires = nativeToken()
+            clock.addAndGet(60_000)
+            assertEquals("stale", settle(expires).getString("error"))
+            assertEquals("web", owner())
+
+            val rotates = nativeToken()
+            scenario.recreate()
+            awaitPage(scenario, SETTINGS_TITLE)
+            awaitSettings(scenario)
+            assertEquals("stale", settle(rotates).getString("error"))
+            assertEquals("web", owner())
+
+            val navigates = nativeToken()
+            scenario.onActivity { checkNotNull(it.webViewForTesting).loadUrl("$ORIGIN/calendar/") }
+            awaitPage(scenario, SECOND_TITLE)
+            loadSettings(scenario)
+            assertEquals("stale", settle(navigates).getString("error"))
+            assertEquals("web", owner())
+
+            failedRendererToken = nativeToken()
+            scenario.onActivity { activity ->
+                val view = checkNotNull(activity.webViewForTesting)
+                @Suppress("DEPRECATION")
+                val detail = object : RenderProcessGoneDetail() {
+                    override fun didCrash() = true
+                    override fun rendererPriorityAtExit() = WebView.RENDERER_PRIORITY_BOUND
+                }
+                assertTrue(view.webViewClient.onRenderProcessGone(view, detail))
+            }
+        }
+        finishExactOverview(account)
+        val syncRuns = CopyOnWriteArrayList<Triple<Account, String, Boolean>>()
+        val previousRunner = NotesSyncCoordinator.runnerOverride
+        NotesSyncCoordinator.runnerOverride = { _, exact, generation, request ->
+            syncRuns += Triple(exact, generation, request.manual)
+        }
+        try {
+            launch(account).use { scenario ->
+                loadSettings(scenario)
+                val lost = """{"attemptId":"${checkNotNull(failedRendererToken)}","result":"clean"}"""
+                assertEquals("stale", settingsCommand(scenario, "settleWebNotesHandoff", lost).getString("error"))
+                assertEquals("web", settingsCommand(scenario, "readPresentation").getJSONObject("result").getString("notesEditor"))
+                val confirmation = postSettings(scenario, "beginNotesHandoff", """{"owner":"native"}""")
+                onView(withText(R.string.web_notes_confirm_android)).inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withText(R.string.web_notes_switch_editor)).inRoot(isDialog()).perform(click())
+                val token = awaitSettingsReply(scenario, confirmation).getJSONObject("result").getString("attemptId")
+                val clean = """{"attemptId":"$token","result":"clean"}"""
+                assertTrue(settingsCommand(scenario, "settleWebNotesHandoff", clean).getBoolean("ok"))
+                assertEquals("stale", settingsCommand(scenario, "settleWebNotesHandoff", clean).getString("error"))
+                assertTrue(NotesSyncCoordinator.drainForTesting(10_000))
+                assertEquals(listOf(Triple(account, row.creationId, true)), syncRuns)
+                assertEquals("native", settingsCommand(scenario, "readPresentation").getJSONObject("result").getString("notesEditor"))
+                assertEquals(AccountSettings.Companion.NotesEditor.NATIVE,
+                    AccountSettings.notesEditor(manager, sibling, identity(sibling).creationId))
+            }
+        } finally {
+            NotesSyncCoordinator.cancel(row)
+            NotesSyncCoordinator.runnerOverride = previousRunner
+        }
+    }
+
+    @Test
+    fun notesHandoffRetainsNativePendingTextAndWarnsBeforeDeletingTheOwningProfile() {
+        if (refusedByAWebViewWithoutSettingsChannel()) return
+        val account = addHostedAccount("notes-present")
+        val row = identity(account)
+        val store = PendingNotesStore.forIdentity(context, row.type, row.name, row.creationId)
+        val note = "fixture-native-pending"
+        try {
+            assertTrue(store.saveLocal(note, "fixture-notebook", "r1", byteArrayOf(1), isCreate = false)
+                is PendingNotesStore.SaveOutcome.Saved)
+            launch(account).use { page ->
+                loadSettings(page)
+                fun switchToWeb(): JSONObject {
+                    val id = postSettings(page, "beginNotesHandoff", """{"owner":"web"}""")
+                    onView(withText(R.string.web_notes_confirm_web)).inRoot(isDialog()).check(matches(isDisplayed()))
+                    onView(withText(R.string.web_notes_switch_editor)).inRoot(isDialog()).perform(click())
+                    return awaitSettingsReply(page, id)
+                }
+                assertEquals("blocked", switchToWeb().getString("error"))
+                assertEquals(1, store.unsynced().count)
+                store.discard(note)
+                assertFalse(store.unsynced().anything)
+                assertTrue(switchToWeb().getBoolean("ok"))
+                assertTrue(settingsCommand(page, "reviewWebAppData").getBoolean("ok"))
+                val settings = await("native account settings opens") {
+                    onMain {
+                        ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                            .filterIsInstance<AppSettingsActivity>().singleOrNull()
+                    }
+                }
+                try {
+                    onMain {
+                        WebCalendarPrompts.endUse(settings, row, onDelete = {})
+                    }
+                    onView(withText(R.string.web_notes_delete_warning)).inRoot(isDialog()).check(matches(isDisplayed()))
+                    onView(withId(R.id.web_calendar_choice_delete)).inRoot(isDialog()).perform(click())
+                    assertEquals(AccountSettings.Companion.NotesEditor.WEB,
+                        AccountSettings.notesEditor(manager, account, row.creationId))
+                    assertTrue(onMain { WebCalendar.get().records()!!.any {
+                        it.owner == row && it.state == WebCalendarProfileState.DELETE
+                    } })
+                } finally {
+                    onMain { settings.finish() }
+                }
+            }
+        } finally {
+            if (AccountSettings.notesEditor(manager, account, row.creationId) == AccountSettings.Companion.NotesEditor.NATIVE)
+                store.discard(note)
         }
     }
 

@@ -43,6 +43,7 @@ import io.silentsuite.sync.billing.BillingManager
 import io.silentsuite.sync.birthdays.BirthdayMaintenance
 import io.silentsuite.sync.birthdays.BirthdayReconciler
 import io.silentsuite.sync.notes.NotesNetworkPolicy
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.syncadapter.SyncStatusStore
@@ -138,21 +139,23 @@ class AppSettingsActivity : BaseActivity() {
             val appContext = context.applicationContext
             val manager = AccountManager.get(appContext)
             fun current() = ExactAccountRouting.validate(account, creationId, App.accountType, manager) != null
-            if (!current()) return false
-            if (AccountSettings.notesEnabled(manager, account) == enabled) return true
-            if (!AccountSettings.writeNotesEnabled(manager, account, enabled) || !current()) return false
-            notesToggleEffectOverride?.invoke(appContext, account, creationId, enabled) ?: run {
-                if (enabled) {
-                    // The initial run uses the account's Sync now network policy.
-                    val requestId = UUID.randomUUID().toString()
-                    SyncStatusStore(appContext).recordRequested(account, setOf(SyncStatusStore.Service.NOTES),
-                        requestId, System.currentTimeMillis())
-                    NotesSyncCoordinator.request(appContext, account, creationId, NotesSyncPolicy.Trigger.TOGGLE, requestId)
-                } else {
-                    NotesSyncCoordinator.cancel(ExactAccountIdentity(account.type, account.name, creationId))
+            val admission = NativeNotesCustody.acquire(appContext, account, creationId) ?: return false
+            admission.use {
+                if (AccountSettings.notesEnabled(manager, account) == enabled) return true
+                if (!AccountSettings.writeNotesEnabled(manager, account, enabled) || !current()) return false
+                notesToggleEffectOverride?.invoke(appContext, account, creationId, enabled) ?: run {
+                    if (enabled) {
+                        // The initial run uses the account's Sync now network policy.
+                        val requestId = UUID.randomUUID().toString()
+                        SyncStatusStore(appContext).recordRequested(account, setOf(SyncStatusStore.Service.NOTES),
+                            requestId, System.currentTimeMillis())
+                        NotesSyncCoordinator.request(appContext, account, creationId, NotesSyncPolicy.Trigger.TOGGLE, requestId)
+                    } else {
+                        NotesSyncCoordinator.cancel(ExactAccountIdentity(account.type, account.name, creationId))
+                    }
                 }
+                return true
             }
-            return true
         }
 
         internal fun newIntent(context: Context, category: SettingsCategory): Intent =
@@ -589,6 +592,7 @@ class AppSettingsActivity : BaseActivity() {
                     // Revalidate the retained generation immediately before the account-scoped write.
                     val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
                     val creationId = host.selectedCreationId ?: return@setOnPreferenceChangeListener false
+                    if (showNotesWebRefusal(exact, creationId)) return@setOnPreferenceChangeListener false
                     setNativeNotesEnabled(requireContext(), exact, creationId, value as Boolean)
                 }
             }
@@ -774,6 +778,13 @@ class AppSettingsActivity : BaseActivity() {
         }
 
         /** One of the two Notes network settings (design 3.6): never persisted by the preference, always written to the exact account. */
+        private fun showNotesWebRefusal(account: Account, creationId: String): Boolean {
+            if (AccountSettings.notesEditor(AccountManager.get(requireContext()), account, creationId) !=
+                AccountSettings.Companion.NotesEditor.WEB) return false
+            Snackbar.make(requireView(), R.string.notes_uses_web_editor, Snackbar.LENGTH_LONG).show()
+            return true
+        }
+
         private fun notesNetworkPreference(
             key: String,
             account: Account?,
@@ -794,9 +805,14 @@ class AppSettingsActivity : BaseActivity() {
                 val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
                 val chosen = NotesNetworkPolicy.Allowed.values().firstOrNull { it.name == value }
                     ?: return@setOnPreferenceChangeListener false
-                val manager = AccountManager.get(requireContext().applicationContext)
+                val appContext = requireContext().applicationContext
+                val creationId = host.selectedCreationId ?: return@setOnPreferenceChangeListener false
+                if (showNotesWebRefusal(exact, creationId)) return@setOnPreferenceChangeListener false
+                val admission = NativeNotesCustody.acquire(appContext, exact, creationId)
+                    ?: return@setOnPreferenceChangeListener false
+                val manager = AccountManager.get(appContext)
                 // Notes may have been turned off while this choice dialog was open.
-                if (!AccountSettings.notesEnabled(manager, exact) || !write(manager, exact, chosen))
+                if (!admission.use { AccountSettings.notesEnabled(manager, exact) && write(manager, exact, chosen) })
                     return@setOnPreferenceChangeListener false
                 preference.setSummary(summaryOf(chosen))
                 true

@@ -13,6 +13,8 @@ export const BUNDLE_NOTICES = {
 export const THIRD_PARTY_NOTICE = 'THIRD-PARTY-NOTICES.txt'
 
 export const STATIC_JAVASCRIPT = /^\/_next\/static\/.+\.js$/
+export const NOTES_MARKDOWN_WORKER = /^\/_next\/static\/chunks\/note-markdown-probe\.[0-9a-f]+\.js$/
+export const NOTES_MARKDOWN_WORKER_POLICY = "default-src 'none'; script-src 'self'"
 export const NEXT_NOMODULE = /^\/_next\/static\/chunks\/polyfills-[0-9a-f]+\.js$/
 export const WEBPACK_RUNTIME = /^\/_next\/static\/chunks\/webpack-[0-9a-f]+\.js$/
 export const NEXT_GENERATED_MANIFEST = /^\/_next\/static\/android-bundle\/_(build|ssg)Manifest\.js$/
