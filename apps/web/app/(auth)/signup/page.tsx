@@ -1657,7 +1657,9 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     warnOnLeave: !(awaitingEmailProof && emailConfirmedElsewhere),
     step,
     view: awaitingEmailProof ? 'sent' : sendingEmail ? 'sending' : planView,
-    request: awaitingEmailProof ? sentEmailContext?.requestId : null,
+    // A resend that failed or was refused names no request, so a reload shows
+    // recovery instead of claiming a link was sent with a too-short cooldown.
+    request: awaitingEmailProof && !emailProofError ? sentEmailContext?.requestId : null,
     intercept: () => {
       if (operationRef.current || selectionCancellation || paymentSwitch) return true
       if (awaitingEmailProof || sendingEmail || pendingAnnualClaim || clientSecret || cryptoPaymentSession || claimAttemptedRef.current) {

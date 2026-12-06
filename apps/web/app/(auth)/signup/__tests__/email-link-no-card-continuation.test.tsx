@@ -1933,6 +1933,13 @@ describe('email-link seven-day no-card continuation', () => {
         expect(await screen.findByText(/A new verification email could not be confirmed/)).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Resend email in 10:00' })).toBeDisabled()
         expect(sentRequests(fetchMock)).toHaveLength(2)
+        // A reload after the refusal must not claim a link was sent or shorten the wait.
+        await waitFor(() => expect(window.history.state.silentsuiteSignup.request).toBeUndefined())
+        cleanup()
+        render(<SignupPage />)
+        expect(await screen.findByRole('heading', { name: 'Continue your signup safely' })).toBeInTheDocument()
+        expect(screen.queryByRole('region', { name: 'Email verification' })).not.toBeInTheDocument()
+        expect(sentRequests(fetchMock)).toHaveLength(2)
       } finally {
         now.mockRestore()
       }
