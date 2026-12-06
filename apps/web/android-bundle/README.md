@@ -1,6 +1,6 @@
 # Android web bundle
 
-Android packages a static copy of the login, Calendar, Tasks, Contacts and Settings pages
+Android packages a static copy of the login, Calendar, Tasks, Contacts, Notes and Settings pages
 and serves it from a WebView. The experimental screens are off by default for
 each hosted account. The Android code is under
 `android/app/src/main/java/io/silentsuite/sync/ui/webapp/`.
@@ -34,7 +34,8 @@ Release assembly requires a bundle with a matching input stamp. Debug builds
 can omit it and show that these screens are unavailable in that build.
 
 - `manifest.json` lists every URL path the app answers, the stored file, its
-  content type and SHA-256, and for each page its Content-Security-Policy.
+  content type and SHA-256, and the Content-Security-Policy for each page and
+  the Notes Markdown worker entry.
 - `files/` holds the files under their hash. Android's packager drops folders
   whose names start with an underscore, which is where Next.js keeps scripts.
 - `LICENSE-AGPL-3.0.txt` and `OFL.txt` cover the web code and Inter. The
@@ -47,12 +48,15 @@ can omit it and show that these screens are unavailable in that build.
 that variable the hosted and self-hosted builds are unchanged.
 
 - Static export, no server: `app/api/**` route handlers and `middleware.ts`
-  are left out, and the language is always the default (no cookie to read).
+  are left out. A fixed marker in each local HTML document tells the client
+  to use German or Italian when Android uses that language for SilentSuite.
+  Other languages fall back to English.
 - The packaged app routes are `/login/` and the exact paths in
   `app/lib/android-pages.json`. Settings includes Account, Security, Sharing,
   Experimental and Android settings. The Android controls need the native
   channel defined in `app/lib/android-settings-channel.ts`.
 - The Notes tab opens the Experimental Notes row while the editor is unavailable.
+  Opening the bundled Notes page directly shows the existing disabled screen.
   Signup, checkout, admin, file transfer and hosted account deletion are outside
   the bundled settings.
 - One web sign-in covers the bundled pages and defaults to remembering the
@@ -75,6 +79,8 @@ ones by hash) and limits connections to the servers above and the bundle's
 own origin. The app checks a request's first address and refuses addresses
 outside those origins. If one of the servers responds with a redirect, the
 page policy alone decides whether the redirect target is fetched.
+The Notes Markdown worker has its own deny-by-default response policy that
+allows scripts from the bundled origin.
 
 ## Known limits
 

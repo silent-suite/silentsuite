@@ -19,7 +19,7 @@ import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { EmptyState, TasksEmptyState } from '@/app/components/empty-state'
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
 import { useFocusTrap } from '@/app/lib/use-focus-trap'
-import { androidOfflineMessage, isAndroidBundle } from '@/app/lib/android-bundle'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 import { TaskDateInput } from './components/TaskDateInput'
 import type { Task, TaskStatus, Priority } from '@silentsuite/core'
@@ -155,14 +155,7 @@ type TaskGroupKey = 'overdue' | 'today' | 'next7' | 'later' | 'none' | 'closed'
 // Overdue sits above Today so missed work is seen first. Next 7 days is today plus the next six
 // local dates, so its heading holds days 1–6 (day 0 is Today). Closed tasks keep their own
 // heading at the end so they stay reachable without counting as due.
-const TASK_GROUPS: { key: TaskGroupKey; label: string }[] = [
-  { key: 'overdue', label: 'Overdue' },
-  { key: 'today', label: 'Today' },
-  { key: 'next7', label: 'Next 7 days' },
-  { key: 'later', label: 'Later' },
-  { key: 'none', label: 'No date' },
-  { key: 'closed', label: 'Completed or cancelled' },
-]
+const TASK_GROUPS: readonly TaskGroupKey[] = ['overdue', 'today', 'next7', 'later', 'none', 'closed']
 
 function taskGroupKey(task: Task, now: Date): TaskGroupKey {
   if (isClosedTask(task)) return 'closed'
@@ -183,9 +176,9 @@ function groupTasksByDue(tasks: Task[], now: Date) {
     if (group) group.push(task)
     else byKey.set(key, [task])
   }
-  return TASK_GROUPS.flatMap(({ key, label }) => {
+  return TASK_GROUPS.flatMap(key => {
     const groupTasks = byKey.get(key)
-    return groupTasks ? [{ key, label, tasks: groupTasks }] : []
+    return groupTasks ? [{ key, tasks: groupTasks }] : []
   })
 }
 
@@ -382,6 +375,7 @@ function QuickDueControl({
 }
 
 function TaskQuickAdd() {
+  const t = useTranslations('TasksWorkspace')
   const [title, setTitle] = useState('')
   // Optional due date ('' none, ISO day, or null while a typed date is invalid); kept with the title on failure.
   const [dueDate, setDueDate] = useState<string | null>('')
@@ -437,8 +431,8 @@ function TaskQuickAdd() {
           type="text"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          placeholder={canWrite ? 'Add a task...' : listsLoading ? 'Loading…' : 'Read-only mode'}
-          aria-label="Add a task"
+          placeholder={canWrite ? t('addTaskPlaceholder') : listsLoading ? t('loading') : t('readOnly')}
+          aria-label={t('addTask')}
           disabled={!canWrite}
           readOnly={pending}
           className={`flex-1 max-md:min-w-0 max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent ${!canWrite ? 'opacity-50 cursor-not-allowed' : ''}`}
@@ -1276,6 +1270,9 @@ function TaskSkeleton() {
 
 export default function TasksPage() {
   const t = useTranslations('Collections')
+  const android = useTranslations('AndroidSettings')
+  const navigation = useTranslations('Navigation')
+  const taskText = useTranslations('TasksWorkspace')
   const canWriteAccount = useAuthStore((s) => s.canWrite())
   // A new task needs a list the account may write to.
   const hasWritableList = useTaskListStore((s) => s.lists.some(canWriteCollection))
@@ -1322,14 +1319,14 @@ export default function TasksPage() {
       {!isOnline && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-400">
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
-          {isAndroidBundle ? androidOfflineMessage : 'You are offline. Changes will sync when reconnected.'}
+          {isAndroidBundle ? android('offline') : 'You are offline. Changes will sync when reconnected.'}
         </div>
       )}
 
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <h2 className="text-lg font-semibold text-[rgb(var(--foreground))]">Tasks</h2>
+          <h2 className="text-lg font-semibold text-[rgb(var(--foreground))]">{navigation('tasks')}</h2>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -1346,7 +1343,7 @@ export default function TasksPage() {
             title={listsLoading ? undefined : !canWriteAccount ? 'Subscription required' : !hasWritableList ? 'This task list is read-only' : undefined}
           >
             <Plus className="h-4 w-4" />
-            New task
+            {taskText('newTask')}
           </button>
         </div>
       </div>
@@ -1359,8 +1356,8 @@ export default function TasksPage() {
           type="search"
           value={taskQuery}
           onChange={(e) => setTaskQuery(e.target.value)}
-          aria-label="Search tasks"
-          placeholder="Search tasks"
+          aria-label={taskText('search')}
+          placeholder={taskText('search')}
           className="w-full rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:outline-none focus:ring-2 focus:ring-emerald-500"
         />
       )}
@@ -1378,7 +1375,7 @@ export default function TasksPage() {
       ) : isEmpty ? (
         <TasksEmptyState />
       ) : taskQuery.trim() && sortedTasks.length === 0 ? (
-        <p>No tasks match your search</p>
+        <p>{taskText('noMatches')}</p>
       ) : (
         <PullToRefresh>
           {/* Headings and rows are keyed siblings of one parent, not nested per heading, so a row
@@ -1390,7 +1387,7 @@ export default function TasksPage() {
                 key={`heading-${group.key}`}
                 className={`px-1 pb-0.5 text-xs font-medium text-[rgb(var(--muted))] ${index > 0 ? 'pt-3' : ''}`}
               >
-                {group.label} · {group.tasks.length}
+                {taskText(`groups.${group.key}`)} · {group.tasks.length}
               </h3>,
               ...group.tasks.map((task) => (
                 <TaskItem key={task.id} task={task} onEdit={setEditTask} now={now} />

@@ -14,9 +14,11 @@ TEST_CLASS = "io.silentsuite.sync.AppUpgradeProcessBoundaryRuntimeTest"
 # The seed runs before the permissions are revoked and the in-place reinstall; the revoked step in the
 # first process after it; the check after the permissions are granted again.
 EXPECTED_STEPS = (
+    ("tester-seed", "seedsAnIndependentWebNotesTesterProfileBeforeReinstall"),
     ("seed", "seedsAnOldAppVersionAndAnAccountBeforeTheUpgrade"),
     ("revoked", "withoutCalendarAndContactsPermissionsTheAppStartsAndKeepsTheOldVersion"),
     ("check", "afterTheGrantTheUpgradeMigrationCompletesInAFreshProcess"),
+    ("tester-check", "theTesterProfileKeepsWebNotesCustodyDuringAReinstallWithoutTheBundle"),
 )
 INSTALL_FILES = ("upgrade-before.txt", "upgrade-install.txt", "upgrade-after.txt")
 INSTALL_EXIT = "upgrade-install.exit"

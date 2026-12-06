@@ -73,7 +73,11 @@ it('makes no passive request while disabled, then lists and revokes an existing 
     ? new Response(null, { status: 204 }) : Response.json({ grants: [grant] }))
   vi.stubGlobal('fetch', send)
   renderSettings()
-  expect(screen.getByRole('switch', { name: toggleName })).not.toBeChecked()
+  const toggle = screen.getByRole('switch', { name: toggleName })
+  expect(toggle).not.toBeChecked()
+  expect(toggle).toHaveAccessibleDescription(expect.stringContaining(
+    'Share a calendar with a CalDAV app or booking service. Shared calendars are not end-to-end encrypted.',
+  ))
   expect(screen.queryByRole('heading', { name: 'Create a share' })).not.toBeInTheDocument()
   expect(send).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
@@ -106,6 +110,18 @@ it('uses only verified owned calendars, requires consent, then discards credenti
   expect(screen.queryByRole('option', { name: 'birthdays' })).not.toBeInTheDocument()
   expect(screen.queryByRole('option', { name: 'replica' })).not.toBeInTheDocument()
   expect(send.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  expect(screen.getByRole('note')).toHaveTextContent(
+    'This calendar will no longer be end-to-end encrypted. SilentSuite keeps a readable copy on its servers so the other app can reach it. The recipient can see every event detail and can add, change or delete events. Revoking access stops future access, but copies the recipient already downloaded stay with them.',
+  )
+  const access = screen.getByLabelText('Access', { exact: true })
+  fireEvent.change(access, { target: { value: 'scheduler' } })
+  const schedulingWarning = screen.getByRole('note')
+  expect(schedulingWarning).toHaveTextContent(
+    'Your busy times will no longer be end-to-end encrypted. SilentSuite keeps your busy times and the bookings people make in readable form on its servers. Busy times can reveal your schedule.',
+  )
+  const schedulingHint = screen.getByText('Use Busy to check availability and Bookings as the destination.')
+  expect(schedulingWarning.nextElementSibling).toBe(schedulingHint)
+  fireEvent.change(access, { target: { value: 'full' } })
   fireEvent.change(screen.getByLabelText('Calendar', { exact: true }), { target: { value: personal.getAttribute('value') } })
   fireEvent.change(screen.getByLabelText('Recipient label'), { target: { value: 'Synthetic recipient' } })
   fireEvent.change(screen.getByLabelText('Timezone for events without a timezone'), { target: { value: 'UTC' } })

@@ -38,10 +38,13 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.app.LocaleManagerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.lifecycle.lifecycleScope
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.BuildConfig
@@ -56,6 +59,7 @@ import io.silentsuite.sync.ui.setup.PostLoginSetupState
 import io.silentsuite.sync.utils.NotificationUtils
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.io.SequenceInputStream
 
 /**
  * Shows the web app's login and calendar pages from files packaged into the app.
@@ -117,6 +121,10 @@ class WebAppActivity : BaseActivity() {
         }
         val profile = calendar.enabledProfile(row, bundle) ?: return if (isHome)
             openNativeDashboard(row, leaveWeb = true) else finish()
+        if (isInternalEntry && !calendar.claimView(profile.name, this)) {
+            finish()
+            return
+        }
         boundRow = row
         boundProfile = profile.name
         // Saved history belongs to this profile and to the exact row that saved it.
@@ -217,7 +225,7 @@ class WebAppActivity : BaseActivity() {
             if (isInternalEntry && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 WebSettingsChannel(view, bundle, row, currentRow = {
                     resultIsStillBound(view, bundle, row, profile)
-                }, actions = WebSettingsActions(this)).also { it.register() }
+                }, actions = WebSettingsActions(this, profile)).also { it.register(lifecycleScope) }
             } else null
         } catch (_: RuntimeException) {
             view.destroy()
@@ -228,6 +236,17 @@ class WebAppActivity : BaseActivity() {
             return unsupportedWebView(row)
         }
         settingsChannel = channel
+        // Read the preferred language before Android falls back to matching native resources.
+        val preferredLanguage = AppCompatDelegate.getApplicationLocales()[0]
+            ?: LocaleManagerCompat.getSystemLocales(this)[0]
+        val webLanguage = when (preferredLanguage?.language) {
+            "de" -> "de"
+            "it" -> "it"
+            else -> "en"
+        }
+
+        // A comment preserves the exported HTML and its CSP script hashes.
+        val languageMarker = "<!--android-web-language:$webLanguage-->".toByteArray()
 
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -237,12 +256,18 @@ class WebAppActivity : BaseActivity() {
                     requestObserverForTesting?.invoke(request.url, decision == WebAppRequestPolicy.Request.Network)
                 return when (decision) {
                     is WebAppRequestPolicy.Request.Bundled -> bundled(bundle, decision.path, 200, "OK") { stream ->
-                        if (channel != null && load != null && !request.isRedirect &&
-                            bundle.file(decision.path)?.contentType == "text/html")
+                        if (!request.isForMainFrame || request.isRedirect ||
+                            bundle.file(decision.path)?.contentType != "text/html") return@bundled stream
+                        val document = if (channel != null && load != null)
                             channel.markAssetResponse(load, decision.path, stream)
                         else stream
+                        SequenceInputStream(ByteArrayInputStream(languageMarker), document)
                     }
-                    WebAppRequestPolicy.Request.NotFound -> bundled(bundle, bundle.notFoundPath, 404, "Not Found")
+                    WebAppRequestPolicy.Request.NotFound -> bundled(bundle, bundle.notFoundPath, 404, "Not Found") { stream ->
+                        if (request.isForMainFrame)
+                            SequenceInputStream(ByteArrayInputStream(languageMarker), stream)
+                        else stream
+                    }
                     WebAppRequestPolicy.Request.MethodNotAllowed -> empty(405, "Method Not Allowed")
                     WebAppRequestPolicy.Request.Network -> null
                     WebAppRequestPolicy.Request.Blocked -> blocked()
@@ -265,6 +290,10 @@ class WebAppActivity : BaseActivity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 channel?.navigationStarted()
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                channel?.locationChanged(url)
             }
 
             override fun onPageCommitVisible(view: WebView, url: String) {
@@ -313,7 +342,7 @@ class WebAppActivity : BaseActivity() {
         }
         setContentView(container)
         webView = view
-        WebCalendar.get().attachView(profile, this)
+        if (!isInternalEntry) WebCalendar.get().attachView(profile, this)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -374,11 +403,11 @@ class WebAppActivity : BaseActivity() {
     }
 
     private fun destroyWebView() {
+        boundProfile?.let { WebCalendar.get().detachView(it, this) }
         val view = webView ?: return
         webView = null
         settingsChannel?.close()
         settingsChannel = null
-        boundProfile?.let { WebCalendar.get().detachView(it, this) }
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
     }
@@ -392,6 +421,11 @@ class WebAppActivity : BaseActivity() {
         startActivity(AccountActivity.newIntent(this, Account(row.name, row.type), row.creationId))
         if (leaveWeb) closeProfile()
     }
+
+    internal fun hasBundledNotes(): Boolean =
+        WebCalendar.get().bundle()?.file("/notes/")?.contentType == "text/html"
+
+    internal fun isInternalView() = isInternalEntry && !isFinishing && !isDestroyed
 
     internal fun matchesBoundRow(row: ExactAccountIdentity) =
         boundRow == row && webView != null && !isFinishing && !isDestroyed &&
