@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { EmailVerificationBanner } from '../EmailVerificationBanner'
 
 let mockUser: { id: string; email: string; planId: string; emailVerified?: boolean } | null = null
@@ -32,7 +33,7 @@ describe('EmailVerificationBanner', () => {
   })
 
   it('renders persistent unverified copy and both recovery actions', () => {
-    render(<EmailVerificationBanner />)
+    renderWithIntl(<EmailVerificationBanner />)
 
     expect(screen.getByText('Please verify your email so you can receive account and billing messages.')).toBeInTheDocument()
     expect(screen.getByText('Resend email')).toBeInTheDocument()
@@ -40,7 +41,7 @@ describe('EmailVerificationBanner', () => {
   })
 
   it('uses contrasting light and dark colours for the icon and recovery actions', () => {
-    render(<EmailVerificationBanner />)
+    renderWithIntl(<EmailVerificationBanner />)
 
     expect(screen.getByTestId('mail-warning-icon')).toHaveClass(
       'text-amber-700',
@@ -58,7 +59,7 @@ describe('EmailVerificationBanner', () => {
   })
 
   it('opens a change email form with confirmation and careful contact-email copy', () => {
-    render(<EmailVerificationBanner />)
+    renderWithIntl(<EmailVerificationBanner />)
 
     fireEvent.click(screen.getByText('Change email'))
 
@@ -78,7 +79,7 @@ describe('EmailVerificationBanner', () => {
       ok: true,
       json: async () => ({ email: 'correct@gmail.com', emailVerified: false }),
     } as Response)
-    render(<EmailVerificationBanner />)
+    renderWithIntl(<EmailVerificationBanner />)
 
     fireEvent.click(screen.getByText('Change email'))
     fireEvent.change(screen.getByLabelText('New email'), { target: { value: ' Correct@GMail.com ' } })
@@ -103,7 +104,7 @@ describe('EmailVerificationBanner', () => {
       ok: true,
       json: async () => ({ email: 'correct@gmail.com', emailVerified: false, sent: false }),
     } as Response)
-    render(<EmailVerificationBanner />)
+    renderWithIntl(<EmailVerificationBanner />)
 
     fireEvent.click(screen.getByText('Change email'))
     fireEvent.change(screen.getByLabelText('New email'), { target: { value: 'correct@gmail.com' } })
@@ -114,7 +115,7 @@ describe('EmailVerificationBanner', () => {
   })
 
   it('blocks mismatched changed-email confirmation before calling billing', () => {
-    render(<EmailVerificationBanner />)
+    renderWithIntl(<EmailVerificationBanner />)
 
     fireEvent.click(screen.getByText('Change email'))
     fireEvent.change(screen.getByLabelText('New email'), { target: { value: 'one@example.com' } })

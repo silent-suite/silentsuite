@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MoreHorizontal, Palette, Pencil, Star, Trash2 } from 'lucide-react'
+import { useTranslations } from 'next-intl'
 
 interface CollectionListItemProps {
   name: string
@@ -12,6 +13,11 @@ interface CollectionListItemProps {
   /** False on a shared collection this user does not administer: only an admin may delete it. */
   isAdmin?: boolean
   itemLabel: string
+  /**
+   * Selects the translated "can't delete" hints, which need the collection's own grammar
+   * (German gender, for example). Without it the hints insert `itemLabel` into a generic sentence.
+   */
+  kind?: 'calendar' | 'tasks' | 'contacts' | 'notes'
   defaultLabel: string
   deleteLabel: string
   /** Number of items in the collection, shown after the name; omitted while unknown. */
@@ -33,6 +39,7 @@ export function CollectionListItem({
   canDelete: canDeleteList,
   isAdmin = true,
   itemLabel,
+  kind,
   defaultLabel,
   deleteLabel,
   count,
@@ -43,6 +50,7 @@ export function CollectionListItem({
   onColorChange,
   onDelete,
 }: CollectionListItemProps) {
+  const t = useTranslations('SharedCollections')
   const canDelete = canDeleteList && isAdmin
   const [menuOpen, setMenuOpen] = useState(false)
   const [isRenaming, setIsRenaming] = useState(false)
@@ -139,7 +147,7 @@ export function CollectionListItem({
         type="button"
         onClick={onToggleVisibility}
         className="flex h-5 w-5 shrink-0 items-center justify-center rounded max-md:min-h-[44px] max-md:min-w-[44px] focus:outline-none focus:ring-2 focus:ring-emerald-500"
-        aria-label={`${visible ? 'Hide' : 'Show'} ${name}`}
+        aria-label={visible ? t('hide', { name }) : t('show', { name })}
       >
         <span
           className="h-3 w-3 rounded-sm"
@@ -162,7 +170,7 @@ export function CollectionListItem({
               if (event.key === 'Enter') finishRename()
               if (event.key === 'Escape') cancelRename()
             }}
-            aria-label={`Rename ${name}`}
+            aria-label={t('renameNamed', { name })}
             className="w-full bg-transparent text-xs text-[rgb(var(--foreground))] outline-none"
           />
         ) : (
@@ -202,7 +210,7 @@ export function CollectionListItem({
           className="rounded p-0.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-emerald-500"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          aria-label={`Open ${name} actions`}
+          aria-label={t('openActions', { name })}
         >
           <MoreHorizontal className="h-3.5 w-3.5" />
         </button>
@@ -222,7 +230,7 @@ export function CollectionListItem({
             className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none"
           >
             <Pencil className="h-3.5 w-3.5 text-[rgb(var(--muted))]" />
-            Rename
+            {t('rename')}
           </button>
           <button
             type="button"
@@ -236,7 +244,7 @@ export function CollectionListItem({
             className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none disabled:cursor-default disabled:text-[rgb(var(--muted))]"
           >
             <Star className={`h-3.5 w-3.5 ${isDefault ? 'fill-current text-amber-500' : 'text-[rgb(var(--muted))]'}`} />
-            {isDefault ? defaultLabel : 'Set as default'}
+            {isDefault ? defaultLabel : t('setDefault')}
           </button>
           <button
             type="button"
@@ -245,7 +253,7 @@ export function CollectionListItem({
             className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none"
           >
             <Palette className="h-3.5 w-3.5 text-[rgb(var(--muted))]" />
-            Change color
+            {t('changeColor')}
           </button>
           <input
             ref={colorInputRef}
@@ -257,7 +265,7 @@ export function CollectionListItem({
               menuButtonRef.current?.focus()
             }}
             className="sr-only"
-            aria-label={`Change ${name} color`}
+            aria-label={t('changeColorNamed', { name })}
           />
           <button
             type="button"
@@ -276,7 +284,9 @@ export function CollectionListItem({
           </button>
           {!canDelete && (
             <p className="px-3 pt-0.5 text-[10px] text-[rgb(var(--muted))]">
-              {isAdmin ? `Create another ${itemLabel} before deleting.` : `Only an admin of this shared ${itemLabel} can delete it.`}
+              {isAdmin
+                ? t('createAnotherBeforeDeleting', { kind: kind ?? 'other', type: itemLabel })
+                : t('adminOnlyDelete', { kind: kind ?? 'other', type: itemLabel })}
             </p>
           )}
         </div>

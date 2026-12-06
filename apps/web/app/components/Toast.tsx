@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
+import { useTranslations } from 'next-intl'
 import { AlertCircle, AlertTriangle, CheckCircle, X } from 'lucide-react'
 import { useToastStore, type ToastMessage } from '@/app/stores/use-toast-store'
 
@@ -25,7 +26,21 @@ const iconStyles: Record<ToastMessage['variant'], string> = {
   success: 'text-success-300',
 }
 
+// Stores outside React raise these toasts with their English text, which tests and callers
+// match on. They are translated here, where they are shown; any other message passes through.
+const STORE_MESSAGE_KEYS: Record<string, string> = {
+  'Failed to save task. Please try again.': 'taskSaveFailed',
+  'Failed to delete task. Please try again.': 'taskDeleteFailed',
+  'Connect to the internet to change Favorites.': 'favoritesOffline',
+  'Failed to update favorite. Please try again.': 'favoriteUpdateFailed',
+  'Failed to save contact. Please try again.': 'contactSaveFailed',
+  'Failed to delete contact. Please try again.': 'contactDeleteFailed',
+  'Sync failed. Check your connection.': 'syncFailedCheckConnection',
+  'Sync failed. Retrying...': 'syncFailedRetrying',
+}
+
 function ToastItem({ toast }: { toast: ToastMessage }) {
+  const t = useTranslations('SharedToasts')
   const removeToast = useToastStore((s) => s.removeToast)
   const [fadeOut, setFadeOut] = useState(false)
 
@@ -52,11 +67,11 @@ function ToastItem({ toast }: { toast: ToastMessage }) {
       aria-live={toast.variant === 'error' ? 'assertive' : 'polite'}
     >
       <Icon className={`h-4 w-4 shrink-0 ${iconStyles[toast.variant]}`} />
-      <span className="flex-1">{toast.message}</span>
+      <span className="flex-1">{STORE_MESSAGE_KEYS[toast.message] ? t(STORE_MESSAGE_KEYS[toast.message]) : toast.message}</span>
       <button
         onClick={dismiss}
         className="shrink-0 rounded p-0.5 transition-colors hover:bg-white/10"
-        aria-label="Dismiss"
+        aria-label={t('dismiss')}
       >
         <X className="h-3.5 w-3.5" />
       </button>
