@@ -30,6 +30,7 @@ function diagnosticsInput(overrides: Partial<DiagnosticsInput> = {}): Diagnostic
     userAgent: FIREFOX_LINUX_UA,
     customServer: false,
     isOnline: true,
+    initialized: true,
     syncStatus: 'synced',
     syncError: null,
     lastSyncedAt: new Date(NOW - 5 * 60 * 1000),
@@ -169,7 +170,13 @@ describe('buildWebDiagnostics', () => {
 
   it('reports offline when the browser is offline and buckets the last success', () => {
     expect(buildWebDiagnostics(diagnosticsInput({ isOnline: false, syncStatus: 'synced' })).sync_status).toBe('offline')
-    expect(lastSuccessBucket(null, NOW)).toBe('never')
+    // Before this tab has loaded the account, the store still holds its default "synced".
+    const loading = buildWebDiagnostics(diagnosticsInput({ initialized: false, syncStatus: 'synced', lastSyncedAt: null,
+      domainLoadState: { calendar: 'unknown', contacts: 'unknown', tasks: 'unknown', notes: 'unknown' } }))
+    expect([loading.sync_status, loading.last_success]).toEqual(['unknown', 'unknown'])
+    expect(buildWebDiagnostics(diagnosticsInput({ initialized: false, isOnline: false })).sync_status).toBe('offline')
+    // The web app keeps the last success in memory only, so a missing one is unknown, not "never".
+    expect(lastSuccessBucket(null, NOW)).toBe('unknown')
     expect(lastSuccessBucket(new Date(NOW - 2 * 3600_000), NOW)).toBe('under_1d')
     expect(lastSuccessBucket(new Date(NOW - 3 * 86400_000), NOW)).toBe('under_7d')
     expect(lastSuccessBucket(new Date(NOW - 30 * 86400_000), NOW)).toBe('over_7d')

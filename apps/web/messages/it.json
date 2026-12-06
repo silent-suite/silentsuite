@@ -263,6 +263,7 @@
     "includeDiagnostics": "Includi informazioni diagnostiche",
     "previewLabel": "Informazioni diagnostiche che verranno inviate",
     "previewHint": "Questo è esattamente ciò che verrà inviato con la segnalazione. Non contiene dati dell'account, indirizzi del server né contenuti.",
+    "previewLoading": "Caricamento dei dati in corso. L’anteprima si aggiorna al termine del caricamento.",
     "disclosure": "La segnalazione viene inviata tramite Cloudflare e recapitata via email (tramite Resend) alla casella di supporto di SilentSuite. Non è cifrata end-to-end e non è collegata al tuo account. La conserviamo finché serve per gestire la segnalazione; per farla eliminare scrivi a {email}.",
     "privacyLink": "Informativa sulla privacy",
     "send": "Invia",

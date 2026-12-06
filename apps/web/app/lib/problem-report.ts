@@ -146,8 +146,12 @@ export function platformLabel(userAgent: string | undefined): string {
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
 
+/**
+ * The web app keeps the last successful sync in memory only, so a missing value means "not in this tab",
+ * never "never".
+ */
 export function lastSuccessBucket(lastSyncedAt: Date | null | undefined, nowMs: number): LastSuccessBucket {
-  if (lastSyncedAt == null) return 'never'
+  if (lastSyncedAt == null) return 'unknown'
   const at = lastSyncedAt instanceof Date ? lastSyncedAt.getTime() : NaN
   if (!Number.isFinite(at)) return 'unknown'
   const age = nowMs - at
@@ -173,6 +177,8 @@ export interface DiagnosticsInput {
   userAgent: string | undefined
   customServer: boolean
   isOnline: boolean
+  /** False until this tab has finished loading the account; the sync status is only a default before that. */
+  initialized: boolean
   syncStatus: unknown
   syncError: unknown
   lastSyncedAt: Date | null | undefined
@@ -205,7 +211,7 @@ export function buildWebDiagnostics(input: DiagnosticsInput): WebDiagnostics {
     app_version: appVersion,
     platform: platformLabel(input.userAgent),
     server: input.customServer ? 'custom' : 'hosted',
-    sync_status: input.isOnline ? lookup(SYNC_STATUS_BUCKETS, input.syncStatus) ?? 'unknown' : 'offline',
+    sync_status: !input.isOnline ? 'offline' : input.initialized ? lookup(SYNC_STATUS_BUCKETS, input.syncStatus) ?? 'unknown' : 'unknown',
     last_success: lastSuccessBucket(input.lastSyncedAt, input.nowMs),
     error_codes: codes,
     fields: {

@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
     lastSyncedAt: null as Date | null,
   },
   etebase: {
+    isInitialized: true,
     domainLoadState: { calendar: 'loaded', contacts: 'loaded', tasks: 'loaded', notes: 'unknown' } as Record<string, string>,
   },
 }))
@@ -66,6 +67,8 @@ describe('Report a problem page', () => {
     window.history.replaceState(null, '', '/settings/report')
     state.sync.error = null
     state.sync.syncStatus = 'synced'
+    state.etebase.isInitialized = true
+    state.etebase.domainLoadState = { calendar: 'loaded', contacts: 'loaded', tasks: 'loaded', notes: 'unknown' }
     localStorage.clear()
     sessionStorage.clear()
     relayResponse = () => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 201 }))
@@ -152,6 +155,28 @@ describe('Report a problem page', () => {
     expect(formatDiagnostics(body.diagnostics)).toBe(shown)
     expect(body.diagnostics.error_codes).toEqual([])
     expect(body.contact_email).toBe('me@example.com')
+  })
+
+  it('shows unknown values while the tab is loading and takes the snapshot again once it has loaded', async () => {
+    state.etebase.isInitialized = false
+    state.etebase.domainLoadState = { calendar: 'unknown', contacts: 'unknown', tasks: 'unknown', notes: 'unknown' }
+    const view = renderWithIntl(<ReportProblemPage />)
+    const loading = JSON.parse(await previewText())
+    expect([loading.sync_status, loading.last_success, loading.fields.domain_calendar]).toEqual(['unknown', 'unknown', 'unknown'])
+    expect(screen.getByText('Still loading your data. This preview updates when loading finishes.')).toBeInTheDocument()
+
+    state.etebase.isInitialized = true
+    state.etebase.domainLoadState = { calendar: 'failed', contacts: 'loaded', tasks: 'loaded', notes: 'unknown' }
+    view.rerender(<ReportProblemPage />)
+    await waitFor(() => expect(JSON.parse(screen.getByTestId('report-diagnostics-preview').textContent!).sync_status).toBe('synced'))
+    expect(screen.queryByText('Still loading your data. This preview updates when loading finishes.')).toBeNull()
+    const shown = screen.getByTestId('report-diagnostics-preview').textContent!
+    expect(JSON.parse(shown).error_codes).toEqual(['calendar_load_failed'])
+
+    fillForm()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Thanks, your report was sent.')).toBeInTheDocument()
+    expect(formatDiagnostics(JSON.parse(relayCalls()[0]![1]!.body as string).diagnostics)).toBe(shown)
   })
 
   it('shows the unknown-outcome message after a timeout and makes exactly one request', async () => {

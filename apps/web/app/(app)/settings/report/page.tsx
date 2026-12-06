@@ -45,6 +45,7 @@ function collectDiagnostics(): WebDiagnostics {
     userAgent: typeof navigator === 'undefined' ? undefined : navigator.userAgent,
     customServer: storedServerIsCustom(),
     isOnline: sync.isOnline,
+    initialized: useEtebaseStore.getState().isInitialized,
     syncStatus: sync.syncStatus,
     syncError: sync.error,
     lastSyncedAt: sync.lastSyncedAt,
@@ -83,11 +84,16 @@ export default function ReportProblemPage() {
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const sendStarted = useRef(false)
   const clearRevision = useRef(0)
+  const snapshotBeforeLoad = useRef(false)
+  const takeSnapshot = () => {
+    snapshotBeforeLoad.current = !useEtebaseStore.getState().isInitialized
+    return collectDiagnostics()
+  }
 
   // Built from local state only (no network). Frozen when the preview is shown; Send uses it unchanged.
   // Collected after mount because the stores and storage exist only in the browser.
   useEffect(() => {
-    setDiagnostics(collectDiagnostics())
+    setDiagnostics(takeSnapshot())
     const reason = new URLSearchParams(window.location.search).get('reason')
     if (reason === 'sync' || reason === 'domain') {
       guided.current = true
@@ -173,9 +179,17 @@ export default function ReportProblemPage() {
     }
   }
 
+  // A snapshot taken while this tab was still loading holds only defaults. Take it again once, when
+  // loading finishes; the preview still shows exactly what Send, Email and Copy use.
+  useEffect(() => {
+    if (!initialized || !snapshotBeforeLoad.current || sendState !== 'editing') return
+    setDiagnostics(current => current ? takeSnapshot() : current)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialized])
+
   const setInclude = (on: boolean) => {
     setIncludeDiagnostics(on)
-    setDiagnostics(on ? collectDiagnostics() : null)
+    setDiagnostics(on ? takeSnapshot() : null)
   }
 
   const syncContext = useMemo<WebSyncContext | undefined>(() => {
@@ -389,6 +403,7 @@ export default function ReportProblemPage() {
           {includeDiagnostics && diagnostics && (
             <div className="space-y-1">
               <p className="text-xs text-[rgb(var(--muted))]">{t('previewHint')}</p>
+              {!initialized && <p className="text-xs text-[rgb(var(--muted))]">{t('previewLoading')}</p>}
               <pre
                 aria-label={t('previewLabel')}
                 data-testid="report-diagnostics-preview"
