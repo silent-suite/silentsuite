@@ -1,1 +1,0 @@
-importScripts('./note-probe-dependency.js'); self.postMessage(self.fixtureChunk)

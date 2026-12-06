@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import io.silentsuite.sync.AccountSettings
+import io.silentsuite.sync.AccountSettings.Companion.NotesEditor
 import io.silentsuite.sync.App
 import io.silentsuite.sync.ui.ExactAccountIdentity
 import org.json.JSONObject
@@ -81,6 +82,7 @@ class WebCalendarProcessBoundaryRuntimeTest {
                     val cookies = checkNotNull(store.getProfile(keepName)).cookieManager
                     assertTrue(cookies.getCookie(ORIGIN).orEmpty().contains("process-boundary=kept"))
                     cookies.flush()
+                    assertTrue(AccountSettings.writeNotesEditor(manager, kept.account(), kept.creationId, keepName, NotesEditor.WEB))
                     val toKeep = checkNotNull(calendar.beginChoice(kept))
                     assertEquals(toKeep.profile.name, keepName)
                     assertEquals(WebCalendarProfileState.ASKING_ACTIVE, calendar.enabledProfile(kept)?.state)
@@ -153,6 +155,8 @@ class WebCalendarProcessBoundaryRuntimeTest {
                         val profile = checkNotNull(calendar.ownProfile(kept))
                         assertEquals(keepName, profile.name)
                         assertEquals(WebCalendarProfileState.KEPT, profile.state)
+                        assertTrue(calendar.notesLossWarning(profile))
+                        assertEquals(NotesEditor.WEB, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
                         assertNull(calendar.enabledProfile(kept))
                         assertTrue(calendar.recover(profile.offer(), kept))
                         assertEquals(keepName, calendar.enabledProfile(kept)?.name)
@@ -165,32 +169,58 @@ class WebCalendarProcessBoundaryRuntimeTest {
                     awaitPersistedProfileNames(setOf(keepName), absent = setOf(deleteName))
             }
             check(fixture.edit().putString("sweepEpoch", App.processEpoch).commit())
-        } finally {
+        } catch (failure: Throwable) {
             if (calendar.current(kept)) manager.removeAccountExplicitly(kept.account())
+            throw failure
+        } finally {
             if (calendar.current(removed)) manager.removeAccountExplicitly(removed.account())
         }
     }
 
     @Test fun laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord() {
+        val writer = checkNotNull(fixture.getString("epoch", null))
+        val sweeper = checkNotNull(fixture.getString("sweepEpoch", null))
+        assertEquals("The confirmation is the first startup after the sweep",
+            listOf(writer, sweeper, App.processEpoch), startupProbe.readLines())
+        assertTrue(App.processEpoch != sweeper && App.processEpoch != writer)
+        val kept = row("kept", checkNotNull(fixture.getString("nonce", null)).toLong())
+        val deleteName = fixture.getString("deleteProfile", null)
+        val keepName = fixture.getString("keepProfile", null)
+        main {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                checkNotNull(deleteName)
+                assertFalse("The confirmed profile is absent after a later startup",
+                    deleteName in ProfileStore.getInstance().allProfileNames)
+                assertFalse("This startup cleared the deletion record",
+                    calendar.records()!!.any { it.name == deleteName })
+                assertEquals(NotesEditor.WEB, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
+                assertEquals(WebCalendarProfileState.DELETE, calendar.records()!!.single { it.name == keepName }.state)
+            } else {
+                assertNull(deleteName)
+                assertNull(keepName)
+            }
+        }
+        if (keepName != null) awaitPersistedProfileNames(emptySet(), absent = setOf(keepName))
+        check(fixture.edit().putString("confirmEpoch", App.processEpoch).commit())
+    }
+
+    @Test fun confirmedDeletionOfTheNotesProfileRestoresNativeCustodyOnItsExactRow() {
+        val kept = row("kept", checkNotNull(fixture.getString("nonce", null)).toLong())
         try {
-            val writer = checkNotNull(fixture.getString("epoch", null))
-            val sweeper = checkNotNull(fixture.getString("sweepEpoch", null))
-            assertEquals("The confirmation is the first startup after the sweep",
-                listOf(writer, sweeper, App.processEpoch), startupProbe.readLines())
-            assertTrue(App.processEpoch != sweeper && App.processEpoch != writer)
-            val deleteName = fixture.getString("deleteProfile", null)
-            main {
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    checkNotNull(deleteName)
-                    assertFalse("The confirmed profile is absent after a later startup",
-                        deleteName in ProfileStore.getInstance().allProfileNames)
-                    assertFalse("This startup cleared the deletion record",
-                        calendar.records()!!.any { it.name == deleteName })
-                } else {
-                    assertNull(deleteName)
+            val previous = checkNotNull(fixture.getString("confirmEpoch", null))
+            assertEquals(listOf(previous, App.processEpoch), startupProbe.readLines().takeLast(2))
+            assertFalse(previous == App.processEpoch)
+            assertTrue(calendar.current(kept))
+            val keepName = fixture.getString("keepProfile", null)
+            if (keepName != null) {
+                main {
+                    assertFalse(keepName in ProfileStore.getInstance().allProfileNames)
+                    assertFalse(calendar.records()!!.any { it.name == keepName })
                 }
             }
+            assertEquals(NotesEditor.NATIVE, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
         } finally {
+            if (calendar.current(kept)) assertTrue(manager.removeAccountExplicitly(kept.account()))
             check(startupProbe.delete())
             check(fixture.edit().clear().commit())
         }

@@ -16,9 +16,9 @@
       "contentSecurityPolicy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-8R2OruAU0dzq3+qPHHU0vyG2N9jKl2+Jhcyjrmj8FGY='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: https://server.silentsuite.io wss://server.silentsuite.io https://api.silentsuite.io; worker-src 'self' blob:; manifest-src 'self'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
     },
     "/_next/static/chunks/note-markdown-probe.feed.js": {
-      "asset": "files/f067968252d3014f2b263dfd23ca7a5b6b10b59d1542b23f96d11dda7c2ec55b.js",
+      "asset": "files/54e5c2d8cb46735d8ca316c625af6eef4ae0e458d5d9726571f3bc100655cbab.js",
       "contentType": "text/javascript",
-      "sha256": "f067968252d3014f2b263dfd23ca7a5b6b10b59d1542b23f96d11dda7c2ec55b",
+      "sha256": "54e5c2d8cb46735d8ca316c625af6eef4ae0e458d5d9726571f3bc100655cbab",
       "contentSecurityPolicy": "default-src 'none'; script-src 'self'"
     },
     "/_next/static/chunks/note-probe-dependency.js": {

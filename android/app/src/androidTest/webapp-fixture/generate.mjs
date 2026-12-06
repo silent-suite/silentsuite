@@ -87,7 +87,20 @@ const sources = [
   { urlPath: '/notes/', extension: '.html', contentType: 'text/html', ...page('fixture notes') },
   { urlPath: '/notes/index.txt', extension: '.txt', contentType: 'text/plain', content: Buffer.from('fixture notes payload') },
   { urlPath: '/_next/static/chunks/note-markdown-probe.feed.js', extension: '.js', contentType: 'text/javascript',
-    content: Buffer.from("importScripts('./note-probe-dependency.js'); self.postMessage(self.fixtureChunk)") },
+    content: Buffer.from(`
+      importScripts('./note-probe-dependency.js');
+      const connectOrigin = ${JSON.stringify(connectOrigins[1])};
+      const violation = new Promise(resolve => {
+        self.addEventListener('securitypolicyviolation', event => {
+          if (event.effectiveDirective === 'connect-src' && event.blockedURI.startsWith(connectOrigin)) resolve(true);
+        });
+      });
+      const refused = fetch(connectOrigin + '/.well-known/worker-csp-fixture', { credentials: 'omit' })
+        .then(() => false, () => true);
+      Promise.all([violation, refused]).then(([blockedByCsp, fetchRefused]) => {
+        self.postMessage({ chunk: self.fixtureChunk, blockedByCsp, fetchRefused });
+      });
+    `.trim() + "\n") },
   { urlPath: '/_next/static/chunks/note-probe-dependency.js', extension: '.js', contentType: 'text/javascript',
     content: Buffer.from("self.fixtureChunk = 'worker chunk ran'") },
   { urlPath: '/settings/android/', extension: '.html', contentType: 'text/html', ...page('fixture settings'),

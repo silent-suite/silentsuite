@@ -16,6 +16,9 @@ const listeners = new Set<() => void>()
 type WritableDomain = WebDomain | 'notes'
 const paused = new Map<WritableDomain, number>()
 const active = new Map<string, Set<Promise<unknown>>>()
+let notesPresentationVersion = 0
+let notesUnverified = false
+let settlingWebNotes = false
 let notesOwner: { epoch: number; readFingerprint: () => string | null } | null = null
 
 function subscribe(listener: () => void) {
@@ -28,7 +31,9 @@ function subscribe(listener: () => void) {
 export function publishAndroidNotesOwner(
   owner: AndroidSettingsResult<'readPresentation'>['notesEditor'],
   readFingerprint: () => string | null,
+  fromVersion = notesPresentationVersion,
 ) {
+  if (fromVersion !== notesPresentationVersion || (owner === 'web' && settlingWebNotes)) return
   const epoch = getAccountEpoch()
   if (owner === 'web' && notesOwner?.epoch === epoch && notesOwner.readFingerprint === readFingerprint) return
   if (owner !== 'web' && !notesOwner) return
@@ -36,8 +41,36 @@ export function publishAndroidNotesOwner(
   for (const listener of listeners) listener()
 }
 
+export function androidNotesPresentationVersion() {
+  return notesPresentationVersion
+}
+
+// Keep the admitted proof for in-flight work and for holding drafts. New writes
+// wait for a fresh native read before using it again.
+export function setAndroidNotesUnverified(value: boolean) {
+  notesUnverified = value
+}
+
+export async function settleRevokedAndroidNotes(settle: () => Promise<void>): Promise<void> {
+  settlingWebNotes = true
+  notesPresentationVersion++
+  publishAndroidNotesOwner('native', () => null)
+  try {
+    await settle()
+  } finally {
+    notesPresentationVersion++
+    settlingWebNotes = false
+    window.dispatchEvent(new Event('focus'))
+  }
+}
+
 function androidNotesFingerprint() {
   return notesOwner && isCurrentAccountEpoch(notesOwner.epoch) ? notesOwner.readFingerprint() : null
+}
+
+export function useAndroidNotesOwned() {
+  return useSyncExternalStore(subscribe, () => isAndroidBundle && !!notesOwner &&
+    isCurrentAccountEpoch(notesOwner.epoch), () => false)
 }
 
 export function useAndroidNotesVisible() {
@@ -86,9 +119,9 @@ export function androidPageDomain(pathname: string): WebDomain | undefined {
   return domains.find(domain => pathname === '/' + domain || pathname.startsWith('/' + domain + '/'))
 }
 
-export function firstAndroidPage(visible: Presentation) {
+export function firstAndroidPage(visible: Presentation, notesVisible = false) {
   const first = domains.find(domain => visible[domain])
-  return first ? `/${first}/` : '/settings/'
+  return first ? `/${first}/` : notesVisible ? '/notes/' : '/settings/'
 }
 
 export function androidDomainVisible(type: string): boolean {
@@ -101,7 +134,8 @@ export function androidDomainVisible(type: string): boolean {
 }
 
 export function androidDomainCanWrite(type: string): boolean {
-  return androidDomainVisible(type) && !paused.has(type as WritableDomain)
+  if (!isAndroidBundle) return true
+  return androidDomainVisible(type) && !paused.has(type as WritableDomain) && (type !== 'notes' || !notesUnverified)
 }
 
 export function runAndroidDomainWrite<T>(type: string, refused: T, write: () => Promise<T>): Promise<T> {
@@ -119,14 +153,24 @@ export function runAndroidDomainWrite<T>(type: string, refused: T, write: () => 
   })
 }
 
-export async function changeAndroidIntegration<T>(type: WritableDomain, change: () => Promise<T>): Promise<T> {
+export function pauseAndroidDomainWrites(type: WritableDomain) {
   paused.set(type, (paused.get(type) ?? 0) + 1)
+  return {
+    drained: Promise.allSettled(active.get(type) ?? []),
+    resume: () => {
+      const remaining = (paused.get(type) ?? 1) - 1
+      if (remaining === 0) paused.delete(type)
+      else paused.set(type, remaining)
+    },
+  }
+}
+
+export async function changeAndroidIntegration<T>(type: WritableDomain, change: () => Promise<T>): Promise<T> {
+  const writes = pauseAndroidDomainWrites(type)
   try {
-    await Promise.allSettled(active.get(type) ?? [])
+    await writes.drained
     return await change()
   } finally {
-    const remaining = (paused.get(type) ?? 1) - 1
-    if (remaining === 0) paused.delete(type)
-    else paused.set(type, remaining)
+    writes.resume()
   }
 }

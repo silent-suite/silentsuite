@@ -37,6 +37,8 @@ internal class WebSettingsChannel(
     private val loads = AtomicLong()
     private val served = AtomicReference<Proof?>()
     private var navigation = 0L
+    private var routeRevision = 0L
+    private var routePath: String? = null
     private var committed: Proof? = null
     private var resumed = false
     private var closed = false
@@ -64,7 +66,20 @@ internal class WebSettingsChannel(
     fun navigationStarted() {
         navigation++
         committed = null
+        actions.invalidateNotesAttempt()
         actions.dismissConfirmation()
+    }
+
+    fun locationChanged(url: String) {
+        val path = path(url)
+        if (routePath == path) return
+        val hadPath = routePath != null
+        routePath = path
+        if (hadPath) {
+            routeRevision++
+            actions.invalidateNotesAttempt()
+            actions.dismissConfirmation()
+        }
     }
 
     fun navigationRefused() {
@@ -123,6 +138,7 @@ internal class WebSettingsChannel(
 
     fun pause() {
         resumed = false
+        actions.invalidateNotesAttempt()
         actions.dismissConfirmation()
     }
 
@@ -155,7 +171,12 @@ internal class WebSettingsChannel(
             send(reply, id, error = Error.INVALID)
             return
         }
-        val allowed = { admitted(document, settingsOnly) }
+        val handoffPath = if (request.operation == Operation.beginNotesHandoff) path(view.url) else null
+        val handoffRevision = routeRevision
+        val allowed = {
+            admitted(document, settingsOnly) &&
+                (handoffPath == null || (handoffPath == path(view.url) && handoffRevision == routeRevision))
+        }
         actions.run(row, request, allowed) { result, error ->
             if (allowed()) send(reply, id, result, error)
         }

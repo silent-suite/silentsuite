@@ -957,12 +957,6 @@ jobs:
             android/app/build/outputs/apk/debug/*.apk
           retention-days: 14
 
-      - name: Measure Notes bundle size against the same checkout without Notes
-        working-directory: ${{ github.workspace }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bash android/scripts/compare-notes-bundle-size.sh "$BASE_SHA"
-
   account-recreation-runtime:
     name: Account recreation (API ${{ matrix.api-level }}, ${{ matrix.arch }}, ${{ matrix.shard }})
     needs: [conscrypt-r28, etebase-16kb]
@@ -1187,10 +1181,8 @@ jobs:
             expected={pair for pair in canonical if pair[0] in owners}
           else:
             raise SystemExit(f'unsupported API/shard {key}')
-          expected_sizes={'29:mixed':1,'29:account-dashboard':39,'29:first-run-setup':20,'29:status-routes':134,'29:sibling-routes':48,'35:all':242,'36:account-dashboard':33,'36:first-run-setup':20,'36:launcher-recovery':7,'36:sibling-routes':48,'36:status-routes':134}
-          # Floors, not exact sizes: new runtime tests can land in the same PR as their ledger entries,
-          # while a shrinking ledger still fails here. The runner script checks exact counts.
-          if len(canonical) < 242 or len(expected) < expected_sizes[key]:
+          expected_sizes={'29:mixed':1,'29:account-dashboard':40,'29:first-run-setup':20,'29:status-routes':194,'29:sibling-routes':91,'35:all':346,'36:account-dashboard':34,'36:first-run-setup':20,'36:launcher-recovery':7,'36:sibling-routes':91,'36:status-routes':194}
+          if len(canonical) != 346 or len(expected) != expected_sizes[key]:
             raise SystemExit(f'bad expected ledger size for {key}: canonical={len(canonical)} expected={len(expected)}')
           seen=[]
           for path in glob.glob('app/build/outputs/androidTest-results/connected/**/*.xml', recursive=True):

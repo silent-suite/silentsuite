@@ -17,6 +17,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.preference.ListPreference
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.navigation.NavigationView
@@ -106,17 +112,19 @@ class NotesRuntimeTest {
                 waitUntil("the retained Notes route to close") { scenario.state == Lifecycle.State.DESTROYED }
                 assertTrue(NotesSyncCoordinator.drainForTesting(10_000))
                 assertEquals(before, runs.get())
-                assertEquals(PendingNotesStore.SendStart.Refused(PendingNotesStore.Refusal.NOTHING), store.startSend("held"))
+                assertEquals(PendingNotesStore.SendStart.Refused(PendingNotesStore.Refusal.WRITER_UNAVAILABLE), store.startSend("held"))
                 assertEquals(shown, store.unsynced())
             }
-            assertEquals(UnsyncedNotesDiscardPolicy.Result.Reload,
+            assertEquals(UnsyncedNotesDiscardPolicy.Result.WebOwned,
                 UnsyncedNotesStores.discard(context, store.dir.name, account.name, shown, retry = false))
-            assertEquals(UnsyncedNotesDiscardPolicy.Result.Reload,
+            assertEquals(UnsyncedNotesDiscardPolicy.Result.WebOwned,
                 UnsyncedNotesStores.discard(context, store.dir.name, account.name, shown, retry = true))
             assertEquals(shown, store.unsynced())
             assertFalse(AppSettingsActivity.setNativeNotesEnabled(context, account, generation, false))
             assertTrue(AccountSettings.notesEnabled(manager, account))
             ActivityScenario.launch<NotesActivity>(route).use { scenario ->
+                onView(withText(R.string.notes_uses_web_editor)).inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click())
                 waitUntil("a fresh Notes route to close") { scenario.state == Lifecycle.State.DESTROYED }
             }
 

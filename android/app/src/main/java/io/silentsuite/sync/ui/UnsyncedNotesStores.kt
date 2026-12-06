@@ -238,7 +238,11 @@ internal object UnsyncedNotesStores {
             return Result.Reload
         }
         val admission = owner?.let {
-            NativeNotesCustody.acquire(context, Account(it.name, it.type), it.creationId) ?: return Result.Reload
+            val account = Account(it.name, it.type)
+            NativeNotesCustody.acquire(context, account, it.creationId) ?: return if (
+                AccountSettings.notesEditor(AccountManager.get(context), account, it.creationId) ==
+                AccountSettings.Companion.NotesEditor.WEB
+            ) Result.WebOwned else Result.Reload
         }
         return admission.use {
             discard(directory, label, shown, retry, owner,

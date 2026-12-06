@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="web_notes_confirm_title">Cambiare editor delle note?</string>
+    <string name="web_notes_confirm_web">Passare all’editor web per le note di questo account su questo dispositivo? Prima sincronizza le eventuali modifiche in sospeso nell’editor Android.</string>
+    <string name="web_notes_confirm_android">Passare all’editor Android per le note di questo account su questo dispositivo? Prima completa la sincronizzazione delle modifiche nell’editor web.</string>
+    <string name="web_notes_switch_editor">Cambia editor</string>
+    <string name="notes_uses_web_editor">Su questo dispositivo Note usa l’editor web.</string>
+    <string name="notes_open_web_app">Apri l’app web</string>
+    <string name="web_notes_delete_warning">Calendario, Attività, Contatti e Note potrebbero contenere modifiche non sincronizzate su questo dispositivo. Apri prima l’app web per sincronizzarle. Se elimini i dati locali dell’app web, perderai tutte le modifiche non sincronizzate.</string>
+</resources>

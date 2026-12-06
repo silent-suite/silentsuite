@@ -904,6 +904,12 @@ export function countNoteTextOnlyInPage(): number {
   return noteTextOnlyInPage().size
 }
 
+/** Local Notes obligations that must stay with this editor. */
+export function hasUnsettledNoteText(): boolean {
+  return editorHasUnsavedWork() || closingNoteSaves.size > 0 || noteCopiesInFlight.size > 0 ||
+    heldNoteDrafts.size > 0 || heldRecordWrites.size > 0
+}
+
 /**
  * Saves what the open note editors hold and waits for the held records to be
  * written, so a count taken afterwards sees them (sign-out Sync now).

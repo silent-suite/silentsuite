@@ -6,7 +6,9 @@ import android.content.Context
 import android.os.Bundle
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.notes.NativeNotesCustody
+import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
+import io.silentsuite.sync.R
 import io.silentsuite.sync.ui.setup.ExactAccountRouting
 
 /** Non-secret identity required to restore an active collection surface exactly. */
@@ -68,7 +70,12 @@ data class CollectionLifecycleIdentity(
 
     fun <T> withWriteAdmission(context: Context, mutation: () -> T): T? {
         if (collectionType != Constants.ETEBASE_TYPE_NOTES) return mutation()
-        val admission = NativeNotesCustody.acquire(context, account, creationId) ?: return null
+        val admission = NativeNotesCustody.acquire(context, account, creationId) ?: run {
+            if (AccountSettings.notesEditor(AccountManager.get(context), account, creationId) ==
+                AccountSettings.Companion.NotesEditor.WEB)
+                NotebookLeaveOrDelete.postResult(context, R.string.notes_uses_web_editor)
+            return null
+        }
         return admission.use { mutation() }
     }
 

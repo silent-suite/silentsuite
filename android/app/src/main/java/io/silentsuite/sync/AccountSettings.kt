@@ -340,24 +340,70 @@ constructor(internal val context: Context, internal val account: Account) {
 
         internal enum class NotesEditor { NATIVE, WEB, UNKNOWN }
 
+        private val notesProfileName = Regex("webapp-(?:v2-)?[0-9a-f]{32}")
+
         internal fun decodeNotesEditor(creationId: String, value: String?): NotesEditor = when (value) {
             null, "$creationId:native" -> NotesEditor.NATIVE
             "$creationId:web" -> NotesEditor.WEB
-            else -> NotesEditor.UNKNOWN
+            else -> if (value.startsWith("$creationId:web:") &&
+                notesProfileName.matches(value.removePrefix("$creationId:web:")))
+                NotesEditor.WEB else NotesEditor.UNKNOWN
         }
 
-        internal fun notesEditor(manager: AccountManager, account: Account, creationId: String): NotesEditor {
-            fun current() = io.silentsuite.sync.ui.setup.ExactAccountRouting.validate(
-                account, creationId, App.accountType, manager,
-            ) != null
-            return try {
-                if (!current()) return NotesEditor.UNKNOWN
+        private fun readNotesEditor(manager: AccountManager, account: Account, creationId: String): Result<String?> =
+            runCatching {
+                fun current() = io.silentsuite.sync.ui.setup.ExactAccountRouting.validate(
+                    account, creationId, App.accountType, manager,
+                ) != null
+                check(current())
                 val value = manager.getUserData(account, KEY_NOTES_EDITOR)
-                // Reread on the next action after an uncertain read. A persistent generation mismatch
-                // can only be cleared through guarded account removal and re-add.
-                if (current()) decodeNotesEditor(creationId, value) else NotesEditor.UNKNOWN
-            } catch (_: Exception) {
-                NotesEditor.UNKNOWN
+                check(current())
+                value
+            }
+
+        internal fun notesEditor(manager: AccountManager, account: Account, creationId: String): NotesEditor =
+            readNotesEditor(manager, account, creationId).fold(
+                { decodeNotesEditor(creationId, it) }, { NotesEditor.UNKNOWN },
+            )
+
+        internal fun notesOwnsWebProfile(
+            manager: AccountManager, account: Account, creationId: String, profile: String,
+        ): Boolean = readNotesEditor(manager, account, creationId).getOrNull() == "$creationId:web:$profile"
+
+        internal fun writeNotesEditor(
+            manager: AccountManager, account: Account, creationId: String, profile: String, target: NotesEditor,
+            enableNative: Boolean = false,
+        ): Boolean = synchronized(io.silentsuite.sync.ui.setup.AccountCreationRegistry.ROW_LOCK) {
+            val value = when (target) {
+                NotesEditor.WEB -> {
+                    if (!notesProfileName.matches(profile) || notesEditor(manager, account, creationId) != NotesEditor.NATIVE)
+                        return false
+                    "$creationId:web:$profile"
+                }
+                NotesEditor.NATIVE -> {
+                    if (!notesOwnsWebProfile(manager, account, creationId, profile)) return false
+                    // Choosing the Android editor opts this row into native Notes. The flag cannot
+                    // admit writers without the verified owner below.
+                    if (enableNative && !notesEnabled(manager, account) &&
+                        !writeNotesEnabled(manager, account, true)) return false
+                    if (!notesOwnsWebProfile(manager, account, creationId, profile)) return false
+                    "$creationId:native"
+                }
+                NotesEditor.UNKNOWN -> return false
+            }
+            writeVerified(manager, account, KEY_NOTES_EDITOR, value) &&
+                notesEditor(manager, account, creationId) == target
+        }
+
+        internal fun releaseDeletedNotesProfile(
+            manager: AccountManager, account: Account, creationId: String, profile: String,
+        ): Boolean {
+            val value = readNotesEditor(manager, account, creationId).getOrElse { return false }
+            return when {
+                decodeNotesEditor(creationId, value) == NotesEditor.UNKNOWN -> false
+                value == "$creationId:web:$profile" ->
+                    writeNotesEditor(manager, account, creationId, profile, NotesEditor.NATIVE)
+                else -> true
             }
         }
 

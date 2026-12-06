@@ -11,6 +11,9 @@ package io.silentsuite.sync.ui.webapp
 import android.accounts.Account
 import android.accounts.AccountManager
 import android.accounts.OnAccountsUpdateListener
+import android.app.ActivityManager
+import android.content.Intent
+import android.net.Uri
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +21,7 @@ import androidx.annotation.MainThread
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import io.silentsuite.sync.AccountSettings
+import io.silentsuite.sync.AccountSettings.Companion.NotesEditor
 import io.silentsuite.sync.App
 import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.Constants
@@ -89,7 +93,10 @@ internal class WebCalendar private constructor(private val context: Context) {
 
     @MainThread
     fun enable(row: ExactAccountIdentity): Boolean = webCalendarOperation(false) {
-        profiles.enable(row) { availability(row) == Availability.AVAILABLE }
+        profiles.enable(row) {
+            availability(row) == Availability.AVAILABLE &&
+                AccountSettings.notesEditor(manager, row.account(), row.creationId) == NotesEditor.NATIVE
+        }
     }
 
     @MainThread
@@ -147,6 +154,50 @@ internal class WebCalendar private constructor(private val context: Context) {
         }
     }
 
+    fun notesLossWarning(profile: WebCalendarProfile): Boolean {
+        val row = profile.owner ?: return false
+        // A kept profile can outlive its Android row, so its earlier Notes custody may be unknowable.
+        return AccountSettings.notesEditor(manager, row.account(), row.creationId) == NotesEditor.UNKNOWN ||
+            AccountSettings.notesOwnsWebProfile(manager, row.account(), row.creationId, profile.name)
+    }
+
+    private fun releaseDeletedNotesProfile(profile: WebCalendarProfile): Boolean {
+        val row = profile.owner ?: return true
+        if (!accounts.current(row)) return true
+        return AccountSettings.releaseDeletedNotesProfile(manager, row.account(), row.creationId, profile.name)
+    }
+
+    @MainThread
+    fun open(context: Context, row: ExactAccountIdentity, home: Boolean = false): Boolean {
+        val profile = enabledProfile(row) ?: return false
+        val existing = views[profile.name]?.firstOrNull { it.isInternalView() }
+        if (existing != null) {
+            if (existing === context) return true
+            val task = context.getSystemService(ActivityManager::class.java)?.appTasks
+                ?.firstOrNull { it.taskInfo.taskId == existing.taskId } ?: return false
+            val front = task.taskInfo.topActivity
+            if (front?.className == WebAppActivity::class.java.name) task.moveToFront()
+            else task.startActivity(context, Intent(existing.intent).apply {
+                flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            }, null)
+            return true
+        }
+        val intent = if (home) WebAppActivity.homeIntent(context, row.account(), row.creationId)
+            else WebAppActivity.newIntent(context, row.account(), row.creationId)
+        // Each profile has its own document task so repeat Open can foreground the exact writer.
+        intent.data = Uri.Builder().scheme("silentsuite-webapp").authority(profile.name).build()
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+        context.startActivity(intent)
+        return true
+    }
+
+    @MainThread
+    fun claimView(profile: String, activity: WebAppActivity): Boolean {
+        if (views[profile]?.any { it.isInternalView() } == true) return false
+        attachView(profile, activity)
+        return true
+    }
+
     @MainThread
     fun attachView(profile: String, activity: WebAppActivity) {
         views.getOrPut(profile) { mutableSetOf() }.add(activity)
@@ -172,6 +223,7 @@ internal class WebCalendar private constructor(private val context: Context) {
             profiles.reconcileAtStart(
                 bundlePresent,
                 allowLegacyAdoption = bundlePresent || BuildConfig.DEBUG,
+                deletionVerified = ::releaseDeletedNotesProfile,
                 readProfileNames = {
                     webCalendarOperation<Set<String>?>(null) {
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))

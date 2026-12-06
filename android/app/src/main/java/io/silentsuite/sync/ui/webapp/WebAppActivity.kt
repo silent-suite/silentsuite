@@ -117,6 +117,10 @@ class WebAppActivity : BaseActivity() {
         }
         val profile = calendar.enabledProfile(row, bundle) ?: return if (isHome)
             openNativeDashboard(row, leaveWeb = true) else finish()
+        if (isInternalEntry && !calendar.claimView(profile.name, this)) {
+            finish()
+            return
+        }
         boundRow = row
         boundProfile = profile.name
         // Saved history belongs to this profile and to the exact row that saved it.
@@ -217,7 +221,7 @@ class WebAppActivity : BaseActivity() {
             if (isInternalEntry && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 WebSettingsChannel(view, bundle, row, currentRow = {
                     resultIsStillBound(view, bundle, row, profile)
-                }, actions = WebSettingsActions(this)).also { it.register() }
+                }, actions = WebSettingsActions(this, profile)).also { it.register() }
             } else null
         } catch (_: RuntimeException) {
             view.destroy()
@@ -267,6 +271,10 @@ class WebAppActivity : BaseActivity() {
                 channel?.navigationStarted()
             }
 
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                channel?.locationChanged(url)
+            }
+
             override fun onPageCommitVisible(view: WebView, url: String) {
                 channel?.pageCommitted(url)
             }
@@ -313,7 +321,7 @@ class WebAppActivity : BaseActivity() {
         }
         setContentView(container)
         webView = view
-        WebCalendar.get().attachView(profile, this)
+        if (!isInternalEntry) WebCalendar.get().attachView(profile, this)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -374,11 +382,11 @@ class WebAppActivity : BaseActivity() {
     }
 
     private fun destroyWebView() {
+        boundProfile?.let { WebCalendar.get().detachView(it, this) }
         val view = webView ?: return
         webView = null
         settingsChannel?.close()
         settingsChannel = null
-        boundProfile?.let { WebCalendar.get().detachView(it, this) }
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
     }
@@ -392,6 +400,11 @@ class WebAppActivity : BaseActivity() {
         startActivity(AccountActivity.newIntent(this, Account(row.name, row.type), row.creationId))
         if (leaveWeb) closeProfile()
     }
+
+    internal fun hasBundledNotes(): Boolean =
+        WebCalendar.get().bundle()?.file("/notes/")?.contentType == "text/html"
+
+    internal fun isInternalView() = isInternalEntry && !isFinishing && !isDestroyed
 
     internal fun matchesBoundRow(row: ExactAccountIdentity) =
         boundRow == row && webView != null && !isFinishing && !isDestroyed &&

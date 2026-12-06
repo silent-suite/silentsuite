@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { renderWithIntl as render } from '@/src/__tests__/render-with-intl'
 import { AndroidSettingsControls } from '../settings-controls'
 import {
   ANDROID_SETTINGS_BRIDGE,
@@ -67,7 +68,7 @@ describe('Android Settings', () => {
   it('opens the Notes settings row without enabling the editor', () => {
     render(<AndroidSettingsControls experimental />)
     expect(screen.getByRole('group', { name: 'Notes' })).toHaveAttribute('id', 'notes')
-    expect(screen.getByRole('button', { name: 'Enable web Notes' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Use web Notes editor' })).toBeDisabled()
   })
 
   it('keeps other controls available while Birthdays waits for its server state', async () => {

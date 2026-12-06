@@ -36,7 +36,7 @@ export function Sidebar() {
   const preferenceStatus = usePreferencesSyncStore((state) => state.status)
   const preferencesTerminal = preferenceStatus === 'ready' || preferenceStatus === 'unavailable' || preferenceStatus === 'failed'
   const presentation = useAndroidPresentation()
-  const navItems = isAndroidBundle ? androidNavItems.filter(({ href }) => {
+  const navItems = isAndroidBundle ? androidNavItems(notesEnabled).filter(({ href }) => {
     const domain = androidPageDomain(href)
     return !domain || presentation[domain]
   }) : browserDataNavItems.filter(({ href }) => href !== '/notes' || notesEnabled)

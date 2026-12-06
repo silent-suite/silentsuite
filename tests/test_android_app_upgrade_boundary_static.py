@@ -134,7 +134,7 @@ def test_app_upgrade_boundary_checker_fails_closed(tmp_path):
     assert checker.main(["checker", str(good), "36"]) == 0
     inventory = json.loads((good / checker.INVENTORY).read_text(encoding="utf-8"))
     assert inventory["outcome"] == "PASS" and inventory["upgrade"]["outcome"] == "PASS"
-    assert [item["step"] for item in inventory["steps"]] == ["seed", "revoked", "check"]
+    assert [item["step"] for item in inventory["steps"]] == ["tester-seed", "seed", "revoked", "check", "tester-check"]
 
     def failing(name, mutate):
         directory = tmp_path / name

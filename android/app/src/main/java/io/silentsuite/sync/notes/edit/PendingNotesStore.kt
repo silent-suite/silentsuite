@@ -628,7 +628,7 @@ internal class PendingNotesStore private constructor(
      * which has it read the permit again.
      */
     fun startSend(noteUid: String, copyShown: PendingEntry.Move? = null): SendStart =
-        nativeMutation<SendStart>(SendStart.Refused(Refusal.NOTHING)) locked@{
+        nativeMutation<SendStart>(SendStart.Refused(Refusal.WRITER_UNAVAILABLE)) locked@{
         val confirmed = permitNames()
         if (confirmed == null || noteFile(noteUid).name in confirmed) {
             return@locked SendStart.Refused(Refusal.DISCARD_CONFIRMED)
@@ -683,6 +683,8 @@ internal class PendingNotesStore private constructor(
     enum class Refusal {
         /** No entry, or held text: nothing to push. */
         NOTHING,
+        /** The store is held or native Notes no longer owns writes. */
+        WRITER_UNAVAILABLE,
         /** The entry's file cannot be read. */
         UNREADABLE,
         /** An original that a conflict copy has not finished replacing. */

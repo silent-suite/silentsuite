@@ -16,6 +16,7 @@ import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.R
 import io.silentsuite.sync.log.Logger
@@ -225,6 +226,7 @@ class HeldTextFragment : Fragment(), NotesSyncCoordinator.Listener {
                 val current = host() ?: return@launch
                 when (outcome) {
                     StoreCall.Stale -> { current.finish(); return@launch }
+                    StoreCall.WebOwned -> Toast.makeText(current, R.string.notes_uses_web_editor, Toast.LENGTH_LONG).show()
                     StoreCall.Stopped -> Toast.makeText(current, R.string.notes_held_pending_discard_stopped, Toast.LENGTH_LONG).show()
                     StoreCall.StoreDiscarded -> Toast.makeText(current, R.string.notes_held_store_discarded, Toast.LENGTH_LONG).show()
                     StoreCall.Failed, StoreCall.Unsure -> Toast.makeText(current, R.string.notes_held_failed, Toast.LENGTH_LONG).show()
@@ -302,6 +304,7 @@ class HeldTextFragment : Fragment(), NotesSyncCoordinator.Listener {
                 val current = host() ?: return@launch
                 val message = when (outcome) {
                     StoreCall.Stale -> { current.finish(); return@launch }
+                    StoreCall.WebOwned -> R.string.notes_uses_web_editor
                     StoreCall.Stopped -> R.string.notes_held_pending_discard_stopped
                     StoreCall.StoreDiscarded -> R.string.notes_held_store_discarded
                     // The removal went through, but whether it lasts a power loss could not be made sure of.
@@ -330,6 +333,7 @@ class HeldTextFragment : Fragment(), NotesSyncCoordinator.Listener {
         data class Done<T>(val value: T) : StoreCall<T>()
         object Stale : StoreCall<Nothing>()
         object Failed : StoreCall<Nothing>()
+        object WebOwned : StoreCall<Nothing>()
 
         /** A discard of the whole store stopped and left it closed, while the account stays: the screen stays open. */
         object Stopped : StoreCall<Nothing>()
@@ -350,7 +354,8 @@ class HeldTextFragment : Fragment(), NotesSyncCoordinator.Listener {
         val manager = AccountManager.get(appContext)
         fun current() = ExactAccountRouting.validate(account, creationId, App.accountType, manager) != null
         if (!current()) return StoreCall.Stale
-        val admission = NativeNotesCustody.acquire(appContext, account, creationId) ?: return StoreCall.Failed
+        val admission = NativeNotesCustody.acquire(appContext, account, creationId) ?: return if (AccountSettings.notesEditor(manager, account, creationId) == AccountSettings.Companion.NotesEditor.WEB)
+                StoreCall.WebOwned else StoreCall.Failed
         var store: PendingNotesStore? = null
         return try {
             admission.use {

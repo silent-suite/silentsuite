@@ -965,4 +965,11 @@
     <string name="report_sync_unavailable">Die Synchronisierungsdetails sind nicht mehr verfügbar. Prüfe die Meldung, bevor du sie teilst.</string>
     <string name="report_sync_rejected">Der Meldedienst hat die Synchronisierungsdetails abgelehnt. Du kannst die Meldung kopieren oder per E-Mail senden. Wenn du sie ohne diese Details senden möchtest, entferne das Häkchen beim Synchronisierungsverlauf und tippe erneut auf „Senden“.</string>
     <string name="report_problem_error_body">Die Meldung ist zu groß zum Senden. Kürze den Text oder entferne das Häkchen bei einem Anhang.</string>
+    <string name="web_notes_confirm_title">Notiz-Editor wechseln?</string>
+    <string name="web_notes_confirm_web">Notizen für dieses Konto auf diesem Gerät im Web-Editor öffnen? Synchronisiere zuerst ausstehende Änderungen in deinen Android-Notizen.</string>
+    <string name="web_notes_confirm_android">Notizen für dieses Konto auf diesem Gerät im Android-Editor öffnen? Schließe zuerst die Synchronisierung im Web-Editor ab.</string>
+    <string name="web_notes_switch_editor">Editor wechseln</string>
+    <string name="notes_uses_web_editor">Notizen verwenden auf diesem Gerät den Web-Editor.</string>
+    <string name="notes_open_web_app">Web-App öffnen</string>
+    <string name="web_notes_delete_warning">Kalender, Aufgaben, Kontakte und Notizen enthalten auf diesem Gerät möglicherweise nicht synchronisierte Änderungen. Öffne zuerst die Web-App, um zu synchronisieren. Wenn du ihre lokalen Daten löschst, gehen alle nicht synchronisierten Änderungen verloren.</string>
 </resources>

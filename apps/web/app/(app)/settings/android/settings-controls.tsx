@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
+import { useTranslations } from 'next-intl'
 import { Button, Input } from '@silentsuite/ui'
 import { changeAndroidIntegration, publishAndroidIntegrations } from '@/app/lib/android-presentation'
+import { finishWebNotesHandoff } from '@/app/lib/android-notes-handoff'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import {
   AndroidSettingsError,
@@ -78,7 +80,10 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
   const changing = useRef(false)
   const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null)
   const [birthdaysEnabled, setBirthdaysEnabled] = useState<boolean | null>(null)
+  const notes = useTranslations('AndroidNotes')
   const [busy, setBusy] = useState(false)
+  const [checkingNotes, setCheckingNotes] = useState(false)
+  const [blockedNotes, setBlockedNotes] = useState<'native' | 'web' | null>(null)
   const [error, setError] = useState('')
   const [proxyHost, setProxyHost] = useState('')
   const [proxyPort, setProxyPort] = useState('')
@@ -125,6 +130,7 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
     changing.current = true
     setBusy(true)
     setError('')
+    if (command.operation === 'beginNotesHandoff') setBlockedNotes(null)
     const epoch = getAccountEpoch()
     const stillCurrent = () => clientRef.current === client && isCurrentAccountEpoch(epoch)
     const updateSnapshot = async () => {
@@ -151,6 +157,13 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
           }
           await updateSnapshot()
         })
+      } else if (command.operation === 'beginNotesHandoff') {
+        setCheckingNotes(true)
+        const attempt = await client.request(command)
+        if (!stillCurrent()) return
+        if (attempt) await finishWebNotesHandoff(client, attempt.attemptId, stillCurrent)
+        await updateSnapshot()
+        window.dispatchEvent(new Event('focus'))
       } else {
         await client.request(command)
         if (command.operation === 'setBirthdaysEnabled' && stillCurrent()) setBirthdaysEnabled(command.args.enabled)
@@ -159,6 +172,15 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
     } catch (failure) {
       if (!stillCurrent()) return
       const code = failure instanceof AndroidSettingsError ? failure.code : 'failed'
+      if (command.operation === 'beginNotesHandoff') {
+        if (code === 'blocked') setBlockedNotes(command.args.owner === 'web' ? 'native' : 'web')
+        else if (code !== 'cancelled') setError(notes('checkFailed'))
+        return
+      }
+      if (code === 'webNotes') {
+        setError(notes('nativeRefusal'))
+        return
+      }
       if (code === 'stale') setSnapshot(null)
       if (command.operation === 'setBirthdaysEnabled' && code !== 'stale') {
         setBirthdaysEnabled(null)
@@ -169,7 +191,10 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
       if (code !== 'cancelled') setError(code === 'unavailable' ? 'This control is unavailable in this Android build.' : 'Android could not complete that change.')
     } finally {
       changing.current = false
-      if (clientRef.current === client) setBusy(false)
+      if (clientRef.current === client) {
+        setBusy(false)
+        setCheckingNotes(false)
+      }
     }
   }
 
@@ -193,8 +218,32 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
               {action('Review web app data', { operation: 'reviewWebAppData', args: {} }, !!account && !account.activeConsent && !account.hasEarlierWebData)}
             </SettingsGroup>
             <SettingsGroup title="Notes" id="notes">
-              {account?.notesEditor !== 'web' && <p className="text-sm text-[rgb(var(--muted))]">The Notes editor is unavailable in this web bundle.</p>}
-              {action('Enable web Notes', { operation: 'beginNotesHandoff', args: { owner: 'web' } }, true)}
+              {checkingNotes && <p role="status">{notes('checking')}</p>}
+              {account?.notesEditor === 'web' ? (
+                <>
+                  <p className="text-sm text-[rgb(var(--muted))]">{notes('webOwns')}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Link className="touch-target underline" href="/notes/">{notes('openNotes')}</Link>
+                    {action(notes('useAndroid'), { operation: 'beginNotesHandoff', args: { owner: 'native' } })}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {account?.notesEditor === 'native' && <p className="text-sm text-[rgb(var(--muted))]">{notes('nativeOwns')}</p>}
+                  {account?.notesEditor === 'transition' && <p role="status">{notes('checkFailed')}</p>}
+                  {action(notes('useWeb'), { operation: 'beginNotesHandoff', args: { owner: 'web' } }, account?.notesEditor !== 'native')}
+                </>
+              )}
+              {blockedNotes === 'native' && (
+                <>
+                  <p role="alert">{notes('nativeBlocked')}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {account?.notesEnabled && action(notes('syncNow'), { operation: 'syncNativeNotesForHandoff', args: {} })}
+                    {account?.hasUnsyncedNotes && action(notes('unsyncedNotes'), { operation: 'openUnsyncedNotes', args: {} })}
+                  </div>
+                </>
+              )}
+              {blockedNotes === 'web' && <p role="alert">{notes('webBlocked')}</p>}
             </SettingsGroup>
             <SettingsGroup title="Calendar extras">
               <Toggle label="Birthdays calendar" checked={birthdaysEnabled ?? undefined} disabled={birthdaysEnabled == null} onChange={enabled => void run({ operation: 'setBirthdaysEnabled', args: { enabled } })} />

@@ -549,6 +549,7 @@ class AppSettingsActivity : BaseActivity() {
                     // Revalidate the retained generation immediately before the account-scoped write.
                     val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
                     val creationId = host.selectedCreationId ?: return@setOnPreferenceChangeListener false
+                    if (showNotesWebRefusal(exact, creationId)) return@setOnPreferenceChangeListener false
                     setNativeNotesEnabled(requireContext(), exact, creationId, value as Boolean)
                 }
             }
@@ -722,6 +723,13 @@ class AppSettingsActivity : BaseActivity() {
         }
 
         /** One of the two Notes network settings (design 3.6): never persisted by the preference, always written to the exact account. */
+        private fun showNotesWebRefusal(account: Account, creationId: String): Boolean {
+            if (AccountSettings.notesEditor(AccountManager.get(requireContext()), account, creationId) !=
+                AccountSettings.Companion.NotesEditor.WEB) return false
+            Snackbar.make(requireView(), R.string.notes_uses_web_editor, Snackbar.LENGTH_LONG).show()
+            return true
+        }
+
         private fun notesNetworkPreference(
             key: String,
             account: Account?,
@@ -744,6 +752,7 @@ class AppSettingsActivity : BaseActivity() {
                     ?: return@setOnPreferenceChangeListener false
                 val appContext = requireContext().applicationContext
                 val creationId = host.selectedCreationId ?: return@setOnPreferenceChangeListener false
+                if (showNotesWebRefusal(exact, creationId)) return@setOnPreferenceChangeListener false
                 val admission = NativeNotesCustody.acquire(appContext, exact, creationId)
                     ?: return@setOnPreferenceChangeListener false
                 if (!admission.use { write(AccountManager.get(appContext), exact, chosen) })

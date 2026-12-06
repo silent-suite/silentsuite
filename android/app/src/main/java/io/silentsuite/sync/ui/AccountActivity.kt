@@ -852,7 +852,12 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         try {
             if (!signOutModel.ownsCurrentGeneration()) return
             val exact = Account(identity.name, identity.type)
-            val admission = NativeNotesCustody.acquire(applicationContext, exact, identity.creationId) ?: return
+            val admission = NativeNotesCustody.acquire(applicationContext, exact, identity.creationId) ?: run {
+                if (AccountSettings.notesEditor(AccountManager.get(this), exact, identity.creationId) ==
+                    AccountSettings.Companion.NotesEditor.WEB)
+                    Toast.makeText(this, R.string.notes_uses_web_editor, Toast.LENGTH_LONG).show()
+                return
+            }
             admission.use {
                 if (!AccountSettings.notesEnabled(AccountManager.get(this), exact)) {
                     // A run does nothing while Notes is off, and turning Notes off keeps the changes.
@@ -1082,7 +1087,9 @@ class AccountActivity : BaseActivity(), Toolbar.OnMenuItemClickListener, PopupMe
         val enabled = info.notesEnabled
         findViewById<View>(R.id.notes_service_module).visibility = if (enabled) View.VISIBLE else View.GONE
         findViewById<View>(R.id.notes).visibility = if (enabled) View.VISIBLE else View.GONE
-        findViewById<NavigationView>(R.id.nav_view).menu.findItem(R.id.nav_notes)?.isVisible = enabled
+        val webOwnsNotes = AccountSettings.notesEditor(AccountManager.get(this), account, accountCreationId) ==
+            AccountSettings.Companion.NotesEditor.WEB
+        findViewById<NavigationView>(R.id.nav_view).menu.findItem(R.id.nav_notes)?.isVisible = enabled || webOwnsNotes
         val notes = info.notes ?: return
         val progress = findViewById<View>(R.id.notes_refreshing) as ProgressBar
         progress.visibility = if (notes.refreshing) View.VISIBLE else View.GONE

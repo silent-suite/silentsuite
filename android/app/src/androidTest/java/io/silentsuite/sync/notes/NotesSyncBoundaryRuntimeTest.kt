@@ -271,7 +271,8 @@ class NotesSyncBoundaryRuntimeTest {
         awaitSettled(identity)
         assertTrue(NotesSyncCoordinator.drainForTesting(10_000))
         assertEquals(emptyList<String>(), fake.requests.drop(before))
-        assertTrue(store.startSend(note.uid) is PendingNotesStore.SendStart.Refused)
+        assertEquals(PendingNotesStore.SendStart.Refused(PendingNotesStore.Refusal.WRITER_UNAVAILABLE),
+            store.startSend(note.uid))
         assertSameFiles("ownership change keeps the native text", filesBefore, filesOnDisk(store))
 
         assertTrue(writeNotesEditorForTesting(manager, account, generation, "other-generation:native"))

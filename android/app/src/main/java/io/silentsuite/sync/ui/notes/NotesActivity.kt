@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.MenuItem
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.fragment.app.commit
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
@@ -16,6 +17,8 @@ import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.ui.BaseActivity
 import io.silentsuite.sync.ui.ExactAccountIdentity
 import io.silentsuite.sync.ui.setup.ExactAccountRouting
+import io.silentsuite.sync.ui.webapp.WebCalendar
+import io.silentsuite.sync.ui.webapp.WebCalendarPrompts
 
 /**
  * Notes screen (experimental): notebook list, note list, note viewer and editor. The route is
@@ -37,6 +40,11 @@ class NotesActivity : BaseActivity() {
         val explicit = intent.getParcelableExtra<Account>(EXTRA_ACCOUNT)
         val expectedCreationId = intent.getStringExtra(EXTRA_CREATION_ID)?.takeIf { it.isNotBlank() }
         val resolved = ExactAccountRouting.validate(explicit, expectedCreationId, App.accountType, manager)
+        if (resolved != null && expectedCreationId != null &&
+            AccountSettings.notesEditor(manager, resolved, expectedCreationId) == AccountSettings.Companion.NotesEditor.WEB) {
+            showWebOwnership(ExactAccountIdentity(resolved.type, resolved.name, expectedCreationId))
+            return
+        }
         if (resolved == null || expectedCreationId == null ||
             !NativeNotesCustody.canWrite(manager, resolved, expectedCreationId) || !AccountSettings.notesEnabled(manager, resolved)) {
             finish()
@@ -59,9 +67,29 @@ class NotesActivity : BaseActivity() {
         }
     }
 
+    private var showingWebOwnership = false
+
+    private fun showWebOwnership(row: ExactAccountIdentity) {
+        showingWebOwnership = true
+        MaterialAlertDialogBuilder(this)
+            .setMessage(R.string.notes_uses_web_editor)
+            .setNegativeButton(android.R.string.cancel, null)
+            .apply {
+                if (WebCalendar.get().enabledProfile(row) != null)
+                    setPositiveButton(R.string.notes_open_web_app) { _, _ -> WebCalendarPrompts.open(this@NotesActivity, row) }
+            }
+            .setOnDismissListener { finish() }
+            .show()
+    }
+
     override fun onResume() {
         super.onResume()
-        if (!exactAccountStillCurrent()) finish()
+        if (!showingWebOwnership && !exactAccountStillCurrent()) {
+            val row = identity()
+            if (row != null && AccountSettings.notesEditor(AccountManager.get(this), Account(row.name, row.type),
+                    row.creationId) == AccountSettings.Companion.NotesEditor.WEB) showWebOwnership(row)
+            else finish()
+        }
     }
 
     /** True while the exact generation is present and Notes is still enabled for it. */

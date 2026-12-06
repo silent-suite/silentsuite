@@ -1123,4 +1123,11 @@
     <string name="report_sync_unavailable">Sync context is no longer available. Review the report before sharing.</string>
     <string name="report_sync_rejected">The report service rejected the sync context. You can copy or email the report, or untick sync context and press Send again.</string>
     <string name="report_problem_error_body">This report is too large to send. Shorten it or untick an attachment.</string>
+    <string name="web_notes_confirm_title">Switch Notes editor?</string>
+    <string name="web_notes_confirm_web">Switch Notes for this account to the web editor on this device? Sync any pending Android Notes changes first.</string>
+    <string name="web_notes_confirm_android">Switch Notes for this account to the Android editor on this device? Finish syncing changes in the web editor first.</string>
+    <string name="web_notes_switch_editor">Switch editor</string>
+    <string name="notes_uses_web_editor">Notes uses the web editor on this device.</string>
+    <string name="notes_open_web_app">Open web app</string>
+    <string name="web_notes_delete_warning">Calendar, Tasks, Contacts and Notes may have unsynced changes on this device. Open the web app to sync first. If you delete its local data, any unsynced changes will be lost.</string>
 </resources>
