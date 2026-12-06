@@ -39,7 +39,6 @@ import {
 } from '../lib/calendar-day-boundaries'
 
 import { CHIP_SURFACES, readableTextColor } from '@/app/lib/readable-text-color'
-import { SCHEDULE_X_EVENT_CHIPS } from './ScheduleXEventChips'
 import '@schedule-x/theme-default/dist/index.css'
 
 // Temporal polyfill — patches globalThis.Temporal and registers types
@@ -55,16 +54,17 @@ const VIEW_MAP: Record<CalendarGridDisplayView, string> = {
 }
 
 /**
- * Schedule-X locale for the app language. Schedule-X accepts only `xx-YY` codes and takes its
- * weekday names, month-grid wording and time text from the locale. English picks en-GB or en-US
- * to follow the 24/12-hour preference. German and Italian use their own locale data; the hour
- * axis follows the preference through timeAxisFormatOptions, and the event chips format their
- * own times (ScheduleXEventChips) because Schedule-X has no hour-cycle option for them.
+ * Schedule-X locale. Schedule-X takes its weekday names, month-grid wording and event chip times
+ * from the locale. With the 12-hour preference every language uses en-US, as before translation:
+ * Schedule-X 4.3.1 has no hour-cycle option for chip times and rejects `-u-hc-` locale tags
+ * (it accepts only `xx-YY`), and custom chip components leak in @schedule-x/react 4.1.0, which
+ * never unmounts them. With 24-hour time the app language is used (English: en-GB).
  */
 export function scheduleXLocaleFor(appLocale: string, timeFormat: TimeFormat): string {
+  if (timeFormat !== '24h') return 'en-US'
   if (appLocale === 'de') return 'de-DE'
   if (appLocale === 'it') return 'it-IT'
-  return timeFormat === '24h' ? 'en-GB' : 'en-US'
+  return 'en-GB'
 }
 
 function toScheduleXWeekday(date: Date): number {
@@ -1743,7 +1743,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
         onDrop={handleExternalDrop}
       >
         {/* Calendar color styles injected via useInsertionEffect above */}
-        <ScheduleXCalendar calendarApp={calendar} customComponents={SCHEDULE_X_EVENT_CHIPS} />
+        <ScheduleXCalendar calendarApp={calendar} />
         {dragSelection && (
           <div
             ref={selectionRef}

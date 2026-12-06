@@ -7,6 +7,7 @@ import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import type { TemporalValue } from '@silentsuite/core'
 import { formatLocale } from '@/app/lib/date'
+import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 
 function display(value: string | TemporalValue | null, empty: string) {
   if (value === null) return empty
@@ -57,6 +58,7 @@ function PendingChange({ proposal, title, paused }: { proposal: Proposal; title:
 export function ConnectedCalendarStatus() {
   const t = useTranslations('CalendarViewsConnected')
   const locale = useLocale()
+  const hour12 = usePreferencesStore((s) => s.timeFormat) !== '24h'
   const { calendars, proposals, events, unavailable } = useConnectedCalendars()
   if (!calendars.length && !unavailable) return null
   return <section aria-label={t('label')} className="space-y-1 px-1 text-sm">
@@ -66,7 +68,7 @@ export function ConnectedCalendarStatus() {
       return <div key={calendar.id}>
         <label><input type="checkbox" checked={calendar.visible} onChange={() => toggleConnectedVisibility(calendar.id)} /> {calendar.name}</label>
         <span className="ml-2 text-[rgb(var(--muted))]">{calendar.control.state === 'active'
-          ? calendar.control.lastConfirmedExchange ? t('lastConfirmed', { date: new Date(calendar.control.lastConfirmedExchange).toLocaleString(formatLocale(locale)) }) : t('awaitingFirst')
+          ? calendar.control.lastConfirmedExchange ? t('lastConfirmed', { date: new Date(calendar.control.lastConfirmedExchange).toLocaleString(formatLocale(locale), { hour12 }) }) : t('awaitingFirst')
           : t(`controlStates.${calendar.control.state}`)}</span>
         {changes.length > 0 && <ul>{changes.map(p => <PendingChange key={p.uid} proposal={p}
           title={events.find(e => e.id === calendar.id + ':' + p.body.eventUid)?.title || p.body.componentKey.uid}
