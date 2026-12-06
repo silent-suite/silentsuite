@@ -87,6 +87,12 @@ vi.mock('@/app/stores/use-toast-store', () => toastStoreMock)
 
 vi.mock('@/app/lib/data-cache', () => dataCacheMock)
 
+const importReports = vi.hoisted(() => vi.fn())
+vi.mock('@/app/lib/sync-activity', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  recordWebImport: importReports,
+}))
+
 beforeEach(() => {
   offlineQueueMock.enqueue.mockClear()
   offlineQueueMock.getAll.mockReset().mockResolvedValue([])
@@ -1053,6 +1059,53 @@ describe('useEtebaseStore.createItemsBatch', () => {
     expect(uids.slice(0, 20).every((u) => typeof u === 'string')).toBe(true)
     expect(uids.slice(20).every((u) => u === null)).toBe(true)
   })
+  describe('import outcome for problem reports', () => {
+    beforeEach(() => importReports.mockClear())
+    const reported = () => importReports.mock.calls.map(([, service, outcome, retried, , error]) =>
+      ({ service, outcome, retried, error: (error as { name?: string } | undefined)?.name }))
+    const serverError = (status: number) => Object.assign(new Error(`${status} boom`), { name: 'ServerError', status })
+
+    async function run(batch: () => Promise<void>, count = 5) {
+      let nextUid = 0
+      const itemManager: MockItemManager = { create: vi.fn(async () => ({ uid: `item-${nextUid++}` })), batch: vi.fn(batch) }
+      setupStoreWithMocks(itemManager, { pause: vi.fn(), resume: vi.fn() })
+      vi.useFakeTimers()
+      const promise = useEtebaseStore.getState().createItemsBatch('calendar',
+        Array.from({ length: count }, (_, i) => ({ content: `c${i}`, tempId: `t${i}` })))
+      await vi.runAllTimersAsync()
+      await promise
+      vi.useRealTimers()
+    }
+
+    it('records a saved import and whether a batch was retried', async () => {
+      await run(async () => {})
+      let calls = 0
+      await run(async () => { if (++calls === 1) throw serverError(503) })
+      expect(reported()).toEqual([
+        { service: 'calendar', outcome: 'saved', retried: false, error: undefined },
+        { service: 'calendar', outcome: 'saved', retried: true, error: undefined },
+      ])
+    })
+
+    it('calls a final server failure uncertain because the batch may have committed', async () => {
+      await run(async () => { throw serverError(503) })
+      expect(reported()).toEqual([{ service: 'calendar', outcome: 'uncertain', retried: true, error: 'ServerError' }])
+    })
+
+    it('calls a refused batch partly saved or not saved', async () => {
+      let calls = 0
+      await run(async () => { if (++calls > 1) throw Object.assign(new Error('denied'), { name: 'PermissionDeniedError' }) }, 30)
+      await run(async () => { throw Object.assign(new Error('denied'), { name: 'PermissionDeniedError' }) })
+      expect(reported().map(({ outcome }) => outcome)).toEqual(['partly_saved', 'not_saved'])
+    })
+
+    it('records nothing for an import queued while offline', async () => {
+      offlineQueueMock.isOfflineError.mockReturnValue(true)
+      await run(async () => { throw new TypeError('Failed to fetch') })
+      expect(importReports).not.toHaveBeenCalled()
+    })
+  })
+
   it('cancels after an item create crosses the account boundary', async () => {
     let releaseCreate!: () => void
     const itemManager: MockItemManager = {

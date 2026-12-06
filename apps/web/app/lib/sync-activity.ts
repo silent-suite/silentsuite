@@ -5,7 +5,10 @@ import { boundLogoutGeneration, canUseSession, getAccountEpoch, isCurrentAccount
 import { accessActivityLog, accessReportActivity, type ActivityOwner } from './data-cache'
 import { isAndroidBundle } from './android-bundle'
 import type { ActivityCode, ActivityDomain } from './activity-log'
-import { selectedWebSyncRow, webSyncObservation, type Observed, type WebSyncStage } from './web-sync-context'
+import {
+  selectedWebSyncRow, webImportObservation, webSyncObservation,
+  type ImportOutcome, type ImportService, type Observed, type WebSyncStage,
+} from './web-sync-context'
 
 export function activityOwner(epoch = getAccountEpoch()): ActivityOwner | null {
   if (isAndroidBundle || !isCurrentAccountEpoch(epoch)) return null
@@ -44,15 +47,16 @@ let failureEpoch = -1
 let pendingSession: { observation: Observed; generation: string | null } | undefined
 let selection: { owner: ActivityOwner; failure: Observed; reason: 'domain' | 'sync'; expires: number } | undefined
 
-export function recordWebSyncStep(epoch: number, stage: WebSyncStage, kind: 'failed' | 'recovered',
-  startedAt: number, service?: ActivityDomain) {
+/** `error` only feeds the fixed cause code (class name and HTTP status); nothing else of it is kept. */
+export function recordWebSyncStep(epoch: number, stage: Exclude<WebSyncStage, 'import'>, kind: 'failed' | 'recovered',
+  startedAt: number, service?: ActivityDomain, error?: unknown) {
   if (isAndroidBundle || !isCurrentAccountEpoch(epoch) || !navigator.onLine || !useAuthStore.getState().isAuthenticated) return
   if (failureEpoch !== epoch) {
     failureEpoch = epoch
     currentFailures = new Map()
     pendingSession = undefined
   }
-  const observation = { ...webSyncObservation(stage, kind, service), startedAt, at: Date.now() }
+  const observation = { ...webSyncObservation(stage, kind, service, error), startedAt, at: Date.now() }
   const owner = activityOwner(epoch)
   if (!owner) {
     const generation = readLogoutGeneration()
@@ -67,6 +71,19 @@ export function recordWebSyncStep(epoch: number, stage: WebSyncStage, kind: 'fai
   else if (currentFailures.get(service)?.stage === stage) currentFailures.delete(service)
   const previous = sessionFailure ? accessReportActivity(owner, sessionFailure) : Promise.resolve()
   void previous.then(() => accessReportActivity(owner, observation)).catch(() => undefined)
+}
+
+/**
+ * One finished import batch, for the report history only: it never becomes the selected failure.
+ * Offline imports are queued for later and not recorded, like other offline steps.
+ */
+export function recordWebImport(epoch: number, service: ImportService, outcome: ImportOutcome, retried: boolean,
+  startedAt: number, error?: unknown) {
+  if (isAndroidBundle || !isCurrentAccountEpoch(epoch) || !navigator.onLine || !useAuthStore.getState().isAuthenticated) return
+  const owner = activityOwner(epoch)
+  if (!owner) return
+  const observation = { ...webImportObservation(service, outcome, retried, error), startedAt, at: Date.now() }
+  void accessReportActivity(owner, observation).catch(() => undefined)
 }
 
 export function establishReportSelection(reason: 'domain' | 'sync', domains: readonly ActivityDomain[] = []) {

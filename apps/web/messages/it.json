@@ -242,7 +242,7 @@
     "summarySync": "La sincronizzazione continua a non riuscire",
     "summaryDomain": "Impossibile caricare alcuni elenchi",
     "includeActivity": "Includi il registro delle attività recenti ({count, plural, one {# voce} other {# voci}})",
-    "timestampHint": "Gli orari indicano approssimativamente quando hai usato l’app, con precisione di un’ora.",
+    "timestampHint": "Gli orari indicano approssimativamente quando hai usato l’app, con precisione di un’ora. Le voci possono indicare quale passaggio non è riuscito, il codice di errore inviato dal server e se l’importazione di un file è stata completata. Non includono mai dettagli degli eventi, nomi dei file o indirizzi del server.",
     "activityPreview": "Registro delle attività che sarà incluso",
     "clearLog": "Cancella registro",
     "logCleared": "Registro delle attività cancellato.",

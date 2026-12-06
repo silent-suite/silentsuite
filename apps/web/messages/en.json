@@ -242,7 +242,7 @@
     "summarySync": "Sync keeps failing",
     "summaryDomain": "Some lists could not be loaded",
     "includeActivity": "Include recent activity log ({count, plural, one {# entry} other {# entries}})",
-    "timestampHint": "Timestamps show roughly when you used the app, rounded to the hour.",
+    "timestampHint": "Timestamps show roughly when you used the app, rounded to the hour. Entries can show which step failed, the error code the server sent, and whether a file import finished. They never include event details, file names or server addresses.",
     "activityPreview": "Activity log that will be included",
     "clearLog": "Clear log",
     "logCleared": "Activity log cleared.",
