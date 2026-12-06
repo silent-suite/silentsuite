@@ -15,7 +15,7 @@ const state = vi.hoisted(() => ({
   },
   etebase: {
     domainLoadState: { calendar: 'loaded', contacts: 'loaded', tasks: 'loaded', notes: 'unknown' } as Record<string, string>,
-    isInitialized: true,
+    syncEngine: {} as object | null,
   },
 }))
 
@@ -26,7 +26,10 @@ vi.mock('@/app/stores/use-etebase-store', () => ({ useEtebaseStore: Object.assig
 const activity = vi.hoisted(() => ({
   owner: vi.fn(), access: vi.fn(), selected: vi.fn(), mailto: vi.fn(() => "#email-draft"),
 }))
-vi.mock('@/app/lib/sync-activity', () => ({ activityOwner: activity.owner, takeReportSelection: () => undefined, snapshotReportFailure: activity.selected }))
+const takeSelection = vi.hoisted(() => vi.fn((): unknown => undefined))
+vi.mock('@/app/lib/sync-activity', () => ({ activityOwner: activity.owner, takeReportSelection: takeSelection, snapshotReportFailure: activity.selected }))
+// The App Router search params, read from the test's current URL on each render.
+vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(window.location.search) }))
 vi.mock('@/app/lib/data-cache', () => ({ accessReportActivity: activity.access }))
 vi.mock('@/app/lib/self-hosted', () => ({ isSelfHosted: false, isCustomServer: (url?: string) => !!url }))
 vi.mock('@/app/lib/config', () => ({
@@ -67,7 +70,9 @@ describe('Report a problem page', () => {
     window.history.replaceState(null, '', '/settings/report')
     state.sync.error = null
     state.sync.syncStatus = 'synced'
-    state.etebase.isInitialized = true
+    state.etebase.syncEngine = {}
+    state.sync.lastSyncedAt = null
+    takeSelection.mockReset().mockReturnValue(undefined)
     localStorage.clear()
     sessionStorage.clear()
     relayResponse = () => Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 201 }))
@@ -93,16 +98,24 @@ describe('Report a problem page', () => {
     expect(screen.getByRole('link', { name: 'Privacy policy' })).toHaveAttribute('href', 'https://silentsuite.io/privacy#problem-reports')
   })
 
-  it('reports sync state as unknown when opened before sync has started', async () => {
-    state.etebase.isInitialized = false
-    const { unmount } = renderWithIntl(<ReportProblemPage />)
-    const before = JSON.parse(await previewText())
-    expect(before).toMatchObject({ sync_status: 'unknown', last_success: 'unknown' })
-    unmount()
-
-    state.etebase.isInitialized = true
-    renderWithIntl(<ReportProblemPage />)
-    expect(JSON.parse(await previewText())).toMatchObject({ sync_status: 'synced', last_success: 'never' })
+  it('reports the idle start-up status as unknown and keeps an observed status', async () => {
+    const cases = [
+      // Before restore, and after a restore that yields no account: the idle 'synced' with no engine.
+      [{ syncEngine: null, syncStatus: 'synced' }, { sync_status: 'unknown', last_success: 'unknown' }],
+      // Restore in progress: the provider has set 'syncing' before the engine exists.
+      [{ syncEngine: null, syncStatus: 'syncing' }, { sync_status: 'syncing', last_success: 'unknown' }],
+      // Discovery failed after restore: an observed error without an engine.
+      [{ syncEngine: null, syncStatus: 'error' }, { sync_status: 'error', last_success: 'unknown' }],
+      // Engine running, no success recorded in this page yet.
+      [{ syncEngine: {}, syncStatus: 'synced' }, { sync_status: 'synced', last_success: 'never' }],
+    ] as const
+    for (const [given, expected] of cases) {
+      state.etebase.syncEngine = given.syncEngine
+      state.sync.syncStatus = given.syncStatus
+      const { unmount } = renderWithIntl(<ReportProblemPage />)
+      expect(JSON.parse(await previewText())).toMatchObject(expected)
+      unmount()
+    }
   })
 
   it('makes no request of any kind before Send, with diagnostics on, while editing, toggling or switching kind', async () => {
@@ -297,6 +310,42 @@ describe('recent activity on the report form', () => {
     expect(body).toMatchObject({ kind: 'problem', summary: 'My contacts could not be loaded', description: NO_DESCRIPTION, activity_log: log })
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     await waitFor(() => expect(clipboard).toHaveBeenCalledWith(expect.stringContaining(`Description:\n${NO_DESCRIPTION}`)))
+  })
+  it('fills the summary from a failure link followed while the form is open, keeping typed text', async () => {
+    window.history.replaceState(null, '', '/settings/report')
+    const view = renderWithIntl(<ReportProblemPage />)
+    await screen.findByRole('checkbox', { name: /Include recent activity log/ })
+    const summary = screen.getByLabelText('Summary')
+    expect(summary).toHaveValue('')
+
+    window.history.replaceState(null, '', '/settings/report?reason=domain&domains=calendar')
+    view.rerender(<ReportProblemPage />)
+    await waitFor(() => expect(summary).toHaveValue('My calendar could not be loaded'))
+
+    window.history.replaceState(null, '', '/settings/report?reason=domain&domains=tasks')
+    view.rerender(<ReportProblemPage />)
+    await waitFor(() => expect(summary).toHaveValue('My tasks could not be loaded'))
+
+    fireEvent.change(summary, { target: { value: 'Tasks gone after import' } })
+    const calls = takeSelection.mock.calls.length
+    window.history.replaceState(null, '', '/settings/report?reason=domain&domains=notes')
+    view.rerender(<ReportProblemPage />)
+    await waitFor(() => expect(takeSelection).toHaveBeenCalledTimes(calls + 1))
+    expect(summary).toHaveValue('Tasks gone after import')
+  })
+  it('attaches the failure selected by a link followed after the activity has loaded', async () => {
+    window.history.replaceState(null, '', '/settings/report')
+    const view = renderWithIntl(<ReportProblemPage />)
+    await screen.findByRole('checkbox', { name: /Include recent activity log/ })
+
+    const failure = { kind: 'failed', hours_ago: 0, stage: 'download', reason: 'download_failed', service: 'calendar' }
+    takeSelection.mockReturnValue({ reason: 'domain' })
+    activity.selected.mockReturnValue(failure)
+    window.history.replaceState(null, '', '/settings/report?reason=domain&domains=calendar')
+    view.rerender(<ReportProblemPage />)
+    const preview = await screen.findByLabelText('Activity log that will be included')
+    await waitFor(() => expect(preview).toHaveTextContent('download_failed'))
+    expect(activity.selected).toHaveBeenCalledWith({ reason: 'domain' }, owner, 0)
   })
   it('keeps Send usable when device storage is unavailable', async () => {
     activity.access.mockRejectedValueOnce(new Error('denied'))

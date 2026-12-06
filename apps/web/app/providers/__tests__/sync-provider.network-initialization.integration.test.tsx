@@ -69,6 +69,11 @@ vi.mock('@/app/lib/secure-storage', async (importOriginal) => ({
   secureGet: vi.fn(async () => 'raw-session'),
 }))
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
+// The report page reads App Router search params; here they come from the test's URL.
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useSearchParams: () => new URLSearchParams(window.location.search),
+}))
 vi.mock('@sentry/nextjs', () => sentryMock)
 vi.mock('@/app/stores/use-label-suggestions-store', () => ({
   useLabelSuggestionsStore: {
