@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import { fireEvent, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgendaView } from '../AgendaView'
 import type { CalendarEvent } from '@silentsuite/core'
@@ -49,7 +50,7 @@ const calendars: CalendarList[] = [
 
 describe('AgendaView upcoming mode', () => {
   it('shows upcoming events across future days instead of only the selected day', () => {
-    render(
+    renderWithIntl(
       <AgendaView
         mode="upcoming"
         currentDate={new Date('2026-06-01T12:00:00Z')}
@@ -78,7 +79,7 @@ describe('AgendaView upcoming mode', () => {
       new Date(Date.UTC(2026, 5, 1 + index, 10)),
     ))
 
-    render(<AgendaView mode="upcoming" currentDate={new Date('2026-06-01T12:00:00Z')} events={events} />)
+    renderWithIntl(<AgendaView mode="upcoming" currentDate={new Date('2026-06-01T12:00:00Z')} events={events} />)
 
     expect(screen.getByText('Event 0')).toBeInTheDocument()
     expect(screen.getByText('Event 5')).toBeInTheDocument()
@@ -86,7 +87,7 @@ describe('AgendaView upcoming mode', () => {
   })
 
   it('shows the event collection name in agenda rows', () => {
-    render(
+    renderWithIntl(
       <AgendaView
         mode="upcoming"
         currentDate={new Date('2026-06-01T12:00:00Z')}
@@ -105,7 +106,7 @@ describe('AgendaView upcoming mode', () => {
 
   it('expands recurring events into upcoming agenda occurrences', () => {
     const onEventClick = vi.fn()
-    render(
+    renderWithIntl(
       <AgendaView
         mode="upcoming"
         currentDate={new Date('2026-06-02T12:00:00Z')}
@@ -128,7 +129,7 @@ describe('AgendaView upcoming mode', () => {
 
   it('labels an event-zone badge with the event-zone time, not the display-zone time', () => {
     // 09:00-09:30 Europe/Berlin (CET, winter) is 08:00-08:30 UTC; the account displays UTC.
-    render(
+    renderWithIntl(
       <AgendaView
         mode="upcoming"
         currentDate={new Date('2026-12-01T06:00:00Z')}
@@ -156,7 +157,7 @@ describe('AgendaView floating events in another display zone (review fix: WEB-05
     process.env.TZ = 'UTC'
     prefs.defaultTimezone = 'Europe/Berlin'
     // Floating values keep their wall clock as browser-local fields.
-    render(
+    renderWithIntl(
       <AgendaView
         currentDate={new Date(2026, 10, 27, 12)}
         events={[
@@ -181,7 +182,7 @@ describe('AgendaView floating events in another display zone (review fix: WEB-05
 describe('AgendaView empty state', () => {
   it('points writers at the + button', () => {
     auth.canWrite = true
-    render(<AgendaView currentDate={new Date('2026-06-01T12:00:00Z')} events={[]} />)
+    renderWithIntl(<AgendaView currentDate={new Date('2026-06-01T12:00:00Z')} events={[]} />)
 
     expect(screen.getByText('No events today')).toBeInTheDocument()
     expect(screen.getByText(/Tap the \+ button/)).toBeInTheDocument()
@@ -189,7 +190,7 @@ describe('AgendaView empty state', () => {
 
   it('drops the + button hint while the account is read-only', () => {
     auth.canWrite = false
-    render(<AgendaView currentDate={new Date('2026-06-01T12:00:00Z')} events={[]} />)
+    renderWithIntl(<AgendaView currentDate={new Date('2026-06-01T12:00:00Z')} events={[]} />)
 
     expect(screen.getByText('No events today')).toBeInTheDocument()
     expect(screen.getByText('Your schedule is clear.')).toBeInTheDocument()

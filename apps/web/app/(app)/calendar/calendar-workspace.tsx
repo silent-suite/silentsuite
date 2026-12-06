@@ -161,6 +161,7 @@ interface CreateDialogState {
 
 function CalendarPageBody() {
   const t = useTranslations('Collections')
+  const calendarText = useTranslations('CalendarWorkspace')
   const canWrite = useAuthStore((s) => s.canWrite())
   const nativeEvents = useCalendarStore((s) => s.events)
   const connected = useConnectedCalendars()
@@ -402,7 +403,7 @@ function CalendarPageBody() {
                 className="h-2.5 w-2.5 shrink-0 rounded-full"
                 style={{ backgroundColor: calendarColors.get(calendarId) ?? '#10b981' }}
               />
-              <span className="text-sm font-medium text-[rgb(var(--foreground))] truncate">{e.title || 'Untitled'}</span>
+              <span className="text-sm font-medium text-[rgb(var(--foreground))] truncate">{e.title || calendarText('untitled')}</span>
             </div>
             <div className="ml-4 text-xs text-[rgb(var(--muted))] truncate">
               {calendarName ? `${calendarName} · ` : ''}{formatSearchResultDate(e.floating && !e.allDay ? floatingToDisplay(startDate, userTz) : startDate, dateFormat, timeFormat, userTz, e.allDay)}
@@ -411,7 +412,7 @@ function CalendarPageBody() {
         )
       })}
       {visibleSearchResults.length === 0 && (
-        <div className="text-xs text-[rgb(var(--muted))]">No results</div>
+        <div className="text-xs text-[rgb(var(--muted))]">{calendarText('noResults')}</div>
       )}
     </div>
   ) : null
@@ -425,19 +426,19 @@ function CalendarPageBody() {
             onClick={navigateToday}
             className="no-min-size rounded-md border border-[rgb(var(--border))] px-3 py-1.5 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
           >
-            Today
+            {calendarText('today')}
           </button>
           <button
             onClick={navigateBackward}
             className="no-min-size rounded-md p-1.5 text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
-            aria-label="Previous"
+            aria-label={calendarText('previous')}
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
           <button
             onClick={navigateForward}
             className="no-min-size rounded-md p-1.5 text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
-            aria-label="Next"
+            aria-label={calendarText('next')}
           >
             <ChevronRight className="h-5 w-5" />
           </button>
@@ -445,9 +446,9 @@ function CalendarPageBody() {
           {weekNumber !== null && (
             <span
               className="rounded-md bg-[rgb(var(--surface))] px-2 py-0.5 text-xs font-medium text-[rgb(var(--muted))]"
-              title="Calendar week"
+              title={calendarText('calendarWeek')}
             >
-              Week {weekNumber}
+              {calendarText('week', { number: weekNumber })}
             </span>
           )}
           <CalendarTimezoneNote displayTz={userTz} refDate={currentDateForNote} />
@@ -465,10 +466,10 @@ function CalendarPageBody() {
                 setCreateDialog({ startDate: start, endDate: end, allDay: false })
               }}
               className="flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-emerald-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
-              aria-label="New event"
+              aria-label={calendarText('newEvent')}
             >
               <Plus className="h-4 w-4" />
-              <span className="hidden lg:inline">New event</span>
+              <span className="hidden lg:inline">{calendarText('newEvent')}</span>
             </button>
           )}
         </div>
@@ -481,7 +482,7 @@ function CalendarPageBody() {
             <button
               onClick={handleMobileNavigateBackward}
               className="max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center rounded-md text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] active:bg-[rgb(var(--surface))] transition-colors"
-              aria-label="Previous"
+              aria-label={calendarText('previous')}
             >
               <ChevronLeft className="h-5 w-5" />
             </button>
@@ -489,12 +490,12 @@ function CalendarPageBody() {
               onClick={navigateToday}
               className="max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center rounded-md px-3 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] active:bg-[rgb(var(--border))] transition-colors"
             >
-              Today
+              {calendarText('today')}
             </button>
             <button
               onClick={handleMobileNavigateForward}
               className="max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center rounded-md text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] active:bg-[rgb(var(--surface))] transition-colors"
-              aria-label="Next"
+              aria-label={calendarText('next')}
             >
               <ChevronRight className="h-5 w-5" />
             </button>
@@ -512,14 +513,14 @@ function CalendarPageBody() {
           {mobileCalendarMode === 'agenda' && weekNumber !== null && (
             <span
               className="rounded-md bg-[rgb(var(--surface))] px-2 py-0.5 text-xs font-medium text-[rgb(var(--muted))]"
-              title="Calendar week"
+              title={calendarText('calendarWeek')}
             >
-              Week {weekNumber}
+              {calendarText('week', { number: weekNumber })}
             </span>
           )}
         </div>
         <CalendarTimezoneNote displayTz={userTz} refDate={currentDateForNote} className="px-1" />
-        <div className="flex items-center gap-1 px-1" role="group" aria-label="Mobile calendar view">
+        <div className="flex items-center gap-1 px-1" role="group" aria-label={calendarText('mobileView')}>
           <button
             type="button"
             onClick={() => setMobileCalendarMode('agenda')}
@@ -530,7 +531,7 @@ function CalendarPageBody() {
                 : 'text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] active:bg-[rgb(var(--surface))]'
             }`}
           >
-            Agenda
+            {calendarText('agenda')}
           </button>
           <button
             type="button"
@@ -542,7 +543,7 @@ function CalendarPageBody() {
                 : 'text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] active:bg-[rgb(var(--surface))]'
             }`}
           >
-            3 days
+            {calendarText('threeDays')}
           </button>
           <button
             type="button"
@@ -554,7 +555,7 @@ function CalendarPageBody() {
                 : 'text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] active:bg-[rgb(var(--surface))]'
             }`}
           >
-            7 days
+            {calendarText('sevenDays')}
           </button>
         </div>
       </div>
@@ -575,8 +576,8 @@ function CalendarPageBody() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search events..."
-                  aria-label="Search events"
+                  placeholder={calendarText('searchPlaceholder')}
+                  aria-label={calendarText('search')}
                   className="w-full rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] pl-9 pr-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
                 />
               </div>
@@ -591,8 +592,8 @@ function CalendarPageBody() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search events..."
-                  aria-label="Search events"
+                  placeholder={calendarText('searchPlaceholder')}
+                  aria-label={calendarText('search')}
                   className="w-full rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] pl-9 pr-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
                 />
               </div>

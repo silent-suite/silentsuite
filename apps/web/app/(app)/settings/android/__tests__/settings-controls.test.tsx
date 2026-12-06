@@ -1,4 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { NextIntlClientProvider } from 'next-intl'
+import { getMessagesForLocale } from '@/i18n/messages'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AndroidSettingsControls } from '../settings-controls'
 import {
@@ -8,6 +10,7 @@ import {
   type AndroidDeviceSettings,
   type AndroidSettingsReply,
   type AndroidSettingsRequest,
+  type AndroidSettingsResult,
 } from '@/app/lib/android-settings-channel'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
 import { androidDomainVisible, runAndroidDomainWrite } from '@/app/lib/android-presentation'
@@ -50,22 +53,48 @@ function install(bridge: FakeBridge) {
   Object.defineProperty(window, ANDROID_SETTINGS_BRIDGE, { configurable: true, value: bridge })
 }
 
+function renderSettings(experimental = false) {
+  return render(
+    <NextIntlClientProvider locale="en" messages={getMessagesForLocale('en')}>
+      <AndroidSettingsControls experimental={experimental} />
+    </NextIntlClientProvider>,
+  )
+}
+
+type BirthdaysState = AndroidSettingsResult<'readBirthdaysState'>
+function installBirthdays(read: () => BirthdaysState) {
+  const bridge = new FakeBridge(command => {
+    if (command.operation === 'setBirthdaysEnabled') return
+    const result = command.operation === 'readBirthdaysState' ? read()
+      : command.operation === 'readDeviceSettings' ? device : account
+    bridge.reply({ version: 1, id: command.id, ok: true, result })
+  })
+  install(bridge)
+  return bridge
+}
+
+const birthdaysCases = [
+  { code: 'contactsSyncPaused', enabled: true, message: 'To change Birthdays, sync Contacts to Android.' },
+  { code: 'contactsSyncEnabling', enabled: false, message: 'Android is still turning on Contacts sync.' },
+] as const
+
 afterEach(() => {
   cleanup()
+  vi.unstubAllEnvs()
   Reflect.deleteProperty(window, ANDROID_SETTINGS_BRIDGE)
   build.android = true
 })
 
 describe('Android Settings', () => {
   it('keeps native controls disabled without a negotiated channel', () => {
-    render(<AndroidSettingsControls />)
+    renderSettings()
     expect(screen.getByText('Android controls are unavailable.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Remove Android account' })).toBeDisabled()
     expect(screen.getByRole('combobox', { name: 'Calendar' })).toBeDisabled()
   })
 
   it('opens the Notes settings row without enabling the editor', () => {
-    render(<AndroidSettingsControls experimental />)
+    renderSettings(true)
     expect(screen.getByRole('group', { name: 'Notes' })).toHaveAttribute('id', 'notes')
     expect(screen.getByRole('button', { name: 'Enable web Notes' })).toBeDisabled()
   })
@@ -77,15 +106,100 @@ describe('Android Settings', () => {
       bridge.reply({ version: 1, id: command.id, ok: true, result })
     })
     install(bridge)
-    render(<AndroidSettingsControls experimental />)
+    renderSettings(true)
 
     const birthdays = screen.getByRole('checkbox', { name: 'Birthdays calendar' })
     await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Home screen widgets' })).toBeEnabled())
     expect(birthdays).toBeDisabled()
     const request = bridge.commands.find(command => command.operation === 'readBirthdaysState')!
-    bridge.reply({ version: 1, id: request.id, ok: true, result: { enabled: true } })
+    bridge.reply({ version: 1, id: request.id, ok: true, result: { enabled: true, blockedBy: null } })
     await waitFor(() => expect(birthdays).toBeChecked())
     expect(birthdays).toBeEnabled()
+  })
+
+  it.each(birthdaysCases)('disables Birthdays on entry for $code, and refreshes on return', async ({ code, enabled, message }) => {
+    vi.stubEnv('__NEXT_TRAILING_SLASH', 'true')
+    let state: BirthdaysState = { enabled, blockedBy: code }
+    const bridge = installBirthdays(() => state)
+    const view = renderSettings(true)
+    const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Birthdays calendar' })
+    await screen.findByText(message)
+    expect(toggle).toHaveAccessibleDescription(message)
+    expect(toggle).toBeDisabled()
+    expect(toggle.checked).toBe(enabled)
+    expect(screen.getByRole('link', { name: 'Open Contacts sync' })).toHaveAttribute('href', '/settings/android/#contacts-sync')
+    fireEvent.click(toggle)
+    expect(bridge.commands.some(command => command.operation === 'setBirthdaysEnabled')).toBe(false)
+
+    view.unmount()
+    const contacts = renderSettings()
+    expect(screen.getByRole('combobox', { name: 'Contacts' }).closest('#contacts-sync')).not.toBeNull()
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Contacts' })).toBeEnabled())
+    contacts.unmount()
+
+    state = { enabled: !enabled, blockedBy: null }
+    renderSettings(true)
+    const returned = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Birthdays calendar' })
+    await waitFor(() => expect(returned).toBeEnabled())
+    expect(returned.checked).toBe(!enabled)
+    expect(screen.queryByText(message)).not.toBeInTheDocument()
+  })
+
+  it.each(birthdaysCases)('keeps the checkmark when a write races with $code', async ({ code, enabled, message }) => {
+    let state: BirthdaysState = { enabled, blockedBy: null }
+    const bridge = installBirthdays(() => state)
+    renderSettings(true)
+    const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Birthdays calendar' })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    fireEvent.click(toggle)
+    const write = bridge.commands.at(-1)!
+    expect(write).toMatchObject({ operation: 'setBirthdaysEnabled', args: { enabled: !enabled } })
+    bridge.reply({ version: 1, id: write.id, ok: false, error: code })
+    await screen.findByText(message)
+    expect(toggle).toBeDisabled()
+    expect(toggle.checked).toBe(enabled)
+    expect(screen.getByRole('link', { name: 'Open Contacts sync' })).toBeInTheDocument()
+    fireEvent.click(toggle)
+    expect(bridge.commands.filter(command => command.operation === 'setBirthdaysEnabled')).toHaveLength(1)
+    expect(bridge.commands.filter(command => command.operation === 'readBirthdaysState')).toHaveLength(1)
+
+    state = { enabled, blockedBy: null }
+    fireEvent(window, new Event('focus'))
+    await waitFor(() => expect(toggle).toBeEnabled())
+    fireEvent.click(toggle)
+    expect(bridge.commands.filter(command => command.operation === 'setBirthdaysEnabled')).toHaveLength(2)
+  })
+
+  it('rereads the server after a generic Birthdays failure', async () => {
+    let state: BirthdaysState = { enabled: true, blockedBy: null }
+    const bridge = installBirthdays(() => state)
+    renderSettings(true)
+    const toggle = screen.getByRole('checkbox', { name: 'Birthdays calendar' })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    fireEvent.click(toggle)
+    const write = bridge.commands.at(-1)!
+    state = { enabled: false, blockedBy: null }
+    bridge.reply({ version: 1, id: write.id, ok: false, error: 'failed' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Android could not complete that change.')
+    await waitFor(() => expect(toggle).toBeEnabled())
+    expect(toggle).not.toBeChecked()
+    expect(bridge.commands.filter(command => command.operation === 'readBirthdaysState')).toHaveLength(2)
+  })
+
+  it('ignores a Birthdays refusal from the previous account', async () => {
+    const bridge = installBirthdays(() => ({ enabled: true, blockedBy: null }))
+    renderSettings(true)
+    const toggle = screen.getByRole('checkbox', { name: 'Birthdays calendar' })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    fireEvent.click(toggle)
+    const write = bridge.commands.at(-1)!
+    await act(async () => {
+      bumpAccountEpoch()
+      bridge.reply({ version: 1, id: write.id, ok: false, error: 'contactsSyncPaused' })
+    })
+    expect(toggle).toBeChecked()
+    expect(screen.queryByRole('link', { name: 'Open Contacts sync' })).not.toBeInTheDocument()
+    expect(bridge.commands.filter(command => command.operation === 'readBirthdaysState')).toHaveLength(1)
   })
 
   it('negotiates bound snapshots and rereads native state after a typed write', async () => {
@@ -97,7 +211,7 @@ describe('Android Settings', () => {
       bridge.reply({ version: 1, id: command.id, ok: true, result })
     })
     install(bridge)
-    render(<AndroidSettingsControls />)
+    renderSettings()
 
     const toggle = screen.getByRole('checkbox', { name: 'Show change notifications' })
     await waitFor(() => expect(toggle).toBeEnabled())
@@ -123,7 +237,7 @@ describe('Android Settings', () => {
       bridge.reply({ version: 1, id: command.id, ok: true, result })
     })
     install(bridge)
-    render(<AndroidSettingsControls />)
+    renderSettings()
 
     const calendar = screen.getByRole('combobox', { name: 'Calendar' })
     await waitFor(() => expect(calendar).toBeEnabled())
@@ -155,7 +269,7 @@ describe('Android Settings', () => {
       })
     })
     install(bridge)
-    render(<AndroidSettingsControls />)
+    renderSettings()
     await waitFor(() => expect(bridge.commands).toHaveLength(2))
     expect(screen.getByRole('button', { name: 'Open Android sync overview' })).toBeDisabled()
   })
