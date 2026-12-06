@@ -1,9 +1,26 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Annotation, Compartment, EditorState, type Extension } from '@codemirror/state'
-import { EditorView, drawSelection, keymap, placeholder as placeholderExtension } from '@codemirror/view'
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import {
+  Annotation,
+  Compartment,
+  EditorSelection,
+  EditorState,
+  type Extension,
+  type Line,
+  type SelectionRange,
+  type StateCommand,
+} from '@codemirror/state'
+import { EditorView, drawSelection, keymap, placeholder as placeholderExtension, type KeyBinding } from '@codemirror/view'
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  isolateHistory,
+  redo,
+  selectParentSyntax,
+} from '@codemirror/commands'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
@@ -97,11 +114,128 @@ function placeholderFor(text: string): Extension {
   return text ? placeholderExtension(text) : []
 }
 
+// Its own undo step: neither merged into the typing before it nor joined by
+// the typing after it, so Ctrl+Z takes back the text typed into the markup first.
+const formatEvent = {
+  scrollIntoView: true,
+  userEvent: 'input.format',
+  annotations: isolateHistory.of('full'),
+}
+
+// Quote and list item markers (a list marker with an optional task box) in any
+// order and indentation, then an optional heading marker. List and heading
+// markers need a space after them, so "*word*" and "#tag" are text.
+const blockMarker = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?:[ \t]+\[[ xX]\])?(?=[ \t])))*(?:[ \t]*#{1,6}(?=[ \t]))?[ \t]*/
+
+function contentStart(line: Line): number {
+  return line.from + (blockMarker.exec(line.text)?.[0].length ?? 0)
+}
+
+/**
+ * The selected text that inline markup goes around: without whitespace at
+ * either end and after the line's list, task, quote or heading marker, so a
+ * whole selected line "- milk" becomes "- **milk**" and not "**- milk**", which
+ * is no longer a list item, and "word " does not become "**word **", which is
+ * not bold. With no text selected, an empty span at the cursor (moved past a
+ * block marker). Null when the text, or a selection of only whitespace, runs
+ * over more than one line: markup there would cut through list items,
+ * paragraphs or code blocks.
+ */
+function inlineSpan(state: EditorState, range: SelectionRange): { from: number; to: number } | null {
+  const text = state.sliceDoc(range.from, range.to)
+  const trimmed = text.trim()
+  if (!trimmed) {
+    const line = state.doc.lineAt(range.from)
+    if (range.to > line.to) return null
+    const at = Math.max(range.from, contentStart(line))
+    return { from: at, to: at }
+  }
+  const start = range.from + text.length - text.trimStart().length
+  const end = start + trimmed.length
+  const line = state.doc.lineAt(start)
+  if (end > line.to) return null
+  const from = Math.max(start, contentStart(line))
+  // Only a block marker selected: the markup goes after it, as at a bare cursor.
+  return from < end ? { from, to: end } : { from, to: from }
+}
+
+/**
+ * Puts `marker` on both sides of the selected text and keeps that text
+ * selected; at a bare cursor it inserts the pair and leaves the cursor
+ * between them.
+ */
+function wrapSelection(marker: string): StateCommand {
+  return ({ state, dispatch }) => {
+    if (state.readOnly) return false
+    const update = state.changeByRange((range) => {
+      const span = inlineSpan(state, range)
+      if (!span) return { range }
+      const from = span.from + marker.length
+      const to = span.to + marker.length
+      return {
+        changes: [
+          { from: span.from, insert: marker },
+          { from: span.to, insert: marker },
+        ],
+        range: range.anchor > range.head ? EditorSelection.range(to, from) : EditorSelection.range(from, to),
+      }
+    })
+    if (update.changes.empty) return false
+    dispatch(state.update(update, formatEvent))
+    return true
+  }
+}
+
+const linkUrlPlaceholder = 'url'
+
+/**
+ * Turns the selected text into [text](url) with "url" selected, so typing the
+ * address replaces it. At a bare cursor it inserts [](url) with the cursor
+ * between the brackets, ready for the link text.
+ */
+const insertLink: StateCommand = ({ state, dispatch }) => {
+  if (state.readOnly) return false
+  const update = state.changeByRange((range) => {
+    const span = inlineSpan(state, range)
+    if (!span) return { range }
+    const text = state.sliceDoc(span.from, span.to)
+    const urlStart = span.from + text.length + 3
+    return {
+      changes: { from: span.from, to: span.to, insert: `[${text}](${linkUrlPlaceholder})` },
+      range: text
+        ? EditorSelection.range(urlStart, urlStart + linkUrlPlaceholder.length)
+        : EditorSelection.cursor(span.from + 1),
+    }
+  })
+  if (update.changes.empty) return false
+  dispatch(state.update(update, formatEvent))
+  return true
+}
+
+/**
+ * Runs ahead of CodeMirror's defaults. preventDefault also stops the
+ * browser's own Ctrl+B, Ctrl+I and Ctrl+K when a command declines a
+ * selection that runs over more than one line. CodeMirror binds Mod-Shift-z
+ * to redo only on macOS and Linux.
+ */
+const notesKeymap: readonly KeyBinding[] = [
+  { key: 'Mod-b', run: wrapSelection('**'), preventDefault: true },
+  { key: 'Mod-i', run: wrapSelection('*'), preventDefault: true },
+  { key: 'Mod-k', run: insertLink, preventDefault: true },
+  { key: 'Mod-Shift-z', run: redo, preventDefault: true },
+]
+
+// CodeMirror binds Mod-i to selectParentSyntax: one press selected the whole
+// paragraph, so the next key replaced it.
+const baseKeymap = defaultKeymap.filter((binding) => binding.run !== selectParentSyntax)
+
 /**
  * Plain-text Markdown editor built on CodeMirror 6: syntax highlighting, list
- * and quote continuation on Enter, Tab/Shift-Tab indentation, undo history,
- * find and replace (Mod-f). Keyboard focus can still leave the editor through
- * CodeMirror's tab-focus mode: Escape then Tab, or Ctrl-m to toggle it.
+ * and quote continuation on Enter, Tab/Shift-Tab indentation, undo history
+ * (redo on Mod-Shift-z everywhere and Ctrl-y outside macOS), find and replace
+ * (Mod-f), and Mod-b, Mod-i and Mod-k for bold, italic and link markup.
+ * Keyboard focus can still leave the editor through CodeMirror's tab-focus
+ * mode: Escape then Tab, or Ctrl-m to toggle it.
  * Text is set in the app font and wraps to the editor width; code spans stay monospace.
  * The document is never transformed; what the user types is what gets encrypted.
  */
@@ -144,7 +278,7 @@ export function MarkdownEditor({
           drawSelection(),
           search({ top: true }),
           highlightSelectionMatches(),
-          keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+          keymap.of([...notesKeymap, ...baseKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
           EditorView.lineWrapping,
           syntaxHighlighting(markdownHighlight),
           editorTheme,

@@ -52,6 +52,8 @@ Select a note in the list to open it. The list shows the most recently edited no
 
 The editor highlights Markdown as you type and continues lists and quotes when you press Enter. Tab and Shift+Tab indent and outdent the current line or the selected lines. The undo history survives switching to the preview and back. Press Ctrl+F (Cmd+F on macOS) to find or replace text inside the note.
 
+Ctrl+B and Ctrl+I (Cmd+B and Cmd+I on macOS) put `**` or `*` around the selected text to make it bold or italic. With nothing selected, they insert the pair and place the cursor between them. Ctrl+K (Cmd+K on macOS) turns the selected text into a link, `[text](url)`, and selects `url` so you can type the address over it; with nothing selected, it inserts `[](url)` with the cursor between the brackets. Spaces at either end of the selection, and list, task, quote and heading markers at the start of the line, stay outside the markup. When the selected text spans more than one line, these keys change nothing. Ctrl+Z (Cmd+Z on macOS) undoes. Ctrl+Shift+Z and Ctrl+Y both redo; on macOS, Cmd+Shift+Z redoes.
+
 Because Tab indents, moving keyboard focus out of the editor takes an extra step: press Escape and then Tab within two seconds, or press Ctrl+M (Shift+Alt+M on macOS) to make Tab move focus until you press it again.
 
 The editor stores your text as you typed it and does not reformat it. The one exception is pasting an address that starts with `http://`, `https://`, `www.`, `mailto:` or `xmpp:` while plain text is selected: the selection becomes a Markdown link to that address, and a `www.` address gets `https://` in front.

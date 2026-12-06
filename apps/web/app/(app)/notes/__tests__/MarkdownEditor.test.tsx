@@ -18,6 +18,43 @@ function viewOf(container: HTMLElement): EditorView {
   return view
 }
 
+/**
+ * Presses Ctrl with a letter the way a browser reports it: with Shift the key
+ * is the uppercase letter. A lowercase key with Shift reads as the unshifted
+ * shortcut, so "z" with Shift would undo instead of redo.
+ */
+function pressCtrl(view: EditorView, letter: string, { shift = false } = {}): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', {
+    key: shift ? letter.toUpperCase() : letter,
+    keyCode: letter.toUpperCase().charCodeAt(0),
+    ctrlKey: true,
+    shiftKey: shift,
+    bubbles: true,
+    cancelable: true,
+  })
+  act(() => {
+    view.contentDOM.dispatchEvent(event)
+  })
+  return event
+}
+
+function select(view: EditorView, anchor: number, head = anchor) {
+  act(() => {
+    view.dispatch({ selection: { anchor, head } })
+  })
+}
+
+function type(view: EditorView, text: string) {
+  act(() => {
+    view.dispatch(view.state.update(view.state.replaceSelection(text), { userEvent: 'input.type' }))
+  })
+}
+
+function selectedText(view: EditorView): string {
+  const { from, to } = view.state.selection.main
+  return view.state.sliceDoc(from, to)
+}
+
 /** [ids, classes, types] for a single selector (no selector lists). */
 function specificity(selector: string): number[] {
   const ids = selector.match(/#[\w-]+/g)?.length ?? 0
@@ -186,5 +223,244 @@ describe('MarkdownEditor', () => {
 
     expect(viewOf(container)).toBe(view)
     expect(container.firstElementChild).toHaveClass('hidden')
+  })
+
+  it('makes the selection italic on Ctrl-i and keeps it selected', () => {
+    const onChange = vi.fn()
+    const { container } = render(<MarkdownEditor value="eggs, rice and milk" onChange={onChange} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 6, 10)
+
+    const event = pressCtrl(view, 'i')
+
+    expect(event.defaultPrevented).toBe(true)
+    expect(view.state.doc.toString()).toBe('eggs, *rice* and milk')
+    expect(selectedText(view)).toBe('rice')
+    expect(onChange).toHaveBeenLastCalledWith('eggs, *rice* and milk')
+  })
+
+  it('inserts an italic pair at a bare cursor on Ctrl-i instead of selecting the paragraph', () => {
+    const { container } = render(<MarkdownEditor value="Groceries: eggs, rice and milk" onChange={() => {}} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 11)
+
+    pressCtrl(view, 'i')
+
+    expect(view.state.doc.toString()).toBe('Groceries: **eggs, rice and milk')
+    expect(view.state.selection.main.empty).toBe(true)
+    expect(view.state.selection.main.head).toBe(12)
+    // Before, the paragraph was selected here and this keystroke replaced all of it.
+    type(view, 'x')
+    expect(view.state.doc.toString()).toBe('Groceries: *x*eggs, rice and milk')
+
+    // The markup is its own undo step: the typing comes off first, then the pair.
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('Groceries: **eggs, rice and milk')
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('Groceries: eggs, rice and milk')
+  })
+
+  it('makes the selection bold on Ctrl-b, undone in one step, and inserts a pair at a bare cursor', () => {
+    const onChange = vi.fn()
+    const { container } = render(<MarkdownEditor value="Some bold text" onChange={onChange} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 5, 9)
+
+    expect(pressCtrl(view, 'b').defaultPrevented).toBe(true)
+    expect(view.state.doc.toString()).toBe('Some **bold** text')
+    expect(selectedText(view)).toBe('bold')
+    expect(onChange).toHaveBeenLastCalledWith('Some **bold** text')
+
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('Some bold text')
+
+    select(view, 14)
+    pressCtrl(view, 'b')
+    expect(view.state.doc.toString()).toBe('Some bold text****')
+    expect(view.state.selection.main.empty).toBe(true)
+    expect(view.state.selection.main.head).toBe(16)
+  })
+
+  it('turns the selection into a link on Ctrl-k with "url" selected, and inserts an empty link at a bare cursor', () => {
+    const onChange = vi.fn()
+    const { container } = render(<MarkdownEditor value="See the docs. Link: " onChange={onChange} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 8, 12)
+
+    expect(pressCtrl(view, 'k').defaultPrevented).toBe(true)
+    expect(view.state.doc.toString()).toBe('See the [docs](url). Link: ')
+    expect(selectedText(view)).toBe('url')
+    type(view, 'https://example.com')
+    expect(view.state.doc.toString()).toBe('See the [docs](https://example.com). Link: ')
+    expect(onChange).toHaveBeenLastCalledWith('See the [docs](https://example.com). Link: ')
+
+    select(view, view.state.doc.length)
+    pressCtrl(view, 'k')
+    expect(view.state.doc.toString()).toBe('See the [docs](https://example.com). Link: [](url)')
+    type(view, 'text')
+    expect(view.state.doc.toString()).toBe('See the [docs](https://example.com). Link: [text](url)')
+  })
+
+  it('keeps spaces and line breaks at the ends of the selection outside the markup', () => {
+    const { container } = render(<MarkdownEditor value={'Some bold \ntext'} onChange={() => {}} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    // Selected from the end backwards, with the trailing space.
+    select(view, 10, 5)
+
+    pressCtrl(view, 'b')
+    expect(view.state.doc.toString()).toBe('Some **bold** \ntext')
+    expect(selectedText(view)).toBe('bold')
+    expect(view.state.selection.main.head).toBeLessThan(view.state.selection.main.anchor)
+
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('Some bold \ntext')
+    select(view, 4, 11)
+    pressCtrl(view, 'k')
+    expect(view.state.doc.toString()).toBe('Some [bold](url) \ntext')
+    expect(selectedText(view)).toBe('url')
+
+    // Only whitespace selected: the pair goes in front of it, as at a bare cursor.
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('Some bold \ntext')
+    select(view, 4, 5)
+    pressCtrl(view, 'i')
+    expect(view.state.doc.toString()).toBe('Some** bold \ntext')
+    expect(view.state.selection.main.empty).toBe(true)
+    expect(view.state.selection.main.head).toBe(5)
+  })
+
+  it.each([
+    ['- milk', '- **milk**'],
+    ['* milk', '* **milk**'],
+    ['+ milk', '+ **milk**'],
+    ['1. milk', '1. **milk**'],
+    ['12) milk', '12) **milk**'],
+    ['- [ ] milk', '- [ ] **milk**'],
+    ['- [x] milk', '- [x] **milk**'],
+    ['  - milk', '  - **milk**'],
+    ['> milk', '> **milk**'],
+    ['> > milk', '> > **milk**'],
+    ['>   - milk', '>   - **milk**'],
+    ['- > milk', '- > **milk**'],
+    ['## milk', '## **milk**'],
+    ['> ## milk', '> ## **milk**'],
+    ['#milk', '**#milk**'],
+    ['*milk* now', '***milk* now**'],
+    ['[x] milk', '**[x] milk**'],
+  ])('keeps the block marker of a whole selected line "%s" outside the bold markup', (line, expected) => {
+    const { container } = render(<MarkdownEditor value={`${line}\nnext`} onChange={() => {}} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    // The whole line and its line break, as a triple click selects it.
+    select(view, 0, line.length + 1)
+
+    pressCtrl(view, 'b')
+
+    expect(view.state.doc.toString()).toBe(`${expected}\nnext`)
+  })
+
+  it('links a whole selected heading line after its marker, and puts the pair after a selected bare marker', () => {
+    const { container } = render(<MarkdownEditor value={'> ## Title\n- milk'} onChange={() => {}} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 0, 11)
+
+    pressCtrl(view, 'k')
+    expect(view.state.doc.toString()).toBe('> ## [Title](url)\n- milk')
+    expect(selectedText(view)).toBe('url')
+
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('> ## Title\n- milk')
+    // Only "- " of the list item.
+    select(view, 11, 13)
+    pressCtrl(view, 'i')
+    expect(view.state.doc.toString()).toBe('> ## Title\n- **milk')
+    expect(view.state.selection.main.empty).toBe(true)
+    expect(view.state.selection.main.head).toBe(14)
+  })
+
+  it('puts the pair after the list marker for a bare cursor or a selected space in front of it', () => {
+    const { container } = render(<MarkdownEditor value="- milk" onChange={() => {}} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    // Cursor at the start of the line, before "- ".
+    select(view, 0)
+
+    pressCtrl(view, 'b')
+    expect(view.state.doc.toString()).toBe('- ****milk')
+    expect(view.state.selection.main.empty).toBe(true)
+    expect(view.state.selection.main.head).toBe(4)
+
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('- milk')
+    // Only the space after "-".
+    select(view, 1, 2)
+    pressCtrl(view, 'b')
+    expect(view.state.doc.toString()).toBe('- ****milk')
+    expect(view.state.selection.main.empty).toBe(true)
+    expect(view.state.selection.main.head).toBe(4)
+  })
+
+  it('leaves the note alone when the selected text spans more than one line', () => {
+    const onChange = vi.fn()
+    const value = '- milk\n- eggs\n\nAfter'
+    const { container } = render(<MarkdownEditor value={value} onChange={onChange} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 2, value.length)
+
+    for (const letter of ['b', 'i', 'k']) {
+      expect(pressCtrl(view, letter).defaultPrevented).toBe(true)
+    }
+
+    expect(view.state.doc.toString()).toBe(value)
+    expect(selectedText(view)).toBe('milk\n- eggs\n\nAfter')
+
+    // Only the line breaks around the blank line.
+    select(view, 13, 15)
+    for (const letter of ['b', 'i', 'k']) {
+      expect(pressCtrl(view, letter).defaultPrevented).toBe(true)
+    }
+
+    expect(view.state.doc.toString()).toBe(value)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('redoes on Ctrl-Shift-z as well as Ctrl-y', () => {
+    const { container } = render(<MarkdownEditor value="a" onChange={() => {}} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 1)
+    type(view, 'b')
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('a')
+
+    expect(pressCtrl(view, 'z', { shift: true }).defaultPrevented).toBe(true)
+    expect(view.state.doc.toString()).toBe('ab')
+
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('a')
+    pressCtrl(view, 'y')
+    expect(view.state.doc.toString()).toBe('ab')
+  })
+
+  it('changes nothing on Ctrl-b, Ctrl-i, Ctrl-k or Ctrl-Shift-z while read-only', () => {
+    const onChange = vi.fn()
+    const { container, rerender } = render(<MarkdownEditor value="abc" onChange={onChange} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 3)
+    type(view, 'd')
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('abc')
+    const editsBefore = onChange.mock.calls.length
+
+    rerender(<MarkdownEditor value="abc" onChange={onChange} ariaLabel="Note body" readOnly />)
+    expect(view.state.readOnly).toBe(true)
+    select(view, 0, 3)
+
+    // A read-only editor takes no focus in a browser; here the keys reach it anyway.
+    for (const letter of ['b', 'i', 'k']) {
+      pressCtrl(view, letter)
+    }
+    pressCtrl(view, 'z', { shift: true })
+
+    expect(view.state.doc.toString()).toBe('abc')
+    expect(selectedText(view)).toBe('abc')
+    expect(onChange).toHaveBeenCalledTimes(editsBefore)
   })
 })
