@@ -49,6 +49,11 @@ LABEL org.opencontainers.image.revision=$VCS_REF
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 ENV PYTHONUNBUFFERED=1
 
+# Create the non-root user before the BusyBox upgrade below: its install script
+# adds the klogd system user, which would otherwise take uid 100 / gid 101.
+# Existing data volumes are owned by etebase 100:101, so keep those ids fixed.
+RUN addgroup -S -g 101 etebase && adduser -S -u 100 -G etebase etebase
+
 # Let apk verify Alpine signatures and record the upgrades in its package DB.
 RUN --network=none --mount=type=bind,from=alpine-apks,source=/,target=/mnt/apks \
     apk add --no-network --repositories-file /dev/null \
@@ -63,9 +68,6 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 
 # Nothing in the runtime image runs pip; drop the installer the base ships.
 RUN python -m pip uninstall --yes pip
-
-# Create non-root user
-RUN addgroup -S etebase && adduser -S etebase -G etebase
 
 # Copy application code
 COPY server/ /app
