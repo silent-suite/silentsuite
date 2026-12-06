@@ -540,16 +540,11 @@ jobs:
             "silentsuite-server:ci-${{ matrix.arch }}" \
             /check.py --requirements /requirements.txt
 
-      # Existing data volumes are owned by etebase 100:101; an id change breaks
-      # in-place upgrades with a permission error on the server key.
-      - name: Keep the server user's uid and gid
+      - name: Check the published server volume identity
         run: |
-          ids="$(docker run --rm --entrypoint id "silentsuite-server:ci-${{ matrix.arch }}")"
-          echo "$ids"
-          case "$ids" in
-            'uid=100(etebase) gid=101(etebase) '*) ;;
-            *) echo '::error::etebase must stay uid 100 / gid 101'; exit 1 ;;
-          esac
+          image="silentsuite-server:ci-${{ matrix.arch }}"
+          test "$(docker run --rm "$image" id -u)" = 101
+          test "$(docker run --rm "$image" id -g)" = 102
 
       - name: Run the self-host image smoke contract
         run: |

@@ -14,6 +14,10 @@ esac
 uid="$(id -u etebase)"
 gid="$(id -g etebase)"
 
+# Older pinned images already use the original account and lack this helper.
+if [ -f /usr/local/libexec/upgrade-volume-owner.py ]; then
+  python -I /usr/local/libexec/upgrade-volume-owner.py
+fi
 mkdir -p /data/media /data/static
 chown "$uid:$gid" /data /data/media /data/static
 chmod 700 /data

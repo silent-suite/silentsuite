@@ -373,6 +373,14 @@ verify_backup() {
 activate_target() {
   local candidate_name="${PROJECT}-upgrade-check" candidate_id target_id
   record_phase migration
+  if [ "$MIGRATE_VOLUME_OWNER" = yes ]; then
+    # The source has stopped and its archive and key have been verified. Mount
+    # only the admitted local volume. The server itself always starts non-root.
+    docker run --rm --network none --read-only --user 0:0 --cap-drop ALL \
+      --cap-add CHOWN --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
+      --mount "type=volume,src=$SERVER_VOLUME,dst=/data,volume-nocopy" \
+      --entrypoint python "$TARGET_IMAGE_ID" -I /usr/local/libexec/upgrade-volume-owner.py
+  fi
   # Run on the private database network with no published ports or proxy
   # attachment. --rm overrides the configured restart policy.
   compose_at "$RUN_DIR/target" "$RUN_DIR/target-env" no run --no-deps --pull never \
@@ -489,6 +497,19 @@ run_upgrade() {
   check_effective_config
   SOURCE_KEY_DIGEST="$(key_digest "$SOURCE_IMAGE_ID")" || die "The server key is missing or unreadable."
   [[ "$SOURCE_KEY_DIGEST" =~ ^[0-9a-f]{64}$ ]] || die "Could not verify the server key."
+  MIGRATE_VOLUME_OWNER=no
+  local target_key_digest
+  if ! target_key_digest="$(key_digest "$TARGET_IMAGE_ID" 2>/dev/null)" || [ "$target_key_digest" != "$SOURCE_KEY_DIGEST" ]; then
+    # Only the historical identity transition has an automatic migration.
+    # Refuse any other unreadable target before stopping the source.
+    local preflight=(--rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint sh)
+    docker run "${preflight[@]}" --mount "type=volume,src=$SERVER_VOLUME,dst=/data,readonly,volume-nocopy" \
+      "$SOURCE_IMAGE_ID" -ec '[ "$(id -u):$(id -g)" = 100:101 ] && [ "$(stat -c %u:%g /data)" = 100:101 ]' &&
+      docker run "${preflight[@]}" "$TARGET_IMAGE_ID" -ec \
+        '[ "$(id -u):$(id -g)" = 101:102 ] && [ -f /usr/local/libexec/upgrade-volume-owner.py ]' ||
+      die "The target cannot read the server key and has no compatible ownership migration."
+    MIGRATE_VOLUME_OWNER=yes
+  fi
   printf '%s %s %s %s\n' "$PROJECT" "$SOURCE_ID" "$SOURCE_IMAGE_ID" "$TARGET_IMAGE_ID" > "$RUN_DIR/identity"
   rm -- "$RUN_DIR/source-config"
 

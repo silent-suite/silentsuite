@@ -80,6 +80,9 @@ NETWORK="silentsuite-smoke-net-${RUN_ID}"
 POSTGRES="silentsuite-smoke-postgres-${RUN_ID}"
 SERVER="silentsuite-smoke-server-${RUN_ID}"
 WORKDIR="$(mktemp -d)"
+LEGACY_VOLUME=""
+OWNER_VOLUME=""
+SERVER_ARGS=()
 BOOTSTRAP_TOKEN="smoke-bootstrap-$(head -c 18 /dev/urandom | base64 | tr -d '/+=')"
 DATABASE_PASSWORD="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')"
 
@@ -90,6 +93,8 @@ cleanup() {
     docker logs "$SERVER" 2>&1 | sed "s/^/  /" >&2 || true
   fi
   docker rm -f "$SERVER" >/dev/null 2>&1 || true
+  if [ -n "$LEGACY_VOLUME" ]; then docker volume rm "$LEGACY_VOLUME" >/dev/null || true; fi
+  if [ -n "$OWNER_VOLUME" ]; then docker volume rm "$OWNER_VOLUME" >/dev/null || true; fi
   docker rm -f "$POSTGRES" >/dev/null 2>&1 || true
   docker network rm "$NETWORK" >/dev/null 2>&1 || true
   rm -rf "$WORKDIR"
@@ -186,6 +191,7 @@ start_server() {
   fi
   docker rm -f "$SERVER" >/dev/null 2>&1 || true
   docker run -d --name "$SERVER" --network "$NETWORK" \
+    "${SERVER_ARGS[@]}" \
     ${publish[@]+"${publish[@]}"} \
     -e ETEBASE_BOOTSTRAP_ADMIN_TOKEN="$BOOTSTRAP_TOKEN" \
     -e ETEBASE_DISABLE_DJANGO_ADMIN="$disable_admin" \
@@ -215,16 +221,49 @@ host_probe() {
     python "/smoke/$PROBE_NAME" --base "http://localhost:$port" "$@"
 }
 
-echo "== Server behaviour (django admin disabled) =="
+echo "== Server behaviour on an upgraded private data volume =="
+LEGACY_VOLUME="$(docker volume create)"
+SERVER_ARGS=(--mount "type=volume,src=$LEGACY_VOLUME,dst=/data")
+docker run --rm --network none --user 0:0 "${SERVER_ARGS[@]}" --entrypoint sh "$IMAGE" -ec '
+  umask 077
+  mkdir -p /data/media/existing
+  printf "%s" "synthetic-legacy-key" > /data/secret.txt
+  printf "%s" "synthetic-media" > /data/media/existing/item
+  chown -R 100:101 /data
+'
+docker run --rm --network none --read-only --user 0:0 --cap-drop ALL \
+  --cap-add CHOWN --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
+  "${SERVER_ARGS[@]}" --entrypoint python "$IMAGE" -I /usr/local/libexec/upgrade-volume-owner.py
 start_server true
 probe "$TRUSTED_IP" --mode wait
+docker exec "$SERVER" sh -ec '
+  test "$(awk "/^Uid:/ {print \$3}" /proc/1/status)" = 101
+  test "$(stat -c %u:%g:%a /data/secret.txt)" = 101:102:600
+  printf "%s" "synthetic-legacy-key" | cmp - /data/secret.txt
+  printf "%s" "synthetic-media" | cmp - /data/media/existing/item
+'
 probe "$TRUSTED_IP" --mode trusted --token "$BOOTSTRAP_TOKEN"
 probe "$UNTRUSTED_IP" --mode untrusted
 
-echo "== Server behaviour (django admin enabled) =="
+echo "== Server behaviour (django admin enabled, explicit non-root user) =="
+OWNER_VOLUME="$(docker volume create)"
+SERVER_ARGS=(--user 100:101 --mount "type=volume,src=$OWNER_VOLUME,dst=/data")
+docker run --rm --network none --user 0:0 --mount "type=volume,src=$OWNER_VOLUME,dst=/data" \
+  --entrypoint sh "$IMAGE" -ec '
+    chown -R 100:101 /data
+    umask 077
+    printf "%s" "synthetic-explicit-user-key" > /data/secret.txt
+    chown 100:101 /data/secret.txt
+  '
 start_server false
 probe "$TRUSTED_IP" --mode wait
 probe "$TRUSTED_IP" --mode admin-enabled
+docker exec "$SERVER" sh -ec '
+  test "$(awk "/^Uid:/ {print \$3}" /proc/1/status)" = 100
+  test "$(stat -c %u:%g:%a /data/secret.txt)" = 100:101:600
+  printf "%s" "synthetic-explicit-user-key" | cmp - /data/secret.txt
+'
+SERVER_ARGS=()
 
 echo "== Host proxy through the loopback-published port =="
 start_server true "127.0.0.1" publish-loopback
