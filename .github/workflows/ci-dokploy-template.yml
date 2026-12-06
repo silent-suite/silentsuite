@@ -25,8 +25,7 @@ env:
   # Dokploy/templates revision whose validators the blueprint must pass.
   DOKPLOY_TEMPLATES_REF: 60ee1e7a217f21a12e5f23fef36808b126bfa8c0
   DOKPLOY_VERSION: v0.31.4
-  # SHA-256 of https://dokploy.com/install.sh as reviewed on 2026-11-27 (it is not in the
-  # Dokploy repository). A changed script fails here until it is reviewed and re-pinned.
+  # The upstream website commit serves the same installer bytes reviewed on 2026-11-27.
   DOKPLOY_INSTALL_SHA256: aca0137c3dfcab285dd624730e73f8de3ae020613a5cfac43b6f7f2ca0c7babe
 
 jobs:
@@ -163,7 +162,8 @@ jobs:
       - name: Install Dokploy (pinned installer and version)
         run: |
           set -euo pipefail
-          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/dokploy-install.sh" https://dokploy.com/install.sh
+          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/dokploy-install.sh" \
+            https://raw.githubusercontent.com/Dokploy/website/6c87953c2768ef0974eef8940bdfdcd832501266/apps/website/public/install.sh
           echo "$DOKPLOY_INSTALL_SHA256  $RUNNER_TEMP/dokploy-install.sh" | sha256sum --check --quiet
           address="$(hostname -I | awk '{print $1}')"
           sudo env DOKPLOY_VERSION="$DOKPLOY_VERSION" ADVERTISE_ADDR="$address" sh "$RUNNER_TEMP/dokploy-install.sh" >/dev/null

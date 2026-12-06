@@ -21,6 +21,8 @@ import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.PackageChangedReceiver
 import io.silentsuite.sync.resource.LocalAddressBook
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy.ContactsWrite
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy.ContactsWriterBlock
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy.Mode
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy.Result
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy.Type
@@ -366,7 +368,7 @@ class SystemSyncPolicyRuntimeTest {
                 assertFalse("a paused writer has lost write admission", SystemSyncPolicy.runWanted())
                 true
             }
-            assertEquals(true, result)
+            assertEquals(ContactsWrite.Admitted(true), result)
             // Read durable state immediately after the writer's own finally block.
             requireNotNull(policy.read(account, generation)).types.getValue(Type.CONTACTS)
         }
@@ -381,11 +383,40 @@ class SystemSyncPolicyRuntimeTest {
             assertEquals(Mode.WEB_ONLY, settled.mode)
             assertFalse("the writer's exit must complete the durable pause", settled.waiting)
             assertFalse(settled.manual)
-            assertNull("a second writer must stay blocked", policy.runContactsWriter(account, generation) { true })
+            assertEquals("a second writer must stay blocked", ContactsWrite.Refused(ContactsWriterBlock.PAUSED),
+                policy.runContactsWriter(account, generation) { error("writer ran during a Contacts pause") })
             assertEquals(0, ContentResolver.getIsSyncable(account, authority))
         } finally {
             finish.countDown()
             if (!writer.isDone) writer.get(10, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test fun birthdaysWriterReadsAndRefusesPausedEnablingAndStaleGenerations() = withAccount { account ->
+        val previousPermission = SystemSyncPolicy.permissionGrantedForTesting
+        val permitContacts = java.util.concurrent.atomic.AtomicBoolean(false)
+        SystemSyncPolicy.permissionGrantedForTesting = { permitContacts.get() }
+        try {
+            policy.setMode(account, generation, Type.CONTACTS, Mode.WEB_ONLY)
+            awaitReconciled(account, Type.CONTACTS, "Contacts pause")
+
+            fun assertRefused(id: String, block: ContactsWriterBlock) {
+                assertEquals(block, policy.contactsWriterBlock(account, id))
+                assertEquals(ContactsWrite.Refused(block),
+                    policy.runContactsWriter(account, id) { error("refused writer ran") })
+            }
+
+            assertRefused(generation, ContactsWriterBlock.PAUSED)
+            assertRefused("stale-$generation", ContactsWriterBlock.STALE)
+            assertEquals(Result.WAITING, policy.setMode(account, generation, Type.CONTACTS, Mode.BOTH))
+            assertRefused(generation, ContactsWriterBlock.ENABLING)
+            permitContacts.set(true)
+            awaitReconciled(account, Type.CONTACTS, "Contacts enablement")
+            assertNull(policy.contactsWriterBlock(account, generation))
+            assertEquals(ContactsWrite.Admitted(true),
+                policy.runContactsWriter(account, generation) { SystemSyncPolicy.runWanted() })
+        } finally {
+            SystemSyncPolicy.permissionGrantedForTesting = previousPermission
         }
     }
 

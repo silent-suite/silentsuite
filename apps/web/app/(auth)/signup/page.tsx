@@ -1657,6 +1657,9 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     warnOnLeave: !(awaitingEmailProof && emailConfirmedElsewhere),
     step,
     view: awaitingEmailProof ? 'sent' : sendingEmail ? 'sending' : planView,
+    // A resend that failed or was refused names no request, so a reload shows
+    // recovery instead of claiming a link was sent with a too-short cooldown.
+    request: awaitingEmailProof && !emailProofError ? sentEmailContext?.requestId : null,
     intercept: () => {
       if (operationRef.current || selectionCancellation || paymentSwitch) return true
       if (awaitingEmailProof || sendingEmail || pendingAnnualClaim || clientSecret || cryptoPaymentSession || claimAttemptedRef.current) {
@@ -1681,6 +1684,19 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
         return true
       }
       return false
+    },
+    // An ordinary reload while waiting for the email keeps that screen when this
+    // browser still holds the same unexpired, unspent request. Nothing was written yet.
+    resume: (checkpoint) => {
+      if (initialPaymentRecovery || checkpoint.step !== 'account' || checkpoint.view !== 'sent' || !checkpoint.request) return false
+      const context = readEmailProofContext(checkpoint.request)
+      if (!context) return false
+      sentRequestRef.current = context.requestId
+      setSentEmailContext(context)
+      // The resend cooldown keeps counting from the original send.
+      startResendCooldown(context.expiresAt - EMAIL_LINK_LIFETIME_MINUTES * 60_000 + EMAIL_RESEND_COOLDOWN_MS - Date.now())
+      setAwaitingEmailProof(true)
+      return true
     },
   })
 

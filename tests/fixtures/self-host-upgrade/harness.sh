@@ -60,6 +60,8 @@ assert_original_bindings() {
   [ "$("$FIXTURE_REAL_DOCKER" inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' silentsuite-server)" = "$SERVER_VOLUME" ]
   [ "$("$FIXTURE_REAL_DOCKER" inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' silentsuite-postgres)" = "$PG_VOLUME" ]
   [ "$("$FIXTURE_REAL_DOCKER" exec silentsuite-server sha256sum /data/secret.txt)" = "$ORIGINAL_KEY" ]
+  [ "$("$FIXTURE_REAL_DOCKER" exec silentsuite-server stat -c '%u:%g:%a' /data/secret.txt)" = 101:102:600 ]
+  [ "$("$FIXTURE_REAL_DOCKER" exec silentsuite-server awk '/^Uid:/ {print $3}' /proc/1/status)" = 101 ]
   cmp -s etebase-server.ini "$FIXTURE_WORK/original-ini"
   cmp -s docker-compose.override.yml "$FIXTURE_WORK/original-override"
   cmp -s <(grep -v '^SILENTSUITE_SERVER_IMAGE=' .env) <(grep -v '^SILENTSUITE_SERVER_IMAGE=' "$FIXTURE_WORK/original-env")
@@ -72,7 +74,6 @@ archive="silentsuite-self-host-$PRIOR.tar.gz"
 printf '75e423c08b9626ce420a9ec1f41480351899adefea6e69a88543fe18f73769e5  %s\n' "$FIXTURE_WORK/$archive" | sha256sum --check
 tar -xzf "$FIXTURE_WORK/$archive" -C "$FIXTURE_WORK"
 PUBLISHED="$FIXTURE_WORK/silentsuite-self-host-$PRIOR"
-SOURCE_IMAGE="$(jq -r '.imageRepository + "@" + .indexDigest' "$PUBLISHED/server-image.json")"
 "$FIXTURE_REAL_DOCKER" network create "$PROXY" >/dev/null
 export SILENTSUITE_DIR="$INSTALL" SILENTSUITE_DOMAIN=localhost SILENTSUITE_PROXY_NETWORK="$PROXY"
 setup_installer="shipped $PRIOR installer"
@@ -102,6 +103,26 @@ cp etebase-server.ini "$FIXTURE_WORK/original-ini"
 cp docker-compose.override.yml "$FIXTURE_WORK/original-override"
 
 # Build representative target images from the real production server image.
+# The published .24 image cannot open the .23 private key on this real volume.
+# Use a read-only mount and the image's default account for this control.
+published_24=ghcr.io/silent-suite/silentsuite-server@sha256:155df5ae49b5c24c2887592796015f310595dc883a35b9f354edac07b8d0210f
+"$FIXTURE_REAL_DOCKER" run --rm --network none --read-only --cap-drop ALL \
+  --mount "type=volume,src=$SERVER_VOLUME,dst=/data,readonly,volume-nocopy" \
+  --entrypoint python "$published_24" -Ic '
+import os
+assert (os.getuid(), os.getgid()) == (101, 102)
+try:
+    open("/data/secret.txt", "rb").close()
+except PermissionError:
+    pass
+else:
+    raise SystemExit("expected the published .24 image to be denied access to the .23 key")
+'
+# Build the actual candidate, so the first upgrade changes the file owner and
+# the second starts with the same owner as a fresh .24 installation.
+"$FIXTURE_REAL_DOCKER" build --build-arg "VCS_REF=$FIXTURE_COMMIT" \
+  --tag silentsuite-upgrade-fixture:candidate -f "$ROOT/Dockerfile.server" "$ROOT"
+
 # The unpublished fixture maps synthetic index values to these local images;
 # revision, platform, migrations, runtime identity and volume writes are real.
 : > "$FIXTURE_WORK/images"
@@ -117,7 +138,7 @@ PYTHON
 for tag in "$FIXTURE_TRANSITIONAL" "$FIXTURE_TRANSFERRED" "$FIXTURE_NEXT"; do
   local_ref="silentsuite-upgrade-fixture:$tag"
   printf 'FROM %s\nLABEL org.opencontainers.image.revision=%s upgrade-fixture.release=%s\n' \
-    "$SOURCE_IMAGE" "$FIXTURE_COMMIT" "$tag" > "$FIXTURE_WORK/build/Dockerfile"
+    silentsuite-upgrade-fixture:candidate "$FIXTURE_COMMIT" "$tag" > "$FIXTURE_WORK/build/Dockerfile"
   if [ "$tag" = "$FIXTURE_NEXT" ]; then
     printf 'COPY 0042_upgrade_fixture.py /app/etebase_server/django/migrations/\n' >> "$FIXTURE_WORK/build/Dockerfile"
   fi

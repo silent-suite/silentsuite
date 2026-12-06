@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { Sidebar } from '../sidebar'
 import { SettingsNav } from '@/app/(app)/settings/settings-nav'
 import SubscriptionPage from '@/app/(app)/settings/subscription/page'
@@ -16,7 +17,6 @@ vi.mock('@/app/stores/use-etebase-store', () => {
   return { useEtebaseStore, EtebaseTeardownError: class extends Error {} }
 })
 vi.mock('next/navigation', () => ({ usePathname: () => '/calendar' }))
-vi.mock('next-intl', () => ({ useTranslations: () => (key: string) => key }))
 vi.mock('@/app/stores/use-sidebar-store', () => ({
   useSidebarStore: () => ({ isExpanded: state.expanded, toggle: vi.fn() }),
   initializeSidebar: vi.fn(),
@@ -55,7 +55,7 @@ function seed(notice: unknown, user: Record<string, unknown> = userU, checkedAt:
 }
 
 function renderAll() {
-  return render(
+  return renderWithIntl(
     <>
       <Sidebar />
       <SettingsNav variant="overview" pathname="/settings" />
@@ -89,12 +89,12 @@ describe('seven-day trial status near Settings', () => {
     seed(daysLeftNotice(2 * DAY + HOUR))
     renderAll()
 
-    const sidebar = screen.getByRole('navigation', { name: 'mainNavigation' })
+    const sidebar = screen.getByRole('navigation', { name: 'Main navigation' })
     const link = within(sidebar).getByRole('link', { name: 'Free trial, 3 days left. Subscription details' })
     expect(link).toHaveAttribute('href', '/settings/subscription')
     expect(link).toHaveTextContent('Free trial · 3 days left')
     expect(link).toHaveClass('min-h-11')
-    expect(within(sidebar).getByRole('link', { name: 'settings' })).not.toContainElement(link)
+    expect(within(sidebar).getByRole('link', { name: 'Settings' })).not.toContainElement(link)
 
     const [overview, rail] = screen.getAllByRole('navigation', { name: 'Settings' })
     const overviewRow = within(overview).getByRole('link', { name: /^Subscription/ })
@@ -108,7 +108,7 @@ describe('seven-day trial status near Settings', () => {
   it('[RED] keeps an icon link with an accessible name in the collapsed sidebar', () => {
     state.expanded = false
     seed(daysLeftNotice(DAY - HOUR))
-    render(<Sidebar />)
+    renderWithIntl(<Sidebar />)
     const link = screen.getByRole('link', { name: 'Free trial, 1 day left. Subscription details' })
     expect(link).toHaveAttribute('href', '/settings/subscription')
     expect(link).toHaveClass('min-h-11')
@@ -223,7 +223,7 @@ describe('seven-day trial status near Settings', () => {
     }
 
     function renderWithPage() {
-      return render(
+      return renderWithIntl(
         <>
           <Sidebar />
           <SettingsNav variant="overview" pathname="/settings" />
@@ -321,7 +321,7 @@ describe('seven-day trial status near Settings', () => {
     it('adopts a shared expiry result for a page mounted after it completed', async () => {
       routeBilling([() => json(ended), () => json(running)])
       seed(running.accountNotice)
-      const view = render(<Sidebar />)
+      const view = renderWithIntl(<Sidebar />)
       await pastEnd()
       await flush()
       await flush()
@@ -394,7 +394,7 @@ describe('seven-day trial status near Settings', () => {
     it('drops a retained page notice and makes no expiry read when another account replaces the owner', async () => {
       routeBilling([() => json(running)])
       seed(running.accountNotice)
-      render(<SubscriptionPage />)
+      renderWithIntl(<SubscriptionPage />)
       await flush()
       expect(within(card()).getByText('Free trial: 1 day left')).toBeInTheDocument()
 
@@ -520,7 +520,7 @@ describe('seven-day trial status near Settings', () => {
       localStorage.setItem('silentsuite-server-url', 'https://dav.example.test')
       const reads = routeBilling([() => json(running), () => json(ended)])
       seed(null)
-      render(<><Sidebar /><SubscriptionPage /></>)
+      renderWithIntl(<><Sidebar /><SubscriptionPage /></>)
       await flush()
       await flush()
       const section = card()
@@ -541,7 +541,7 @@ describe('seven-day trial status near Settings', () => {
       state.selfHosted = true
       routeBilling([() => json(running)])
       seed(running.accountNotice)
-      render(<SubscriptionPage />)
+      renderWithIntl(<SubscriptionPage />)
       await flush()
       expect(document.body).not.toHaveTextContent(countdownText)
       expect(within(card()).getByText('Trialing')).toBeInTheDocument()
@@ -550,7 +550,7 @@ describe('seven-day trial status near Settings', () => {
     it('hides an already shown price once another account replaces the owner', async () => {
       routeBilling([() => json(ended)], [() => json(offerBody('early_annual'))])
       seed(null)
-      render(<SubscriptionPage />)
+      renderWithIntl(<SubscriptionPage />)
       await flush()
       await flush()
       expect(within(card()).getByText('€36.00 per year')).toBeInTheDocument()
@@ -567,7 +567,7 @@ describe('seven-day trial status near Settings', () => {
       const newerOffer = new Promise(resolve => { releaseNewer = resolve })
       const reads = routeBilling([() => json(ended)], [() => json(offerBody('early_annual')), () => newerOffer])
       seed(null)
-      render(<SubscriptionPage />)
+      renderWithIntl(<SubscriptionPage />)
       await flush()
       await flush()
       expect(within(card()).getByText('€36.00 per year')).toBeInTheDocument()

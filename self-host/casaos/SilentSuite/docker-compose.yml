@@ -100,7 +100,7 @@ services:
       - -I
       - -c
       - |
-        import os, pwd, re, secrets, stat, sys
+        import os, pwd, re, secrets, stat, subprocess, sys
 
         NAMES = ("owner-password", "registration-signing", "database-password")
         VALID = re.compile(r"[0-9a-f]{64}\n?")
@@ -199,6 +199,10 @@ services:
         own("/secrets", uid, gid, 0o700, directory=True)
         for name in NAMES:
             own("/secrets/" + name, uid, gid, 0o600)
+
+        helper = "/usr/local/libexec/upgrade-volume-owner"
+        if os.path.isfile(helper):
+            subprocess.run([helper], check=True)
 
         own("/data", uid, gid, 0o700, directory=True)
         for path in ("/data/media", "/data/static"):

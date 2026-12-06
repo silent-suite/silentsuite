@@ -1,5 +1,6 @@
 'use client'
 
+import { useTranslations } from 'next-intl'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { connectAndroidSettings } from '@/app/lib/android-settings-channel'
@@ -14,6 +15,7 @@ import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 
 export function AndroidHomePolicy({ children }: { children: ReactNode }) {
+  const t = useTranslations('AndroidSettings')
   const [ready, setReady] = useState(false)
   const [retry, setRetry] = useState(0)
   const [failed, setFailed] = useState(false)
@@ -128,8 +130,8 @@ export function AndroidHomePolicy({ children }: { children: ReactNode }) {
 
   if (!ready) return (
     <div className="p-6 text-sm text-[rgb(var(--foreground))]">
-      <p role="status">{failed ? 'Android settings are unavailable. Try again or open the Android sync overview.' : 'Loading Android settings…'}</p>
-      {failed && <button type="button" className="mt-3 min-h-11 rounded-lg border px-4" onClick={() => setRetry(value => value + 1)}>Retry</button>}
+      <p role="status">{failed ? t('settingsLoadFailed') : t('loadingSettings')}</p>
+      {failed && <button type="button" className="mt-3 min-h-11 rounded-lg border px-4" onClick={() => setRetry(value => value + 1)}>{t('retry')}</button>}
     </div>
   )
   return children
