@@ -731,8 +731,13 @@ export default function SubscriptionPage() {
   const trialEnded = data.status === 'trialing'
     && (capabilities.trialExpired || (!data.trial.active && trialEndsAtMs <= Date.now()))
   const isCancelled = data.status === 'cancelled' || data.status === 'expired'
+  // Billing dates an active plan that won't renew as "Access until": prepaid access
+  // (Bitcoin) with no recurring subscription, so Billing refuses a cancellation.
+  const prepaidAccess = data.status === 'active' && !data.cancelAtPeriodEnd
+    && parseBillingDate(data.billingDate)?.kind === 'access_until'
   const hasLiveSubscriptionActions = (data.status === 'active' || data.status === 'trialing')
     && !data.cancelAtPeriodEnd
+    && !prepaidAccess
     && !capabilities.canSetupCard
     && !capabilities.trialExpired
     && !capabilities.canRetryPayment
