@@ -76,6 +76,11 @@ const methodOrder = (id: string) => ((({ 'BTC-CHAIN': 0, BTC: 0, 'BTC-LN': 1, 'X
 
 type EmailProofContext = {
   hasReferral?: true
+  // The address was typed after opening a link in a browser without the saved
+  // signup. That request may carry an invitation this browser cannot see, so a
+  // replacement link reuses its id and Billing re-applies the invitation only
+  // if one exists. Nothing about the invitation is revealed here.
+  keepsRequestId?: true
   email: string
   requestId: string
   wantsProductUpdates: boolean
@@ -1853,7 +1858,8 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
         setAwaitingEmailProof(false)
         // Every current link names its request. Ask for the address instead of
         // guessing it; a link without a request id can only be replaced.
-        if (isUuid(requestId)) {
+        // Self-hosted installations have no Billing to check the address with.
+        if (isUuid(requestId) && !isSelfHosted) {
           linkEntryRef.current = { token, requestId }
           setLinkNeedsEmail(true)
         } else setEmailProofUnavailable(true)
@@ -1914,11 +1920,37 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     return () => { cancelled = true }
   }, [prepareSignupDraft, emailProofAttempt])
 
+  // Every link this tab asked for since the last Back. A refused or unanswered
+  // request may still have produced a link, and a retirement that overtakes
+  // its issue would miss the row, so Back retires each one after its request
+  // has settled, and keeps retrying while the link could still be used.
+  const issuedLinksRef = useRef(new Map<string, { email: string; expiresAt: number; settled: Promise<void> }>())
+  const trackIssuedLink = useCallback((context: EmailProofContext, request: Promise<void>) => {
+    issuedLinksRef.current.set(context.requestId, { email: context.email, expiresAt: context.expiresAt, settled: request.then(() => {}, () => {}) })
+    return request
+  }, [])
+  const retireIssuedLinks = useCallback(() => {
+    const links = new Map(issuedLinksRef.current)
+    issuedLinksRef.current = new Map()
+    // A reload restores the waiting screen from storage without a request in this tab.
+    const sent = sentEmailContextRef.current
+    if (sent && !links.has(sent.requestId)) links.set(sent.requestId, { email: sent.email, expiresAt: sent.expiresAt, settled: Promise.resolve() })
+    for (const [requestId, link] of links) {
+      const attempt = (delay: number) => {
+        retireSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: link.email, requestId }).catch(() => {
+          if (!mountedRef.current || Date.now() + delay > link.expiresAt) return
+          window.setTimeout(() => attempt(Math.min(delay * 2, 60_000)), delay)
+        })
+      }
+      void link.settled.then(() => attempt(2_000))
+    }
+  }, [])
+
   const submitLinkEmail = (email: string) => {
     const entry = linkEntryRef.current
     if (!entry) return
     const context: EmailProofContext = {
-      email, requestId: entry.requestId, wantsProductUpdates: false, rememberDevice, returnTo, expiresAt: Date.now() + 15 * 60_000,
+      keepsRequestId: true, email, requestId: entry.requestId, wantsProductUpdates: false, rememberDevice, returnTo, expiresAt: Date.now() + 15 * 60_000,
     }
     emailContinuationRef.current = { context, typed: true, continuation: emailLinkContinuation(context, entry.token) }
     setLinkNeedsEmail(false)
@@ -1946,7 +1978,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     setRequestingEmailProof(true)
     setSendingEmail(true)
     setEmailProofBusy(true)
-    const context = { ...previous, requestId: previous.hasReferral ? previous.requestId : crypto.randomUUID(), expiresAt: Date.now() + 15 * 60_000 }
+    const context = { ...previous, requestId: previous.hasReferral || previous.keepsRequestId ? previous.requestId : crypto.randomUUID(), expiresAt: Date.now() + 15 * 60_000 }
     sentRequestRef.current = context.requestId
     setSentEmailContext(context)
     startResendCooldown(EMAIL_RESEND_COOLDOWN_MS)
@@ -1955,7 +1987,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
       // Persist the non-secret lineage before sending: a lost acknowledgement
       // must not make a successfully delivered replacement link unusable.
       saveEmailProofContext(context)
-      await requestSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: context.email, requestId: context.requestId })
+      await trackIssuedLink(context, requestSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: context.email, requestId: context.requestId }))
       if (!mountedRef.current || sentRequestRef.current !== context.requestId) return
       if (previous.requestId !== context.requestId) clearEmailProofContext(previous.requestId)
       emailContinuationRef.current = null
@@ -1979,7 +2011,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
         setEmailProofBusy(false)
       }
     }
-  }, [startResendCooldown])
+  }, [startResendCooldown, trackIssuedLink])
 
   const handleAccountComplete = useCallback(async (data: SignupFormData, ownerPassword?: string) => {
     emailContinuationRef.current = null
@@ -2056,7 +2088,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     setSendingEmail(true)
     try {
       saveEmailProofContext(context)
-      await requestSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: identifier, requestId, referralCode })
+      await trackIssuedLink(context, requestSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: identifier, requestId, referralCode }))
       if (!mountedRef.current || sentRequestRef.current !== requestId) return
       unconfirmedInvite.current = null
       setReferralCode('')
@@ -2071,7 +2103,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     } finally {
       if (mountedRef.current && sentRequestRef.current === requestId) setSendingEmail(false)
     }
-  }, [setReferralCode, createEtebaseAccount, prepareSignupDraft, referral.code, referral.enabled, rememberDevice, returnTo, serverUrl, startResendCooldown])
+  }, [setReferralCode, createEtebaseAccount, prepareSignupDraft, referral.code, referral.enabled, rememberDevice, returnTo, serverUrl, startResendCooldown, trackIssuedLink])
 
   const handleSelfHostChoice = useCallback(async () => {
     try {
@@ -2622,11 +2654,9 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
   }, [clientSecret, cryptoPaymentSession, handleCancelSelection, pendingAnnualClaim, planView])
 
   const handleEmailBack = () => {
-    const sent = sentEmailContextRef.current
-    // Back retires the sent link at Billing too: a link opened in another
-    // browser asks for the address, so clearing this browser alone no longer
-    // stops it. Best effort; a failure leaves it to expire after 15 minutes.
-    if (sent) void retireSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: sent.email, requestId: sent.requestId }).catch(() => {})
+    // Back retires the sent links at Billing too: a link opened in another
+    // browser asks for the address, so clearing this browser alone no longer stops it.
+    retireIssuedLinks()
     unconfirmedInvite.current = null
     setReferralCode('')
     linkEntryRef.current = null

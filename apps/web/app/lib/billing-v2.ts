@@ -426,7 +426,10 @@ export async function retireSignupEmailOwnership(params: { fetcher: BillingV2Fet
     ...jsonInit('POST', { contractVersion: 2, email: params.email, requestId: params.requestId }),
     redirect: 'error',
   })
-  if (response.status !== 202) await jsonOrThrow(response)
+  if (response.status !== 202) {
+    await jsonOrThrow(response)
+    throw new Error('Billing did not acknowledge the link retirement')
+  }
 }
 
 export async function consumeSignupEmailOwnership(params: { fetcher: BillingV2Fetch; billingApiUrl: string; email: string; token: string }): Promise<EmailOwnership> {
