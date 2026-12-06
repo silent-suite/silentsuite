@@ -63,8 +63,21 @@ internal class WebAppBundle private constructor(
                 connectOrigins = (0 until origins.length()).map { requireNotNull(WebAppRequestPolicy.Origin.of(origins.getString(it))) }.toSet(),
                 files = files,
             )
-            // Every page must come with its policy, and the two fixed pages must exist.
-            require(files.values.all { it.contentType != "text/html" || it.contentSecurityPolicy != null })
+            // A URL worker uses the policy on its own response.
+            val notesWorkers = files.filterKeys { NOTES_MARKDOWN_WORKER.matches(it) }
+            require(notesWorkers.size == 1)
+            require(notesWorkers.values.single().let {
+                it.contentType == "text/javascript" && it.contentSecurityPolicy == NOTES_MARKDOWN_WORKER_POLICY
+            })
+            require(files.all { (path, file) ->
+                when {
+                    file.contentType == "text/html" -> file.contentSecurityPolicy != null
+                    path in notesWorkers -> true
+                    else -> file.contentSecurityPolicy == null
+                }
+            })
+            require(bundle.file("/notes/")?.contentType == "text/html")
+            require(bundle.file("/notes/index.txt")?.contentType == "text/plain")
             require(bundle.file(bundle.startPath)?.contentType == "text/html")
             require(bundle.file(bundle.notFoundPath)?.contentType == "text/html")
             require(bundle.origin.scheme == "https" && bundle.connectOrigins.all { it.scheme == "https" })
@@ -74,5 +87,7 @@ internal class WebAppBundle private constructor(
         }
 
         private val ASSET_NAME = Regex("files/[0-9a-f]{64}\\.[a-z0-9]{1,8}")
+        private val NOTES_MARKDOWN_WORKER = Regex("/_next/static/chunks/note-markdown-probe\\.[0-9a-f]+\\.js")
+        private const val NOTES_MARKDOWN_WORKER_POLICY = "default-src 'none'; script-src 'self'"
     }
 }

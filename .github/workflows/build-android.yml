@@ -667,6 +667,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
 
       - name: Require successful static contracts and native producers
         env:
@@ -954,6 +956,13 @@ jobs:
           path: |
             android/app/build/outputs/apk/debug/*.apk
           retention-days: 14
+
+      - name: Measure Notes bundle size against the same checkout without Notes
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash android/scripts/compare-notes-bundle-size.sh "$BASE_SHA"
 
   account-recreation-runtime:
     name: Account recreation (API ${{ matrix.api-level }}, ${{ matrix.arch }}, ${{ matrix.shard }})
