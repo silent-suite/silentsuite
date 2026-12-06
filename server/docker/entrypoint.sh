@@ -94,8 +94,16 @@ PYEOF
 esac
 echo "[entrypoint] trusting X-Forwarded-* headers from: $TRUSTED_PROXY_IPS"
 
+# Keep outbound CalDAV request paths out of access logs. Match settings.py's env_flag.
+case "${ETEBASE_OUTBOUND_CALDAV_ENABLED:-}" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss])
+        set -- --no-access-log
+        echo "[entrypoint] uvicorn access logging is off because outbound CalDAV sharing is enabled"
+        ;;
+esac
+
 echo "[entrypoint] starting uvicorn..."
 exec uvicorn etebase_server.asgi:application \
     --host 0.0.0.0 --port 3735 \
     --workers 2 --proxy-headers \
-    --forwarded-allow-ips "$TRUSTED_PROXY_IPS"
+    --forwarded-allow-ips "$TRUSTED_PROXY_IPS" "$@"
