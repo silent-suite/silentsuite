@@ -410,7 +410,10 @@
     "untitled": "Senza titolo",
     "emptyTitle": "Nessun evento oggi",
     "emptyDescription": "Non hai impegni in calendario.",
-    "emptyWritableDescription": "Non hai impegni in calendario. Tocca + per aggiungere il tuo primo evento."
+    "emptyWritableDescription": "Non hai impegni in calendario. Tocca + per aggiungere il tuo primo evento.",
+    "showTasksSidebar": "Mostra la barra laterale delle attività",
+    "showTasks": "Mostra attività",
+    "tasks": "Attività"
   },
   "TasksWorkspace": {
     "newTask": "Nuova attività",
@@ -450,5 +453,128 @@
     "noResultsDescription": "Nessun contatto corrisponde a «{query}». Prova con un altro termine di ricerca.",
     "selectContact": "Seleziona un contatto",
     "selectContactDescription": "Scegli un contatto dall’elenco per visualizzarne i dettagli."
+  },
+  "CalendarViewsAgenda": {
+    "today": "Oggi",
+    "tomorrow": "Domani",
+    "personal": "Personale",
+    "nextEvents": "Prossimi eventi",
+    "repeats": "Si ripete",
+    "allDay": "Tutto il giorno"
+  },
+  "CalendarViewsGrid": {
+    "eventMoved": "Evento spostato",
+    "undo": "Annulla",
+    "dismiss": "Chiudi"
+  },
+  "CalendarViewsSwitcher": {
+    "label": "Vista del calendario",
+    "week": "Settimana",
+    "month": "Mese",
+    "weekShort": "S",
+    "monthShort": "M"
+  },
+  "CalendarViewsMiniCalendar": {
+    "previousMonth": "Mese precedente",
+    "nextMonth": "Mese successivo",
+    "weekdays": {
+      "su": "Do",
+      "mo": "Lu",
+      "tu": "Ma",
+      "we": "Me",
+      "th": "Gi",
+      "fr": "Ve",
+      "sa": "Sa"
+    }
+  },
+  "CalendarViewsCalendarList": {
+    "title": "Calendari",
+    "add": "Aggiungi calendario",
+    "defaultLabel": "Calendario predefinito",
+    "deleteLabel": "Elimina calendario",
+    "namePlaceholder": "Nome del calendario",
+    "deleteConfirm": "Eliminare il calendario «{name}» e tutti i suoi eventi? L'operazione non può essere annullata."
+  },
+  "CalendarViewsConnected": {
+    "label": "Calendari collegati",
+    "unavailable": "Impossibile aggiornare i calendari collegati.",
+    "lastConfirmed": "Ultimo scambio confermato {date}",
+    "awaitingFirst": "In attesa del primo scambio",
+    "controlStates": {
+      "initializing": "inizializzazione",
+      "paused": "in pausa",
+      "disconnected": "disconnesso"
+    },
+    "actions": {
+      "create": "creazione",
+      "update": "modifica",
+      "delete": "eliminazione"
+    },
+    "states": {
+      "queued": "In attesa del provider",
+      "conflict": "Conflitto",
+      "denied": "Autorizzazione negata",
+      "unsupported": "Modifica non supportata",
+      "needsConfirmation": "Richiede conferma",
+      "applied": "Confermata",
+      "discarded": "Scartata"
+    },
+    "paused": "In pausa",
+    "savedOnDevice": "Salvata su questo dispositivo",
+    "fields": {
+      "SUMMARY": "Titolo",
+      "LOCATION": "Luogo",
+      "DESCRIPTION": "Note",
+      "DTSTART": "Inizio",
+      "DTEND": "Fine"
+    },
+    "proposed": "Proposta: {value}",
+    "provider": "Provider: {value}",
+    "occurrence": "Occorrenza: {value}",
+    "empty": "(vuoto)",
+    "keepProvider": "Mantieni la versione del provider",
+    "applyMine": "Applica la mia modifica",
+    "resolveError": "Impossibile confermare questa scelta. Sincronizza e controlla la versione attuale del provider."
+  },
+  "CalendarViewsPlanning": {
+    "title": "Attività",
+    "sidebarLabel": "Attività da pianificare",
+    "hideSidebar": "Nascondi la barra laterale delle attività",
+    "hide": "Nascondi attività",
+    "hintPlace": "Trascina un'attività in una fascia oraria, oppure scegli «Pianifica» e poi fai clic su una fascia.",
+    "hintWeekView": "Passa alla vista settimanale per pianificare le attività in una fascia oraria.",
+    "addEventsTo": "Aggiungi eventi a",
+    "noCalendar": "Nessun calendario disponibile",
+    "showScheduled": "Mostra le attività con l'etichetta «{label}»",
+    "armedHint": "Fai clic su una fascia oraria per pianificare l'attività. Premi Esc per annullare.",
+    "cancelPlacing": "Annulla la pianificazione di {title}",
+    "placeTask": "Pianifica {title}",
+    "adding": "Aggiunta in corso…",
+    "place": "Pianifica",
+    "cancel": "Annulla",
+    "untitled": "Senza titolo",
+    "empty": "Nessuna attività aperta da pianificare.",
+    "blocked": {
+      "notOpen": "Si possono pianificare solo le attività aperte.",
+      "recurring": "Le attività ricorrenti non si possono ancora pianificare.",
+      "readOnlyList": "Questo elenco di attività è di sola lettura."
+    },
+    "results": {
+      "inFlight": "Quest'attività è già in fase di aggiunta.",
+      "missing": "Quest'attività non esiste più.",
+      "readOnlyAccount": "Il tuo account è attualmente in sola lettura.",
+      "noCalendar": "Scegli un calendario a cui puoi aggiungere eventi.",
+      "maybeNotSaved": "L'evento potrebbe non essere stato salvato. Controlla il calendario prima di riprovare. L'attività non è stata modificata.",
+      "notAdded": "Impossibile aggiungere l'evento. L'attività non è stata modificata.",
+      "addedOffline": "«{title}» è stato aggiunto al calendario. L'evento verrà sincronizzato quando tornerai online; l'attività è rimasta invariata.",
+      "accountChanged": "L'account è cambiato; l'attività non è stata modificata.",
+      "addedTaskEdited": "«{title}» è stato aggiunto al calendario. L'attività è rimasta invariata perché nel frattempo è stata modificata.",
+      "addedTaskNotUpdated": "«{title}» è stato aggiunto al calendario, ma non è stato possibile aggiornare l'attività.",
+      "added": "«{title}» è stato aggiunto al calendario.",
+      "labelled": "L'attività ha l'etichetta «{label}».",
+      "completed": "L'attività è contrassegnata come completata.",
+      "deleted": "L'attività è stata eliminata.",
+      "taskChangeQueued": "La modifica dell'attività verrà sincronizzata quando tornerai online."
+    }
   }
 }

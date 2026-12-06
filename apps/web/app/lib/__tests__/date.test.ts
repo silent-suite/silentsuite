@@ -4,7 +4,7 @@ import {
   formatDate,
   getWeekNumber,
   startOfWeek,
-  weekdayLabels,
+  weekdayKeys,
   weekStartIndex,
 } from '../date'
 
@@ -21,13 +21,13 @@ describe('weekStartIndex', () => {
   })
 })
 
-describe('weekdayLabels', () => {
-  it('orders labels from Monday for monday-start', () => {
-    expect(weekdayLabels('monday')).toEqual(['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'])
+describe('weekdayKeys', () => {
+  it('orders keys from Monday for monday-start', () => {
+    expect(weekdayKeys('monday')).toEqual(['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'])
   })
 
-  it('orders labels from Sunday for sunday-start', () => {
-    expect(weekdayLabels('sunday')).toEqual(['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'])
+  it('orders keys from Sunday for sunday-start', () => {
+    expect(weekdayKeys('sunday')).toEqual(['su', 'mo', 'tu', 'we', 'th', 'fr', 'sa'])
   })
 })
 

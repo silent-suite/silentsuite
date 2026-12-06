@@ -1,4 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { renderWithIntl as render } from '@/src/__tests__/render-with-intl'
+import { NextIntlClientProvider } from 'next-intl'
+import deMessages from '@/messages/de.json'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { StrictMode, useSyncExternalStore } from 'react'
@@ -256,6 +259,21 @@ describe('CalendarGrid timed-event integration', () => {
 
     expect(await screen.findByText('18:30 · 13/07/2026')).toBeInTheDocument()
     expect(container.firstElementChild).toBe(instance)
+  })
+
+  it('passes the app language to Schedule-X and keeps the 12-hour preference on the hour axis', () => {
+    mocks.preferencesState.timeFormat = '12h'
+    mocks.setLocale('en-US')
+    render(
+      <NextIntlClientProvider locale="de" messages={deMessages}>
+        <CalendarGrid events={[]} />
+      </NextIntlClientProvider>,
+      { wrapper: undefined },
+    )
+    expect(mocks.latestConfig?.locale).toBe('de-DE')
+    expect(mocks.latestConfig?.weekOptions.timeAxisFormatOptions).toEqual({ hour: 'numeric', hour12: true })
+    expect(mocks.localeAssignments).toEqual(['de-DE'])
+    expect(mocks.calendar.$app.config.weekOptions.value.timeAxisFormatOptions).toEqual({ hour: 'numeric', hour12: true })
   })
 
   it('does not assign an equal locale during unrelated rerenders', () => {

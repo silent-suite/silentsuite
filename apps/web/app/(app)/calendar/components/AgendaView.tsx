@@ -2,6 +2,7 @@
 
 import { useMemo } from 'react'
 import { Clock, MapPin, Repeat2 } from 'lucide-react'
+import { useLocale, useTranslations } from 'next-intl'
 import { CalendarEmptyState } from '@/app/components/empty-state'
 import { LabelChips } from '@/app/components/LabelEditor'
 import { resolveTimeZone, type CalendarEvent, type DateRange } from '@silentsuite/core'
@@ -19,8 +20,8 @@ interface AgendaViewProps {
   onEventClick?: (eventId: string, instanceDate?: Date) => void
 }
 
-function formatTime(date: Date, tz: string, hour12: boolean): string {
-  return date.toLocaleTimeString('en-US', {
+function formatTime(date: Date, tz: string, hour12: boolean, locale: string): string {
+  return date.toLocaleTimeString(locale, {
     hour: 'numeric',
     minute: '2-digit',
     hour12,
@@ -36,14 +37,20 @@ function isSameDay(a: Date, b: Date): boolean {
   )
 }
 
-function formatAgendaDate(date: Date, currentDate: Date, tz: string): string {
-  if (isSameDay(date, currentDate)) return 'Today'
+function formatAgendaDate(
+  date: Date,
+  currentDate: Date,
+  tz: string,
+  locale: string,
+  labels: { today: string; tomorrow: string },
+): string {
+  if (isSameDay(date, currentDate)) return labels.today
 
   const tomorrow = new Date(currentDate)
   tomorrow.setDate(currentDate.getDate() + 1)
-  if (isSameDay(date, tomorrow)) return 'Tomorrow'
+  if (isSameDay(date, tomorrow)) return labels.tomorrow
 
-  return date.toLocaleDateString([], {
+  return date.toLocaleDateString(locale, {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
@@ -69,11 +76,13 @@ function getAgendaRange(currentDate: Date, mode: 'day' | 'upcoming'): DateRange 
   return { start, end }
 }
 
-function collectionFallback(calendarId: string): string {
-  return calendarId === 'default' ? 'Personal' : calendarId
+function collectionFallback(calendarId: string, personal: string): string {
+  return calendarId === 'default' ? personal : calendarId
 }
 
 export function AgendaView({ events, currentDate, calendars = [], mode = 'day', onEventClick }: AgendaViewProps) {
+  const t = useTranslations('CalendarViewsAgenda')
+  const locale = useLocale()
   const defaultTimezonePref = usePreferencesStore((s) => s.defaultTimezone)
   const timeFormat = usePreferencesStore((s) => s.timeFormat)
   const canWrite = useAuthStore((s) => s.canWrite())
@@ -84,9 +93,9 @@ export function AgendaView({ events, currentDate, calendars = [], mode = 'day', 
     for (const calendar of calendars) {
       map.set(calendar.id, { name: calendar.name, color: calendar.color })
     }
-    if (!map.has('default')) map.set('default', { name: 'Personal', color: '#10b981' })
+    if (!map.has('default')) map.set('default', { name: t('personal'), color: '#10b981' })
     return map
-  }, [calendars])
+  }, [calendars, t])
 
   const agendaEvents = useMemo(() => {
     const range = getAgendaRange(currentDate, mode)
@@ -115,12 +124,12 @@ export function AgendaView({ events, currentDate, calendars = [], mode = 'day', 
     <div className="flex flex-col gap-2 px-4 py-3">
       {mode === 'upcoming' && (
         <p className="px-1 text-xs font-medium text-[rgb(var(--muted))]">
-          Next events
+          {t('nextEvents')}
         </p>
       )}
       {agendaEvents.map((event, index) => {
         const calendarId = event.calendarId ?? 'default'
-        const collection = calendarMeta.get(calendarId) ?? { name: collectionFallback(calendarId), color: '#10b981' }
+        const collection = calendarMeta.get(calendarId) ?? { name: collectionFallback(calendarId, t('personal')), color: '#10b981' }
         const eventTz = event.timezone ? resolveTimeZone(event.timezone) : undefined
         return (
           <button
@@ -144,7 +153,7 @@ export function AgendaView({ events, currentDate, calendars = [], mode = 'day', 
                   </p>
                   {mode === 'upcoming' && (
                     <span className="shrink-0 text-xs text-[rgb(var(--muted))]">
-                      {formatAgendaDate(event.startDate, currentDate, userTz)}
+                      {formatAgendaDate(event.startDate, currentDate, userTz, locale, { today: t('today'), tomorrow: t('tomorrow') })}
                     </span>
                   )}
                 </div>
@@ -160,7 +169,7 @@ export function AgendaView({ events, currentDate, calendars = [], mode = 'day', 
                   {event.isRecurring && (
                     <span className="inline-flex items-center gap-1">
                       <Repeat2 className="h-3 w-3" />
-                      Repeats
+                      {t('repeats')}
                     </span>
                   )}
                 </div>
@@ -168,13 +177,13 @@ export function AgendaView({ events, currentDate, calendars = [], mode = 'day', 
                   <div className="mt-1 flex items-center gap-1 text-xs text-[rgb(var(--muted))]">
                     <Clock className="h-3 w-3" />
                     <span>
-                      {formatTime(event.startDate, userTz, use12h)} – {formatTime(event.endDate, userTz, use12h)}
+                      {formatTime(event.startDate, userTz, use12h, locale)} – {formatTime(event.endDate, userTz, use12h, locale)}
                     </span>
                     {eventTz && eventTz !== userTz && (
                       // The row shows display-zone times; the badge gives the event's own time
                       // so its zone label matches what it labels (as EventDialog names both zones).
                       <span className="ml-1 rounded bg-[rgb(var(--surface-muted))] px-1 py-0.5 text-[10px] font-medium text-[rgb(var(--muted))]">
-                        {formatTime(event.startDate, eventTz, use12h)} – {formatTime(event.endDate, eventTz, use12h)}{' '}
+                        {formatTime(event.startDate, eventTz, use12h, locale)} – {formatTime(event.endDate, eventTz, use12h, locale)}{' '}
                         {shortTimezoneLabel(eventTz, event.startDate)}
                       </span>
                     )}
@@ -186,7 +195,7 @@ export function AgendaView({ events, currentDate, calendars = [], mode = 'day', 
                   </div>
                 )}
                 {event.allDay && (
-                  <span className="mt-1 inline-block text-xs text-[rgb(var(--muted))]">All day</span>
+                  <span className="mt-1 inline-block text-xs text-[rgb(var(--muted))]">{t('allDay')}</span>
                 )}
                 {event.location && (
                   <div className="mt-1 flex items-center gap-1 text-xs text-[rgb(var(--muted))]">
