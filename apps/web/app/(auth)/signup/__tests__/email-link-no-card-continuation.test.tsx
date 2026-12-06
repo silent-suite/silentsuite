@@ -2014,14 +2014,21 @@ describe('email-link seven-day no-card continuation', () => {
 
     it('keeps a live pending retirement when its last attempt fails after the page closes', async () => {
       const key = `silentsuite-signup-link-retirement:${requestId}`
-      localStorage.setItem(key, JSON.stringify({ email: 'a@example.test', requestId, expiresAt: Date.now() + 1_000 }))
-      let reject!: (error: Error) => void
-      vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_resolve, fail) => { reject = fail })))
-      const { unmount } = render(<SignupPage />)
-      await waitFor(() => expect(fetch).toHaveBeenCalled())
-      unmount()
-      await act(async () => reject(new TypeError('offline')))
-      expect(localStorage.getItem(key)).not.toBeNull()
+      // A fixed clock keeps the link one second from expiry however slow the runner is.
+      const start = Date.now()
+      const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+      try {
+        localStorage.setItem(key, JSON.stringify({ email: 'a@example.test', requestId, expiresAt: start + 1_000 }))
+        let reject!: (error: Error) => void
+        vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_resolve, fail) => { reject = fail })))
+        const { unmount } = render(<SignupPage />)
+        await waitFor(() => expect(fetch).toHaveBeenCalled())
+        unmount()
+        await act(async () => reject(new TypeError('offline')))
+        expect(localStorage.getItem(key)).not.toBeNull()
+      } finally {
+        now.mockRestore()
+      }
     })
 
     it('waits as long as billing asks after a refused resend', async () => {
