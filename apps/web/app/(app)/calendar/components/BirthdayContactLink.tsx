@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { useTranslations } from 'next-intl'
 import { birthdayEventUid, isGeneratedBirthdayUid } from '@silentsuite/core'
 import { requestLinkedItem } from '@/app/hooks/use-linked-item-selection'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
@@ -20,6 +21,7 @@ type Match = { id: string; fingerprint: string; epoch: number }
  * contact opens in the app; its id never goes into the URL. Otherwise a plain Contacts link.
  */
 export function BirthdayContactLink({ eventUid }: { eventUid: string }) {
+  const t = useTranslations('CalendarEditor')
   const router = useRouter()
   const fingerprint = useEtebaseStore((state) => state.accountFingerprint)
   const contacts = useContactStore((state) => state.contacts)
@@ -56,7 +58,7 @@ export function BirthdayContactLink({ eventUid }: { eventUid: string }) {
   }, [eventUid, fingerprint, contacts, lists])
 
   const usable = match && match.fingerprint === fingerprint && isCurrentAccountEpoch(match.epoch)
-  if (!usable) return <Link href="/contacts" className={LINK_CLASS}>Open Contacts</Link>
+  if (!usable) return <Link href="/contacts" className={LINK_CLASS}>{t('openContacts')}</Link>
   return (
     <button
       type="button"
@@ -66,7 +68,7 @@ export function BirthdayContactLink({ eventUid }: { eventUid: string }) {
         router.push('/contacts')
       }}
     >
-      Open contact
+      {t('openContact')}
     </button>
   )
 }

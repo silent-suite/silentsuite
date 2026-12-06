@@ -1,8 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { NextIntlClientProvider } from 'next-intl'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { expandEventRecurrence, type CalendarEvent } from '@silentsuite/core'
 import { RecurrencePicker } from '../RecurrencePicker'
+import de from '@/messages/de.json'
 
 /** The picker as EventDialog uses it: controlled, the rule fed back as `value`. No zone = floating. */
 function Controlled({ initial, onChange, allDay = false, timeZone }: {
@@ -24,7 +27,7 @@ function Controlled({ initial, onChange, allDay = false, timeZone }: {
 
 function openCustom(value: string, series: { allDay?: boolean; timeZone?: string } = { timeZone: 'UTC' }) {
   const onChange = vi.fn()
-  const view = render(<Controlled initial={value} onChange={onChange} {...series} />)
+  const view = renderWithIntl(<Controlled initial={value} onChange={onChange} {...series} />)
   fireEvent.click(screen.getByRole('button', { name: 'Custom' }))
   const [intervalInput, countInput] = screen.getAllByRole('spinbutton')
   const [never, after, on] = screen.getAllByRole('radio')
@@ -58,14 +61,14 @@ describe('RecurrencePicker keeps the parts of a rule it does not edit', () => {
 
   it('drops the old frequency\'s BY* parts on a frequency change and keeps interval, end and WKST', () => {
     const onChange = vi.fn()
-    render(<Controlled initial="FREQ=WEEKLY;BYDAY=MO,WE,FR;WKST=SU;INTERVAL=2;COUNT=4" onChange={onChange} />)
+    renderWithIntl(<Controlled initial="FREQ=WEEKLY;BYDAY=MO,WE,FR;WKST=SU;INTERVAL=2;COUNT=4" onChange={onChange} />)
     fireEvent.change(screen.getByRole('combobox', { name: 'Repeat frequency' }), { target: { value: 'MONTHLY' } })
     expect(onChange).toHaveBeenLastCalledWith('FREQ=MONTHLY;WKST=SU;INTERVAL=2;COUNT=4')
   })
 
   it('still builds a fresh rule when a non-repeating event starts repeating', () => {
     const onChange = vi.fn()
-    render(<Controlled initial={null} onChange={onChange} />)
+    renderWithIntl(<Controlled initial={null} onChange={onChange} />)
     fireEvent.change(screen.getByRole('combobox', { name: 'Repeat frequency' }), { target: { value: 'WEEKLY' } })
     expect(onChange).toHaveBeenLastCalledWith('FREQ=WEEKLY')
   })
@@ -115,11 +118,29 @@ describe('RecurrencePicker "Ends on" keeps the chosen last day', () => {
 
   it('rewrites the chosen end day when the series zone or all-day flag changes, and not on open', () => {
     const onChange = vi.fn()
-    const view = render(<Controlled initial="FREQ=DAILY;UNTIL=20260629" onChange={onChange} allDay />)
+    const view = renderWithIntl(<Controlled initial="FREQ=DAILY;UNTIL=20260629" onChange={onChange} allDay />)
     expect(onChange).not.toHaveBeenCalled()
     view.rerender(<Controlled initial="FREQ=DAILY;UNTIL=20260629" onChange={onChange} timeZone="Asia/Tokyo" />)
     expect(onChange).toHaveBeenLastCalledWith('FREQ=DAILY;UNTIL=20260629T145959Z')
     view.rerender(<Controlled initial="FREQ=DAILY;UNTIL=20260629" onChange={onChange} timeZone="America/New_York" />)
     expect(onChange).toHaveBeenLastCalledWith('FREQ=DAILY;UNTIL=20260630T035959Z')
+  })
+})
+
+describe('RecurrencePicker in German', () => {
+  it('keeps the interval and count inputs inside the translated, pluralised sentences', () => {
+    const onChange = vi.fn()
+    render(
+      <NextIntlClientProvider locale="de" messages={de}>
+        <Controlled initial="FREQ=WEEKLY;INTERVAL=2;COUNT=1" onChange={onChange} timeZone="UTC" />
+      </NextIntlClientProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Benutzerdefiniert' }))
+    const [intervalInput, countInput] = screen.getAllByRole('spinbutton')
+    expect(intervalInput!.closest('label')).toHaveTextContent(/^Alle\s*Wochen$/)
+    expect(countInput!.closest('label')).toHaveTextContent(/^Nach\s*Termin$/)
+    fireEvent.change(intervalInput!, { target: { value: '1' } })
+    expect(onChange).toHaveBeenLastCalledWith('FREQ=WEEKLY;COUNT=1')
+    expect(screen.getAllByRole('spinbutton')[0]!.closest('label')).toHaveTextContent(/^Alle\s*Woche$/)
   })
 })

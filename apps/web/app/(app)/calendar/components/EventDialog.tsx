@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Trash2, MapPin, Clock, AlignLeft, Repeat, Pencil, Bell, X, CalendarDays, Tag } from 'lucide-react'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import { LabelEditor } from '@/app/components/LabelEditor'
 import { useCalendarStore, type CalendarSaveError, type StoredCalendarEvent } from '@/app/stores/use-calendar-store'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
@@ -40,9 +40,9 @@ import { overriddenOccurrence } from '../lib/calendar-grid-events'
 // Time formatting (respects user preference)
 // ---------------------------------------------------------------------------
 
-function makeFormatTime(hour12: boolean, tz: string) {
+function makeFormatTime(hour12: boolean, tz: string, locale: string) {
   return function formatTime(date: Date): string {
-    return date.toLocaleTimeString('en-US', {
+    return date.toLocaleTimeString(locale, {
       hour: 'numeric',
       minute: '2-digit',
       hour12,
@@ -159,13 +159,6 @@ function normalizeAlarmMinutes(value: string): string | null {
   return String(minutes)
 }
 
-function alarmLabel(value: string): string {
-  if (value === '0') return 'At start'
-  if (value === '60') return '1 hour before'
-  if (value === '1440') return '1 day before'
-  return `${value} minutes before`
-}
-
 function alarmToVAlarm(minutes: string, title: string): VAlarm | null {
   const normalized = normalizeAlarmMinutes(minutes)
   if (!normalized) return null
@@ -206,10 +199,10 @@ function formatDateForInput(date: Date, tz: string | undefined): string {
   return formatDateForInputInZone(date, resolveTimeZone(tz) ?? 'UTC')
 }
 
-function formatDateForDisplay(date: Date, tz: string | undefined): string {
+function formatDateForDisplay(date: Date, tz: string | undefined, locale: string): string {
   const pref = usePreferencesStore.getState().dateFormat
   if (pref === 'system') {
-    return date.toLocaleDateString(undefined, {
+    return date.toLocaleDateString(locale, {
       weekday: 'short',
       month: 'short',
       day: 'numeric',
@@ -218,7 +211,7 @@ function formatDateForDisplay(date: Date, tz: string | undefined): string {
     })
   }
 
-  const weekday = date.toLocaleDateString(undefined, { weekday: 'short', ...(tz ? { timeZone: resolveTimeZone(tz) ?? 'UTC' } : {}) })
+  const weekday = date.toLocaleDateString(locale, { weekday: 'short', ...(tz ? { timeZone: resolveTimeZone(tz) ?? 'UTC' } : {}) })
   const datePart = formatDate(date, pref)
   return `${weekday} ${datePart}`
 }
@@ -284,14 +277,10 @@ function shiftWallInputs(series: WallInputs, from: WallInputs, to: WallInputs): 
   return { startDate, startTime, endDate, endTime }
 }
 
-const UNCONFIRMED_SAVE = "Couldn't confirm this event was saved. If it appears in your calendar after the next sync, don't add it again."
-
-/** The message shown beside a kept draft. Only a create that was never sent is called unsaved. */
-function createFailureMessage(err: unknown): string | null {
+/** The message (CalendarEditor key) shown beside a kept draft. Only a create that was never sent is called unsaved. */
+function createFailureMessage(err: unknown): 'unconfirmedSave' | 'notSaved' | null {
   if (!(err instanceof Error) || err.name !== 'CalendarSaveError') return null
-  return (err as CalendarSaveError).unconfirmed
-    ? UNCONFIRMED_SAVE
-    : 'Event not saved. Please try again.'
+  return (err as CalendarSaveError).unconfirmed ? 'unconfirmedSave' : 'notSaved'
 }
 
 // ---------------------------------------------------------------------------
@@ -325,6 +314,9 @@ export function EventDialog({
   const isManagedEvent = mode === 'edit' && Boolean(event?.calendarId && managedCalendarIds.includes(event.calendarId))
   const notifications = useNotifications()
   const t = useTranslations('Labels')
+  const te = useTranslations('CalendarEditor')
+  const tr = useTranslations('CalendarEditorReminders')
+  const locale = useLocale()
   const defaultReminder = usePreferencesStore((s) => s.defaultReminder)
   const timeFormat = usePreferencesStore((s) => s.timeFormat)
   const dateFormat = usePreferencesStore((s) => s.dateFormat)
@@ -441,7 +433,7 @@ export function EventDialog({
   // A floating event keeps its wall clock until its zone is changed (which makes it zoned).
   const inputZone = floatingZone && timezone === (formEvent?.timezone ?? defaultTimezone) ? floatingZone : timezone
   const formTz: string | undefined = allDay ? undefined : inputZone
-  const formatTime = makeFormatTime(timeFormat !== '24h', formTz ?? userTz)
+  const formatTime = makeFormatTime(timeFormat !== '24h', formTz ?? userTz, locale)
   const allTimezones = timezoneOptions(timezone)
 
   useEffect(() => {
@@ -752,7 +744,7 @@ export function EventDialog({
           // A create that was not saved keeps the dialog and its input, with the outcome shown.
           const message = createFailureMessage(err)
           if (message === null) throw err
-          setSaveError(message)
+          setSaveError(te(message))
           return
         }
       }
@@ -760,7 +752,7 @@ export function EventDialog({
       if (isCurrentAccountEpoch(openedEpoch)) onClose()
     } catch (error) {
       if (!isConnected && !isConnectedId(selectedCalendarId)) throw error
-      if (isCurrentAccountEpoch(openedEpoch)) setSaveError(error instanceof Error ? error.message : 'Event could not be saved.')
+      if (isCurrentAccountEpoch(openedEpoch)) setSaveError(error instanceof Error ? error.message : te('couldNotSave'))
     } finally {
       setSaving(false)
     }
@@ -802,6 +794,7 @@ export function EventDialog({
     createEvent,
     updateEvent,
     onClose,
+    te,
   ])
 
   // ---------------------------------------------------------------------------
@@ -819,10 +812,10 @@ export function EventDialog({
         else void deleteEvent(event.id)
         if (isCurrentAccountEpoch(openedEpoch)) onClose()
       } catch {
-        if (isCurrentAccountEpoch(openedEpoch)) setSaveError('Deletion could not be saved. Reopen the event to check its current version.')
+        if (isCurrentAccountEpoch(openedEpoch)) setSaveError(te('deletionNotSaved'))
       }
     }
-  }, [isEdit, canDelete, isConnected, openedEpoch, isRecurringNow, event, deleteEvent, onClose])
+  }, [isEdit, canDelete, isConnected, openedEpoch, isRecurringNow, event, deleteEvent, onClose, te])
 
   // ---------------------------------------------------------------------------
   // Scope dialog confirm / cancel
@@ -844,7 +837,7 @@ export function EventDialog({
           else void deleteRecurringEvent(event.id, scope, effectiveInstanceDate)
           if (isCurrentAccountEpoch(openedEpoch)) onClose()
         } catch {
-          if (isCurrentAccountEpoch(openedEpoch)) setSaveError('Could not save this deletion. Check the current series.')
+          if (isCurrentAccountEpoch(openedEpoch)) setSaveError(te('seriesDeletionNotSaved'))
         }
       } else if (scopeDialog.mode === 'edit' && scopeDialog.pendingPatch) {
         const patch = scope === 'all'
@@ -873,16 +866,16 @@ export function EventDialog({
           if (!isCurrentAccountEpoch(openedEpoch)) return
           if (result === 'saved' || result === 'move-unconfirmed') {
             if (result === 'move-unconfirmed') {
-              showErrorToast('The edit was saved in the original calendar. The move could not be confirmed.')
+              showErrorToast(te('moveUnconfirmed'))
             }
             onClose()
           } else if (result === 'retry-online') {
-            setSaveError('Connect and let your calendar sync before saving this change.')
+            setSaveError(te('connectBeforeSaving'))
           } else {
-            setSaveError(result === 'unconfirmed' ? UNCONFIRMED_SAVE : 'Event not saved. Please try again.')
+            setSaveError(te(result === 'unconfirmed' ? 'unconfirmedSave' : 'notSaved'))
           }
         } catch {
-          if (isCurrentAccountEpoch(openedEpoch)) setSaveError('Event not saved. Please try again.')
+          if (isCurrentAccountEpoch(openedEpoch)) setSaveError(te('notSaved'))
         } finally {
           savingScope.current = false
           setSaving(false)
@@ -901,6 +894,7 @@ export function EventDialog({
       updateRecurringEvent,
       deleteRecurringEvent,
       onClose,
+      te,
     ],
   )
 
@@ -918,7 +912,7 @@ export function EventDialog({
       setStartDateInput(value)
       const parsedDate = parseEventDateInput(value, dateFormat)
       if (!parsedDate) {
-        setStartDateError(`Use ${dateFormatExample(dateFormat)} format`)
+        setStartDateError(te('dateFormatHint', { example: dateFormatExample(dateFormat) }))
         return
       }
 
@@ -931,7 +925,7 @@ export function EventDialog({
         setEndDateError(null)
       }
     },
-    [dateFormat, endDate],
+    [dateFormat, endDate, te],
   )
 
   const handleStartTimeChange = useCallback(
@@ -959,13 +953,13 @@ export function EventDialog({
     setEndDateInput(value)
     const parsedDate = parseEventDateInput(value, dateFormat)
     if (!parsedDate) {
-      setEndDateError(`Use ${dateFormatExample(dateFormat)} format`)
+      setEndDateError(te('dateFormatHint', { example: dateFormatExample(dateFormat) }))
       return
     }
 
     setEndDateError(null)
     setEndDate(parsedDate)
-  }, [dateFormat])
+  }, [dateFormat, te])
 
   const handleEndTimeChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value
@@ -1014,19 +1008,26 @@ export function EventDialog({
   // Subtitle text
   // ---------------------------------------------------------------------------
 
+  const alarmLabel = (value: string): string => {
+    if (value === '0') return tr('atStart')
+    if (value === '60') return tr('hourBefore')
+    if (value === '1440') return tr('dayBefore')
+    return tr('minutesBefore', { count: Number(value) })
+  }
+
   const subtitle = (() => {
     if (allDay) {
-      const sd = formatDateForDisplay(buildStartDate(), undefined)
+      const sd = formatDateForDisplay(buildStartDate(), undefined, locale)
       // buildEndDate returns iCal-exclusive next-day midnight; subtract a day for human display.
-      const ed = formatDateForDisplay(inclusiveAllDayEndDate(buildEndDate()), undefined)
+      const ed = formatDateForDisplay(inclusiveAllDayEndDate(buildEndDate()), undefined, locale)
       return startDate === endDate ? sd : `${sd} – ${ed}`
     }
     const s = buildStartDate()
     const e = buildEndDate()
     if (startDate === endDate) {
-      return `${formatDateForDisplay(s, formTz)}, ${formatTime(s)} – ${formatTime(e)}`
+      return `${formatDateForDisplay(s, formTz, locale)}, ${formatTime(s)} – ${formatTime(e)}`
     }
-    return `${formatDateForDisplay(s, formTz)}, ${formatTime(s)} – ${formatDateForDisplay(e, formTz)}, ${formatTime(e)}`
+    return `${formatDateForDisplay(s, formTz, locale)}, ${formatTime(s)} – ${formatDateForDisplay(e, formTz, locale)}, ${formatTime(e)}`
   })()
 
   // ---------------------------------------------------------------------------
@@ -1061,7 +1062,7 @@ export function EventDialog({
         <div
           ref={dialogRef}
           role="dialog"
-          aria-label={isManagedEvent ? 'Birthday' : isEdit ? 'Edit event' : 'New event'}
+          aria-label={isManagedEvent ? te('birthday') : isEdit ? te('editEvent') : te('newEvent')}
           aria-modal="true"
           tabIndex={-1}
           className="flex h-full w-full flex-col overflow-hidden focus:outline-none bg-[rgb(var(--background))] text-[rgb(var(--foreground))] shadow-2xl shadow-black/25 pb-[env(safe-area-inset-bottom)] sm:h-auto sm:max-h-[88vh] sm:w-full sm:max-w-2xl sm:rounded-3xl sm:border sm:border-[rgb(var(--border))] dark:shadow-black/60"
@@ -1078,12 +1079,12 @@ export function EventDialog({
                 onClick={onClose}
                 className={`shrink-0 rounded-full border border-transparent px-3 py-2 text-sm font-medium text-[rgb(var(--muted))] transition-colors hover:border-[rgb(var(--border))] hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] ${focusRing}`}
               >
-                {isManagedEvent ? 'Close' : 'Cancel'}
+                {isManagedEvent ? te('close') : te('cancel')}
               </button>
 
               <div className="flex min-w-0 flex-1 flex-col items-center px-1 text-center">
                 <span className="text-base font-semibold tracking-tight text-[rgb(var(--foreground))]">
-                  {isManagedEvent ? 'Birthday' : isEdit ? 'Edit event' : 'New event'}
+                  {isManagedEvent ? te('birthday') : isEdit ? te('editEvent') : te('newEvent')}
                 </span>
                 <span className="mt-0.5 max-w-full truncate text-xs text-[rgb(var(--muted))] sm:text-sm">
                   {subtitle}
@@ -1097,9 +1098,9 @@ export function EventDialog({
                 onClick={() => void handleSave()}
                 disabled={!canSave || saving || !canWrite}
                 className={`shrink-0 rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm shadow-emerald-950/20 transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
-                title={!canWriteAccount ? 'Subscription required' : !calendarWritable ? 'This calendar is read-only' : undefined}
+                title={!canWriteAccount ? te('subscriptionRequired') : !calendarWritable ? te('calendarReadOnly') : undefined}
               >
-                {saving ? 'Saving…' : 'Done'}
+                {saving ? te('saving') : te('done')}
               </button>
               )}
             </div>
@@ -1115,14 +1116,14 @@ export function EventDialog({
             <div className="flex flex-col gap-4 px-4 py-5 sm:px-6 sm:py-6">
               {isConnected && (
                 <div className="text-sm text-[rgb(var(--muted))]">
-                  {!proposal && linked && <span>Confirmed by provider · </span>}
-                  {linked?.scheduled ? 'Scheduled meeting · View only' : !linked?.update && !linked?.delete ? 'Connected event · View only' : 'Connected event'}
+                  {!proposal && linked && <span>{te('confirmedByProvider')} · </span>}
+                  {linked?.scheduled ? te('scheduledViewOnly') : !linked?.update && !linked?.delete ? te('connectedViewOnly') : te('connectedEvent')}
                   {linked?.participants.map((participant, i) => <p key={i}>{participant}</p>)}
                 </div>
               )}
               {isManagedEvent && (
                 <div className="space-y-1 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-2 text-sm text-[rgb(var(--muted))]">
-                  <p>This birthday comes from your contacts. Edit the contact to change it.</p>
+                  <p>{te('birthdayFromContacts')}</p>
                   <BirthdayContactLink eventUid={event?.uid ?? ''} />
                 </div>
               )}
@@ -1130,7 +1131,7 @@ export function EventDialog({
               <section className={`${sectionClass} space-y-4`}>
                 <div className="flex items-center gap-2">
                   <Pencil className={iconClass} />
-                  <span className={sectionTitleClass}>Details</span>
+                  <span className={sectionTitleClass}>{te('details')}</span>
                 </div>
 
                 <input
@@ -1139,8 +1140,8 @@ export function EventDialog({
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   onKeyDown={handleTitleKeyDown}
-                  placeholder="Event title"
-                  aria-label="Event title"
+                  placeholder={te('eventTitle')}
+                  aria-label={te('eventTitle')}
                   readOnly={!canWrite}
                   className={`w-full ${fieldClass} text-base font-medium ${disabledClass}`}
                 />
@@ -1152,8 +1153,8 @@ export function EventDialog({
                       type="text"
                       value={location}
                       onChange={(e) => setLocation(e.target.value)}
-                      placeholder="Add location"
-                      aria-label="Event location"
+                      placeholder={te('addLocation')}
+                      aria-label={te('eventLocation')}
                       readOnly={!canWrite}
                       className={`min-w-0 flex-1 bg-transparent text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] ${focusRing} ${disabledClass}`}
                     />
@@ -1179,7 +1180,7 @@ export function EventDialog({
                   <div className="flex flex-col gap-2 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-3">
                     <div className="flex items-center gap-2">
                       <CalendarDays className={iconClass} />
-                      <span className="text-sm font-medium text-[rgb(var(--foreground))]">Calendar</span>
+                      <span className="text-sm font-medium text-[rgb(var(--foreground))]">{te('calendar')}</span>
                     </div>
                     <div className="flex flex-wrap gap-2 pl-0 sm:pl-6">
                       <span
@@ -1197,7 +1198,7 @@ export function EventDialog({
                   <div className="flex flex-col gap-2 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 px-3 py-3">
                     <div className="flex items-center gap-2">
                       <CalendarDays className={iconClass} />
-                      <span className="text-sm font-medium text-[rgb(var(--foreground))]">Calendar</span>
+                      <span className="text-sm font-medium text-[rgb(var(--foreground))]">{te('calendar')}</span>
                     </div>
                     <div className="flex flex-wrap gap-2 pl-0 sm:pl-6">
                       {pickerCalendars.map((cal) => (
@@ -1229,7 +1230,7 @@ export function EventDialog({
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <Clock className={iconClass} />
-                    <span className={sectionTitleClass}>Schedule</span>
+                    <span className={sectionTitleClass}>{te('schedule')}</span>
                   </div>
                   <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[rgb(var(--border))] bg-[rgb(var(--background))]/70 px-3 py-2 text-sm font-medium text-[rgb(var(--foreground))] transition-colors hover:border-emerald-500/40">
                     <input
@@ -1239,14 +1240,14 @@ export function EventDialog({
                       disabled={!canWrite || isConnected}
                       className={`h-4 w-4 rounded border-[rgb(var(--border))] accent-emerald-500 ${disabledClass}`}
                     />
-                    All day
+                    {te('allDay')}
                   </label>
                 </div>
 
                 <div className="grid gap-3">
                   <div className="rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 p-3">
                     <div className="grid gap-2 sm:grid-cols-[5rem_minmax(0,1fr)_7.5rem] sm:items-center">
-                      <span className="text-sm font-medium text-[rgb(var(--muted))]">Starts</span>
+                      <span className="text-sm font-medium text-[rgb(var(--muted))]">{te('starts')}</span>
                       <div>
                         <input
                           type="text"
@@ -1255,7 +1256,7 @@ export function EventDialog({
                           value={startDateInput}
                           onChange={handleStartDateChange}
                           onBlur={handleStartDateBlur}
-                          aria-label="Start date"
+                          aria-label={te('startDate')}
                           aria-invalid={startDateError ? 'true' : undefined}
                           aria-describedby={startDateError ? 'start-date-error' : undefined}
                           readOnly={!canWrite}
@@ -1276,7 +1277,7 @@ export function EventDialog({
                           value={startTimeInput}
                           onChange={handleStartTimeChange}
                           onBlur={handleStartTimeBlur}
-                          aria-label="Start time"
+                          aria-label={te('startTime')}
                           readOnly={!canWrite}
                           className={`w-full ${compactFieldClass} ${disabledClass}`}
                         />
@@ -1286,7 +1287,7 @@ export function EventDialog({
 
                   <div className="rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 p-3">
                     <div className="grid gap-2 sm:grid-cols-[5rem_minmax(0,1fr)_7.5rem] sm:items-center">
-                      <span className="text-sm font-medium text-[rgb(var(--muted))]">Ends</span>
+                      <span className="text-sm font-medium text-[rgb(var(--muted))]">{te('ends')}</span>
                       <div>
                         <input
                           type="text"
@@ -1295,7 +1296,7 @@ export function EventDialog({
                           value={endDateInput}
                           onChange={handleEndDateChange}
                           onBlur={handleEndDateBlur}
-                          aria-label="End date"
+                          aria-label={te('endDate')}
                           aria-invalid={endDateError ? 'true' : undefined}
                           aria-describedby={endDateError ? 'end-date-error' : undefined}
                           readOnly={!canWrite}
@@ -1316,7 +1317,7 @@ export function EventDialog({
                           value={endTimeInput}
                           onChange={handleEndTimeChange}
                           onBlur={handleEndTimeBlur}
-                          aria-label="End time"
+                          aria-label={te('endTime')}
                           readOnly={!canWrite}
                           className={`w-full ${compactFieldClass} ${disabledClass}`}
                         />
@@ -1350,7 +1351,7 @@ export function EventDialog({
                         value={timezone}
                         onChange={(e) => setTimezone(e.target.value)}
                         disabled={!canWrite || isConnected}
-                        aria-label="Event timezone"
+                        aria-label={te('eventTimezone')}
                         className={`min-w-0 flex-1 ${compactFieldClass} ${disabledClass}`}
                       >
                         {allTimezones.map((tz) => (
@@ -1358,10 +1359,13 @@ export function EventDialog({
                         ))}
                       </select>
                     </div>
-                    {!resolveTimeZone(timezone) && <p className="text-xs text-[rgb(var(--muted))]">Time zone not recognised. Times are shown as a UTC approximation; the original zone is kept.</p>}
+                    {!resolveTimeZone(timezone) && <p className="text-xs text-[rgb(var(--muted))]">{te('timezoneUnrecognised')}</p>}
                     {timezone !== userTz && (
                       <span className="block pl-7 text-xs leading-relaxed text-[rgb(var(--muted))]">
-                        Event anchored in {shortTimezoneLabel(resolveTimeZone(timezone) ?? 'UTC', buildStartDate())}; your calendar shows {shortTimezoneLabel(userTz, buildStartDate())}.
+                        {te('timezoneAnchored', {
+                          eventZone: shortTimezoneLabel(resolveTimeZone(timezone) ?? 'UTC', buildStartDate()),
+                          displayZone: shortTimezoneLabel(userTz, buildStartDate()),
+                        })}
                       </span>
                     )}
                   </div>
@@ -1373,7 +1377,7 @@ export function EventDialog({
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <Bell className={iconClass} />
-                    <span className={sectionTitleClass}>Reminders</span>
+                    <span className={sectionTitleClass}>{tr('title')}</span>
                   </div>
                   {canWrite && !isConnected && (
                     <button
@@ -1381,20 +1385,20 @@ export function EventDialog({
                       onClick={() => setAlarms((prev) => [...prev, { value: '15', initial: '15' }])}
                       className={`rounded-full border border-emerald-500/30 px-3 py-1.5 text-xs font-semibold text-emerald-600 transition-colors hover:bg-emerald-500/10 dark:text-emerald-400 ${focusRing}`}
                     >
-                      + Add
+                      {tr('add')}
                     </button>
                   )}
                 </div>
 
                 {alarms.length === 0 && (
                   <div className="rounded-xl border border-dashed border-[rgb(var(--border))] bg-[rgb(var(--background))]/45 px-3 py-3 text-sm text-[rgb(var(--muted))]">
-                    No reminders
+                    {tr('none')}
                   </div>
                 )}
 
                 {alarms.map((row, i) => {
                   const alarm = row.value
-                  if (alarm === null) return <p key={i} className="text-sm text-[rgb(var(--muted))]">Imported reminder kept unchanged; edit it in its original calendar app.</p>
+                  if (alarm === null) return <p key={i} className="text-sm text-[rgb(var(--muted))]">{tr('importedKept')}</p>
                   const isCustomAlarm = !isPresetAlarm(alarm)
                   return (
                   <div key={i} className="flex flex-col gap-2 rounded-xl border border-[rgb(var(--border))] bg-[rgb(var(--background))]/60 p-2 sm:flex-row sm:items-start">
@@ -1406,16 +1410,16 @@ export function EventDialog({
                         setAlarms(next)
                       }}
                       disabled={!canWrite || isConnected}
-                      aria-label={`Reminder ${i + 1}`}
+                      aria-label={tr('reminderNumber', { number: i + 1 })}
                       className={`min-w-0 flex-1 ${compactFieldClass} ${disabledClass}`}
                     >
-                      <option value="0">At start</option>
-                      <option value="5">5 minutes before</option>
-                      <option value="15">15 minutes before</option>
-                      <option value="30">30 minutes before</option>
-                      <option value="60">1 hour before</option>
-                      <option value="1440">1 day before</option>
-                      <option value="custom">Custom…</option>
+                      <option value="0">{tr('atStart')}</option>
+                      <option value="5">{tr('minutesBefore', { count: 5 })}</option>
+                      <option value="15">{tr('minutesBefore', { count: 15 })}</option>
+                      <option value="30">{tr('minutesBefore', { count: 30 })}</option>
+                      <option value="60">{tr('hourBefore')}</option>
+                      <option value="1440">{tr('dayBefore')}</option>
+                      <option value="custom">{tr('custom')}</option>
                     </select>
                     {isCustomAlarm && (
                       <label className="flex min-w-0 flex-1 items-center gap-2 text-sm text-[rgb(var(--muted))] sm:max-w-[14rem]">
@@ -1435,11 +1439,11 @@ export function EventDialog({
                             next[i] = { ...next[i]!, value: normalizeAlarmMinutes(e.target.value) ?? '15' }
                             setAlarms(next)
                           }}
-                          aria-label={`Custom reminder ${i + 1} minutes before`}
+                          aria-label={tr('customMinutesLabel', { number: i + 1 })}
                           readOnly={!canWrite || isConnected}
                           className={`w-24 ${compactFieldClass} ${disabledClass}`}
                         />
-                        minutes before
+                        {tr('minutesBeforeUnit')}
                       </label>
                     )}
                     {!isCustomAlarm && (
@@ -1450,7 +1454,7 @@ export function EventDialog({
                       onClick={() => setAlarms((prev) => prev.filter((_, j) => j !== i))}
                       disabled={!canWrite || isConnected}
                       className={`self-start rounded-full p-2 text-[rgb(var(--muted))] transition-colors hover:bg-red-500/10 hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
-                      aria-label="Remove reminder"
+                      aria-label={tr('remove')}
                     >
                       <X className="h-4 w-4" />
                     </button>
@@ -1461,14 +1465,14 @@ export function EventDialog({
                 {alarms.length > 0 && notifications.permission === 'default' && (
                   <div className="flex flex-col gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
                     <span className="text-sm text-amber-700 dark:text-amber-300">
-                      Allow notifications to get reminders in this browser
+                      {tr('allowPrompt')}
                     </span>
                     <button
                       type="button"
                       onClick={() => void notifications.requestPermission()}
                       className={`rounded-full bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-600 ${focusRing}`}
                     >
-                      Allow
+                      {tr('allow')}
                     </button>
                   </div>
                 )}
@@ -1478,13 +1482,13 @@ export function EventDialog({
               <section className={`${sectionClass} space-y-3`}>
                 <div className="flex items-center gap-2">
                   <AlignLeft className={iconClass} />
-                  <span className={sectionTitleClass}>Notes</span>
+                  <span className={sectionTitleClass}>{te('notes')}</span>
                 </div>
                 <textarea
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Add description"
-                  aria-label="Event description"
+                  placeholder={te('addDescription')}
+                  aria-label={te('eventDescription')}
                   rows={4}
                   readOnly={!canWrite}
                   className={`w-full resize-none ${fieldClass} ${disabledClass}`}
@@ -1495,15 +1499,15 @@ export function EventDialog({
                 <section className="rounded-2xl border border-red-500/20 bg-red-500/5 p-4">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div>
-                      <h3 className="text-sm font-semibold text-red-600 dark:text-red-400">Delete event</h3>
-                      <p className="mt-1 text-xs text-[rgb(var(--muted))]">Remove this event from the selected calendar.</p>
+                      <h3 className="text-sm font-semibold text-red-600 dark:text-red-400">{te('deleteEventHeading')}</h3>
+                      <p className="mt-1 text-xs text-[rgb(var(--muted))]">{te('deleteEventDescription')}</p>
                     </div>
                     <button
                       onClick={handleDelete}
                       className={`inline-flex items-center justify-center gap-2 rounded-full border border-red-500/30 px-4 py-2 text-sm font-semibold text-red-600 transition-colors hover:bg-red-500/10 dark:text-red-400 ${focusRing}`}
                     >
                       <Trash2 className="h-4 w-4" />
-                      Delete event
+                      {te('deleteEvent')}
                     </button>
                   </div>
                 </section>
