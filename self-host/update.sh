@@ -379,7 +379,7 @@ activate_target() {
     docker run --rm --network none --read-only --user 0:0 --cap-drop ALL \
       --cap-add CHOWN --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
       --mount "type=volume,src=$SERVER_VOLUME,dst=/data,volume-nocopy" \
-      --entrypoint python "$TARGET_IMAGE_ID" -I /usr/local/libexec/upgrade-volume-owner.py
+      --entrypoint /usr/local/libexec/upgrade-volume-owner "$TARGET_IMAGE_ID"
   fi
   # Run on the private database network with no published ports or proxy
   # attachment. --rm overrides the configured restart policy.
@@ -504,9 +504,13 @@ run_upgrade() {
     # Refuse any other unreadable target before stopping the source.
     local preflight=(--rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint sh)
     docker run "${preflight[@]}" --mount "type=volume,src=$SERVER_VOLUME,dst=/data,readonly,volume-nocopy" \
-      "$SOURCE_IMAGE_ID" -ec '[ "$(id -u):$(id -g)" = 100:101 ] && [ "$(stat -c %u:%g /data)" = 100:101 ]' &&
+      "$SOURCE_IMAGE_ID" -ec '
+        [ "$(id -u):$(id -g)" = 100:101 ] &&
+        [ "$(stat -c %u:%g /data)" = 100:101 ] &&
+        [ "$(stat -c %u:%g "$1")" = 100:101 ]
+      ' sh "$KEY_PATH" &&
       docker run "${preflight[@]}" "$TARGET_IMAGE_ID" -ec \
-        '[ "$(id -u):$(id -g)" = 101:102 ] && [ -f /usr/local/libexec/upgrade-volume-owner.py ]' ||
+        '[ "$(id -u):$(id -g)" = 101:102 ] && [ -x /usr/local/libexec/upgrade-volume-owner ]' ||
       die "The target cannot read the server key and has no compatible ownership migration."
     MIGRATE_VOLUME_OWNER=yes
   fi

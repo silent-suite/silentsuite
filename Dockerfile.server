@@ -76,7 +76,7 @@ RUN mkdir -p /data /data/media /data/static && \
     chown -R etebase:etebase /app /data
 
 # Package init and the verified updater invoke this helper with an isolated Python.
-COPY server/docker/upgrade-volume-owner.py /usr/local/libexec/upgrade-volume-owner.py
+COPY --chmod=0555 server/docker/upgrade-volume-owner.py /usr/local/libexec/upgrade-volume-owner
 
 WORKDIR /app
 

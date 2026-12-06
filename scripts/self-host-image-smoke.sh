@@ -233,7 +233,7 @@ docker run --rm --network none --user 0:0 "${SERVER_ARGS[@]}" --entrypoint sh "$
 '
 docker run --rm --network none --read-only --user 0:0 --cap-drop ALL \
   --cap-add CHOWN --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
-  "${SERVER_ARGS[@]}" --entrypoint python "$IMAGE" -I /usr/local/libexec/upgrade-volume-owner.py
+  "${SERVER_ARGS[@]}" --entrypoint /usr/local/libexec/upgrade-volume-owner "$IMAGE"
 start_server true
 probe "$TRUSTED_IP" --mode wait
 docker exec "$SERVER" sh -ec '

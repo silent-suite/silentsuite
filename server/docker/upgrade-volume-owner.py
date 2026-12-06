@@ -1,3 +1,4 @@
+#!/usr/local/bin/python3 -I
 """Move a stopped server's /data from the pre-v0.5.24 account to the pinned one."""
 
 import os
