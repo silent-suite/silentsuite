@@ -6,6 +6,7 @@ import { useConnectedCalendars, resolveConnectedConflict, toggleConnectedVisibil
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import type { TemporalValue } from '@silentsuite/core'
+import { formatLocale } from '@/app/lib/date'
 
 function display(value: string | TemporalValue | null, empty: string) {
   if (value === null) return empty
@@ -65,7 +66,7 @@ export function ConnectedCalendarStatus() {
       return <div key={calendar.id}>
         <label><input type="checkbox" checked={calendar.visible} onChange={() => toggleConnectedVisibility(calendar.id)} /> {calendar.name}</label>
         <span className="ml-2 text-[rgb(var(--muted))]">{calendar.control.state === 'active'
-          ? calendar.control.lastConfirmedExchange ? t('lastConfirmed', { date: new Date(calendar.control.lastConfirmedExchange).toLocaleString(locale) }) : t('awaitingFirst')
+          ? calendar.control.lastConfirmedExchange ? t('lastConfirmed', { date: new Date(calendar.control.lastConfirmedExchange).toLocaleString(formatLocale(locale)) }) : t('awaitingFirst')
           : t(`controlStates.${calendar.control.state}`)}</span>
         {changes.length > 0 && <ul>{changes.map(p => <PendingChange key={p.uid} proposal={p}
           title={events.find(e => e.id === calendar.id + ':' + p.body.eventUid)?.title || p.body.componentKey.uid}

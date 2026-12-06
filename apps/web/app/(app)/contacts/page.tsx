@@ -185,7 +185,7 @@ const TYPE_LABEL_KEYS: Record<string, string> = { cell: 'typeCell', home: 'typeH
 
 function useTypeLabel() {
   const t = useTranslations('ContactsPage')
-  return useCallback((type: string) => (TYPE_LABEL_KEYS[type] ? t(TYPE_LABEL_KEYS[type]) : null), [t])
+  return useCallback((type: string) => (Object.hasOwn(TYPE_LABEL_KEYS, type) ? t(TYPE_LABEL_KEYS[type]) : null), [t])
 }
 
 function useFavoriteLabel() {

@@ -51,7 +51,7 @@ function getTooltipText(t: Translate, status: SyncStatus, lastSyncedAt: Date | n
     case 'offline':
       return t('offlineSaved') + queueSuffix
     case 'error':
-      return (error ? (ERROR_KEYS[error] ? t(ERROR_KEYS[error]) : error) : t('errorRetrying')) + queueSuffix
+      return (error ? (Object.hasOwn(ERROR_KEYS, error) ? t(ERROR_KEYS[error]) : error) : t('errorRetrying')) + queueSuffix
   }
 }
 

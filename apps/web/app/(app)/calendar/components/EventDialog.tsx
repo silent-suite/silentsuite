@@ -21,7 +21,7 @@ import type { CalendarEvent, DateFormat, VAlarm } from '@silentsuite/core'
 import { resolveTimeZone, buildAlarmTrigger, eventOccurrenceWallClock, gapWallClock, occurrenceEnd, parseAlarmTriggerMinutes, validStartWallClock } from '@silentsuite/core'
 import { useNotifications } from '@/app/providers/notification-provider'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { dateFormatExample, formatDate, formatEventDateInput, parseEventDateInput } from '@/app/lib/date'
+import { dateFormatExample, formatDate, formatEventDateInput, formatLocale, parseEventDateInput } from '@/app/lib/date'
 import { canWriteCollection, findItemCollection } from '@/app/lib/collection-access'
 import { Globe } from 'lucide-react'
 import {
@@ -202,7 +202,7 @@ function formatDateForInput(date: Date, tz: string | undefined): string {
 function formatDateForDisplay(date: Date, tz: string | undefined, locale: string): string {
   const pref = usePreferencesStore.getState().dateFormat
   if (pref === 'system') {
-    return date.toLocaleDateString(locale, {
+    return date.toLocaleDateString(formatLocale(locale), {
       weekday: 'short',
       month: 'short',
       day: 'numeric',
@@ -211,7 +211,7 @@ function formatDateForDisplay(date: Date, tz: string | undefined, locale: string
     })
   }
 
-  const weekday = date.toLocaleDateString(locale, { weekday: 'short', ...(tz ? { timeZone: resolveTimeZone(tz) ?? 'UTC' } : {}) })
+  const weekday = date.toLocaleDateString(formatLocale(locale), { weekday: 'short', ...(tz ? { timeZone: resolveTimeZone(tz) ?? 'UTC' } : {}) })
   const datePart = formatDate(date, pref)
   return `${weekday} ${datePart}`
 }

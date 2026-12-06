@@ -184,8 +184,15 @@ describe('SyncIndicator', () => {
     view.unmount()
 
     mockSyncState.error = 'Unrecognised detail'
-    renderWithIntl(<SyncIndicator />)
+    const english = renderWithIntl(<SyncIndicator />)
     fireEvent.mouseEnter(screen.getByRole('status').closest('div.relative.flex')!)
     expect(screen.getByText('Unrecognised detail')).toBeInTheDocument()
+    english.unmount()
+
+    // An inherited object property name is ordinary text, not a translation key.
+    mockSyncState.error = 'constructor'
+    renderWithIntl(<SyncIndicator />)
+    fireEvent.mouseEnter(screen.getByRole('status').closest('div.relative.flex')!)
+    expect(screen.getByText('constructor')).toBeInTheDocument()
   })
 })

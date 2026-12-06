@@ -764,7 +764,9 @@
     "themeDark": "Scuro",
     "themeSystem": "Sistema",
     "toggleTheme": "Cambia tema",
-    "themeOptions": "Opzioni del tema"
+    "themeOptions": "Opzioni del tema",
+    "accountSettings": "Impostazioni account",
+    "logOut": "Esci"
   },
   "SharedAccess": {
     "accountUnconfirmed": "Non è stato ancora possibile confermare il tuo account. Controlla la connessione e riprova.",

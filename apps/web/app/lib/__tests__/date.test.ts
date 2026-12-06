@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   endOfWeek,
   formatDate,
+  formatLocale,
   getWeekNumber,
   startOfWeek,
   weekdayKeys,
@@ -28,6 +29,18 @@ describe('weekdayKeys', () => {
 
   it('orders keys from Sunday for sunday-start', () => {
     expect(weekdayKeys('sunday')).toEqual(['su', 'mo', 'tu', 'we', 'th', 'fr', 'sa'])
+  })
+})
+
+describe('formatLocale', () => {
+  it('keeps the browser locale when its language is the app language', () => {
+    const language = vi.spyOn(navigator, 'language', 'get').mockReturnValue('en-GB')
+    try {
+      expect(formatLocale('en')).toBeUndefined()
+      expect(formatLocale('de')).toBe('de')
+    } finally {
+      language.mockRestore()
+    }
   })
 })
 

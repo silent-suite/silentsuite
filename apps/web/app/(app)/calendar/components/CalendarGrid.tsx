@@ -39,6 +39,7 @@ import {
 } from '../lib/calendar-day-boundaries'
 
 import { CHIP_SURFACES, readableTextColor } from '@/app/lib/readable-text-color'
+import { SCHEDULE_X_EVENT_CHIPS } from './ScheduleXEventChips'
 import '@schedule-x/theme-default/dist/index.css'
 
 // Temporal polyfill — patches globalThis.Temporal and registers types
@@ -57,8 +58,8 @@ const VIEW_MAP: Record<CalendarGridDisplayView, string> = {
  * Schedule-X locale for the app language. Schedule-X accepts only `xx-YY` codes and takes its
  * weekday names, month-grid wording and time text from the locale. English picks en-GB or en-US
  * to follow the 24/12-hour preference. German and Italian use their own locale data; the hour
- * axis follows the preference through timeAxisFormatOptions, but Schedule-X has no hour-cycle
- * option for the times inside event chips, so those use the locale's 24-hour clock.
+ * axis follows the preference through timeAxisFormatOptions, and the event chips format their
+ * own times (ScheduleXEventChips) because Schedule-X has no hour-cycle option for them.
  */
 export function scheduleXLocaleFor(appLocale: string, timeFormat: TimeFormat): string {
   if (appLocale === 'de') return 'de-DE'
@@ -1742,7 +1743,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
         onDrop={handleExternalDrop}
       >
         {/* Calendar color styles injected via useInsertionEffect above */}
-        <ScheduleXCalendar calendarApp={calendar} />
+        <ScheduleXCalendar calendarApp={calendar} customComponents={SCHEDULE_X_EVENT_CHIPS} />
         {dragSelection && (
           <div
             ref={selectionRef}

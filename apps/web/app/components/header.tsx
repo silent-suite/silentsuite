@@ -167,7 +167,7 @@ export function Header() {
                 className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none transition-colors"
               >
                 <Settings className="h-4 w-4" />
-                Account settings
+                {chrome('accountSettings')}
               </DesktopBrowserLink>}
               <button
                 ref={(el) => { menuItemsRef.current[1] = el }}
@@ -180,7 +180,7 @@ export function Header() {
                 className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none transition-colors"
               >
                 <LogOut className="h-4 w-4" />
-                {isAndroidBundle ? android('signOut') : 'Log out'}
+                {isAndroidBundle ? android('signOut') : chrome('logOut')}
               </button>
             </div>
           )}

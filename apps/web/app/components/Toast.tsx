@@ -69,7 +69,7 @@ function ToastItem({ toast }: { toast: ToastMessage }) {
       aria-live={toast.variant === 'error' ? 'assertive' : 'polite'}
     >
       <Icon className={`h-4 w-4 shrink-0 ${iconStyles[toast.variant]}`} />
-      <span className="flex-1">{STORE_MESSAGE_KEYS[toast.message] ? t(STORE_MESSAGE_KEYS[toast.message]) : toast.message}</span>
+      <span className="flex-1">{Object.hasOwn(STORE_MESSAGE_KEYS, toast.message) ? t(STORE_MESSAGE_KEYS[toast.message]) : toast.message}</span>
       <button
         onClick={dismiss}
         className="shrink-0 rounded p-0.5 transition-colors hover:bg-white/10"

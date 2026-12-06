@@ -10,6 +10,7 @@ import type { CalendarList } from '@/app/stores/use-calendar-list-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { resolveUserTimezone, shortTimezoneLabel } from '@/app/lib/tz'
+import { formatLocale } from '@/app/lib/date'
 import { expandEventsForRange, floatingToDisplay, type DisplayEvent } from '../lib/calendar-grid-events'
 
 interface AgendaViewProps {
@@ -50,7 +51,7 @@ function formatAgendaDate(
   tomorrow.setDate(currentDate.getDate() + 1)
   if (isSameDay(date, tomorrow)) return labels.tomorrow
 
-  return date.toLocaleDateString(locale, {
+  return date.toLocaleDateString(formatLocale(locale), {
     weekday: 'short',
     month: 'short',
     day: 'numeric',

@@ -80,6 +80,17 @@ export function getWeekNumber(date: Date, firstDay: FirstDayOfWeek): number {
   return Math.round(diffMs / (7 * 24 * 60 * 60 * 1000)) + 1
 }
 
+/**
+ * Locale for dates shown in the browser's own format. When the browser language matches the
+ * app language this returns undefined, so the browser's region is kept (en-GB: "Sun, 6 Dec
+ * 2026"); the app locale has no region and would switch to en-US order. Otherwise the app
+ * language wins so the month and weekday names match the rest of the UI.
+ */
+export function formatLocale(appLocale: string): string | undefined {
+  if (typeof navigator === 'undefined' || !navigator.language) return appLocale
+  return navigator.language.split('-')[0]!.toLowerCase() === appLocale ? undefined : appLocale
+}
+
 export function formatDate(input: Date | string | number, format: DateFormat = 'system', options?: Intl.DateTimeFormatOptions, locale?: string) {
   const date = typeof input === 'string' || typeof input === 'number' ? new Date(input) : input
   const y = date.getFullYear()
