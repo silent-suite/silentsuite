@@ -320,8 +320,6 @@
     "androidHome": "Android home",
     "useWebHome": "Use web app as Android home",
     "reviewWebAppData": "Review web app data",
-    "notesEditorUnavailable": "The Notes editor is unavailable in this web bundle.",
-    "enableWebNotes": "Enable web Notes",
     "calendarExtras": "Calendar extras",
     "birthdaysCalendar": "Birthdays calendar",
     "birthdaysUnavailable": "Birthdays state is unavailable.",

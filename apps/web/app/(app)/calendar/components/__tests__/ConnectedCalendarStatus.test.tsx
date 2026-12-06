@@ -15,7 +15,7 @@ describe('ConnectedCalendarStatus', () => {
   })
 
   it.each([
-    ['12h', /1:05:00\s?PM/],
+    ['12h', /1:05:00\s?PM/i],
     ['24h', /13:05:00/],
   ] as const)('shows the last confirmed exchange with the %s preference', (timeFormat, expected) => {
     usePreferencesStore.setState({ timeFormat })

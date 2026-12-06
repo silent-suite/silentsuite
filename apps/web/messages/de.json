@@ -320,8 +320,6 @@
     "androidHome": "Android-Startansicht",
     "useWebHome": "Web-App als Android-Startansicht verwenden",
     "reviewWebAppData": "Daten der Web-App prüfen",
-    "notesEditorUnavailable": "Der Notizeneditor ist in dieser Version der Web-App nicht verfügbar.",
-    "enableWebNotes": "Web-Notizen aktivieren",
     "calendarExtras": "Kalenderextras",
     "birthdaysCalendar": "Geburtstagskalender",
     "birthdaysUnavailable": "Die Einstellung für den Geburtstagskalender ist nicht verfügbar.",
