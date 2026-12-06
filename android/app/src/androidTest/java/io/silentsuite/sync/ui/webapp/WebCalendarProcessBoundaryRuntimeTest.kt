@@ -120,14 +120,22 @@ class WebCalendarProcessBoundaryRuntimeTest {
         }
     }
 
+    private fun startupsSince(previous: String): Int {
+        val epochs = startupProbe.readLines()
+        assertEquals("Each probe entry is a distinct app process", epochs.distinct(), epochs)
+        assertEquals("The reader ran Application startup", App.processEpoch, epochs.last())
+        val previousIndex = epochs.indexOf(previous)
+        assertTrue("The reader started after the named writer process", previousIndex in 0 until epochs.lastIndex)
+        return epochs.lastIndex - previousIndex
+    }
+
     @Test fun nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile() {
         val nonce = checkNotNull(fixture.getString("nonce", null)).toLong()
         val kept = row("kept", nonce)
         val removed = row("removed", nonce)
         try {
             val writer = checkNotNull(fixture.getString("epoch", null))
-            assertEquals("The reader is the first startup after seeding", listOf(writer, App.processEpoch), startupProbe.readLines())
-            assertFalse(writer == App.processEpoch)
+            val startupCount = startupsSince(writer)
             assertNull(calendar.bundle())
             assertTrue(calendar.current(kept))
             assertFalse(calendar.current(removed))
@@ -150,8 +158,11 @@ class WebCalendarProcessBoundaryRuntimeTest {
                         assertTrue("Kept profile survived restart (WebView $providerVersion)", keptProfile in names)
                         assertFalse("Confirmed profile remains after startup (WebView $providerVersion, ledger state $deleteState)",
                             checkNotNull(deleteName) in names)
-                        assertEquals("This startup has yet to confirm the deletion is durable",
-                            WebCalendarProfileState.DELETE, deleteState)
+                        // Android can start the app between instrumentation steps. On the first
+                        // startup only the deletion request can have run, while a later startup can
+                        // also have observed the profile absent and removed its tombstone.
+                        if (startupCount == 1 || deleteState != null)
+                            assertEquals(WebCalendarProfileState.DELETE, deleteState)
                         val profile = checkNotNull(calendar.ownProfile(kept))
                         assertEquals(keepName, profile.name)
                         assertEquals(WebCalendarProfileState.KEPT, profile.state)
@@ -162,7 +173,10 @@ class WebCalendarProcessBoundaryRuntimeTest {
                         assertEquals(keepName, calendar.enabledProfile(kept)?.name)
                         val cookie = store.getProfile(keptProfile)!!.cookieManager.getCookie(ORIGIN)
                         assertTrue(cookie.orEmpty().contains("process-boundary=kept"))
-                        assertTrue(calendar.settleChoice(checkNotNull(calendar.beginChoice(kept)), delete = true) != null)
+                        assertEquals(WebCalendarProfileState.DELETE,
+                            calendar.settleChoice(checkNotNull(calendar.beginChoice(kept)), delete = true)?.state)
+                        assertTrue(keptProfile in store.allProfileNames)
+                        assertEquals(NotesEditor.WEB, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
                     }
                 }
                 if (keepName != null && deleteName != null)
@@ -180,9 +194,8 @@ class WebCalendarProcessBoundaryRuntimeTest {
     @Test fun laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord() {
         val writer = checkNotNull(fixture.getString("epoch", null))
         val sweeper = checkNotNull(fixture.getString("sweepEpoch", null))
-        assertEquals("The confirmation is the first startup after the sweep",
-            listOf(writer, sweeper, App.processEpoch), startupProbe.readLines())
-        assertTrue(App.processEpoch != sweeper && App.processEpoch != writer)
+        assertTrue(startupsSince(writer) > 1)
+        val startupsSinceDelete = startupsSince(sweeper)
         val kept = row("kept", checkNotNull(fixture.getString("nonce", null)).toLong())
         val deleteName = fixture.getString("deleteProfile", null)
         val keepName = fixture.getString("keepProfile", null)
@@ -193,8 +206,14 @@ class WebCalendarProcessBoundaryRuntimeTest {
                     deleteName in ProfileStore.getInstance().allProfileNames)
                 assertFalse("This startup cleared the deletion record",
                     calendar.records()!!.any { it.name == deleteName })
-                assertEquals(NotesEditor.WEB, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
-                assertEquals(WebCalendarProfileState.DELETE, calendar.records()!!.single { it.name == keepName }.state)
+                val notesDelete = calendar.records()!!.singleOrNull { it.name == keepName }?.state
+                if (startupsSinceDelete == 1 || notesDelete != null) {
+                    assertEquals(WebCalendarProfileState.DELETE, notesDelete)
+                    assertEquals(NotesEditor.WEB, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
+                } else {
+                    assertFalse(keepName in ProfileStore.getInstance().allProfileNames)
+                    assertEquals(NotesEditor.NATIVE, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
+                }
             } else {
                 assertNull(deleteName)
                 assertNull(keepName)
@@ -208,8 +227,7 @@ class WebCalendarProcessBoundaryRuntimeTest {
         val kept = row("kept", checkNotNull(fixture.getString("nonce", null)).toLong())
         try {
             val previous = checkNotNull(fixture.getString("confirmEpoch", null))
-            assertEquals(listOf(previous, App.processEpoch), startupProbe.readLines().takeLast(2))
-            assertFalse(previous == App.processEpoch)
+            startupsSince(previous)
             assertTrue(calendar.current(kept))
             val keepName = fixture.getString("keepProfile", null)
             if (keepName != null) {

@@ -4640,7 +4640,9 @@ class NotesSyncBoundaryRuntimeTest {
                 scenario.onActivity { activity ->
                     val editor = editorOf(activity)
                     editor.leaveConfirmation!!.requireArguments().putString(NoteViewFragment.ARG_PROCESS, "another-app-process")
-                    editor.leaveDialog!!.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+                    // Deliver the captured answer in this turn. AlertDialog posts its button callback
+                    // and a queued editor update could replace the stale dialog before it runs.
+                    assertFalse(editor.leaveAnswered(NoteViewFragment.LeaveAnswer.LEAVE, "another-app-process", note.uid))
                 }
                 waitUntil("asked again in this process") { askedIn(scenario) == ProcessIncarnation.current() }
                 assertTrue("it saved again first", failed.get() > before)

@@ -824,12 +824,15 @@ class WebAppActivityRuntimeTest {
 
             val rotates = nativeToken()
             scenario.recreate()
-            loadSettings(scenario)
+            awaitPage(scenario, SETTINGS_TITLE)
+            awaitSettings(scenario)
             assertEquals("stale", settle(rotates).getString("error"))
             assertEquals("web", owner())
 
             val navigates = nativeToken()
-            evaluate(scenario, "history.replaceState(null, '', '/settings/experimental/'); true")
+            scenario.onActivity { checkNotNull(it.webViewForTesting).loadUrl("$ORIGIN/calendar/") }
+            awaitPage(scenario, SECOND_TITLE)
+            loadSettings(scenario)
             assertEquals("stale", settle(navigates).getString("error"))
             assertEquals("web", owner())
 

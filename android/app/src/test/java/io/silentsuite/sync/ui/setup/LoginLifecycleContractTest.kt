@@ -281,7 +281,7 @@ class LoginLifecycleContractTest {
         listOf(
             "\"29:mixed\": 1", "\"29:requested\": 1", "\"29:account-dashboard\": 39",
             "\"35:all\": 346", "\"36:account-dashboard\": 34", "\"36:launcher-recovery\": 7",
-            "\"36:first-run-setup\": 20", "\"36:sibling-routes\": 89", "\"36:status-routes\": 194",
+            "\"36:first-run-setup\": 20", "\"36:sibling-routes\": 91", "\"36:status-routes\": 194",
             "[1, 1, 39, 20, 91, 194]", "API 29 execution shards are not a disjoint cover of the canonical runtime ledger",
         ).forEach { assertTrue(runtimeScript.contains(it)) }
         assertTrue(runtimeScript.contains("api29_account_dashboard_selectors=\"\$(ledger_selectors '29:account-dashboard')\""))
