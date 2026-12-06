@@ -133,7 +133,7 @@ Useful contributions include:
 
 Browse the open [good first issues](https://github.com/silent-suite/silentsuite/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22), read the [contributing guide](./CONTRIBUTING.md), or open a [GitHub issue](https://github.com/silent-suite/silentsuite/issues).
 
-Do not include passwords, recovery material, private calendar/contact data, or other secrets in reports. Send security disclosures to <info@silentsuite.io> rather than opening a public issue. See the [security policy](./SECURITY.md).
+Do not include passwords, recovery material, private calendar/contact data, or other secrets in reports. Send security disclosures to <security@silentsuite.io> rather than opening a public issue. See the [security policy](./SECURITY.md).
 
 ### Contributors
 
