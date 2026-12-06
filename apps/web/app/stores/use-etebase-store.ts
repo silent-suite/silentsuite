@@ -2653,7 +2653,8 @@ interface EtebaseActions {
    * bounded wait per request. Read-only: no store or cache writes, no cached fallback.
    * Null on any error, timeout, unreadable item, or a changed account.
    */
-  readCollectionVCardUids: (type: CollectionTypeKey, collectionUid: string) => Promise<Set<string> | null>
+  /** `report.error` receives the read failure, for the import's problem-report cause only. */
+  readCollectionVCardUids: (type: CollectionTypeKey, collectionUid: string, report?: ImportFacts) => Promise<Set<string> | null>
 
   /**
    * Update an existing item by UID.
@@ -4292,7 +4293,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
   resolveCollectionUid: (type: CollectionTypeKey, collectionUid?: string) =>
     resolveCollection(get().collections, type, collectionUid)?.uid ?? null,
 
-  readCollectionVCardUids: async (type: CollectionTypeKey, collectionUid: string) => {
+  readCollectionVCardUids: async (type: CollectionTypeKey, collectionUid: string, report?: ImportFacts) => {
     const accountEpoch = getAccountEpoch()
     const { account, collections } = get()
     const collection = (collections[type] ?? []).find((candidate: any) => candidate.uid === collectionUid)
@@ -4334,6 +4335,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       return uids
     } catch (err) {
       if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+      if (report) report.error = err
       console.error(`[etebase-store] Failed to read ${type} before import`, getSafeErrorDetails(err))
       return null
     }
@@ -4423,6 +4425,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             // acknowledged prefix is settled below and only the rest is queued.
             if (isOfflineError(err)) {
               if (lastSuccessfulItemIndex < 0) throw err
+              if (report) report.error = err
               offlineAfterAck = true
               break
             }
@@ -4492,10 +4495,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       return uids
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return contents.map(() => null)
+      // The queue outcome is unchanged; the error only gives the import's report row its cause.
+      if (report) report.error = err
       if (isOfflineError(err)) {
         if (!await enqueueCreates(contents)) return contents.map(() => null)
       } else {
-        if (report) report.error = err
         console.error(`[etebase-store] Failed to batch create ${type} items`, getSafeErrorDetails(err))
         showErrorToast(`Failed to import ${type === 'calendar' ? 'events' : type === 'tasks' ? 'tasks' : type === 'contacts' ? 'contacts' : 'preferences'}. Please try again.`)
       }

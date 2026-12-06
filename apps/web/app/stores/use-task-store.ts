@@ -8,7 +8,7 @@ import { enqueue, readOutstanding } from '@/app/lib/offline-queue'
 import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard, isOfflineQueueBoundaryCancellation } from '@/app/lib/offline-queue-account'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { ImportIncompleteError } from '@/app/lib/import-outcome'
-import { withImportReport } from '@/app/lib/import-report'
+import type { ImportFacts } from '@/app/lib/import-report'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-store'
@@ -66,7 +66,8 @@ interface TaskActions {
   deleteTask: (id: string) => Promise<TaskSyncOutcome>
   toggleComplete: (id: string) => Promise<void>
   /** Resolves the requested count only when every task was acknowledged; otherwise rejects with ImportIncompleteError. */
-  importTasks: (newTasks: NewTask[]) => Promise<number>
+  /** `report` collects retry and failure facts for the screen's problem-report record. */
+  importTasks: (newTasks: NewTask[], report?: ImportFacts) => Promise<number>
   syncFromRemote: (tasks: Task[]) => void
 }
 
@@ -407,87 +408,87 @@ export const useTaskStore = create<TaskState & TaskActions>()(
         }
       },
 
-      importTasks: (newTasks: NewTask[]) => withImportReport('tasks', newTasks.length, async (facts) => {
-          if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
-          if (newTasks.length === 0) return 0
+      importTasks: async (newTasks: NewTask[], facts?: ImportFacts) => {
+        if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
+        if (newTasks.length === 0) return 0
 
-          const now = new Date()
-          const tasks: Task[] = newTasks.map((nt) => {
-            const tempId = crypto.randomUUID()
-            return {
-              id: tempId,
-              uid: tempId,
-              title: nt.title,
-              description: nt.description ?? '',
-              start_date: nt.start_date ?? null,
-              due_date: nt.due_date ?? null,
-              ...temporalSources(nt),
-              priority: nt.priority ?? 'medium',
-              completed: nt.completed ?? false,
-              status: nt.status ?? (nt.completed ? 'completed' : 'needs-action'),
-              percent_complete: nt.percent_complete ?? (nt.completed ? 100 : 0),
-              location: nt.location ?? '',
-              url: nt.url ?? '',
-              categories: nt.categories ?? [],
-              listId: nt.listId ?? defaultTaskListId(),
-              created_at: now,
-              updated_at: now,
-            }
-          })
-
-          // Optimistic local update — add all at once
-          set((state) => ({ tasks: [...state.tasks, ...tasks] }))
-
-          // Batch sync to Etebase. Input positions the server acknowledged; the rest are rolled back.
-          const acknowledged = new Set<number>()
-          let sent = false
-          const etebase = useEtebaseStore.getState()
-          if (etebase.account) {
-            try {
-              const { serializeTask } = await import('@silentsuite/core')
-              const groups = new Map<string | undefined, number[]>()
-              tasks.forEach((task, position) => {
-                groups.set(task.listId, [...(groups.get(task.listId) ?? []), position])
-              })
-
-              for (const [targetCollectionUid, positions] of groups) {
-                const contents = positions.map((position) => ({
-                  content: serializeTask(tasks[position]!),
-                  tempId: tasks[position]!.id,
-                }))
-                sent = true
-                const uids = await etebase.createItemsBatch('tasks', contents, targetCollectionUid, undefined, { report: facts })
-                // Each acknowledged task takes its item id and keeps its own VTODO UID.
-                const itemIds = new Map<string, string>()
-                positions.forEach((position, index) => {
-                  const itemUid = uids[index]
-                  if (!itemUid) return
-                  itemIds.set(tasks[position]!.id, itemUid)
-                  acknowledged.add(position)
-                })
-                if (itemIds.size === 0) continue
-                set((state) => ({
-                  tasks: state.tasks.map((t) => {
-                    const itemUid = itemIds.get(t.id)
-                    return itemUid ? { ...t, id: itemUid } : t
-                  }),
-                }))
-              }
-            } catch (err) {
-              console.error('[task-store] Failed to batch import tasks', getSafeErrorDetails(err))
-            }
+        const now = new Date()
+        const tasks: Task[] = newTasks.map((nt) => {
+          const tempId = crypto.randomUUID()
+          return {
+            id: tempId,
+            uid: tempId,
+            title: nt.title,
+            description: nt.description ?? '',
+            start_date: nt.start_date ?? null,
+            due_date: nt.due_date ?? null,
+            ...temporalSources(nt),
+            priority: nt.priority ?? 'medium',
+            completed: nt.completed ?? false,
+            status: nt.status ?? (nt.completed ? 'completed' : 'needs-action'),
+            percent_complete: nt.percent_complete ?? (nt.completed ? 100 : 0),
+            location: nt.location ?? '',
+            url: nt.url ?? '',
+            categories: nt.categories ?? [],
+            listId: nt.listId ?? defaultTaskListId(),
+            created_at: now,
+            updated_at: now,
           }
+        })
 
-          if (acknowledged.size === tasks.length) return tasks.length
-          const unsaved = tasks.map((_, position) => position).filter((position) => !acknowledged.has(position))
-          // Unacknowledged temp tasks would vanish on the next refresh; the importer keeps their input.
-          const tempIds = new Set(unsaved.map((position) => tasks[position]!.id))
-          set((state) => {
-            const remaining = state.tasks.filter((t) => !tempIds.has(t.id))
-            return remaining.length === state.tasks.length ? state : { tasks: remaining }
-          })
-          throw new ImportIncompleteError(acknowledged.size, unsaved, sent)
-      }),
+        // Optimistic local update — add all at once
+        set((state) => ({ tasks: [...state.tasks, ...tasks] }))
+
+        // Batch sync to Etebase. Input positions the server acknowledged; the rest are rolled back.
+        const acknowledged = new Set<number>()
+        let sent = false
+        const etebase = useEtebaseStore.getState()
+        if (etebase.account) {
+          try {
+            const { serializeTask } = await import('@silentsuite/core')
+            const groups = new Map<string | undefined, number[]>()
+            tasks.forEach((task, position) => {
+              groups.set(task.listId, [...(groups.get(task.listId) ?? []), position])
+            })
+
+            for (const [targetCollectionUid, positions] of groups) {
+              const contents = positions.map((position) => ({
+                content: serializeTask(tasks[position]!),
+                tempId: tasks[position]!.id,
+              }))
+              sent = true
+              const uids = await etebase.createItemsBatch('tasks', contents, targetCollectionUid, undefined, { report: facts })
+              // Each acknowledged task takes its item id and keeps its own VTODO UID.
+              const itemIds = new Map<string, string>()
+              positions.forEach((position, index) => {
+                const itemUid = uids[index]
+                if (!itemUid) return
+                itemIds.set(tasks[position]!.id, itemUid)
+                acknowledged.add(position)
+              })
+              if (itemIds.size === 0) continue
+              set((state) => ({
+                tasks: state.tasks.map((t) => {
+                  const itemUid = itemIds.get(t.id)
+                  return itemUid ? { ...t, id: itemUid } : t
+                }),
+              }))
+            }
+          } catch (err) {
+            console.error('[task-store] Failed to batch import tasks', getSafeErrorDetails(err))
+          }
+        }
+
+        if (acknowledged.size === tasks.length) return tasks.length
+        const unsaved = tasks.map((_, position) => position).filter((position) => !acknowledged.has(position))
+        // Unacknowledged temp tasks would vanish on the next refresh; the importer keeps their input.
+        const tempIds = new Set(unsaved.map((position) => tasks[position]!.id))
+        set((state) => {
+          const remaining = state.tasks.filter((t) => !tempIds.has(t.id))
+          return remaining.length === state.tasks.length ? state : { tasks: remaining }
+        })
+        throw new ImportIncompleteError(acknowledged.size, unsaved, sent)
+      },
 
       syncFromRemote: (remoteTasks: Task[]) => {
         set({ tasks: remoteTasks, syncStatus: 'synced' })

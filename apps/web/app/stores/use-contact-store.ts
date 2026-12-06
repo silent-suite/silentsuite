@@ -10,7 +10,7 @@ import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard } from 
 import { readOutstanding } from '@/app/lib/offline-queue'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { ImportIncompleteError, ImportReconcileFailedError, type ImportPositionOutcome } from '@/app/lib/import-outcome'
-import { withImportReport, type ImportFacts } from '@/app/lib/import-report'
+import type { ImportFacts } from '@/app/lib/import-report'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useContactListStore } from '@/app/stores/use-contact-list-store'
 import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-store'
@@ -75,7 +75,8 @@ interface ContactActions {
    * Resolves the requested count only when every contact was committed and published in the
    * origin account; otherwise rejects with ImportIncompleteError (or the account boundary error).
    */
-  importContacts: (newContacts: NewContact[], options?: { fileImport?: FileImportOptions }) => Promise<number>
+  /** `options.report` collects retry and failure facts for the screen's problem-report record. */
+  importContacts: (newContacts: NewContact[], options?: { fileImport?: FileImportOptions; report?: ImportFacts }) => Promise<number>
   syncFromRemote: (contacts: StoredContact[]) => void
 }
 
@@ -335,7 +336,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
        * reading what is already saved there, leaves out cards whose UID is on the server, and
        * uploads the rest with bounded, retried requests. Outcomes keep original positions.
        */
-      const importFileContacts = async (newContacts: NewContact[], options: FileImportOptions, facts: ImportFacts): Promise<number> => {
+      const importFileContacts = async (newContacts: NewContact[], options: FileImportOptions, facts?: ImportFacts): Promise<number> => {
         const accountEpoch = getAccountEpoch()
         for (const [key, entry] of uncertainFileImports) if (entry.accountEpoch !== accountEpoch) uncertainFileImports.delete(key)
         const etebase = useEtebaseStore.getState()
@@ -374,7 +375,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
           if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
           for (const target of targets) {
             if (!target.collectionUid) continue
-            const onServer = await useEtebaseStore.getState().readCollectionVCardUids('contacts', target.collectionUid)
+            const onServer = await useEtebaseStore.getState().readCollectionVCardUids('contacts', target.collectionUid, facts)
             if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
             if (!onServer) throw new ImportReconcileFailedError()
             target.onServer = onServer
@@ -762,89 +763,90 @@ export const useContactStore = create<ContactState & ContactActions>()(
 
       setSearchQuery: (query: string) => set({ searchQuery: query }),
 
-      importContacts: (newContacts: NewContact[], options?: { fileImport?: FileImportOptions }) => withImportReport('contacts', newContacts.length, async (facts) => {
-          if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
-          if (newContacts.length === 0) return 0
-          if (options?.fileImport) return importFileContacts(newContacts, options.fileImport, facts)
-          // The origin account is fixed before the first await.
-          const accountEpoch = getAccountEpoch()
-          const now = new Date()
-          // Published at once under explicit temp ids with no revision; each is replaced only
-          // by its own committed item, in the origin account (#744 §8).
-          const drafts = newContacts.map((input, position) => {
-            const tempId = crypto.randomUUID()
-            return { position, tempId, contact: { ...buildContact(input, tempId, now), revision: null } as StoredContact }
-          })
-          for (const { tempId, contact } of drafts) pendingCreates.set(tempId, { accountEpoch, record: contact })
-          set((state) => ({ contacts: [...state.contacts, ...drafts.map(({ contact }) => contact)] }))
-          const settleDrafts = () => {
-            for (const { tempId, contact } of drafts) if (pendingCreates.get(tempId)?.record === contact) pendingCreates.delete(tempId)
+      importContacts: async (newContacts: NewContact[], options?: { fileImport?: FileImportOptions; report?: ImportFacts }) => {
+        if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
+        if (newContacts.length === 0) return 0
+        const facts = options?.report
+        if (options?.fileImport) return importFileContacts(newContacts, options.fileImport, facts)
+        // The origin account is fixed before the first await.
+        const accountEpoch = getAccountEpoch()
+        const now = new Date()
+        // Published at once under explicit temp ids with no revision; each is replaced only
+        // by its own committed item, in the origin account (#744 §8).
+        const drafts = newContacts.map((input, position) => {
+          const tempId = crypto.randomUUID()
+          return { position, tempId, contact: { ...buildContact(input, tempId, now), revision: null } as StoredContact }
+        })
+        for (const { tempId, contact } of drafts) pendingCreates.set(tempId, { accountEpoch, record: contact })
+        set((state) => ({ contacts: [...state.contacts, ...drafts.map(({ contact }) => contact)] }))
+        const settleDrafts = () => {
+          for (const { tempId, contact } of drafts) if (pendingCreates.get(tempId)?.record === contact) pendingCreates.delete(tempId)
+        }
+        // Input positions committed and published in the origin account; the rest are rolled back.
+        const acknowledged = new Set<number>()
+        let sent = false
+        /**
+         * Rejects with what was acknowledged. Only this import's own unacknowledged temp records
+         * leave the list, and only while the origin account is still current.
+         */
+        const rejectIncomplete = (): never => {
+          const unsaved = drafts.filter(({ position }) => !acknowledged.has(position))
+          if (isCurrentAccountEpoch(accountEpoch)) {
+            const temps = new Set(unsaved.map(({ contact }) => contact))
+            set((state) => {
+              const remaining = state.contacts.filter((record) => !temps.has(record))
+              return remaining.length === state.contacts.length ? state : { contacts: remaining }
+            })
           }
-          // Input positions committed and published in the origin account; the rest are rolled back.
-          const acknowledged = new Set<number>()
-          let sent = false
-          /**
-           * Rejects with what was acknowledged. Only this import's own unacknowledged temp records
-           * leave the list, and only while the origin account is still current.
-           */
-          const rejectIncomplete = (): never => {
-            const unsaved = drafts.filter(({ position }) => !acknowledged.has(position))
-            if (isCurrentAccountEpoch(accountEpoch)) {
-              const temps = new Set(unsaved.map(({ contact }) => contact))
-              set((state) => {
-                const remaining = state.contacts.filter((record) => !temps.has(record))
-                return remaining.length === state.contacts.length ? state : { contacts: remaining }
-              })
-            }
-            throw new ImportIncompleteError(acknowledged.size, unsaved.map(({ position }) => position), sent)
-          }
-          const etebase = useEtebaseStore.getState()
-          if (!etebase.account) {
-            settleDrafts()
-            return rejectIncomplete()
-          }
-          const { serializeContact, savedRevisionOf } = await import('@silentsuite/core')
-          if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
-
-          const groups = new Map<string | undefined, typeof drafts>()
-          for (const draft of drafts) groups.set(draft.contact.listId, [...(groups.get(draft.contact.listId) ?? []), draft])
-          try {
-            for (const [targetCollectionUid, group] of groups) {
-              if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
-              const committed = new Map<string, string | null>()
-              sent = true
-              const uids = await etebase.createItemsBatch(
-                'contacts',
-                group.map(({ tempId, contact }) => ({ content: serializeContact(contact), tempId })),
-                targetCollectionUid,
-                (tempId, item) => {
-                  if (isCurrentAccountEpoch(accountEpoch)) committed.set(tempId, savedRevisionOf(item))
-                },
-                { report: facts },
-              )
-              if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
-              // Only items the server acknowledged in this account replace their temp records,
-              // each with its own revision; the rest stay local under their temp ids.
-              const committedRecords = new Map<StoredContact, StoredContact>()
-              group.forEach(({ position, tempId, contact }, index) => {
-                const itemUid = uids[index]
-                if (!itemUid || !committed.has(tempId)) return
-                committedRecords.set(contact, { ...contact, id: itemUid, revision: committed.get(tempId) ?? null })
-                acknowledged.add(position)
-              })
-              if (committedRecords.size === 0) continue
-              set((state) => ({ contacts: state.contacts.map((record) => committedRecords.get(record) ?? record) }))
-              void useLabelSuggestionsStore.getState().recordUsage('contacts', [...committedRecords.values()].flatMap((contact) => contact.categories ?? []))
-            }
-          } catch (err) {
-            if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) throw new AccountBoundaryChangedError()
-            console.error('[contact-store] Failed to batch import contacts', getSafeErrorDetails(err))
-          } finally {
-            settleDrafts()
-          }
-          if (acknowledged.size === drafts.length) return drafts.length
+          throw new ImportIncompleteError(acknowledged.size, unsaved.map(({ position }) => position), sent)
+        }
+        const etebase = useEtebaseStore.getState()
+        if (!etebase.account) {
+          settleDrafts()
           return rejectIncomplete()
-      }),
+        }
+        const { serializeContact, savedRevisionOf } = await import('@silentsuite/core')
+        if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+
+        const groups = new Map<string | undefined, typeof drafts>()
+        for (const draft of drafts) groups.set(draft.contact.listId, [...(groups.get(draft.contact.listId) ?? []), draft])
+        try {
+          for (const [targetCollectionUid, group] of groups) {
+            if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+            const committed = new Map<string, string | null>()
+            sent = true
+            const uids = await etebase.createItemsBatch(
+              'contacts',
+              group.map(({ tempId, contact }) => ({ content: serializeContact(contact), tempId })),
+              targetCollectionUid,
+              (tempId, item) => {
+                if (isCurrentAccountEpoch(accountEpoch)) committed.set(tempId, savedRevisionOf(item))
+              },
+              { report: facts },
+            )
+            if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+            // Only items the server acknowledged in this account replace their temp records,
+            // each with its own revision; the rest stay local under their temp ids.
+            const committedRecords = new Map<StoredContact, StoredContact>()
+            group.forEach(({ position, tempId, contact }, index) => {
+              const itemUid = uids[index]
+              if (!itemUid || !committed.has(tempId)) return
+              committedRecords.set(contact, { ...contact, id: itemUid, revision: committed.get(tempId) ?? null })
+              acknowledged.add(position)
+            })
+            if (committedRecords.size === 0) continue
+            set((state) => ({ contacts: state.contacts.map((record) => committedRecords.get(record) ?? record) }))
+            void useLabelSuggestionsStore.getState().recordUsage('contacts', [...committedRecords.values()].flatMap((contact) => contact.categories ?? []))
+          }
+        } catch (err) {
+          if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) throw new AccountBoundaryChangedError()
+          console.error('[contact-store] Failed to batch import contacts', getSafeErrorDetails(err))
+        } finally {
+          settleDrafts()
+        }
+        if (acknowledged.size === drafts.length) return drafts.length
+        return rejectIncomplete()
+      },
 
       syncFromRemote: (remoteContacts: StoredContact[]) => {
         // Unsettled and retained drafts stay over the remote copy; a missing one is appended.

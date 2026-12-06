@@ -17,7 +17,7 @@ vi.mock('@/app/stores/use-etebase-store', () => ({
   useEtebaseStore: { getState: () => ({ accountFingerprint: `account-${epochs.current}` }) },
 }))
 
-import { withImportReport } from '../import-report'
+import { startImportReport } from '../import-report'
 
 describe('import history across an account switch', () => {
   beforeEach(() => {
@@ -26,17 +26,15 @@ describe('import history across an account switch', () => {
   })
 
   it('records an import that finishes in the account it started in', async () => {
-    await withImportReport('calendar', 1, async () => 1)
+    startImportReport('calendar').finish('saved')
     expect(access).toHaveBeenCalledTimes(1)
     expect(access.mock.calls[0]![0]).toMatchObject({ fingerprint: 'account-1' })
   })
 
   it('records nothing in either account when the account changes before the import settles', async () => {
-    let finish!: () => void
-    const running = withImportReport('calendar', 1, () => new Promise<number>((resolve) => { finish = () => resolve(1) }))
+    const report = startImportReport('calendar')
     epochs.current = 2
-    finish()
-    await running
+    report.finish('saved')
     expect(access).not.toHaveBeenCalled()
   })
 })

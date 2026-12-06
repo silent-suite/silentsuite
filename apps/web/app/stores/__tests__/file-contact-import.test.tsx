@@ -6,6 +6,7 @@ import { useContactListStore } from '../use-contact-list-store'
 import { useAuthStore } from '../use-auth-store'
 import { bumpAccountEpoch, AccountBoundaryChangedError } from '@/app/lib/account-epoch'
 import { ImportIncompleteError } from '@/app/lib/import-outcome'
+import type { ImportFacts } from '@/app/lib/import-report'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import ContactImport from '@/app/components/import/ContactImport'
 
@@ -13,8 +14,6 @@ const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn(), showToast: vi.fn(
 vi.mock('@/app/stores/use-toast-store', async (importOriginal) => ({ ...(await importOriginal<object>()), ...toastMock }))
 const queueMock = vi.hoisted(() => ({ enqueue: vi.fn(async () => 'never') }))
 vi.mock('@/app/lib/offline-queue', async (importOriginal) => ({ ...(await importOriginal<object>()), ...queueMock }))
-const importReports = vi.hoisted(() => vi.fn())
-vi.mock('@/app/lib/sync-activity', async (importOriginal) => ({ ...(await importOriginal<object>()), recordWebImport: importReports }))
 vi.mock('@/app/stores/use-label-suggestions-store', () => ({
   useLabelSuggestionsStore: { getState: () => ({ recordUsage: vi.fn(async () => {}) }) },
 }))
@@ -121,8 +120,8 @@ function setup(collections = ['col-1', 'col-2']) {
   } as any)
 }
 
-async function importFile(contacts: ReturnType<typeof card>[], options: { onProgress?: (s: number, t: number) => void; onSkipped?: (n: number) => void } = {}) {
-  return useContactStore.getState().importContacts(contacts, { fileImport: options })
+async function importFile(contacts: ReturnType<typeof card>[], options: { onProgress?: (s: number, t: number) => void; onSkipped?: (n: number) => void } = {}, report?: ImportFacts) {
+  return useContactStore.getState().importContacts(contacts, { fileImport: options, report })
 }
 
 async function outcomeOf(promise: Promise<number>): Promise<ImportIncompleteError> {
@@ -239,29 +238,26 @@ describe('file contact import: same-page retries never double-create', () => {
 
   it('registry 2: a 413 on a manual retry keeps the entry while the first request can still commit', async () => {
     vi.useFakeTimers()
-    importReports.mockClear()
+    const facts: ImportFacts[] = [{ retried: false }, { retried: false }, { retried: false }]
     server.plan = ['hang', 'hang', 'hang', 'hang']
-    const first = outcomeOf(importFile([card('Ada', 'a')]))
+    const first = outcomeOf(importFile([card('Ada', 'a')], {}, facts[0]))
     await vi.advanceTimersByTimeAsync(5 * FILE_IMPORT_TIMEOUT_MS)
     await first
     vi.useRealTimers()
     server.plan = [{ status: 413 }]
-    expect((await outcomeOf(importFile([card('Ada', 'a')]))).outcomes).toEqual(['uncertain'])
+    expect((await outcomeOf(importFile([card('Ada', 'a')], {}, facts[1]))).outcomes).toEqual(['uncertain'])
     server.held[0]!()
     expect(server.items('col-1')).toHaveLength(1)
     // The next preflight finds the UID on the server: skipped, entry retired, nothing uploaded.
     const skipped = vi.fn()
     const attempts = server.attempts.length
-    await expect(importFile([card('Ada', 'a')], { onSkipped: skipped })).resolves.toBe(0)
+    await expect(importFile([card('Ada', 'a')], { onSkipped: skipped }, facts[2])).resolves.toBe(0)
     expect(skipped).toHaveBeenCalledWith(1)
     expect(server.attempts).toHaveLength(attempts)
     expect(server.items('col-1')).toHaveLength(1)
-    // The report history ends where the import screen does: confirmed.
-    expect(importReports.mock.calls.map(([, service, outcome, retried, , error]) =>
-      [service, outcome, retried, (error as { name?: string } | undefined)?.name])).toEqual([
-      ['contacts', 'uncertain', true, 'FileImportTimeoutError'],
-      ['contacts', 'uncertain', false, 'HTTPError'],
-      ['contacts', 'saved', false, undefined],
+    // Facts for each attempt's report row: retried after timeouts, then a 413, then nothing to report.
+    expect(facts.map(({ retried, error }) => [retried, (error as { name?: string } | undefined)?.name])).toEqual([
+      [true, 'FileImportTimeoutError'], [false, 'HTTPError'], [false, undefined],
     ])
   })
 
@@ -371,10 +367,13 @@ describe('file contact import: preflight and UIDs', () => {
   it('a held read times out and nothing is written', async () => {
     vi.useFakeTimers()
     server.listBehavior = 'hang'
-    const promise = importFile([card('A', 'a')]).then(() => null, (e: unknown) => e)
+    const facts: ImportFacts = { retried: false }
+    const promise = importFile([card('A', 'a')], {}, facts).then(() => null, (e: unknown) => e)
     await vi.advanceTimersByTimeAsync(FILE_IMPORT_TIMEOUT_MS + 1)
     expect(await promise).toMatchObject({ name: 'ImportReconcileFailedError' })
     expect(server.attempts).toHaveLength(0)
+    // The read's timeout is kept for the report row's cause.
+    expect((facts.error as { name?: string }).name).toBe('FileImportTimeoutError')
   })
 
   it('sends nothing to a missing target', async () => {

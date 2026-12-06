@@ -1079,9 +1079,10 @@ describe('useEtebaseStore.createItemsBatch', () => {
         .toEqual({ retried: true, error: 'PermissionDeniedError' })
     })
 
-    it('keeps no failure for work queued offline', async () => {
+    it('keeps the failure of work queued offline, for the cause only', async () => {
       offlineQueueMock.isOfflineError.mockReturnValue(true)
-      expect(await run(async () => { throw new TypeError('Failed to fetch') })).toEqual({ retried: false, error: undefined })
+      const offline = Object.assign(new Error('Failed to fetch'), { name: 'NetworkError' })
+      expect(await run(async () => { throw offline })).toEqual({ retried: false, error: 'NetworkError' })
     })
   })
 

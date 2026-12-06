@@ -221,6 +221,15 @@ describe('Report a problem page', () => {
     expect(JSON.parse(screen.getByTestId('report-diagnostics-preview').textContent!).sync_status).toBe('unknown')
   })
 
+  it('keeps the sync status unknown when restore is blocked after the account store initialized', async () => {
+    state.etebase.restoreBlocked = true
+    state.sync.syncStatus = 'synced'
+    renderWithIntl(<ReportProblemPage />)
+    const shown = JSON.parse(await previewText())
+    expect(shown.sync_status).toBe('unknown')
+    expect(screen.queryByText('Still loading your data. This preview updates when loading finishes.')).toBeNull()
+  })
+
   it('shows the unknown-outcome message after a timeout and makes exactly one request', async () => {
     relayResponse = (init) =>
       new Promise((_, reject) => {
@@ -388,6 +397,35 @@ describe('recent activity on the report form', () => {
     const legacy = JSON.parse(relayCalls()[1]![1]!.body as string)
     expect(legacy).not.toHaveProperty('sync_context')
     expect(legacy).not.toHaveProperty('activity_log')
+  })
+
+  it('refreshes a loading preview that settled while an old relay was rejecting the activity field', async () => {
+    const LOADING = 'Still loading your data. This preview updates when loading finishes.'
+    const shown = () => JSON.parse(screen.getByTestId('report-diagnostics-preview').textContent!)
+    state.etebase.isInitialized = false
+    state.sync.syncStatus = 'syncing'
+    let answer!: () => void
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      answer = () => resolve(new Response('{"ok":false,"error":"invalid"}', { status: 400 }))
+    }))
+    try {
+      const view = renderWithIntl(<ReportProblemPage />)
+      await screen.findByLabelText('Activity log that will be included')
+      expect(screen.getByText(LOADING)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => expect(relayCalls()).toHaveLength(1))
+      // Loading settles while the request is out; the form is not editing, so nothing changes yet.
+      state.etebase.isInitialized = true
+      state.sync.syncStatus = 'error'
+      view.rerender(<ReportProblemPage />)
+      await act(async () => answer())
+      expect(await screen.findByText(/This service rejected the report format/)).toBeInTheDocument()
+      await waitFor(() => expect(shown().sync_status).toBe('error'))
+      expect(screen.queryByText(LOADING)).toBeNull()
+    } finally {
+      state.etebase.isInitialized = true
+      state.sync.syncStatus = 'synced'
+    }
   })
 
   it('leaves activity unchecked for ordinary entry and feature requests', async () => {

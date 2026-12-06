@@ -40,12 +40,6 @@ vi.mock('@/app/stores/use-etebase-store', () => ({
 
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
 
-const importReports = vi.hoisted(() => vi.fn())
-vi.mock('@/app/lib/sync-activity', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  recordWebImport: importReports,
-}))
-
 function resetStore() {
   etebaseMock.state.account = null
   etebaseMock.state.accountFingerprint = 'calendar-test-account'
@@ -526,7 +520,6 @@ describe('useCalendarStore gap-start DTSTART identity (#886 F1)', () => {
 describe('useCalendarStore.importEvents', () => {
   beforeEach(() => {
     resetStore()
-    importReports.mockClear()
   })
 
   it('imports valid siblings when one event cannot be serialized', async () => {
@@ -535,23 +528,6 @@ describe('useCalendarStore.importEvents', () => {
     await expect(useCalendarStore.getState().importEvents([valid, { ...valid, startDate: new Date(NaN), timezone: 'Europe/Berlin' }, { ...valid, title: 'Last' }]))
       .rejects.toMatchObject({ saved: 2, unsaved: [1], uncertain: false })
     expect(useCalendarStore.getState().events.map(e => e.title)).toEqual(['Valid', 'Last'])
-    // The report shows what the import screen shows, not just what the upload acknowledged.
-    expect(importReports.mock.calls.map(([, service, outcome, retried]) => [service, outcome, retried]))
-      .toEqual([['calendar', 'partly_saved', false]])
-  })
-
-  it('reports one row per import: not confirmed for a queued remainder, saved across calendars', async () => {
-    const valid = { title: 'Valid', startDate: new Date('2026-11-17T10:00Z'), endDate: new Date('2026-11-17T11:00Z') }
-    etebaseMock.state.account = {}
-    // The second create was queued offline: no item id yet.
-    etebaseMock.state.createItemsBatch.mockImplementation(async (_type: unknown, contents: unknown[]) =>
-      contents.map((_, index) => (index === 0 ? 'acknowledged-0' : null)))
-    await expect(useCalendarStore.getState().importEvents([valid, { ...valid, title: 'Queued' }]))
-      .rejects.toMatchObject({ saved: 1, uncertain: true })
-    acknowledgeImports()
-    await useCalendarStore.getState().importEvents([{ ...valid, calendarId: 'cal-a' }, { ...valid, calendarId: 'cal-b' }])
-    expect(importReports.mock.calls.map(([, service, outcome]) => [service, outcome]))
-      .toEqual([['calendar', 'uncertain'], ['calendar', 'saved']])
   })
 
   it('preserves source TZID on imported events', async () => {

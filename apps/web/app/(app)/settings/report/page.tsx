@@ -56,7 +56,8 @@ function collectDiagnostics(): WebDiagnostics {
     userAgent: typeof navigator === 'undefined' ? undefined : navigator.userAgent,
     customServer: storedServerIsCustom(),
     isOnline: sync.isOnline,
-    initialized: useEtebaseStore.getState().isInitialized && loadSettled(),
+    // A blocked restore ends loading, but the sync status it leaves behind describes no account.
+    initialized: useEtebaseStore.getState().isInitialized && !useEtebaseStore.getState().restoreBlocked && loadSettled(),
     syncStatus: sync.syncStatus,
     syncError: sync.error,
     lastSyncedAt: sync.lastSyncedAt,
@@ -202,7 +203,7 @@ export default function ReportProblemPage() {
     if (!snapshotLoading || !includeDiagnostics || sendState !== 'editing') return
     setDiagnostics(takeSnapshot())
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialized, restoreBlocked, domainLoadState, syncStatus, lastSyncedAt])
+  }, [initialized, restoreBlocked, domainLoadState, syncStatus, lastSyncedAt, sendState])
 
   const setInclude = (on: boolean) => {
     setIncludeDiagnostics(on)
