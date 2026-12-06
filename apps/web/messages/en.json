@@ -410,7 +410,10 @@
     "untitled": "Untitled",
     "emptyTitle": "No events today",
     "emptyDescription": "Your schedule is clear.",
-    "emptyWritableDescription": "Your schedule is clear. Tap the + button to add your first event."
+    "emptyWritableDescription": "Your schedule is clear. Tap the + button to add your first event.",
+    "showTasksSidebar": "Show tasks sidebar",
+    "showTasks": "Show tasks",
+    "tasks": "Tasks"
   },
   "TasksWorkspace": {
     "newTask": "New task",
@@ -549,5 +552,128 @@
     "editAll": "Modify every occurrence of this event",
     "deleteAll": "Permanently delete all occurrences",
     "cancel": "Cancel"
+  },
+  "CalendarViewsAgenda": {
+    "today": "Today",
+    "tomorrow": "Tomorrow",
+    "personal": "Personal",
+    "nextEvents": "Next events",
+    "repeats": "Repeats",
+    "allDay": "All day"
+  },
+  "CalendarViewsGrid": {
+    "eventMoved": "Event moved",
+    "undo": "Undo",
+    "dismiss": "Dismiss"
+  },
+  "CalendarViewsSwitcher": {
+    "label": "Calendar view",
+    "week": "Week",
+    "month": "Month",
+    "weekShort": "W",
+    "monthShort": "M"
+  },
+  "CalendarViewsMiniCalendar": {
+    "previousMonth": "Previous month",
+    "nextMonth": "Next month",
+    "weekdays": {
+      "su": "Su",
+      "mo": "Mo",
+      "tu": "Tu",
+      "we": "We",
+      "th": "Th",
+      "fr": "Fr",
+      "sa": "Sa"
+    }
+  },
+  "CalendarViewsCalendarList": {
+    "title": "Calendars",
+    "add": "Add calendar",
+    "defaultLabel": "Default calendar",
+    "deleteLabel": "Delete calendar",
+    "namePlaceholder": "Calendar name",
+    "deleteConfirm": "Delete calendar \"{name}\" and all events in it? This cannot be undone."
+  },
+  "CalendarViewsConnected": {
+    "label": "Connected calendars",
+    "unavailable": "Connected calendars could not be refreshed.",
+    "lastConfirmed": "Last confirmed exchange {date}",
+    "awaitingFirst": "Awaiting first exchange",
+    "controlStates": {
+      "initializing": "initializing",
+      "paused": "paused",
+      "disconnected": "disconnected"
+    },
+    "actions": {
+      "create": "create",
+      "update": "update",
+      "delete": "delete"
+    },
+    "states": {
+      "queued": "Waiting for provider",
+      "conflict": "Conflict",
+      "denied": "Permission denied",
+      "unsupported": "Unsupported change",
+      "needsConfirmation": "Needs confirmation",
+      "applied": "Confirmed",
+      "discarded": "Discarded"
+    },
+    "paused": "Paused",
+    "savedOnDevice": "Saved on this device",
+    "fields": {
+      "SUMMARY": "Title",
+      "LOCATION": "Location",
+      "DESCRIPTION": "Notes",
+      "DTSTART": "Start",
+      "DTEND": "End"
+    },
+    "proposed": "Proposed {value}",
+    "provider": "Provider {value}",
+    "occurrence": "Occurrence {value}",
+    "empty": "(empty)",
+    "keepProvider": "Keep provider version",
+    "applyMine": "Apply my change",
+    "resolveError": "Could not confirm this choice. Sync and review the current provider version."
+  },
+  "CalendarViewsPlanning": {
+    "title": "Tasks",
+    "sidebarLabel": "Tasks to plan",
+    "hideSidebar": "Hide tasks sidebar",
+    "hide": "Hide tasks",
+    "hintPlace": "Drag a task into a time slot, or choose Place and then click a slot.",
+    "hintWeekView": "Switch to the week view to place tasks in a time slot.",
+    "addEventsTo": "Add events to",
+    "noCalendar": "No calendar available",
+    "showScheduled": "Show tasks labelled “{label}”",
+    "armedHint": "Click a time slot to place the task. Press Escape to cancel.",
+    "cancelPlacing": "Cancel placing {title}",
+    "placeTask": "Place {title}",
+    "adding": "Adding…",
+    "place": "Place",
+    "cancel": "Cancel",
+    "untitled": "Untitled",
+    "empty": "No open tasks to plan.",
+    "blocked": {
+      "notOpen": "Only open tasks can be planned.",
+      "recurring": "Repeating tasks can’t be planned yet.",
+      "readOnlyList": "This task list is read-only."
+    },
+    "results": {
+      "inFlight": "This task is already being added.",
+      "missing": "This task no longer exists.",
+      "readOnlyAccount": "Your account is currently read-only.",
+      "noCalendar": "Choose a calendar you can add events to.",
+      "maybeNotSaved": "The event may not have been saved. Check the calendar before trying again. The task was not changed.",
+      "notAdded": "Could not add the event. The task was not changed.",
+      "addedOffline": "Added “{title}” to the calendar. It will sync when you are back online; the task was left unchanged.",
+      "accountChanged": "The account changed; the task was not changed.",
+      "addedTaskEdited": "Added “{title}” to the calendar. The task was not changed because it was edited meanwhile.",
+      "addedTaskNotUpdated": "Added “{title}” to the calendar, but the task could not be updated.",
+      "added": "Added “{title}” to the calendar.",
+      "labelled": "The task is labelled “{label}”.",
+      "completed": "The task is marked completed.",
+      "deleted": "The task was deleted.",
+      "taskChangeQueued": "The task change will sync when you are back online."
+    }
   }
 }

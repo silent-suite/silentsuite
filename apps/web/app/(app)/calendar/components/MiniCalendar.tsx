@@ -3,11 +3,12 @@
 import { useCallback, useMemo } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { useTranslations } from 'next-intl'
 import type { CalendarEvent } from '@silentsuite/core'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useShownCalendars, useShownEventsOf } from '@/app/lib/birthday-calendar/shown'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { formatDate, weekStartIndex, weekdayLabels } from '@/app/lib/date'
+import { formatDate, weekStartIndex, weekdayKeys } from '@/app/lib/date'
 import { expandGridEventsForRange, isDetachedCancellation } from '../lib/calendar-grid-events'
 
 const FALLBACK_CALENDAR_COLOR = '#10b981'
@@ -91,6 +92,7 @@ interface DayCell {
 }
 
 export function MiniCalendar() {
+  const t = useTranslations('CalendarViewsMiniCalendar')
   const router = useRouter()
   const pathname = usePathname()
   const currentDate = useCalendarStore((s) => s.currentDate)
@@ -101,7 +103,7 @@ export function MiniCalendar() {
   const today = useMemo(() => new Date(), [])
   const dateFormat = usePreferencesStore((s) => s.dateFormat)
   const firstDayOfWeek = usePreferencesStore((s) => s.firstDayOfWeek)
-  const weekdays = useMemo(() => weekdayLabels(firstDayOfWeek), [firstDayOfWeek])
+  const weekdays = useMemo(() => weekdayKeys(firstDayOfWeek), [firstDayOfWeek])
 
   const handleDayClick = useCallback(
     (date: Date) => {
@@ -202,14 +204,14 @@ export function MiniCalendar() {
           <button
             onClick={() => navigateMiniMonth(-1)}
             className="rounded p-0.5 text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            aria-label="Previous month"
+            aria-label={t('previousMonth')}
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => navigateMiniMonth(1)}
             className="rounded p-0.5 text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            aria-label="Next month"
+            aria-label={t('nextMonth')}
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
@@ -218,9 +220,9 @@ export function MiniCalendar() {
 
       {/* Weekday headers */}
       <div className="grid grid-cols-7 mb-1">
-        {weekdays.map((label) => (
-          <div key={label} className="text-center text-[10px] font-medium text-[rgb(var(--muted))]">
-            {label}
+        {weekdays.map((day) => (
+          <div key={day} className="text-center text-[10px] font-medium text-[rgb(var(--muted))]">
+            {t(`weekdays.${day}`)}
           </div>
         ))}
       </div>

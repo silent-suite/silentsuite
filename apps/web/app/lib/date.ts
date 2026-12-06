@@ -34,15 +34,17 @@ export function endOfWeek(date: Date, firstDay: FirstDayOfWeek): Date {
   return end
 }
 
-const WEEKDAY_SHORT = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const
+const WEEKDAY_KEYS = ['su', 'mo', 'tu', 'we', 'th', 'fr', 'sa'] as const
+export type WeekdayKey = (typeof WEEKDAY_KEYS)[number]
 
 /**
- * Two-letter weekday labels ordered starting from the configured first day.
- * Monday-start → `['Mo','Tu',…,'Su']`; Sunday-start → `['Su','Mo',…,'Sa']`.
+ * Weekday message keys ordered starting from the configured first day; the
+ * caller translates them into two-letter labels.
+ * Monday-start → `['mo','tu',…,'su']`; Sunday-start → `['su','mo',…,'sa']`.
  */
-export function weekdayLabels(firstDay: FirstDayOfWeek): string[] {
+export function weekdayKeys(firstDay: FirstDayOfWeek): WeekdayKey[] {
   const startIdx = weekStartIndex(firstDay)
-  return Array.from({ length: 7 }, (_, i) => WEEKDAY_SHORT[(startIdx + i) % 7]!)
+  return Array.from({ length: 7 }, (_, i) => WEEKDAY_KEYS[(startIdx + i) % 7]!)
 }
 
 /**
