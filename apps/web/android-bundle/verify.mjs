@@ -6,13 +6,17 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ALLOWED_PAGES, BUNDLE_NOTICES, STATIC_JAVASCRIPT, THIRD_PARTY_NOTICE, hasStaticJavaScriptAttribution, inlineScriptHashes, isBundledPath } from './bundle-contract.mjs'
+import {
+  ALLOWED_PAGES, BUNDLE_NOTICES, NOTES_MARKDOWN_WORKER, NOTES_MARKDOWN_WORKER_POLICY, STATIC_JAVASCRIPT,
+  THIRD_PARTY_NOTICE, hasStaticJavaScriptAttribution, inlineScriptHashes, isBundledPath,
+} from './bundle-contract.mjs'
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist', 'webapp')
 const manifest = JSON.parse(readFileSync(path.join(dist, 'manifest.json'), 'utf8'))
 const problems = []
 const listed = new Set()
 const pages = []
+let notesWorkers = 0
 if (manifest.inputStamp !== undefined && !/^[0-9a-f]{64}$/.test(manifest.inputStamp)) {
   problems.push('invalid release input stamp')
 }
@@ -27,8 +31,15 @@ for (const [urlPath, entry] of Object.entries(manifest.files)) {
   if (STATIC_JAVASCRIPT.test(urlPath) && !hasStaticJavaScriptAttribution(urlPath, entry)) {
     problems.push(`${urlPath}: no verified licence attribution`)
   }
+  if (NOTES_MARKDOWN_WORKER.test(urlPath)) {
+    notesWorkers++
+    if (entry.contentType !== 'text/javascript' || entry.contentSecurityPolicy !== NOTES_MARKDOWN_WORKER_POLICY) {
+      problems.push(`${urlPath}: invalid Notes Markdown worker response policy`)
+    }
+    continue
+  }
   if (entry.contentType !== 'text/html') {
-    if (entry.contentSecurityPolicy) problems.push(`${urlPath}: only pages carry a policy`)
+    if (entry.contentSecurityPolicy !== undefined) problems.push(`${urlPath}: unexpected response policy`)
     continue
   }
   pages.push(urlPath)
@@ -45,6 +56,8 @@ for (const [urlPath, entry] of Object.entries(manifest.files)) {
 
 const expectedPages = ['/', '/404.html', '/404/', ...ALLOWED_PAGES].sort()
 if (JSON.stringify(pages.sort()) !== JSON.stringify(expectedPages)) problems.push(`pages are ${pages.join(' ')}, expected ${expectedPages.join(' ')}`)
+const expectedNotesWorkers = ALLOWED_PAGES.includes('/notes/') ? 1 : 0
+if (notesWorkers !== expectedNotesWorkers) problems.push(`expected ${expectedNotesWorkers} Notes Markdown worker entries`)
 for (const page of ALLOWED_PAGES) {
   if (manifest.files[`${page}index.txt`]?.contentType !== 'text/plain') problems.push(`missing route data for ${page}`)
 }

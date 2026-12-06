@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useRef, useState } from 'react'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
-import { useAuthStore } from '@/app/stores/use-auth-store'
+import { ensureFirstNotebook } from '@/app/lib/first-notebook'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 export { LanguageSetting } from './language-setting'
@@ -26,14 +26,14 @@ export function BrowserExperiments() {
     setBusy(true)
     setError('')
     try {
-      if (!enabled && useEtebaseStore.getState().collections.notes.length === 0) {
-        if (!useAuthStore.getState().canWrite()) {
+      if (!enabled) {
+        const result = await ensureFirstNotebook(fingerprint, true)
+        if (!isCurrent()) return
+        if (result === 'read-only') {
           setError('Your account is currently read-only. You can enable Notes after write access is restored.')
           return
         }
-        const uid = await useEtebaseStore.getState().createCollection('notes', 'Personal Notes', '#f59e0b')
-        if (!isCurrent()) return
-        if (!uid) {
+        if (result !== 'ready') {
           setError('Could not create your notebook. Sync and try again.')
           return
         }
