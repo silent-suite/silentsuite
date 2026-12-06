@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AndroidSettingsControls } from '../settings-controls'
 import {
@@ -58,14 +59,14 @@ afterEach(() => {
 
 describe('Android Settings', () => {
   it('keeps native controls disabled without a negotiated channel', () => {
-    render(<AndroidSettingsControls />)
+    renderWithIntl(<AndroidSettingsControls />)
     expect(screen.getByText('Android controls are unavailable.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Remove Android account' })).toBeDisabled()
     expect(screen.getByRole('combobox', { name: 'Calendar' })).toBeDisabled()
   })
 
   it('opens the Notes settings row without enabling the editor', () => {
-    render(<AndroidSettingsControls experimental />)
+    renderWithIntl(<AndroidSettingsControls experimental />)
     expect(screen.getByRole('group', { name: 'Notes' })).toHaveAttribute('id', 'notes')
     expect(screen.getByRole('button', { name: 'Enable web Notes' })).toBeDisabled()
   })
@@ -77,7 +78,7 @@ describe('Android Settings', () => {
       bridge.reply({ version: 1, id: command.id, ok: true, result })
     })
     install(bridge)
-    render(<AndroidSettingsControls experimental />)
+    renderWithIntl(<AndroidSettingsControls experimental />)
 
     const birthdays = screen.getByRole('checkbox', { name: 'Birthdays calendar' })
     await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Home screen widgets' })).toBeEnabled())
@@ -97,7 +98,7 @@ describe('Android Settings', () => {
       bridge.reply({ version: 1, id: command.id, ok: true, result })
     })
     install(bridge)
-    render(<AndroidSettingsControls />)
+    renderWithIntl(<AndroidSettingsControls />)
 
     const toggle = screen.getByRole('checkbox', { name: 'Show change notifications' })
     await waitFor(() => expect(toggle).toBeEnabled())
@@ -123,7 +124,7 @@ describe('Android Settings', () => {
       bridge.reply({ version: 1, id: command.id, ok: true, result })
     })
     install(bridge)
-    render(<AndroidSettingsControls />)
+    renderWithIntl(<AndroidSettingsControls />)
 
     const calendar = screen.getByRole('combobox', { name: 'Calendar' })
     await waitFor(() => expect(calendar).toBeEnabled())
@@ -155,7 +156,7 @@ describe('Android Settings', () => {
       })
     })
     install(bridge)
-    render(<AndroidSettingsControls />)
+    renderWithIntl(<AndroidSettingsControls />)
     await waitFor(() => expect(bridge.commands).toHaveLength(2))
     expect(screen.getByRole('button', { name: 'Open Android sync overview' })).toBeDisabled()
   })

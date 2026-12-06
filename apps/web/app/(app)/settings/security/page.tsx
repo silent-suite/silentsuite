@@ -343,6 +343,7 @@ function ChangePasswordSection() {
 // ---------------------------------------------------------------------------
 
 export default function SecurityPage() {
+  const android = useTranslations('AndroidSettings')
   const user = useAuthStore((s) => s.user)
   const accountMode = useAccountMode(user)
   return (
@@ -351,7 +352,7 @@ export default function SecurityPage() {
       <RestoreDiagnosticsSection />
       <ChangePasswordSection />
       {isAndroidBundle && (
-        <Link href="/settings/android/#account" className="text-sm text-[rgb(var(--primary-text))] underline">Remove Android account</Link>
+        <Link href="/settings/android/#account" className="text-sm text-[rgb(var(--primary-text))] underline">{android('removeAccount')}</Link>
       )}
       {!isAndroidBundle && accountMode !== 'unresolved' && (
         // Remount on a mode or account change so an open dialog never carries over.

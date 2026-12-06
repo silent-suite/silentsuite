@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
+import { useTranslations } from 'next-intl'
 import { Button, Input } from '@silentsuite/ui'
 import { changeAndroidIntegration, publishAndroidIntegrations } from '@/app/lib/android-presentation'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
@@ -20,12 +21,6 @@ import {
 } from '@/app/lib/android-settings-channel'
 
 const inputClass = 'min-h-11 rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-2 text-sm disabled:opacity-60'
-const integrationLabels = { calendar: 'Calendar', contacts: 'Contacts', tasks: 'Tasks' }
-const modeLabels = { both: 'In this app and sync to Android', androidOnly: 'Only sync to Android', webOnly: 'Only in this app' }
-const networkLabels = { wifiOnly: 'Wi-Fi only', any: 'Any network' }
-const themeLabels = { system: 'Follow system', light: 'Light', dark: 'Dark' }
-const intervalLabels = { [-1]: 'Manually', 900: '15 minutes', 1800: '30 minutes', 3600: '1 hour', 7200: '2 hours', 14400: '4 hours', 86400: '24 hours' }
-const availabilityLabels = { ready: 'Available', waiting: 'Waiting for Android', permissionRequired: 'Permission required', unavailable: 'Unavailable' }
 
 function SettingsGroup({ title, children, id }: { title: string; children: ReactNode; id?: string }) {
   return (
@@ -48,6 +43,7 @@ function Toggle({ label, checked, disabled, onChange }: { label: string; checked
 function Choice<T extends string | number>({ label, value, options, labels, onChange }: {
   label: string; value?: T; options: readonly T[]; labels: Record<T, string>; onChange: (value: T) => void
 }) {
+  const t = useTranslations('AndroidSettings')
   return (
     <label className="flex flex-wrap items-center justify-between gap-2 text-sm">
       {label}
@@ -55,7 +51,7 @@ function Choice<T extends string | number>({ label, value, options, labels, onCh
         const selected = options.find(option => String(option) === event.target.value)
         if (selected !== undefined) onChange(selected)
       }}>
-        <option value="" disabled>Unavailable</option>
+        <option value="" disabled>{t('unavailable')}</option>
         {options.map(option => <option key={option} value={option}>{labels[option]}</option>)}
       </select>
     </label>
@@ -73,7 +69,31 @@ async function readSettings(client: AndroidSettingsClient): Promise<SettingsSnap
   return { device, account }
 }
 
+export function AndroidSettingsHeading() {
+  const t = useTranslations('AndroidSettings')
+  return <h2 className="text-base font-semibold text-[rgb(var(--foreground))]">{t('title')}</h2>
+}
+
 export function AndroidSettingsControls({ experimental = false }: { experimental?: boolean }) {
+  const t = useTranslations('AndroidSettings')
+  const navigation = useTranslations('Navigation')
+  const report = useTranslations('SettingsReport')
+  const integrationLabels = { calendar: navigation('calendar'), contacts: navigation('contacts'), tasks: navigation('tasks') }
+  const modeLabels = { both: t('both'), androidOnly: t('androidOnly'), webOnly: t('webOnly') }
+  const networkLabels = { wifiOnly: t('wifiOnly'), any: t('anyNetwork') }
+  const themeLabels = { system: t('followSystem'), light: t('light'), dark: t('dark') }
+  const intervalLabels = {
+    [-1]: t('manual'),
+    900: t('minutes', { count: 15 }),
+    1800: t('minutes', { count: 30 }),
+    3600: t('hours', { count: 1 }),
+    7200: t('hours', { count: 2 }),
+    14400: t('hours', { count: 4 }),
+    86400: t('hours', { count: 24 }),
+  }
+  const availabilityLabels = {
+    ready: t('ready'), waiting: t('waiting'), permissionRequired: t('permissionRequired'), unavailable: t('unavailable'),
+  }
   const clientRef = useRef<AndroidSettingsClient | null>(null)
   const changing = useRef(false)
   const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null)
@@ -146,7 +166,7 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
             // A previous pause may still be settling. Refresh the actual mode before reporting it.
             const next = await updateSnapshot()
             if (next.account.integrations[command.args.type].availability !== 'waiting') throw failure
-            if (stillCurrent()) setError('Android is still finishing the previous change. Try again when it is ready.')
+            if (stillCurrent()) setError(t('previousChangePending'))
             return
           }
           await updateSnapshot()
@@ -166,7 +186,7 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
           if (stillCurrent()) setBirthdaysEnabled(enabled)
         }, () => undefined)
       }
-      if (code !== 'cancelled') setError(code === 'unavailable' ? 'This control is unavailable in this Android build.' : 'Android could not complete that change.')
+      if (code !== 'cancelled') setError(code === 'unavailable' ? t('controlUnavailable') : t('changeFailed'))
     } finally {
       changing.current = false
       if (clientRef.current === client) setBusy(false)
@@ -183,94 +203,94 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
 
   return (
     <div className="space-y-3">
-      {!snapshot && <p role="status" className="text-sm text-[rgb(var(--muted))]">Android controls are unavailable.</p>}
+      {!snapshot && <p role="status" className="text-sm text-[rgb(var(--muted))]">{t('controlsUnavailable')}</p>}
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
-      <fieldset disabled={!snapshot || busy} className="space-y-4" aria-label={experimental ? 'Experimental Android controls' : 'Android controls'}>
+      <fieldset disabled={!snapshot || busy} className="space-y-4" aria-label={experimental ? t('experimentalControls') : t('controls')}>
         {experimental ? (
           <>
-            <SettingsGroup title="Android home">
-              <Toggle label="Use web app as Android home" checked={account?.useWebHome} onChange={enabled => void run({ operation: 'setUseWebHome', args: { enabled } })} />
-              {action('Review web app data', { operation: 'reviewWebAppData', args: {} }, !!account && !account.activeConsent && !account.hasEarlierWebData)}
+            <SettingsGroup title={t('androidHome')}>
+              <Toggle label={t('useWebHome')} checked={account?.useWebHome} onChange={enabled => void run({ operation: 'setUseWebHome', args: { enabled } })} />
+              {action(t('reviewWebAppData'), { operation: 'reviewWebAppData', args: {} }, !!account && !account.activeConsent && !account.hasEarlierWebData)}
             </SettingsGroup>
-            <SettingsGroup title="Notes" id="notes">
-              {account?.notesEditor !== 'web' && <p className="text-sm text-[rgb(var(--muted))]">The Notes editor is unavailable in this web bundle.</p>}
-              {action('Enable web Notes', { operation: 'beginNotesHandoff', args: { owner: 'web' } }, true)}
+            <SettingsGroup title={navigation('notes')} id="notes">
+              {account?.notesEditor !== 'web' && <p className="text-sm text-[rgb(var(--muted))]">{t('notesEditorUnavailable')}</p>}
+              {action(t('enableWebNotes'), { operation: 'beginNotesHandoff', args: { owner: 'web' } }, true)}
             </SettingsGroup>
-            <SettingsGroup title="Calendar extras">
-              <Toggle label="Birthdays calendar" checked={birthdaysEnabled ?? undefined} disabled={birthdaysEnabled == null} onChange={enabled => void run({ operation: 'setBirthdaysEnabled', args: { enabled } })} />
-              {birthdaysEnabled === null && <p role="status" className="text-sm text-[rgb(var(--muted))]">Birthdays state is unavailable.</p>}
-              <Toggle label="Home screen widgets" checked={account?.widgetsEnabled} onChange={enabled => void run({ operation: 'setWidgetsEnabled', args: { enabled } })} />
-              {account && !account.calendarWidgetsAvailable && <p className="text-sm text-[rgb(var(--muted))]">Widgets require Calendar sync to Android and calendar permission.</p>}
+            <SettingsGroup title={t('calendarExtras')}>
+              <Toggle label={t('birthdaysCalendar')} checked={birthdaysEnabled ?? undefined} disabled={birthdaysEnabled == null} onChange={enabled => void run({ operation: 'setBirthdaysEnabled', args: { enabled } })} />
+              {birthdaysEnabled === null && <p role="status" className="text-sm text-[rgb(var(--muted))]">{t('birthdaysUnavailable')}</p>}
+              <Toggle label={t('widgets')} checked={account?.widgetsEnabled} onChange={enabled => void run({ operation: 'setWidgetsEnabled', args: { enabled } })} />
+              {account && !account.calendarWidgetsAvailable && <p className="text-sm text-[rgb(var(--muted))]">{t('widgetsUnavailable')}</p>}
             </SettingsGroup>
           </>
         ) : (
           <>
-            <SettingsGroup title="Account" id="account">
+            <SettingsGroup title={t('account')} id="account">
               <div className="flex flex-wrap gap-2">
-                {action('Switch Android account', { operation: 'openAccountPicker', args: {} })}
-                {action('Add Android account', { operation: 'addAccount', args: {} })}
-                {action('Manage subscription', { operation: 'openSubscription', args: {} })}
-                {action('Remove Android account', { operation: 'reviewRemoveAccount', args: {} }, account?.canRemoveAccount === false)}
+                {action(t('switchAccount'), { operation: 'openAccountPicker', args: {} })}
+                {action(t('addAccount'), { operation: 'addAccount', args: {} })}
+                {action(t('manageSubscription'), { operation: 'openSubscription', args: {} })}
+                {action(t('removeAccount'), { operation: 'reviewRemoveAccount', args: {} }, account?.canRemoveAccount === false)}
               </div>
             </SettingsGroup>
-            <SettingsGroup title="System sync">
+            <SettingsGroup title={t('systemSync')}>
               {integrationTypes.map(type => {
                 const current = account?.integrations[type]
                 return (
                   <div key={type} className="space-y-1">
                     <Choice label={integrationLabels[type]} value={current?.mode} options={integrationModes} labels={modeLabels} onChange={mode => void run({ operation: 'setSystemSync', args: { type, mode } })} />
-                    {current && <p className="text-xs text-[rgb(var(--muted))]">{availabilityLabels[current.availability]} · {current.automatic ? 'Automatic sync on' : 'Automatic sync off'}</p>}
-                    {action(`Android permissions for ${integrationLabels[type]}`, { operation: 'openIntegrationPermissions', args: { type } }, current?.mode === 'webOnly')}
+                    {current && <p className="text-xs text-[rgb(var(--muted))]">{availabilityLabels[current.availability]} · {current.automatic ? t('automaticSyncOn') : t('automaticSyncOff')}</p>}
+                    {action(t(`permissions.${type}`), { operation: 'openIntegrationPermissions', args: { type } }, current?.mode === 'webOnly')}
                   </div>
                 )
               })}
-              <p className="text-sm text-[rgb(var(--muted))]">Use both to keep the tab and sync to Android. When you choose only Android, the tab is hidden and pending web changes wait until you show it again.</p>
-              <p className="text-sm text-[rgb(var(--muted))]">When you choose only this app, existing copies stay in Android and stop updating. For Calendar, Android stops scheduling new reminders and removes this account from widget data. Already scheduled reminders may still appear.</p>
-              <Choice label="Sync interval" value={account?.syncInterval} options={syncIntervals} labels={intervalLabels} onChange={seconds => void run({ operation: 'setSyncInterval', args: { seconds } })} />
-              <Toggle label="Sync over Wi-Fi only" checked={account?.syncWifiOnly} onChange={enabled => void run({ operation: 'setSyncWifiOnly', args: { enabled } })} />
-              {account?.hasLegacyWifiNetwork && action('Remove saved Wi-Fi network', { operation: 'clearLegacyWifiNetwork', args: {} })}
-              <Toggle label="Prefer Tasks.org" checked={device?.preferTasksOrg} onChange={enabled => void run({ operation: 'setPreferTasksOrg', args: { enabled } })} />
-              {action('Open Android sync overview', { operation: 'openSyncOverview', args: {} })}
+              <p className="text-sm text-[rgb(var(--muted))]">{t('integrationVisibility')}</p>
+              <p className="text-sm text-[rgb(var(--muted))]">{t('integrationCopies')}</p>
+              <Choice label={t('syncInterval')} value={account?.syncInterval} options={syncIntervals} labels={intervalLabels} onChange={seconds => void run({ operation: 'setSyncInterval', args: { seconds } })} />
+              <Toggle label={t('syncWifiOnly')} checked={account?.syncWifiOnly} onChange={enabled => void run({ operation: 'setSyncWifiOnly', args: { enabled } })} />
+              {account?.hasLegacyWifiNetwork && action(t('removeSavedWifi'), { operation: 'clearLegacyWifiNetwork', args: {} })}
+              <Toggle label={t('preferTasksOrg')} checked={device?.preferTasksOrg} onChange={enabled => void run({ operation: 'setPreferTasksOrg', args: { enabled } })} />
+              {action(t('openSyncOverview'), { operation: 'openSyncOverview', args: {} })}
             </SettingsGroup>
-            <SettingsGroup title="Native Notes">
-              <Toggle label="Enable native Notes" checked={account?.notesEnabled} onChange={enabled => void run({ operation: 'setNotesEnabled', args: { enabled } })} />
-              <Choice label="Automatic Notes sync network" value={account?.notesAutomaticNetwork} options={notesNetworkPolicies} labels={networkLabels} onChange={policy => void run({ operation: 'setNotesAutomaticNetwork', args: { policy } })} />
-              <Choice label="Sync Notes now network" value={account?.notesSyncNowNetwork} options={notesNetworkPolicies} labels={networkLabels} onChange={policy => void run({ operation: 'setNotesSyncNowNetwork', args: { policy } })} />
+            <SettingsGroup title={t('nativeNotes')}>
+              <Toggle label={t('enableNativeNotes')} checked={account?.notesEnabled} onChange={enabled => void run({ operation: 'setNotesEnabled', args: { enabled } })} />
+              <Choice label={t('notesAutomaticNetwork')} value={account?.notesAutomaticNetwork} options={notesNetworkPolicies} labels={networkLabels} onChange={policy => void run({ operation: 'setNotesAutomaticNetwork', args: { policy } })} />
+              <Choice label={t('notesSyncNowNetwork')} value={account?.notesSyncNowNetwork} options={notesNetworkPolicies} labels={networkLabels} onChange={policy => void run({ operation: 'setNotesSyncNowNetwork', args: { policy } })} />
             </SettingsGroup>
-            <SettingsGroup title="Notifications and appearance">
-              {device && !device.notificationsAllowed && <p className="text-sm text-[rgb(var(--muted))]">Android notifications are off.</p>}
-              {action('Android notification settings', { operation: 'openNotificationSettings', args: {} })}
-              <Toggle label="Show change notifications" checked={device?.showChangeNotification} onChange={enabled => void run({ operation: 'setChangeNotifications', args: { enabled } })} />
-              <Choice label="Android theme" value={device?.theme} options={themeModes} labels={themeLabels} onChange={mode => void run({ operation: 'setTheme', args: { mode } })} />
-              {action('Reset hints', { operation: 'resetHints', args: {} })}
+            <SettingsGroup title={t('notificationsAppearance')}>
+              {device && !device.notificationsAllowed && <p className="text-sm text-[rgb(var(--muted))]">{t('notificationsOff')}</p>}
+              {action(t('notificationSettings'), { operation: 'openNotificationSettings', args: {} })}
+              <Toggle label={t('showChangeNotifications')} checked={device?.showChangeNotification} onChange={enabled => void run({ operation: 'setChangeNotifications', args: { enabled } })} />
+              <Choice label={t('theme')} value={device?.theme} options={themeModes} labels={themeLabels} onChange={mode => void run({ operation: 'setTheme', args: { mode } })} />
+              {action(t('resetHints'), { operation: 'resetHints', args: {} })}
             </SettingsGroup>
-            <SettingsGroup title="Privacy and recovery">
-              <p className="text-sm text-[rgb(var(--muted))]">System sync can leave local copies in Android apps. Review pending changes before removing data from this device.</p>
+            <SettingsGroup title={t('privacyRecovery')}>
+              <p className="text-sm text-[rgb(var(--muted))]">{t('recoveryDescription')}</p>
               <div className="flex flex-wrap gap-2">
-                {action('Recover deleted contacts', { operation: 'recoverDeletedContacts', args: {} }, account?.canRecoverDeletedContacts === false)}
-                {action('Review unsynced Notes', { operation: 'openUnsyncedNotes', args: {} }, account?.hasUnsyncedNotes === false)}
+                {action(t('recoverContacts'), { operation: 'recoverDeletedContacts', args: {} }, account?.canRecoverDeletedContacts === false)}
+                {action(t('reviewUnsyncedNotes'), { operation: 'openUnsyncedNotes', args: {} }, account?.hasUnsyncedNotes === false)}
               </div>
             </SettingsGroup>
-            <SettingsGroup title="Help and advanced">
-              <Toggle label="Use a proxy for Android sync" checked={device?.proxyEnabled} onChange={enabled => void run({ operation: 'setNativeProxy', args: { enabled } })} />
-              {device?.proxyConfigured && <p className="text-sm text-[rgb(var(--muted))]">A proxy endpoint is saved on this device.</p>}
-              <label className="block text-sm">Proxy host<Input value={proxyHost} maxLength={253} onChange={event => setProxyHost(event.target.value)} /></label>
-              <label className="block text-sm">Proxy port<Input value={proxyPort} inputMode="numeric" maxLength={5} onChange={event => setProxyPort(event.target.value)} /></label>
-              {action('Set proxy endpoint', { operation: 'setNativeProxy', args: { enabled: true, endpoint: { host: proxyHost.trim(), port } } }, !validEndpoint)}
-              <Toggle label="Distrust system certificates" checked={device?.distrustSystemCertificates} onChange={enabled => void run({ operation: 'setDistrustSystemCertificates', args: { enabled } })} />
-              {device?.canResetCertificates && action('Reset trusted certificates', { operation: 'resetCertificates', args: {} })}
-              <Toggle label="Log to file" checked={device?.logToFile} onChange={enabled => void run({ operation: 'setLogToFile', args: { enabled } })} />
-              <Toggle label="Verbose logging" checked={device?.verboseLogging} onChange={enabled => void run({ operation: 'setVerboseLogging', args: { enabled } })} />
+            <SettingsGroup title={t('helpAdvanced')}>
+              <Toggle label={t('useProxy')} checked={device?.proxyEnabled} onChange={enabled => void run({ operation: 'setNativeProxy', args: { enabled } })} />
+              {device?.proxyConfigured && <p className="text-sm text-[rgb(var(--muted))]">{t('proxySaved')}</p>}
+              <label className="block text-sm">{t('proxyHost')}<Input value={proxyHost} maxLength={253} onChange={event => setProxyHost(event.target.value)} /></label>
+              <label className="block text-sm">{t('proxyPort')}<Input value={proxyPort} inputMode="numeric" maxLength={5} onChange={event => setProxyPort(event.target.value)} /></label>
+              {action(t('setProxy'), { operation: 'setNativeProxy', args: { enabled: true, endpoint: { host: proxyHost.trim(), port } } }, !validEndpoint)}
+              <Toggle label={t('distrustSystemCertificates')} checked={device?.distrustSystemCertificates} onChange={enabled => void run({ operation: 'setDistrustSystemCertificates', args: { enabled } })} />
+              {device?.canResetCertificates && action(t('resetCertificates'), { operation: 'resetCertificates', args: {} })}
+              <Toggle label={t('logToFile')} checked={device?.logToFile} onChange={enabled => void run({ operation: 'setLogToFile', args: { enabled } })} />
+              <Toggle label={t('verboseLogging')} checked={device?.verboseLogging} onChange={enabled => void run({ operation: 'setVerboseLogging', args: { enabled } })} />
               <div className="flex flex-wrap gap-2">
-                {action('Report a problem', { operation: 'reportProblem', args: {} })}
-                {action('Scheduling diagnostics', { operation: 'openSchedulingDiagnostics', args: {} })}
-                {action('Debug information', { operation: 'openDebugInfo', args: {} })}
+                {action(report('title'), { operation: 'reportProblem', args: {} })}
+                {action(t('schedulingDiagnostics'), { operation: 'openSchedulingDiagnostics', args: {} })}
+                {action(t('debugInfo'), { operation: 'openDebugInfo', args: {} })}
               </div>
             </SettingsGroup>
           </>
         )}
       </fieldset>
-      {!experimental && <Link href="/settings/experimental/" className="text-sm text-[rgb(var(--primary-text))] underline">Experimental features</Link>}
+      {!experimental && <Link href="/settings/experimental/" className="text-sm text-[rgb(var(--primary-text))] underline">{t('experimentalFeatures')}</Link>}
     </div>
   )
 }

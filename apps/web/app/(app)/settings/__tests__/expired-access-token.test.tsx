@@ -1,4 +1,5 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import { act, cleanup, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SubscriptionPage from '@/app/(app)/settings/subscription/page'
 import AccountPage from '@/app/(app)/settings/account/page'
@@ -51,7 +52,7 @@ describe('Settings billing reads after the 15-minute access token expires', () =
 
   it('Subscription refreshes once and shows the trial instead of the unavailable view', async () => {
     const refreshSession = routeBilling('/subscription', subscription, true)
-    render(<SubscriptionPage />)
+    renderWithIntl(<SubscriptionPage />)
     await flush()
     expect(refreshSession).toHaveBeenCalledTimes(1)
     expect(calls('https://billing.test/subscription')).toBe(2)
@@ -63,7 +64,7 @@ describe('Settings billing reads after the 15-minute access token expires', () =
 
   it('Subscription keeps the unavailable view without a retry when the refresh fails', async () => {
     const refreshSession = routeBilling('/subscription', subscription, false)
-    render(<SubscriptionPage />)
+    renderWithIntl(<SubscriptionPage />)
     await flush()
     expect(refreshSession).toHaveBeenCalledTimes(1)
     expect(calls('https://billing.test/subscription')).toBe(1)
@@ -72,7 +73,7 @@ describe('Settings billing reads after the 15-minute access token expires', () =
 
   it('Account refreshes once and shows the billing account details', async () => {
     const refreshSession = routeBilling('/account', account, true)
-    render(<AccountPage />)
+    renderWithIntl(<AccountPage />)
     await flush()
     expect(refreshSession).toHaveBeenCalledTimes(1)
     expect(calls('https://billing.test/account')).toBe(2)
@@ -125,7 +126,7 @@ describe('wired: a 7-day no-card trial opens Settings after its access token exp
       sessionStorage.setItem('silentsuite-hosted-validation-session', JSON.stringify({ userId: user.id, rememberDevice: false, validatedAt: Date.now() }))
     }
     billingWithExpiredAccessToken(rememberDevice)
-    render(<SubscriptionPage />)
+    renderWithIntl(<SubscriptionPage />)
     await flush()
     await flush()
     expect(calls('https://billing.test/auth/refresh')).toBe(1)
@@ -138,7 +139,7 @@ describe('wired: a 7-day no-card trial opens Settings after its access token exp
 
   it('Account shows the billing account details', async () => {
     billingWithExpiredAccessToken(true)
-    render(<AccountPage />)
+    renderWithIntl(<AccountPage />)
     await flush()
     await flush()
     expect(calls('https://billing.test/auth/refresh')).toBe(1)

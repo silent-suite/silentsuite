@@ -1,5 +1,6 @@
 'use client'
 
+import { useTranslations } from 'next-intl'
 import { CalendarDays, CheckSquare, StickyNote, Users, Search, type LucideIcon } from 'lucide-react'
 
 interface EmptyStateProps {
@@ -38,21 +39,23 @@ export function EmptyState({ icon: Icon, title, description, action }: EmptyStat
 // Pre-configured empty states for each section
 
 export function CalendarEmptyState({ canWrite = true }: { canWrite?: boolean }) {
+  const t = useTranslations('CalendarWorkspace')
   return (
     <EmptyState
       icon={CalendarDays}
-      title="No events today"
-      description={canWrite ? 'Your schedule is clear. Tap the + button to add your first event.' : 'Your schedule is clear.'}
+      title={t('emptyTitle')}
+      description={t(canWrite ? 'emptyWritableDescription' : 'emptyDescription')}
     />
   )
 }
 
 export function TasksEmptyState() {
+  const t = useTranslations('TasksWorkspace')
   return (
     <EmptyState
       icon={CheckSquare}
-      title="No tasks yet"
-      description="Stay on top of things. Add a task using the input above to get started."
+      title={t('emptyTitle')}
+      description={t('emptyDescription')}
     />
   )
 }
@@ -79,32 +82,35 @@ export function NotesEmptyState({
 }
 
 export function ContactsEmptyState({ onAddContact }: { onAddContact?: () => void }) {
+  const t = useTranslations('ContactsWorkspace')
   return (
     <EmptyState
       icon={Users}
-      title="No contacts yet"
-      description="Your address book is empty. Add your first contact to keep your people close."
-      action={onAddContact ? { label: 'Add Contact', onClick: onAddContact } : undefined}
+      title={t('emptyTitle')}
+      description={t('emptyDescription')}
+      action={onAddContact ? { label: t('addContact'), onClick: onAddContact } : undefined}
     />
   )
 }
 
 export function SearchEmptyState({ query }: { query: string }) {
+  const t = useTranslations('ContactsWorkspace')
   return (
     <EmptyState
       icon={Search}
-      title="No results found"
-      description={`No contacts match "${query}". Try a different search term.`}
+      title={t('noResults')}
+      description={t('noResultsDescription', { query })}
     />
   )
 }
 
 export function ContactDetailEmptyState() {
+  const t = useTranslations('ContactsWorkspace')
   return (
     <EmptyState
       icon={Users}
-      title="Select a contact"
-      description="Choose a contact from the list to view their details."
+      title={t('selectContact')}
+      description={t('selectContactDescription')}
     />
   )
 }

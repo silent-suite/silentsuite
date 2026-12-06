@@ -37,7 +37,7 @@ import { ContactsEmptyState, SearchEmptyState, ContactDetailEmptyState } from '@
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
 import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { useFocusTrap } from '@/app/lib/use-focus-trap'
-import { androidOfflineMessage, isAndroidBundle } from '@/app/lib/android-bundle'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
@@ -184,6 +184,7 @@ const ADDRESS_TYPES = ['home', 'work', 'other']
 // ── SearchBar ──
 
 function SearchBar() {
+  const t = useTranslations('ContactsWorkspace')
   const searchQuery = useContactStore((s) => s.searchQuery)
   const setSearchQuery = useContactStore((s) => s.setSearchQuery)
   const [localQuery, setLocalQuery] = useState(searchQuery)
@@ -206,8 +207,8 @@ function SearchBar() {
         type="text"
         value={localQuery}
         onChange={handleChange}
-        placeholder="Search contacts..."
-        aria-label="Search contacts"
+        placeholder={t('searchPlaceholder')}
+        aria-label={t('search')}
         className="w-full rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] pl-9 pr-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent"
       />
     </div>
@@ -1471,6 +1472,9 @@ export default function ContactsPage() {
 
 function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
   const t = useTranslations('Collections')
+  const android = useTranslations('AndroidSettings')
+  const navigation = useTranslations('Navigation')
+  const contactsText = useTranslations('ContactsWorkspace')
   const linksT = useTranslations('NoteContactLinks')
   const canWriteAccount = useAuthStore((s) => s.canWrite())
   // A new contact needs an address book the account may write to.
@@ -1539,14 +1543,14 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
       {!isOnline && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-400">
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
-          {isAndroidBundle ? androidOfflineMessage : 'You are offline. Changes will sync when reconnected.'}
+          {isAndroidBundle ? android('offline') : 'You are offline. Changes will sync when reconnected.'}
         </div>
       )}
 
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <h2 className="text-lg font-semibold text-[rgb(var(--foreground))]">Contacts</h2>
+          <h2 className="text-lg font-semibold text-[rgb(var(--foreground))]">{navigation('contacts')}</h2>
           {contactCountKnown && (
             <span className="text-sm tabular-nums text-[rgb(var(--muted))]" data-testid="contact-total">
               {t('contactCount', { count: contacts.length })}
@@ -1570,7 +1574,7 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
             title={!canWriteAccount ? 'Subscription required' : !hasWritableList ? 'This address book is read-only' : undefined}
           >
             <Plus className="h-4 w-4" />
-            New Contact
+            {contactsText('newContact')}
           </button>
         </div>
       </div>
@@ -1578,7 +1582,7 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
       {/* Search */}
       <SearchBar />
 
-      <div className="inline-flex w-fit rounded-lg bg-[rgb(var(--surface))] p-1" role="group" aria-label="Contact view">
+      <div className="inline-flex w-fit rounded-lg bg-[rgb(var(--surface))] p-1" role="group" aria-label={contactsText('view')}>
         {(['all', 'favorites'] as const).map((view) => (
           <button
             key={view}
@@ -1587,12 +1591,12 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
             onClick={() => setContactView(view)}
             className={`min-h-11 rounded-md px-3 text-sm ${contactView === view ? 'bg-emerald-700 text-white' : 'text-[rgb(var(--muted))]'}`}
           >
-            {view === 'all' ? 'All' : 'Favorites'}
+            {contactsText(view)}
           </button>
         ))}
       </div>
       {mapMode !== 'off' && (
-        <div className="inline-flex w-fit rounded-lg bg-[rgb(var(--surface))] p-1" role="group" aria-label="Contact display">
+        <div className="inline-flex w-fit rounded-lg bg-[rgb(var(--surface))] p-1" role="group" aria-label={contactsText('display')}>
           {([false, true] as const).map((map) => (
             <button
               key={map ? 'map' : 'list'}
@@ -1601,7 +1605,7 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
               onClick={() => setMapOpen(map)}
               className={`min-h-11 rounded-md px-3 text-sm ${showMap === map ? 'bg-emerald-700 text-white' : 'text-[rgb(var(--muted))]'}`}
             >
-              {map ? 'Map' : 'List'}
+              {contactsText(map ? 'map' : 'list')}
             </button>
           ))}
         </div>
@@ -1628,8 +1632,8 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
       ) : isEmptyFavorites ? (
         <div className="flex flex-1 flex-col items-center justify-center text-center">
           <Star className="mb-3 h-10 w-10 text-[rgb(var(--muted))]" />
-          <h3 className="font-medium text-[rgb(var(--foreground))]">No favorite contacts</h3>
-          <p className="mt-1 text-sm text-[rgb(var(--muted))]">Star a contact to see it here.</p>
+          <h3 className="font-medium text-[rgb(var(--foreground))]">{contactsText('noFavorites')}</h3>
+          <p className="mt-1 text-sm text-[rgb(var(--muted))]">{contactsText('noFavoritesDescription')}</p>
         </div>
       ) : isEmptySearch ? (
         <SearchEmptyState query={searchQuery} />
