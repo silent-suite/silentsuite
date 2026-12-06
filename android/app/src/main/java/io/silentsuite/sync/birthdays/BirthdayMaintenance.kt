@@ -236,7 +236,8 @@ internal object BirthdayMaintenance {
      * pass, which runs as [runOnce] before the turn returns; the turn still returns its own result. The turn is the
      * explicit Settings action: no cached state gates it, and only the engine's own fresh read decides what it writes.
      */
-    fun turn(context: Context, main: Account, creationId: String, on: Boolean, stillWanted: () -> Boolean): BirthdayReconciler.RunResult? {
+    fun turn(context: Context, main: Account, creationId: String, on: Boolean, stillWanted: () -> Boolean):
+        SystemSyncPolicy.ContactsWrite<BirthdayReconciler.RunResult?> {
         val action = if (on) "turn-on" else "turn-off"
         return SystemSyncPolicy(context).runContactsWriter(main, creationId) {
             turnWithAdmission(context, main, creationId, on, action, stillWanted)
