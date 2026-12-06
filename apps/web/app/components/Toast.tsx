@@ -37,6 +37,8 @@ const STORE_MESSAGE_KEYS: Record<string, string> = {
   'Failed to delete contact. Please try again.': 'contactDeleteFailed',
   'Sync failed. Check your connection.': 'syncFailedCheckConnection',
   'Sync failed. Retrying...': 'syncFailedRetrying',
+  'Failed to save event. Please try again.': 'eventSaveFailed',
+  'Failed to delete event. Please try again.': 'eventDeleteFailed',
 }
 
 function ToastItem({ toast }: { toast: ToastMessage }) {

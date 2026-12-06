@@ -734,7 +734,9 @@
     "contactSaveFailed": "Failed to save contact. Please try again.",
     "contactDeleteFailed": "Failed to delete contact. Please try again.",
     "syncFailedCheckConnection": "Sync failed. Check your connection.",
-    "syncFailedRetrying": "Sync failed. Retrying..."
+    "syncFailedRetrying": "Sync failed. Retrying...",
+    "eventSaveFailed": "Failed to save event. Please try again.",
+    "eventDeleteFailed": "Failed to delete event. Please try again."
   },
   "SharedLabels": {
     "suggestions": "Label suggestions"

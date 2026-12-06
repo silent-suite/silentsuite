@@ -77,6 +77,7 @@ export function CalendarListPanel() {
       <div className="space-y-0.5">
         {calendars.map((cal) => (
           <CollectionListItem
+            kind="calendar"
             key={cal.id}
             name={cal.name}
             color={cal.color}

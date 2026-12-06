@@ -734,7 +734,9 @@
     "contactSaveFailed": "Der Kontakt konnte nicht gespeichert werden. Bitte versuche es erneut.",
     "contactDeleteFailed": "Der Kontakt konnte nicht gelöscht werden. Bitte versuche es erneut.",
     "syncFailedCheckConnection": "Synchronisierung fehlgeschlagen. Prüfe deine Verbindung.",
-    "syncFailedRetrying": "Synchronisierung fehlgeschlagen. Neuer Versuch läuft…"
+    "syncFailedRetrying": "Synchronisierung fehlgeschlagen. Neuer Versuch läuft…",
+    "eventSaveFailed": "Der Termin konnte nicht gespeichert werden. Bitte versuche es erneut.",
+    "eventDeleteFailed": "Der Termin konnte nicht gelöscht werden. Bitte versuche es erneut."
   },
   "SharedLabels": {
     "suggestions": "Label-Vorschläge"

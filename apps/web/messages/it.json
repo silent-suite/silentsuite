@@ -734,7 +734,9 @@
     "contactSaveFailed": "Impossibile salvare il contatto. Riprova.",
     "contactDeleteFailed": "Impossibile eliminare il contatto. Riprova.",
     "syncFailedCheckConnection": "Sincronizzazione non riuscita. Controlla la connessione.",
-    "syncFailedRetrying": "Sincronizzazione non riuscita. Nuovo tentativo in corso…"
+    "syncFailedRetrying": "Sincronizzazione non riuscita. Nuovo tentativo in corso…",
+    "eventSaveFailed": "Impossibile salvare l’evento. Riprova.",
+    "eventDeleteFailed": "Impossibile eliminare l’evento. Riprova."
   },
   "SharedLabels": {
     "suggestions": "Suggerimenti di etichette"
