@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
+import { useTranslations } from 'next-intl'
 import { Button, Input } from '@silentsuite/ui'
 import { changeAndroidIntegration, publishAndroidIntegrations } from '@/app/lib/android-presentation'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
@@ -17,6 +18,7 @@ import {
   type AndroidDeviceSettings,
   type AndroidSettingsClient,
   type AndroidSettingsCommand,
+  type AndroidSettingsResult,
 } from '@/app/lib/android-settings-channel'
 
 const inputClass = 'min-h-11 rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-2 text-sm disabled:opacity-60'
@@ -36,11 +38,11 @@ function SettingsGroup({ title, children, id }: { title: string; children: React
   )
 }
 
-function Toggle({ label, checked, disabled, onChange }: { label: string; checked?: boolean; disabled?: boolean; onChange: (enabled: boolean) => void }) {
+function Toggle({ label, checked, disabled, describedBy, onChange }: { label: string; checked?: boolean; disabled?: boolean; describedBy?: string; onChange: (enabled: boolean) => void }) {
   return (
     <label className="flex min-h-11 items-center justify-between gap-4 text-sm">
       {label}
-      <input type="checkbox" disabled={disabled} checked={checked ?? false} onChange={event => onChange(event.target.checked)} className="h-5 w-5 accent-emerald-500" />
+      <input type="checkbox" disabled={disabled} aria-describedby={describedBy} checked={checked ?? false} onChange={event => onChange(event.target.checked)} className="h-5 w-5 accent-emerald-500" />
     </label>
   )
 }
@@ -74,10 +76,13 @@ async function readSettings(client: AndroidSettingsClient): Promise<SettingsSnap
 }
 
 export function AndroidSettingsControls({ experimental = false }: { experimental?: boolean }) {
+  const tBirthdays = useTranslations('SettingsExperimental.BirthdaysContacts')
   const clientRef = useRef<AndroidSettingsClient | null>(null)
   const changing = useRef(false)
+  const readSequence = useRef(0)
+  const pendingRefresh = useRef<(() => Promise<void>) | null>(null)
   const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null)
-  const [birthdaysEnabled, setBirthdaysEnabled] = useState<boolean | null>(null)
+  const [birthdays, setBirthdays] = useState<AndroidSettingsResult<'readBirthdaysState'> | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [proxyHost, setProxyHost] = useState('')
@@ -87,33 +92,36 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
     const client = connectAndroidSettings()
     if (!client) return
     clientRef.current = client
-    let read = 0
-    const refresh = async () => {
-      if (changing.current) return
-      const request = ++read
+    const refresh = async (): Promise<void> => {
+      if (changing.current) {
+        if (experimental) pendingRefresh.current = refresh
+        return
+      }
+      const request = ++readSequence.current
       const epoch = getAccountEpoch()
-      const currentRead = () => clientRef.current === client && request === read && !changing.current && isCurrentAccountEpoch(epoch)
+      const currentRead = () => clientRef.current === client && request === readSequence.current && isCurrentAccountEpoch(epoch)
       if (experimental) {
-        void client.request({ operation: 'readBirthdaysState', args: {} }).then(({ enabled }) => {
-          if (currentRead()) setBirthdaysEnabled(enabled)
+        void client.request({ operation: 'readBirthdaysState', args: {} }).then(state => {
+          if (currentRead()) setBirthdays(state)
         }, () => {
-          if (currentRead()) setBirthdaysEnabled(null)
+          if (currentRead()) setBirthdays(null)
         })
       }
       try {
         const next = await readSettings(client)
-        if (clientRef.current === client && request === read && !changing.current && isCurrentAccountEpoch(epoch)) {
+        if (currentRead() && !changing.current) {
           publishAndroidIntegrations(next.account.integrations)
           setSnapshot(next)
         }
       } catch {
-        if (clientRef.current === client && request === read && !changing.current) setSnapshot(null)
+        if (currentRead() && !changing.current) setSnapshot(null)
       }
     }
     void refresh()
     window.addEventListener('focus', refresh)
     return () => {
       clientRef.current = null
+      pendingRefresh.current = null
       window.removeEventListener('focus', refresh)
       client.close()
     }
@@ -122,7 +130,9 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
   const run = async (command: AndroidSettingsCommand) => {
     const client = clientRef.current
     if (!client || !snapshot || changing.current) return
+    if (command.operation === 'setBirthdaysEnabled' && (birthdays?.enabled == null || birthdays.blockedBy !== null)) return
     changing.current = true
+    if (command.operation === 'setBirthdaysEnabled') readSequence.current++
     setBusy(true)
     setError('')
     const epoch = getAccountEpoch()
@@ -153,23 +163,32 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
         })
       } else {
         await client.request(command)
-        if (command.operation === 'setBirthdaysEnabled' && stillCurrent()) setBirthdaysEnabled(command.args.enabled)
+        if (command.operation === 'setBirthdaysEnabled' && stillCurrent())
+          setBirthdays({ enabled: command.args.enabled, blockedBy: null })
         await updateSnapshot()
       }
     } catch (failure) {
       if (!stillCurrent()) return
       const code = failure instanceof AndroidSettingsError ? failure.code : 'failed'
       if (code === 'stale') setSnapshot(null)
-      if (command.operation === 'setBirthdaysEnabled' && code !== 'stale') {
-        setBirthdaysEnabled(null)
-        void client.request({ operation: 'readBirthdaysState', args: {} }).then(({ enabled }) => {
-          if (stillCurrent()) setBirthdaysEnabled(enabled)
-        }, () => undefined)
+      if (command.operation === 'setBirthdaysEnabled' && (code === 'contactsSyncPaused' || code === 'contactsSyncEnabling')) {
+        setBirthdays(previous => previous && { ...previous, blockedBy: code })
+        return
       }
       if (code !== 'cancelled') setError(code === 'unavailable' ? 'This control is unavailable in this Android build.' : 'Android could not complete that change.')
+      if (command.operation === 'setBirthdaysEnabled' && code !== 'stale') {
+        setBirthdays(null)
+        const state = await client.request({ operation: 'readBirthdaysState', args: {} }).catch(() => null)
+        if (stillCurrent()) setBirthdays(state)
+      }
     } finally {
       changing.current = false
-      if (clientRef.current === client) setBusy(false)
+      if (clientRef.current === client) {
+        setBusy(false)
+        const refresh = pendingRefresh.current
+        pendingRefresh.current = null
+        void refresh?.()
+      }
     }
   }
 
@@ -197,8 +216,14 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
               {action('Enable web Notes', { operation: 'beginNotesHandoff', args: { owner: 'web' } }, true)}
             </SettingsGroup>
             <SettingsGroup title="Calendar extras">
-              <Toggle label="Birthdays calendar" checked={birthdaysEnabled ?? undefined} disabled={birthdaysEnabled == null} onChange={enabled => void run({ operation: 'setBirthdaysEnabled', args: { enabled } })} />
-              {birthdaysEnabled === null && <p role="status" className="text-sm text-[rgb(var(--muted))]">Birthdays state is unavailable.</p>}
+              <Toggle label="Birthdays calendar" checked={birthdays?.enabled ?? undefined} disabled={birthdays?.enabled == null || birthdays.blockedBy !== null} describedBy={birthdays?.blockedBy ? 'birthdays-contacts-reason' : undefined} onChange={enabled => void run({ operation: 'setBirthdaysEnabled', args: { enabled } })} />
+              {birthdays?.blockedBy && (
+                <div className="text-sm">
+                  <p id="birthdays-contacts-reason" role="status" className="text-[rgb(var(--muted))]">{tBirthdays(birthdays.blockedBy)}</p>
+                  <Link href="/settings/android/#contacts-sync" className="text-[rgb(var(--primary-text))] underline">{tBirthdays('openContactsSync')}</Link>
+                </div>
+              )}
+              {birthdays?.enabled == null && !birthdays?.blockedBy && <p role="status" className="text-sm text-[rgb(var(--muted))]">Birthdays state is unavailable.</p>}
               <Toggle label="Home screen widgets" checked={account?.widgetsEnabled} onChange={enabled => void run({ operation: 'setWidgetsEnabled', args: { enabled } })} />
               {account && !account.calendarWidgetsAvailable && <p className="text-sm text-[rgb(var(--muted))]">Widgets require Calendar sync to Android and calendar permission.</p>}
             </SettingsGroup>
@@ -217,7 +242,7 @@ export function AndroidSettingsControls({ experimental = false }: { experimental
               {integrationTypes.map(type => {
                 const current = account?.integrations[type]
                 return (
-                  <div key={type} className="space-y-1">
+                  <div key={type} id={type === 'contacts' ? 'contacts-sync' : undefined} className="space-y-1">
                     <Choice label={integrationLabels[type]} value={current?.mode} options={integrationModes} labels={modeLabels} onChange={mode => void run({ operation: 'setSystemSync', args: { type, mode } })} />
                     {current && <p className="text-xs text-[rgb(var(--muted))]">{availabilityLabels[current.availability]} · {current.automatic ? 'Automatic sync on' : 'Automatic sync off'}</p>}
                     {action(`Android permissions for ${integrationLabels[type]}`, { operation: 'openIntegrationPermissions', args: { type } }, current?.mode === 'webOnly')}

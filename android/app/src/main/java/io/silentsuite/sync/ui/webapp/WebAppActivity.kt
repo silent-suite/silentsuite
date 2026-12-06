@@ -42,6 +42,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.lifecycle.lifecycleScope
 import io.silentsuite.sync.AccountSettings
 import io.silentsuite.sync.App
 import io.silentsuite.sync.BuildConfig
@@ -217,7 +218,7 @@ class WebAppActivity : BaseActivity() {
             if (isInternalEntry && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 WebSettingsChannel(view, bundle, row, currentRow = {
                     resultIsStillBound(view, bundle, row, profile)
-                }, actions = WebSettingsActions(this)).also { it.register() }
+                }, actions = WebSettingsActions(this)).also { it.register(lifecycleScope) }
             } else null
         } catch (_: RuntimeException) {
             view.destroy()

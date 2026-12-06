@@ -29,6 +29,8 @@ import io.silentsuite.sync.birthdays.BirthdayReconciler
 import io.silentsuite.sync.notes.NotesNetworkPolicy
 import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy.ContactsWrite
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy.ContactsWriterBlock
 import io.silentsuite.sync.ui.AccountActivity
 import io.silentsuite.sync.ui.AppSettingsActivity
 import io.silentsuite.sync.ui.DebugInfoActivity
@@ -188,30 +190,39 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                 WebSettingsProtocol.Operation.readBirthdaysState -> {
                     activity.lifecycleScope.launch {
                         if (!allowed()) return@launch
-                        val state = runInterruptible(Dispatchers.IO) {
-                            AppSettingsActivity.readNativeBirthdays(activity, account, row.creationId) {
+                        val (state, block) = runInterruptible(Dispatchers.IO) {
+                            val state = AppSettingsActivity.readNativeBirthdays(activity, account, row.creationId) {
                                 runBlocking(Dispatchers.Main.immediate) { allowed() }
                             }
+                            state to SystemSyncPolicy(activity).contactsWriterBlock(account, row.creationId)
                         }
-                        if (allowed()) complete(JSONObject().put("enabled", when (state) {
+                        if (!allowed()) return@launch
+                        if (block == ContactsWriterBlock.STALE) {
+                            complete(null, Error.STALE)
+                            return@launch
+                        }
+                        complete(JSONObject().put("enabled", when (state) {
                             BirthdayMaintenance.State.ON -> true
                             BirthdayMaintenance.State.OFF -> false
                             BirthdayMaintenance.State.UNKNOWN -> JSONObject.NULL
-                        }), null)
+                        }).put("blockedBy", block?.birthdaysError()?.wire ?: JSONObject.NULL), null)
                     }
                 }
                 WebSettingsProtocol.Operation.setBirthdaysEnabled -> {
                     activity.lifecycleScope.launch {
                         if (!allowed()) return@launch
-                        val confirmed = runInterruptible(Dispatchers.IO) {
+                        val error = runInterruptible(Dispatchers.IO) {
                             val stillWanted = { runBlocking(Dispatchers.Main.immediate) { allowed() } }
                             val outcome = AppSettingsActivity.setNativeBirthdaysEnabled(
                                 activity, account, row.creationId, request.enabled, stillWanted)
+                            if (outcome is ContactsWrite.Refused && outcome.block != ContactsWriterBlock.STALE)
+                                return@runInterruptible outcome.block.birthdaysError()
                             val state = AppSettingsActivity.readNativeBirthdays(activity, account, row.creationId, stillWanted)
-                            outcome == BirthdayReconciler.RunStatus.DONE ||
+                            val confirmed = (outcome as? ContactsWrite.Admitted)?.result?.status == BirthdayReconciler.RunStatus.DONE ||
                                 state == if (request.enabled) BirthdayMaintenance.State.ON else BirthdayMaintenance.State.OFF
+                            if (confirmed) null else Error.FAILED
                         }
-                        if (allowed()) done(confirmed)
+                        if (allowed()) complete(null, error)
                     }
                 }
                 WebSettingsProtocol.Operation.setWidgetsEnabled -> {
@@ -471,6 +482,12 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
             .put("canRecoverDeletedContacts", bound && !settings.etebaseSession.isNullOrBlank())
             .put("hasUnsyncedNotes", hasUnsyncedNotes)
             .put("canRemoveAccount", active && records.any { it.owner == row && it.live })
+    }
+
+    private fun ContactsWriterBlock.birthdaysError(): Error = when (this) {
+        ContactsWriterBlock.PAUSED -> Error.CONTACTS_SYNC_PAUSED
+        ContactsWriterBlock.ENABLING -> Error.CONTACTS_SYNC_ENABLING
+        ContactsWriterBlock.STALE -> Error.STALE
     }
 
     private data class Integration(val authority: String, val permissions: List<String>, val title: Int)
