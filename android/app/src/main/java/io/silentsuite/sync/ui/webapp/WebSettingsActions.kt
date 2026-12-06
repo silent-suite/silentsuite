@@ -289,7 +289,7 @@ internal class WebSettingsActions(
                     }
                 }
                 WebSettingsProtocol.Operation.reviewWebAppData ->
-                    done(open(AppSettingsActivity.newIntent(activity, account, row.creationId, SettingsCategory.ACCOUNT)))
+                    done(open(AppSettingsActivity.newIntent(activity, account, row.creationId, SettingsCategory.EXPERIMENTAL)))
                 WebSettingsProtocol.Operation.setNotesEnabled,
                 WebSettingsProtocol.Operation.setNotesAutomaticNetwork,
                 WebSettingsProtocol.Operation.setNotesSyncNowNetwork -> {

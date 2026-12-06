@@ -38,7 +38,7 @@ Exercise all scenarios separately:
 6. `background_sync`
 7. `network_failure` using a deliberate DNS/auth/network failure
 8. `logout`
-9. `report_open`: open Settings → Help and troubleshooting → Report a problem, type a summary and description, wait 30 seconds
+9. `report_open`: open Settings → Help → Report a problem, type a summary and description, wait 30 seconds
 10. `report_toggle_diagnostics`: on that screen switch between Problem and Feature request and tick/untick Include diagnostic info several times
 11. `report_cancel`: fill in the form, then leave with Back without pressing Send
 12. `report_background`: fill in the form, put the app in the background for 5 minutes, then return without pressing Send

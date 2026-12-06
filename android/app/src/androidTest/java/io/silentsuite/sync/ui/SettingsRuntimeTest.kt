@@ -21,16 +21,22 @@ import android.system.OsConstants
 import android.widget.TextView
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.view.menu.MenuBuilder
 import androidx.core.app.NotificationManagerCompat
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceManager
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
@@ -94,6 +100,48 @@ private const val ANOTHER_PROCESS = "another-process"
 
 @RunWith(AndroidJUnit4::class)
 class SettingsRuntimeTest {
+    @Test
+    fun languagePickerAppliesBothLanguagesAndRestoresSystemDefault() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val intent = AppSettingsActivity.newIntent(context, SettingsCategory.APPEARANCE)
+        fun picker(activity: AppSettingsActivity): ListPreference {
+            activity.supportFragmentManager.executePendingTransactions()
+            val fragment = activity.supportFragmentManager.findFragmentById(android.R.id.content)
+                as AppSettingsActivity.CategoryFragment
+            return requireNotNull(fragment.findPreference<ListPreference>("app_language"))
+        }
+        ActivityScenario.launch<AppSettingsActivity>(intent).use { scenario ->
+            val original = AppCompatDelegate.getApplicationLocales()
+            try {
+                for (tag in listOf("de", "en", "")) {
+                    var label = ""
+                    scenario.onActivity { activity ->
+                        label = when (tag) {
+                            "de" -> "Deutsch"
+                            "en" -> "English"
+                            else -> activity.getString(R.string.settings_theme_system)
+                        }
+                        picker(activity).performClick()
+                    }
+                    onView(withText(label)).inRoot(isDialog()).perform(click())
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity { activity ->
+                        val row = picker(activity)
+                        assertEquals(tag, AppCompatDelegate.getApplicationLocales().toLanguageTags())
+                        assertEquals(tag, row.value)
+                        assertEquals(if (tag.isEmpty()) activity.getString(R.string.settings_theme_system) else label,
+                            row.summary.toString())
+                        if (tag.isNotEmpty()) assertEquals(tag, activity.resources.configuration.locales[0].language)
+                    }
+                }
+            } finally {
+                instrumentation.runOnMainSync { AppCompatDelegate.setApplicationLocales(original) }
+                instrumentation.waitForIdleSync()
+            }
+        }
+    }
+
     @Test
     fun exactAccountSyncSettingAndCategorySurviveRecreationWithoutChangingSibling() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

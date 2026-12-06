@@ -70,7 +70,7 @@
     <string name="app_settings_reset_hints">Hinweise zurücksetzen</string>
     <string name="app_settings_reset_hints_summary">Zeigt zuvor ausgeblendete Hinweise wieder an</string>
     <string name="app_settings_reset_hints_success">Alle Hinweise werden wieder angezeigt</string>
-    <string name="app_settings_prefer_tasksorg">Tasks.org als Aufgabenanbieter bevorzugen</string>
+    <string name="app_settings_prefer_tasksorg">Tasks.org bevorzugen</string>
     <string name="app_settings_prefer_tasksorg_on">Synchronisiert Aufgaben mit Tasks.org, falls verfügbar</string>
     <string name="app_settings_prefer_tasksorg_off">Synchronisiert Aufgaben mit OpenTasks, falls verfügbar</string>
     <string name="app_settings_prefer_tasksorg_snack">Damit die Änderungen wirksam werden, musst du dein Konto eventuell entfernen und erneut hinzufügen.</string>
@@ -350,16 +350,9 @@
         <item quantity="other">%d Kontakte sind nur auf diesem Smartphone gespeichert, nicht in einem Konto, und können daher nicht hierher kopiert werden. Exportiere sie in deiner Kontakte-App als .vcf-Datei und nutze dann beim Import „Aus Datei“.</item>
     </plurals>
     <string name="choose_file">Datei auswählen</string>
-    <string name="settings_manage_account">Konto verwalten</string>
     <string name="settings_account_dashboard">Kontoübersicht</string>
-    <string name="settings_manage_account_summary">Zahlungs- und Kontoeinstellungen verwalten</string>
-    <string name="settings_encryption">Verschlüsselung</string>
-    <string name="settings_password">Authentifizierungspasswort</string>
-    <string name="settings_password_summary">Ein anderes Authentifizierungspasswort verwenden</string>
-    <string name="settings_enter_password">Gib dein Passwort ein:</string>
     <string name="settings_encryption_password">Passwort</string>
     <string name="settings_encryption_password_summary">Passwort für alle deine Geräte ändern</string>
-    <string name="settings_sync">Synchronisierung</string>
     <string name="settings_sync_interval">Synchronisierungsintervall</string>
     <string name="settings_sync_summary_manually">Nur manuell</string>
     <string name="settings_sync_summary_periodically" tools:ignore="PluralsCandidate">%s und sofort bei lokalen Änderungen</string>
@@ -480,6 +473,7 @@
     <string name="subscription_reactivate">Reaktivieren</string>
     <string name="settings_theme_light">Hell</string>
     <string name="settings_theme_dark">Dunkel</string>
+    <string name="settings_language">Sprache</string>
     <string name="settings_theme_system">Systemstandard</string>
     <string name="post_login_setup_title">Einrichtung abschließen</string>
     <string name="post_login_stage_connect">Konto</string>
@@ -571,15 +565,12 @@
     <string name="settings_category_account">Konto</string>
     <string name="settings_category_account_summary">Kontoidentität und Kontoübersicht</string>
     <string name="settings_category_sync">Synchronisierung</string>
-    <string name="settings_category_sync_summary">Zeitplan, Netzwerkbeschränkungen und Aufgabenanbieter</string>
+    <string name="settings_category_sync_summary">Daten, Zeitplan, WLAN</string>
     <string name="settings_category_notifications">Benachrichtigungen</string>
-    <string name="settings_category_notifications_summary">Android-Benachrichtigungskanäle und Hinweise zu Änderungen</string>
-    <string name="settings_category_appearance">Darstellung</string>
-    <string name="settings_category_appearance_summary">Design und Hinweise in der Oberfläche</string>
-    <string name="settings_category_privacy_security">Datenschutz und Sicherheit</string>
-    <string name="settings_category_privacy_security_summary">Verschlüsselung und lokale Datenschutzfunktionen</string>
-    <string name="settings_category_help">Hilfe und Fehlerbehebung</string>
-    <string name="settings_category_help_summary">Erweiterte Verbindungs-, Zertifikats- und Diagnoseoptionen</string>
+    <string name="settings_category_notifications_summary">Kanäle und Benachrichtigungen bei Änderungen</string>
+    <string name="settings_category_appearance">Sprache und Darstellung</string>
+    <string name="settings_category_appearance_summary">Sprache, Design, Hinweise</string>
+    <string name="settings_category_help_summary">Problem melden, erweiterte Werkzeuge</string>
     <string name="settings_recover_deleted_contacts">Gelöschte Kontakte wiederherstellen</string>
     <string name="settings_recover_deleted_contacts_summary">Adressbuch auswählen, um gelöschte Kontakte anzuzeigen und wiederherzustellen</string>
     <string name="settings_recover_deleted_contacts_none">Keine Adressbücher verfügbar</string>
@@ -626,8 +617,12 @@
     <string name="settings_notes">Notizen</string>
     <string name="navigation_drawer_notes">Notizen</string>
     <string name="dashboard_notes_destination">Synchronisiert Notizbücher für den Notizen-Bildschirm in dieser App</string>
+    <string name="settings_experimental_summary">Funktionen in der Testphase</string>
+    <string name="settings_tools">Werkzeuge</string>
+    <string name="settings_what_syncs_title">Synchronisierte Daten auswählen</string>
+    <string name="settings_web_home">Web-Startseite</string>
+    <string name="settings_home_widgets">Startbildschirm-Widgets</string>
     <string name="settings_experimental_title">Experimentell</string>
-    <string name="settings_notes_enabled">Notizen (experimentell)</string>
     <string name="settings_notes_enabled_summary">Lies und bearbeite deine verschlüsselten Notizbücher hier. Sie werden synchronisiert, wenn du Notizen öffnest, eine Notiz speicherst oder auf „Jetzt synchronisieren“ tippst.</string>
     <string name="settings_notes_automatic_network">Automatische Synchronisierung von Notizen</string>
     <string name="settings_notes_automatic_network_wifi">Nur WLAN. Notizen werden von selbst synchronisiert, wenn du Notizen öffnest, nachdem du eine Notiz speicherst und nach einer Synchronisierung von Kalendern, Kontakten oder Aufgaben, aber nur im WLAN.</string>
@@ -647,7 +642,7 @@
     <string name="create_notebook">Notizbuch erstellen</string>
     <string name="create_notebook_display_name_hint">Name des Notizbuchs</string>
     <string name="web_calendar_title">Kalender, Aufgaben und Kontakte</string>
-    <string name="web_calendar_experimental">Kalender, Aufgaben und Kontakte in der App (experimentell)</string>
+    <string name="settings_in_app_calendar">Kalender, Aufgaben und Kontakte in der App</string>
     <string name="web_calendar_summary">Melde dich separat an, um Kalender, Aufgaben und Kontakte zu öffnen. Wenn du die Web-App offline öffnest, zeigt sie erst Einträge an, wenn du wieder online bist. Zum Erstellen und Bearbeiten von Einträgen brauchst du eine Verbindung. Offline gespeicherte Löschungen werden gesendet, sobald du wieder online bist und die Web-App geöffnet ist.</string>
     <string name="web_calendar_missing_bundle">In dieser Version sind Kalender, Aufgaben und Kontakte nicht verfügbar.</string>
     <string name="web_calendar_unsupported_webview">Dieser Bildschirm benötigt eine neuere Version von Android System WebView.</string>
