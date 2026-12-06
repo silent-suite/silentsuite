@@ -142,7 +142,7 @@ describe('email-link seven-day no-card continuation', () => {
       ? Response.json({}, { status: 400 }) : new Response('{}', { status: 202 })))
     window.history.replaceState({}, '', `/signup?token=expired-token&request_id=${requestId}`)
     render(<SignupPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Request a new verification email' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Send a new link to/ }))
     await screen.findByText(/Check your email and open/)
     const send = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/auth/signup-email-verifications/v2'))!
     expect(JSON.parse(String(send[1]?.body))).toEqual({ contractVersion: 2, email: 'buyer@example.test', requestId })
@@ -191,7 +191,7 @@ describe('email-link seven-day no-card continuation', () => {
     const next = screen.getByRole('button', { name: /^continue$/i })
     await waitFor(() => expect(next).toBeEnabled())
     fireEvent.click(next)
-    const message = await screen.findByText('Check your email and open the verification link in this browser. Then choose your password.')
+    const message = await screen.findByText('Check your email and open the link within 15 minutes. Then choose your password.')
     const panel = screen.getByRole('region', { name: 'Email verification' })
     expect(panel).toContainElement(message)
     expect(panel).toContainElement(screen.getByRole('button', { name: /^back$/i }))
@@ -275,9 +275,11 @@ describe('email-link seven-day no-card continuation', () => {
     expect(screen.queryByRole('checkbox', { name: /cannot recover my password/i })).not.toBeInTheDocument()
   })
 
-  it('ignores a delayed email response after Back and rejects the retired link', async () => {
+  it('ignores a delayed email response after Back and retires the link at Billing', async () => {
     let deliver!: (response: Response) => void
-    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { deliver = resolve })))
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).endsWith('/retire')
+      ? Promise.resolve(new Response('{"contractVersion":2}', { status: 202 }))
+      : new Promise<Response>((resolve) => { deliver = resolve })))
     render(<SignupPage />)
     fireEvent.change(screen.getByLabelText(/^email$/i), { target: { value: 'late@example.test' } })
     const next = screen.getByRole('button', { name: /^continue$/i })
@@ -287,14 +289,19 @@ describe('email-link seven-day no-card continuation', () => {
     const context = JSON.parse(localStorage.getItem('silentsuite-signup-email-proof')!)
     const retiredRequest = Object.keys(context)[0]
     fireEvent.click(screen.getByRole('button', { name: /^back$/i }))
+    expect(fetch).toHaveBeenCalledWith('https://billing.test/auth/signup-email-verifications/v2/retire', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ contractVersion: 2, email: 'late@example.test', requestId: retiredRequest }),
+    }))
     await act(async () => deliver(new Response('{}', { status: 202 })))
     expect(screen.getByLabelText(/^email$/i)).toBeInTheDocument()
     expect(screen.queryByText(/Check your email and open/)).not.toBeInTheDocument()
     cleanup()
+    // This browser no longer knows the signup, so the link asks for the address
+    // and spends nothing on load; Billing has retired it.
     window.history.replaceState({}, '', `/signup?token=old-token&request_id=${retiredRequest}`)
     vi.stubGlobal('fetch', vi.fn())
     render(<SignupPage />)
-    expect(await screen.findByRole('alert')).toHaveTextContent('could not be matched')
+    expect(await screen.findByRole('heading', { name: 'Confirm your email address' })).toBeInTheDocument()
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -396,13 +403,14 @@ describe('email-link seven-day no-card continuation', () => {
     let replacement = ''
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith('/consume')) return new Response('{}', { status: 400 })
+      if (String(input).endsWith('/retire')) return new Response('{"contractVersion":2}', { status: 202 })
       replacement = JSON.parse(String(init?.body)).requestId
       if (mode === 'inflight') return new Promise<Response>((resolve) => { deliver = resolve })
       return new Response('{}', { status: 202 })
     }))
     window.history.replaceState({}, '', `/signup?token=old&request_id=${requestId}`)
     render(<SignupPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Request a new verification email' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Send a new link to/ }))
     if (mode === 'acknowledged') await screen.findByText(/Check your email and open/)
     fireEvent.click(screen.getByRole('button', { name: /^back$/i }))
     if (mode === 'inflight') await act(async () => deliver(new Response('{}', { status: 202 })))
@@ -412,7 +420,7 @@ describe('email-link seven-day no-card continuation', () => {
     window.history.replaceState({}, '', `/signup?token=abandoned&request_id=${replacement}`)
     vi.stubGlobal('fetch', vi.fn())
     render(<SignupPage />)
-    expect(await screen.findByRole('alert')).toHaveTextContent('could not be matched')
+    expect(await screen.findByRole('heading', { name: 'Confirm your email address' })).toBeInTheDocument()
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -1439,7 +1447,7 @@ describe('email-link seven-day no-card continuation', () => {
     }))
     window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
     render(<StrictMode><SignupPage /></StrictMode>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Request a new verification email' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Send a new link to/ }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Check your email'))
     expect(consumptions).toBe(1)
     expect(requests).toHaveLength(1)
@@ -1492,7 +1500,7 @@ describe('email-link seven-day no-card continuation', () => {
     }))
     window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
     render(<SignupPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Request a new verification email' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Send a new link to/ }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Check your inbox'))
     expect(nextId).not.toBe(requestId)
     expect(localStorage.getItem('silentsuite-signup-email-proof')).toContain(nextId)
@@ -1596,7 +1604,7 @@ describe('email-link seven-day no-card continuation', () => {
 
     render(<SignupPage />)
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/verification link/i)
+    expect(await screen.findByRole('alert')).toHaveTextContent("This link can't be used.")
     expect(fetch).not.toHaveBeenCalled()
     expect(Object.keys(JSON.parse(localStorage.getItem('silentsuite-signup-email-proof') ?? '{}'))).toEqual(expect.arrayContaining([requestId, otherRequestId]))
   })
@@ -1612,7 +1620,7 @@ describe('email-link seven-day no-card continuation', () => {
 
     render(<SignupPage />)
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/verification link/i)
+    expect(await screen.findByRole('heading', { name: 'Confirm your email address' })).toBeInTheDocument()
     expect(fetch).not.toHaveBeenCalled()
     const remainingContexts = JSON.parse(localStorage.getItem('silentsuite-signup-email-proof') ?? '{}')
     expect(remainingContexts).not.toHaveProperty(requestId)
@@ -1628,8 +1636,8 @@ describe('email-link seven-day no-card continuation', () => {
     render(<SignupPage />)
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent(/verification link/i)
-    expect(alert).toHaveTextContent(/request a new/i)
+    expect(alert).toHaveTextContent("This link can't be used.")
+    expect(alert).toHaveTextContent(/get a new link/i)
     // No email is known here, so the token must not be spent guessing one.
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/consume'))).toBe(false)
     // The account form stays available as the recovery path.
@@ -1893,7 +1901,9 @@ describe('email-link seven-day no-card continuation', () => {
         await submitEmail(fetchMock)
         const panel = screen.getByRole('region', { name: 'Email verification' })
         expect(panel).toHaveTextContent('We sent a link to first@example.test.')
-        expect(panel).toHaveTextContent('Not there? Check your spam folder. The link expires in 15 minutes.')
+        expect(panel).toHaveTextContent('Check your email and open the link within 15 minutes. Then choose your password.')
+        expect(panel).toHaveTextContent("If you open it on another device, you'll finish signing up there and can log in here afterwards.")
+        expect(panel).toHaveTextContent('Not there? Check your spam folder.')
         const resend = screen.getByRole('button', { name: 'Resend email in 3:00' })
         expect(resend).toBeDisabled()
         fireEvent.click(resend)
@@ -1936,6 +1946,101 @@ describe('email-link seven-day no-card continuation', () => {
       } finally {
         now.mockRestore()
       }
+    })
+  })
+
+  describe('a link opened where this browser does not know the signup', () => {
+    const consumeUrl = 'https://billing.test/auth/signup-email-verifications/v2/consume'
+    const consumeCalls = () => vi.mocked(fetch).mock.calls
+      .filter(([input]) => String(input) === consumeUrl)
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { email: string; token: string })
+    const verified = () => new Response(JSON.stringify({ contractVersion: 2, emailOwnershipToken: ownershipToken, expiresAt: '2026-08-11T12:05:00Z' }))
+    function stubBilling(consume: (body: { email: string }) => Response | Promise<Response>) {
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url === consumeUrl) return consume(JSON.parse(String(init?.body)))
+        if (url.endsWith('/auth/offers/v2')) return new Response(JSON.stringify(offer))
+        if (url.endsWith('/auth/signup-email-verifications/v2')) return new Response('{}', { status: 202 })
+        return new Response('{}', { status: 404 })
+      }))
+    }
+    async function typeAddress(email: string) {
+      fireEvent.change(await screen.findByLabelText(/^email$/i), { target: { value: email } })
+      fireEvent.click(screen.getByRole('button', { name: /^continue$/i }))
+    }
+
+    it('spends nothing on load, then continues with the address the person types', async () => {
+      stubBilling(() => verified())
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<StrictMode><SignupPage /></StrictMode>)
+      expect(await screen.findByRole('heading', { name: 'Confirm your email address' })).toBeInTheDocument()
+      expect(screen.getByText("Didn't start signing up for SilentSuite? Close this page. Nothing has been created.")).toBeInTheDocument()
+      expect(fetch).not.toHaveBeenCalled()
+      expect(window.location.search).not.toContain('link-token')
+      expect(JSON.stringify([localStorage, sessionStorage, window.history.state])).not.toContain('link-token')
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Keep me signed in on this device' }))
+      await typeAddress(' Phone@Example.test ')
+      expect(await screen.findByRole('heading', { name: 'Choose your password' })).toBeInTheDocument()
+      expect(consumeCalls()).toEqual([{ contractVersion: 2, email: 'phone@example.test', token: 'link-token' }])
+      const offerCall = vi.mocked(fetch).mock.calls.find(([input]) => String(input).endsWith('/auth/offers/v2'))!
+      expect(JSON.parse(String(offerCall[1]?.body))).toMatchObject({ email: 'phone@example.test', requestId })
+      expect(authState.prepareSignupDraft).toHaveBeenCalledWith('phone@example.test', false, true)
+    })
+
+    it('refuses without saying why, lets the person try another address, and spends nothing on a mismatch', async () => {
+      stubBilling(({ email }) => email === 'right@example.test' ? verified() : new Response('{}', { status: 400 }))
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<SignupPage />)
+      await typeAddress('wrong@example.test')
+      expect(await screen.findByRole('heading', { name: "This link can't be used" })).toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent("Either the address doesn't match the one this link was sent to, or the link has run out. A link works for 15 minutes, only once, and only the newest link you asked for works.")
+      expect(screen.getByRole('button', { name: 'Send a new link to wrong@example.test' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Try another address' }))
+      await typeAddress('right@example.test')
+      expect(await screen.findByRole('heading', { name: 'Choose your password' })).toBeInTheDocument()
+      expect(consumeCalls().map(call => call.email)).toEqual(['wrong@example.test', 'right@example.test'])
+    })
+
+    it('sends a new link to the typed address and waits for it in this browser', async () => {
+      stubBilling(() => new Response('{}', { status: 400 }))
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<SignupPage />)
+      await typeAddress('late@example.test')
+      fireEvent.click(await screen.findByRole('button', { name: 'Send a new link to late@example.test' }))
+      await screen.findByText(/Check your email and open/)
+      const send = vi.mocked(fetch).mock.calls.find(([input]) => String(input).endsWith('/auth/signup-email-verifications/v2'))!
+      const body = JSON.parse(String(send[1]?.body))
+      expect(body).toMatchObject({ contractVersion: 2, email: 'late@example.test' })
+      expect(body.requestId).not.toBe(requestId)
+    })
+
+    it('retries after a connection failure with the same address and link', async () => {
+      let attempts = 0
+      stubBilling(() => { attempts += 1; if (attempts === 1) throw new TypeError('offline'); return verified() })
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<SignupPage />)
+      await typeAddress('flaky@example.test')
+      expect(await screen.findByText("Couldn't reach SilentSuite. Check your connection and try again.")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByRole('heading', { name: 'Choose your password' })).toBeInTheDocument()
+      expect(consumeCalls()).toEqual([
+        { contractVersion: 2, email: 'flaky@example.test', token: 'link-token' },
+        { contractVersion: 2, email: 'flaky@example.test', token: 'link-token' },
+      ])
+    })
+
+    it('uses the address this browser saved even when its own clock calls the link expired, and says the link ran out', async () => {
+      localStorage.setItem('silentsuite-signup-email-proof', JSON.stringify({
+        [requestId]: { email: 'saved@example.test', requestId, wantsProductUpdates: false, rememberDevice: false, returnTo: null, expiresAt: Date.now() - 1_000 },
+      }))
+      stubBilling(() => new Response('{}', { status: 400 }))
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<SignupPage />)
+      expect(await screen.findByRole('heading', { name: 'This link has run out' })).toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent('A link works for 15 minutes, only once, and only the newest link you asked for works. Send yourself a new one to carry on.')
+      expect(screen.queryByRole('button', { name: 'Try another address' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Send a new link to saved@example.test' })).toBeInTheDocument()
+      expect(consumeCalls()).toEqual([{ contractVersion: 2, email: 'saved@example.test', token: 'link-token' }])
     })
   })
 })

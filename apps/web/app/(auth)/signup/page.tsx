@@ -47,6 +47,7 @@ import {
   isRenewableAnnualOfferError,
   releaseUnfinishedSignupCheckout,
   requestSignupEmailOwnership,
+  retireSignupEmailOwnership,
   type AnnualCheckoutActivation,
   type AnnualOfferResponse,
   type UnfinishedSignupCheckout,
@@ -91,7 +92,7 @@ type EmailProofContext = {
  * password and no bearer capability — so browser-profile scope is the correct
  * lifetime for it.
  */
-function readEmailProofContext(requestId: string | null): EmailProofContext | null {
+function readEmailProofContext(requestId: string | null, options: { allowExpired?: boolean } = {}): EmailProofContext | null {
   try {
     const raw = localStorage.getItem(EMAIL_PROOF_CONTEXT_KEY)
     if (!raw) return null
@@ -102,7 +103,7 @@ function readEmailProofContext(requestId: string | null): EmailProofContext | nu
     if (typeof candidate.email === 'string' && isUuid(candidate.requestId)
       && (!requestId || candidate.requestId === requestId)
       && typeof candidate.wantsProductUpdates === 'boolean' && typeof candidate.rememberDevice === 'boolean'
-      && typeof candidate.expiresAt === 'number' && candidate.expiresAt > Date.now()) {
+      && typeof candidate.expiresAt === 'number' && (options.allowExpired || candidate.expiresAt > Date.now())) {
       return candidate as EmailProofContext
     }
     return null
@@ -170,6 +171,17 @@ function readEmailVerifiedMarker(raw: string | null): EmailVerifiedMarker | null
   } catch {
     return null
   }
+}
+
+/** One consume-then-offer lineage for a link token and the address it is checked against. */
+function emailLinkContinuation(context: EmailProofContext, token: string) {
+  return createEmailLinkContinuation(
+    () => consumeSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: context.email, token }),
+    proof => fetchAnonymousAnnualOffer({
+      fetcher: fetch, billingApiUrl: BILLING_API_URL, email: context.email, requestId: context.requestId,
+      emailOwnershipToken: proof.referralDays !== undefined ? proof.emailOwnershipToken : undefined,
+    }),
+  )
 }
 
 /** Drops the single-use verification token from the address bar and history. */
@@ -328,6 +340,70 @@ function PasswordStrength({ password }: { password: string }) {
 // ---------------------------------------------------------------------------
 // Step 1: Create Account
 // ---------------------------------------------------------------------------
+
+/**
+ * Shown when a verification link opens in a browser without the saved signup
+ * (another browser, a mail app's built-in browser, another device). Billing
+ * keeps no address for an unfinished signup, so the person supplies it; the
+ * token is only spent when it matches. Nothing is consumed before Continue,
+ * so a mail scanner that opens the link cannot use it up.
+ */
+function StepConfirmLinkEmail({
+  onNext,
+  rememberDevice,
+  onRememberDeviceChange,
+}: {
+  onNext: (email: string) => void
+  rememberDevice: boolean
+  onRememberDeviceChange: (value: boolean) => void
+}) {
+  const [email, setEmail] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <div className="space-y-4 sm:space-y-6">
+      <div className="space-y-1.5 sm:space-y-2 text-center">
+        <h2 className="text-lg sm:text-xl font-semibold text-[rgb(var(--foreground))]">Confirm your email address</h2>
+        <p className="text-sm text-[rgb(var(--muted))]">Enter the address this link was sent to. You&apos;ll choose your password next.</p>
+      </div>
+      <form className="space-y-4" noValidate onSubmit={(event) => {
+        event.preventDefault()
+        const parsed = signupEmailSchema.shape.email.safeParse(email)
+        if (!parsed.success) {
+          setError(parsed.error.issues[0]?.message ?? 'Enter a valid email address')
+          return
+        }
+        onNext(normalizeEmailForComparison(email))
+      }}>
+        <div className="space-y-2">
+          <label htmlFor="link-email" className="block text-sm font-medium text-[rgb(var(--foreground))]/80">Email</label>
+          <Input
+            id="link-email"
+            type="email"
+            autoComplete="email"
+            autoFocus
+            value={email}
+            aria-invalid={!!error}
+            aria-describedby={error ? 'link-email-error' : undefined}
+            onChange={(event) => { setEmail(event.target.value); setError(null) }}
+            className="bg-[rgb(var(--surface))] text-[rgb(var(--foreground))] border-[rgb(var(--border))]"
+          />
+          {error && <p id="link-email-error" role="alert" className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+        </div>
+        <label className="flex items-start gap-2.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={rememberDevice}
+            onChange={(e) => onRememberDeviceChange(e.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-[rgb(var(--primary-text))] focus:ring-[rgb(var(--focus-ring))] focus:ring-offset-0"
+          />
+          <span className="text-xs text-[rgb(var(--muted))] leading-relaxed">Keep me signed in on this device</span>
+        </label>
+        <Button type="submit" className="w-full">Continue</Button>
+      </form>
+      <p className="text-center text-xs text-[rgb(var(--muted))]">Didn&apos;t start signing up for SilentSuite? Close this page. Nothing has been created.</p>
+    </div>
+  )
+}
 
 function StepCreateAccount({
   referral,
@@ -1649,7 +1725,14 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
   const emailContinuationRef = useRef<{
     context: EmailProofContext
     continuation: ReturnType<typeof createEmailLinkContinuation>
+    // The address was typed on this page rather than known from this browser.
+    typed?: true
   } | null>(null)
+  // A link opened where this browser holds no usable signup. The bearer token
+  // stays in memory only, until the person enters the address it was sent to.
+  const linkEntryRef = useRef<{ token: string; requestId: string } | null>(null)
+  const [linkNeedsEmail, setLinkNeedsEmail] = useState(false)
+  const [linkRefusal, setLinkRefusal] = useState<null | 'refused' | 'unreachable' | 'rate-limited'>(null)
   const formDataRef = useRef<SignupFormData | null>(null)
 
   const navigation = useSignupNavigation({
@@ -1741,26 +1824,27 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
       const token = params.get('email_verification_token') ?? params.get('token')
       if (!token) return
       const requestId = params.get('request_id')
+      // This browser's saved signup for exactly this request, even if it looks
+      // expired here: the client stamp runs slightly ahead of Billing's, so
+      // Billing decides, and a refusal offers a new link to the known address.
       const context = readEmailProofContext(requestId)
+        ?? (isUuid(requestId) ? readEmailProofContext(requestId, { allowExpired: true }) : null)
       // Capture once, then remove the bearer URL before any fallible request.
       // Strict Mode replay joins the captured continuation, not a second consume.
       stripEmailVerificationTokenFromUrl()
       if (!context) {
         clearEmailProofContext(requestId)
-        setEmailProofUnavailable(true)
         setAwaitingEmailProof(false)
+        // Every current link names its request. Ask for the address instead of
+        // guessing it; a link without a request id can only be replaced.
+        if (isUuid(requestId)) {
+          linkEntryRef.current = { token, requestId }
+          setLinkNeedsEmail(true)
+        } else setEmailProofUnavailable(true)
         return
       }
-      emailContinuationRef.current = {
-        context,
-        continuation: createEmailLinkContinuation(
-          () => consumeSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: context.email, token }),
-          proof => fetchAnonymousAnnualOffer({
-            fetcher: fetch, billingApiUrl: BILLING_API_URL, email: context.email, requestId: context.requestId,
-            emailOwnershipToken: proof.referralDays !== undefined ? proof.emailOwnershipToken : undefined,
-          }),
-        ),
-      }
+      linkEntryRef.current = { token, requestId: context.requestId }
+      emailContinuationRef.current = { context, continuation: emailLinkContinuation(context, token) }
     }
     const { context, continuation } = emailContinuationRef.current
     let cancelled = false
@@ -1787,6 +1871,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
       }
       setAwaitingEmailProof(false)
       setEmailProofUnavailable(false)
+      linkEntryRef.current = null
       setProvisionError(null)
       setPlanView('cards')
       // Passwords are intentionally never part of the email-link context.
@@ -1797,19 +1882,50 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
       stripEmailVerificationTokenFromUrl()
       // Tell the original waiting tab, if any, that this request is done.
       publishEmailVerifiedMarker(context.requestId)
-    })().catch(() => {
-      if (!cancelled) setEmailProofError(continuation.hasProof()
-        ? 'Your email was verified, but trial options could not be loaded. Retry, or request a new link if verification has expired.'
-        : 'This verification link could not be completed. It may have expired, already been used, or the connection was interrupted. Request a new link to continue safely.')
+    })().catch((error: unknown) => {
+      if (cancelled) return
+      if (continuation.hasProof()) {
+        setEmailProofError('Your email was verified, but trial options could not be loaded. Retry, or request a new link if verification has expired.')
+        return
+      }
+      // Billing gives one refusal for a wrong address, an expired, used or
+      // replaced link, so the page cannot and does not say which applied.
+      const status = error instanceof BillingResponseError ? error.billingStatus : null
+      setLinkRefusal(status === 429 ? 'rate-limited' : status !== null && status >= 400 && status < 500 ? 'refused' : 'unreachable')
     }).finally(() => {
       if (!cancelled) setEmailProofBusy(false)
     })
     return () => { cancelled = true }
   }, [prepareSignupDraft, emailProofAttempt])
 
+  const submitLinkEmail = (email: string) => {
+    const entry = linkEntryRef.current
+    if (!entry) return
+    const context: EmailProofContext = {
+      email, requestId: entry.requestId, wantsProductUpdates: false, rememberDevice, returnTo, expiresAt: Date.now() + 15 * 60_000,
+    }
+    emailContinuationRef.current = { context, typed: true, continuation: emailLinkContinuation(context, entry.token) }
+    setLinkNeedsEmail(false)
+    setLinkRefusal(null)
+    setEmailProofAttempt((attempt) => attempt + 1)
+  }
+
+  const retryEmailLink = () => {
+    const current = emailContinuationRef.current
+    const token = linkEntryRef.current?.token
+    if (!current || !token) return
+    // A failed consume is cached by its continuation; a retry needs a fresh one.
+    emailContinuationRef.current = { ...current, continuation: emailLinkContinuation(current.context, token) }
+    setLinkRefusal(null)
+    setEmailProofAttempt((attempt) => attempt + 1)
+  }
+
   const requestNewVerificationEmail = useCallback(async () => {
     const previous = emailContinuationRef.current?.context ?? sentEmailContextRef.current
     if (!previous || resendBusyRef.current) return
+    setLinkRefusal(null)
+    setLinkNeedsEmail(false)
+    linkEntryRef.current = null
     resendBusyRef.current = true
     setRequestingEmailProof(true)
     setSendingEmail(true)
@@ -2490,8 +2606,14 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
   }, [clientSecret, cryptoPaymentSession, handleCancelSelection, pendingAnnualClaim, planView])
 
   const handleEmailBack = () => {
+    const sent = sentEmailContextRef.current
+    // Back retires the sent link at Billing too: a link opened in another
+    // browser asks for the address, so clearing this browser alone no longer
+    // stops it. Best effort; a failure leaves it to expire after 15 minutes.
+    if (sent) void retireSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: sent.email, requestId: sent.requestId }).catch(() => {})
     unconfirmedInvite.current = null
     setReferralCode('')
+    linkEntryRef.current = null
     clearEmailProofContext(sentRequestRef.current)
     sentRequestRef.current = null
     setSentEmailContext(null)
@@ -2706,13 +2828,41 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
             )}
             {emailProofUnavailable && (
               <div role="alert" className="mb-4 rounded-lg border border-red-500/20 bg-red-500/5 p-3 text-sm text-red-600 dark:text-red-400">
-                <p className="font-medium">This verification link could not be matched to a signup in this browser.</p>
-                <p className="mt-1">
-                  Open the link in the browser you started signing up in, or enter your details below to request a new verification email.
-                </p>
+                <p className="font-medium">This link can&apos;t be used.</p>
+                <p className="mt-1">Enter your email below to get a new link. A link works for {EMAIL_LINK_LIFETIME_MINUTES} minutes.</p>
               </div>
             )}
-            {!emailProofBusy && !awaitingEmailProof && !sendingEmail && <StepCreateAccount
+            {linkRefusal && !emailProofBusy && !sendingEmail && !awaitingEmailProof && emailContinuationRef.current && (() => {
+              const { context, typed } = emailContinuationRef.current
+              return <section aria-label="Verification link" className="space-y-4">
+                {linkRefusal === 'refused' ? <div role="alert" className="space-y-2">
+                  <h2 className="text-lg sm:text-xl font-semibold text-[rgb(var(--foreground))]">{typed ? "This link can't be used" : 'This link has run out'}</h2>
+                  <p className="text-sm text-[rgb(var(--muted))]">{typed
+                    ? `Either the address doesn't match the one this link was sent to, or the link has run out. A link works for ${EMAIL_LINK_LIFETIME_MINUTES} minutes, only once, and only the newest link you asked for works.`
+                    : `A link works for ${EMAIL_LINK_LIFETIME_MINUTES} minutes, only once, and only the newest link you asked for works. Send yourself a new one to carry on.`}</p>
+                </div> : <p role="alert" className="text-sm text-red-600 dark:text-red-400">{linkRefusal === 'rate-limited'
+                  ? 'Too many attempts. Wait a few minutes, then try again.'
+                  : "Couldn't reach SilentSuite. Check your connection and try again."}</p>}
+                <div className="flex flex-col gap-3">
+                  {linkRefusal !== 'refused' && <Button onClick={retryEmailLink}>Try again</Button>}
+                  {linkRefusal === 'refused' && typed && <Button variant="outline" onClick={() => {
+                    emailContinuationRef.current = null
+                    setLinkRefusal(null)
+                    setLinkNeedsEmail(true)
+                  }}>Try another address</Button>}
+                  {/* After a lost response the link may already be spent, so a new one is offered here too. */}
+                  <Button variant={linkRefusal === 'refused' ? 'default' : 'outline'} onClick={requestNewVerificationEmail}>
+                    Send a new link to <span className="ml-1 break-all">{context.email}</span>
+                  </Button>
+                </div>
+              </section>
+            })()}
+            {linkNeedsEmail && !emailProofBusy && !sendingEmail && !awaitingEmailProof && <StepConfirmLinkEmail
+              onNext={submitLinkEmail}
+              rememberDevice={rememberDevice}
+              onRememberDeviceChange={setRememberDevice}
+            />}
+            {!emailProofBusy && !awaitingEmailProof && !sendingEmail && !linkNeedsEmail && !linkRefusal && <StepCreateAccount
               referral={referral}
               onNext={handleAccountComplete}
               serverUrl={serverUrl}
@@ -2727,9 +2877,10 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
                 ? 'Sending verification email...'
                 : emailConfirmedElsewhere
                   ? 'Email confirmed. Continue in the other tab. This tab is safe to close.'
-                  : 'Check your email and open the verification link in this browser. Then choose your password.'}</p>
+                  : `Check your email and open the link within ${EMAIL_LINK_LIFETIME_MINUTES} minutes. Then choose your password.`}</p>
               {!sendingEmail && !emailConfirmedElsewhere && sentEmailContext && <>
-                <p className="text-sm text-[rgb(var(--muted))]">Not there? Check your spam folder. The link expires in {EMAIL_LINK_LIFETIME_MINUTES} minutes.</p>
+                <p className="text-sm text-[rgb(var(--muted))]">If you open it on another device, you&apos;ll finish signing up there and can log in here afterwards.</p>
+                <p className="text-sm text-[rgb(var(--muted))]">Not there? Check your spam folder.</p>
                 <Button variant="outline" disabled={emailProofBusy || resendWaitSeconds > 0} onClick={requestNewVerificationEmail}>
                   {resendWaitSeconds > 0 ? `Resend email in ${Math.floor(resendWaitSeconds / 60)}:${String(resendWaitSeconds % 60).padStart(2, '0')}` : 'Resend email'}
                 </Button>
