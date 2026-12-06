@@ -1981,7 +1981,28 @@ describe('email-link seven-day no-card continuation', () => {
       await waitFor(() => expect(online).toHaveBeenCalledWith(retireUrl, expect.objectContaining({
         body: JSON.stringify({ contractVersion: 2, email: 'first@example.test', requestId: sent.requestId }),
       })))
-      await waitFor(() => expect(localStorage.getItem('silentsuite-signup-link-retirements')).toBeNull())
+      await waitFor(() => expect(Object.keys(localStorage).filter(key => key.startsWith('silentsuite-signup-link-retirement:'))).toEqual([]))
+    })
+
+    it('keeps another tab\'s pending retirement when one is acknowledged, and drops expired ones unsent', async () => {
+      const other = '7823121e-8f4a-45ac-a217-82ba93209ca2'
+      const expired = '2b1f0c9e-3d4a-4e5b-8c6d-7e8f9a0b1c2d'
+      localStorage.setItem(`silentsuite-signup-link-retirement:${requestId}`, JSON.stringify({ email: 'a@example.test', requestId, expiresAt: Date.now() + 60_000 }))
+      localStorage.setItem(`silentsuite-signup-link-retirement:${expired}`, JSON.stringify({ email: 'old@example.test', requestId: expired, expiresAt: Date.now() - 1 }))
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        if (body.requestId === requestId) {
+          // Another tab records its own pending retirement meanwhile.
+          localStorage.setItem(`silentsuite-signup-link-retirement:${other}`, JSON.stringify({ email: 'b@example.test', requestId: other, expiresAt: Date.now() + 60_000 }))
+        }
+        return new Response('{"contractVersion":2}', { status: 202 })
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      render(<SignupPage />)
+      await waitFor(() => expect(localStorage.getItem(`silentsuite-signup-link-retirement:${requestId}`)).toBeNull())
+      expect(localStorage.getItem(`silentsuite-signup-link-retirement:${other}`)).not.toBeNull()
+      expect(localStorage.getItem(`silentsuite-signup-link-retirement:${expired}`)).toBeNull()
+      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).requestId)).not.toContain(expired)
     })
 
     it('waits as long as billing asks after a refused resend', async () => {

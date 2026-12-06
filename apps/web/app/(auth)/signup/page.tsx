@@ -182,26 +182,37 @@ function readEmailVerifiedMarker(raw: string | null): EmailVerifiedMarker | null
  * Links Back asked Billing to retire that Billing has not yet acknowledged.
  * Kept in browser-profile storage (address and request id only, like the
  * signup context above) so a reload after an offline Back still retires them.
+ * One key per request: tabs add and remove their own entries without
+ * overwriting each other's.
  */
-const PENDING_RETIREMENTS_KEY = 'silentsuite-signup-link-retirements'
+const PENDING_RETIREMENT_PREFIX = 'silentsuite-signup-link-retirement:'
 type PendingRetirement = { email: string; requestId: string; expiresAt: number }
 
+/** Reads unexpired entries and deletes expired or malformed ones. */
 function readPendingRetirements(): PendingRetirement[] {
+  const pending: PendingRetirement[] = []
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(PENDING_RETIREMENTS_KEY) ?? '[]')
-    return Array.isArray(parsed) ? parsed.filter((item): item is PendingRetirement => typeof item === 'object' && item !== null
-      && typeof item.email === 'string' && isUuid(item.requestId) && typeof item.expiresAt === 'number' && item.expiresAt > Date.now()) : []
-  } catch { return [] }
+    const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+      .filter((key): key is string => key?.startsWith(PENDING_RETIREMENT_PREFIX) === true)
+    for (const key of keys) {
+      let item: Partial<PendingRetirement> | null = null
+      try { item = JSON.parse(localStorage.getItem(key) ?? 'null') } catch { item = null }
+      if (item && typeof item.email === 'string' && isUuid(item.requestId) && key === PENDING_RETIREMENT_PREFIX + item.requestId
+        && typeof item.expiresAt === 'number' && item.expiresAt > Date.now()) pending.push(item as PendingRetirement)
+      else localStorage.removeItem(key)
+    }
+  } catch {
+    // Storage is optional; the in-page retries still run.
+  }
+  return pending
 }
 
-function updatePendingRetirements(change: (list: PendingRetirement[]) => PendingRetirement[]) {
-  try {
-    const list = change(readPendingRetirements())
-    if (list.length) localStorage.setItem(PENDING_RETIREMENTS_KEY, JSON.stringify(list))
-    else localStorage.removeItem(PENDING_RETIREMENTS_KEY)
-  } catch {
-    // Without storage the in-page retries below still run.
-  }
+function savePendingRetirement(item: PendingRetirement) {
+  try { localStorage.setItem(PENDING_RETIREMENT_PREFIX + item.requestId, JSON.stringify(item)) } catch { /* in-page retries still run */ }
+}
+
+function clearPendingRetirement(requestId: string) {
+  try { localStorage.removeItem(PENDING_RETIREMENT_PREFIX + requestId) } catch { /* nothing to clear */ }
 }
 
 /** One consume-then-offer lineage for a link token and the address it is checked against. */
@@ -1958,9 +1969,14 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
   const retireLink = useCallback((link: PendingRetirement) => {
     const attempt = (delay: number) => {
       retireSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: link.email, requestId: link.requestId }).then(
-        () => updatePendingRetirements(list => list.filter(item => item.requestId !== link.requestId)),
+        () => clearPendingRetirement(link.requestId),
         () => {
-          if (!mountedRef.current || Date.now() + delay > link.expiresAt) return
+          if (!mountedRef.current) return
+          if (Date.now() + delay > link.expiresAt) {
+            // The link has expired on its own by the next attempt; nothing left to retire.
+            clearPendingRetirement(link.requestId)
+            return
+          }
           window.setTimeout(() => attempt(Math.min(delay * 2, 60_000)), delay)
         })
     }
@@ -1975,7 +1991,7 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
     const sent = sentEmailContextRef.current
     if (sent && !links.has(sent.requestId)) links.set(sent.requestId, { email: sent.email, expiresAt: sent.expiresAt, settled: Promise.resolve() })
     const pending = [...links].map(([requestId, link]) => ({ email: link.email, requestId, expiresAt: link.expiresAt }))
-    updatePendingRetirements(list => [...list.filter(item => !links.has(item.requestId)), ...pending])
+    for (const item of pending) savePendingRetirement(item)
     for (const item of pending) void links.get(item.requestId)!.settled.then(() => retireLink(item))
   }, [retireLink])
 
