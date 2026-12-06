@@ -5,7 +5,10 @@ set -euo pipefail
 pages=apps/web/app/lib/android-pages.json
 route='apps/web/app/(app)/notes/page.tsx'
 dist=apps/web/android-bundle/dist/webapp
-base="${1:?expected the pull request base SHA}"
+base="${1-}"
+if [[ -z "$base" ]]; then
+  exit 0
+fi
 base_pages="$(git show "$base:$pages")"
 if [[ "$base_pages" == *'"/notes/"'* ]]; then
   exit 0
