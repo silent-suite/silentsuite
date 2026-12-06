@@ -41,7 +41,6 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
-import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
@@ -2004,7 +2003,7 @@ class WebAppActivityRuntimeTest {
         ActivityScenario.launch(settingsIntent(account))
 
     private fun settingsIntent(account: Account) =
-        AppSettingsActivity.newIntent(context, account, identity(account).creationId, SettingsCategory.ACCOUNT)
+        AppSettingsActivity.newIntent(context, account, identity(account).creationId, SettingsCategory.EXPERIMENTAL)
 
     private fun category(activity: AppSettingsActivity): AppSettingsActivity.CategoryFragment {
         activity.supportFragmentManager.executePendingTransactions()
@@ -2015,7 +2014,7 @@ class WebAppActivityRuntimeTest {
         checkNotNull(category(activity).findPreference<SwitchPreferenceCompat>("web_calendar_enabled"))
 
     private fun keptPreferences(activity: AppSettingsActivity): List<androidx.preference.Preference> {
-        val experimental = checkNotNull(category(activity).findPreference<PreferenceCategory>("experimental"))
+        val experimental = category(activity).preferenceScreen
         return (0 until experimental.preferenceCount).map(experimental::getPreference)
             .filter { it.title == activity.getString(R.string.web_calendar_data_title) }
     }

@@ -15,7 +15,6 @@ import androidx.appcompat.view.menu.MenuBuilder
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.ViewModelProvider
-import androidx.preference.PreferenceCategory
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -63,6 +62,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1091,23 +1091,22 @@ class BirthdayActivationRuntimeTest {
     }
 
     /**
-     * Opens the real account Settings screen (Account category) of the fixture's account ([activationIdentity]) and,
+     * Opens the real account Settings screen (Sync category) of the fixture's account ([activationIdentity]) and,
      * when [settled], waits until the Birthdays switch's state check on open has ended; runs [block]. Every hold is then
      * released and any change still running is waited for before the screen closes, so no Birthdays work outlives it.
      */
     private fun withSettings(settled: Boolean = true, block: (ActivityScenario<AppSettingsActivity>) -> Unit) {
         val (account, generation) = checkNotNull(activationIdentity)
         val launched = ActivityScenario.launch<AppSettingsActivity>(
-            AppSettingsActivity.newIntent(context, account, generation, SettingsCategory.ACCOUNT))
+            AppSettingsActivity.newIntent(context, account, generation, SettingsCategory.SYNC))
         var primary: Throwable? = null
         try {
             launched.onActivity { activity ->
                 assertEquals("PREREQUISITE: the screen holds this account", account, activity.selectedAccount)
                 assertEquals("PREREQUISITE: the screen holds this generation", generation, activity.selectedCreationId)
-                assertEquals("PREREQUISITE: the screen shows the Account category", SettingsCategory.ACCOUNT, activity.currentCategory)
-                val experimental = checkNotNull(settingsCategory(activity).findPreference<PreferenceCategory>("experimental"))
-                assertNull("FEATURE_SETTINGS_SWITCH: the switch is not in the Experimental category",
-                    experimental.findPreference<SwitchPreferenceCompat>(BIRTHDAYS_SWITCH))
+                assertEquals("PREREQUISITE: the screen shows the Sync category", SettingsCategory.SYNC, activity.currentCategory)
+                assertSame("the switch is a top-level Sync setting", settingsCategory(activity).preferenceScreen,
+                    birthdaysSwitch(activity).parent)
             }
             if (settled) waitUntil("PREREQUISITE: the Birthdays switch's state check on open to end") { !switchState(launched).busy }
             block(launched)

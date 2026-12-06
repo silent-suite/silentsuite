@@ -7,9 +7,15 @@
   ~ http://www.gnu.org/licenses/gpl.html
   -->
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
-    <PreferenceCategory android:key="managed_sync_modes" android:title="@string/web_home_setup_modes_title" />
+    <PreferenceCategory android:key="managed_sync_modes" android:title="@string/settings_sync_modes_title" />
     <ListPreference android:key="sync_interval" android:persistent="false" android:title="@string/settings_sync_interval" android:entries="@array/settings_sync_interval_names" android:entryValues="@array/settings_sync_interval_seconds" />
     <SwitchPreferenceCompat android:key="sync_wifi_only" android:persistent="false" android:title="@string/settings_sync_wifi_only" android:summaryOn="@string/settings_sync_wifi_only_on" android:summaryOff="@string/settings_sync_wifi_only_off" />
     <Preference android:key="sync_wifi_only_ssid" android:persistent="false" android:dependency="sync_wifi_only" android:title="@string/settings_sync_wifi_only_ssid" />
+    <SwitchPreferenceCompat android:key="birthdays_enabled" android:title="@string/settings_birthdays_enabled" android:persistent="false" />
     <SwitchPreferenceCompat android:key="prefer_tasksorg" android:persistent="false" android:title="@string/app_settings_prefer_tasksorg" android:summaryOn="@string/app_settings_prefer_tasksorg_on" android:summaryOff="@string/app_settings_prefer_tasksorg_off" />
+    <PreferenceCategory android:key="notes_network" android:title="@string/settings_notes">
+        <ListPreference android:key="notes_automatic_network" android:persistent="false" android:title="@string/settings_notes_automatic_network" android:entries="@array/settings_notes_network_names" android:entryValues="@array/settings_notes_network_values" />
+        <ListPreference android:key="notes_sync_now_network" android:persistent="false" android:title="@string/settings_notes_sync_now_network" android:entries="@array/settings_notes_network_names" android:entryValues="@array/settings_notes_network_values" />
+    </PreferenceCategory>
+    <Preference android:key="privacy_explanation" android:title="@string/settings_privacy_local_title" android:summary="@string/settings_privacy_local_summary" android:selectable="false" android:persistent="false" />
 </PreferenceScreen>

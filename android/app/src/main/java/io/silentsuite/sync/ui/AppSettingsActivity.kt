@@ -305,8 +305,8 @@ class AppSettingsActivity : BaseActivity() {
             SettingsCategory.SYNC -> R.string.settings_category_sync
             SettingsCategory.NOTIFICATIONS -> R.string.settings_category_notifications
             SettingsCategory.APPEARANCE -> R.string.settings_category_appearance
-            SettingsCategory.PRIVACY_SECURITY -> R.string.settings_category_privacy_security
-            SettingsCategory.HELP -> R.string.settings_category_help
+            SettingsCategory.EXPERIMENTAL -> R.string.settings_experimental_title
+            SettingsCategory.HELP -> R.string.help
             SettingsCategory.ADVANCED -> R.string.settings_category_advanced
         })
     }
@@ -324,7 +324,7 @@ class AppSettingsActivity : BaseActivity() {
                 "settings_category_sync" to SettingsCategory.SYNC,
                 "settings_category_notifications" to SettingsCategory.NOTIFICATIONS,
                 "settings_category_appearance" to SettingsCategory.APPEARANCE,
-                "settings_category_privacy_security" to SettingsCategory.PRIVACY_SECURITY,
+                "settings_category_experimental" to SettingsCategory.EXPERIMENTAL,
                 "settings_category_help" to SettingsCategory.HELP
             )
             routes.forEach { (key, category) ->
@@ -462,11 +462,15 @@ class AppSettingsActivity : BaseActivity() {
 
         override fun onResume() {
             super.onResume()
-            if (category == SettingsCategory.ACCOUNT) renderWebCalendarSettings()
-            if (category == SettingsCategory.APPEARANCE) {
-                // A restored preference can still carry the choice from before a system language change.
-                requirePreference<ListPreference>("app_language").value =
-                    AppCompatDelegate.getApplicationLocales()[0]?.language.orEmpty()
+            when (category) {
+                SettingsCategory.EXPERIMENTAL -> renderWebCalendarSettings()
+                SettingsCategory.SYNC -> bindNotesNetworkSettings()
+                SettingsCategory.APPEARANCE -> {
+                    // A restored preference can still carry the choice from before a system language change.
+                    requirePreference<ListPreference>("app_language").value =
+                        AppCompatDelegate.getApplicationLocales()[0]?.language.orEmpty()
+                }
+                else -> Unit
             }
         }
 
@@ -478,7 +482,7 @@ class AppSettingsActivity : BaseActivity() {
                 SettingsCategory.SYNC -> R.xml.settings_sync
                 SettingsCategory.NOTIFICATIONS -> R.xml.settings_notifications
                 SettingsCategory.APPEARANCE -> R.xml.settings_appearance
-                SettingsCategory.PRIVACY_SECURITY -> R.xml.settings_privacy_security
+                SettingsCategory.EXPERIMENTAL -> R.xml.settings_experimental
                 SettingsCategory.HELP -> R.xml.settings_help
                 SettingsCategory.ADVANCED -> R.xml.settings_advanced
                 SettingsCategory.HOME -> error("Home uses HomeFragment")
@@ -488,7 +492,7 @@ class AppSettingsActivity : BaseActivity() {
                 SettingsCategory.SYNC -> setupSync()
                 SettingsCategory.NOTIFICATIONS -> setupNotifications()
                 SettingsCategory.APPEARANCE -> setupAppearance()
-                SettingsCategory.PRIVACY_SECURITY -> setupPrivacySecurity()
+                SettingsCategory.EXPERIMENTAL -> setupExperimental()
                 SettingsCategory.HELP -> setupHelp()
                 SettingsCategory.ADVANCED -> setupAdvanced()
                 SettingsCategory.HOME -> Unit
@@ -518,7 +522,6 @@ class AppSettingsActivity : BaseActivity() {
 
         private fun setupAccount() {
             val account = exactSelectedAccount()
-            renderWebCalendarSettings()
             requirePreference<Preference>("account_identity").summary =
                 account?.name ?: getString(R.string.settings_account_not_available)
             requirePreference<Preference>("manage_account").apply {
@@ -545,6 +548,21 @@ class AppSettingsActivity : BaseActivity() {
                     true
                 }
             }
+            requirePreference<Preference>("password").apply {
+                isEnabled = exactSelectedAccount() != null
+                if (!isEnabled) setSummary(R.string.settings_sync_summary_not_available)
+                setOnPreferenceClickListener {
+                    val exact = exactSelectedAccount() ?: return@setOnPreferenceClickListener false
+                    startActivity(ChangeEncryptionPasswordActivity.newIntent(
+                        requireContext(), exact, host.selectedCreationId!!))
+                    true
+                }
+            }
+        }
+
+        private fun setupExperimental() {
+            val account = exactSelectedAccount()
+            renderWebCalendarSettings()
             requirePreference<SwitchPreferenceCompat>("notes_enabled").apply {
                 isEnabled = account != null
                 isChecked = account != null && AccountSettings.notesEnabled(AccountManager.get(requireContext()), account)
@@ -555,23 +573,6 @@ class AppSettingsActivity : BaseActivity() {
                     setNativeNotesEnabled(requireContext(), exact, creationId, value as Boolean)
                 }
             }
-            notesNetworkPreference("notes_automatic_network", account, { it.automatic },
-                { m, a, v -> AccountSettings.writeNotesAutomaticNetwork(m, a, v) },
-                { if (it == NotesNetworkPolicy.Allowed.WIFI_ONLY) R.string.settings_notes_automatic_network_wifi
-                  else R.string.settings_notes_automatic_network_any })
-            notesNetworkPreference("notes_sync_now_network", account, { it.syncNow },
-                { m, a, v -> AccountSettings.writeNotesSyncNowNetwork(m, a, v) },
-                { if (it == NotesNetworkPolicy.Allowed.WIFI_ONLY) R.string.settings_notes_sync_now_network_wifi
-                  else R.string.settings_notes_sync_now_network_any })
-            requirePreference<SwitchPreferenceCompat>("birthdays_enabled").apply {
-                // Disabled until the state check has answered; the change listener never flips the switch itself.
-                isEnabled = false
-                setOnPreferenceChangeListener { _, value ->
-                    runBirthdays(value as Boolean)
-                    false
-                }
-            }
-            if (account != null) runBirthdays(null)
             requirePreference<SwitchPreferenceCompat>("widgets_enabled").apply {
                 isEnabled = account != null
                 isChecked = account != null && AccountSettings.widgetsEnabled(AccountManager.get(requireContext()), account)
@@ -703,8 +704,7 @@ class AppSettingsActivity : BaseActivity() {
                     }
                 }
             }
-            val experimental = requirePreference<PreferenceCategory>("experimental")
-            for (preference in keptCalendarPreferences) experimental.removePreference(preference)
+            for (preference in keptCalendarPreferences) preferenceScreen.removePreference(preference)
             keptCalendarPreferences.clear()
             if (row == null) return
             for (profile in kept) {
@@ -719,9 +719,26 @@ class AppSettingsActivity : BaseActivity() {
                         true
                     }
                 }
-                experimental.addPreference(preference)
+                preferenceScreen.addPreference(preference)
                 keptCalendarPreferences += preference
             }
+        }
+
+        private fun bindNotesNetworkSettings() {
+            val account = exactSelectedAccount()
+            val enabled = account != null && AccountSettings.notesEnabled(AccountManager.get(requireContext()), account)
+            requirePreference<PreferenceCategory>("notes_network").apply {
+                isVisible = enabled
+                isEnabled = enabled
+            }
+            notesNetworkPreference("notes_automatic_network", account, { it.automatic },
+                { m, a, v -> AccountSettings.writeNotesAutomaticNetwork(m, a, v) },
+                { if (it == NotesNetworkPolicy.Allowed.WIFI_ONLY) R.string.settings_notes_automatic_network_wifi
+                  else R.string.settings_notes_automatic_network_any })
+            notesNetworkPreference("notes_sync_now_network", account, { it.syncNow },
+                { m, a, v -> AccountSettings.writeNotesSyncNowNetwork(m, a, v) },
+                { if (it == NotesNetworkPolicy.Allowed.WIFI_ONLY) R.string.settings_notes_sync_now_network_wifi
+                  else R.string.settings_notes_sync_now_network_any })
         }
 
         /** One of the two Notes network settings (design 3.6): never persisted by the preference, always written to the exact account. */
@@ -745,7 +762,9 @@ class AppSettingsActivity : BaseActivity() {
                 val exact = exactSelectedAccount() ?: return@setOnPreferenceChangeListener false
                 val chosen = NotesNetworkPolicy.Allowed.values().firstOrNull { it.name == value }
                     ?: return@setOnPreferenceChangeListener false
-                if (!write(AccountManager.get(requireContext().applicationContext), exact, chosen))
+                val manager = AccountManager.get(requireContext().applicationContext)
+                // Notes may have been turned off while this choice dialog was open.
+                if (!AccountSettings.notesEnabled(manager, exact) || !write(manager, exact, chosen))
                     return@setOnPreferenceChangeListener false
                 preference.setSummary(summaryOf(chosen))
                 true
@@ -831,6 +850,15 @@ class AppSettingsActivity : BaseActivity() {
                     }
                 }
             }
+            requirePreference<SwitchPreferenceCompat>("birthdays_enabled").apply {
+                // Disabled until the state check has answered; the change listener never flips the switch itself.
+                isEnabled = false
+                setOnPreferenceChangeListener { _, value ->
+                    runBirthdays(value as Boolean)
+                    false
+                }
+            }
+            runBirthdays(null)
             requirePreference<SwitchPreferenceCompat>("prefer_tasksorg").apply {
                 isChecked = appPreferences.preferTasksOrg
                 setOnPreferenceChangeListener { _, value ->
@@ -956,19 +984,6 @@ class AppSettingsActivity : BaseActivity() {
             AppCompatDelegate.MODE_NIGHT_YES -> R.string.settings_theme_dark
             else -> R.string.settings_theme_system
         })
-
-        private fun setupPrivacySecurity() {
-            requirePreference<Preference>("password").apply {
-                isEnabled = exactSelectedAccount() != null
-                if (!isEnabled) setSummary(R.string.settings_sync_summary_not_available)
-                setOnPreferenceClickListener {
-                    val exact = exactSelectedAccount() ?: return@setOnPreferenceClickListener false
-                    startActivity(ChangeEncryptionPasswordActivity.newIntent(
-                        requireContext(), exact, host.selectedCreationId!!))
-                    true
-                }
-            }
-        }
 
         private fun setupHelp() {
             requirePreference<Preference>("report_problem").setOnPreferenceClickListener {
