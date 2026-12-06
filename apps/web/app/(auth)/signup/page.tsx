@@ -197,8 +197,10 @@ function readPendingRetirements(): PendingRetirement[] {
     for (const key of keys) {
       let item: Partial<PendingRetirement> | null = null
       try { item = JSON.parse(localStorage.getItem(key) ?? 'null') } catch { item = null }
-      if (item && typeof item.email === 'string' && isUuid(item.requestId) && key === PENDING_RETIREMENT_PREFIX + item.requestId
-        && typeof item.expiresAt === 'number' && item.expiresAt > Date.now()) pending.push(item as PendingRetirement)
+      // A link lives 15 minutes, so a usable entry expires within that window.
+      if (item && typeof item.email === 'string' && item.email.includes('@') && isUuid(item.requestId)
+        && key === PENDING_RETIREMENT_PREFIX + item.requestId && typeof item.expiresAt === 'number' && Number.isFinite(item.expiresAt)
+        && item.expiresAt > Date.now() && item.expiresAt <= Date.now() + EMAIL_LINK_LIFETIME_MINUTES * 60_000) pending.push(item as PendingRetirement)
       else localStorage.removeItem(key)
     }
   } catch {
@@ -1968,15 +1970,20 @@ function SignupJourney({ initialPaymentRecovery = false }: { initialPaymentRecov
   }, [])
   const retireLink = useCallback((link: PendingRetirement) => {
     const attempt = (delay: number) => {
+      // An expired link has nothing left to retire.
+      if (Date.now() >= link.expiresAt) {
+        clearPendingRetirement(link.requestId)
+        return
+      }
       retireSignupEmailOwnership({ fetcher: fetch, billingApiUrl: BILLING_API_URL, email: link.email, requestId: link.requestId }).then(
         () => clearPendingRetirement(link.requestId),
         () => {
-          if (!mountedRef.current) return
           if (Date.now() + delay > link.expiresAt) {
-            // The link has expired on its own by the next attempt; nothing left to retire.
             clearPendingRetirement(link.requestId)
             return
           }
+          // A live entry stays stored for the next page load to finish.
+          if (!mountedRef.current) return
           window.setTimeout(() => attempt(Math.min(delay * 2, 60_000)), delay)
         })
     }

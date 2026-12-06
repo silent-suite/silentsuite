@@ -1984,11 +1984,14 @@ describe('email-link seven-day no-card continuation', () => {
       await waitFor(() => expect(Object.keys(localStorage).filter(key => key.startsWith('silentsuite-signup-link-retirement:'))).toEqual([]))
     })
 
-    it('keeps another tab\'s pending retirement when one is acknowledged, and drops expired ones unsent', async () => {
+    it('keeps another tab\'s pending retirement when one is acknowledged, and drops expired or malformed ones unsent', async () => {
       const other = '7823121e-8f4a-45ac-a217-82ba93209ca2'
       const expired = '2b1f0c9e-3d4a-4e5b-8c6d-7e8f9a0b1c2d'
       localStorage.setItem(`silentsuite-signup-link-retirement:${requestId}`, JSON.stringify({ email: 'a@example.test', requestId, expiresAt: Date.now() + 60_000 }))
       localStorage.setItem(`silentsuite-signup-link-retirement:${expired}`, JSON.stringify({ email: 'old@example.test', requestId: expired, expiresAt: Date.now() - 1 }))
+      const malformed = ['5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f', '6d7e8f9a-0b1c-4d2e-9f3a-4b5c6d7e8f9a']
+      localStorage.setItem(`silentsuite-signup-link-retirement:${malformed[0]}`, `{"email":"x@example.test","requestId":"${malformed[0]}","expiresAt":1e400}`)
+      localStorage.setItem(`silentsuite-signup-link-retirement:${malformed[1]}`, JSON.stringify({ email: '', requestId: malformed[1], expiresAt: Date.now() + 60_000 }))
       const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body))
         if (body.requestId === requestId) {
@@ -2002,7 +2005,11 @@ describe('email-link seven-day no-card continuation', () => {
       await waitFor(() => expect(localStorage.getItem(`silentsuite-signup-link-retirement:${requestId}`)).toBeNull())
       expect(localStorage.getItem(`silentsuite-signup-link-retirement:${other}`)).not.toBeNull()
       expect(localStorage.getItem(`silentsuite-signup-link-retirement:${expired}`)).toBeNull()
-      expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).requestId)).not.toContain(expired)
+      const retired = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).requestId)
+      for (const id of [expired, ...malformed]) {
+        expect(retired).not.toContain(id)
+        expect(localStorage.getItem(`silentsuite-signup-link-retirement:${id}`)).toBeNull()
+      }
     })
 
     it('waits as long as billing asks after a refused resend', async () => {
