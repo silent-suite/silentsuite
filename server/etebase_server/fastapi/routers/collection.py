@@ -710,6 +710,7 @@ def item_batch(
 
 
 @sync_to_async
+@django_db_cleanup_decorator
 def chunk_save(chunk_uid: str, collection: models.Collection, content_file: ContentFile):
     chunk_obj = models.CollectionItemChunk(uid=chunk_uid, collection=collection)
     chunk_obj.chunkFile.save("IGNORED", content_file)
