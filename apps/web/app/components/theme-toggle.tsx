@@ -3,14 +3,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTheme } from 'next-themes'
 import { Sun, Moon, Monitor, Check, SunMoon } from 'lucide-react'
+import { useTranslations } from 'next-intl'
 
 const options = [
-  { value: 'light', label: 'Light', icon: Sun },
-  { value: 'dark', label: 'Dark', icon: Moon },
-  { value: 'system', label: 'System', icon: Monitor },
+  { value: 'light', label: 'themeLight', icon: Sun },
+  { value: 'dark', label: 'themeDark', icon: Moon },
+  { value: 'system', label: 'themeSystem', icon: Monitor },
 ] as const
 
 export function ThemeToggle() {
+  const t = useTranslations('SharedChrome')
   const { theme, setTheme } = useTheme()
   const [open, setOpen] = useState(false)
   const [mounted, setMounted] = useState(false)
@@ -59,7 +61,7 @@ export function ThemeToggle() {
 
   if (!mounted) {
     return (
-      <button className="rounded-md p-2" aria-label="Toggle theme">
+      <button className="rounded-md p-2" aria-label={t('toggleTheme')}>
         <SunMoon className="h-5 w-5 text-[rgb(var(--muted))]" />
       </button>
     )
@@ -70,7 +72,7 @@ export function ThemeToggle() {
       <button
         onClick={() => setOpen(!open)}
         className="rounded-md p-2 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center hover:bg-[rgb(var(--surface))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 transition-colors"
-        aria-label="Toggle theme"
+        aria-label={t('toggleTheme')}
         aria-haspopup="true"
         aria-expanded={open}
       >
@@ -81,7 +83,7 @@ export function ThemeToggle() {
         <div
           className="absolute right-0 top-full z-[100] mt-1 w-36 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] py-1 shadow-lg"
           role="menu"
-          aria-label="Theme options"
+          aria-label={t('themeOptions')}
           onKeyDown={handleMenuKeyDown}
         >
           {options.map(({ value, label, icon: Icon }, i) => (
@@ -97,7 +99,7 @@ export function ThemeToggle() {
               className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none transition-colors"
             >
               <Icon className="h-4 w-4" />
-              <span className="flex-1 text-left">{label}</span>
+              <span className="flex-1 text-left">{t(label)}</span>
               {theme === value && (
                 <Check className="h-4 w-4 text-[rgb(var(--primary-text))]" />
               )}

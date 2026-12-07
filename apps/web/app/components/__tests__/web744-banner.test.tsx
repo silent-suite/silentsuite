@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { act, fireEvent, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
+import { NextIntlClientProvider } from 'next-intl'
+import messages from '../../../messages/en.json'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
@@ -98,7 +100,11 @@ function renderBanner() {
   const container = document.body.appendChild(document.createElement('div'))
   const root = harness.createRoot(container)
   act(() => {
-    root.render(<PendingSyncBanner />)
+    root.render(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <PendingSyncBanner />
+      </NextIntlClientProvider>,
+    )
   })
   const view = {
     unmount: () => {

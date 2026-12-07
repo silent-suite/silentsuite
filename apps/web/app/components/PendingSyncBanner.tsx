@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useState, useEffect } from 'react'
+import { useTranslations } from 'next-intl'
 import { AlertTriangle, CloudOff, RefreshCw, Trash2 } from 'lucide-react'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import {
@@ -28,16 +29,15 @@ type HeldReason = NonNullable<QueueEntry['held']>
 /** #744 §12: each text states only the present fact about the kept record. */
 const HELD_TEXT: Record<HeldReason, string> = {
   // A send that kept failing may or may not have reached the server.
-  'retry-exhausted': "The server didn't confirm this change. Kept on this device.",
-  'target-missing': "Not saved to the server: this item was deleted or isn't available to this account. Your edit is kept on this device.",
-  unreadable: "Can't be read on this device right now; it may not have been saved.",
+  'retry-exhausted': 'heldRetryExhausted',
+  'target-missing': 'heldTargetMissing',
+  unreadable: 'heldUnreadable',
   // Also refused note text kept on this device (#1113 D1), which was not an offline edit.
-  'base-changed': "Not saved to the server: this item changed somewhere else after your edit, so it wasn't saved over it. Your edit is kept on this device.",
+  'base-changed': 'heldBaseChanged',
 }
 
 /** The label of a row whose item no current store names; nothing is read from the kept record. */
-const FALLBACK_LABEL: Partial<Record<QueueEntry['collectionType'], string>> = { notes: 'Note', contacts: 'Contact' }
-const LEGACY_TEXT = "Can't be verified, won't be sent automatically; changes paused."
+const FALLBACK_LABEL: Partial<Record<QueueEntry['collectionType'], string>> = { notes: 'fallbackNote', contacts: 'fallbackContact' }
 
 /** A held sealed record or a legacy entry, as last read from the queue. No body is ever read. */
 interface QueueNotice {
@@ -50,6 +50,7 @@ interface QueueNotice {
 }
 
 export function PendingSyncBanner() {
+  const t = useTranslations('SharedSync')
   const pendingCount = useSyncStore((s) => s.pendingQueueCount)
   const failedCount = useSyncStore((s) => s.failedQueueCount)
   const isOnline = useSyncStore((s) => s.isOnline)
@@ -137,7 +138,8 @@ export function PendingSyncBanner() {
     let title: string | undefined
     if (notice.collectionType === 'notes') title = notes.find((note) => note.id === notice.itemUid)?.title
     if (notice.collectionType === 'contacts') title = contacts.find((contact) => contact.id === notice.itemUid)?.displayName
-    return title || FALLBACK_LABEL[notice.collectionType]
+    const fallback = FALLBACK_LABEL[notice.collectionType]
+    return title || (fallback && t(fallback))
   }
 
   /** Asserts the captured account, runs one queue action, then always reads the list again. */
@@ -207,13 +209,13 @@ export function PendingSyncBanner() {
         <span className="flex-1">
           {pendingCount > 0 && (
             <span>
-              {pendingCount} change{pendingCount !== 1 ? 's' : ''} waiting to sync
+              {t('pendingChanges', { count: pendingCount })}
             </span>
           )}
           {pendingCount > 0 && failedCount > 0 && <span className="mx-1">&middot;</span>}
           {failedCount > 0 && (
             <span className="text-red-700 dark:text-red-400">
-              {failedCount} failed
+              {t('failedChanges', { count: failedCount })}
             </span>
           )}
         </span>
@@ -225,14 +227,14 @@ export function PendingSyncBanner() {
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
             >
               <RefreshCw className="h-3 w-3" />
-              Retry
+              {t('retry')}
             </button>
             <button
               onClick={handleDiscardFailed}
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-800 transition-colors hover:bg-red-500/20 dark:text-red-400"
             >
               <Trash2 className="h-3 w-3" />
-              Discard
+              {t('discard')}
             </button>
           </div>
         )}
@@ -252,7 +254,7 @@ export function PendingSyncBanner() {
               {/* translate="no": a browser's page translation would send the note title to its service. */}
               {title && <span className="font-medium" translate="no">{title}</span>}
               {title && <span className="mx-1">&middot;</span>}
-              <span>{notice.legacy ? LEGACY_TEXT : HELD_TEXT[notice.held!]}</span>
+              <span>{notice.legacy ? t('legacyPaused') : t(HELD_TEXT[notice.held!])}</span>
             </span>
             <div className="flex items-center gap-1">
               {notice.legacy ? (
@@ -260,7 +262,7 @@ export function PendingSyncBanner() {
                   onClick={() => void handleDismissLegacy(renderGuard, notice)}
                   className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
                 >
-                  Dismiss
+                  {t('dismiss')}
                 </button>
               ) : (
                 <>
@@ -269,14 +271,14 @@ export function PendingSyncBanner() {
                     className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
                   >
                     <RefreshCw className="h-3 w-3" />
-                    Retry
+                    {t('retry')}
                   </button>
                   <button
                     onClick={() => void handleDiscardHeld(renderGuard, notice)}
                     className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-800 transition-colors hover:bg-red-500/20 dark:text-red-400"
                   >
                     <Trash2 className="h-3 w-3" />
-                    Discard
+                    {t('discard')}
                   </button>
                 </>
               )}
@@ -289,7 +291,7 @@ export function PendingSyncBanner() {
       {hasStaleEntries && (
         <div className="flex items-center gap-2 rounded-lg border border-orange-500/30 bg-orange-500/10 px-3 py-2 text-sm text-orange-800 dark:text-orange-200">
           <AlertTriangle className="h-4 w-4 shrink-0 text-orange-600 dark:text-orange-400" />
-          <span>Some changes have been pending for over 24 hours. Please check your internet connection.</span>
+          <span>{t('staleQueue')}</span>
         </div>
       )}
 
@@ -297,7 +299,7 @@ export function PendingSyncBanner() {
       {isQueueNearLimit && (
         <div className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-800 dark:text-red-200">
           <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
-          <span>Offline queue is full ({MAX_QUEUE_SIZE} changes). Connect to the internet to sync your changes.</span>
+          <span>{t('queueFull', { count: MAX_QUEUE_SIZE })}</span>
         </div>
       )}
     </div>

@@ -416,6 +416,22 @@ export async function requestSignupEmailOwnership(params: { fetcher: BillingV2Fe
   }
 }
 
+/**
+ * Back on the waiting screen retires the link that was just sent. Without it a
+ * link the user abandoned could still be completed in another browser by
+ * typing the address. Billing answers 202 whether or not a link matched.
+ */
+export async function retireSignupEmailOwnership(params: { fetcher: BillingV2Fetch; billingApiUrl: string; email: string; requestId: string }) {
+  const response = await params.fetcher(api(params.billingApiUrl, '/auth/signup-email-verifications/v2/retire'), {
+    ...jsonInit('POST', { contractVersion: 2, email: params.email, requestId: params.requestId }),
+    redirect: 'error',
+  })
+  if (response.status !== 202) {
+    await jsonOrThrow(response)
+    throw new Error('Billing did not acknowledge the link retirement')
+  }
+}
+
 export async function consumeSignupEmailOwnership(params: { fetcher: BillingV2Fetch; billingApiUrl: string; email: string; token: string }): Promise<EmailOwnership> {
   const { fetcher } = params
   const body = await jsonOrThrow(await fetcher(api(params.billingApiUrl, '/auth/signup-email-verifications/v2/consume'), jsonInit('POST', { contractVersion: 2, email: params.email, token: params.token })))
