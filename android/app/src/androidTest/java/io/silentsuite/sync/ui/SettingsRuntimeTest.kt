@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Resources
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
@@ -105,14 +106,44 @@ class SettingsRuntimeTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val intent = AppSettingsActivity.newIntent(context, SettingsCategory.APPEARANCE)
-        fun picker(activity: AppSettingsActivity): ListPreference {
+        fun picker(activity: AppSettingsActivity): ListPreference? {
             activity.supportFragmentManager.executePendingTransactions()
             val fragment = activity.supportFragmentManager.findFragmentById(android.R.id.content)
-                as AppSettingsActivity.CategoryFragment
-            return requireNotNull(fragment.findPreference<ListPreference>("app_language"))
+                as? AppSettingsActivity.CategoryFragment
+            return fragment?.findPreference<ListPreference>("app_language")
+        }
+        data class PickerState(val tags: String, val value: String?, val summary: String, val language: String)
+        fun readState(activity: AppSettingsActivity, row: ListPreference) = PickerState(
+            AppCompatDelegate.getApplicationLocales().toLanguageTags(),
+            row.value,
+            row.summary.toString(),
+            activity.resources.configuration.locales[0].language
+        )
+        fun awaitState(expected: (AppSettingsActivity) -> PickerState) {
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            while (true) {
+                var want: PickerState? = null
+                var actual: PickerState? = null
+                // There may be no resumed Settings activity between the old and new configurations.
+                instrumentation.runOnMainSync {
+                    val activity = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<AppSettingsActivity>().singleOrNull() ?: return@runOnMainSync
+                    want = expected(activity)
+                    picker(activity)?.let { actual = readState(activity, it) }
+                }
+                if (actual != null && actual == want) return
+                if (SystemClock.uptimeMillis() >= deadline) {
+                    assertNotNull("Timed out waiting for the language picker on a resumed Settings screen", actual)
+                    assertEquals("Language picker after locale change", want, actual)
+                }
+                SystemClock.sleep(50)
+            }
         }
         ActivityScenario.launch<AppSettingsActivity>(intent).use { scenario ->
             val original = AppCompatDelegate.getApplicationLocales()
+            lateinit var originalState: PickerState
+            scenario.onActivity { activity -> originalState = readState(activity, requireNotNull(picker(activity))) }
+            val systemLanguage = Resources.getSystem().configuration.locales[0].language
             try {
                 for (tag in listOf("de", "en", "")) {
                     var label = ""
@@ -122,22 +153,17 @@ class SettingsRuntimeTest {
                             "en" -> "English"
                             else -> activity.getString(R.string.settings_theme_system)
                         }
-                        picker(activity).performClick()
+                        requireNotNull(picker(activity)).performClick()
                     }
                     onView(withText(label)).inRoot(isDialog()).perform(click())
-                    instrumentation.waitForIdleSync()
-                    scenario.onActivity { activity ->
-                        val row = picker(activity)
-                        assertEquals(tag, AppCompatDelegate.getApplicationLocales().toLanguageTags())
-                        assertEquals(tag, row.value)
-                        assertEquals(if (tag.isEmpty()) activity.getString(R.string.settings_theme_system) else label,
-                            row.summary.toString())
-                        if (tag.isNotEmpty()) assertEquals(tag, activity.resources.configuration.locales[0].language)
+                    awaitState { activity ->
+                        val summary = if (tag.isEmpty()) activity.getString(R.string.settings_theme_system) else label
+                        PickerState(tag, tag, summary, tag.ifEmpty { systemLanguage })
                     }
                 }
             } finally {
                 instrumentation.runOnMainSync { AppCompatDelegate.setApplicationLocales(original) }
-                instrumentation.waitForIdleSync()
+                awaitState { originalState }
             }
         }
     }
