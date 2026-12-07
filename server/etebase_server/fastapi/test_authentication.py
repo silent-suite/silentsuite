@@ -19,6 +19,7 @@ from unittest.mock import patch
 import nacl.signing
 import pytest
 from django.core.exceptions import PermissionDenied
+from django.db import connection, transaction
 from django.test.utils import override_settings
 from fastapi.testclient import TestClient
 
@@ -33,12 +34,40 @@ from etebase_server.fastapi.conftest import (
     msgpack_post,
     perform_login,
 )
+from etebase_server.fastapi.db_hack import django_db_cleanup_decorator
 from etebase_server.fastapi.utils import msgpack_encode
 from etebase_server.myauth.models import get_typed_user_model
 
 
 @pytest.mark.django_db(transaction=True)
 class TestLoginChallenge:
+    @pytest.mark.postgres_only
+    @pytest.mark.parametrize("existing", [True, False], ids=["success", "missing-user"])
+    def test_releases_worker_connection(self, auth_client, user_factory, worker_db_handles, existing):
+        username = "test_user_connection"
+        if existing:
+            user_factory(username=username)
+
+        response, _ = login_challenge(auth_client, username)
+
+        assert response.status_code == (200 if existing else 401)
+        assert worker_db_handles
+        assert all(handle.closed for handle in worker_db_handles)
+
+    @pytest.mark.postgres_only
+    def test_preserves_caller_transaction(self, user_factory):
+        user = user_factory(username="test_user_connection")
+        lookup = django_db_cleanup_decorator(type(user).objects.get)
+
+        with transaction.atomic():
+            handle = connection.connection
+            assert lookup(pk=user.pk).pk == user.pk
+            with pytest.raises(type(user).DoesNotExist):
+                lookup(pk=-1)
+            assert connection.connection is handle
+            assert not handle.closed
+            assert lookup(pk=user.pk).pk == user.pk
+
     def test_returns_salt_and_challenge_for_existing_user(
         self, auth_client, user_factory, user_salt
     ):

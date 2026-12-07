@@ -41,4 +41,18 @@ describe('etebase SDK patch packaging contract', () => {
       expect(source, build).toContain('"changeLoginEmail"');
     }
   });
+
+  // etebase-js #51: the stock setContent wrote a wrong chunk-index header for content with
+  // repeated chunks, and every later read of that revision failed or returned wrong text.
+  it('patches every shipped SDK build with the chunk-index remap and its read check', () => {
+    const sdkRoot = resolve(dirname(createRequire(import.meta.url).resolve('etebase')), '../..');
+    for (const build of ['dist/lib/EncryptedModels.js', 'dist/lib-cjs/EncryptedModels.js', 'dist/umd/Etebase.js']) {
+      const source = readFileSync(resolve(sdkRoot, build), 'utf8');
+      // The header holds the remapped indices (the UMD build minifies msgpackEncode).
+      expect(source.match(/\(\[keptIndices\]\)/g)?.length, build).toBe(1);
+      expect(source.match(/throw new [\w.]+\("Invalid chunk index"\)/g)?.length, build).toBe(1);
+      // The stock duplicate filter, which wrote a dropped chunk's entry into another slot, is gone.
+      expect(source, build).not.toMatch(/indices\[i\] = previousIndex|\(e\[g\]=r,!1\)/);
+    }
+  });
 });

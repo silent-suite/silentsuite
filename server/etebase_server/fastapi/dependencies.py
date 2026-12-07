@@ -39,7 +39,7 @@ def __renew_token(auth_token: AuthToken):
             auth_token.expiry = new_expiry
 
 
-def __get_authenticated_user(api_token: str):
+def authenticate_token(api_token: str):
     parts = api_token.split()
     if len(parts) != 2:
         raise AuthenticationFailed(detail="Malformed Authorization header.")
@@ -70,17 +70,16 @@ def __get_authenticated_user(api_token: str):
 
 @django_db_cleanup_decorator
 def get_auth_data(api_token: str = Depends(token_scheme)) -> AuthData:
-    user, token = __get_authenticated_user(api_token)
+    user, token = authenticate_token(api_token)
     return AuthData(user, token)
 
 
 @django_db_cleanup_decorator
 def get_authenticated_user(api_token: str = Depends(token_scheme)) -> UserType:
-    user, _ = __get_authenticated_user(api_token)
+    user, _ = authenticate_token(api_token)
     return user
 
 
-@django_db_cleanup_decorator
 def get_collection_queryset(user: UserType = Depends(get_authenticated_user)) -> QuerySet:
     default_queryset: QuerySet = models.Collection.objects.all()
     return default_queryset.filter(members__user=user)
@@ -124,6 +123,5 @@ def build_item_queryset(collection: models.Collection) -> QuerySet:
     )
 
 
-@django_db_cleanup_decorator
 def get_item_queryset(collection: models.Collection = Depends(get_collection)) -> QuerySet:
     return build_item_queryset(collection)
