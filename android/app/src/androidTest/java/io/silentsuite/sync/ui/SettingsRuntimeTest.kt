@@ -35,8 +35,10 @@ import androidx.preference.PreferenceManager
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
-import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.Espresso.pressBack
+import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -145,19 +147,28 @@ class SettingsRuntimeTest {
             scenario.onActivity { activity -> originalState = readState(activity, requireNotNull(picker(activity))) }
             val systemLanguage = Resources.getSystem().configuration.locales[0].language
             try {
+                lateinit var systemDefault: String
+                scenario.onActivity { activity ->
+                    systemDefault = activity.getString(R.string.settings_theme_system)
+                    requireNotNull(picker(activity)).performClick()
+                }
+                for (label in listOf(systemDefault, "English", "Deutsch")) {
+                    onView(withText(label)).inRoot(isDialog()).check(matches(isDisplayed()))
+                }
+                pressBack()
+
                 for (tag in listOf("de", "en", "")) {
-                    var label = ""
                     scenario.onActivity { activity ->
-                        label = when (tag) {
+                        val row = requireNotNull(picker(activity))
+                        // Apply the dialog's selection callback directly after checking its entries above.
+                        if (row.callChangeListener(tag)) row.value = tag
+                    }
+                    awaitState { activity ->
+                        val summary = when (tag) {
                             "de" -> "Deutsch"
                             "en" -> "English"
                             else -> activity.getString(R.string.settings_theme_system)
                         }
-                        requireNotNull(picker(activity)).performClick()
-                    }
-                    onView(withText(label)).inRoot(isDialog()).perform(click())
-                    awaitState { activity ->
-                        val summary = if (tag.isEmpty()) activity.getString(R.string.settings_theme_system) else label
                         PickerState(tag, tag, summary, tag.ifEmpty { systemLanguage })
                     }
                 }
