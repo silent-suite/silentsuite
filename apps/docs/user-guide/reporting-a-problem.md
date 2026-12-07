@@ -12,7 +12,7 @@ You can report a problem or ask for a feature from inside SilentSuite. Nothing i
 
 - **Problem** or **Feature request**.
 - A **summary** (up to 120 characters) and a **description** (up to 4000 characters).
-- A **reply email**, if you want an answer. Leave it empty otherwise. Enter one address only.
+- A **reply email**. It's optional, but I recommend it. Any address works, even an alias. Enter one address only.
 
 ## Include diagnostic info
 
