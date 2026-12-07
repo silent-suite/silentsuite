@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import { useShallow } from 'zustand/react/shallow'
 import { ChevronLeft, ChevronRight, Plus, Folder, PanelRightOpen, Search as SearchIcon } from 'lucide-react'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
@@ -29,7 +29,7 @@ import { showErrorToast, showSuccessToast } from '@/app/stores/use-toast-store'
 import { PlanningPanel } from './components/PlanningPanel'
 import { RightSidebarPortal } from '@/app/components/right-sidebar'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
-import { planTask, plannableCalendars, TASK_DRAG_TYPE } from './lib/plan-task'
+import { planTask, planTaskMessage, plannableCalendars, TASK_DRAG_TYPE } from './lib/plan-task'
 import { floatingToDisplay } from './lib/calendar-grid-events'
 import { toSearchResults } from './lib/search-results'
 
@@ -59,11 +59,12 @@ function formatSearchResultDate(
   timeFormat: string,
   timeZone: string,
   allDay: boolean,
+  locale: string,
 ): string {
   const dateLabel = formatDate(date, dateFormat, { dateStyle: 'medium' })
   if (allDay) return dateLabel
 
-  const timeLabel = date.toLocaleTimeString('en-US', {
+  const timeLabel = date.toLocaleTimeString(locale, {
     hour: 'numeric',
     minute: '2-digit',
     hour12: timeFormat !== '24h',
@@ -162,6 +163,8 @@ interface CreateDialogState {
 function CalendarPageBody() {
   const t = useTranslations('Collections')
   const calendarText = useTranslations('CalendarWorkspace')
+  const planningText = useTranslations('CalendarViewsPlanning')
+  const locale = useLocale()
   const canWrite = useAuthStore((s) => s.canWrite())
   const nativeEvents = useCalendarStore((s) => s.events)
   const connected = useConnectedCalendars()
@@ -226,8 +229,9 @@ function CalendarPageBody() {
       const result = await planTask(taskId, start, effectivePlanCalendarId, planningDisposition, planningDuration)
       // Results name the task: never show them after a sign-out or account switch.
       if (!isCurrentAccountEpoch(epoch)) return
-      if (result.kind === 'done') showSuccessToast(result.message)
-      else showErrorToast(result.message)
+      const message = planTaskMessage(result, planningText)
+      if (result.kind === 'done') showSuccessToast(message)
+      else showErrorToast(message)
     } finally {
       setPendingTaskIds((ids) => {
         const next = new Set(ids)
@@ -235,7 +239,7 @@ function CalendarPageBody() {
         return next
       })
     }
-  }, [effectivePlanCalendarId, planningDisposition, planningDuration])
+  }, [effectivePlanCalendarId, planningDisposition, planningDuration, planningText])
 
   const handleTaskDrop = useCallback((start: Date, dataTransfer: DataTransfer) => {
     const taskId = dataTransfer.getData(TASK_DRAG_TYPE)
@@ -406,7 +410,7 @@ function CalendarPageBody() {
               <span className="text-sm font-medium text-[rgb(var(--foreground))] truncate">{e.title || calendarText('untitled')}</span>
             </div>
             <div className="ml-4 text-xs text-[rgb(var(--muted))] truncate">
-              {calendarName ? `${calendarName} · ` : ''}{formatSearchResultDate(e.floating && !e.allDay ? floatingToDisplay(startDate, userTz) : startDate, dateFormat, timeFormat, userTz, e.allDay)}
+              {calendarName ? `${calendarName} · ` : ''}{formatSearchResultDate(e.floating && !e.allDay ? floatingToDisplay(startDate, userTz) : startDate, dateFormat, timeFormat, userTz, e.allDay, locale)}
             </div>
           </button>
         )
@@ -629,12 +633,12 @@ function CalendarPageBody() {
                       type="button"
                       onClick={() => setPlanningOpen(true)}
                       aria-expanded={false}
-                      aria-label="Show tasks sidebar"
-                      title="Show tasks"
+                      aria-label={calendarText('showTasksSidebar')}
+                      title={calendarText('showTasks')}
                       className="no-min-size flex flex-col items-center gap-2 rounded-md px-2 py-2 text-[rgb(var(--muted))] transition-colors hover:bg-[rgb(var(--background))] hover:text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                     >
                       <PanelRightOpen className="h-5 w-5" aria-hidden="true" />
-                      <span className="text-xs font-medium [writing-mode:vertical-rl]">Tasks</span>
+                      <span className="text-xs font-medium [writing-mode:vertical-rl]">{calendarText('tasks')}</span>
                     </button>
                   </div>
                 )}

@@ -52,7 +52,7 @@ function task(overrides: Partial<Task>): Task {
 
 beforeEach(() => {
   grid.props = undefined
-  plan.planTask.mockReset().mockResolvedValue({ kind: 'done', message: 'Added' })
+  plan.planTask.mockReset().mockResolvedValue({ kind: 'done', code: 'added', title: 'Open task', disposition: 'complete', taskChangeQueued: false })
   localStorage.clear()
   useToastStore.setState({ toasts: [] })
   usePreferencesSyncStore.setState({ status: 'ready' })
@@ -116,7 +116,7 @@ describe('Planning view', () => {
     const drop = (id: string) => act(() => grid.props!.onExternalDrop!(new Date('2026-11-16T09:30:00Z'), { getData: () => id } as unknown as DataTransfer))
 
     drop('open')
-    await waitFor(() => expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Added', variant: 'success' })]))
+    await waitFor(() => expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Added “Open task” to the calendar. The task is marked completed.', variant: 'success' })]))
 
     useToastStore.setState({ toasts: [] })
     let finish!: (value: unknown) => void
@@ -124,7 +124,7 @@ describe('Planning view', () => {
     drop('open')
     await waitFor(() => expect(plan.planTask).toHaveBeenCalledTimes(2))
     bumpAccountEpoch()
-    await act(async () => { finish({ kind: 'done', message: 'Added Open task' }) })
+    await act(async () => { finish({ kind: 'done', code: 'addedOffline', title: 'Open task' }) })
     expect(useToastStore.getState().toasts).toEqual([])
   })
 

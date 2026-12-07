@@ -73,7 +73,8 @@ function tooManyCancels(body: unknown, retryAfter: string) {
 }
 vi.mock('@/app/stores/use-etebase-store', () => ({ normalizeServerUrl: (value: string) => value }))
 vi.mock('@/app/lib/config', () => ({ BILLING_API_URL: 'https://billing.test' }))
-vi.mock('@/app/lib/self-hosted', () => ({ isSelfHosted: false, isCustomServer: (url?: string) => url === 'https://sync.example.test' }))
+const selfHosted = vi.hoisted(() => ({ value: false }))
+vi.mock('@/app/lib/self-hosted', () => ({ get isSelfHosted() { return selfHosted.value }, isCustomServer: (url?: string) => url === 'https://sync.example.test' }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/app/components/stripe-payment-form', () => ({ default: ({ submitLabel, mode, onSuccess }: { submitLabel: string; mode: string; onSuccess: () => void }) => <button data-testid="card-submit" data-mode={mode} onClick={onSuccess}>{submitLabel}</button> }))
 const trackInPageCheckoutReturned = vi.hoisted(() => vi.fn())
@@ -90,6 +91,7 @@ describe('email-link seven-day no-card continuation', () => {
     sessionStorage.clear()
     localStorage.clear()
     storeState.pendingSignup = { paymentSessionRequestKey: requestId }
+    selfHosted.value = false
     window.history.replaceState({}, '', '/signup')
   })
 
@@ -142,7 +144,7 @@ describe('email-link seven-day no-card continuation', () => {
       ? Response.json({}, { status: 400 }) : new Response('{}', { status: 202 })))
     window.history.replaceState({}, '', `/signup?token=expired-token&request_id=${requestId}`)
     render(<SignupPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Request a new verification email' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Send a new link to/ }))
     await screen.findByText(/Check your email and open/)
     const send = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/auth/signup-email-verifications/v2'))!
     expect(JSON.parse(String(send[1]?.body))).toEqual({ contractVersion: 2, email: 'buyer@example.test', requestId })
@@ -191,7 +193,7 @@ describe('email-link seven-day no-card continuation', () => {
     const next = screen.getByRole('button', { name: /^continue$/i })
     await waitFor(() => expect(next).toBeEnabled())
     fireEvent.click(next)
-    const message = await screen.findByText('Check your email and open the verification link in this browser. Then choose your password.')
+    const message = await screen.findByText('Check your email and open the link within 15 minutes. Then choose your password.')
     const panel = screen.getByRole('region', { name: 'Email verification' })
     expect(panel).toContainElement(message)
     expect(panel).toContainElement(screen.getByRole('button', { name: /^back$/i }))
@@ -275,9 +277,11 @@ describe('email-link seven-day no-card continuation', () => {
     expect(screen.queryByRole('checkbox', { name: /cannot recover my password/i })).not.toBeInTheDocument()
   })
 
-  it('ignores a delayed email response after Back and rejects the retired link', async () => {
+  it('ignores a delayed email response after Back and retires the link at Billing', async () => {
     let deliver!: (response: Response) => void
-    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { deliver = resolve })))
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).endsWith('/retire')
+      ? Promise.resolve(new Response('{"contractVersion":2}', { status: 202 }))
+      : new Promise<Response>((resolve) => { deliver = resolve })))
     render(<SignupPage />)
     fireEvent.change(screen.getByLabelText(/^email$/i), { target: { value: 'late@example.test' } })
     const next = screen.getByRole('button', { name: /^continue$/i })
@@ -287,14 +291,22 @@ describe('email-link seven-day no-card continuation', () => {
     const context = JSON.parse(localStorage.getItem('silentsuite-signup-email-proof')!)
     const retiredRequest = Object.keys(context)[0]
     fireEvent.click(screen.getByRole('button', { name: /^back$/i }))
+    // Retirement waits for the in-flight request, so it cannot overtake the issue.
+    const retireUrl = 'https://billing.test/auth/signup-email-verifications/v2/retire'
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input) === retireUrl)).toBe(false)
     await act(async () => deliver(new Response('{}', { status: 202 })))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(retireUrl, expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ contractVersion: 2, email: 'late@example.test', requestId: retiredRequest }),
+    })))
     expect(screen.getByLabelText(/^email$/i)).toBeInTheDocument()
     expect(screen.queryByText(/Check your email and open/)).not.toBeInTheDocument()
     cleanup()
+    // This browser no longer knows the signup, so the link asks for the address
+    // and spends nothing on load; Billing has retired it.
     window.history.replaceState({}, '', `/signup?token=old-token&request_id=${retiredRequest}`)
     vi.stubGlobal('fetch', vi.fn())
     render(<SignupPage />)
-    expect(await screen.findByRole('alert')).toHaveTextContent('could not be matched')
+    expect(await screen.findByRole('heading', { name: 'Confirm your email address' })).toBeInTheDocument()
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -396,23 +408,25 @@ describe('email-link seven-day no-card continuation', () => {
     let replacement = ''
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith('/consume')) return new Response('{}', { status: 400 })
+      if (String(input).endsWith('/retire')) return new Response('{"contractVersion":2}', { status: 202 })
       replacement = JSON.parse(String(init?.body)).requestId
       if (mode === 'inflight') return new Promise<Response>((resolve) => { deliver = resolve })
       return new Response('{}', { status: 202 })
     }))
     window.history.replaceState({}, '', `/signup?token=old&request_id=${requestId}`)
     render(<SignupPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Request a new verification email' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Send a new link to/ }))
     if (mode === 'acknowledged') await screen.findByText(/Check your email and open/)
     fireEvent.click(screen.getByRole('button', { name: /^back$/i }))
     if (mode === 'inflight') await act(async () => deliver(new Response('{}', { status: 202 })))
     expect(screen.getByLabelText(/^email$/i)).toBeVisible()
     expect(localStorage.getItem('silentsuite-signup-email-proof') ?? '').not.toContain(replacement)
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/retire'))).toBe(true))
     cleanup()
     window.history.replaceState({}, '', `/signup?token=abandoned&request_id=${replacement}`)
     vi.stubGlobal('fetch', vi.fn())
     render(<SignupPage />)
-    expect(await screen.findByRole('alert')).toHaveTextContent('could not be matched')
+    expect(await screen.findByRole('heading', { name: 'Confirm your email address' })).toBeInTheDocument()
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -1439,7 +1453,7 @@ describe('email-link seven-day no-card continuation', () => {
     }))
     window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
     render(<StrictMode><SignupPage /></StrictMode>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Request a new verification email' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Send a new link to/ }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Check your email'))
     expect(consumptions).toBe(1)
     expect(requests).toHaveLength(1)
@@ -1492,7 +1506,7 @@ describe('email-link seven-day no-card continuation', () => {
     }))
     window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
     render(<SignupPage />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Request a new verification email' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Send a new link to/ }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Check your inbox'))
     expect(nextId).not.toBe(requestId)
     expect(localStorage.getItem('silentsuite-signup-email-proof')).toContain(nextId)
@@ -1596,7 +1610,7 @@ describe('email-link seven-day no-card continuation', () => {
 
     render(<SignupPage />)
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/verification link/i)
+    expect(await screen.findByRole('alert')).toHaveTextContent("This link can't be used.")
     expect(fetch).not.toHaveBeenCalled()
     expect(Object.keys(JSON.parse(localStorage.getItem('silentsuite-signup-email-proof') ?? '{}'))).toEqual(expect.arrayContaining([requestId, otherRequestId]))
   })
@@ -1612,7 +1626,7 @@ describe('email-link seven-day no-card continuation', () => {
 
     render(<SignupPage />)
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/verification link/i)
+    expect(await screen.findByRole('heading', { name: 'Confirm your email address' })).toBeInTheDocument()
     expect(fetch).not.toHaveBeenCalled()
     const remainingContexts = JSON.parse(localStorage.getItem('silentsuite-signup-email-proof') ?? '{}')
     expect(remainingContexts).not.toHaveProperty(requestId)
@@ -1628,8 +1642,8 @@ describe('email-link seven-day no-card continuation', () => {
     render(<SignupPage />)
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent(/verification link/i)
-    expect(alert).toHaveTextContent(/request a new/i)
+    expect(alert).toHaveTextContent("This link can't be used.")
+    expect(alert).toHaveTextContent(/get a new link/i)
     // No email is known here, so the token must not be spent guessing one.
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/consume'))).toBe(false)
     // The account form stays available as the recovery path.
@@ -1893,7 +1907,9 @@ describe('email-link seven-day no-card continuation', () => {
         await submitEmail(fetchMock)
         const panel = screen.getByRole('region', { name: 'Email verification' })
         expect(panel).toHaveTextContent('We sent a link to first@example.test.')
-        expect(panel).toHaveTextContent('Not there? Check your spam folder. The link expires in 15 minutes.')
+        expect(panel).toHaveTextContent('Check your email and open the link within 15 minutes. Then choose your password.')
+        expect(panel).toHaveTextContent("If you open it on another device, you'll finish signing up there and can log in here afterwards.")
+        expect(panel).toHaveTextContent('Not there? Check your spam folder.')
         const resend = screen.getByRole('button', { name: 'Resend email in 3:00' })
         expect(resend).toBeDisabled()
         fireEvent.click(resend)
@@ -1911,6 +1927,105 @@ describe('email-link seven-day no-card continuation', () => {
         expect(screen.getByRole('region', { name: 'Email verification' })).toHaveTextContent('We sent a link to first@example.test.')
         // The replacement link supersedes the first one in this browser.
         expect(Object.keys(JSON.parse(localStorage.getItem('silentsuite-signup-email-proof')!))).toEqual([second.requestId])
+      } finally {
+        now.mockRestore()
+      }
+    })
+
+    it('retires the delivered link and the refused replacement on Back, retrying a failed retirement', async () => {
+      let sends = 0
+      let retireFailures = 1
+      const retireUrl = 'https://billing.test/auth/signup-email-verifications/v2/retire'
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === retireUrl) {
+          if (retireFailures-- > 0) throw new TypeError('offline')
+          return new Response('{"contractVersion":2}', { status: 202 })
+        }
+        sends += 1
+        return sends === 1
+          ? new Response('{}', { status: 202 })
+          : new Response(JSON.stringify(COARSE_429), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '600' } })
+      })
+      const start = Date.now()
+      const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+      try {
+        await submitEmail(fetchMock)
+        now.mockReturnValue(start + 3 * 60_000)
+        fireEvent.click(await screen.findByRole('button', { name: 'Resend email' }, { timeout: 2000 }))
+        await screen.findByText(/A new verification email could not be confirmed/)
+      } finally {
+        now.mockRestore()
+      }
+      const [first, second] = sentRequests(fetchMock)
+      fireEvent.click(screen.getByRole('button', { name: /^back$/i }))
+      const retired = () => fetchMock.mock.calls.filter(([input]) => String(input) === retireUrl)
+        .map(([, init]) => JSON.parse(String((init as RequestInit).body)).requestId as string)
+      await waitFor(() => expect(new Set(retired())).toEqual(new Set([first.requestId, second.requestId])))
+      // One of the two attempts failed; it is retried until Billing acknowledges it.
+      await waitFor(() => expect(retired()).toHaveLength(3), { timeout: 5000 })
+    })
+
+    it('finishes a retirement left unacknowledged by an offline Back after a reload', async () => {
+      const retireUrl = 'https://billing.test/auth/signup-email-verifications/v2/retire'
+      await submitEmail(vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === retireUrl) throw new TypeError('offline')
+        return new Response('{}', { status: 202 })
+      }))
+      const [sent] = sentRequests(vi.mocked(fetch))
+      fireEvent.click(screen.getByRole('button', { name: /^back$/i }))
+      await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input) === retireUrl)).toBe(true))
+      cleanup()
+      const online = vi.fn(async () => new Response('{"contractVersion":2}', { status: 202 }))
+      vi.stubGlobal('fetch', online)
+      render(<SignupPage />)
+      await waitFor(() => expect(online).toHaveBeenCalledWith(retireUrl, expect.objectContaining({
+        body: JSON.stringify({ contractVersion: 2, email: 'first@example.test', requestId: sent.requestId }),
+      })))
+      await waitFor(() => expect(Object.keys(localStorage).filter(key => key.startsWith('silentsuite-signup-link-retirement:'))).toEqual([]))
+    })
+
+    it('keeps another tab\'s pending retirement when one is acknowledged, and drops expired or malformed ones unsent', async () => {
+      const other = '7823121e-8f4a-45ac-a217-82ba93209ca2'
+      const expired = '2b1f0c9e-3d4a-4e5b-8c6d-7e8f9a0b1c2d'
+      localStorage.setItem(`silentsuite-signup-link-retirement:${requestId}`, JSON.stringify({ email: 'a@example.test', requestId, expiresAt: Date.now() + 60_000 }))
+      localStorage.setItem(`silentsuite-signup-link-retirement:${expired}`, JSON.stringify({ email: 'old@example.test', requestId: expired, expiresAt: Date.now() - 1 }))
+      const malformed = ['5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f', '6d7e8f9a-0b1c-4d2e-9f3a-4b5c6d7e8f9a']
+      localStorage.setItem(`silentsuite-signup-link-retirement:${malformed[0]}`, `{"email":"x@example.test","requestId":"${malformed[0]}","expiresAt":1e400}`)
+      localStorage.setItem(`silentsuite-signup-link-retirement:${malformed[1]}`, JSON.stringify({ email: '', requestId: malformed[1], expiresAt: Date.now() + 60_000 }))
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        if (body.requestId === requestId) {
+          // Another tab records its own pending retirement meanwhile.
+          localStorage.setItem(`silentsuite-signup-link-retirement:${other}`, JSON.stringify({ email: 'b@example.test', requestId: other, expiresAt: Date.now() + 60_000 }))
+        }
+        return new Response('{"contractVersion":2}', { status: 202 })
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      render(<SignupPage />)
+      await waitFor(() => expect(localStorage.getItem(`silentsuite-signup-link-retirement:${requestId}`)).toBeNull())
+      expect(localStorage.getItem(`silentsuite-signup-link-retirement:${other}`)).not.toBeNull()
+      expect(localStorage.getItem(`silentsuite-signup-link-retirement:${expired}`)).toBeNull()
+      const retired = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).requestId)
+      for (const id of [expired, ...malformed]) {
+        expect(retired).not.toContain(id)
+        expect(localStorage.getItem(`silentsuite-signup-link-retirement:${id}`)).toBeNull()
+      }
+    })
+
+    it('keeps a live pending retirement when its last attempt fails after the page closes', async () => {
+      const key = `silentsuite-signup-link-retirement:${requestId}`
+      // A fixed clock keeps the link one second from expiry however slow the runner is.
+      const start = Date.now()
+      const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+      try {
+        localStorage.setItem(key, JSON.stringify({ email: 'a@example.test', requestId, expiresAt: start + 1_000 }))
+        let reject!: (error: Error) => void
+        vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_resolve, fail) => { reject = fail })))
+        const { unmount } = render(<SignupPage />)
+        await waitFor(() => expect(fetch).toHaveBeenCalled())
+        unmount()
+        await act(async () => reject(new TypeError('offline')))
+        expect(localStorage.getItem(key)).not.toBeNull()
       } finally {
         now.mockRestore()
       }
@@ -1994,6 +2109,111 @@ describe('email-link seven-day no-card continuation', () => {
       } finally {
         clock?.mockRestore()
       }
+    })
+  })
+
+  describe('a link opened where this browser does not know the signup', () => {
+    const consumeUrl = 'https://billing.test/auth/signup-email-verifications/v2/consume'
+    const consumeCalls = () => vi.mocked(fetch).mock.calls
+      .filter(([input]) => String(input) === consumeUrl)
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { email: string; token: string })
+    const verified = () => new Response(JSON.stringify({ contractVersion: 2, emailOwnershipToken: ownershipToken, expiresAt: '2026-08-11T12:05:00Z' }))
+    function stubBilling(consume: (body: { email: string }) => Response | Promise<Response>) {
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url === consumeUrl) return consume(JSON.parse(String(init?.body)))
+        if (url.endsWith('/auth/offers/v2')) return new Response(JSON.stringify(offer))
+        if (url.endsWith('/auth/signup-email-verifications/v2')) return new Response('{}', { status: 202 })
+        return new Response('{}', { status: 404 })
+      }))
+    }
+    async function typeAddress(email: string) {
+      fireEvent.change(await screen.findByLabelText(/^email$/i), { target: { value: email } })
+      fireEvent.click(screen.getByRole('button', { name: /^continue$/i }))
+    }
+
+    it('spends nothing on load, then continues with the address the person types', async () => {
+      stubBilling(() => verified())
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<StrictMode><SignupPage /></StrictMode>)
+      expect(await screen.findByRole('heading', { name: 'Confirm your email address' })).toBeInTheDocument()
+      expect(screen.getByText("Didn't start signing up for SilentSuite? Close this page. Nothing has been created.")).toBeInTheDocument()
+      expect(fetch).not.toHaveBeenCalled()
+      expect(window.location.search).not.toContain('link-token')
+      expect(JSON.stringify([localStorage, sessionStorage, window.history.state])).not.toContain('link-token')
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Keep me signed in on this device' }))
+      await typeAddress(' Phone@Example.test ')
+      expect(await screen.findByRole('heading', { name: 'Choose your password' })).toBeInTheDocument()
+      expect(consumeCalls()).toEqual([{ contractVersion: 2, email: 'phone@example.test', token: 'link-token' }])
+      const offerCall = vi.mocked(fetch).mock.calls.find(([input]) => String(input).endsWith('/auth/offers/v2'))!
+      expect(JSON.parse(String(offerCall[1]?.body))).toMatchObject({ email: 'phone@example.test', requestId })
+      expect(authState.prepareSignupDraft).toHaveBeenCalledWith('phone@example.test', false, true)
+    })
+
+    it('refuses without saying why, lets the person try another address, and spends nothing on a mismatch', async () => {
+      stubBilling(({ email }) => email === 'right@example.test' ? verified() : new Response('{}', { status: 400 }))
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<SignupPage />)
+      await typeAddress('wrong@example.test')
+      expect(await screen.findByRole('heading', { name: "This link can't be used" })).toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent("Either the address doesn't match the one this link was sent to, or the link has run out. A link works for 15 minutes, only once, and only the newest link you asked for works.")
+      expect(screen.getByRole('button', { name: 'Send a new link to wrong@example.test' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Try another address' }))
+      await typeAddress('right@example.test')
+      expect(await screen.findByRole('heading', { name: 'Choose your password' })).toBeInTheDocument()
+      expect(consumeCalls().map(call => call.email)).toEqual(['wrong@example.test', 'right@example.test'])
+    })
+
+    it('sends a new link to the typed address and waits for it in this browser', async () => {
+      stubBilling(() => new Response('{}', { status: 400 }))
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<SignupPage />)
+      await typeAddress('late@example.test')
+      fireEvent.click(await screen.findByRole('button', { name: 'Send a new link to late@example.test' }))
+      await screen.findByText(/Check your email and open/)
+      const send = vi.mocked(fetch).mock.calls.find(([input]) => String(input).endsWith('/auth/signup-email-verifications/v2'))!
+      const body = JSON.parse(String(send[1]?.body))
+      // The link's request may carry an invitation this browser cannot see; Billing decides.
+      expect(body).toEqual({ contractVersion: 2, email: 'late@example.test', requestId })
+    })
+
+    it('stays on the restart path on a self-hosted installation', async () => {
+      selfHosted.value = true
+      vi.stubGlobal('fetch', vi.fn())
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<SignupPage />)
+      expect(await screen.findByRole('alert')).toHaveTextContent("This link can't be used.")
+      expect(screen.queryByRole('heading', { name: 'Confirm your email address' })).not.toBeInTheDocument()
+      expect(fetch).not.toHaveBeenCalled()
+    })
+
+    it('retries after a connection failure with the same address and link', async () => {
+      let attempts = 0
+      stubBilling(() => { attempts += 1; if (attempts === 1) throw new TypeError('offline'); return verified() })
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<SignupPage />)
+      await typeAddress('flaky@example.test')
+      expect(await screen.findByText("Couldn't reach SilentSuite. Check your connection and try again.")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByRole('heading', { name: 'Choose your password' })).toBeInTheDocument()
+      expect(consumeCalls()).toEqual([
+        { contractVersion: 2, email: 'flaky@example.test', token: 'link-token' },
+        { contractVersion: 2, email: 'flaky@example.test', token: 'link-token' },
+      ])
+    })
+
+    it('uses the address this browser saved even when its own clock calls the link expired, and says the link ran out', async () => {
+      localStorage.setItem('silentsuite-signup-email-proof', JSON.stringify({
+        [requestId]: { email: 'saved@example.test', requestId, wantsProductUpdates: false, rememberDevice: false, returnTo: null, expiresAt: Date.now() - 1_000 },
+      }))
+      stubBilling(() => new Response('{}', { status: 400 }))
+      window.history.replaceState({}, '', `/signup?token=link-token&request_id=${requestId}`)
+      render(<SignupPage />)
+      expect(await screen.findByRole('heading', { name: 'This link has run out' })).toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent('A link works for 15 minutes, only once, and only the newest link you asked for works. Send yourself a new one to carry on.')
+      expect(screen.queryByRole('button', { name: 'Try another address' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Send a new link to saved@example.test' })).toBeInTheDocument()
+      expect(consumeCalls()).toEqual([{ contractVersion: 2, email: 'saved@example.test', token: 'link-token' }])
     })
   })
 })

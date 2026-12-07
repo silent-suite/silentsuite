@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { useLocale } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import type { Contact } from '@silentsuite/core'
 import {
   aggregate,
@@ -43,12 +43,11 @@ function circleRadius(count: number): number {
   return Math.min(200, 45 + 25 * Math.sqrt(count))
 }
 
-function plural(count: number): string {
-  return count === 1 ? '1 contact' : `${count} contacts`
-}
-
 export function ContactsMap({ contacts, showCities }: { contacts: readonly Contact[]; showCities: boolean }) {
   const locale = useLocale()
+  const t = useTranslations('ContactsMap')
+  const collections = useTranslations('Collections')
+  const plural = (count: number) => collections('contactCount', { count })
   const countries = useBundledData(loadCountries)
   const cities = useBundledData(showCities ? loadCities : null)
 
@@ -65,10 +64,10 @@ export function ContactsMap({ contacts, showCities }: { contacts: readonly Conta
   )
 
   if (countries.state === 'failed' || (showCities && cities.state === 'failed')) {
-    return <p role="alert" className="text-sm text-[rgb(var(--foreground))]">Could not load the map data. Reload the page and try again.</p>
+    return <p role="alert" className="text-sm text-[rgb(var(--foreground))]">{t('loadFailed')}</p>
   }
   if (countries.state !== 'ready' || !counts || (showCities && !cityRows)) {
-    return <p role="status" className="text-sm text-[rgb(var(--muted))]">Loading map…</p>
+    return <p role="status" className="text-sm text-[rgb(var(--muted))]">{t('loading')}</p>
   }
 
   const { width, height, land } = countries.data
@@ -92,7 +91,7 @@ export function ContactsMap({ contacts, showCities }: { contacts: readonly Conta
       <svg
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label={`Map of your contacts: ${plural(placed)} in ${countryRows.length === 1 ? '1 country' : `${countryRows.length} countries`}.`}
+        aria-label={t('mapLabel', { contacts: placed, countries: countryRows.length })}
         className="h-auto w-full rounded-lg border border-[rgb(var(--border))] bg-sky-100 dark:bg-slate-950"
       >
         {/* Fixed map colours: the theme's surface and background are too close to tell land from sea. */}
@@ -116,23 +115,21 @@ export function ContactsMap({ contacts, showCities }: { contacts: readonly Conta
       </svg>
 
       <p className="text-sm text-[rgb(var(--muted))]">
-        A contact with addresses in more than one country is counted once in each, so these numbers can add up to more
-        than {plural(counts.total)}.
+        {t('countedOncePerCountry', { total: counts.total })}
       </p>
       {counts.unplaced > 0 && (
         <p className="text-sm text-[rgb(var(--muted))]" data-testid="contacts-map-unplaced">
-          {counts.unplaced === 1 ? '1 contact is' : `${counts.unplaced} contacts are`} not on the map: no country, or one
-          that could not be matched exactly.
+          {t('unplaced', { count: counts.unplaced })}
         </p>
       )}
 
       {countryRows.length > 0 && (
         <table className="w-full text-sm">
-          <caption className="mb-2 text-left font-medium text-[rgb(var(--foreground))]">Contacts by country</caption>
+          <caption className="mb-2 text-left font-medium text-[rgb(var(--foreground))]">{t('byCountry')}</caption>
           <thead>
             <tr className="text-left text-[rgb(var(--muted))]">
-              <th scope="col" className="py-1 font-normal">Country</th>
-              <th scope="col" className="py-1 text-right font-normal">Contacts</th>
+              <th scope="col" className="py-1 font-normal">{t('country')}</th>
+              <th scope="col" className="py-1 text-right font-normal">{t('contacts')}</th>
             </tr>
           </thead>
           <tbody>
@@ -148,15 +145,15 @@ export function ContactsMap({ contacts, showCities }: { contacts: readonly Conta
 
       {showCities && (
         <>
-          <p className="text-sm text-[rgb(var(--muted))]">A city is shown only when it matches one place in the map data exactly.</p>
+          <p className="text-sm text-[rgb(var(--muted))]">{t('cityExactOnly')}</p>
           {cityTableRows.length > 0 && (
             <table className="w-full text-sm">
-              <caption className="mb-2 text-left font-medium text-[rgb(var(--foreground))]">Contacts by city</caption>
+              <caption className="mb-2 text-left font-medium text-[rgb(var(--foreground))]">{t('byCity')}</caption>
               <thead>
                 <tr className="text-left text-[rgb(var(--muted))]">
-                  <th scope="col" className="py-1 font-normal">City</th>
-                  <th scope="col" className="py-1 font-normal">Country</th>
-                  <th scope="col" className="py-1 text-right font-normal">Contacts</th>
+                  <th scope="col" className="py-1 font-normal">{t('city')}</th>
+                  <th scope="col" className="py-1 font-normal">{t('country')}</th>
+                  <th scope="col" className="py-1 text-right font-normal">{t('contacts')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -173,7 +170,7 @@ export function ContactsMap({ contacts, showCities }: { contacts: readonly Conta
         </>
       )}
 
-      <p className="text-xs text-[rgb(var(--muted))]">Map data: Natural Earth (public domain).</p>
+      <p className="text-xs text-[rgb(var(--muted))]">{t('attribution')}</p>
     </div>
   )
 }

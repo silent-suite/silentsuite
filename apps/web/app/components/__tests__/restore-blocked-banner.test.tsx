@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { screen } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { RestoreBlockedBanner } from '../restore-blocked-banner'
 
 const etebaseState = {
@@ -31,21 +32,21 @@ describe('RestoreBlockedBanner', () => {
   it('renders nothing when restore is not blocked', () => {
     etebaseState.restoreBlocked = false
     authState.isAuthenticated = true
-    const { container } = render(<RestoreBlockedBanner />)
+    const { container } = renderWithIntl(<RestoreBlockedBanner />)
     expect(container).toBeEmptyDOMElement()
   })
 
   it('renders nothing when blocked but not authenticated', () => {
     etebaseState.restoreBlocked = true
     authState.isAuthenticated = false
-    const { container } = render(<RestoreBlockedBanner />)
+    const { container } = renderWithIntl(<RestoreBlockedBanner />)
     expect(container).toBeEmptyDOMElement()
   })
 
   it('renders reassurance copy and an unlock link when blocked and authenticated', () => {
     etebaseState.restoreBlocked = true
     authState.isAuthenticated = true
-    render(<RestoreBlockedBanner />)
+    renderWithIntl(<RestoreBlockedBanner />)
 
     expect(
       screen.getByText(/Your data is encrypted and safe on the server/i),
@@ -58,7 +59,7 @@ describe('RestoreBlockedBanner', () => {
   it('uses contrasting foregrounds in both light and dark modes', () => {
     etebaseState.restoreBlocked = true
     authState.isAuthenticated = true
-    const { container } = render(<RestoreBlockedBanner />)
+    const { container } = renderWithIntl(<RestoreBlockedBanner />)
 
     expect(container.firstElementChild).toHaveClass('text-emerald-800', 'dark:text-emerald-200')
     expect(screen.getByRole('link', { name: /unlock now/i })).toHaveClass(
@@ -72,7 +73,7 @@ describe('RestoreBlockedBanner', () => {
   it('renders reassuring copy that contains no error/failure/phase wording', () => {
     etebaseState.restoreBlocked = true
     authState.isAuthenticated = true
-    const { container } = render(<RestoreBlockedBanner />)
+    const { container } = renderWithIntl(<RestoreBlockedBanner />)
 
     const text = container.textContent ?? ''
     expect(text).not.toMatch(/error/i)
