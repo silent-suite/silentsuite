@@ -1,5 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import { NextIntlClientProvider } from 'next-intl'
 import { describe, expect, it, vi } from 'vitest'
+import { getMessagesForLocale } from '@/i18n/messages'
 import { CollectionListItem } from '../CollectionListItem'
 
 // Class checks record the intended mobile hit area. They are not measured geometry.
@@ -11,7 +14,7 @@ function expectMobileSquare(element: HTMLElement) {
 }
 
 function renderItem(onDelete = vi.fn(), isAdmin?: boolean) {
-  render(
+  renderWithIntl(
     <CollectionListItem
       name="Personal"
       color="#f59e0b"
@@ -66,5 +69,33 @@ describe('CollectionListItem mobile targets', () => {
     expect(screen.getByText('Only an admin of this shared notebook can delete it.')).toBeInTheDocument()
     fireEvent.click(del)
     expect(onDelete).not.toHaveBeenCalled()
+  })
+
+  it('uses the collection kind for the delete hints, so translations can follow its grammar', () => {
+    render(
+      <CollectionListItem
+        name="Einkauf"
+        color="#f59e0b"
+        visible
+        isDefault={false}
+        canDelete={false}
+        itemLabel="Aufgabenliste"
+        kind="tasks"
+        defaultLabel="Standard-Aufgabenliste"
+        deleteLabel="Aufgabenliste löschen"
+        onToggleVisibility={vi.fn()}
+        onRename={vi.fn()}
+        onSetDefault={vi.fn()}
+        onColorChange={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+      {
+        wrapper: ({ children }) => (
+          <NextIntlClientProvider locale="de" messages={getMessagesForLocale('de')}>{children}</NextIntlClientProvider>
+        ),
+      },
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Aktionen für Einkauf öffnen' }))
+    expect(screen.getByText('Erstelle vor dem Löschen eine weitere Aufgabenliste.')).toBeInTheDocument()
   })
 })

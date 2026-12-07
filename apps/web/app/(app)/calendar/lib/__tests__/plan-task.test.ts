@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createTranslator } from 'next-intl'
+import en from '@/messages/en.json'
+import de from '@/messages/de.json'
 import type { CalendarEvent, Task } from '@silentsuite/core'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
 import { CalendarSaveError, useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
-import { planTask, SCHEDULED_LABEL } from '../plan-task'
+import { planTask, planTaskMessage, SCHEDULED_LABEL } from '../plan-task'
 
 const auth = vi.hoisted(() => ({ canWrite: vi.fn(() => true) }))
 vi.mock('@/app/stores/use-auth-store', () => ({ useAuthStore: { getState: () => ({ canWrite: auth.canWrite }) } }))
@@ -74,7 +77,7 @@ describe('planTask', () => {
   it.each(['label', 'complete', 'delete'] as const)('leaves the task untouched when the event is only queued offline (%s)', async (disposition) => {
     createEvent.mockResolvedValue({ id: 'temp-uid', uid: 'temp-uid' })
     const result = await planTask('task-1', START, 'cal-a', disposition)
-    expect(result).toMatchObject({ kind: 'done', message: expect.stringContaining('left unchanged') })
+    expect(result).toEqual({ kind: 'done', code: 'addedOffline', title: 'Write report' })
     expect(updateTask).not.toHaveBeenCalled()
     expect(deleteTask).not.toHaveBeenCalled()
   })
@@ -125,7 +128,7 @@ describe('planTask', () => {
     useTaskStore.setState({ tasks: [task({ description: 'Newer notes', updated_at: new Date('2026-11-15T00:00:00Z') })] })
     confirm({ id: 'server-item', uid: 'temp-uid' } as CalendarEvent)
     const result = await pending
-    expect(result.message).toContain('edited meanwhile')
+    expect(result).toEqual({ kind: 'done', code: 'addedTaskEdited', title: 'Write report' })
     expect(deleteTask).not.toHaveBeenCalled()
   })
 
@@ -152,7 +155,7 @@ describe('planTask', () => {
   it('reports a task update failure after the event was added', async () => {
     updateTask.mockRejectedValue(new Error('read-only'))
     const result = await planTask('task-1', START, 'cal-a', 'complete')
-    expect(result).toMatchObject({ kind: 'error', message: expect.stringContaining('could not be updated') })
+    expect(result).toEqual({ kind: 'error', code: 'addedTaskNotUpdated', title: 'Write report' })
   })
 
   it('does not delete a task whose uncopied fields changed without a new LAST-MODIFIED', async () => {
@@ -161,7 +164,7 @@ describe('planTask', () => {
     const pending = planTask('task-1', START, 'cal-a', 'delete')
     useTaskStore.setState({ tasks: [task({ due_date: new Date('2026-11-20T00:00:00Z'), priority: 'low', unknownProperties: ['X-ALARM:1'] })] })
     confirm({ id: 'server-item', uid: 'temp-uid' } as CalendarEvent)
-    expect((await pending).message).toContain('edited meanwhile')
+    expect(await pending).toEqual({ kind: 'done', code: 'addedTaskEdited', title: 'Write report' })
     expect(deleteTask).not.toHaveBeenCalled()
   })
 
@@ -169,13 +172,13 @@ describe('planTask', () => {
     updateTask.mockResolvedValue(false)
     deleteTask.mockResolvedValue(false)
     const result = await planTask('task-1', START, 'cal-a', disposition)
-    expect(result).toMatchObject({ kind: 'error', message: expect.stringContaining('could not be updated') })
+    expect(result).toEqual({ kind: 'error', code: 'addedTaskNotUpdated', title: 'Write report' })
   })
 
   it('says when the task change is only queued', async () => {
     updateTask.mockResolvedValue('queued')
     const result = await planTask('task-1', START, 'cal-a', 'complete')
-    expect(result).toMatchObject({ kind: 'done', message: expect.stringContaining('will sync when you are back online') })
+    expect(result).toEqual({ kind: 'done', code: 'added', title: 'Write report', disposition: 'complete', taskChangeQueued: true })
   })
 
   it.each([[10, '09:10'], [60, '10:00'], [95, '10:35']])('uses the chosen event length of %i minutes', async (minutes, end) => {
@@ -207,5 +210,32 @@ describe('plannableCalendars and Birthdays calendars', () => {
     useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: ['bday-1'], retiredIds: ['bday-old'] } })
     expect(plannableCalendars().map((calendar) => calendar.id)).toEqual(['cal-a', 'cal-named'])
     useBirthdayMarkerStore.setState({ snapshot: null })
+  })
+})
+
+describe('planTaskMessage', () => {
+  function translator(locale: 'en' | 'de') {
+    const messages = locale === 'en' ? en : de
+    return createTranslator({ locale, messages, namespace: 'CalendarViewsPlanning' }) as unknown as Parameters<typeof planTaskMessage>[1]
+  }
+
+  it('keeps the English wording', async () => {
+    const t = translator('en')
+    expect(planTaskMessage({ kind: 'done', code: 'added', title: 'Write report', disposition: 'label', taskChangeQueued: true }, t))
+      .toBe('Added “Write report” to the calendar. The task is labelled “Scheduled”. The task change will sync when you are back online.')
+    expect(planTaskMessage({ kind: 'done', code: 'added', title: 'Write report', disposition: 'delete', taskChangeQueued: false }, t))
+      .toBe('Added “Write report” to the calendar. The task was deleted.')
+    expect(planTaskMessage({ kind: 'done', code: 'addedOffline', title: 'Write report' }, t))
+      .toBe('Added “Write report” to the calendar. It will sync when you are back online; the task was left unchanged.')
+    expect(planTaskMessage({ kind: 'error', code: 'recurring' }, t)).toBe('Repeating tasks can’t be planned yet.')
+    expect(planTaskMessage({ kind: 'error', code: 'maybeNotSaved' }, t))
+      .toBe('The event may not have been saved. Check the calendar before trying again. The task was not changed.')
+  })
+
+  it('translates every result and keeps the label name untranslated', async () => {
+    const t = translator('de')
+    expect(planTaskMessage({ kind: 'done', code: 'added', title: 'Bericht', disposition: 'label', taskChangeQueued: false }, t))
+      .toBe('„Bericht“ wurde zum Kalender hinzugefügt. Die Aufgabe hat das Label „Scheduled“.')
+    expect(planTaskMessage({ kind: 'error', code: 'readOnlyList' }, t)).toBe('Diese Aufgabenliste ist schreibgeschützt.')
   })
 })
