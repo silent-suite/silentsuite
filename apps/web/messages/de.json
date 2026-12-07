@@ -257,7 +257,7 @@
     "sendReport": "Diesen Fehler melden",
     "unsupportedActivity": "Der Dienst hat das Format der Meldung abgelehnt. Wenn du sie ohne Synchronisierungsdetails senden möchtest, entferne das Häkchen beim Aktivitätsprotokoll und klicke auf „Senden“. Du kannst die vollständige Meldung auch kopieren oder per E-Mail senden.",
     "summarySync": "Synchronisierung schlägt wiederholt fehl",
-    "summaryDomain": "Einige Listen konnten nicht geladen werden",
+    "summaryDomain": "{domain, select, calendar {Mein Kalender konnte nicht geladen werden} contacts {Meine Kontakte konnten nicht geladen werden} tasks {Meine Aufgaben konnten nicht geladen werden} notes {Meine Notizen konnten nicht geladen werden} other {Einige meiner Daten konnten nicht geladen werden}}",
     "includeActivity": "Aktuelles Aktivitätsprotokoll anhängen ({count, plural, one {# Eintrag} other {# Einträge}})",
     "timestampHint": "Zeitstempel zeigen ungefähr, wann du die App genutzt hast, auf die Stunde gerundet.",
     "activityPreview": "Aktivitätsprotokoll, das angehängt wird",
@@ -737,7 +737,15 @@
     "savedOffline": "Offline gespeichert, wird synchronisiert, sobald du verbunden bist",
     "refreshing": "Wird aktualisiert…",
     "refreshComplete": "Aktualisierung abgeschlossen",
-    "partialLoad": "Einige deiner Daten konnten nicht geladen werden und werden gerade nicht angezeigt. Deine Daten sind sicher. Versuche es erneut, um sie zu laden.",
+    "partialLoadSome": "Einige deiner Daten konnten gerade nicht geladen werden. Es ist nichts verloren gegangen. SilentSuite versucht es automatisch erneut, oder tippe auf „Erneut synchronisieren“.",
+    "partialLoadNamed": "Gerade nicht geladen werden konnten: {lists}. Es ist nichts verloren gegangen. SilentSuite versucht es automatisch erneut, oder tippe auf „Erneut synchronisieren“.",
+    "partialLoadListJoin": "{head} und {last}",
+    "partialLoadLists": {
+      "calendar": "Kalender",
+      "contacts": "Kontakte",
+      "tasks": "Aufgaben",
+      "notes": "Notizen"
+    },
     "retrySync": "Erneut synchronisieren"
   },
   "SharedToasts": {

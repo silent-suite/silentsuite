@@ -257,7 +257,7 @@
     "sendReport": "Segnala questo errore",
     "unsupportedActivity": "Il servizio ha rifiutato il formato della segnalazione. Per inviarla senza i dettagli di sincronizzazione, deseleziona il registro attività e premi Invia. Puoi anche copiare o inviare via email la segnalazione completa.",
     "summarySync": "La sincronizzazione continua a non riuscire",
-    "summaryDomain": "Impossibile caricare alcuni elenchi",
+    "summaryDomain": "{domain, select, calendar {Impossibile caricare il mio calendario} contacts {Impossibile caricare i miei contatti} tasks {Impossibile caricare le mie attività} notes {Impossibile caricare le mie note} other {Impossibile caricare alcuni dei miei dati}}",
     "includeActivity": "Includi il registro delle attività recenti ({count, plural, one {# voce} other {# voci}})",
     "timestampHint": "Gli orari indicano approssimativamente quando hai usato l’app, con precisione di un’ora.",
     "activityPreview": "Registro delle attività che sarà incluso",
@@ -737,7 +737,15 @@
     "savedOffline": "Salvato offline, verrà sincronizzato quando sarai connesso",
     "refreshing": "Aggiornamento in corso…",
     "refreshComplete": "Aggiornamento completato",
-    "partialLoad": "Alcuni dei tuoi dati non sono stati caricati e al momento non vengono mostrati. Le tue informazioni sono al sicuro. Riprova per caricarli di nuovo.",
+    "partialLoadSome": "Non è stato possibile caricare alcuni dei tuoi dati in questo momento. Non è andato perso nulla. SilentSuite riproverà automaticamente, oppure premi «Riprova la sincronizzazione».",
+    "partialLoadNamed": "Non è stato possibile caricare in questo momento: {lists}. Non è andato perso nulla. SilentSuite riproverà automaticamente, oppure premi «Riprova la sincronizzazione».",
+    "partialLoadListJoin": "{head} e {last}",
+    "partialLoadLists": {
+      "calendar": "calendario",
+      "contacts": "contatti",
+      "tasks": "attività",
+      "notes": "note"
+    },
     "retrySync": "Riprova la sincronizzazione"
   },
   "SharedToasts": {

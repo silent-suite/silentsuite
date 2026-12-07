@@ -177,8 +177,21 @@ export interface DiagnosticsInput {
   syncError: unknown
   lastSyncedAt: Date | null | undefined
   domainLoadState: Partial<Record<string, unknown>> | null | undefined
+  /** Whether a sync engine is running, so a 'synced' status was observed rather than the idle default. */
+  syncRunning: boolean
   restoreSnapshot: Parameters<typeof restoreStatus>[0]
   nowMs: number
+}
+
+/**
+ * 'synced' is also the idle value shown before sync starts and after a restore that yields no
+ * account; without a running engine or a recorded success it is reported as 'unknown'
+ * (the v1 schema has no 'starting'). 'syncing' and 'error' are only set by real sync activity.
+ */
+function syncStatusBucket(input: DiagnosticsInput): SyncStatusBucket {
+  if (!input.isOnline) return 'offline'
+  const status = lookup(SYNC_STATUS_BUCKETS, input.syncStatus) ?? 'unknown'
+  return status === 'synced' && !input.syncRunning && input.lastSyncedAt == null ? 'unknown' : status
 }
 
 export function buildWebDiagnostics(input: DiagnosticsInput): WebDiagnostics {
@@ -205,8 +218,8 @@ export function buildWebDiagnostics(input: DiagnosticsInput): WebDiagnostics {
     app_version: appVersion,
     platform: platformLabel(input.userAgent),
     server: input.customServer ? 'custom' : 'hosted',
-    sync_status: input.isOnline ? lookup(SYNC_STATUS_BUCKETS, input.syncStatus) ?? 'unknown' : 'offline',
-    last_success: lastSuccessBucket(input.lastSyncedAt, input.nowMs),
+    sync_status: syncStatusBucket(input),
+    last_success: input.lastSyncedAt != null || input.syncRunning ? lastSuccessBucket(input.lastSyncedAt, input.nowMs) : 'unknown',
     error_codes: codes,
     fields: {
       domain_calendar: domainStates.calendar,
