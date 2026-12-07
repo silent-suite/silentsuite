@@ -68,11 +68,18 @@ internal object NotePushPolicy {
      * A pending delete is never decided against a copy the user did not see: a copy that is not ours and not deleted
      * restores the note, and only a copy of ours (an earlier upload of this device's text) is deleted over, by a
      * rebase onto it. The mark of a note made from a conflict does not apply to a delete.
+     *
+     * A copy is ours only through the entry's sent list: the revisions it was sent as, and the landed upload it was built
+     * on, which the store adds when it writes the entry ([PendingNotesStore.saveLocal] over the editor's own upload,
+     * [PendingNotesStore.deleteNote], [PendingNotesStore.moveNote], [PendingNotesStore.keepMovedCopy],
+     * [PendingNotesStore.rebase]). The note's landed record alone does not make a copy ours: it may hold another
+     * editor's save on this device, which a rebase would write over, so a copy the entry was not built on is decided as
+     * a copy from another device is.
      */
-    fun decide(entry: PendingEntry, landedRevision: String?, server: ServerCopy?): ConflictOutcome {
+    fun decide(entry: PendingEntry, server: ServerCopy?): ConflictOutcome {
         require(entry.state != PendingEntry.State.HELD) { "held text is never pushed" }
         if (server == null) return ConflictOutcome.RETRY_LATER
-        val ours = server.revision in entry.sent || server.revision == landedRevision
+        val ours = server.revision in entry.sent
         if (ours && server.revision == entry.revision) return ConflictOutcome.DONE
         return when (entry.state) {
             PendingEntry.State.UPSERT -> when {

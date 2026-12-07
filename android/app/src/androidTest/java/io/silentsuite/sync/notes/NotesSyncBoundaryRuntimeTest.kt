@@ -4344,15 +4344,20 @@ class NotesSyncBoundaryRuntimeTest {
     /**
      * An edit in the editor on an older copy of a note, which another device changed first, becomes a conflicted copy, and
      * both reach the server. The text the editor saved then belongs to the copy (design 3.2): the editor keeps showing it,
-     * and its next save goes into the copy, never into a second copy and never over the other device's version.
+     * and its next save goes into the copy, never into a second copy and never over the other device's version. First, the
+     * same for a save of a second editor on this device that landed while the editor still showed the text before it: the
+     * editor's save goes on the text it showed, never over the second editor's save, and only this editor follows its text.
      */
     @Test fun anEditorSaveOnAnOlderCopyBecomesAConflictedCopyAndTheNextSaveGoesIntoTheCopy() {
         val account = newAccount("gen-editor-conflict")
         val identity = ExactAccountIdentity(account.type, account.name, "gen-editor-conflict")
         // The editor's saves make this account's store; registered so the class's teardown clears it.
-        pending(account, "gen-editor-conflict")
+        val store = pending(account, "gen-editor-conflict")
         val notebook = uploadNotebook("Work")
         val note = uploadNote(notebook, "Plan", "First draft", mtime = 1_000L)
+        // The second editor's note, in a notebook of its own, so the counts below are the Work notebook's alone.
+        val home = uploadNotebook("Home")
+        val list = uploadNote(home, "List", "Milk", mtime = 1_500L)
         syncNow(account, "gen-editor-conflict")
         // Only the case's own manual runs send: automatic ones wait for Wi-Fi.
         pinNetwork(NotesNetworkPolicy.Connection.OTHER)
@@ -4363,6 +4368,57 @@ class NotesSyncBoundaryRuntimeTest {
             var closing = 0
             ActivityScenario.launch<NotesActivity>(NotesActivity.newIntent(context, account, "gen-editor-conflict")).use { scenario ->
                 awaitSettled(identity)
+
+                // A save made in a second editor lands while this one, clean, still shows the older text: the save is made
+                // while a run is under way (held at its listing), and that run sends it and is then held at its fetch of the
+                // notes, so this editor, which loads again once a run ends, has not loaded it. Then this editor saves.
+                openEditor(scenario, "Home", list.uid)
+                val secondEditor = store.editorOpened(list.uid)
+                try {
+                    val listing = fake.hold("POST", LIST)
+                    startManualRun(account, "gen-editor-conflict")
+                    listing.awaitArrival()
+                    val listedAt = SystemClock.uptimeMillis()
+                    // The run's request made this clean editor load again; that load is over before the save below.
+                    afterQueuedEditorSteps(scenario)
+                    editLocally(account, "gen-editor-conflict", home, list.uid, "List", "Saved in a second editor", mtime = 1_800L,
+                        editor = secondEditor)
+                    fake.touchItems(home)
+                    val fetch = fake.hold("GET", Regex("collection/$home/item/"))
+                    release(listing, listedAt)
+                    fetch.awaitArrival()
+                    val heldAt = SystemClock.uptimeMillis()
+                    assertEquals("the run sent the second editor's save", PendingNotesStore.Read.Missing, store.read(list.uid))
+                    val secondSave = checkNotNull(store.landed(list.uid)) { "the second editor's save landed while editors are open" }
+                    assertTrue("the landed save is the second editor's own", store.owns(secondEditor, secondSave.version))
+                    assertEquals("this editor still shows the older text", "Milk", onEditor(scenario) { it.editorModel.core.body })
+                    scenario.onActivity { it.findViewById<EditText>(R.id.note_body_edit).setText("Typed in this editor") }
+                    assertTrue(awaitSave(scenario, "this editor's save") is SaveResult.Saved)
+                    val saved = (store.read(list.uid) as PendingNotesStore.Read.Present).entry
+                    assertTrue("the second editor's landed save ${secondSave.revision} counted as this editor's: ${saved.sent}",
+                        saved.sent.isEmpty())
+                    release(fetch, heldAt)
+                    awaitSettled(identity)
+                    syncNow(account, "gen-editor-conflict")
+                    assertEquals("the second editor's save stays the note", "Saved in a second editor",
+                        itemManager(home).fetch(list.uid).contentString)
+                    val listCopy = itemManager(home).fetch((fake.itemUids(home) - list.uid).single())
+                    assertEquals("this editor's text is a conflicted copy", listOf("List (conflicted copy)", "Typed in this editor"),
+                        listOf(listCopy.meta.name, listCopy.contentString))
+                    assertEquals("the second editor stays on its note", list.uid, secondEditor.noteUid)
+                    assertEquals("and its landed save stays for it", secondSave.revision, store.landed(list.uid)?.revision)
+                    waitUntil("this editor to follow its text to the copy") { onEditor(scenario) { it.editorModel.noteUid } == listCopy.uid }
+                } finally {
+                    store.editorClosed(secondEditor)
+                }
+                assertTrue("nothing is left waiting", pendingHeaders(account, "gen-editor-conflict").isEmpty())
+                scenario.onActivity { it.onSupportNavigateUp() }
+                waitUntil("the note list") { noteList(scenario) != null }
+                scenario.onActivity { it.onSupportNavigateUp() }
+                waitUntil("the notebook list") { notebookList(scenario) != null }
+                // A run the closing editor asked for is over before the Work notebook's counts start.
+                awaitSettled(identity)
+
                 openEditor(scenario, "Work", note.uid)
                 editOnAnotherDevice(notebook, note.uid, "Edited on the web")
                 scenario.onActivity { it.findViewById<EditText>(R.id.note_body_edit).setText("Edited on the phone") }
@@ -5716,16 +5772,23 @@ class NotesSyncBoundaryRuntimeTest {
      * [metaRaw], the item gets exactly those bytes as its metadata in place of the merge, for metadata no
      * save of the app would write. With [intoHeld], the save goes into held text and names the held entry's
      * version as its base, as an editor that showed that text does; a save into held text with no base writes nothing.
+     * With [editor], the save goes through that handle instead, as a second editor's save does: its version is that
+     * editor's own.
      */
     private fun editLocally(account: Account, generation: String, notebook: String, note: String, title: String, body: String, mtime: Long,
-                            withNotebookCopy: Boolean = true, metaRaw: ByteArray? = null, intoHeld: Boolean = false) {
+                            withNotebookCopy: Boolean = true, metaRaw: ByteArray? = null, intoHeld: Boolean = false,
+                            editor: PendingNotesStore.EditorHandle? = null) {
         val store = pending(account, generation)
         val base = if (intoHeld) (store.read(note) as PendingNotesStore.Read.Present).entry.version else null
         val (itemMgr, item, copy) = editable(account, store, notebook, note)
         item.setContent(body)
         item.setMetaRaw(metaRaw ?: (NoteMetaCodec.merge(item.metaRaw, title, mtime) as NoteMetaCodec.Merge.Merged).bytes)
-        val saved = store.saveLocal(note, notebook, item.etag, itemMgr.cacheSaveWithContent(item), isCreate = false,
-            notebookCopy = copy.takeIf { withNotebookCopy }, base = base)
+        val blob = itemMgr.cacheSaveWithContent(item)
+        val saved = if (editor != null) {
+            store.saveLocal(editor, note, notebook, item.etag, blob, isCreate = false, notebookCopy = copy.takeIf { withNotebookCopy })
+        } else {
+            store.saveLocal(note, notebook, item.etag, blob, isCreate = false, notebookCopy = copy.takeIf { withNotebookCopy }, base = base)
+        }
         if (intoHeld) {
             assertTrue("the edit joined the held text: $saved", saved is PendingNotesStore.SaveOutcome.SavedToHolding)
         } else {

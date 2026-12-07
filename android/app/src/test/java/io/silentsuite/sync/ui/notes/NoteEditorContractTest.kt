@@ -68,6 +68,17 @@ class NoteEditorContractTest {
         assertTrue(close.contains("background.launch {"))
     }
 
+    @Test fun `a save with no entry builds on the landed record only when this editor's own upload landed since the pin`() {
+        // Another editor's save that landed is never the base: the save goes on the pin, the text this editor showed, and the
+        // push that meets that save on the server keeps both. The store counts the landed record as this save's own only
+        // under the same condition, under its lock.
+        val attempt = function("attempt")
+        assertEquals(1, Regex("""store\.landed\(target\)""").findAll(attempt).count())
+        assertTrue(attempt.contains(
+            "if (landed != null && (pinned == null || landed.revision != session.landedAtPin && store.owns(handle, landed.version))) {"))
+        assertTrue(attempt.indexOf("store.owns(handle, landed.version)") in 0 until attempt.indexOf("store.saveLocal(handle,"))
+    }
+
     @Test fun `the editor writes metadata only through the codec, never a typed setMeta`() {
         for ((name, text) in listOf("NoteEditorViewModel" to modelCode, "NoteEditing" to code(editing))) {
             assertFalse("$name: no typed setMeta", Regex("\\.setMeta\\s*\\(").containsMatchIn(text))
