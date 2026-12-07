@@ -1,6 +1,7 @@
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
 import { formatAnnualOfferAmount } from '@/app/lib/annual-offer-presentation'
@@ -285,14 +286,14 @@ describe('subscription card clarity', () => {
   // Review fix SIGNUP-04/08: one copy of the read-only line and export link for both shapes.
   it('keeps the read-only banner when the card has no ended notice, and drops it when the card shows one', async () => {
     route({ status: 'none', plan: null, renewalDate: null, accountNotice: null, capabilities: { ...capabilities, canReactivate: true } })
-    const first = render(<><ReadOnlyBanner /><SubscriptionPage /></>)
+    const first = renderWithIntl(<><ReadOnlyBanner /><SubscriptionPage /></>)
     await screen.findByText('No Subscription')
     expect(screen.getByText(/Your data is safe and read-only\./)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Export data' })).toBeInTheDocument()
     first.unmount()
 
     route(endedTrial)
-    render(<><ReadOnlyBanner /><SubscriptionPage /></>)
+    renderWithIntl(<><ReadOnlyBanner /><SubscriptionPage /></>)
     await screen.findByText('Plan')
     expect(within(card()).getByText('Your data is safe and read-only.')).toBeInTheDocument()
     expect(screen.getAllByText(/Your data is safe and read-only\./)).toHaveLength(1)

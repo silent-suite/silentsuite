@@ -146,6 +146,7 @@ PY
 run_checked_step "${web_calendar_class}" recordsAnOpenChoiceAndAConfirmedDeletionBeforeProcessDeath
 run_checked_step "${web_calendar_class}" nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile
 run_checked_step "${web_calendar_class}" laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord
+run_checked_step "${web_calendar_class}" confirmedDeletionOfTheNotesProfileRestoresNativeCustodyOnItsExactRow
 
 # Notes runs before the registry's last pair leaves an unreadable registry behind.
 run_notes_step control controlRemovesTheRowWithASlotMintedInTheSameProcess
@@ -203,6 +204,7 @@ run_step malformed-read readerKeepsMalformedRegistryUnreadableAndUntouchedInFres
 
 # App upgrade: an old stored version and an account, the calendar and contacts permissions revoked, an
 # in-place reinstall, the first process after it, then the permissions granted and a fresh process.
+run_upgrade_step tester-seed seedsAnIndependentWebNotesTesterProfileBeforeReinstall
 run_upgrade_step seed seedsAnOldAppVersionAndAnAccountBeforeTheUpgrade
 upgrade_permissions="android.permission.READ_CALENDAR android.permission.WRITE_CALENDAR android.permission.READ_CONTACTS android.permission.WRITE_CONTACTS"
 # Granted first, so the revoke starts from a known state on every API level.
@@ -228,6 +230,7 @@ permission_status=0
 set_upgrade_permissions grant > "${upgrade_output}/grant.txt" 2>&1 || permission_status=$?
 printf '%s\n' "${permission_status}" > "${upgrade_output}/grant.exit"
 run_upgrade_step check afterTheGrantTheUpgradeMigrationCompletesInAFreshProcess
+run_upgrade_step tester-check theTesterProfileKeepsWebNotesCustodyDuringAReinstallWithoutTheBundle
 
 
 # API 35 additionally uses an actual predecessor code tree. Its APK shares this job's test signer.
@@ -244,6 +247,7 @@ if [[ "${api_level}" == 35 && -n "${GITHUB_WORKSPACE:-}" ]]; then
   [[ "${#test_apks[@]}" -eq 1 ]]
   adb install -r "${test_apks[0]}"
   run_checked_step io.silentsuite.sync.syncadapter.SystemSyncPriorInstallRuntimeTest seedCalendarAndAndroidSwitchesOnThePriorBuild
+  run_checked_step "${upgrade_class}" priorBuildStoresPendingNativeNotes
   system_sync_before="$(install_times)"
   terminate_app_process
   sleep 2
@@ -264,4 +268,5 @@ print("System sync fixture: in-place APK install verified")
 PY_SYNC
   run_checked_step io.silentsuite.sync.syncadapter.SystemSyncUpgradeRuntimeTest upgradedRowPreservesExistingSwitchesAndCanPauseCalendar
   run_checked_step io.silentsuite.sync.syncadapter.SystemSyncUpgradeRuntimeTest freshProcessRetainsThePauseUntilExplicitReenable
+  run_checked_step "${upgrade_class}" existingNativeNotesKeepTheirPendingTextAndNativeCustodyAfterUpgrade
 fi

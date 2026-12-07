@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { useTranslations } from 'next-intl'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { dateFormatExample, formatEventDateInput, parseEventDateInput } from '@/app/lib/date'
 
@@ -27,6 +28,7 @@ export function TaskDateInput({
   readOnly?: boolean
   title?: string
 }) {
+  const t = useTranslations('TasksPage')
   const dateFormat = usePreferencesStore((s) => s.dateFormat)
   const [text, setText] = useState(() => formatEventDateInput(value ?? '', dateFormat))
   const [error, setError] = useState<string | null>(null)
@@ -57,7 +59,7 @@ export function TaskDateInput({
   const handleChange = (input: string) => {
     setText(input)
     const parsed = parse(input)
-    setError(parsed === null ? `Use ${dateFormatExample(dateFormat)} format` : null)
+    setError(parsed === null ? t('invalidDateFormat', { dateExample: dateFormatExample(dateFormat) }) : null)
     if (!commitOnBlur) {
       reported.current = parsed
       onChange(parsed)

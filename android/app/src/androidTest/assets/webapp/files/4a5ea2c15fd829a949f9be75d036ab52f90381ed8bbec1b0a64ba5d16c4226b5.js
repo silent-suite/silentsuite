@@ -121,6 +121,27 @@
     })
   }
 
+  async function notesWorker() {
+    var entry = '/_next/static/chunks/note-markdown-probe.feed.js'
+    var response = await fetch(entry)
+    var chunk = await fetch('/_next/static/chunks/note-probe-dependency.js')
+    var worker = new Worker(entry)
+    try {
+      var message = await within(10000, new Promise(function (resolve, reject) {
+        worker.onmessage = function (event) { resolve(event.data) }
+        worker.onerror = reject
+      }))
+      return {
+        status: response.status,
+        csp: response.headers.get('Content-Security-Policy'),
+        chunkCsp: chunk.headers.get('Content-Security-Policy'),
+        message: message,
+      }
+    } finally {
+      worker.terminate()
+    }
+  }
+
   /** One round trip through the app's request handling; the test uses it to let a navigation settle. */
   function ping() {
     return answer(fetch('/probe.js')).then(function (probe) { return { status: probe.status } })
@@ -131,7 +152,7 @@
     return match ? match[1] : null
   }
 
-  var probes = { policy: policy, boundary: boundary, ping: ping }
+  var probes = { policy: policy, boundary: boundary, notesWorker: notesWorker, ping: ping }
 
   window.fixture = {
     run: function (name) {

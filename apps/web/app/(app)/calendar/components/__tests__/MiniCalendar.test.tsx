@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { screen } from '@testing-library/react'
+import { renderWithIntl as render } from '@/src/__tests__/render-with-intl'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MiniCalendar } from '../MiniCalendar'
 import { getAccountEpoch } from '@/app/lib/account-epoch'

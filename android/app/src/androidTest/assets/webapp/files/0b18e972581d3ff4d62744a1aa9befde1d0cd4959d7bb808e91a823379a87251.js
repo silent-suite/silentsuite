@@ -1,0 +1,1 @@
+self.fixtureChunk = 'worker chunk ran'

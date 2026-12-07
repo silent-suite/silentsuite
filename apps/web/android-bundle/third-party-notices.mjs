@@ -2,13 +2,18 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { hasStaticJavaScriptAttribution, NEXT_GENERATED_MANIFEST, NEXT_NOMODULE, STATIC_JAVASCRIPT, WEBPACK_RUNTIME } from './bundle-contract.mjs'
+import {
+  hasStaticJavaScriptAttribution, NEXT_GENERATED_MANIFEST, NEXT_NOMODULE, NOTES_MARKDOWN_WORKER,
+  STATIC_JAVASCRIPT, WEBPACK_RUNTIME,
+} from './bundle-contract.mjs'
 
 const PACKAGE_PATH = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//
 const NEXT_VENDOR_PATH = /^dist\/compiled\/([^/]+)\//
 const NOTICE_FILE = /^(licen[cs]e|copying|notice|copyright)(?:[._-]|$)/i
 const BROWSER_ONLY_SETTINGS = /^app\/\(app\)\/settings\/(account\/(birthdays-setting|change-login-email|language-setting)|experimental\/(appearance-setting|browser-experiments)|security\/delete-account-section)\.tsx$/
 const OUTBOUND_CALDAV = 'app/lib/outbound-caldav/'
+const BROWSER_ONLY_NOTES = new Set(['app/(app)/notes/NoteContactLinks.tsx', 'app/lib/notes-export.ts'])
+const NOTES_WORKER_SOURCE = 'app/(app)/notes/note-markdown-probe.worker.ts'
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 // These files contain code already bundled by their publishers. Bind the
 // extra notices to the exact files they cover so an update needs review.
@@ -50,6 +55,10 @@ export function thirdPartyNotices(webRoot, files) {
     if (!urlPath.startsWith('/_next/')) continue
     const chunk = sourceFiles[urlPath.slice('/_next/'.length)]
     const resources = chunk?.resources ?? []
+    if (NOTES_MARKDOWN_WORKER.test(urlPath) &&
+      (!chunk?.runtime || !resources.includes(path.join(webRoot, NOTES_WORKER_SOURCE)))) {
+      throw new Error(`The Notes Markdown worker entry does not contain its runtime and source: ${urlPath}`)
+    }
     if (STATIC_JAVASCRIPT.test(urlPath)) {
       let attribution = { source: 'webpack-chunk', resources: resources.length }
       if (NEXT_NOMODULE.test(urlPath)) {
@@ -74,6 +83,9 @@ export function thirdPartyNotices(webRoot, files) {
     }
     for (const resource of resources) {
       const relativeResource = path.relative(webRoot, resource)
+      if (BROWSER_ONLY_NOTES.has(relativeResource)) {
+        throw new Error(`Browser-only Notes code found in ${urlPath}: ${relativeResource}`)
+      }
       if (BROWSER_ONLY_SETTINGS.test(relativeResource) || relativeResource.startsWith(OUTBOUND_CALDAV)) {
         throw new Error(`Browser-only Settings code found in ${urlPath}: ${relativeResource}`)
       }

@@ -47,9 +47,7 @@ internal object WebHome {
     }.getOrDefault(false)
 
     fun open(context: Context, row: ExactAccountIdentity): Boolean {
-        if (!canOpen(context, row)) return false
-        context.startActivity(WebAppActivity.homeIntent(context, account(row), row.creationId))
-        return true
+        return canOpen(context, row) && WebCalendar.get().open(context, row, home = true)
     }
 
     private fun account(row: ExactAccountIdentity) = Account(row.name, row.type)

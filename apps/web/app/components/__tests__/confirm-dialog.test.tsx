@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { ConfirmDialog } from '../confirm-dialog'
 
 describe('ConfirmDialog', () => {
   it('is exposed to assistive technology as a modal dialog named by its title', () => {
-    render(<ConfirmDialog title="Delete note?" message="Gone for good." onConfirm={() => {}} onCancel={() => {}} />)
+    renderWithIntl(<ConfirmDialog title="Delete note?" message="Gone for good." onConfirm={() => {}} onCancel={() => {}} />)
 
     // Found without the hidden option: neither the dialog nor its backdrop is aria-hidden.
     const dialog = screen.getByRole('dialog', { name: 'Delete note?' })
@@ -15,7 +16,7 @@ describe('ConfirmDialog', () => {
   })
 
   it('opts its message out of page translation only when asked', () => {
-    const { rerender } = render(<ConfirmDialog title="Delete note?" message="Gone for good." onConfirm={() => {}} onCancel={() => {}} />)
+    const { rerender } = renderWithIntl(<ConfirmDialog title="Delete note?" message="Gone for good." onConfirm={() => {}} onCancel={() => {}} />)
     expect(screen.getByText('Gone for good.')).not.toHaveAttribute('translate')
 
     rerender(<ConfirmDialog title="Delete note?" message="Gone for good." messageTranslate="no" onConfirm={() => {}} onCancel={() => {}} />)
@@ -25,7 +26,7 @@ describe('ConfirmDialog', () => {
   it('confirms, cancels, and closes on backdrop click and Escape', () => {
     const onConfirm = vi.fn()
     const onCancel = vi.fn()
-    const { container } = render(
+    const { container } = renderWithIntl(
       <ConfirmDialog title="Delete note?" message="Gone for good." confirmLabel="Delete note" onConfirm={onConfirm} onCancel={onCancel} />,
     )
 
@@ -39,7 +40,7 @@ describe('ConfirmDialog', () => {
   })
 
   it('gives both buttons a mobile-only 44px height', () => {
-    render(<ConfirmDialog title="Delete note?" message="Gone for good." onConfirm={() => {}} onCancel={() => {}} />)
+    renderWithIntl(<ConfirmDialog title="Delete note?" message="Gone for good." onConfirm={() => {}} onCancel={() => {}} />)
     for (const name of ['Cancel', 'Delete']) {
       const button = screen.getByRole('button', { name })
       expect(button.className).toContain('max-md:min-h-[44px]')

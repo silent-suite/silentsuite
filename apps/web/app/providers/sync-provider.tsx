@@ -7,7 +7,8 @@ import type { SyncStatus } from '@silentsuite/core'
 import { replayAfterEngineRecovery, runPollRecovery, useSyncStore } from '@/app/stores/use-sync-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
-import { androidDomainVisible } from '@/app/lib/android-presentation'
+import { androidDomainVisible, captureAndroidNotesAccess } from '@/app/lib/android-presentation'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { useTaskStore } from '@/app/stores/use-task-store'
@@ -116,7 +117,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   }, [etebaseIsInitialized, accountFingerprint])
 
   useEffect(() => {
-    if (notesEnabled) return startNoteContactLinkSession()
+    if (!isAndroidBundle && notesEnabled) return startNoteContactLinkSession()
   }, [notesEnabled])
 
   // 2. Initialize Etebase + load data + wire sync
@@ -272,6 +273,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
      * domain (Slice 4) keeps its existing store contents untouched.
      */
     async function loadDomainIntoStore(type: VisibleDomain) {
+      const notesAccess = captureAndroidNotesAccess(type)
       const startedAt = nowMs()
       try {
         const items = await useEtebaseStore.getState().fetchAllItems(type, accountEpoch)
@@ -281,7 +283,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         if (useEtebaseStore.getState().domainLoadState[type] === 'loaded') {
           const core = await import('@silentsuite/core')
           assertCurrentAccountEpoch(accountEpoch)
-          if (useEtebaseStore.getState().domainLoadState[type] !== 'loaded') return
+          if (!notesAccess() || useEtebaseStore.getState().domainLoadState[type] !== 'loaded') return
           if (type === 'tasks') {
             const tasks = parseRemoteItems('tasks', items, (item) => {
               // Use the Etebase item UID only as the local id so updates/deletes

@@ -238,7 +238,7 @@ describe('ContactsPage mobile reachability', () => {
 
   it('preserves imported custom and multiple types when editing a value', () => {
     storeMock.contactListState.lists = [{ id: 'book', name: 'Book', color: '#fff', visible: true, accessLevel: 2 }]
-    storeMock.contactState.contacts = [{ id: 'custom', uid: 'custom', displayName: 'Synthetic', name: { given: 'Synthetic', family: '', prefix: '', suffix: '' }, phones: [{ type: 'Desk: west', value: '111' }, { type: 'home,voice', value: '222' }], emails: [{ type: 'x-emergency', value: 'a@example.invalid' }], addresses: [], organization: '', title: '', notes: '', birthday: null, photoUrl: null, created_at: new Date(), updated_at: new Date() }]
+    storeMock.contactState.contacts = [{ id: 'custom', uid: 'custom', displayName: 'Synthetic', name: { given: 'Synthetic', family: '', prefix: '', suffix: '' }, phones: [{ type: 'Desk: west', value: '111' }, { type: 'home,voice', value: '222' }], emails: [{ type: 'x-emergency', value: 'a@example.invalid' }, { type: 'constructor', value: 'b@example.invalid' }], addresses: [], organization: '', title: '', notes: '', birthday: null, photoUrl: null, created_at: new Date(), updated_at: new Date() }]
     storeMock.contactState.contacts[0]!.listId = 'book'
     storeMock.contactState.contacts[0]!.addresses = [{ type: 'Postal desk', street: 'Street', city: '', state: '', postalCode: '', country: '' }]
     renderWithIntl(<ContactsPage />)
@@ -247,6 +247,7 @@ describe('ContactsPage mobile reachability', () => {
     expect(screen.getByDisplayValue('Desk: west')).toHaveValue('Desk: west')
     expect(screen.getByDisplayValue('Home,voice')).toHaveValue('home,voice')
     expect(screen.getByDisplayValue('X-emergency')).toHaveValue('x-emergency')
+    expect(screen.getByDisplayValue('Constructor')).toHaveValue('constructor')
     expect(screen.getByDisplayValue('Postal desk')).toHaveValue('Postal desk')
     fireEvent.change(screen.getByDisplayValue('111'), { target: { value: '333' } })
     fireEvent.blur(screen.getByDisplayValue('333'))

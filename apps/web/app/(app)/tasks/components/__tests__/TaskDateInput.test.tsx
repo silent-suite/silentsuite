@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TaskDateInput } from '../TaskDateInput'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
@@ -20,20 +21,20 @@ describe('TaskDateInput follows the date-format preference (WEB-21)', () => {
     ['system', '2026-11-20'],
   ] as const)('shows the date as text in %s', (dateFormat, shown) => {
     usePreferencesStore.setState({ dateFormat })
-    render(<TaskDateInput value="2026-11-20" onChange={() => {}} aria-label="Due date" />)
+    renderWithIntl(<TaskDateInput value="2026-11-20" onChange={() => {}} aria-label="Due date" />)
     expect(field()).toHaveAttribute('type', 'text')
     expect(field()).toHaveValue(shown)
   })
 
   it('asks for a keyboard that can type the date separators (review fix: WEB-21)', () => {
-    render(<TaskDateInput value="2026-11-20" onChange={() => {}} aria-label="Due date" />)
+    renderWithIntl(<TaskDateInput value="2026-11-20" onChange={() => {}} aria-label="Due date" />)
     expect(field()).toHaveAttribute('inputmode', 'text')
   })
 
   it('reports a typed date as an ISO day, an empty field as no date, and invalid text as null', () => {
     usePreferencesStore.setState({ dateFormat: 'DD.MM.YYYY' })
     const onChange = vi.fn()
-    render(<TaskDateInput value="2026-11-20" onChange={onChange} aria-label="Due date" />)
+    renderWithIntl(<TaskDateInput value="2026-11-20" onChange={onChange} aria-label="Due date" />)
 
     fireEvent.change(field(), { target: { value: '5.12.2026' } })
     expect(onChange).toHaveBeenLastCalledWith('2026-12-05')
@@ -53,7 +54,7 @@ describe('TaskDateInput follows the date-format preference (WEB-21)', () => {
   it('with commitOnBlur reports only a valid, changed date when the field is left', () => {
     usePreferencesStore.setState({ dateFormat: 'MM/DD/YYYY' })
     const onChange = vi.fn()
-    render(<TaskDateInput value="2026-11-20" onChange={onChange} commitOnBlur aria-label="Due date" />)
+    renderWithIntl(<TaskDateInput value="2026-11-20" onChange={onChange} commitOnBlur aria-label="Due date" />)
 
     fireEvent.change(field(), { target: { value: '11/2' } })
     fireEvent.blur(field())
@@ -72,7 +73,7 @@ describe('TaskDateInput follows the date-format preference (WEB-21)', () => {
 
   it('reformats when the preference or the stored date changes', () => {
     usePreferencesStore.setState({ dateFormat: 'DD/MM/YYYY' })
-    const { rerender } = render(<TaskDateInput value="2026-11-20" onChange={() => {}} aria-label="Due date" />)
+    const { rerender } = renderWithIntl(<TaskDateInput value="2026-11-20" onChange={() => {}} aria-label="Due date" />)
     act(() => usePreferencesStore.setState({ dateFormat: 'YYYY/MM/DD' }))
     expect(field()).toHaveValue('2026/11/20')
     rerender(<TaskDateInput value="2026-12-24" onChange={() => {}} aria-label="Due date" />)
