@@ -10,7 +10,7 @@ import {
 const PACKAGE_PATH = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//
 const NEXT_VENDOR_PATH = /^dist\/compiled\/([^/]+)\//
 const NOTICE_FILE = /^(licen[cs]e|copying|notice|copyright)(?:[._-]|$)/i
-const BROWSER_ONLY_SETTINGS = /^app\/\(app\)\/settings\/(account\/(birthdays-setting|change-login-email)|experimental\/(appearance-setting|browser-experiments|language-setting)|security\/delete-account-section)\.tsx$/
+const BROWSER_ONLY_SETTINGS = /^app\/\(app\)\/settings\/(account\/(birthdays-setting|change-login-email|language-setting)|experimental\/(appearance-setting|browser-experiments)|security\/delete-account-section)\.tsx$/
 const OUTBOUND_CALDAV = 'app/lib/outbound-caldav/'
 const BROWSER_ONLY_NOTES = new Set(['app/(app)/notes/NoteContactLinks.tsx', 'app/lib/notes-export.ts'])
 const NOTES_WORKER_SOURCE = 'app/(app)/notes/note-markdown-probe.worker.ts'

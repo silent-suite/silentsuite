@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { useContactsMapMode } from '@/app/hooks/use-contacts-map-mode'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
-import { BrowserExperiments, LanguageSetting } from '@/app/(app)/settings/experimental/browser-experiments'
+import { BrowserExperiments } from '@/app/(app)/settings/experimental/browser-experiments'
 import { AndroidSettingsControls } from '../android/settings-controls'
 import { usePlanningDisposition, usePlanningDuration, usePlanningEnabled } from '@/app/hooks/use-planning-enabled'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
@@ -31,7 +31,6 @@ function ExperimentalSettings() {
       {!isAndroidBundle && (
         <>
           <AppearanceSetting />
-          <LanguageSetting />
           <ExternalSharingSetting />
         </>
       )}

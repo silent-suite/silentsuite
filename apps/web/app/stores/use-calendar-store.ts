@@ -10,6 +10,7 @@ import type { RecurrenceScope } from '@/app/(app)/calendar/components/Recurrence
 import { overriddenOccurrence } from '@/app/(app)/calendar/lib/calendar-grid-events'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
+import type { ImportFacts } from '@/app/lib/import-report'
 import { ImportIncompleteError } from '@/app/lib/import-outcome'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
@@ -115,7 +116,8 @@ interface CalendarActions {
   navigateBackward: () => void
   navigateToday: () => void
   /** Resolves the requested count only when every event was acknowledged; otherwise rejects with ImportIncompleteError. */
-  importEvents: (newEvents: NewCalendarEvent[]) => Promise<number>
+  /** `report` collects retry and failure facts for the screen's problem-report record. */
+  importEvents: (newEvents: NewCalendarEvent[], report?: ImportFacts) => Promise<number>
   syncFromRemote: (events: StoredCalendarEvent[]) => void
   setSearchQuery: (q: string) => void
   getFilteredEvents: () => CalendarEvent[]
@@ -920,7 +922,7 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
 
   navigateToday: () => set({ currentDate: new Date() }),
 
-  importEvents: async (newEvents: NewCalendarEvent[]) => {
+  importEvents: async (newEvents: NewCalendarEvent[], facts?: ImportFacts) => {
     if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
     if (newEvents.length === 0) return 0
     for (const newEvent of newEvents) {
@@ -995,7 +997,7 @@ export const useCalendarStore = create<CalendarState & CalendarActions>()((set, 
             uids = await etebase.createItemsBatch('calendar', contents, targetCollectionUid, (tempId, item) => {
               const revision = savedRevisionOf(item)
               if (revision) revisions.set(tempId, revision)
-            })
+            }, { report: facts })
           } catch {
             uncertain = true
             continue

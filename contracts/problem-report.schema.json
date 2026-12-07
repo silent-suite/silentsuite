@@ -241,7 +241,11 @@
             "other"
           ]
         },
-        "request_started": false
+        "request_started": false,
+        "kind": { "enum": ["failed", "recovered"] },
+        "cause": false,
+        "outcome": false,
+        "retried": false
       },
       "allOf": [
         {
@@ -313,7 +317,11 @@
             "unknown"
           ]
         },
-        "unresolved": false
+        "unresolved": false,
+        "kind": { "enum": ["failed", "recovered"] },
+        "cause": false,
+        "outcome": false,
+        "retried": false
       },
       "required": [
         "service"
@@ -351,7 +359,8 @@
             "discovery",
             "download",
             "apply",
-            "sync"
+            "sync",
+            "import"
           ]
         },
         "reason": {
@@ -360,6 +369,7 @@
             "discovery_failed",
             "download_failed",
             "apply_failed",
+            "import_failed",
             "other"
           ]
         },
@@ -442,6 +452,31 @@
               }
             }
           }
+        },
+        {
+          "if": { "required": ["reason"], "properties": { "reason": { "const": "import_failed" } } },
+          "then": { "properties": { "stage": { "const": "import" } } }
+        },
+        {
+          "if": { "properties": { "stage": { "const": "import" } } },
+          "then": {
+            "required": ["service", "outcome", "retried"],
+            "properties": {
+              "kind": { "enum": ["failed", "completed"] },
+              "service": { "enum": ["calendar", "contacts", "tasks"] }
+            }
+          },
+          "else": {
+            "properties": { "kind": { "enum": ["failed", "recovered"] }, "outcome": false, "retried": false }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "completed" } } },
+          "then": { "properties": { "outcome": { "const": "saved" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "failed" }, "stage": { "const": "import" } } },
+          "then": { "properties": { "outcome": { "enum": ["partly_saved", "not_saved", "uncertain"] } } }
         }
       ]
     },
@@ -457,7 +492,8 @@
         "kind": {
           "enum": [
             "failed",
-            "recovered"
+            "recovered",
+            "completed"
           ]
         },
         "hours_ago": {
@@ -508,7 +544,10 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 255
-        }
+        },
+        "cause": { "$ref": "#/$defs/failureCause" },
+        "outcome": { "enum": ["saved", "partly_saved", "not_saved", "uncertain"] },
+        "retried": { "$ref": "#/$defs/yesNo" }
       },
       "allOf": [
         {
@@ -529,10 +568,17 @@
               "reason": false,
               "request_started": false,
               "progress": false,
-              "unresolved": false
+              "unresolved": false,
+              "cause": false
             }
           }
         }
+      ]
+    },
+    "failureCause": {
+      "enum": [
+        "no_response", "timed_out", "http_401", "http_403", "http_404", "http_409", "http_429", "http_4xx",
+        "http_500", "http_502", "http_503", "http_504", "http_5xx", "decrypt", "other"
       ]
     },
     "commonActivityCode": { "enum": ["sync_failed", "sync_recovered"] },
