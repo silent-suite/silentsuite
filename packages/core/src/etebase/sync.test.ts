@@ -107,6 +107,23 @@ describe('SyncEngine', () => {
     engine.stop();
   });
 
+  it('hands the first failure of a stage to the consumer so it can classify it', async () => {
+    const { account, mockItemManager } = createMockAccount();
+    const failure = Object.assign(new Error('503 private text'), { name: 'TemporaryServerError', status: 503 });
+    mockItemManager.list.mockRejectedValueOnce(failure);
+    const observeStage = vi.fn();
+    const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => undefined, observeStage });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    engine.setStoken('col-1', 'prior');
+    // @ts-expect-error - partial SDK fixture
+    await engine.start(account, vi.fn());
+    expect(observeStage).toHaveBeenCalledWith(COLLECTION_TYPE_CALENDAR, 'download', false, expect.any(Number), failure);
+    observeStage.mockClear();
+    await engine.syncNow();
+    expect(observeStage.mock.calls.every(([, , succeeded, , error]) => succeeded && error === undefined)).toBe(true);
+    engine.stop();
+  });
+
   describe('constructor', () => {
     it('sets default options', () => {
       const engine = new SyncEngine({ serverUrl: 'https://example.com' });

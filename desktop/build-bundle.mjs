@@ -99,7 +99,7 @@ for (const relative of walk(exportDir)) {
   writeFileSync(path.join(outDir, asset), body)
 }
 
-for (const page of ['/', '/login/', '/calendar/', '/404.html']) {
+for (const page of ['/', '/login/', '/calendar/', '/settings/language/', '/404.html']) {
   if (!files[page]?.contentSecurityPolicy) throw new Error(`Missing exported page ${page}`)
 }
 

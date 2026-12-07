@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ReportProblemPage from '@/app/(app)/settings/report/page'
 import { PartialLoadBanner } from '@/app/components/partial-load-banner'
 import { SyncIndicator } from '@/app/components/SyncIndicator'
-import { activityOwner } from '@/app/lib/sync-activity'
+import { activityOwner, establishReportSelection, takeReportSelection } from '@/app/lib/sync-activity'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { enqueue, getAll } from '@/app/lib/offline-queue'
@@ -206,6 +206,9 @@ function fakeServer({ trackCursors = false, calendarUids = ['calendar-1'] } = {}
         'DTSTART:20260601T120000Z', 'DTEND:20260601T130000Z', `SUMMARY:${title}`,
         'END:VEVENT', 'END:VCALENDAR',
       ].join('\r\n'))])
+    },
+    setContact: (uid = 'contact-1') => {
+      itemsByCollection.set('contacts-1', [makeItem(uid, ['BEGIN:VCARD', 'VERSION:3.0', 'FN:Server contact', 'END:VCARD'].join('\r\n'))])
     },
     uploadedContent: (uid: string) => uploaded.get(uid) }
 }
@@ -594,6 +597,38 @@ describe('SyncProvider network initialization with a queued offline change (#748
         expect(JSON.stringify(history)).not.toMatch(/event-1|synthetic private event/)
       })
     } finally {
+      mounted.unmount()
+      useEtebaseStore.getState().syncEngine?.stop()
+      useAuthStore.setState({ isAuthenticated: previousAuth })
+    }
+  })
+
+  it('records a startup parse failure in the history only, with its cause and without content', async () => {
+    const server = fakeServer()
+    server.setContact()
+    const core = await import('@silentsuite/core')
+    const parse = vi.mocked(core.deserializeContact)
+    const original = parse.getMockImplementation()
+    parse.mockImplementation(() => { throw new Error('synthetic private contact') })
+    const previousAuth = useAuthStore.getState().isAuthenticated
+    useAuthStore.setState({ isAuthenticated: true })
+    const mounted = renderWithIntl(<SyncProvider><PartialLoadBanner /></SyncProvider>)
+    try {
+      await waitFor(() => expect(useEtebaseStore.getState().isInitialized).toBe(true))
+      await waitFor(async () => {
+        const { history } = await accessReportActivity(activityOwner()!)
+        expect(history).toContainEqual(expect.objectContaining({
+          kind: 'failed', stage: 'apply', reason: 'apply_failed', service: 'contacts', cause: 'other',
+        }))
+        expect(JSON.stringify(history)).not.toMatch(/synthetic private contact|contact-1/)
+      })
+      // As before, an unapplied startup load marks the list failed, and a guided report does not
+      // select this history row.
+      expect(useEtebaseStore.getState().domainLoadState.contacts).toBe('failed')
+      establishReportSelection('domain', ['contacts'])
+      expect(takeReportSelection('domain')).toBeUndefined()
+    } finally {
+      parse.mockImplementation(original!)
       mounted.unmount()
       useEtebaseStore.getState().syncEngine?.stop()
       useAuthStore.setState({ isAuthenticated: previousAuth })

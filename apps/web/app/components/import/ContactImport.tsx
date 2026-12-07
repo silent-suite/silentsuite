@@ -17,6 +17,7 @@ import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { normalizeLabels } from '@/app/components/LabelEditor'
 import type { ImportIncompleteError, ImportPositionOutcome } from '@/app/lib/import-outcome'
+import { importOutcome, startImportReport } from '@/app/lib/import-report'
 
 // Large address books with long notes can exceed 10 MB; each batch still uploads separately.
 export const MAX_CONTACT_IMPORT_FILE_BYTES = 50 * 1024 * 1024
@@ -249,10 +250,12 @@ export default function ContactImport({ onImportComplete, heading }: ContactImpo
     setError(null)
     let toImport = contacts
     const fromFile = !hasProviderContacts(contacts)
+    const report = startImportReport('contacts')
     if (!fromFile) {
       // Read the server first: a save whose acknowledgement was lost is there, though not shown here.
       const onServer = await serverImportSourceKeys('contacts')
       if (!onServer) {
+        report.finish('not_saved')
         setError(RECONCILE_FAILED_MESSAGE)
         setIsImporting(false)
         return
@@ -261,6 +264,7 @@ export default function ContactImport({ onImportComplete, heading }: ContactImpo
       toImport = withoutImported(contacts, known).contacts
     }
     if (toImport.length === 0) {
+      report.finish('saved')
       setContacts([])
       setProviderNotice('Everything listed was already imported.')
       setIsImporting(false)
@@ -308,8 +312,11 @@ export default function ContactImport({ onImportComplete, heading }: ContactImpo
             fileImport: {
               onSkipped: (skipped) => setProviderNotice(`${skipped} already imported ${skipped === 1 ? 'contact was' : 'contacts were'} skipped.`),
             },
+            report: report.facts,
           })
-        : await importContacts(newContacts)
+        : await importContacts(newContacts, { report: report.facts })
+      // Includes a file whose cards were all on the server already: the import finished.
+      report.finish('saved')
       if (fromFile && count === 0) {
         // Everything was already on the server; the skipped notice says so.
         setContacts([])
@@ -321,12 +328,14 @@ export default function ContactImport({ onImportComplete, heading }: ContactImpo
       if (isImportIncomplete(err)) {
         // Keep only the original contacts that were not acknowledged, so a retry never resends saved
         // ones. Positions are original preview positions; skipped cards are never listed again.
+        report.finish(importOutcome(err.saved, err.unsaved.length, err.uncertain))
         const unsaved = new Set(err.unsaved)
         setContacts(toImport.filter((_, position) => unsaved.has(position)))
         setError(fromFile && err.outcomes ? fileIncompleteMessage(err.outcomes) : incompleteImportMessage(err.saved, err.unsaved.length, err.uncertain))
       } else if (fromFile && isAlreadyRunning(err)) {
         setError('An import into this contact list is already running. Wait for it to finish, then try again.')
       } else if (fromFile && isReconcileFailed(err)) {
+        report.finish('not_saved')
         setError(RECONCILE_FAILED_MESSAGE)
       } else {
         console.error('[contact-import] Import failed', getSafeErrorDetails(err))

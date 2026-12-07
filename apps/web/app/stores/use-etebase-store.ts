@@ -3,6 +3,7 @@
 import { isConnectedId } from '@/app/lib/connected-calendar-id'
 import { resetConnectedCalendars } from './connected-calendars'
 import { recordSyncOutcome, recordWebSyncStep } from '@/app/lib/sync-activity'
+import type { ImportFacts } from '@/app/lib/import-report'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
@@ -2359,6 +2360,7 @@ async function createItemsForFileImport(
   collectionUid: string | undefined,
   onCommitted: ((tempId: string, item: any) => void) | undefined,
   upload: FileImportUpload,
+  facts?: ImportFacts,
 ): Promise<(string | null)[]> {
   const accountEpoch = getAccountEpoch()
   const notesAccess = captureAndroidNotesAccess(type)
@@ -2422,6 +2424,7 @@ async function createItemsForFileImport(
             break batches
           }
           logger.warn(`[etebase-store] File import batch ${start / 20 + 1} failed (attempt ${attempt}/${FILE_IMPORT_ATTEMPTS}), retrying`)
+          if (facts) facts.retried = true
           await sleep(1000 * 2 ** (attempt - 1))
           assertCurrentAccountEpoch(accountEpoch)
         }
@@ -2454,11 +2457,13 @@ async function createItemsForFileImport(
       console.error('[etebase-store] File import failed', getSafeErrorDetails(failure))
       showErrorToast(saved > 0 ? `Imported ${saved} of ${items.length} ${noun}. Please try again to import the rest.` : `Failed to import ${noun}. Please try again.`)
     }
+    if (failure && facts) facts.error = failure
     settle()
     return uids
   } catch (err) {
     settle()
     if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return contents.map(() => null)
+    if (facts) facts.error = err
     console.error(`[etebase-store] Failed to file-import ${type} items`, getSafeErrorDetails(err))
     showErrorToast(`Failed to import ${noun}. Please try again.`)
     return contents.map(() => null)
@@ -2641,7 +2646,7 @@ interface EtebaseActions {
     /** Receives each acknowledged SDK item with its temp id, after it is published (#744). */
     onCommitted?: (tempId: string, item: any) => void,
     /** File contact import only: bounded requests, retry policy, progress, per-item outcomes. */
-    options?: { fileImport?: FileImportUpload },
+    options?: { fileImport?: FileImportUpload; report?: ImportFacts },
   ) => Promise<(string | null)[]>
 
   /** The concrete collection uid an alias such as 'default' resolves to, or null. */
@@ -2652,7 +2657,8 @@ interface EtebaseActions {
    * bounded wait per request. Read-only: no store or cache writes, no cached fallback.
    * Null on any error, timeout, unreadable item, or a changed account.
    */
-  readCollectionVCardUids: (type: CollectionTypeKey, collectionUid: string) => Promise<Set<string> | null>
+  /** `report.error` receives the read failure, for the import's problem-report cause only. */
+  readCollectionVCardUids: (type: CollectionTypeKey, collectionUid: string, report?: ImportFacts) => Promise<Set<string> | null>
 
   /**
    * Update an existing item by UID.
@@ -2917,7 +2923,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) {
           throw new AccountBoundaryChangedError()
         }
-        recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt)
+        recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt, undefined, err)
         // The session restored fine; only discovery failed (offline or server).
         // Report every visible domain as failed through the per-domain contract
         // so the existing Retry path can recover, without publishing any partial
@@ -3024,7 +3030,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           if (!notesAccess()) continue
           domainLoadState[key] = 'failed'
           status = 'failed'
-          recordWebSyncStep(accountEpoch, 'download', 'failed', downloadStartedAt, key)
+          recordWebSyncStep(accountEpoch, 'download', 'failed', downloadStartedAt, key, err)
           diagnostics.failActivePhase(err)
           logger.warn(`[etebase-store] Failed to load ${key} items`, getSafeErrorDetails(err))
         }
@@ -3046,7 +3052,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           })
         } catch (error) {
           if (!(error instanceof AccountBoundaryChangedError) && status === 'loaded') {
-            recordWebSyncStep(accountEpoch, 'apply', 'failed', applyStartedAt, key)
+            recordWebSyncStep(accountEpoch, 'apply', 'failed', applyStartedAt, key, error)
           }
           throw error
         }
@@ -3092,7 +3098,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const failedPhase = diagnostics.snapshot().failedPhase
       if ((failedPhase === 'sessionRead' || failedPhase === 'restoreSession') &&
           logoutGenerationAtStart === readLogoutGeneration()) {
-        recordWebSyncStep(accountEpoch, 'session', 'failed', sessionStartedAt)
+        recordWebSyncStep(accountEpoch, 'session', 'failed', sessionStartedAt, undefined, err)
       }
       const isSessionRestoreFailure =
         !isOfflineError(err) && (failedPhase === 'sessionRead' || failedPhase === 'restoreSession')
@@ -3304,7 +3310,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       }
       const activeCollections = await discover().catch(error => {
         if (!(error instanceof AccountBoundaryChangedError)) {
-          recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt)
+          recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt, undefined, error)
         }
         throw error
       })
@@ -4325,7 +4331,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
   resolveCollectionUid: (type: CollectionTypeKey, collectionUid?: string) =>
     resolveCollection(get().collections, type, collectionUid)?.uid ?? null,
 
-  readCollectionVCardUids: async (type: CollectionTypeKey, collectionUid: string) => {
+  readCollectionVCardUids: async (type: CollectionTypeKey, collectionUid: string, report?: ImportFacts) => {
     const accountEpoch = getAccountEpoch()
     const { account, collections } = get()
     const collection = (collections[type] ?? []).find((candidate: any) => candidate.uid === collectionUid)
@@ -4367,13 +4373,15 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       return uids
     } catch (err) {
       if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+      if (report) report.error = err
       console.error(`[etebase-store] Failed to read ${type} before import`, getSafeErrorDetails(err))
       return null
     }
   },
 
-  createItemsBatch: async (type: CollectionTypeKey, contents: { content: string; tempId: string }[], collectionUid?: string, onCommitted?: (tempId: string, item: any) => void, options?: { fileImport?: FileImportUpload }) => {
-    if (options?.fileImport) return createItemsForFileImport(get, set, type, contents, collectionUid, onCommitted, options.fileImport)
+  createItemsBatch: async (type: CollectionTypeKey, contents: { content: string; tempId: string }[], collectionUid?: string, onCommitted?: (tempId: string, item: any) => void, options?: { fileImport?: FileImportUpload; report?: ImportFacts }) => {
+    if (options?.fileImport) return createItemsForFileImport(get, set, type, contents, collectionUid, onCommitted, options.fileImport, options.report)
+    const report = options?.report
     const accountEpoch = getAccountEpoch()
     const { account, collections, accountFingerprint } = get()
     const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, type)
@@ -4455,6 +4463,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             // acknowledged prefix is settled below and only the rest is queued.
             if (isOfflineError(err)) {
               if (lastSuccessfulItemIndex < 0) throw err
+              if (report) report.error = err
               offlineAfterAck = true
               break
             }
@@ -4464,6 +4473,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
               break
             }
             const backoffMs = 1000 * 2 ** (attempt - 1) // 1s, 2s, 4s
+            if (report) report.retried = true
             logger.warn(
               `[etebase-store] Batch ${i / BATCH_SIZE + 1} failed (attempt ${attempt}/${MAX_BATCH_RETRIES}), retrying in ${backoffMs}ms:`,
               err,
@@ -4518,10 +4528,13 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (offlineAfterAck && !await enqueueCreates(contents.slice(lastSuccessfulItemIndex + 1))) {
         return contents.map(() => null)
       }
+      if (permanentFailure && report) report.error = permanentFailure
 
       return uids
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return contents.map(() => null)
+      // The queue outcome is unchanged; the error only gives the import's report row its cause.
+      if (report) report.error = err
       if (isOfflineError(err)) {
         if (!await enqueueCreates(contents)) return contents.map(() => null)
       } else {
@@ -5150,7 +5163,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (err instanceof AccountBoundaryChangedError) throw err
       assertCurrentAccountEpoch(accountEpoch)
       if (!notesAccess()) return []
-      if (service) recordWebSyncStep(accountEpoch, 'download', 'failed', startedAt, service)
+      if (service) recordWebSyncStep(accountEpoch, 'download', 'failed', startedAt, service, err)
       console.error(`[etebase-store] Failed to refresh ${type}`, getSafeErrorDetails(err))
       assertCurrentAccountEpoch(accountEpoch)
       set((state) => ({ domainLoadState: { ...state.domainLoadState, [type]: 'failed' } }))

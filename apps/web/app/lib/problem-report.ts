@@ -146,8 +146,12 @@ export function platformLabel(userAgent: string | undefined): string {
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
 
+/**
+ * The web app keeps the last successful sync in memory only, so a missing value means "not in this tab",
+ * never "never".
+ */
 export function lastSuccessBucket(lastSyncedAt: Date | null | undefined, nowMs: number): LastSuccessBucket {
-  if (lastSyncedAt == null) return 'never'
+  if (lastSyncedAt == null) return 'unknown'
   const at = lastSyncedAt instanceof Date ? lastSyncedAt.getTime() : NaN
   if (!Number.isFinite(at)) return 'unknown'
   const age = nowMs - at
@@ -173,6 +177,8 @@ export interface DiagnosticsInput {
   userAgent: string | undefined
   customServer: boolean
   isOnline: boolean
+  /** False until loading has settled in this tab; the sync status is only a default or passing value before. */
+  initialized: boolean
   syncStatus: unknown
   syncError: unknown
   lastSyncedAt: Date | null | undefined
@@ -184,12 +190,14 @@ export interface DiagnosticsInput {
 }
 
 /**
+ * Before loading settles the status is only a default or passing value, so it is 'unknown'.
  * 'synced' is also the idle value shown before sync starts and after a restore that yields no
  * account; without a running engine or a recorded success it is reported as 'unknown'
  * (the v1 schema has no 'starting'). 'syncing' and 'error' are only set by real sync activity.
  */
 function syncStatusBucket(input: DiagnosticsInput): SyncStatusBucket {
   if (!input.isOnline) return 'offline'
+  if (!input.initialized) return 'unknown'
   const status = lookup(SYNC_STATUS_BUCKETS, input.syncStatus) ?? 'unknown'
   return status === 'synced' && !input.syncRunning && input.lastSyncedAt == null ? 'unknown' : status
 }
@@ -219,7 +227,8 @@ export function buildWebDiagnostics(input: DiagnosticsInput): WebDiagnostics {
     platform: platformLabel(input.userAgent),
     server: input.customServer ? 'custom' : 'hosted',
     sync_status: syncStatusBucket(input),
-    last_success: input.lastSyncedAt != null || input.syncRunning ? lastSuccessBucket(input.lastSyncedAt, input.nowMs) : 'unknown',
+    // No recorded success reads 'unknown' (lastSuccessBucket): this tab cannot tell 'never' apart.
+    last_success: lastSuccessBucket(input.lastSyncedAt, input.nowMs),
     error_codes: codes,
     fields: {
       domain_calendar: domainStates.calendar,

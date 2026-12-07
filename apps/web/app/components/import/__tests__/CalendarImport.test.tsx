@@ -17,6 +17,11 @@ import { _setEncryptedQueuePersistenceAvailableForTests } from '@/app/lib/offlin
 
 const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn() }))
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
+const importReports = vi.hoisted(() => vi.fn())
+vi.mock('@/app/lib/sync-activity', async (importOriginal) => ({ ...(await importOriginal<object>()), recordWebImport: importReports }))
+/** The problem-report rows recorded so far: one per Import click, as the screen reports it. */
+const reportRows = () => importReports.mock.calls.map(([, service, outcome, retried, , error]) =>
+  [service, outcome, retried, (error as { name?: string } | undefined)?.name])
 
 const onImportComplete = vi.fn()
 const caveat = /may already be saved/i
@@ -110,6 +115,7 @@ describe('C3a CalendarImport reports only acknowledged events and retries only t
     useCalendarListStore.setState({ calendars: [{ id: 'cal-work', name: 'Work', color: '#123456', visible: true }], defaultCalendarId: 'cal-work' })
     toastMock.showErrorToast.mockReset()
     onImportComplete.mockReset()
+    importReports.mockClear()
     useBirthdayMarkerStore.setState({ snapshot: null })
   })
 
@@ -302,6 +308,8 @@ describe('C3a CalendarImport reports only acknowledged events and retries only t
     const beta = account.created.find(({ name }) => name === 'Beta')!
     expect(account.batchCalls.slice(1)).toEqual([{ collectionUid: beta.uid, summaries: ['Beta one'], outcome: 'ok' }])
     expect(useCalendarStore.getState().events.map((event) => event.title)).toEqual(['Alpha one', 'Alpha two', 'Beta one'])
+    // One report row per click, matching the screen: part saved, then saved.
+    expect(reportRows()).toEqual([['calendar', 'partly_saved', false, undefined], ['calendar', 'saved', false, undefined]])
   })
 
   it('C3a-R8 events: when the first file\'s events are unconfirmed, retry reuses its created calendar and then imports the second file', async () => {
@@ -332,5 +340,7 @@ describe('C3a CalendarImport reports only acknowledged events and retries only t
       { collectionUid: alpha!.uid, summaries: ['Alpha one', 'Alpha two'], outcome: 'ok' },
       { collectionUid: beta!.uid, summaries: ['Beta one'], outcome: 'ok' },
     ])
+    // Not confirmed, with the batch failure kept for the cause, then one saved row for both calendars.
+    expect(reportRows()).toEqual([['calendar', 'uncertain', false, 'TypeError'], ['calendar', 'saved', false, undefined]])
   })
 })

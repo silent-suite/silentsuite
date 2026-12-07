@@ -57,6 +57,7 @@ test('only the exact login, data and Settings routes and payloads are bundled', 
     'signup/index.html', 'signup/plan/index.html', 'verify-email/index.html', 'confirm-login-email/index.html',
     'admin/index.html', 'settings/subscription/index.html', 'settings/subscription/index.txt',
     'settings/external-sharing/index.html', 'settings/external-sharing/index.txt',
+    'settings/language/index.html', 'settings/language/index.txt',
     'settings/report/index.html', 'settings/report/index.txt',
     'settings/security/unknown/index.html', 'settings/unknown/index.txt', 'tasks/other/index.html',
     'notes/other/index.html', 'notes/other/index.txt', 'offline/index.html', 'offline.html', 'oauth/callback/index.html',
@@ -78,7 +79,7 @@ test('route code of left-out pages stays out, shared code stays in', () => {
     assert.equal(isBundledPath(chunk(kept)), true, kept)
   }
   for (const left of [
-    '(app)/settings/subscription/page-1.js', '(app)/settings/security/unknown/page-1.js',
+    '(app)/settings/language/page-1.js', '(app)/settings/subscription/page-1.js', '(app)/settings/security/unknown/page-1.js',
     '(app)/settings/external-sharing/page-1.js', '(app)/settings/report/page-1.js',
     '(app)/notes/other/page-1.js', '(app)/settings/export/page-1.js',
     '(auth)/signup/page-1.js', '(app)/admin/page-1.js', 'offline/page-1.js',
@@ -125,6 +126,7 @@ test('the Android webpack resolver replaces browser-only component imports', asy
     'app/(app)/notes/NoteContactLinks',
     'app/(app)/settings/account/birthdays-setting',
     'app/(app)/settings/account/change-login-email',
+    'app/(app)/settings/account/language-setting',
     'app/(app)/settings/experimental/appearance-setting',
     'app/(app)/settings/experimental/browser-experiments',
     'app/(app)/settings/security/delete-account-section',
