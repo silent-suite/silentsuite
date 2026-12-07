@@ -28,6 +28,7 @@ from etebase_server.django.token_auth.models import REFRESH_GRACE_PERIOD, AuthTo
 from etebase_server.django.utils import CallbackContext, create_user, get_user_queryset
 from etebase_server.myauth.models import UserType, get_typed_user_model
 
+from ..db_hack import django_db_cleanup_decorator
 from ..dependencies import AuthData, get_auth_data, get_authenticated_user, token_scheme
 from ..exceptions import AuthenticationFailed, HttpError, transform_validation_error
 from ..msgpack import AuthMsgpackRoute, MsgpackResponse
@@ -176,6 +177,7 @@ class SignupIn(BaseModel):
     encryptedContent: bytes
 
 
+@django_db_cleanup_decorator
 def get_login_user(request: Request, challenge: LoginChallengeIn) -> UserType:
     username = challenge.username
 
