@@ -8,6 +8,7 @@ import { enqueue, readOutstanding } from '@/app/lib/offline-queue'
 import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard, isOfflineQueueBoundaryCancellation } from '@/app/lib/offline-queue-account'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { ImportIncompleteError } from '@/app/lib/import-outcome'
+import type { ImportFacts } from '@/app/lib/import-report'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-store'
@@ -65,7 +66,8 @@ interface TaskActions {
   deleteTask: (id: string) => Promise<TaskSyncOutcome>
   toggleComplete: (id: string) => Promise<void>
   /** Resolves the requested count only when every task was acknowledged; otherwise rejects with ImportIncompleteError. */
-  importTasks: (newTasks: NewTask[]) => Promise<number>
+  /** `report` collects retry and failure facts for the screen's problem-report record. */
+  importTasks: (newTasks: NewTask[], report?: ImportFacts) => Promise<number>
   syncFromRemote: (tasks: Task[]) => void
 }
 
@@ -406,7 +408,7 @@ export const useTaskStore = create<TaskState & TaskActions>()(
         }
       },
 
-      importTasks: async (newTasks: NewTask[]) => {
+      importTasks: async (newTasks: NewTask[], facts?: ImportFacts) => {
         if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
         if (newTasks.length === 0) return 0
 
@@ -455,7 +457,7 @@ export const useTaskStore = create<TaskState & TaskActions>()(
                 tempId: tasks[position]!.id,
               }))
               sent = true
-              const uids = await etebase.createItemsBatch('tasks', contents, targetCollectionUid)
+              const uids = await etebase.createItemsBatch('tasks', contents, targetCollectionUid, undefined, { report: facts })
               // Each acknowledged task takes its item id and keeps its own VTODO UID.
               const itemIds = new Map<string, string>()
               positions.forEach((position, index) => {

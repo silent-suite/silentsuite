@@ -10,6 +10,7 @@ import { assertOfflineQueueAccountGuard, captureOfflineQueueAccountGuard } from 
 import { readOutstanding } from '@/app/lib/offline-queue'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { ImportIncompleteError, ImportReconcileFailedError, type ImportPositionOutcome } from '@/app/lib/import-outcome'
+import type { ImportFacts } from '@/app/lib/import-report'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { useContactListStore } from '@/app/stores/use-contact-list-store'
 import { useLabelSuggestionsStore } from '@/app/stores/use-label-suggestions-store'
@@ -74,7 +75,8 @@ interface ContactActions {
    * Resolves the requested count only when every contact was committed and published in the
    * origin account; otherwise rejects with ImportIncompleteError (or the account boundary error).
    */
-  importContacts: (newContacts: NewContact[], options?: { fileImport?: FileImportOptions }) => Promise<number>
+  /** `options.report` collects retry and failure facts for the screen's problem-report record. */
+  importContacts: (newContacts: NewContact[], options?: { fileImport?: FileImportOptions; report?: ImportFacts }) => Promise<number>
   syncFromRemote: (contacts: StoredContact[]) => void
 }
 
@@ -334,7 +336,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
        * reading what is already saved there, leaves out cards whose UID is on the server, and
        * uploads the rest with bounded, retried requests. Outcomes keep original positions.
        */
-      const importFileContacts = async (newContacts: NewContact[], options: FileImportOptions): Promise<number> => {
+      const importFileContacts = async (newContacts: NewContact[], options: FileImportOptions, facts?: ImportFacts): Promise<number> => {
         const accountEpoch = getAccountEpoch()
         for (const [key, entry] of uncertainFileImports) if (entry.accountEpoch !== accountEpoch) uncertainFileImports.delete(key)
         const etebase = useEtebaseStore.getState()
@@ -373,7 +375,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
           if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
           for (const target of targets) {
             if (!target.collectionUid) continue
-            const onServer = await useEtebaseStore.getState().readCollectionVCardUids('contacts', target.collectionUid)
+            const onServer = await useEtebaseStore.getState().readCollectionVCardUids('contacts', target.collectionUid, facts)
             if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
             if (!onServer) throw new ImportReconcileFailedError()
             target.onServer = onServer
@@ -436,6 +438,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
                     },
                     onSettled: (settled) => { results = settled },
                   },
+                  report: facts,
                 },
               )
               if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
@@ -760,10 +763,11 @@ export const useContactStore = create<ContactState & ContactActions>()(
 
       setSearchQuery: (query: string) => set({ searchQuery: query }),
 
-      importContacts: async (newContacts: NewContact[], options?: { fileImport?: FileImportOptions }) => {
+      importContacts: async (newContacts: NewContact[], options?: { fileImport?: FileImportOptions; report?: ImportFacts }) => {
         if (!useAuthStore.getState().canWrite()) throw new Error('Your subscription has ended. Upgrade to make changes.')
         if (newContacts.length === 0) return 0
-        if (options?.fileImport) return importFileContacts(newContacts, options.fileImport)
+        const facts = options?.report
+        if (options?.fileImport) return importFileContacts(newContacts, options.fileImport, facts)
         // The origin account is fixed before the first await.
         const accountEpoch = getAccountEpoch()
         const now = new Date()
@@ -818,6 +822,7 @@ export const useContactStore = create<ContactState & ContactActions>()(
               (tempId, item) => {
                 if (isCurrentAccountEpoch(accountEpoch)) committed.set(tempId, savedRevisionOf(item))
               },
+              { report: facts },
             )
             if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
             // Only items the server acknowledged in this account replace their temp records,

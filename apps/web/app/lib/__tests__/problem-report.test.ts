@@ -30,6 +30,7 @@ function diagnosticsInput(overrides: Partial<DiagnosticsInput> = {}): Diagnostic
     userAgent: FIREFOX_LINUX_UA,
     customServer: false,
     isOnline: true,
+    initialized: true,
     syncStatus: 'synced',
     syncError: null,
     lastSyncedAt: new Date(NOW - 5 * 60 * 1000),
@@ -122,8 +123,9 @@ describe('buildWebDiagnostics', () => {
     expect(buildWebDiagnostics(diagnosticsInput({ syncRunning: false, syncStatus: 'synced' })))
       .toMatchObject({ sync_status: 'synced', last_success: 'under_1h' })
 
+    // An engine running without a success in this tab: the status is observed, the last success is not known.
     expect(buildWebDiagnostics(diagnosticsInput({ syncRunning: true, syncStatus: 'synced', lastSyncedAt: null })))
-      .toMatchObject({ sync_status: 'synced', last_success: 'never' })
+      .toMatchObject({ sync_status: 'synced', last_success: 'unknown' })
   })
 
   it('maps the fixed sync errors, failed domains and a failed restore by table lookup', () => {
@@ -193,7 +195,13 @@ describe('buildWebDiagnostics', () => {
 
   it('reports offline when the browser is offline and buckets the last success', () => {
     expect(buildWebDiagnostics(diagnosticsInput({ isOnline: false, syncStatus: 'synced' })).sync_status).toBe('offline')
-    expect(lastSuccessBucket(null, NOW)).toBe('never')
+    // Before this tab has loaded the account, the store still holds its default "synced".
+    const loading = buildWebDiagnostics(diagnosticsInput({ initialized: false, syncStatus: 'synced', lastSyncedAt: null,
+      domainLoadState: { calendar: 'unknown', contacts: 'unknown', tasks: 'unknown', notes: 'unknown' } }))
+    expect([loading.sync_status, loading.last_success]).toEqual(['unknown', 'unknown'])
+    expect(buildWebDiagnostics(diagnosticsInput({ initialized: false, isOnline: false })).sync_status).toBe('offline')
+    // The web app keeps the last success in memory only, so a missing one is unknown, not "never".
+    expect(lastSuccessBucket(null, NOW)).toBe('unknown')
     expect(lastSuccessBucket(new Date(NOW - 2 * 3600_000), NOW)).toBe('under_1d')
     expect(lastSuccessBucket(new Date(NOW - 3 * 86400_000), NOW)).toBe('under_7d')
     expect(lastSuccessBucket(new Date(NOW - 30 * 86400_000), NOW)).toBe('over_7d')

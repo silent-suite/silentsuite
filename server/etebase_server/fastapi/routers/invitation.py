@@ -8,7 +8,6 @@ from etebase_server.django import models
 from etebase_server.django.utils import CallbackContext, get_user_queryset
 from etebase_server.myauth.models import UserType, get_typed_user_model
 
-from ..db_hack import django_db_cleanup_decorator
 from ..exceptions import HttpError, PermissionDenied
 from ..msgpack import MsgpackResponse, MsgpackRoute
 from ..utils import (
@@ -90,12 +89,10 @@ class InvitationListResponse(BaseModel):
     done: bool
 
 
-@django_db_cleanup_decorator
 def get_incoming_queryset(user: UserType = Depends(get_authenticated_user)):
     return default_queryset.filter(user=user)
 
 
-@django_db_cleanup_decorator
 def get_outgoing_queryset(user: UserType = Depends(get_authenticated_user)):
     return default_queryset.filter(fromMember__user=user)
 

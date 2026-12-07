@@ -8,7 +8,8 @@ import { getAccountEpoch } from '@/app/lib/account-epoch'
 const requireFromCore = createRequire(path.resolve(__dirname, '../../../../../packages/core/package.json'))
 export const Etebase = requireFromCore('etebase')
 export const EtebaseRequest = requireFromCore('etebase/dist/lib-cjs/Request')
-const { msgpackEncode, msgpackDecode } = requireFromCore('etebase/dist/lib-cjs/Helpers')
+export const EtebaseHelpers = requireFromCore('etebase/dist/lib-cjs/Helpers')
+const { msgpackEncode, msgpackDecode } = EtebaseHelpers
 
 export const FINGERPRINT = 'web744-sdk-fixture-account'
 

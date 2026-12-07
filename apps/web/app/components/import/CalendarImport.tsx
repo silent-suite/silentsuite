@@ -19,6 +19,7 @@ import { useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/sessi
 import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import type { ImportIncompleteError } from '@/app/lib/import-outcome'
+import { importOutcome, startImportReport } from '@/app/lib/import-report'
 
 function isImportIncomplete(err: unknown): err is ImportIncompleteError {
   return err instanceof Error && err.name === 'ImportIncompleteError'
@@ -288,11 +289,14 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
     if (totalEvents === 0) return
     setIsImporting(true)
     setError(null)
+    // One report row for the whole action, whatever the number of files and calendars.
+    const report = startImportReport('calendar')
     let importGroups = groups
     if (hasProviderUnits(groups)) {
       // Read the server first: a save whose acknowledgement was lost is there, though not shown here.
       const onServer = await serverImportSourceKeys('calendar')
       if (!onServer) {
+        report.finish('not_saved')
         setError(RECONCILE_FAILED_MESSAGE)
         setIsImporting(false)
         return
@@ -301,6 +305,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
       importGroups = withoutImported(groups, known).groups
     }
     if (importGroups.length === 0) {
+      report.finish('saved')
       setGroups([])
       setProviderNotice('Everything listed was already imported.')
       setIsImporting(false)
@@ -333,7 +338,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
             continue
           }
           try {
-            saved += await importEvents(group.events.map((event) => vEventToImportEvent(event, calendarId)))
+            saved += await importEvents(group.events.map((event) => vEventToImportEvent(event, calendarId)), report.facts)
           } catch (err) {
             if (isImportIncomplete(err)) {
               const unsavedPositions = new Set(err.unsaved)
@@ -348,6 +353,8 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
             }
           }
         }
+        // An unexpected error before anything was saved stays unrecorded, as a refused import does.
+        if (!genericFailure || saved > 0) report.finish(importOutcome(saved, unsaved, uncertain))
         if (remaining.length === 0) {
           setImportedCount(saved)
           onImportComplete(saved)
@@ -366,11 +373,13 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
           setError('Choose or create a calendar to import into.')
           return
         }
-        const count = await importEvents(allEvents.map((event) => vEventToImportEvent(event, selectedCalendarId)))
+        const count = await importEvents(allEvents.map((event) => vEventToImportEvent(event, selectedCalendarId)), report.facts)
+        report.finish('saved')
         setImportedCount(count)
         onImportComplete(count)
       } catch (err) {
         if (!isImportIncomplete(err)) throw err
+        report.finish(importOutcome(err.saved, err.unsaved.length, err.uncertain))
         // Keep only the original events that were not acknowledged, in their own files.
         const unsavedPositions = new Set(err.unsaved)
         let position = 0

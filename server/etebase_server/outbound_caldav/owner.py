@@ -10,7 +10,7 @@ from pydantic import ValidationError as InputError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
-from etebase_server.fastapi.dependencies import get_authenticated_user
+from etebase_server.fastapi.dependencies import authenticate_token
 from etebase_server.fastapi.request_limits import bounded_request
 from etebase_server.fastapi.utils import PERMISSIONS_READ, PERMISSIONS_READWRITE
 
@@ -56,7 +56,8 @@ router = APIRouter(route_class=OwnerRoute)
 def owner_user(authorization: list[str] | None = Header(default=None)):
     if not authorization or len(authorization) != 1 or not TOKEN.fullmatch(authorization[0]):
         raise ShareError(401, "unauthorized")
-    return get_authenticated_user(authorization[0])
+    user, _ = authenticate_token(authorization[0])
+    return user
 
 
 # Run explicit Token validation before any configured native API permission

@@ -5,7 +5,7 @@ import typing as t
 import nacl.encoding
 import nacl.utils
 from asgiref.sync import sync_to_async
-from django.db.models import Q, QuerySet
+from django.db.models import Q
 from django.utils import timezone
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, status
 from redis import asyncio as aioredis
@@ -17,7 +17,7 @@ from etebase_server.django.utils import CallbackContext, get_user_queryset
 from etebase_server.myauth.models import UserType, get_typed_user_model
 
 from ..db_hack import django_db_cleanup_decorator
-from ..dependencies import AuthData, get_collection_queryset, get_item_queryset
+from ..dependencies import AuthData, build_item_queryset, get_collection_queryset
 from ..exceptions import NotSupported
 from ..msgpack import MsgpackRoute, msgpack_decode, msgpack_encode
 from ..redis import redisw
@@ -26,7 +26,6 @@ from ..utils import BaseModel, permission_responses
 logger = logging.getLogger(__name__)
 User = get_typed_user_model()
 websocket_router = APIRouter(route_class=MsgpackRoute, responses=permission_responses)
-CollectionQuerySet = QuerySet[models.Collection]
 
 
 TICKET_VALIDITY_SECONDS = 10
@@ -84,6 +83,7 @@ async def load_websocket_ticket(websocket: WebSocket, ticket: str) -> t.Optional
     return TicketInner(**msgpack_decode(content))
 
 
+@django_db_cleanup_decorator
 def get_websocket_user(websocket: WebSocket, ticket_model: t.Optional[TicketInner] = Depends(load_websocket_ticket)):
     if ticket_model is None:
         return None
@@ -113,6 +113,30 @@ async def verify_websocket_access(websocket: WebSocket, ticket: TicketInner) -> 
     return False
 
 
+@sync_to_async
+@django_db_cleanup_decorator
+def get_websocket_collection(websocket: WebSocket, ticket: TicketInner, user: UserType):
+    if not websocket_can_read(websocket, ticket):
+        return None
+    return get_collection_queryset(user).filter(uid=ticket.req.collection).first()
+
+
+@sync_to_async
+@django_db_cleanup_decorator
+def read_item_page(
+    websocket: WebSocket,
+    ticket: TicketInner,
+    collection: models.Collection,
+    user: UserType,
+    stoken: t.Optional[str],
+):
+    from .collection import item_list_common
+
+    if not websocket_can_read(websocket, ticket):
+        return None
+    return item_list_common(build_item_queryset(collection), user, stoken, limit=50, prefetch="auto")
+
+
 @websocket_router.websocket("/{ticket}/")
 async def websocket_endpoint(
     websocket: WebSocket,
@@ -138,14 +162,12 @@ async def send_item_updates(
     stoken: t.Optional[str],
     ticket_model: TicketInner,
 ) -> bool:
-    from .collection import item_list_common
-
     done = False
     while not done:
-        if not await verify_websocket_access(websocket, ticket_model):
+        response = await read_item_page(websocket, ticket_model, collection, user, stoken)
+        if response is None:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return False
-        queryset = await sync_to_async(get_item_queryset)(collection)
-        response = await sync_to_async(item_list_common)(queryset, user, stoken, limit=50, prefetch="auto")
         done = response.done
         # Continue the next page after this one, or the first page repeats forever.
         stoken = response.stoken
@@ -175,12 +197,7 @@ async def redis_connector(websocket: WebSocket, ticket_model: TicketInner, user:
             await pubsub.subscribe(channel_name)
 
             # Send missing items if we are not up to date
-            if not await verify_websocket_access(websocket, ticket_model):
-                return
-            queryset: QuerySet[models.Collection] = get_collection_queryset(user)
-            collection: t.Optional[models.Collection] = await sync_to_async(
-                queryset.filter(uid=ticket_model.req.collection).first
-            )()
+            collection = await get_websocket_collection(websocket, ticket_model, user)
             if collection is None:
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                 return
