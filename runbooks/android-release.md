@@ -79,8 +79,9 @@ Native inventory of the release AAB, for arm64-v8a, armeabi-v7a, x86, and
 x86_64:
 
 - `libetebase_android.so` — from the local Etebase 2.3.2 16 KB AAR built by
-  `android/scripts/build-etebase-client-16kb.sh`. Only the locally rebuilt
-  64-bit copies retain symbol tables; the upstream 32-bit copies are stripped.
+  `android/scripts/build-etebase-client-16kb.sh`, which rebuilds all four
+  copies from etebase-rs with the chunk-index fix (etebase-rs #52). They
+  retain symbol tables; the symbol ZIP below holds the two 64-bit ones.
 - `libconscrypt_jni.so` — from Conscrypt 2.9.0 and its recorded BoringSSL
   revision, rebuilt by `android/scripts/build-conscrypt-android-r28.sh` with
   NDK r28 and the explicit 16 KB max/common-page-size linker flags. All copies
@@ -95,16 +96,17 @@ guard digest-binds the producer job and source-build script.
 Because pre-stripped dependencies carry no extractable debug metadata, the
 CI workflow packages the symbol ZIP manually via
 `android/scripts/package-native-debug-symbols.py`, extracting only the two
-symbol-bearing 64-bit Etebase libraries (`arm64-v8a/libetebase_android.so` and
+64-bit Etebase libraries (`arm64-v8a/libetebase_android.so` and
 `x86_64/libetebase_android.so`) from the same rebuilt AAR that feeds the build.
 Each selected ELF is validated to have a real `.symtab` via `readelf` (fail-
 closed). The ZIP is written atomically with deterministic entry ordering,
 timestamps, and permissions.
 
-Do not expect or claim symbols for the stripped Conscrypt or upstream 32-bit
-Etebase payloads. The job fails closed if the ZIP is missing, malformed, or
-missing those required entries, or if any symbol-bearing entry's bytes do not
-match the byte-identical copy packaged in the AAB (SHA-256 comparison).
+Do not expect or claim symbols for the stripped Conscrypt payloads or for the
+32-bit Etebase copies, which the ZIP leaves out. The job fails closed if the
+ZIP is missing, malformed, or missing those required entries, or if any
+symbol-bearing entry's bytes do not match the byte-identical copy packaged in
+the AAB (SHA-256 comparison).
 
 When the Google Play publication lane is on (`runbooks/play-automation.md`),
 it performs steps 1 and 2 below; steps 3 and 4 remain manual checks.
