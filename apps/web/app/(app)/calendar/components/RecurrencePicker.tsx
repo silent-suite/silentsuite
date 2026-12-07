@@ -1,18 +1,27 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useTranslations } from 'next-intl'
 import { resolveTimeZone, untilTimeBefore } from '@silentsuite/core'
 import { formatDateForInputInZone, instantFromWallClock } from '@/app/lib/tz'
 
 type Frequency = 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY'
 
-const FREQUENCY_LABELS: Record<Frequency, string> = {
-  NONE: 'Does not repeat',
-  DAILY: 'Daily',
-  WEEKLY: 'Weekly',
-  MONTHLY: 'Monthly',
-  YEARLY: 'Yearly',
-}
+// Message keys in the CalendarEditorRecurrence namespace.
+const FREQUENCY_LABELS = {
+  NONE: 'none',
+  DAILY: 'daily',
+  WEEKLY: 'weekly',
+  MONTHLY: 'monthly',
+  YEARLY: 'yearly',
+} as const satisfies Record<Frequency, string>
+
+const INTERVAL_LABELS = {
+  DAILY: 'everyDays',
+  WEEKLY: 'everyWeeks',
+  MONTHLY: 'everyMonths',
+  YEARLY: 'everyYears',
+} as const satisfies Record<Exclude<Frequency, 'NONE'>, string>
 
 interface RecurrencePickerProps {
   /** Current RRULE string or null */
@@ -137,6 +146,7 @@ function endParts(endType: EndType, count: number, until: string, form: UntilFor
 }
 
 export function RecurrencePicker({ value, onChange, disabled = false, allDay, timeZone }: RecurrencePickerProps) {
+  const t = useTranslations('CalendarEditorRecurrence')
   const untilForm = useMemo(() => untilFormOf(allDay, timeZone), [allDay, timeZone])
   const [showCustom, setShowCustom] = useState(false)
   const [freq, setFreq] = useState<Frequency>(() => parseFrequency(value))
@@ -224,12 +234,12 @@ export function RecurrencePicker({ value, onChange, disabled = false, allDay, ti
         <select
           value={freq}
           onChange={(e) => handleFreqChange(e.target.value as Frequency)}
-          aria-label="Repeat frequency"
+          aria-label={t('frequencyLabel')}
           className="flex-1 rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-2 py-1.5 text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {(Object.keys(FREQUENCY_LABELS) as Frequency[]).map((f) => (
             <option key={f} value={f}>
-              {FREQUENCY_LABELS[f]}
+              {t(FREQUENCY_LABELS[f])}
             </option>
           ))}
         </select>
@@ -239,7 +249,7 @@ export function RecurrencePicker({ value, onChange, disabled = false, allDay, ti
             onClick={() => setShowCustom((v) => !v)}
             className="text-xs text-[rgb(var(--primary-text))] hover:underline"
           >
-            {showCustom ? 'Simple' : 'Custom'}
+            {showCustom ? t('simple') : t('custom')}
           </button>
         )}
       </div>
@@ -248,24 +258,25 @@ export function RecurrencePicker({ value, onChange, disabled = false, allDay, ti
         <div className="ml-6 flex flex-col gap-2 rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-2">
           {/* Interval */}
           <label className="flex items-center gap-2 text-xs text-[rgb(var(--foreground))]">
-            Every
-            <input
-              type="number"
-              min={1}
-              max={99}
-              value={interval}
-              onChange={(e) => handleIntervalChange(parseInt(e.target.value, 10) || 1)}
-              className="w-14 rounded border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-1.5 py-1 text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-            {freq === 'DAILY' && (interval === 1 ? 'day' : 'days')}
-            {freq === 'WEEKLY' && (interval === 1 ? 'week' : 'weeks')}
-            {freq === 'MONTHLY' && (interval === 1 ? 'month' : 'months')}
-            {freq === 'YEARLY' && (interval === 1 ? 'year' : 'years')}
+            {t.rich(INTERVAL_LABELS[freq], {
+              count: interval,
+              field: (): ReactNode => (
+                <input
+                  key="interval"
+                  type="number"
+                  min={1}
+                  max={99}
+                  value={interval}
+                  onChange={(e) => handleIntervalChange(parseInt(e.target.value, 10) || 1)}
+                  className="w-14 rounded border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-1.5 py-1 text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              ),
+            })}
           </label>
 
           {/* End condition */}
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs text-[rgb(var(--muted))]">Ends</span>
+            <span className="text-xs text-[rgb(var(--muted))]">{t('ends')}</span>
             <label className="flex items-center gap-2 text-xs text-[rgb(var(--foreground))]">
               <input
                 type="radio"
@@ -274,7 +285,7 @@ export function RecurrencePicker({ value, onChange, disabled = false, allDay, ti
                 onChange={() => handleEndTypeChange('never')}
                 className="accent-emerald-500"
               />
-              Never
+              {t('never')}
             </label>
             <label className="flex items-center gap-2 text-xs text-[rgb(var(--foreground))]">
               <input
@@ -284,17 +295,21 @@ export function RecurrencePicker({ value, onChange, disabled = false, allDay, ti
                 onChange={() => handleEndTypeChange('count')}
                 className="accent-emerald-500"
               />
-              After
-              <input
-                type="number"
-                min={1}
-                max={999}
-                value={count}
-                onChange={(e) => handleCountChange(parseInt(e.target.value, 10) || 1)}
-                disabled={endType !== 'count'}
-                className="w-14 rounded border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-1.5 py-1 text-xs text-[rgb(var(--foreground))] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-              occurrences
+              {t.rich('afterOccurrences', {
+                count,
+                field: (): ReactNode => (
+                  <input
+                    key="count"
+                    type="number"
+                    min={1}
+                    max={999}
+                    value={count}
+                    onChange={(e) => handleCountChange(parseInt(e.target.value, 10) || 1)}
+                    disabled={endType !== 'count'}
+                    className="w-14 rounded border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-1.5 py-1 text-xs text-[rgb(var(--foreground))] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                ),
+              })}
             </label>
             <label className="flex items-center gap-2 text-xs text-[rgb(var(--foreground))]">
               <input
@@ -304,7 +319,7 @@ export function RecurrencePicker({ value, onChange, disabled = false, allDay, ti
                 onChange={() => handleEndTypeChange('until')}
                 className="accent-emerald-500"
               />
-              On
+              {t('on')}
               <input
                 type="date"
                 value={until}
@@ -318,23 +333,4 @@ export function RecurrencePicker({ value, onChange, disabled = false, allDay, ti
       )}
     </fieldset>
   )
-}
-
-/** Human-readable label for a recurrence rule */
-export function recurrenceLabel(rrule: string | null): string | null {
-  if (!rrule) return null
-  const freq = parseFrequency(rrule)
-  if (freq === 'NONE') return null
-  const interval = parseInterval(rrule)
-  const prefix = interval > 1 ? `Every ${interval} ` : ''
-  const unit =
-    freq === 'DAILY'
-      ? interval > 1 ? 'days' : 'day'
-      : freq === 'WEEKLY'
-        ? interval > 1 ? 'weeks' : 'week'
-        : freq === 'MONTHLY'
-          ? interval > 1 ? 'months' : 'month'
-          : interval > 1 ? 'years' : 'year'
-  const label = interval > 1 ? `${prefix}${unit}` : `${FREQUENCY_LABELS[freq]}`
-  return `Repeats ${label.toLowerCase()}`
 }

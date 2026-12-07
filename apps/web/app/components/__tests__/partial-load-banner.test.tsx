@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import { render } from '@testing-library/react'
+import { NextIntlClientProvider } from 'next-intl'
+import { getMessagesForLocale } from '@/i18n/messages'
 import { PartialLoadBanner } from '../partial-load-banner'
 
 const authState = {
@@ -44,7 +47,7 @@ describe('PartialLoadBanner', () => {
     authState.isAuthenticated = true
     syncState.partialLoad = true
 
-    render(<PartialLoadBanner />)
+    renderWithIntl(<PartialLoadBanner />)
 
     expect(screen.getByText(/Some of your data couldn't be loaded just now/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /retry sync/i })).toBeEnabled()
@@ -70,7 +73,7 @@ describe('PartialLoadBanner', () => {
     authState.isAuthenticated = true
     syncState.partialLoad = true
     etebaseState.restoreBlocked = true
-    const { container, rerender } = render(<PartialLoadBanner />)
+    const { container, rerender } = renderWithIntl(<PartialLoadBanner />)
     expect(container).toBeEmptyDOMElement()
 
     etebaseState.restoreBlocked = false
@@ -96,7 +99,7 @@ describe('PartialLoadBanner', () => {
     authState.isAuthenticated = true
     syncState.partialLoad = true
 
-    const { container } = render(<PartialLoadBanner />)
+    const { container } = renderWithIntl(<PartialLoadBanner />)
     const text = container.textContent ?? ''
     expect(text).not.toMatch(/restoreSession|sessionRead|listItems|syncEngine|item-|col-|uid|token/i)
     expect(text).not.toMatch(/error|failed/i)
@@ -109,7 +112,7 @@ describe('PartialLoadBanner', () => {
     authState.isAuthenticated = true
     syncState.partialLoad = true
 
-    render(<PartialLoadBanner />)
+    renderWithIntl(<PartialLoadBanner />)
 
     expect(screen.getByText(/Some of your data couldn't be loaded just now/i)).toHaveClass(
       'text-amber-800',
@@ -126,11 +129,21 @@ describe('PartialLoadBanner', () => {
     syncState.partialLoad = true
     syncState.syncStatus = 'syncing'
 
-    const { rerender } = render(<PartialLoadBanner />)
+    const { rerender } = renderWithIntl(<PartialLoadBanner />)
     expect(screen.getByRole('button', { name: /retry sync/i })).toBeDisabled()
 
     syncState.syncStatus = 'offline'
     rerender(<PartialLoadBanner />)
     expect(screen.getByRole('button', { name: /retry sync/i })).toBeDisabled()
+  })
+
+  it('names the failed lists in German', () => {
+    authState.isAuthenticated = true
+    syncState.partialLoad = true
+    etebaseState.domainLoadState = { calendar: 'failed', contacts: 'failed', tasks: 'failed' }
+    const { container } = render(
+      <NextIntlClientProvider locale="de" messages={getMessagesForLocale('de')}><PartialLoadBanner /></NextIntlClientProvider>,
+    )
+    expect(container).toHaveTextContent('Gerade nicht geladen werden konnten: Kalender, Kontakte und Aufgaben. Es ist nichts verloren gegangen.')
   })
 })
