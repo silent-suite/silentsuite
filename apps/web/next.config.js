@@ -98,6 +98,7 @@ const nextConfig = {
         ...Object.fromEntries([
           'app/(app)/settings/account/birthdays-setting',
           'app/(app)/settings/account/change-login-email',
+          'app/(app)/settings/account/language-setting',
           'app/(app)/settings/experimental/appearance-setting',
           'app/(app)/settings/experimental/browser-experiments',
           'app/(app)/settings/security/delete-account-section',

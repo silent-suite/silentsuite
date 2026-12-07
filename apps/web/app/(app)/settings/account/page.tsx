@@ -14,6 +14,7 @@ import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import type { DayBoundaryHour, DefaultReminder } from '@silentsuite/core'
 import { ChangeLoginEmail } from '@/app/(app)/settings/account/change-login-email'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { LanguageSetting } from './language-setting'
 import { BirthdaysSetting } from './birthdays-setting'
 
 interface AccountDetails {
@@ -145,6 +146,8 @@ export default function AccountPage() {
             <h2 className="text-sm font-semibold text-[rgb(var(--foreground))]">Preferences</h2>
 
             <div className="space-y-4">
+              {!isAndroidBundle && <LanguageSetting />}
+
               {/* Time Format */}
               <div className="space-y-2">
                 <p className="text-xs text-[rgb(var(--muted))]">Time format</p>
