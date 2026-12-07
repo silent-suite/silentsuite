@@ -280,7 +280,7 @@
     "descriptionLabel": "Description (optional)",
     "counter": "{count} / {max}",
     "emailLabel": "Reply email (optional)",
-    "emailHint": "Only if you want an answer.",
+    "emailHint": "I recommend adding one. Any address works, even an alias. Then I can tell you when it's fixed, or ask you about it if I can't work out the problem myself.",
     "includeDiagnostics": "Include diagnostic info",
     "previewLabel": "Diagnostic info that will be sent",
     "previewHint": "This is exactly what will be sent with your report. It contains no account details, server addresses or content.",

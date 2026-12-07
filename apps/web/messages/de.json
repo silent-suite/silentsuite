@@ -280,7 +280,7 @@
     "descriptionLabel": "Beschreibung (optional)",
     "counter": "{count} / {max}",
     "emailLabel": "E-Mail-Adresse für Antwort (optional)",
-    "emailHint": "Nur wenn du eine Antwort möchtest.",
+    "emailHint": "Ich empfehle, eine anzugeben. Jede Adresse geht, auch ein Alias. Dann kann ich dir Bescheid geben, wenn es behoben ist, oder nachfragen, wenn ich das Problem nicht selbst finde.",
     "includeDiagnostics": "Diagnoseinformationen anhängen",
     "previewLabel": "Diagnoseinformationen, die gesendet werden",
     "previewHint": "Genau das wird mit deinem Bericht gesendet. Es enthält keine Kontodetails, Serveradressen oder Inhalte.",

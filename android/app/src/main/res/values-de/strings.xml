@@ -902,7 +902,7 @@
     <string name="report_problem_summary_hint">Zusammenfassung</string>
     <string name="report_problem_description_hint">Beschreibung</string>
     <string name="report_problem_email_hint">E-Mail für Antwort (optional)</string>
-    <string name="report_problem_email_note">Nur wenn du eine Antwort möchtest</string>
+    <string name="report_problem_email_note">Ich empfehle, eine anzugeben. Jede Adresse geht, auch ein Alias. Dann kann ich dir Bescheid geben, wenn es behoben ist, oder nachfragen, wenn ich das Problem nicht selbst finde.</string>
     <string name="report_problem_include_diagnostics">Diagnosedaten anhängen</string>
     <string name="report_problem_preview_label">Diese Diagnosedaten werden genau so gesendet, wie hier angezeigt:</string>
     <string name="report_problem_disclosure">Deine Meldung wird über Cloudflare gesendet und per E-Mail (über Resend) an das Support-Postfach von SilentSuite zugestellt. Sie ist nicht Ende-zu-Ende-verschlüsselt und nicht mit deinem Konto verknüpft. Wir bewahren sie so lange auf, wie wir sie zur Bearbeitung deiner Meldung brauchen; wenn du sie löschen lassen möchtest, schreibe an support@silentsuite.io.</string>
