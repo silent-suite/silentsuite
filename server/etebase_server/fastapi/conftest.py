@@ -12,11 +12,14 @@ Provides:
 from __future__ import annotations
 
 import os
+from threading import get_ident
 from typing import Any
 
 import nacl.public
 import nacl.signing
 import pytest
+from django.db import connections
+from django.db.backends.signals import connection_created
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -52,6 +55,26 @@ def auth_app() -> FastAPI:
 @pytest.fixture
 def auth_client(auth_app: FastAPI) -> TestClient:
     return TestClient(auth_app)
+
+
+@pytest.fixture
+def worker_db_handles(monkeypatch):
+    """Track physical PostgreSQL handles opened outside the test thread."""
+    max_age = 600
+    monkeypatch.setitem(connections["default"].settings_dict, "CONN_MAX_AGE", max_age)
+    test_thread = get_ident()
+    handles = []
+
+    def record_connection(sender, connection, **kwargs):
+        if get_ident() != test_thread:
+            assert connection.settings_dict["CONN_MAX_AGE"] == max_age
+            handles.append(connection.connection)
+
+    connection_created.connect(record_connection)
+    try:
+        yield handles
+    finally:
+        connection_created.disconnect(record_connection)
 
 
 # ---------------------------------------------------------------------------
@@ -116,9 +139,8 @@ def user_salt() -> bytes:
 def user_factory(transactional_db, user_salt, login_pubkey, encryption_pubkey):
     """Factory for creating Django User + UserInfo rows.
 
-    Uses `transactional_db` rather than `db` because the route handlers go
-    through `django_db_cleanup_decorator`, which calls `close_old_connections()`
-    and breaks the per-test transaction wrapper that `db` relies on.
+    Uses `transactional_db` so route handlers on worker threads can see the
+    committed fixtures.
     """
     from etebase_server.django.models import UserInfo
     from etebase_server.myauth.models import get_typed_user_model

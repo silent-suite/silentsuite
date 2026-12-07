@@ -157,7 +157,7 @@ describe('NotebookListPanel', () => {
         <NotebookListPanel />
       </NextIntlClientProvider>,
     )
-    fireEvent.click(screen.getByLabelText('Open Work actions'))
+    fireEvent.click(screen.getByLabelText('Apri le azioni per Work'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Elimina blocco appunti' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Eliminare il blocco appunti?' })).getByRole('button', { name: 'Elimina blocco appunti' }))
 
@@ -173,7 +173,7 @@ describe('NotebookListPanel', () => {
         <NotebookListPanel />
       </NextIntlClientProvider>,
     )
-    fireEvent.click(screen.getByLabelText('Open Work actions'))
+    fireEvent.click(screen.getByLabelText('Apri le azioni per Work'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Elimina blocco appunti' }))
 
     const dialog = screen.getByRole('dialog', { name: 'Eliminare il blocco appunti?' })

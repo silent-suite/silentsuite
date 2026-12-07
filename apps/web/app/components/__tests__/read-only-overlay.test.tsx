@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { screen, fireEvent } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { ReadOnlyBanner, DegradedModeBanner, useReportCardEndedNotice } from '../read-only-overlay'
 
 function CardReport({ shown }: { shown: boolean }) {
@@ -62,26 +63,26 @@ describe('ReadOnlyBanner', () => {
   ])('words an ended %s from Billing', (endedHistory, status, text) => {
     mockEndedHistory = endedHistory
     mockSubscriptionStatus = status
-    render(<ReadOnlyBanner />)
+    renderWithIntl(<ReadOnlyBanner />)
     expect(screen.getByText(text)).toBeInTheDocument()
   })
 
   it('renders non-blocking banner with subscription ended message', () => {
-    render(<ReadOnlyBanner />)
+    renderWithIntl(<ReadOnlyBanner />)
     expect(screen.getByText(/Your subscription ended\./)).toBeInTheDocument()
     expect(screen.getByText(/Your data is safe and read-only\./)).toBeInTheDocument()
   })
 
   it('renders trial ended message for none status', () => {
     mockSubscriptionStatus = 'none'
-    render(<ReadOnlyBanner />)
+    renderWithIntl(<ReadOnlyBanner />)
     expect(screen.getByText(/Your free trial ended\./)).toBeInTheDocument()
   })
 
   it('[RED] renders the existing trial ended message for trialing with hostedAccess trial_ended', () => {
     mockSubscriptionStatus = 'trialing'
     mockHostedAccess = 'trial_ended'
-    render(<ReadOnlyBanner />)
+    renderWithIntl(<ReadOnlyBanner />)
     expect(screen.getByText(/Your free trial ended\. Your data is safe and read-only\./)).toBeInTheDocument()
     expect(screen.queryByText(/Your subscription ended\./)).not.toBeInTheDocument()
   })
@@ -96,7 +97,7 @@ describe('ReadOnlyBanner', () => {
   ])('[CTRL] keeps the existing copy for trialing with hostedAccess %s', (_label, hostedAccess) => {
     mockSubscriptionStatus = 'trialing'
     mockHostedAccess = hostedAccess
-    render(<ReadOnlyBanner />)
+    renderWithIntl(<ReadOnlyBanner />)
     expect(screen.getByText(/Your subscription ended\./)).toBeInTheDocument()
     expect(screen.queryByText(/Your free trial ended\./)).not.toBeInTheDocument()
   })
@@ -104,17 +105,17 @@ describe('ReadOnlyBanner', () => {
   it('[CTRL] keeps the existing copy for none and cancelled when hostedAccess is trial_ended', () => {
     mockHostedAccess = 'trial_ended'
     mockSubscriptionStatus = 'none'
-    const { unmount } = render(<ReadOnlyBanner />)
+    const { unmount } = renderWithIntl(<ReadOnlyBanner />)
     expect(screen.getByText(/Your free trial ended\./)).toBeInTheDocument()
     unmount()
 
     mockSubscriptionStatus = 'cancelled'
-    render(<ReadOnlyBanner />)
+    renderWithIntl(<ReadOnlyBanner />)
     expect(screen.getByText(/Your subscription ended\./)).toBeInTheDocument()
   })
 
   it('renders the plan and export data links', () => {
-    render(<ReadOnlyBanner />)
+    renderWithIntl(<ReadOnlyBanner />)
     const planLink = screen.getByRole('link', { name: 'Reactivate' })
     expect(planLink).toHaveAttribute('href', '/settings/subscription')
 
@@ -129,26 +130,26 @@ describe('ReadOnlyBanner', () => {
     ['unpaid', 'Subscribe'],
   ])('labels the plan link for an ended %s', (endedHistory, label) => {
     mockEndedHistory = endedHistory
-    render(<ReadOnlyBanner />)
+    renderWithIntl(<ReadOnlyBanner />)
     expect(screen.getByRole('link', { name: label })).toHaveAttribute('href', '/settings/subscription')
     expect(screen.queryByText('Choose a plan')).not.toBeInTheDocument()
   })
 
   it('shows no external-link icon on the in-app plan link (SIGNUP-08)', () => {
-    render(<ReadOnlyBanner />)
+    renderWithIntl(<ReadOnlyBanner />)
     expect(screen.queryByTestId('external-link-icon')).not.toBeInTheDocument()
   })
 
   it('stays hidden on the subscription page while its card says the same (SIGNUP-08)', () => {
     mockPathname = '/settings/subscription'
-    const { container } = render(<><CardReport shown /><ReadOnlyBanner /></>)
+    const { container } = renderWithIntl(<><CardReport shown /><ReadOnlyBanner /></>)
     expect(container).toBeEmptyDOMElement()
   })
 
   it('shows on the subscription page when its card has no ended notice (review fix: SIGNUP-04/08)', () => {
     mockPathname = '/settings/subscription'
     mockSubscriptionStatus = 'none'
-    const { rerender } = render(<><CardReport shown={false} /><ReadOnlyBanner /></>)
+    const { rerender } = renderWithIntl(<><CardReport shown={false} /><ReadOnlyBanner /></>)
     expect(screen.getByText(/Your free trial ended\. Your data is safe and read-only\./)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Export data' })).toBeInTheDocument()
     // A card that stops showing the notice brings the banner back.
@@ -160,18 +161,18 @@ describe('ReadOnlyBanner', () => {
 
   it('shows on other settings pages (SIGNUP-08)', () => {
     mockPathname = '/settings/export'
-    render(<ReadOnlyBanner />)
+    renderWithIntl(<ReadOnlyBanner />)
     expect(screen.getByText(/Your subscription ended\./)).toBeInTheDocument()
   })
 
   it('stacks the text above the actions below the sm breakpoint (SIGNUP-08)', () => {
-    const { container } = render(<ReadOnlyBanner />)
+    const { container } = renderWithIntl(<ReadOnlyBanner />)
     expect(container.firstElementChild).toHaveClass('flex-col', 'sm:flex-row')
     expect(container.firstElementChild).not.toHaveClass('flex-wrap')
   })
 
   it('is a banner (not a full-screen overlay)', () => {
-    const { container } = render(<ReadOnlyBanner />)
+    const { container } = renderWithIntl(<ReadOnlyBanner />)
     // Should NOT have fixed inset-0 (full-screen overlay classes)
     const root = container.firstElementChild!
     expect(root.className).not.toContain('fixed')
@@ -181,7 +182,7 @@ describe('ReadOnlyBanner', () => {
   })
 
   it('uses contrasting foregrounds in both light and dark modes', () => {
-    const { container } = render(<ReadOnlyBanner />)
+    const { container } = renderWithIntl(<ReadOnlyBanner />)
     expect(container.firstElementChild).toHaveClass('text-amber-800', 'dark:text-amber-200')
     expect(screen.getByRole('link', { name: 'Reactivate' })).toHaveClass(
       'bg-amber-700',
@@ -200,29 +201,29 @@ describe('DegradedModeBanner', () => {
 
   it('does not blame billing while the browser is offline (WEB-01)', () => {
     mockIsOnline = false
-    const { container } = render(<DegradedModeBanner />)
+    const { container } = renderWithIntl(<DegradedModeBanner />)
     expect(container).toBeEmptyDOMElement()
     expect(screen.queryByText(/Billing service temporarily unavailable/)).not.toBeInTheDocument()
   })
 
   it('renders degraded mode banner with correct message', () => {
-    render(<DegradedModeBanner />)
+    renderWithIntl(<DegradedModeBanner />)
     expect(screen.getByText('Billing service temporarily unavailable. Your data is safe.')).toBeInTheDocument()
   })
 
   it('renders retry button', () => {
-    render(<DegradedModeBanner />)
+    renderWithIntl(<DegradedModeBanner />)
     expect(screen.getByText('Retry')).toBeInTheDocument()
   })
 
   it('calls retryBillingConnection when retry is clicked', async () => {
-    render(<DegradedModeBanner />)
+    renderWithIntl(<DegradedModeBanner />)
     fireEvent.click(screen.getByText('Retry'))
     expect(mockRetryBillingConnection).toHaveBeenCalledOnce()
   })
 
   it('is a non-blocking banner (not overlay)', () => {
-    const { container } = render(<DegradedModeBanner />)
+    const { container } = renderWithIntl(<DegradedModeBanner />)
     const root = container.firstElementChild!
     expect(root.className).not.toContain('fixed')
     expect(root.className).not.toContain('inset-0')
@@ -230,7 +231,7 @@ describe('DegradedModeBanner', () => {
   })
 
   it('uses contrasting foregrounds in both light and dark modes', () => {
-    const { container } = render(<DegradedModeBanner />)
+    const { container } = renderWithIntl(<DegradedModeBanner />)
     expect(container.firstElementChild).toHaveClass('text-blue-800', 'dark:text-blue-200')
     expect(screen.getByRole('button', { name: /retry/i })).toHaveClass(
       'text-blue-700',

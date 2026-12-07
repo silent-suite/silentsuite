@@ -49,7 +49,7 @@ import kotlinx.coroutines.withContext
  * The note editor (design 3.2): its text ([core], on the main thread) and every call it makes to the pending store,
  * all inside `withContext(Dispatchers.IO)`. The store calls are [PendingNotesStore.forIdentity], [PendingNotesStore.observe]
  * (through [NotesLoader.note] and for the status line), [PendingNotesStore.editorOpened], the reads a save builds on
- * ([PendingNotesStore.read], [PendingNotesStore.landed], [PendingNotesStore.notebook]), the landed record's reads before a
+ * ([PendingNotesStore.read], [PendingNotesStore.landed], [PendingNotesStore.notebook]), the landed record's reads for a
  * delete or a move ([PendingNotesStore.landedRead], [PendingNotesStore.landedAbsent]), [PendingNotesStore.saveLocal]
  * through the editor's handle, [PendingNotesStore.deleteNote] for the user's confirmed delete ([askDelete], [delete]),
  * [PendingNotesStore.moveNote] for the user's move to another notebook ([askMove], [move]), and
@@ -735,7 +735,9 @@ internal class NoteEditorViewModel(
      * showed ([PendingNotesStore.deleteNote]), which checks it against what is there under its lock. The item is the
      * note's entry when there is one, else its landed record when an upload landed since the pin, else the pinned item:
      * the same choice a save makes ([attempt]), so its base is the revision the user saw. With no entry, the landed record
-     * that choice read goes to the store too, which answers Changed unless it is still the one there under its lock.
+     * that choice read goes to the store too, which answers Changed unless it is still the one there under its lock. A
+     * record that does not decode answers [DeleteAnswer.LANDED_UNREADABLE] here, before anything is built, and the store
+     * answers the same for one that stops decoding after this read.
      */
     private fun deleteOnIo(shown: DeleteShown, discardConfirmed: Boolean): DeleteAnswer {
         if (!current()) return DeleteAnswer.STALE
@@ -754,7 +756,11 @@ internal class NoteEditorViewModel(
                 }
                 is PendingNotesStore.Read.Unreadable -> return DeleteAnswer.UNREADABLE
                 PendingNotesStore.Read.Missing -> {
-                    landed = store.landed(target)
+                    // Read once, with a record that does not decode told from none, as [readDelete] reads it: such a record may
+                    // hold this editor's own upload, the revision the confirmation showed, so it is never taken for none.
+                    val record = store.landedRead(target)
+                    if (record == PendingNotesStore.LandedRead.Undecodable) return DeleteAnswer.LANDED_UNREADABLE
+                    landed = (record as? PendingNotesStore.LandedRead.Found)?.record
                     baseWithoutEntry(store, target, landed) ?: return DeleteAnswer.CHANGED
                 }
             }
@@ -1029,6 +1035,7 @@ internal class NoteEditorViewModel(
      * The move on IO: the copy is a new note in [target] with the text and metadata of the item the editor shows, byte for
      * byte (the same item a delete marks: [deleteOnIo]); the original is that item marked deleted. Both go to the store
      * with what the picker showed ([PendingNotesStore.moveNote]), which checks it against what is there under its lock.
+     * With no entry, a landed record that does not decode answers [MoveAnswer.LANDED_UNREADABLE], as for a delete.
      * Returns the answer, and the copy's uid when the move was recorded.
      */
     private fun moveOnIo(shown: DeleteShown, target: MoveTarget): Pair<MoveAnswer, String?> {
@@ -1048,7 +1055,10 @@ internal class NoteEditorViewModel(
                 }
                 is PendingNotesStore.Read.Unreadable -> return MoveAnswer.UNREADABLE to null
                 PendingNotesStore.Read.Missing -> {
-                    landed = store.landed(uid)
+                    // Read once, with a record that does not decode told from none, as for a delete ([deleteOnIo]).
+                    val record = store.landedRead(uid)
+                    if (record == PendingNotesStore.LandedRead.Undecodable) return MoveAnswer.LANDED_UNREADABLE to null
+                    landed = (record as? PendingNotesStore.LandedRead.Found)?.record
                     baseWithoutEntry(store, uid, landed) ?: return MoveAnswer.CHANGED to null
                 }
             }

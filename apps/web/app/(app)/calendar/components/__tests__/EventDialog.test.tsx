@@ -254,6 +254,22 @@ describe('EventDialog edit calendar selection', () => {
     expect(parseEventDateInput('2026/31/02', 'YYYY/MM/DD')).toBeNull()
   })
 
+  it('keeps the browser region for the System locale date format', () => {
+    // An en-GB browser with the app in English: the browser default locale formats the date.
+    const language = vi.spyOn(navigator, 'language', 'get').mockReturnValue('en-GB')
+    const toLocaleDateString = Date.prototype.toLocaleDateString
+    const dateFormat = vi.spyOn(Date.prototype, 'toLocaleDateString').mockImplementation(function (this: Date, locales, options) {
+      return toLocaleDateString.call(this, locales ?? 'en-GB', options)
+    })
+    try {
+      renderWithIntl(<EventDialog mode="edit" event={makeEvent({ allDay: true, startDate: new Date('2026-12-06T00:00:00Z'), endDate: new Date('2026-12-07T00:00:00Z') })} onClose={mocks.onClose} />)
+      expect(screen.getByText('Sun, 6 Dec 2026')).toBeInTheDocument()
+    } finally {
+      language.mockRestore()
+      dateFormat.mockRestore()
+    }
+  })
+
   it('renders event dialog date controls as preference-formatted text fields', () => {
     mocks.preferences.dateFormat = 'DD.MM.YYYY'
 
