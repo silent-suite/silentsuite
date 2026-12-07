@@ -5,6 +5,7 @@ import android.accounts.Account
 import android.accounts.AccountManager
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.Context
@@ -51,6 +52,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -812,6 +814,7 @@ class AccountDashboardRuntimeTest {
                 // Exercise all three Open actions within this test's existing ActivityScenario.
                 // The previous nested fixtures created and removed two extra accounts and launched
                 // two additional Activities, increasing API 29 instrumentation memory pressure.
+                val beforeClick = System.currentTimeMillis()
                 scenario.onActivity { activity ->
                     val calendarOpen = activity.findViewById<View>(R.id.caldav_open)
                     val contactsOpen = activity.findViewById<View>(R.id.carddav_open)
@@ -825,18 +828,42 @@ class AccountDashboardRuntimeTest {
                 }
 
                 assertEquals(3, launched.size)
-                assertEquals(Intent.ACTION_MAIN, launched[0].action)
-                assertTrue(launched[0].selector?.hasCategory(Intent.CATEGORY_APP_CALENDAR) == true)
+                val today = requireNotNull(launched[0].data)
+                val millis = requireNotNull(today.lastPathSegment).toLong()
+                assertEquals(Intent.ACTION_VIEW, launched[0].action)
+                assertEquals("content://com.android.calendar/time/$millis", today.toString())
+                assertTrue(millis in beforeClick..System.currentTimeMillis())
+                assertNull(launched[0].component)
+                assertNull(launched[0].getPackage())
                 assertEquals(Intent.ACTION_MAIN, launched[1].action)
                 assertTrue(launched[1].selector?.hasCategory(Intent.CATEGORY_APP_CONTACTS) == true)
                 assertEquals("org.tasks", launched[2].getPackage())
 
-                AccountActivity.dashboardExternalAppLauncherOverride = {
-                    throw android.content.ActivityNotFoundException()
+                for (selectorMissing in listOf(false, true)) {
+                    launched.clear()
+                    AccountActivity.dashboardExternalAppLauncherOverride = { intent ->
+                        launched += Intent(intent)
+                        if (intent.action == Intent.ACTION_VIEW || selectorMissing) throw ActivityNotFoundException()
+                    }
+                    scenario.onActivity { it.findViewById<View>(R.id.caldav_open).performClick() }
+                    assertEquals(listOf(Intent.ACTION_VIEW, Intent.ACTION_MAIN), launched.map { it.action })
+                    assertEquals(Intent.ACTION_MAIN, launched[1].selector?.action)
+                    assertTrue(launched[1].selector?.hasCategory(Intent.CATEGORY_APP_CALENDAR) == true)
+                    if (!selectorMissing) {
+                        scenario.onActivity { activity ->
+                            val message = activity.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)
+                            assertFalse(message?.text?.toString() == activity.getString(R.string.dashboard_open_app_unavailable))
+                        }
+                    }
                 }
-                // The production click handler must absorb ActivityNotFoundException rather
-                // than crashing the account dashboard. Snackbar rendering is owned by UI tests.
-                scenario.onActivity { it.findViewById<View>(R.id.caldav_open).performClick() }
+                waitUntil("calendar app unavailable message") {
+                    var rendered = false
+                    scenario.onActivity { activity ->
+                        rendered = activity.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)
+                            ?.text?.toString() == activity.getString(R.string.dashboard_open_app_unavailable)
+                    }
+                    rendered
+                }
 
                 // Recreate the same Activity with no launchable Tasks app instead of creating a
                 // second account fixture. Calendar and Contacts remain available; Tasks is hidden.

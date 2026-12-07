@@ -2,6 +2,7 @@
 
 import { useState, useCallback, useRef } from 'react'
 import { Plus } from 'lucide-react'
+import { useTranslations } from 'next-intl'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { CollectionListItem } from '@/app/components/CollectionListItem'
@@ -9,6 +10,7 @@ import { canDeleteCollection } from '@/app/lib/collection-access'
 import { useTaskListsLoading } from '@/app/hooks/use-domain-initializing'
 
 export function TaskListPanel() {
+  const t = useTranslations('TasksLists')
   const { lists, activeListId, toggleVisibility, setActiveList, getNextColor } = useTaskListStore()
   const createCollection = useEtebaseStore((s) => s.createCollection)
   const deleteCollection = useEtebaseStore((s) => s.deleteCollection)
@@ -34,9 +36,9 @@ export function TaskListPanel() {
 
   const handleDelete = useCallback(async (id: string, name: string) => {
     if (lists.length <= 1) return
-    if (!window.confirm(`Delete task list "${name}" and all tasks in it? This cannot be undone.`)) return
+    if (!window.confirm(t('deleteConfirm', { name }))) return
     await deleteCollection('tasks', id)
-  }, [deleteCollection, lists.length])
+  }, [deleteCollection, lists.length, t])
 
   const handleColorChange = useCallback((id: string, color: string) => {
     void updateCollectionMeta('tasks', id, { color })
@@ -56,12 +58,12 @@ export function TaskListPanel() {
     <div className="px-3 py-2">
       <div className="flex items-center justify-between mb-1">
         <span className="text-[10px] font-semibold uppercase tracking-wider text-[rgb(var(--muted))]">
-          Task Lists
+          {t('title')}
         </span>
         <button
           onClick={() => setIsAdding(true)}
           className="rounded p-0.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors"
-          aria-label="Add task list"
+          aria-label={t('add')}
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
@@ -69,7 +71,7 @@ export function TaskListPanel() {
 
       <div className="space-y-0.5">
         {listsLoading && (
-          <div role="status" aria-label="Loading task lists" className="space-y-1.5 px-1 py-1">
+          <div role="status" aria-label={t('loading')} className="space-y-1.5 px-1 py-1">
             {[1, 2].map((i) => (
               <div key={i} className="flex items-center gap-2">
                 <div className="h-3 w-3 shrink-0 rounded-sm skeleton-shimmer" />
@@ -87,9 +89,10 @@ export function TaskListPanel() {
             isDefault={list.id === activeListId}
             canDelete={lists.length > 1}
             isAdmin={canDeleteCollection(list)}
-            itemLabel="task list"
-            defaultLabel="Default task list"
-            deleteLabel="Delete task list"
+            itemLabel={t('itemLabel')}
+            kind="tasks"
+            defaultLabel={t('default')}
+            deleteLabel={t('delete')}
             onToggleVisibility={() => toggleVisibility(list.id)}
             onRename={(name) => handleRename(list.id, name)}
             onSetDefault={() => handleSetDefault(list.id)}
@@ -117,7 +120,7 @@ export function TaskListPanel() {
                 if (newName.trim()) handleAdd()
                 else setIsAdding(false)
               }}
-              placeholder="List name"
+              placeholder={t('nameLabel')}
               className="flex-1 min-w-0 bg-transparent text-xs text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] outline-none"
             />
           </div>

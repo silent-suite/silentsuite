@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatTimeAgo } from '../format-time-ago'
+import { createTranslator } from 'next-intl'
+import en from '../../../messages/en.json'
+import de from '../../../messages/de.json'
+import { formatTimeAgo as formatTimeAgoWith } from '../format-time-ago'
+
+const english = createTranslator({ locale: 'en', messages: en, namespace: 'SharedSync' })
+const formatTimeAgo = (date: Date) => formatTimeAgoWith(date, english)
 
 const NOW = new Date(2026, 5, 9, 12, 0, 0)
 
@@ -55,5 +61,11 @@ describe('formatTimeAgo', () => {
 
   it('returns "just now" for a future timestamp', () => {
     expect(formatTimeAgo(ago(-10 * SECOND))).toBe('just now')
+  })
+
+  it('uses the given locale', () => {
+    const german = createTranslator({ locale: 'de', messages: de, namespace: 'SharedSync' })
+    expect(formatTimeAgoWith(ago(3 * MINUTE), german)).toBe('vor 3 Min.')
+    expect(formatTimeAgoWith(ago(48 * HOUR), german)).toBe('vor 2 Tagen')
   })
 })

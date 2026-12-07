@@ -84,6 +84,7 @@ export function NotebookListPanel() {
       <div className="space-y-0.5">
         {lists.map((list) => (
           <CollectionListItem
+            kind="notes"
             key={list.id}
             name={list.name}
             color={list.color}

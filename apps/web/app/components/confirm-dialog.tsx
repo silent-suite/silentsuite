@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef } from 'react'
 import { AlertTriangle } from 'lucide-react'
+import { useTranslations } from 'next-intl'
 import { useFocusTrap } from '@/app/lib/use-focus-trap'
 
 interface ConfirmDialogProps {
@@ -19,13 +20,14 @@ interface ConfirmDialogProps {
 export function ConfirmDialog({
   title,
   message,
-  confirmLabel = 'Delete',
-  cancelLabel = 'Cancel',
+  confirmLabel,
+  cancelLabel,
   variant = 'danger',
   messageTranslate,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const t = useTranslations('SharedChrome')
   const cancelRef = useRef<HTMLButtonElement>(null)
   const dialogContainerRef = useRef<HTMLDivElement>(null)
 
@@ -94,7 +96,7 @@ export function ConfirmDialog({
             onClick={onCancel}
             className="rounded-lg px-4 py-2 max-md:min-h-[44px] text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
           >
-            {cancelLabel}
+            {cancelLabel ?? t('cancel')}
           </button>
           <button
             onClick={onConfirm}
@@ -104,7 +106,7 @@ export function ConfirmDialog({
                 : 'bg-amber-600 hover:bg-amber-500 focus-visible:ring-amber-500'
             }`}
           >
-            {confirmLabel}
+            {confirmLabel ?? t('delete')}
           </button>
         </div>
       </div>

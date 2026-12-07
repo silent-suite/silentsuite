@@ -114,6 +114,13 @@ def _url(value):
     return origin, "/".join(canonical)
 
 
+def parse_collection_url(value):
+    origin, path = _url(value)
+    if not origin:
+        raise ProviderError("invalid")
+    return origin, path
+
+
 def _xml(data):
     depth = count = 0
     try:
@@ -212,8 +219,8 @@ def _end_exchange(sock):
 
 class CalDAVProvider:
     def __init__(self, collection_url, username, password, *, expected_principal=None):
-        self._origin, path = _url(collection_url)
-        if not self._origin or not username or ":" in username or not password:
+        self._origin, path = parse_collection_url(collection_url)
+        if not username or ":" in username or not password:
             raise ProviderError("invalid")
         self._path = path.rstrip("/") + "/"
         self._principal = expected_principal

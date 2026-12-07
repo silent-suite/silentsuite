@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
+import { useTranslations } from 'next-intl'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 
 const PULL_THRESHOLD = 80
 const MAX_PULL = 120
 
 export function PullToRefresh({ children }: { children: React.ReactNode }) {
+  const t = useTranslations('SharedSync')
   const containerRef = useRef<HTMLDivElement>(null)
   const [pullDistance, setPullDistance] = useState(0)
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -47,20 +49,20 @@ export function PullToRefresh({ children }: { children: React.ReactNode }) {
 
     if (pullDistance >= PULL_THRESHOLD) {
       setIsRefreshing(true)
-      setAriaStatus('Refreshing…')
+      setAriaStatus(t('refreshing'))
       simulateSyncCycle()
       // Reset after a brief delay to show the animation
       setTimeout(() => {
         setIsRefreshing(false)
         setPullDistance(0)
-        setAriaStatus('Refresh complete')
+        setAriaStatus(t('refreshComplete'))
         // Clear the status after screen readers have time to announce it
         setTimeout(() => setAriaStatus(''), 1500)
       }, 800)
     } else {
       setPullDistance(0)
     }
-  }, [pullDistance, simulateSyncCycle])
+  }, [pullDistance, simulateSyncCycle, t])
 
   useEffect(() => {
     const container = containerRef.current

@@ -15,10 +15,13 @@ import androidx.appcompat.view.menu.MenuBuilder
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.ViewModelProvider
-import androidx.preference.PreferenceCategory
 import androidx.preference.Preference
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -66,6 +69,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -460,13 +464,12 @@ class BirthdayActivationRuntimeTest {
                 assertBirthdaysBlocked(settings, R.string.settings_birthdays_contacts_paused, checked = true)
                 assertEquals(MARKER_ACTIVE, String(colMgr.fetch(calendar.uid).content, Charsets.UTF_8))
                 assertEquals(uploads, fake.uploadDeps.size)
-                openContactsAndReturn(settings) {
-                    policy.setMode(account, generation, contacts, SystemSyncPolicy.Mode.BOTH)
-                    waitUntil("Contacts enablement settles") {
-                        policy.reconcile(account, generation, contacts) == SystemSyncPolicy.Result.APPLIED
-                    }
+                openContacts(settings)
+                policy.setMode(account, generation, contacts, SystemSyncPolicy.Mode.BOTH)
+                waitUntil("Contacts enablement settles") {
+                    policy.reconcile(account, generation, contacts) == SystemSyncPolicy.Result.APPLIED
                 }
-                waitUntil("Birthdays rechecks Contacts after Back") { switchState(settings).enabled }
+                waitUntil("Birthdays rechecks Contacts on the same screen") { switchState(settings).enabled }
                 tapSwitch(settings, on = false)
                 awaitSwitch(settings, on = false, "Birthdays turns off after Contacts settles")
                 assertEquals(MARKER_RETIRED, String(colMgr.fetch(calendar.uid).content, Charsets.UTF_8))
@@ -496,8 +499,8 @@ class BirthdayActivationRuntimeTest {
                     assertBirthdaysBlocked(settings, R.string.settings_birthdays_contacts_enabling, checked = false)
                     assertEquals(MARKER_RETIRED, String(colMgr.fetch(calendar.uid).content, Charsets.UTF_8))
                     assertEquals(uploads, fake.uploadDeps.size)
-                    openContactsAndReturn(settings) {}
-                    waitUntil("Birthdays still shows Contacts enabling after Back") {
+                    openContacts(settings)
+                    waitUntil("Birthdays still shows Contacts enabling") {
                         switchState(settings).summary == context.getString(R.string.settings_birthdays_contacts_enabling)
                     }
 
@@ -529,7 +532,7 @@ class BirthdayActivationRuntimeTest {
         }
     }
 
-    private fun openContactsAndReturn(settings: ActivityScenario<AppSettingsActivity>, whileOpen: () -> Unit) {
+    private fun openContacts(settings: ActivityScenario<AppSettingsActivity>) {
         val (account, generation) = checkNotNull(activationIdentity)
         settings.onActivity { activity ->
             val link = checkNotNull(settingsCategory(activity).findPreference<Preference>("open_birthdays_contacts_sync"))
@@ -540,11 +543,7 @@ class BirthdayActivationRuntimeTest {
             assertEquals(account, activity.selectedAccount)
             assertEquals(generation, activity.selectedCreationId)
         }
-        try {
-            whileOpen()
-        } finally {
-            settings.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        }
+        onView(withText(R.string.settings_carddav)).check(matches(isDisplayed()))
     }
 
     @Test fun anActiveBirthdaysCalendarScreenOffersNeitherImportNorMemberManagement() {
@@ -1199,23 +1198,22 @@ class BirthdayActivationRuntimeTest {
     }
 
     /**
-     * Opens the real account Settings screen (Account category) of the fixture's account ([activationIdentity]) and,
+     * Opens the real account Settings screen (Sync category) of the fixture's account ([activationIdentity]) and,
      * when [settled], waits until the Birthdays switch's state check on open has ended; runs [block]. Every hold is then
      * released and any change still running is waited for before the screen closes, so no Birthdays work outlives it.
      */
     private fun withSettings(settled: Boolean = true, block: (ActivityScenario<AppSettingsActivity>) -> Unit) {
         val (account, generation) = checkNotNull(activationIdentity)
         val launched = ActivityScenario.launch<AppSettingsActivity>(
-            AppSettingsActivity.newIntent(context, account, generation, SettingsCategory.ACCOUNT))
+            AppSettingsActivity.newIntent(context, account, generation, SettingsCategory.SYNC))
         var primary: Throwable? = null
         try {
             launched.onActivity { activity ->
                 assertEquals("PREREQUISITE: the screen holds this account", account, activity.selectedAccount)
                 assertEquals("PREREQUISITE: the screen holds this generation", generation, activity.selectedCreationId)
-                assertEquals("PREREQUISITE: the screen shows the Account category", SettingsCategory.ACCOUNT, activity.currentCategory)
-                val experimental = checkNotNull(settingsCategory(activity).findPreference<PreferenceCategory>("experimental"))
-                assertNull("FEATURE_SETTINGS_SWITCH: the switch is not in the Experimental category",
-                    experimental.findPreference<SwitchPreferenceCompat>(BIRTHDAYS_SWITCH))
+                assertEquals("PREREQUISITE: the screen shows the Sync category", SettingsCategory.SYNC, activity.currentCategory)
+                assertSame("the switch is a top-level Sync setting", settingsCategory(activity).preferenceScreen,
+                    birthdaysSwitch(activity).parent)
             }
             if (settled) waitUntil("PREREQUISITE: the Birthdays switch's state check on open to end") { !switchState(launched).busy }
             block(launched)

@@ -31,12 +31,15 @@ export function hasScheduledLabel(task: Task): boolean {
   return (task.categories ?? []).some((c) => c.toLowerCase() === SCHEDULED_LABEL.toLowerCase())
 }
 
+/** A CalendarViewsPlanning.blocked message key. */
+export type PlanBlockReason = 'notOpen' | 'recurring' | 'readOnlyList'
+
 /** Why a task cannot be placed, or null when it can. */
-export function planBlockReason(task: Task): string | null {
-  if (!isOpenTask(task)) return 'Only open tasks can be planned.'
-  if (isRecurringTask(task)) return 'Repeating tasks can’t be planned yet.'
+export function planBlockReason(task: Task): PlanBlockReason | null {
+  if (!isOpenTask(task)) return 'notOpen'
+  if (isRecurringTask(task)) return 'recurring'
   const list = findItemCollection(useTaskListStore.getState().lists, task.listId)
-  if (!canWriteCollection(list)) return 'This task list is read-only.'
+  if (!canWriteCollection(list)) return 'readOnlyList'
   return null
 }
 
@@ -47,9 +50,45 @@ export function plannableCalendars() {
   return shownCalendars().filter((c) => canWriteCollection(c) && !managed.includes(c.id))
 }
 
+/**
+ * The outcome as CalendarViewsPlanning message codes, translated where it is shown
+ * (see planTaskMessage). `title` is the task title for messages that name it.
+ */
 export type PlanTaskResult =
-  | { kind: 'done'; message: string }
-  | { kind: 'error'; message: string }
+  | { kind: 'done'; code: 'addedOffline' | 'addedTaskEdited'; title: string }
+  | { kind: 'done'; code: 'added'; title: string; disposition: PlanningDisposition; taskChangeQueued: boolean }
+  | { kind: 'error'; code: 'addedTaskNotUpdated'; title: string }
+  | { kind: 'error'; code: PlanBlockReason }
+  | { kind: 'error'; code: 'inFlight' | 'missing' | 'readOnlyAccount' | 'noCalendar' | 'maybeNotSaved' | 'notAdded' | 'accountChanged' }
+
+type PlanningTranslator = (key: string, values?: Record<string, string>) => string
+
+const DISPOSITION_DONE = {
+  label: 'results.labelled',
+  complete: 'results.completed',
+  delete: 'results.deleted',
+} as const satisfies Record<PlanningDisposition, string>
+
+/** Renders a planTask result with the CalendarViewsPlanning translator. */
+export function planTaskMessage(result: PlanTaskResult, t: PlanningTranslator): string {
+  switch (result.code) {
+    case 'notOpen':
+    case 'recurring':
+    case 'readOnlyList':
+      return t(`blocked.${result.code}`)
+    case 'added': {
+      const disposition = t(DISPOSITION_DONE[result.disposition], { label: SCHEDULED_LABEL })
+      const queued = result.taskChangeQueued ? ` ${t('results.taskChangeQueued')}` : ''
+      return `${t('results.added', { title: result.title })} ${disposition}${queued}`
+    }
+    case 'addedOffline':
+    case 'addedTaskEdited':
+    case 'addedTaskNotUpdated':
+      return t(`results.${result.code}`, { title: result.title })
+    default:
+      return t(`results.${result.code}`)
+  }
+}
 
 const inFlight = new Set<string>()
 
@@ -68,12 +107,6 @@ function sameTask(copied: Task, current: Task): boolean {
   return copied === current || JSON.stringify(copied) === JSON.stringify(current)
 }
 
-const DISPOSITION_DONE: Record<PlanningDisposition, string> = {
-  label: 'The task is labelled “Scheduled”.',
-  complete: 'The task is marked completed.',
-  delete: 'The task was deleted.',
-}
-
 /**
  * Creates an event of `durationMinutes` for the task at `start`, then, only once the server has confirmed the
  * event, applies the chosen disposition to the task. Any failure or offline-only save leaves the
@@ -87,14 +120,14 @@ export async function planTask(
   durationMinutes: number = PLANNING_DURATION_DEFAULT,
 ): Promise<PlanTaskResult> {
   const minutes = isValidPlanningDuration(durationMinutes) ? durationMinutes : PLANNING_DURATION_DEFAULT
-  if (inFlight.has(taskId)) return { kind: 'error', message: 'This task is already being added.' }
+  if (inFlight.has(taskId)) return { kind: 'error', code: 'inFlight' }
   const task = useTaskStore.getState().tasks.find((t) => t.id === taskId)
-  if (!task) return { kind: 'error', message: 'This task no longer exists.' }
-  if (!useAuthStore.getState().canWrite()) return { kind: 'error', message: 'Your account is currently read-only.' }
+  if (!task) return { kind: 'error', code: 'missing' }
+  if (!useAuthStore.getState().canWrite()) return { kind: 'error', code: 'readOnlyAccount' }
   const blocked = planBlockReason(task)
-  if (blocked) return { kind: 'error', message: blocked }
+  if (blocked) return { kind: 'error', code: blocked }
   if (!plannableCalendars().some((c) => c.id === calendarId)) {
-    return { kind: 'error', message: 'Choose a calendar you can add events to.' }
+    return { kind: 'error', code: 'noCalendar' }
   }
 
   inFlight.add(taskId)
@@ -115,24 +148,24 @@ export async function planTask(
       })
     } catch (err) {
       if (err instanceof CalendarSaveError && err.unconfirmed) {
-        return { kind: 'error', message: 'The event may not have been saved. Check the calendar before trying again. The task was not changed.' }
+        return { kind: 'error', code: 'maybeNotSaved' }
       }
-      return { kind: 'error', message: 'Could not add the event. The task was not changed.' }
+      return { kind: 'error', code: 'notAdded' }
     }
 
     // An acknowledged create carries the server item id; a create held in the offline queue keeps
     // its temporary id, which is also its UID. Only an acknowledged event may change the task.
     if (created.id === created.uid) {
-      return { kind: 'done', message: `Added “${task.title}” to the calendar. It will sync when you are back online; the task was left unchanged.` }
+      return { kind: 'done', code: 'addedOffline', title: task.title }
     }
-    if (!isCurrentAccountEpoch(epoch)) return { kind: 'error', message: 'The account changed; the task was not changed.' }
+    if (!isCurrentAccountEpoch(epoch)) return { kind: 'error', code: 'accountChanged' }
     // Re-check: the task or its list may have changed while the event was saving.
     const current = useTaskStore.getState().tasks.find((t) => t.id === taskId)
     const unchanged = !!current && sameTask(task, current)
     // Labelling and completing act on the current task, so newer labels survive. Deleting would
     // lose anything edited since the event was copied, so it needs the task exactly as copied.
     if (!current || planBlockReason(current) || !useAuthStore.getState().canWrite() || (disposition === 'delete' && !unchanged)) {
-      return { kind: 'done', message: `Added “${task.title}” to the calendar. The task was not changed because it was edited meanwhile.` }
+      return { kind: 'done', code: 'addedTaskEdited', title: task.title }
     }
     let outcome: TaskSyncOutcome
     try {
@@ -141,10 +174,9 @@ export async function planTask(
       outcome = false
     }
     if (outcome === false) {
-      return { kind: 'error', message: `Added \u201c${task.title}\u201d to the calendar, but the task could not be updated.` }
+      return { kind: 'error', code: 'addedTaskNotUpdated', title: task.title }
     }
-    const pendingSync = outcome === 'queued' ? ' The task change will sync when you are back online.' : ''
-    return { kind: 'done', message: `Added \u201c${task.title}\u201d to the calendar. ${DISPOSITION_DONE[disposition]}${pendingSync}` }
+    return { kind: 'done', code: 'added', title: task.title, disposition, taskChangeQueued: outcome === 'queued' }
   } finally {
     inFlight.delete(taskId)
   }

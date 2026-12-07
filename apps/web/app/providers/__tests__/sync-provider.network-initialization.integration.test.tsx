@@ -502,7 +502,7 @@ describe('SyncProvider network initialization with a queued offline change (#748
       expect(usePreferencesSyncStore.getState().status).toBe('failed')
       expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
       expect(engine.getStoken('calendar-1')).toBe('calendar-1-cursor')
-      expect(mounted.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=domain')
+      expect(mounted.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=domain&domains=calendar')
       await waitFor(async () => {
         const owner = activityOwner()
         expect(owner).toBeTruthy()
@@ -514,7 +514,7 @@ describe('SyncProvider network initialization with a queued offline change (#748
         )
       })
       fireEvent.click(mounted.getByRole('link', { name: 'Report this failure' }))
-      window.history.replaceState(null, '', '/settings/report?reason=domain')
+      window.history.replaceState(null, '', '/settings/report?reason=domain&domains=calendar')
       const report = renderWithIntl(<ReportProblemPage />)
       const preview = await report.findByLabelText('Activity log that will be included')
       const selected = {
