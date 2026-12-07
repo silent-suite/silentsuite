@@ -19,6 +19,7 @@ export function ContactListPanel() {
   const [newName, setNewName] = useState('')
   const isCreatingRef = useRef(false)
   const t = useTranslations('Collections')
+  const lt = useTranslations('ContactsLists')
   const contacts = useContactStore((s) => s.contacts)
   // Counts show only once this account's loaded server contacts reached the store:
   // a loading or failed load never reads as 0 or as a partial total.
@@ -47,9 +48,9 @@ export function ContactListPanel() {
 
   const handleDelete = useCallback(async (id: string, name: string) => {
     if (lists.length <= 1) return
-    if (!window.confirm(`Delete address book "${name}" and all contacts in it? This cannot be undone.`)) return
+    if (!window.confirm(lt('deleteConfirm', { name }))) return
     await deleteCollection('contacts', id)
-  }, [deleteCollection, lists.length])
+  }, [deleteCollection, lists.length, lt])
 
   const handleColorChange = useCallback((id: string, color: string) => {
     void updateCollectionMeta('contacts', id, { color })
@@ -69,12 +70,12 @@ export function ContactListPanel() {
     <div className="px-3 py-2">
       <div className="flex items-center justify-between mb-1">
         <span className="text-[10px] font-semibold uppercase tracking-wider text-[rgb(var(--muted))]">
-          Address Books
+          {lt('title')}
         </span>
         <button
           onClick={() => setIsAdding(true)}
           className="rounded p-0.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors"
-          aria-label="Add address book"
+          aria-label={lt('add')}
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
@@ -90,9 +91,10 @@ export function ContactListPanel() {
             isDefault={list.id === activeListId}
             canDelete={lists.length > 1}
             isAdmin={canDeleteCollection(list)}
-            itemLabel="address book"
-            defaultLabel="Default address book"
-            deleteLabel="Delete address book"
+            itemLabel={lt('itemLabel')}
+            kind="contacts"
+            defaultLabel={lt('default')}
+            deleteLabel={lt('delete')}
             count={countsKnown ? countsByList.get(list.id) ?? 0 : undefined}
             countLabel={t('contactCount', { count: countsByList.get(list.id) ?? 0 })}
             onToggleVisibility={() => toggleVisibility(list.id)}
@@ -122,7 +124,7 @@ export function ContactListPanel() {
                 if (newName.trim()) handleAdd()
                 else setIsAdding(false)
               }}
-              placeholder="Address book name"
+              placeholder={lt('nameLabel')}
               className="flex-1 min-w-0 bg-transparent text-xs text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] outline-none"
             />
           </div>

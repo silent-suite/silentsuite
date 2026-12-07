@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { screen, fireEvent } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 
 const updateCollectionMeta = vi.fn()
 
@@ -47,7 +48,7 @@ describe('TaskListPanel', () => {
     mockEtebaseState.domainLoadState = { tasks: 'unknown' }
     mockEtebaseState.isInitialized = false
     try {
-      const view = render(<TaskListPanel />)
+      const view = renderWithIntl(<TaskListPanel />)
       expect(screen.getByRole('status', { name: 'Loading task lists' })).toBeInTheDocument()
       expect(screen.queryByText('My Tasks')).not.toBeInTheDocument()
 
@@ -71,7 +72,7 @@ describe('TaskListPanel', () => {
   })
 
   it('persists task-list color changes through collection metadata', () => {
-    render(<TaskListPanel />)
+    renderWithIntl(<TaskListPanel />)
 
     fireEvent.click(screen.getByLabelText('Open Work Tasks actions'))
     const colorInput = screen.getByLabelText('Change Work Tasks color')
@@ -83,7 +84,7 @@ describe('TaskListPanel', () => {
   })
 
   it('renames task lists through collection metadata', () => {
-    render(<TaskListPanel />)
+    renderWithIntl(<TaskListPanel />)
 
     fireEvent.click(screen.getByLabelText('Open Work Tasks actions'))
     fireEvent.click(screen.getByText('Rename'))
@@ -96,7 +97,7 @@ describe('TaskListPanel', () => {
   })
 
   it('sets hidden task lists as default and makes them visible', () => {
-    render(<TaskListPanel />)
+    renderWithIntl(<TaskListPanel />)
 
     fireEvent.click(screen.getByLabelText('Open Home Tasks actions'))
     fireEvent.click(screen.getByText('Set as default'))
@@ -106,7 +107,7 @@ describe('TaskListPanel', () => {
   })
 
   it('gives the add button a mobile-only 44px hit area', () => {
-    render(<TaskListPanel />)
+    renderWithIntl(<TaskListPanel />)
     const add = screen.getByRole('button', { name: 'Add task list' })
     expect(add.className).toContain('max-md:min-h-[44px]')
     expect(add.className).toContain('max-md:min-w-[44px]')
@@ -115,7 +116,7 @@ describe('TaskListPanel', () => {
 
   it('offers Delete only on a task list this user administers', () => {
 
-    render(<TaskListPanel />)
+    renderWithIntl(<TaskListPanel />)
 
     fireEvent.click(screen.getByLabelText('Open Work Tasks actions'))
     expect(screen.getByRole('menuitem', { name: 'Delete task list' })).toBeEnabled()

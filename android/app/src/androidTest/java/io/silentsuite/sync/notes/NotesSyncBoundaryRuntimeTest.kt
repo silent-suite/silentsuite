@@ -98,6 +98,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -2253,14 +2254,17 @@ class NotesSyncBoundaryRuntimeTest {
      * synced right before the delete reaches the store. The delete deletes nothing and says the note changed, the editor
      * shows the newer text, and asked again the delete goes over that text. Then a delete that finds the record of a note's
      * last synced change unreadable deletes nothing and says so, and once the note is closed and opened again it deletes:
-     * found by the store under its lock, after the confirmation, and found before anything is asked for a new note whose
-     * first upload landed, where Delete never says that nothing was saved and Move gives the same answer.
+     * found by the store under its lock, after the editor's read; found by the editor when Delete and Move are confirmed
+     * over the editor's own save, newer than the revision it opened on; and found before anything is asked for a new note
+     * whose first upload landed, where Delete never says that nothing was saved and Move gives the same answer.
      */
     @Test fun aDeleteMeetingAnUploadThatLandedMeanwhileOrAnUnreadableRecordOfOneDeletesNothingAndSaysWhy() {
         val generation = "gen-delete-landed"
         val account = newAccount(generation)
         val identity = ExactAccountIdentity(account.type, account.name, generation)
         val notebook = uploadNotebook("Work")
+        // Where a move would go: it gets nothing.
+        val home = uploadNotebook("Home")
         val note = uploadNote(notebook, "Plan", "First draft", mtime = 1_000L)
         val other = uploadNote(notebook, "List", "Milk", mtime = 1_500L)
         syncNow(account, generation)
@@ -2378,25 +2382,94 @@ class NotesSyncBoundaryRuntimeTest {
                 assertTrue("deleted on the server", itemManager(notebook).fetch(note.uid).isDeleted)
 
                 // The record of the other note's last synced change stops decoding while its editor is open, after the
-                // confirmation was asked: the store finds it under its lock.
+                // editor read it for the delete and before the delete reaches the store: the store finds it under its lock.
                 showNote(scenario, other.uid)
                 waitUntil("the editor to show") { onEditor(scenario) { it.editing } == true }
                 val record = File(store.dir, "${other.uid}.landed")
                 chooseDelete(scenario)
-                record.writeBytes("not a landed record".toByteArray())
+                var brokenAfterRead = false
+                NoteEditorViewModel.beforeDeleteForTesting = {
+                    NoteEditorViewModel.beforeDeleteForTesting = null
+                    record.writeBytes("not a landed record".toByteArray())
+                    brokenAfterRead = true
+                }
                 answerDelete(scenario)
                 waitUntil("the delete to answer that the record can't be read") {
                     onEditor(scenario) { it.renderedDeleteMessage } == context.getString(R.string.notes_delete_landed_unreadable)
                 }
+                assertTrue("the record stopped decoding after the editor's read", brokenAfterRead)
                 assertEquals("nothing recorded", PendingNotesStore.Read.Missing, store.read(other.uid))
                 assertEquals("the editor stays open", true, onEditor(scenario) { it.editing })
                 assertFalse("nothing deleted on the server", itemManager(notebook).fetch(other.uid).isDeleted)
 
-                // Closed and opened again, as the message says: the record goes with its editor, and the delete is recorded.
+                // Closed and opened again, as the message says: the record goes with its editor.
                 scenario.onActivity { it.onSupportNavigateUp() }
                 waitUntil("the note list") { noteList(scenario) != null }
                 // Names only: the editor closes on another thread, so the record can go between a listing and a read.
                 waitUntil("the record to go with its editor") { record.name !in namesIn(store.dir) }
+                showNote(scenario, other.uid)
+                waitUntil("the editor to show again") { onEditor(scenario) { it.editing } == true }
+
+                // This editor's own save lands in a run that is still under way (held at its fetch of the notes), so the
+                // editor has not loaded the note again: Delete and Move are each asked over that save, a revision newer than
+                // the one the editor opened on. The record then stops decoding before each is confirmed. Each says that the
+                // record can't be read, never that the note changed, and nothing is deleted or moved.
+                val openedOn = itemManager(notebook).fetch(other.uid).etag
+                val saveListing = fake.hold("POST", LIST)
+                startManualRun(account, generation)
+                saveListing.awaitArrival()
+                val saveListedAt = SystemClock.uptimeMillis()
+                // Saved while the run is under way, so no load the run's request asked for comes after the save.
+                scenario.onActivity { it.findViewById<EditText>(R.id.note_body_edit).append(", bread") }
+                assertTrue(awaitSave(scenario, "the other note to be saved") is SaveResult.Saved)
+                fake.touchItems(notebook)
+                val saveFetch = fake.hold("GET", Regex("collection/$notebook/item/"))
+                release(saveListing, saveListedAt)
+                saveFetch.awaitArrival()
+                val saveHeldAt = SystemClock.uptimeMillis()
+                assertEquals("the run sent the save", PendingNotesStore.Read.Missing, store.read(other.uid))
+                val ownSave = checkNotNull(store.landed(other.uid)) { "this editor's save landed while it is open" }
+                assertNotEquals("the save is newer than the revision the editor opened on", openedOn, ownSave.revision)
+                val decodes = record.readBytes()
+                chooseDelete(scenario)
+                // The confirmation's own argument: the revision it was built on.
+                assertEquals("the confirmation is built on this editor's landed save", ownSave.revision,
+                    onEditor(scenario) { it.deleteConfirmation?.requireArguments()?.getString("notes.delete.revision") })
+                record.writeBytes("not a landed record".toByteArray())
+                answerDelete(scenario)
+                waitUntil("the delete to answer") {
+                    onEditor(scenario) { !it.editorModel.deleting && it.renderedDeleteMessage != null } == true
+                }
+                assertEquals(context.getString(R.string.notes_delete_landed_unreadable), onEditor(scenario) { it.renderedDeleteMessage })
+                assertEquals("nothing recorded", PendingNotesStore.Read.Missing, store.read(other.uid))
+                assertEquals("the editor stays open", true, onEditor(scenario) { it.editing })
+
+                // The record decodes again for the picker, which is built on the same save, and stops decoding before a
+                // notebook is chosen.
+                record.writeBytes(decodes)
+                assertEquals(ownSave, store.landed(other.uid))
+                chooseMove(scenario)
+                assertEquals("the picker is built on this editor's landed save", ownSave.revision,
+                    onEditor(scenario) { it.moveConfirmation?.requireArguments()?.getString("notes.move.revision") })
+                record.writeBytes("not a landed record".toByteArray())
+                answerMove(scenario)
+                waitUntil("the move to answer") {
+                    onEditor(scenario) { !it.editorModel.moving && it.renderedMoveMessage != null } == true
+                }
+                assertEquals(context.getString(R.string.notes_move_landed_unreadable), onEditor(scenario) { it.renderedMoveMessage })
+                assertEquals("nothing recorded", PendingNotesStore.Read.Missing, store.read(other.uid))
+                assertTrue("no copy written for the other notebook either", pendingHeaders(account, generation).isEmpty())
+                assertEquals("the editor stays open", true, onEditor(scenario) { it.editing })
+                release(saveFetch, saveHeldAt)
+                awaitSettled(identity)
+                assertTrue("nothing moved to the other notebook on the server", fake.itemUids(home).isEmpty())
+                assertEquals("the save is on the server, and nothing deleted there", false to "Milk, bread",
+                    itemManager(notebook).fetch(other.uid).let { it.isDeleted to it.contentString })
+
+                // Closed and opened again: the record goes with its editor, and the delete is recorded.
+                scenario.onActivity { it.onSupportNavigateUp() }
+                waitUntil("the note list") { noteList(scenario) != null }
+                waitUntil("the record to go with its editor again") { record.name !in namesIn(store.dir) }
                 showNote(scenario, other.uid)
                 waitUntil("the editor to show again") { onEditor(scenario) { it.editing } == true }
                 chooseDelete(scenario)

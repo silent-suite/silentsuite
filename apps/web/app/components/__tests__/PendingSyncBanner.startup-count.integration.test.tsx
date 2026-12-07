@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
-import { act, cleanup as unmountAll, render, screen } from '@testing-library/react'
+import { act, cleanup as unmountAll, screen } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { casStub, getAll, insertIfNoOutstanding } from '@/app/lib/offline-queue'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
@@ -81,7 +82,7 @@ describe('PendingSyncBanner startup count with the real stores and offline queue
     useSyncStore.setState({ pendingQueueCount: 0, failedQueueCount: 0 })
     let stopSync: (() => void) | null = null
     try {
-      render(<PendingSyncBanner />)
+      renderWithIntl(<PendingSyncBanner />)
       act(() => { stopSync = useSyncStore.getState().initializeSync() })
 
       // Let the count read that started without an account finish before one is published.

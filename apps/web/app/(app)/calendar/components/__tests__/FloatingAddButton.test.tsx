@@ -1,5 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 
 const auth = vi.hoisted(() => ({ canWrite: true }))
 
@@ -13,14 +14,14 @@ import { FloatingAddButton } from '../FloatingAddButton'
 describe('FloatingAddButton', () => {
   it('shows the + button when the account can write', () => {
     auth.canWrite = true
-    render(<FloatingAddButton />)
+    renderWithIntl(<FloatingAddButton />)
 
     expect(screen.getByRole('button', { name: 'New event' })).toBeEnabled()
   })
 
   it('hides the + button while the account is read-only', () => {
     auth.canWrite = false
-    render(<FloatingAddButton />)
+    renderWithIntl(<FloatingAddButton />)
 
     expect(screen.queryByRole('button', { name: 'New event' })).not.toBeInTheDocument()
     auth.canWrite = true

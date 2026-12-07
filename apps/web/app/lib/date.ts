@@ -34,15 +34,17 @@ export function endOfWeek(date: Date, firstDay: FirstDayOfWeek): Date {
   return end
 }
 
-const WEEKDAY_SHORT = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const
+const WEEKDAY_KEYS = ['su', 'mo', 'tu', 'we', 'th', 'fr', 'sa'] as const
+export type WeekdayKey = (typeof WEEKDAY_KEYS)[number]
 
 /**
- * Two-letter weekday labels ordered starting from the configured first day.
- * Monday-start → `['Mo','Tu',…,'Su']`; Sunday-start → `['Su','Mo',…,'Sa']`.
+ * Weekday message keys ordered starting from the configured first day; the
+ * caller translates them into two-letter labels.
+ * Monday-start → `['mo','tu',…,'su']`; Sunday-start → `['su','mo',…,'sa']`.
  */
-export function weekdayLabels(firstDay: FirstDayOfWeek): string[] {
+export function weekdayKeys(firstDay: FirstDayOfWeek): WeekdayKey[] {
   const startIdx = weekStartIndex(firstDay)
-  return Array.from({ length: 7 }, (_, i) => WEEKDAY_SHORT[(startIdx + i) % 7]!)
+  return Array.from({ length: 7 }, (_, i) => WEEKDAY_KEYS[(startIdx + i) % 7]!)
 }
 
 /**
@@ -76,6 +78,17 @@ export function getWeekNumber(date: Date, firstDay: FirstDayOfWeek): number {
 
   const diffMs = weekStart.getTime() - week1Start.getTime()
   return Math.round(diffMs / (7 * 24 * 60 * 60 * 1000)) + 1
+}
+
+/**
+ * Locale for dates shown in the browser's own format. When the browser language matches the
+ * app language this returns undefined, so the browser's region is kept (en-GB: "Sun, 6 Dec
+ * 2026"); the app locale has no region and would switch to en-US order. Otherwise the app
+ * language wins so the month and weekday names match the rest of the UI.
+ */
+export function formatLocale(appLocale: string): string | undefined {
+  if (typeof navigator === 'undefined' || !navigator.language) return appLocale
+  return navigator.language.split('-')[0]!.toLowerCase() === appLocale ? undefined : appLocale
 }
 
 export function formatDate(input: Date | string | number, format: DateFormat = 'system', options?: Intl.DateTimeFormatOptions, locale?: string) {
