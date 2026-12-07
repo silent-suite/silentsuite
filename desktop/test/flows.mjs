@@ -187,7 +187,8 @@ try {
     await calendar(page).waitFor()
     await page.getByRole('link', { name: 'Settings', exact: true }).filter({ visible: true }).first().click()
     await page.getByRole('navigation', { name: 'Settings' }).filter({ visible: true }).first()
-      .getByRole('link', { name: /^Account\b/ }).click()
+      .getByRole('link', { name: /^Language/ }).click()
+    await page.waitForURL(/\/settings\/language\/?$/)
 
     await page.locator('html[lang="en"]').waitFor()
     const timeOrigin = await page.evaluate(() => performance.timeOrigin)
@@ -200,7 +201,7 @@ try {
     const restored = await open()
     await restored.page.locator('html[lang="it"]').waitFor()
     await restored.page.waitForURL(/\/calendar\/?$/)
-    await restored.page.goto(APP_ORIGIN + '/settings/account/')
+    await restored.page.goto(APP_ORIGIN + '/settings/language/')
     const restoredGroup = restored.page.getByRole('group', { name: 'Lingua' })
     assert.equal(await restoredGroup.getByRole('button', { name: 'Italiano' }).getAttribute('aria-pressed'), 'true')
     const restoredTimeOrigin = await restored.page.evaluate(() => performance.timeOrigin)

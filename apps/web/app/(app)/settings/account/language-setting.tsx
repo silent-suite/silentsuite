@@ -50,8 +50,9 @@ const languages = [
   },
 ] as const
 
-export function LanguageSetting() {
+export function LanguageSetting({ pageHeading = false }: { pageHeading?: boolean } = {}) {
   const t = useTranslations('SettingsAccount.Preferences.Language')
+  const Title = pageHeading ? 'h2' : 'p'
   const current = resolveLocale(useLocale())
   const router = useRouter()
   const chooseDesktopLocale = useContext(DesktopLocaleContext)
@@ -71,7 +72,9 @@ export function LanguageSetting() {
 
   return (
     <div className="space-y-2">
-      <p id="web-language-title" className="text-xs text-[rgb(var(--muted))]">{t('title')}</p>
+      <Title id="web-language-title" className={pageHeading ? 'text-base font-semibold text-[rgb(var(--foreground))]' : 'text-xs text-[rgb(var(--muted))]'}>
+        {t('title')}
+      </Title>
       <div
         role="group"
         aria-labelledby="web-language-title"
@@ -97,7 +100,7 @@ export function LanguageSetting() {
           </button>
         ))}
       </div>
-      <p id="web-language-description" className="text-xs text-[rgb(var(--muted))]">{t('description')}</p>
+      <p id="web-language-description" className="text-xs text-[rgb(var(--muted))]">{chooseDesktopLocale ? t('desktopDescription') : t('description')}</p>
     </div>
   )
 }

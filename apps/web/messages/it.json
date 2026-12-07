@@ -228,6 +228,7 @@
   "SettingsAccount": {
     "Preferences": {
       "Language": {
+        "desktopDescription": "Le traduzioni in tedesco e in italiano sono parziali. Alcune schermate restano in inglese. La scelta viene salvata in questa app.",
         "title": "Lingua",
         "description": "Le traduzioni in tedesco e in italiano sono parziali. Alcune schermate restano in inglese. La scelta viene salvata in questo browser."
       }
@@ -403,6 +404,7 @@
     "experimentalDescription": "Prova le funzionalità facoltative ancora in sviluppo.",
     "security": "Sicurezza",
     "accountHint": "Profilo, data e ora, promemoria",
+    "languageHint": "Lingua di questa app",
     "accountHintWithLanguage": "Profilo, lingua, data e ora, promemoria",
     "securityHint": "Password e impronta dell’account",
     "data": "Dati",

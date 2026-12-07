@@ -7,8 +7,9 @@ import { isSelfHosted } from '@/app/lib/self-hosted'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { formatDaysLeft, useAccountTrialCountdown } from '@/app/hooks/use-trial-countdown'
 import { appPageHref, isAndroidAppPage, isAndroidBundle } from '@/app/lib/android-bundle'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 
-type SettingsLink = { label: string; href: string; hint: string; hostedOnly?: boolean }
+type SettingsLink = { label: string; href: string; hint: string; hostedOnly?: boolean; desktopOnly?: boolean }
 type SettingsGroup = { id: string; label: string; links: SettingsLink[] }
 
 // The desktop sidebar links Admin; the sidebar is hidden on phones, so the overview
@@ -21,13 +22,15 @@ const adminGroup: SettingsGroup = {
 
 function useVisibleGroups(withAdmin: boolean): SettingsGroup[] {
   const t = useTranslations('SettingsNavigation')
+  const language = useTranslations('SettingsAccount.Preferences.Language')
   const android = useTranslations('AndroidSettings')
   const settingsGroups: SettingsGroup[] = [
     {
       id: 'account',
       label: android('account'),
       links: [
-        { label: android('account'), href: '/settings/account', hint: isAndroidBundle ? t('accountHint') : t('accountHintWithLanguage') },
+        { label: android('account'), href: '/settings/account', hint: isAndroidBundle || isDesktopBundle ? t('accountHint') : t('accountHintWithLanguage') },
+        { label: language('title'), href: '/settings/language', hint: t('languageHint'), desktopOnly: true },
         { label: t('security'), href: '/settings/security', hint: t('securityHint') },
         { label: 'Subscription', href: '/settings/subscription', hint: 'Plan & billing', hostedOnly: true },
       ],
@@ -75,10 +78,9 @@ function useVisibleGroups(withAdmin: boolean): SettingsGroup[] {
     })).filter(group => group.links.length > 0)
   }
   const groups = withAdmin ? [...settingsGroups, adminGroup] : settingsGroups
-  if (!isSelfHosted) return groups
   return groups.map((group) => ({
     ...group,
-    links: group.links.filter((link) => !link.hostedOnly),
+    links: group.links.filter((link) => (!link.hostedOnly || !isSelfHosted) && (!link.desktopOnly || isDesktopBundle)),
   }))
 }
 

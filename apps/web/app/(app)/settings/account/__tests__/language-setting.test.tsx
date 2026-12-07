@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountPage from '../page'
+import LanguagePage from '../../language/page'
 import { DesktopLocaleContext } from '@/i18n/desktop-locale-context'
 import { getMessagesForLocale } from '@/i18n/messages'
 import type { AppLocale } from '@/i18n/locale'
@@ -17,12 +18,10 @@ vi.mock('@/app/lib/android-bundle', async (original) => ({
 
 const cookieWrites: string[] = []
 
-function renderAccount(locale: AppLocale = 'en', chooseDesktopLocale: ((next: AppLocale) => void) | null = null) {
+function renderAccount(locale: AppLocale = 'en') {
   return render(
     <NextIntlClientProvider locale={locale} messages={getMessagesForLocale(locale)}>
-      <DesktopLocaleContext.Provider value={chooseDesktopLocale}>
-        <AccountPage />
-      </DesktopLocaleContext.Provider>
+      <AccountPage />
     </NextIntlClientProvider>,
   )
 }
@@ -80,9 +79,19 @@ describe('Account language preference', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
-  it('uses the desktop locale provider when available', () => {
+  it('shows all three languages on the desktop Language page and saves the choice in the app', () => {
     const choose = vi.fn()
-    renderAccount('en', choose)
+    render(
+      <NextIntlClientProvider locale="en" messages={getMessagesForLocale('en')}>
+        <DesktopLocaleContext.Provider value={choose}>
+          <LanguagePage />
+        </DesktopLocaleContext.Provider>
+      </NextIntlClientProvider>,
+    )
+    expect(screen.getByRole('heading', { name: 'Language' })).toBeVisible()
+    const group = screen.getByRole('group', { name: 'Language' })
+    expect(group).toHaveAccessibleDescription(/Saved in this app\./)
+    expect(within(group).getAllByRole('button').map(button => button.textContent)).toEqual(['English', 'Deutsch', 'Italiano'])
     fireEvent.click(screen.getByRole('button', { name: 'Deutsch' }))
     expect(choose).toHaveBeenCalledExactlyOnceWith('de')
     expect(cookieWrites).toEqual([])

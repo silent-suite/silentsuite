@@ -7,6 +7,7 @@ import SettingsPage from '../page'
 const state = vi.hoisted(() => ({
   pathname: '/settings',
   android: false,
+  desktop: false,
   selfHosted: false,
   isAdmin: false,
   redirect: vi.fn(),
@@ -19,6 +20,11 @@ vi.mock('@/app/lib/android-bundle', async importOriginal => ({
   ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
   get isAndroidBundle() { return state.android },
   appPageHref: (path: string) => state.android ? `${path}/` : path,
+}))
+
+vi.mock('@/app/lib/desktop-bundle', async importOriginal => ({
+  ...await importOriginal<typeof import('@/app/lib/desktop-bundle')>(),
+  get isDesktopBundle() { return state.desktop },
 }))
 
 vi.mock('next/navigation', () => ({
@@ -78,6 +84,7 @@ function renderDetail(pathname: string) {
 describe('settings navigation', () => {
   beforeEach(() => {
     state.pathname = '/settings'
+    state.desktop = false
     state.android = false
     state.selfHosted = false
     state.isAdmin = false
@@ -107,6 +114,18 @@ describe('settings navigation', () => {
     ])
     expect(navLinks()[0]).toHaveTextContent('Profile, date & time, reminders')
     expect(screen.queryByTestId('onboarding-checklist')).not.toBeInTheDocument()
+  })
+
+  it('opens Language inside the desktop app directly after the browser Account link', () => {
+    state.desktop = true
+    renderWithIntl(<SettingsPage />)
+    const [account, language] = navLinks()
+    expect(account).toHaveTextContent('Profile, date & time, reminders')
+    expect(account).toHaveAttribute('target', '_blank')
+    expect(language).toHaveAccessibleName(/^Language/)
+    expect(language).toHaveTextContent('Language of this app')
+    expect(language).toHaveAttribute('href', '/settings/language')
+    expect(language).not.toHaveAttribute('target')
   })
 
   it('opens Account straight away when the settings rail is visible', () => {

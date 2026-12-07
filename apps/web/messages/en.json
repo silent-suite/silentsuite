@@ -228,6 +228,7 @@
   "SettingsAccount": {
     "Preferences": {
       "Language": {
+        "desktopDescription": "German and Italian are partial; some screens stay in English. Saved in this app.",
         "title": "Language",
         "description": "German and Italian are partial; some screens stay in English. Saved in this browser."
       }
@@ -403,6 +404,7 @@
     "experimentalDescription": "Try optional features that are still being developed.",
     "security": "Security",
     "accountHint": "Profile, date & time, reminders",
+    "languageHint": "Language of this app",
     "accountHintWithLanguage": "Profile, language, date & time, reminders",
     "securityHint": "Password & account fingerprint",
     "data": "Data",
