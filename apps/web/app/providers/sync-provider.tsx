@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { recordActivity, recordSyncOutcome } from '@/app/lib/sync-activity'
+import { recordActivity, recordSyncOutcome, recordWebHistoryFailure } from '@/app/lib/sync-activity'
 import * as Sentry from '@sentry/nextjs'
 import type { SyncStatus } from '@silentsuite/core'
 import { replayAfterEngineRecovery, runPollRecovery, useSyncStore } from '@/app/stores/use-sync-store'
@@ -275,6 +275,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     async function loadDomainIntoStore(type: VisibleDomain) {
       const notesAccess = captureAndroidNotesAccess(type)
       const startedAt = nowMs()
+      const applyStartedAt = Date.now()
       try {
         const items = await useEtebaseStore.getState().fetchAllItems(type, accountEpoch)
         assertCurrentAccountEpoch(accountEpoch)
@@ -333,6 +334,9 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         if (err instanceof AccountBoundaryChangedError) return
         safeLogSyncTiming(TIMING_PHASE_BY_TYPE[type], startedAt, { source: 'server', status: 'failed', errorCategory: 'deserialize' })
+        // Report history only: the domain keeps its state and guided reports keep their selection, as
+        // before. The error feeds just the fixed cause.
+        recordWebHistoryFailure(accountEpoch, 'apply', applyStartedAt, type, err)
         reportSyncError(`load ${type}`, err)
       }
     }

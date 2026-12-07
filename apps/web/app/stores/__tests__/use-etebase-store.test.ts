@@ -1053,6 +1053,39 @@ describe('useEtebaseStore.createItemsBatch', () => {
     expect(uids.slice(0, 20).every((u) => typeof u === 'string')).toBe(true)
     expect(uids.slice(20).every((u) => u === null)).toBe(true)
   })
+  describe('upload facts for import reports', () => {
+    const serverError = (status: number) => Object.assign(new Error(`${status} boom`), { name: 'ServerError', status })
+
+    async function run(batch: () => Promise<void>, count = 5) {
+      let nextUid = 0
+      const itemManager: MockItemManager = { create: vi.fn(async () => ({ uid: `item-${nextUid++}` })), batch: vi.fn(batch) }
+      setupStoreWithMocks(itemManager, { pause: vi.fn(), resume: vi.fn() })
+      const report = { retried: false } as { retried: boolean; error?: unknown }
+      vi.useFakeTimers()
+      const promise = useEtebaseStore.getState().createItemsBatch('calendar',
+        Array.from({ length: count }, (_, i) => ({ content: `c${i}`, tempId: `t${i}` })), undefined, undefined, { report })
+      await vi.runAllTimersAsync()
+      await promise
+      vi.useRealTimers()
+      return { retried: report.retried, error: (report.error as { name?: string } | undefined)?.name }
+    }
+
+    it('says whether a batch was retried and keeps the final failure', async () => {
+      expect(await run(async () => {})).toEqual({ retried: false, error: undefined })
+      let calls = 0
+      expect(await run(async () => { if (++calls === 1) throw serverError(503) })).toEqual({ retried: true, error: undefined })
+      expect(await run(async () => { throw serverError(503) })).toEqual({ retried: true, error: 'ServerError' })
+      expect(await run(async () => { throw Object.assign(new Error('denied'), { name: 'PermissionDeniedError' }) }))
+        .toEqual({ retried: true, error: 'PermissionDeniedError' })
+    })
+
+    it('keeps the failure of work queued offline, for the cause only', async () => {
+      offlineQueueMock.isOfflineError.mockReturnValue(true)
+      const offline = Object.assign(new Error('Failed to fetch'), { name: 'NetworkError' })
+      expect(await run(async () => { throw offline })).toEqual({ retried: false, error: 'NetworkError' })
+    })
+  })
+
   it('cancels after an item create crosses the account boundary', async () => {
     let releaseCreate!: () => void
     const itemManager: MockItemManager = {

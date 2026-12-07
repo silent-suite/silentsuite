@@ -16,6 +16,7 @@ import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import type { Priority } from '@silentsuite/core'
 import { normalizeLabels } from '@/app/components/LabelEditor'
 import type { ImportIncompleteError } from '@/app/lib/import-outcome'
+import { importOutcome, startImportReport } from '@/app/lib/import-report'
 
 function isImportIncomplete(err: unknown): err is ImportIncompleteError {
   return err instanceof Error && err.name === 'ImportIncompleteError'
@@ -275,6 +276,7 @@ export default function TaskImport({ onImportComplete, heading }: TaskImportProp
   const handleImport = useCallback(async () => {
     setIsImporting(true)
     setError(null)
+    const report = startImportReport('tasks')
     try {
       const newTasks = tasks.map((task) => {
         const start = importedDate(task.dtstart, task.dtstartParams)
@@ -292,12 +294,14 @@ export default function TaskImport({ onImportComplete, heading }: TaskImportProp
           listId: selectedListId,
         }
       })
-      const count = await importTasks(newTasks)
+      const count = await importTasks(newTasks, report.facts)
+      report.finish('saved')
       setImportedCount(count)
       onImportComplete(count)
     } catch (err) {
       if (isImportIncomplete(err)) {
         // Keep only the original tasks that were not acknowledged, so a retry never resends saved ones.
+        report.finish(importOutcome(err.saved, err.unsaved.length, err.uncertain))
         const unsaved = new Set(err.unsaved)
         setTasks(tasks.filter((_, position) => unsaved.has(position)))
         setError(incompleteImportMessage(err.saved, err.unsaved.length, err.uncertain))

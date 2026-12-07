@@ -469,6 +469,21 @@ describe('account-owned activity log', () => {
     expect((await accessReportActivity({ ...owner, fingerprint: 'account-b' })).history).toEqual([])
   })
 
+  it('keeps an import that started before Clear log out, and records one started after it', async () => {
+    await ensureFingerprint(owner.fingerprint)
+    const started = Date.now() - 10
+    const finished = { kind: 'completed' as const, stage: 'import' as const, service: 'calendar' as const,
+      outcome: 'saved' as const, retried: 'no' as const }
+    await accessReportActivity(owner, 'clear')
+    await accessReportActivity(owner, { ...finished, startedAt: started, at: Date.now() })
+    expect((await accessReportActivity(owner)).history).toEqual([])
+    const later = Date.now() + 5
+    await accessReportActivity(owner, { ...finished, startedAt: later, at: later })
+    expect((await accessReportActivity(owner)).history).toEqual([
+      { kind: 'completed', hours_ago: 0, stage: 'import', service: 'calendar', outcome: 'saved', retried: 'no', count: 1 },
+    ])
+  })
+
   it('rejects departing owners and starts empty after logout or account replacement', async () => {
     await ensureFingerprint(owner.fingerprint)
     await accessActivityLog(owner, 'sync_failed')
