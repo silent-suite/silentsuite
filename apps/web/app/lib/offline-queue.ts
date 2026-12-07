@@ -7,6 +7,8 @@ import { isConnectedId } from './connected-calendar-id'
 import { logger } from '@/app/lib/logger'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { withAccountStorageGuard } from '@/app/lib/account-storage-guard'
+import { captureAndroidNotesAccess } from '@/app/lib/android-presentation'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
 
 type CollectionTypeKey = 'calendar' | 'tasks' | 'contacts' | 'notes' | 'preferences'
 type MutationType = 'create' | 'update' | 'delete' | 'move' | 'sealed-update' | 'replica-intent'
@@ -40,6 +42,7 @@ export interface QueueEntry {
 export interface OfflineQueueAccountGuard {
   accountEpoch: number
   accountFingerprint: string
+  notesAccess?: () => boolean
 }
 
 export interface ReplayResult {
@@ -121,7 +124,7 @@ function assertCanPersistEntry(
 
 function assertGuard(guard?: OfflineQueueAccountGuard): void {
   if (!guard) return
-  if (!guard.accountFingerprint) throw new AccountBoundaryChangedError()
+  if (!guard.accountFingerprint || guard.notesAccess?.() === false) throw new AccountBoundaryChangedError()
   assertCurrentAccountEpoch(guard.accountEpoch)
 }
 
@@ -792,25 +795,29 @@ async function clearMatchingEntries(matches: (entry: QueueEntry) => boolean, gua
 }
 
 export async function clearFailed(guard: OfflineQueueAccountGuard): Promise<void> {
+  const notesAccess = guard ? captureAndroidNotesAccess('notes', guard.accountFingerprint) : () => !isAndroidBundle
   const entries = await getAll(guard)
   assertGuard(guard)
   for (const entry of entries) {
     if (!isOrdinaryFailed(entry)) continue
-    assertGuard(guard)
-    await remove(entry.id, guard)
-    assertGuard(guard)
+    if (entry.collectionType === 'notes' && !notesAccess()) continue
+    const entryGuard = guard && entry.collectionType === 'notes' ? { ...guard, notesAccess } : guard
+    await remove(entry.id, entryGuard)
+    assertGuard(entryGuard)
   }
 }
 
 /** Reset failed entries back to pending so they can be retried */
 export async function retryFailed(guard: OfflineQueueAccountGuard): Promise<void> {
+  const notesAccess = guard ? captureAndroidNotesAccess('notes', guard.accountFingerprint) : () => !isAndroidBundle
   const entries = await getAll(guard)
   assertGuard(guard)
   for (const entry of entries) {
     if (isOrdinaryFailed(entry)) {
-      assertGuard(guard)
-      await updateEntry({ ...entry, status: 'pending', retryCount: 0 }, guard)
-      assertGuard(guard)
+      if (entry.collectionType === 'notes' && !notesAccess()) continue
+      const entryGuard = guard && entry.collectionType === 'notes' ? { ...guard, notesAccess } : guard
+      await updateEntry({ ...entry, status: 'pending', retryCount: 0 }, entryGuard)
+      assertGuard(entryGuard)
     }
   }
 }

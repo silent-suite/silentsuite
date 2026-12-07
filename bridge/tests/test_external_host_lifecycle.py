@@ -11,6 +11,28 @@ from silentsuite_bridge.external_host_store import StoreUnavailable
 from silentsuite_bridge.external_replica import ReplicaUnavailable
 
 
+@pytest.mark.parametrize(("fields", "reason"), [
+    (["https://calendar.invalid/export?token=example"], "The CalDAV calendar URL can’t contain a query string."),
+    (["/work/"], "Enter a valid HTTPS URL for the CalDAV calendar."),
+    (["https://calendar.invalid/work/", ""], "Enter the provider username."),
+    (["https://calendar.invalid/work/", "bad:name"], "The provider username can’t contain a colon."),
+])
+def test_connect_stops_at_invalid_field(monkeypatch, capsys, fields, reason):
+    monkeypatch.setattr(host.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(host.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(host, "Credentials", Mock(return_value=Mock(list_users=lambda: ["owner"])))
+    monkeypatch.setattr(host, "_session", Mock(return_value=(None, "server", None, None)))
+    monkeypatch.setattr(host, "HostStore", Mock())
+    prompts = Mock(side_effect=["1", "connect", *fields])
+    monkeypatch.setattr("builtins.input", prompts)
+    monkeypatch.setattr(host, "getpass", Mock())
+
+    assert host.cli() == 1
+    assert capsys.readouterr().out.splitlines() == ["1. 'owner'", reason]
+    assert prompts.call_count == 2 + len(fields)
+    host.getpass.assert_not_called()
+
+
 def test_locked_native_store_precedes_authenticated_discovery():
     account, store, provider = Mock(), Mock(), Mock()
     manager = account.get_collection_manager.return_value

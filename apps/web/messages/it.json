@@ -101,6 +101,23 @@
     "openNoteFailed": "Questa nota collegata non è disponibile.",
     "openContactFailed": "Questo contatto collegato non è disponibile."
   },
+  "AndroidNotes": {
+    "nativeOwns": "Su questo dispositivo le note si aprono nell’editor Android. Per usare Note qui, passa all’editor web.",
+    "useWeb": "Usa l’editor web per le note",
+    "webOwns": "Su questo dispositivo le note si aprono nell’editor web.",
+    "openNotes": "Apri Note",
+    "useAndroid": "Usa l’editor Android per le note",
+    "checking": "Verifica delle modifiche alle note non sincronizzate…",
+    "nativeBlocked": "Sincronizza o controlla le note in Android prima di cambiare editor.",
+    "syncNow": "Sincronizza ora",
+    "unsyncedNotes": "Note non sincronizzate",
+    "webBlocked": "Apri l’editor web per completare la sincronizzazione o controllare le modifiche alle note, poi riprova.",
+    "checkFailed": "Impossibile verificare se ci sono modifiche alle note non sincronizzate. Riprova.",
+    "nativeRefusal": "Su questo dispositivo Note usa l’editor web.",
+    "setupOffline": "Connettiti per creare il tuo primo taccuino.",
+    "setupFailed": "Impossibile creare il tuo primo taccuino. Riprova.",
+    "retry": "Riprova"
+  },
   "Notes": {
     "title": "Note",
     "newNote": "Nuova nota",

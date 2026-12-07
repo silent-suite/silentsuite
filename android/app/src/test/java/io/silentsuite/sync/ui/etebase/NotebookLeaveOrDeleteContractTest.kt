@@ -420,8 +420,9 @@ class NotebookLeaveOrDeleteContractTest {
                 "CollectionMembersFragment.kt" to LEAVE_NOTEBOOK)) {
             val run = body(code(name), confirmed)
             // Read on IO, as the server step starts.
-            assertTrue(name, run.contains("server = {\n                            " +
-                "stoppedBefore = NotebookLeaveOrDelete.stopped(applicationContext, identity)\n"))
+            assertTrue(name, Regex(
+                """server = \{\n\s*stoppedBefore = NotebookLeaveOrDelete\.stopped\(applicationContext, identity\)\n"""
+            ).containsMatchIn(run))
             assertTrue(name, run.contains("var stoppedBefore = false"))
             assertEquals(name, 1, run.split("stoppedBefore = NotebookLeaveOrDelete.stopped(").size - 1)
         }

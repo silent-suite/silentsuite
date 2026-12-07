@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
+import { androidNotesSettingsHref, isAndroidBundle } from '@/app/lib/android-bundle'
+import { FirstNotebookSetup } from './first-notebook-setup'
 import { discardLinkedItem, useLinkedItemSelection } from '@/app/hooks/use-linked-item-selection'
 import { NoteContactLinks } from './NoteContactLinks'
 import { useDomainInitializing } from '@/app/hooks/use-domain-initializing'
@@ -815,6 +817,7 @@ function NoteEditor({ note, canWrite, moveRunning, notebooks, offlineNoticeId, a
 
 export default function NotesPage() {
   const t = useTranslations('Notes')
+  const androidNotes = useTranslations('AndroidNotes')
   const enabled = useNotesEnabled()
   const fingerprint = useEtebaseStore((state) => state.accountFingerprint)
   useEffect(() => {
@@ -824,8 +827,8 @@ export default function NotesPage() {
     return (
       <section className="mx-auto max-w-lg space-y-3 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-6">
         <h2 className="text-lg font-semibold text-[rgb(var(--foreground))]">{t('disabledTitle')}</h2>
-        <p className="text-sm text-[rgb(var(--muted))]">{t('disabledDescription')}</p>
-        <Link href="/settings/experimental" className="inline-block text-sm text-[rgb(var(--primary-text))] underline">{t('openExperimentalSettings')}</Link>
+        <p className="text-sm text-[rgb(var(--muted))]">{isAndroidBundle ? androidNotes('nativeOwns') : t('disabledDescription')}</p>
+        <Link href={isAndroidBundle ? androidNotesSettingsHref : '/settings/experimental'} className="inline-block text-sm text-[rgb(var(--primary-text))] underline">{t('openExperimentalSettings')}</Link>
       </section>
     )
   }
@@ -990,6 +993,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
+      {isAndroidBundle && fingerprint && <FirstNotebookSetup fingerprint={fingerprint} />}
       {!isOnline && (
         <div
           id={offlineNoticeId}
