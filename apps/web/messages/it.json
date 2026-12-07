@@ -257,7 +257,7 @@
     "sendReport": "Segnala questo errore",
     "unsupportedActivity": "Il servizio ha rifiutato il formato della segnalazione. Per inviarla senza i dettagli di sincronizzazione, deseleziona il registro attività e premi Invia. Puoi anche copiare o inviare via email la segnalazione completa.",
     "summarySync": "La sincronizzazione continua a non riuscire",
-    "summaryDomain": "Impossibile caricare alcuni elenchi",
+    "summaryDomain": "{domain, select, calendar {Impossibile caricare il mio calendario} contacts {Impossibile caricare i miei contatti} tasks {Impossibile caricare le mie attività} notes {Impossibile caricare le mie note} other {Impossibile caricare alcuni dei miei dati}}",
     "includeActivity": "Includi il registro delle attività recenti ({count, plural, one {# voce} other {# voci}})",
     "timestampHint": "Gli orari indicano approssimativamente quando hai usato l’app, con precisione di un’ora.",
     "activityPreview": "Registro delle attività che sarà incluso",

@@ -8,7 +8,7 @@ const authState = {
 }
 
 const etebaseState = {
-  domainLoadState: { calendar: 'loaded' },
+  domainLoadState: { calendar: 'loaded' } as Record<string, string>,
   restoreBlocked: false,
 }
 
@@ -34,7 +34,7 @@ describe('PartialLoadBanner', () => {
   beforeEach(() => {
     authState.isAuthenticated = false
     etebaseState.restoreBlocked = false
-    etebaseState.domainLoadState.calendar = 'loaded'
+    etebaseState.domainLoadState = { calendar: 'loaded' }
     syncState.partialLoad = false
     syncState.syncStatus = 'synced'
     syncState.simulateSyncCycle.mockClear()
@@ -46,8 +46,24 @@ describe('PartialLoadBanner', () => {
 
     render(<PartialLoadBanner />)
 
-    expect(screen.getByText(/Some of your data could not be loaded/i)).toBeInTheDocument()
+    expect(screen.getByText(/Some of your data couldn't be loaded just now/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /retry sync/i })).toBeEnabled()
+  })
+
+  it('names the failed lists and keeps the reassurance and retry hint', () => {
+    authState.isAuthenticated = true
+    syncState.partialLoad = true
+    etebaseState.domainLoadState = { calendar: 'failed', contacts: 'loaded' }
+    const { container, rerender } = renderWithIntl(<PartialLoadBanner />)
+    expect(container).toHaveTextContent("Your calendar couldn't be loaded just now. Nothing was lost. SilentSuite will try again automatically, or press Retry.")
+
+    etebaseState.domainLoadState = { calendar: 'failed', contacts: 'failed' }
+    rerender(<PartialLoadBanner />)
+    expect(container).toHaveTextContent("Your calendar and contacts couldn't be loaded just now.")
+
+    etebaseState.domainLoadState = { calendar: 'failed', contacts: 'failed', tasks: 'failed', notes: 'failed' }
+    rerender(<PartialLoadBanner />)
+    expect(container).toHaveTextContent("Your calendar, contacts, tasks and notes couldn't be loaded just now.")
   })
 
   it('hides when restore-blocked is active, unauthenticated, or healthy', () => {
@@ -73,7 +89,7 @@ describe('PartialLoadBanner', () => {
     syncState.partialLoad = true
     etebaseState.domainLoadState.calendar = 'failed'
     renderWithIntl(<PartialLoadBanner />)
-    expect(screen.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=domain')
+    expect(screen.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=domain&domains=calendar')
   })
 
   it('uses static privacy-safe copy and retries sync', () => {
@@ -95,7 +111,7 @@ describe('PartialLoadBanner', () => {
 
     render(<PartialLoadBanner />)
 
-    expect(screen.getByText(/Some of your data could not be loaded/i)).toHaveClass(
+    expect(screen.getByText(/Some of your data couldn't be loaded just now/i)).toHaveClass(
       'text-amber-800',
       'dark:text-amber-100',
     )
