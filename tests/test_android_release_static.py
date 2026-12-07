@@ -21,8 +21,8 @@ SIGNING_CHECKER = ROOT / "scripts/check-android-signing-boundary.py"
 
 REQUIRED_NATIVE_LIBS = ("libetebase_android.so", "libconscrypt_jni.so")
 EXPECTED_ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
-# Only the locally rebuilt 64-bit Etebase libraries retain symbol tables;
-# Conscrypt and the upstream 32-bit Etebase copies ship pre-stripped.
+# The symbol ZIP holds the two 64-bit Etebase libraries; Conscrypt ships
+# pre-stripped, and the 32-bit Etebase copies are not packaged.
 REQUIRED_SYMBOL_PAIRS = {
     ("arm64-v8a", "libetebase_android.so"),
     ("x86_64", "libetebase_android.so"),
@@ -463,7 +463,7 @@ def build_complete_etebase_aar(path: Path) -> None:
     entry present, as android/scripts/build-etebase-client-16kb.sh produces it.
     """
     with zipfile.ZipFile(path, "w") as archive:
-        # The repacked AAR retains the upstream 32-bit copies too.
+        # The repacked AAR holds the 32-bit copies too.
         archive.writestr("jni/armeabi-v7a/libetebase_android.so", b"elf32-armv7")
         archive.writestr("jni/x86/libetebase_android.so", b"elf32-x86")
         archive.writestr(
