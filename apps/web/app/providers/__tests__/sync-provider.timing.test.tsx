@@ -6,7 +6,7 @@ import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { useDomainSnapshotStore } from '@/app/stores/use-domain-snapshot-store'
 
 const activityOutcome = vi.hoisted(() => vi.fn())
-vi.mock('@/app/lib/sync-activity', () => ({ recordSyncOutcome: activityOutcome, recordActivity: vi.fn() }))
+vi.mock('@/app/lib/sync-activity', () => ({ recordSyncOutcome: activityOutcome, recordActivity: vi.fn(), recordWebHistoryFailure: vi.fn() }))
 const order: string[] = []
 
 const syncStoreMock = vi.hoisted(() => ({

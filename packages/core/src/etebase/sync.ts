@@ -48,7 +48,11 @@ export interface SyncPageConsumer {
   domainSnapshotApplied?(type: CollectionType): void;
   /** Report a failed read that still owns the tracked collection. */
   collectionReadFailed?(type: CollectionType, uid: string): void;
-  observeStage?(type: CollectionType, stage: 'download' | 'apply', succeeded: boolean, startedAt: number): void;
+  /**
+   * `error` is the first failure of that stage in the poll. It is passed only so the consumer can
+   * classify it into a fixed code; it may hold server text and must not be kept.
+   */
+  observeStage?(type: CollectionType, stage: 'download' | 'apply', succeeded: boolean, startedAt: number, error?: unknown): void;
   owns?(type: CollectionType): boolean;
   active?(): boolean;
   /** Capture the local read witness before any network request starts. */
@@ -56,7 +60,7 @@ export interface SyncPageConsumer {
 }
 
 type ObservedStage = 'download' | 'apply';
-type ObserveCollectionStage = (stage: ObservedStage, succeeded: boolean) => void;
+type ObserveCollectionStage = (stage: ObservedStage, succeeded: boolean, error?: unknown) => void;
 
 interface TrackedCollection {
   recover?: boolean;
@@ -323,9 +327,9 @@ export class SyncEngine {
     return this.runSyncCycle();
   }
 
-  private observeStage(type: CollectionType, stage: ObservedStage, succeeded: boolean, startedAt: number): void {
+  private observeStage(type: CollectionType, stage: ObservedStage, succeeded: boolean, startedAt: number, error?: unknown): void {
     if (this.isDestroyed || this.paused || !(this.consumer?.active?.() ?? true)) return;
-    try { this.consumer?.observeStage?.(type, stage, succeeded, startedAt); } catch { /* Optional diagnostics. */ }
+    try { this.consumer?.observeStage?.(type, stage, succeeded, startedAt, error); } catch { /* Optional diagnostics. */ }
   }
 
   get appliesSnapshots(): boolean { return !!this.consumer?.owns; }
@@ -341,11 +345,13 @@ export class SyncEngine {
     if (!this.account) return false;
     const collections = Array.from(this.trackedCollections.values());
     const startedAt = Date.now();
-    const observations = new Map<CollectionType, Map<ObservedStage, boolean>>();
-    const observe = (type: CollectionType): ObserveCollectionStage => (stage, succeeded) => {
+    const observations = new Map<CollectionType, Map<ObservedStage, { succeeded: boolean; error?: unknown }>>();
+    const observe = (type: CollectionType): ObserveCollectionStage => (stage, succeeded, error) => {
       if (!this.consumer?.observeStage) return;
-      const stages = observations.get(type) ?? new Map<ObservedStage, boolean>();
-      stages.set(stage, (stages.get(stage) ?? true) && succeeded);
+      const stages = observations.get(type) ?? new Map<ObservedStage, { succeeded: boolean; error?: unknown }>();
+      const previous = stages.get(stage);
+      // The first failure of a stage is the one reported.
+      stages.set(stage, previous && !previous.succeeded ? previous : { succeeded, ...(!succeeded && { error }) });
       observations.set(type, stages);
     };
     const groups = new Map<CollectionType, TrackedCollection[]>();
@@ -373,7 +379,7 @@ export class SyncEngine {
           observe(type)('apply', true);
           return true;
         } catch (error) {
-          if (!(error instanceof SyncPageDeferred)) observe(type)('apply', false);
+          if (!(error instanceof SyncPageDeferred)) observe(type)('apply', false, error);
           throw error;
         }
       })());
@@ -382,8 +388,8 @@ export class SyncEngine {
 
     const outcome = combinedResult(results);
     for (const [type, stages] of observations) {
-      for (const [stage, succeeded] of stages) {
-        if (!succeeded || outcome === true) this.observeStage(type, stage, succeeded, startedAt);
+      for (const [stage, { succeeded, error }] of stages) {
+        if (!succeeded || outcome === true) this.observeStage(type, stage, succeeded, startedAt, error);
       }
     }
 
@@ -433,7 +439,7 @@ export class SyncEngine {
       collection = await collectionManager.fetch(tracked.collectionUid);
     } catch (err) {
       if (!current()) return 'deferred';
-      observe('download', false);
+      observe('download', false, err);
       // Leave membership reconciliation to the caller. Report the incomplete poll
       // while allowing sibling collections to keep applying their deltas.
       if (err instanceof Etebase.NotFoundError || (err instanceof Error && err.name === 'NotFoundError')) return false;
@@ -482,7 +488,7 @@ export class SyncEngine {
           });
           continue;
         }
-        observe('download', false);
+        observe('download', false, err);
         throw err;
       }
 
@@ -519,7 +525,7 @@ export class SyncEngine {
         } catch (error) {
           if (!current() || error instanceof SyncPageDeferred) return 'deferred';
           tracked.recover = true;
-          observe('apply', false);
+          observe('apply', false, error);
           throw error;
         }
         if (!current()) return 'deferred';
