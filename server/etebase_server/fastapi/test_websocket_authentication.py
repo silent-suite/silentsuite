@@ -453,6 +453,18 @@ class TestWebsocketSubscriptionCleanup:
         assert fake_redis.subscriptions == [f"col.{membership.collection_uid}"]
         assert [pubsub.closed for pubsub in fake_redis.pubsubs] == [True]
 
+    @pytest.mark.postgres_only
+    def test_database_connections_close_before_live_updates(self, ws_client, membership, worker_db_handles):
+        ticket = _issue_ticket(ws_client, membership)
+        assert worker_db_handles
+        assert all(handle.closed for handle in worker_db_handles)
+        worker_db_handles.clear()
+
+        with ws_client.websocket_connect(f"{WS_PREFIX}/{ticket}/") as ws:
+            assert _frame_item_uids(ws.receive_bytes()) == [membership.item_uid]
+            assert worker_db_handles
+            assert all(handle.closed for handle in worker_db_handles)
+
     def test_pubsub_is_closed_when_collection_is_not_found(self, ws_client, fake_redis, membership):
         from etebase_server.django import models
 
