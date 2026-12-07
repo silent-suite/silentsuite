@@ -123,7 +123,7 @@ describe('NotebookListPanel', () => {
       renderWithIntl(<NotebookListPanel />)
       fireEvent.click(screen.getByLabelText('Open Personal actions'))
       fireEvent.click(screen.getByRole('menuitem', { name: 'Delete notebook' }))
-      expect(screen.getByText('"Personal" is empty and will be deleted. This cannot be undone. The server keeps the notebook, encrypted.')).toBeInTheDocument()
+      expect(screen.getByText('"Personal" shows no notes and will be deleted. This cannot be undone. The server keeps the notebook, encrypted.')).toBeInTheDocument()
     } finally {
       mockNoteState.notes = notes
     }
@@ -143,6 +143,23 @@ describe('NotebookListPanel', () => {
     await vi.waitFor(() => expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({
       variant: 'error',
       message: 'Notebook not deleted: a note in it has changes that are not on the server yet, such as a note marked Not saved. Nothing was deleted.',
+    })]))
+  })
+
+  it('says that a notebook holding a note this browser cannot read was not deleted, and why', async () => {
+    useToastStore.setState({ toasts: [] })
+    mockEtebaseState.deleteCollection.mockImplementation(async (_type: string, _id: string, options?: { onRefused?: (reason: string) => void }) => {
+      options?.onRefused?.('unreadable')
+      return false
+    })
+    renderWithIntl(<NotebookListPanel />)
+    fireEvent.click(screen.getByLabelText('Open Personal actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete notebook' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete notebook?' })).getByRole('button', { name: 'Delete notebook' }))
+
+    await vi.waitFor(() => expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({
+      variant: 'error',
+      message: 'Notebook not deleted: it holds a note this browser cannot read. A delete cannot be undone, so the web app does not delete a note it cannot show you. Nothing was deleted.',
     })]))
   })
 

@@ -177,8 +177,19 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
           projection.forget(uid)
           removed.add(uid)
           if (item.isDeleted) continue
+          if (domain === 'notes') {
+            let meta: ReturnType<typeof item.getMeta>
+            try {
+              meta = item.getMeta()
+            } catch {
+              // A note whose metadata does not decode is left out, in a delta page as in a full
+              // listing: it is decrypted from the page itself, so reading it again cannot help.
+              // A body that cannot be read (it may need a download) still fails a delta page below.
+              continue
+            }
+            if (!core.isMarkdownNoteItem(meta)) continue
+          }
           try {
-            if (domain === 'notes' && !core.isMarkdownNoteItem(item.getMeta())) continue
             const content = await item.getContent()
             guard()
             const text = typeof content === 'string' ? content : new TextDecoder().decode(content)
