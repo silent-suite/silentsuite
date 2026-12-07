@@ -4,10 +4,10 @@
 AGP 8.11.1 does not emit a standalone `native-debug-symbols.zip` for this
 project's release AAB: the project's native libraries arrive via prebuilt AAR
 `.so` payloads, so the `mergeReleaseNativeDebugMetadata` task has no source and
-`ndk.debugSymbolLevel` has nothing to package. Only the locally rebuilt 64-bit
-Etebase libraries (`arm64-v8a` and `x86_64` copies of `libetebase_android.so`)
-retain symbol tables; Conscrypt and the upstream 32-bit Etebase copies ship
-pre-stripped and carry no symbols.
+`ndk.debugSymbolLevel` has nothing to package. The locally rebuilt Etebase
+libraries (every ABI's copy of `libetebase_android.so`) retain symbol tables;
+Conscrypt ships pre-stripped and carries no symbols. Only the 64-bit Etebase
+copies are packaged.
 
 This script therefore produces the Play-compatible symbol ZIP manually, after
 the release AAB has been built, directly from the same rebuilt Etebase AAR that
@@ -34,9 +34,9 @@ import sys
 import tempfile
 import zipfile
 
-# The only symbol-bearing libraries available: the 64-bit Etebase copies rebuilt
-# by android/scripts/build-etebase-client-16kb.sh. Conscrypt and the upstream
-# 32-bit Etebase copies are pre-stripped and must not be included.
+# The 64-bit Etebase copies rebuilt by android/scripts/build-etebase-client-16kb.sh.
+# Conscrypt is pre-stripped and must not be included; the rebuilt 32-bit Etebase
+# copies are not packaged.
 SYMBOL_ENTRIES = (
     ("arm64-v8a", "libetebase_android.so"),
     ("x86_64", "libetebase_android.so"),
@@ -61,7 +61,7 @@ def aar_entry_sources(aar: pathlib.Path) -> dict[tuple[str, str], str]:
 def read_aar_payloads(aar: pathlib.Path) -> dict[tuple[str, str], bytes]:
     """Extract the required symbol-bearing ELF payloads from the rebuilt AAR.
 
-    The rebuilt AAR legitimately retains the upstream 32-bit Etebase copies
+    The rebuilt AAR also holds the 32-bit Etebase copies
     (``jni/armeabi-v7a/...`` and ``jni/x86/...``), so only the two selected
     ``jni/<abi>/libetebase_android.so`` entries are counted.  Each selected
     entry must occur exactly once; duplicates are rejected along with missing

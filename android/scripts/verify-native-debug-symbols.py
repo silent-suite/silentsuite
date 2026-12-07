@@ -7,9 +7,9 @@ Google Play expects one ZIP with one entry per `<abi>/<library>.so`. AGP's
 
 Dependencies that ship pre-stripped native libraries carry no extractable
 debug metadata, so AGP cannot produce symbols for them and this gate must not
-demand them. In SilentSuite's release AAB only the locally rebuilt 64-bit
-libetebase_android.so copies retain symbol tables; libconscrypt_jni.so and the
-upstream 32-bit libetebase_android.so copies arrive stripped. The gate fails
+demand them. In SilentSuite's release AAB the locally rebuilt
+libetebase_android.so copies retain symbol tables, and the ZIP holds the 64-bit
+ones; libconscrypt_jni.so arrives stripped. The gate fails
 closed when the ZIP is missing, when any entry is malformed, empty, duplicated
 or does not correspond to a packaged library, when the AAB does not package
 exactly the declared ABI/library inventory, or when a declared symbol-bearing

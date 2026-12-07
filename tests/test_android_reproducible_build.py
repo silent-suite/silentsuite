@@ -34,6 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "android/scripts/reproducible-build-contract.sh"
 CONSCRYPT_SCRIPT = ROOT / "android/scripts/build-conscrypt-android-r28.sh"
 ETEBASE_SCRIPT = ROOT / "android/scripts/build-etebase-client-16kb.sh"
+ETEBASE_RS_PATCH = ROOT / "android/scripts/etebase-rs-chunk-index.patch"
+ETEBASE_RS_PATCH_TESTS = ROOT / "android/scripts/test-etebase-rs-patch.sh"
 COMPARISON = ROOT / "scripts/verify-android-build-reproducibility.py"
 BOUNDARY_CHECKER = ROOT / "scripts/check-android-signing-boundary.py"
 ROOT_GRADLE = ROOT / "android/build.gradle"
@@ -45,6 +47,7 @@ PINNED_JDK_JAVA_VERSION = "17.0.20.1"
 PINNED_JDK_IMPLEMENTOR_VERSION = "Temurin-17.0.20.1+1"
 PINNED_RUST_TOOLCHAIN = "1.98.0"
 PINNED_FLAPIGEN_COMMIT = "d2fbb9bd8ecb4ead986c295bffcfe889d9f47e8c"
+PINNED_ETEBASE_RS_COMMIT = "b3aad3e01fd602f3547e0af82d3bf1b5701b79a2"
 CANONICAL_ROOT = "/tmp/silentsuite-reproducible-build"
 VIRTUAL_ROOT = "/silentsuite-build"
 REBUILD_JOB = "rebuild-fdroid-environment"
@@ -465,8 +468,8 @@ def test_etebase_build_pins_the_rust_toolchain_and_remaps_every_host_path():
     assert 'ss_prefix_map_pairs "$NDK_DIR" "$CARGO_HOME" "$ETEBASE_SOURCE"' in script
     # The cc crate reads the hyphenated target spelling, which is not a shell
     # identifier and therefore cannot be `export`ed.
-    assert '"CFLAGS_$target=${CC_PREFIX_FLAGS[*]}"' in script
-    assert '"TARGET_CFLAGS=${CC_PREFIX_FLAGS[*]}"' in script
+    assert '"CFLAGS_$target=${CC_PREFIX_FLAGS[*]} $clang_target"' in script
+    assert '"TARGET_CFLAGS=${CC_PREFIX_FLAGS[*]} $clang_target"' in script
 
 
 def test_etebase_rustflags_are_reversed_because_rustc_keeps_the_last_match():
@@ -531,6 +534,240 @@ def test_etebase_flapigen_patch_fails_closed_when_the_cache_moves(tmp_path: Path
 
     assert result.returncode != 0
     assert "no longer known to be ordered" in result.stderr
+
+
+# ── Etebase: the etebase-rs chunk-index fix (etebase-rs #52) ─────────────
+
+
+def etebase_rs_fixture(tmp_path: Path, commit: str) -> Path:
+    source = tmp_path / "etebase-java"
+    source.mkdir()
+    (source / "Cargo.toml").write_text(
+        '[dependencies]\n'
+        f'etebase = {{ git = "https://github.com/etesync/etebase-rs", rev = "{commit}", default-features = false }}\n'
+        '\n[patch."https://github.com/tasn/flapigen-rs"]\n'
+        'flapigen = { path = "/flapigen/macroslib" }\n',
+        encoding="utf-8",
+    )
+    (source / "Cargo.lock").write_text(
+        '[[package]]\nname = "etebase"\nversion = "0.1.0"\n'
+        f'source = "git+https://github.com/etesync/etebase-rs?rev={PINNED_ETEBASE_RS_COMMIT}#{PINNED_ETEBASE_RS_COMMIT}"\n'
+        '\n[[package]]\nname = "log"\n',
+        encoding="utf-8",
+    )
+    return source
+
+
+def test_etebase_build_applies_the_etebase_rs_fix_before_building():
+    script = read(ETEBASE_SCRIPT)
+
+    assert f'ETEBASE_RS_EXPECTED_COMMIT="{PINNED_ETEBASE_RS_COMMIT}"' in script
+    assert 'if [[ "$etebase_rs_commit" != "$ETEBASE_RS_EXPECTED_COMMIT" ]]; then' in script
+    assert 'if [[ "$etebase_rs_patch_sha256" != "$ETEBASE_RS_PATCH_SHA256" ]]; then' in script
+    apply = script.index('git -C "$ETEBASE_RS_SOURCE" apply "$ETEBASE_RS_PATCH"')
+    assert script.index('if [[ "$etebase_rs_patch_sha256"') < apply
+    assert apply < script.index('cargo "+$SILENTSUITE_RELEASE_RUST_TOOLCHAIN" build')
+    # The dependency is redirected to the patched checkout, still built --locked.
+    assert '[patch."https://github.com/etesync/etebase-rs"]' in script
+
+
+def test_etebase_build_rebuilds_every_shipped_abi():
+    """The fix has to reach 32-bit devices too, not only the 16 KB-bound 64-bit ABIs."""
+    script = read(ETEBASE_SCRIPT)
+
+    assert "ABIS=(arm64-v8a armeabi-v7a x86 x86_64)" in script
+    assert "TARGETS=(aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android)" in script
+    assert (
+        "CLANGS=(aarch64-linux-android21-clang armv7a-linux-androideabi21-clang "
+        "i686-linux-android21-clang x86_64-linux-android21-clang)"
+    ) in script
+
+
+def test_etebase_c_flags_end_with_the_ndk_wrappers_own_target():
+    """cc 1.0.58 knows the r21 wrapper names only and adds a bare --target for
+    the r28 32-bit ones, which drops API level 21. The wrapper's own target has
+    to come last in the flags the crate appends after its own."""
+    script = read(ETEBASE_SCRIPT)
+
+    assert 'clang_target="--target=${clang%-clang}"' in script
+    for name in ("CFLAGS_$target", "CFLAGS_$target_underscored", "TARGET_CFLAGS"):
+        assert f'"{name}=${{CC_PREFIX_FLAGS[*]}} $clang_target" \\' in script
+    expansion = subprocess.run(
+        ["bash", "-c", 'for clang in "$@"; do echo "--target=${clang%-clang}"; done', "bash",
+         "armv7a-linux-androideabi21-clang", "i686-linux-android21-clang"],
+        check=True, capture_output=True, text=True,
+    )
+    assert expansion.stdout.split() == [
+        "--target=armv7a-linux-androideabi21",
+        "--target=i686-linux-android21",
+    ]
+
+
+def test_etebase_rs_patch_matches_the_hash_the_build_checks():
+    pinned = re.findall(r'^ETEBASE_RS_PATCH_SHA256="([0-9a-f]{64})"$', read(ETEBASE_SCRIPT), re.M)
+
+    assert pinned == [hashlib.sha256(ETEBASE_RS_PATCH.read_bytes()).hexdigest()]
+
+
+def test_etebase_rs_patch_fixes_the_write_and_the_read_and_carries_its_tests():
+    patch = read(ETEBASE_RS_PATCH)
+
+    assert re.findall(r"^diff --git a/(\S+) b/", patch, re.M) == ["src/encrypted_models.rs"]
+    # Write: no index is overwritten at a shuffled position; every original
+    # position maps to its chunk among the kept ones.
+    assert "-                            indices[i] = *previous_index;" in patch
+    assert "+                .map(|shuffled_index| kept_indices[shuffled_index])" in patch
+    # Read: an index outside the stored chunks is an error.
+    assert "-                        .map(|index| &decrypted_chunks[index])" in patch
+    assert '+                            None => return Err(Error::Encryption("Got an invalid chunk index")),' in patch
+    tests = re.findall(r"^\+    fn (\w+)\(\) \{$", patch, re.M)
+    assert tests == [
+        "repeated_chunks_are_read_back",
+        "repeated_chunks_point_at_one_stored_chunk",
+        "content_without_repeated_chunks_is_unchanged",
+        "invalid_chunk_index_is_an_error",
+    ]
+    assert patch.count("+    #[test]\n") == len(tests)
+    assert 'EXPECTED_TESTS=4' in read(ETEBASE_RS_PATCH_TESTS)
+    # LGPL-2.1 section 2(b): the changed file says it was changed, and when.
+    assert " // SPDX-License-Identifier: LGPL-2.1-only\n+//\n+// Changed for SilentSuite on 2026-12-07" in patch
+
+
+def test_etebase_rs_redirect_points_cargo_at_the_patched_checkout(tmp_path: Path):
+    redirect = block_containing(read(ETEBASE_SCRIPT), "already patches etebase-rs")
+    source = etebase_rs_fixture(tmp_path, PINNED_ETEBASE_RS_COMMIT)
+    patched = tmp_path / "etebase-rs"
+
+    result = run_block(redirect, str(patched), str(source), PINNED_ETEBASE_RS_COMMIT)
+
+    assert result.returncode == 0, result.stderr
+    manifest = read(source / "Cargo.toml")
+    assert manifest.endswith(f'\n[patch."https://github.com/etesync/etebase-rs"]\netebase = {{ path = "{patched}" }}\n')
+    assert '[patch."https://github.com/tasn/flapigen-rs"]' in manifest
+    lock = read(source / "Cargo.lock")
+    assert "etesync/etebase-rs" not in lock
+    assert 'name = "etebase"\nversion = "0.1.0"\n\n[[package]]\nname = "log"\n' in lock
+
+
+def test_etebase_rs_redirect_fails_closed_when_the_pin_moves(tmp_path: Path):
+    redirect = block_containing(read(ETEBASE_SCRIPT), "already patches etebase-rs")
+    source = etebase_rs_fixture(tmp_path, "0" * 40)
+    manifest_before = read(source / "Cargo.toml")
+    lock_before = read(source / "Cargo.lock")
+
+    result = run_block(redirect, str(tmp_path / "etebase-rs"), str(source), PINNED_ETEBASE_RS_COMMIT)
+
+    assert result.returncode != 0
+    assert "expected exactly one pinned etebase-rs dependency" in result.stderr
+    assert read(source / "Cargo.toml") == manifest_before
+    assert read(source / "Cargo.lock") == lock_before
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("lock", "expected exactly one locked etebase-rs source"),
+        ("manifest", "the upstream manifest already patches etebase-rs"),
+    ],
+)
+def test_etebase_rs_redirect_leaves_both_files_alone_when_it_refuses(tmp_path: Path, change: str, error: str):
+    redirect = block_containing(read(ETEBASE_SCRIPT), "already patches etebase-rs")
+    source = etebase_rs_fixture(tmp_path, PINNED_ETEBASE_RS_COMMIT)
+    if change == "lock":
+        lock = source / "Cargo.lock"
+        lock.write_text(read(lock).replace(f"?rev={PINNED_ETEBASE_RS_COMMIT}#", "?rev=" + "0" * 40 + "#"), encoding="utf-8")
+    else:
+        manifest = source / "Cargo.toml"
+        manifest.write_text(read(manifest) + '\n[patch."https://github.com/etesync/etebase-rs"]\n', encoding="utf-8")
+    manifest_before = read(source / "Cargo.toml")
+    lock_before = read(source / "Cargo.lock")
+
+    result = run_block(redirect, str(tmp_path / "etebase-rs"), str(source), PINNED_ETEBASE_RS_COMMIT)
+
+    assert result.returncode != 0
+    assert error in result.stderr
+    assert read(source / "Cargo.toml") == manifest_before
+    assert read(source / "Cargo.lock") == lock_before
+
+
+ETEBASE_FIX_MARKER = b"Got an invalid chunk index"
+
+
+def etebase_repack_fixture(tmp_path: Path, rebuilt: dict[str, bytes]) -> tuple[Path, Path, Path]:
+    original = tmp_path / "client-2.3.2.aar"
+    with zipfile.ZipFile(original, "w") as archive:
+        archive.writestr("classes.jar", b"classes")
+        for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64"):
+            archive.writestr(f"jni/{abi}/libetebase_android.so", b"upstream " + abi.encode())
+    native = tmp_path / "native"
+    for abi, payload in rebuilt.items():
+        (native / "jni" / abi).mkdir(parents=True)
+        (native / "jni" / abi / "libetebase_android.so").write_bytes(payload)
+    return original, native, tmp_path / "out.aar"
+
+
+def test_etebase_repack_replaces_every_shipped_copy_with_a_fixed_one(tmp_path: Path):
+    repack = block_containing(read(ETEBASE_SCRIPT), "built without the etebase-rs fix")
+    abis = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+    original, native, out = etebase_repack_fixture(
+        tmp_path, {abi: b"elf " + abi.encode() + b" " + ETEBASE_FIX_MARKER for abi in abis}
+    )
+
+    result = run_block(repack, str(original), str(native), str(out))
+
+    assert result.returncode == 0, result.stderr
+    with zipfile.ZipFile(out) as archive:
+        for abi in abis:
+            assert ETEBASE_FIX_MARKER in archive.read(f"jni/{abi}/libetebase_android.so")
+        assert archive.read("classes.jar") == b"classes"
+
+
+@pytest.mark.parametrize(
+    ("rebuilt", "error"),
+    [
+        # A copy left as upstream's (here the 32-bit ones) keeps the bug.
+        ({"arm64-v8a": ETEBASE_FIX_MARKER, "x86_64": ETEBASE_FIX_MARKER},
+         "not rebuilt: ['jni/armeabi-v7a/libetebase_android.so', 'jni/x86/libetebase_android.so']"),
+        # A rebuilt copy whose reader is not the fixed one.
+        ({"arm64-v8a": ETEBASE_FIX_MARKER, "armeabi-v7a": b"stock reader", "x86": ETEBASE_FIX_MARKER,
+          "x86_64": ETEBASE_FIX_MARKER},
+         "built without the etebase-rs fix: ['jni/armeabi-v7a/libetebase_android.so']"),
+    ],
+)
+def test_etebase_repack_fails_closed_without_the_fix_in_every_copy(tmp_path: Path, rebuilt: dict[str, bytes], error: str):
+    repack = block_containing(read(ETEBASE_SCRIPT), "built without the etebase-rs fix")
+    original, native, out = etebase_repack_fixture(tmp_path, rebuilt)
+
+    result = run_block(repack, str(original), str(native), str(out))
+
+    assert result.returncode != 0
+    assert error in result.stderr
+    assert not out.exists()
+
+
+def test_ci_runs_the_etebase_rs_patch_tests_after_building_it():
+    producer = workflow(CI_WORKFLOW)["jobs"]["etebase-16kb"]
+    runs = [str(step.get("run", "")).strip() for step in producer["steps"]]
+
+    build = runs.index("scripts/build-etebase-client-16kb.sh")
+    assert runs.index("scripts/test-etebase-rs-patch.sh") == build + 1
+    patch_tests = read(ETEBASE_RS_PATCH_TESTS)
+    assert 'test --locked -p etebase --lib chunk_index_tests' in patch_tests
+    # A filter that matches nothing passes, so the script checks the count.
+    assert '"^test result: ok\\. $EXPECTED_TESTS passed; 0 failed"' in patch_tests
+    # It tests the checkout the build used: the pinned revision with exactly
+    # this patch applied, and the manifest pointing at it.
+    assert 'git -C "$ETEBASE_RS_SOURCE" rev-parse HEAD' in patch_tests
+    assert '[[ "$changed" == " M src/encrypted_models.rs" ]]' in patch_tests
+    assert 'git -C "$ETEBASE_RS_SOURCE" apply --reverse --check "$ETEBASE_RS_PATCH"' in patch_tests
+    assert 'etebase = { path = \\"$ETEBASE_RS_SOURCE\\" }' in patch_tests
+    # The patched file must be exactly the blob the patch names, which needs
+    # the patch's index line to carry full hashes.
+    assert re.findall(r"^index [0-9a-f]{40}\.\.[0-9a-f]{40} 100644$", read(ETEBASE_RS_PATCH), re.M) != []
+    assert 'actual_blob="$(git -C "$ETEBASE_RS_SOURCE" hash-object src/encrypted_models.rs)"' in patch_tests
+    assert '[[ "$actual_blob" == "$patched_blob" ]]' in patch_tests
+    checks = patch_tests.index('[[ "$actual_blob" == "$patched_blob" ]]')
+    assert checks < patch_tests.index('cargo "+$SILENTSUITE_RELEASE_RUST_TOOLCHAIN" test')
 
 
 def test_conscrypt_build_drops_the_debug_information_the_build_id_hashes():

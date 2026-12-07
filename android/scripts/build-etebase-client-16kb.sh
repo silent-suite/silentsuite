@@ -26,6 +26,13 @@ set -euo pipefail
 # different LLVM module hash in the promoted `.llvm.*` symbol names. The
 # generator is therefore checked out at its pinned commit here and its cache is
 # rewritten to a BTreeMap, so the generated bindings are ordered by class id.
+#
+# The libraries are also patched. etebase-rs, at the revision etebase-java
+# pins, stores content with repeated chunks with a wrong chunk index list
+# (etebase-rs #52). It is checked out here, etebase-rs-chunk-index.patch is
+# applied, and the build is pointed at it the same way as at flapigen. Every
+# ABI the app ships needs that fix, so all four libraries are rebuilt, not only
+# the 64-bit ones the 16 KB requirement covers.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_DIR="$ROOT_DIR/scripts"
@@ -46,15 +53,21 @@ FLAPIGEN_REPO_URL="${FLAPIGEN_REPO_URL:-https://github.com/tasn/flapigen-rs.git}
 # The exact revision the upstream Cargo.toml already pins as a build dependency.
 FLAPIGEN_EXPECTED_COMMIT="d2fbb9bd8ecb4ead986c295bffcfe889d9f47e8c"
 FLAPIGEN_SOURCE="$BUILD_DIR/flapigen-rs"
+ETEBASE_RS_REPO_URL="${ETEBASE_RS_REPO_URL:-https://github.com/etesync/etebase-rs.git}"
+# The exact revision the upstream Cargo.toml pins, and the fix applied to it.
+ETEBASE_RS_EXPECTED_COMMIT="b3aad3e01fd602f3547e0af82d3bf1b5701b79a2"
+ETEBASE_RS_PATCH="$SCRIPT_DIR/etebase-rs-chunk-index.patch"
+ETEBASE_RS_PATCH_SHA256="944f15e52194592dfece1fc27864d7eaa1814604fd0d1f2d674123649b20cbd7"
+ETEBASE_RS_SOURCE="$BUILD_DIR/etebase-rs"
 NATIVE_OUT="$BUILD_DIR/native"
 ETEBASE_SOURCE="$BUILD_DIR/etebase-java"
 
 # Google Play's 16 KB page-size requirement applies to 64-bit Android
-# devices. Rebuild and replace only the 64-bit Etebase libraries; leave the
-# upstream 32-bit libraries untouched in the repacked AAR.
-ABIS=(arm64-v8a x86_64)
-TARGETS=(aarch64-linux-android x86_64-linux-android)
-CLANGS=(aarch64-linux-android21-clang x86_64-linux-android21-clang)
+# devices; the 32-bit libraries are rebuilt too so that they carry the
+# etebase-rs fix. All four replace the upstream ones in the repacked AAR.
+ABIS=(arm64-v8a armeabi-v7a x86 x86_64)
+TARGETS=(aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android)
+CLANGS=(aarch64-linux-android21-clang armv7a-linux-androideabi21-clang i686-linux-android21-clang x86_64-linux-android21-clang)
 
 need_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -105,7 +118,7 @@ fi
 ss_canonical_rust_env
 
 mkdir -p "$BUILD_DIR" "$NATIVE_OUT" "$APP_LIBS_DIR"
-rm -rf "$ETEBASE_SOURCE" "$FLAPIGEN_SOURCE" "$NATIVE_OUT"
+rm -rf "$ETEBASE_SOURCE" "$FLAPIGEN_SOURCE" "$ETEBASE_RS_SOURCE" "$NATIVE_OUT"
 mkdir -p "$NATIVE_OUT"
 
 printf 'Using NDK: %s\n' "$NDK_DIR"
@@ -188,6 +201,58 @@ lock.write_text(lock_text.replace(locked_source, ""), encoding="utf-8")
 print(f"Ordered the flapigen JNI binding generator at {commit}")
 PY
 
+# Patch etebase-rs (etebase-rs #52) and point the dependency at the patched
+# checkout, with Cargo.lock edited in step as for flapigen above. git apply
+# changes nothing unless the whole patch applies to the pinned revision.
+git clone --quiet "$ETEBASE_RS_REPO_URL" "$ETEBASE_RS_SOURCE"
+git -C "$ETEBASE_RS_SOURCE" checkout --quiet --detach "$ETEBASE_RS_EXPECTED_COMMIT"
+etebase_rs_commit="$(git -C "$ETEBASE_RS_SOURCE" rev-parse HEAD)"
+if [[ "$etebase_rs_commit" != "$ETEBASE_RS_EXPECTED_COMMIT" ]]; then
+  echo "error: etebase-rs resolved to $etebase_rs_commit, expected $ETEBASE_RS_EXPECTED_COMMIT" >&2
+  exit 1
+fi
+etebase_rs_patch_sha256="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$ETEBASE_RS_PATCH")"
+if [[ "$etebase_rs_patch_sha256" != "$ETEBASE_RS_PATCH_SHA256" ]]; then
+  echo "error: $ETEBASE_RS_PATCH sha256 $etebase_rs_patch_sha256 did not match expected $ETEBASE_RS_PATCH_SHA256" >&2
+  exit 1
+fi
+git -C "$ETEBASE_RS_SOURCE" apply "$ETEBASE_RS_PATCH"
+
+python3 - "$ETEBASE_RS_SOURCE" "$ETEBASE_SOURCE" "$ETEBASE_RS_EXPECTED_COMMIT" <<'PY'
+import pathlib
+import sys
+
+etebase_rs = pathlib.Path(sys.argv[1])
+source = pathlib.Path(sys.argv[2])
+commit = sys.argv[3]
+
+manifest = source / "Cargo.toml"
+manifest_text = manifest.read_text(encoding="utf-8")
+dependency = (
+    'etebase = { git = "https://github.com/etesync/etebase-rs", '
+    f'rev = "{commit}", default-features = false }}'
+)
+if manifest_text.count(dependency) != 1:
+    raise SystemExit(f"error: expected exactly one pinned etebase-rs dependency {dependency!r}")
+section = '[patch."https://github.com/etesync/etebase-rs"]'
+if section in manifest_text:
+    raise SystemExit("error: the upstream manifest already patches etebase-rs")
+
+lock = source / "Cargo.lock"
+lock_text = lock.read_text(encoding="utf-8")
+locked_source = f'source = "git+https://github.com/etesync/etebase-rs?rev={commit}#{commit}"\n'
+if lock_text.count(locked_source) != 1:
+    raise SystemExit(f"error: expected exactly one locked etebase-rs source {locked_source!r}")
+
+# Both files are checked before either is written.
+manifest.write_text(
+    manifest_text + f'\n{section}\netebase = {{ path = "{etebase_rs}" }}\n',
+    encoding="utf-8",
+)
+lock.write_text(lock_text.replace(locked_source, ""), encoding="utf-8")
+print(f"Patched etebase-rs at {commit} (etebase-rs #52)")
+PY
+
 PREFIX_MAPS=()
 while IFS= read -r pair; do
   [[ -n "$pair" ]] && PREFIX_MAPS+=("$pair")
@@ -241,12 +306,20 @@ for i in "${!ABIS[@]}"; do
   # triple in both spellings; the hyphenated one is not a shell identifier, so
   # the whole set is passed through `env` rather than exported.
   target_underscored="$(printf '%s' "$target" | tr '-' '_')"
+  # The cc crate the upstream lockfile pins (1.0.58) knows the NDK's clang
+  # wrappers only by their r21 names, such as armv7a-linux-androideabi16-clang.
+  # For the r28 32-bit wrappers it adds its own --target without an API level,
+  # which replaces the wrapper's and leaves the C dependencies without API
+  # level 21 (libsodium's configure then cannot link). These flags come after
+  # the crate's own, so the wrapper's target wins again; for the 64-bit
+  # wrappers it repeats what they already pass.
+  clang_target="--target=${clang%-clang}"
 
   echo "Building Etebase native library for $abi ($target)"
   env \
-    "CFLAGS_$target=${CC_PREFIX_FLAGS[*]}" \
-    "CFLAGS_$target_underscored=${CC_PREFIX_FLAGS[*]}" \
-    "TARGET_CFLAGS=${CC_PREFIX_FLAGS[*]}" \
+    "CFLAGS_$target=${CC_PREFIX_FLAGS[*]} $clang_target" \
+    "CFLAGS_$target_underscored=${CC_PREFIX_FLAGS[*]} $clang_target" \
+    "TARGET_CFLAGS=${CC_PREFIX_FLAGS[*]} $clang_target" \
     cargo "+$SILENTSUITE_RELEASE_RUST_TOOLCHAIN" build --target "$target" --release --locked
 
   built="target/$target/release/libetebase_android.so"
@@ -356,6 +429,24 @@ replacements = {
     f'jni/{path.parts[-2]}/{path.name}': path
     for path in native_root.glob('jni/*/libetebase_android.so')
 }
+
+# Every copy the AAR ships must be a rebuilt one with the etebase-rs fix: a
+# copy left as upstream's keeps etebase-rs #52. The fixed reader's error text
+# is in each rebuilt library and in none of upstream's.
+with zipfile.ZipFile(original, 'r') as zin:
+    shipped = {
+        name for name in zin.namelist()
+        if name.startswith('jni/') and name.endswith('/libetebase_android.so')
+    }
+not_rebuilt = sorted(shipped - set(replacements))
+if not shipped or not_rebuilt:
+    raise SystemExit(f'error: Etebase libraries in the AAR that were not rebuilt: {not_rebuilt or "all"}')
+unpatched = sorted(
+    name for name, path in replacements.items()
+    if b'Got an invalid chunk index' not in path.read_bytes()
+)
+if unpatched:
+    raise SystemExit(f'error: Etebase libraries built without the etebase-rs fix: {unpatched}')
 
 tmp = out.with_suffix(out.suffix + '.tmp')
 out.parent.mkdir(parents=True, exist_ok=True)
