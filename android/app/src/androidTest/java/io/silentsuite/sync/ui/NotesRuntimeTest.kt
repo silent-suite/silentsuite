@@ -5,15 +5,24 @@ import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.ContentResolver
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.os.Build
 import android.view.View
 import android.widget.ListView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.view.menu.MenuBuilder
 import androidx.lifecycle.Lifecycle
 import androidx.preference.ListPreference
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ActivityScenario
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.navigation.NavigationView
@@ -28,6 +37,7 @@ import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.notes.edit.HeldReason
 import io.silentsuite.sync.notes.edit.PendingNotesStore
+import io.silentsuite.sync.notes.writeNotesEditorForTesting
 import io.silentsuite.sync.syncadapter.SyncStatusStore
 import io.silentsuite.sync.ui.account.SyncLifecycleWindows
 import io.silentsuite.sync.ui.etebase.CollectionActivity
@@ -52,6 +62,7 @@ import java.net.URI
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,6 +84,105 @@ import org.junit.runner.RunWith
 class NotesRuntimeTest {
     private val generation = "notes-generation"
 
+    @Test fun webOwnershipClosesStaleRoutesAndPreservesNativeRecoveryText() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = AccountManager.get(context)
+        val account = Account("notes-owner-${System.nanoTime()}@example.invalid", App.accountType)
+        check(manager.addAccountExplicitly(account, null, null))
+        AccountSettings.setUserData(manager, account, URI("https://example.invalid/"), account.name)
+        check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_CREATION_ID, generation))
+        check(AccountSettings.writeNotesEnabled(manager, account, true))
+        val store = PendingNotesStore.forIdentity(context, account.type, account.name, generation)
+        val runs = AtomicInteger()
+        NotesSyncCoordinator.runnerOverride = { _, _, _, _ -> runs.incrementAndGet() }
+        try {
+            assertTrue(store.saveLocal("held", "nb", "r1", byteArrayOf(1), isCreate = true)
+                is PendingNotesStore.SaveOutcome.Saved)
+            assertEquals(PendingNotesStore.HoldOutcome.HELD, store.hold("held", HeldReason.READ_ONLY, now = 1))
+            val shown = store.unsynced()
+            val route = NotesActivity.newIntent(context, account, generation)
+            ActivityScenario.launch<NotesActivity>(route).use { scenario ->
+                waitUntil("the recovery entry to load") { notebookFragment(scenario)?.renderedUnsyncedText == 1 }
+                scenario.onActivity { it.findViewById<View>(R.id.notebooks_unsynced).performClick() }
+                waitUntil("the held entry to load") { heldFragment(scenario)?.renderedRows?.size == 1 }
+                assertTrue(NotesSyncCoordinator.drainForTesting(10_000))
+                val before = runs.get()
+                assertTrue(writeNotesEditorForTesting(manager, account, generation, "$generation:web"))
+                scenario.onActivity { it.findViewById<View>(R.id.held_try_again).performClick() }
+                waitUntil("the retained Notes route to close") { scenario.state == Lifecycle.State.DESTROYED }
+                assertTrue(NotesSyncCoordinator.drainForTesting(10_000))
+                assertEquals(before, runs.get())
+                assertEquals(PendingNotesStore.SendStart.Refused(PendingNotesStore.Refusal.WRITER_UNAVAILABLE), store.startSend("held"))
+                assertEquals(shown, store.unsynced())
+            }
+            assertEquals(UnsyncedNotesDiscardPolicy.Result.WebOwned,
+                UnsyncedNotesStores.discard(context, store.dir.name, account.name, shown, retry = false))
+            assertEquals(UnsyncedNotesDiscardPolicy.Result.WebOwned,
+                UnsyncedNotesStores.discard(context, store.dir.name, account.name, shown, retry = true))
+            assertEquals(shown, store.unsynced())
+            assertFalse(AppSettingsActivity.setNativeNotesEnabled(context, account, generation, false))
+            assertTrue(AccountSettings.notesEnabled(manager, account))
+            ActivityScenario.launch<NotesActivity>(route).use { scenario ->
+                onView(withText(R.string.notes_uses_web_editor)).inRoot(isDialog()).check(matches(isDisplayed()))
+                onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click())
+                waitUntil("a fresh Notes route to close") { scenario.state == Lifecycle.State.DESTROYED }
+            }
+
+            val bootstrap = App.postLoginBootstrapSucceeded
+            val loader = AccountActivity.AccountInfoViewModel.accountLoaderOverride
+            val statusStore = SyncStatusStore(context)
+            val runsBeforeSignOut = runs.get()
+            try {
+                check(AccountSettings.writeSetupState(manager, account, PostLoginSetupState.COMPLETE))
+                grantCorePermissions(context)
+                App.postLoginBootstrapSucceeded = true
+                AccountActivity.AccountInfoViewModel.accountLoaderOverride = { _, _, _ -> AccountActivity.AccountInfo() }
+                val signOut = AccountActivity.newIntent(context, account, generation)
+                ActivityScenario.launch<AccountActivity>(signOut).use { scenario ->
+                    waitForModel(scenario)
+                    val before = statusStore.status(account, SyncStatusStore.Service.NOTES)
+                    val tag = UnsyncedNotesDialogFragment.tag(UnsyncedNotesSignOutPolicy.Step.COUNT)
+                    fun countDialog(activity: AccountActivity): AlertDialog? =
+                        (activity.supportFragmentManager.findFragmentByTag(tag) as? UnsyncedNotesDialogFragment)
+                            ?.dialog as? AlertDialog
+                    scenario.onActivity { activity ->
+                        val menu = activity.findViewById<NavigationView>(R.id.nav_view).menu
+                        activity.onNavigationItemSelected(menu.findItem(R.id.nav_logout))
+                    }
+                    waitUntil("the pending Notes sign-out dialog") {
+                        var showing = false
+                        scenario.onActivity { showing = countDialog(it)?.isShowing == true }
+                        showing
+                    }
+                    scenario.onActivity { countDialog(it)!!.getButton(DialogInterface.BUTTON_POSITIVE).performClick() }
+                    waitUntil("the sign-out Sync now action to finish") {
+                        var done = false
+                        scenario.onActivity { done = countDialog(it) == null && !it.unsyncedNotesReadInFlightForTesting() }
+                        done
+                    }
+                    assertTrue(NotesSyncCoordinator.drainForTesting(10_000))
+                    assertEquals(before, statusStore.status(account, SyncStatusStore.Service.NOTES))
+                    assertEquals(runsBeforeSignOut, runs.get())
+                    assertEquals(shown, store.unsynced())
+                }
+            } finally {
+                App.postLoginBootstrapSucceeded = bootstrap
+                AccountActivity.AccountInfoViewModel.accountLoaderOverride = loader
+            }
+
+            assertTrue(writeNotesEditorForTesting(manager, account, generation, "$generation:native"))
+            assertEquals(UnsyncedNotesDiscardPolicy.Result.Done,
+                UnsyncedNotesStores.discard(context, store.dir.name, account.name, shown, retry = false))
+        } finally {
+            NotesSyncCoordinator.cancelAccount(account.type, account.name)
+            NotesSyncCoordinator.drainForTesting(10_000)
+            NotesSyncCoordinator.runnerOverride = null
+            runCatching { store.clearAll() }
+            removeAccountAndWait(manager, account)
+            ActiveAccountManager.clearActiveAccount(context)
+        }
+    }
+
     @Test fun notesToggleIsExactAccountScopedAndSyncsImmediately() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val manager = AccountManager.get(context)
@@ -85,26 +195,36 @@ class NotesRuntimeTest {
         }
         val effects = mutableListOf<Triple<Account, String, Boolean>>()
         AppSettingsActivity.notesToggleEffectOverride = { _, account, creationId, enabled -> effects += Triple(account, creationId, enabled) }
+        fun open(category: SettingsCategory) = ActivityScenario.launch<AppSettingsActivity>(
+            AppSettingsActivity.newIntent(context, second, "notes-settings-1", category))
         try {
-            ActivityScenario.launch<AppSettingsActivity>(
-                AppSettingsActivity.newIntent(context, second, "notes-settings-1", SettingsCategory.ACCOUNT)
-            ).use { scenario ->
+            open(SettingsCategory.SYNC).use { scenario ->
+                scenario.onActivity { activity ->
+                    val automatic = notesNetworkRow(activity, "notes_automatic_network")
+                    assertFalse("the Notes section is hidden while Notes is off", automatic.parent!!.isVisible)
+                    assertFalse(automatic.isEnabled)
+                    assertFalse(notesNetworkRow(activity, "notes_sync_now_network").isEnabled)
+                }
+            }
+            open(SettingsCategory.EXPERIMENTAL).use { scenario ->
                 scenario.onActivity { activity ->
                     val toggle = notesToggle(activity)
                     assertTrue(toggle.isEnabled)
                     assertFalse(toggle.isChecked)
-                    // The two network rows under the switch: off with it, and showing the defaults.
+                    toggle.performClick()
+                }
+            }
+            open(SettingsCategory.SYNC).use { scenario ->
+                scenario.onActivity { activity ->
                     val automatic = notesNetworkRow(activity, "notes_automatic_network")
                     val syncNow = notesNetworkRow(activity, "notes_sync_now_network")
-                    assertFalse("the automatic row is disabled while Notes is off", automatic.isEnabled)
-                    assertFalse("the Sync now row is disabled while Notes is off", syncNow.isEnabled)
+                    assertTrue("the Notes section is visible once Notes is on", automatic.parent!!.isVisible)
                     assertEquals("WIFI_ONLY", automatic.value)
                     assertEquals("ANY_NETWORK", syncNow.value)
                     assertEquals("the sentence under the automatic row is the one for its default",
                         activity.getString(R.string.settings_notes_automatic_network_wifi), automatic.summary?.toString())
                     assertEquals("the sentence under the Sync now row is the one for its default",
                         activity.getString(R.string.settings_notes_sync_now_network_any), syncNow.summary?.toString())
-                    toggle.performClick()
                     assertTrue("the automatic row is enabled once Notes is on", automatic.isEnabled)
                     assertTrue("the Sync now row is enabled once Notes is on", syncNow.isEnabled)
                     // What the row's dialog does with a choice: ask the listener, then keep the value.
@@ -126,20 +246,22 @@ class NotesRuntimeTest {
                 assertEquals("the sibling account keeps its own network settings",
                     NotesNetworkPolicy.Settings.DEFAULT, AccountSettings.notesNetworkSettings(manager, first))
                 scenario.recreate()
-                val toggleAfterClick = AtomicReference("")
                 scenario.onActivity { activity ->
-                    val toggle = notesToggle(activity)
-                    assertTrue("the opt-in survives recreation", toggle.isChecked)
                     val automatic = notesNetworkRow(activity, "notes_automatic_network")
                     val syncNow = notesNetworkRow(activity, "notes_sync_now_network")
-                    // After recreation the preference library restores each row's own saved value. The
-                    // fresh screen opened after this one is what shows the read of the account row.
-                    assertEquals("after recreation the automatic row has the value the preference library saved", "ANY_NETWORK", automatic.value)
-                    assertEquals("after recreation the Sync now row has the value the preference library saved", "WIFI_ONLY", syncNow.value)
+                    assertEquals("after recreation the automatic row has the chosen value", "ANY_NETWORK", automatic.value)
+                    assertEquals("after recreation the Sync now row has the chosen value", "WIFI_ONLY", syncNow.value)
                     assertEquals("the sentence under the automatic row after recreation",
                         activity.getString(R.string.settings_notes_automatic_network_any), automatic.summary?.toString())
                     assertEquals("the sentence under the Sync now row after recreation",
                         activity.getString(R.string.settings_notes_sync_now_network_wifi), syncNow.summary?.toString())
+                }
+            }
+            open(SettingsCategory.EXPERIMENTAL).use { scenario ->
+                val toggleAfterClick = AtomicReference("")
+                scenario.onActivity { activity ->
+                    val toggle = notesToggle(activity)
+                    assertTrue("the opt-in survives reopening Settings", toggle.isChecked)
                     toggle.performClick()
                     toggleAfterClick.set("checked=${toggle.isChecked} enabled=${toggle.isEnabled} selected=${activity.selectedAccount} " +
                         "exact=${activity.exactSelectedAccount()} raw=${manager.getUserData(second, AccountSettings.KEY_NOTES_ENABLED)}")
@@ -147,10 +269,6 @@ class NotesRuntimeTest {
                 assertEquals("turning Notes off routes through the same exact-account listener; ${toggleAfterClick.get()}",
                     listOf(Triple(second, "notes-settings-1", true), Triple(second, "notes-settings-1", false)), effects)
                 assertFalse("Notes stays enabled after turning it off; ${toggleAfterClick.get()}", AccountSettings.notesEnabled(manager, second))
-                scenario.onActivity { activity ->
-                    assertFalse("the automatic row is disabled again", notesNetworkRow(activity, "notes_automatic_network").isEnabled)
-                    assertFalse("the Sync now row is disabled again", notesNetworkRow(activity, "notes_sync_now_network").isEnabled)
-                }
                 assertEquals("turning Notes off keeps the network choices",
                     NotesNetworkPolicy.Settings(NotesNetworkPolicy.Allowed.ANY_NETWORK, NotesNetworkPolicy.Allowed.WIFI_ONLY),
                     AccountSettings.notesNetworkSettings(manager, second))
@@ -158,12 +276,13 @@ class NotesRuntimeTest {
             }
             // A new screen for the same account has no saved state, so what its two rows show is what
             // it read from the account row.
-            ActivityScenario.launch<AppSettingsActivity>(
-                AppSettingsActivity.newIntent(context, second, "notes-settings-1", SettingsCategory.ACCOUNT)
-            ).use { fresh ->
+            open(SettingsCategory.SYNC).use { fresh ->
                 fresh.onActivity { activity ->
                     val automatic = notesNetworkRow(activity, "notes_automatic_network")
                     val syncNow = notesNetworkRow(activity, "notes_sync_now_network")
+                    assertFalse("the Notes section is hidden again", automatic.parent!!.isVisible)
+                    assertFalse("the automatic row is disabled again", automatic.isEnabled)
+                    assertFalse("the Sync now row is disabled again", syncNow.isEnabled)
                     assertEquals("a new screen shows the stored automatic choice", "ANY_NETWORK", automatic.value)
                     assertEquals("a new screen shows the stored Sync now choice", "WIFI_ONLY", syncNow.value)
                     assertEquals("a new screen shows the sentence for the stored automatic choice",
@@ -845,12 +964,15 @@ class NotesRuntimeTest {
                 reload()
                 awaitLine(scenario, "step 11: back on Wi-Fi")
 
-                // 12. The account row is gone: there is nothing to read, and the screen closes. The
-                // fixture still answers for the removed account, so this load reads the network for a
-                // row that is gone, as a real load does when the account goes between its two reads.
+                // 12. Refreshing a retained screen for an account that disappeared closes the screen.
                 removeAccountAndWait(manager, account)
                 assertNull("with the account row gone there is no reading", NotesLoader.network(context, account))
-                reload()
+                scenario.onActivity { activity ->
+                    val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as NotebookListFragment
+                    val menu = MenuBuilder(activity)
+                    activity.menuInflater.inflate(R.menu.notes_notebooks_actions, menu)
+                    assertTrue(fragment.onOptionsItemSelected(menu.findItem(R.id.notes_refresh)))
+                }
                 waitUntil("step 12: the screen to close once its account is gone") { scenario.state == Lifecycle.State.DESTROYED }
             }
         } finally {

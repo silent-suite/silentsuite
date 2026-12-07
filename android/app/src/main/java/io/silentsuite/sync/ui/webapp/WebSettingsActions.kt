@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.CalendarContract
 import android.provider.Settings
+import android.os.SystemClock
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.ActivityCompat
@@ -20,13 +21,17 @@ import at.bitfire.cert4android.CustomCertManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import io.silentsuite.sync.AccountSettings
+import io.silentsuite.sync.AccountSettings.Companion.NotesEditor
 import io.silentsuite.sync.App
 import io.silentsuite.sync.BuildConfig
 import io.silentsuite.sync.R
 import io.silentsuite.sync.billing.BillingManager
 import io.silentsuite.sync.birthdays.BirthdayMaintenance
 import io.silentsuite.sync.birthdays.BirthdayReconciler
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.notes.NotesNetworkPolicy
+import io.silentsuite.sync.notes.NotesSyncCoordinator
+import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.syncadapter.SystemSyncPolicy.ContactsWrite
@@ -49,9 +54,34 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.UUID
 
 /** All dispatch, confirmation and writes run on the UI thread, including across WebViews. */
-internal class WebSettingsActions(private val activity: WebAppActivity) {
+internal class WebSettingsActions(
+    private val activity: WebAppActivity,
+    private val profile: String,
+) {
+    private data class WebAttempt(val id: String, val issued: Long, val allowed: () -> Boolean) {
+        fun valid() = clock() - issued < 60_000L && allowed()
+    }
+
+    private var webAttempt: WebAttempt? = null
+    private var switchingToWeb = false
+
+    private fun notesEditor(row: ExactAccountIdentity): String {
+        val account = Account(row.name, row.type)
+        return when (AccountSettings.notesEditor(manager, account, row.creationId)) {
+            NotesEditor.NATIVE -> "native"
+            NotesEditor.WEB -> if (AccountSettings.notesOwnsWebProfile(manager, account, row.creationId, profile))
+                "web" else "transition"
+            NotesEditor.UNKNOWN -> "transition"
+        }
+    }
+
+    fun invalidateNotesAttempt() {
+        webAttempt = null
+    }
+
     private val manager get() = AccountManager.get(activity)
     private var dialog: AlertDialog? = null
     private var openingNativeScreen = false
@@ -74,7 +104,7 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
     ) {
         fun done(success: Boolean = true) = complete(null, if (success) null else WebSettingsProtocol.Error.FAILED)
         fun unavailable() = complete(null, WebSettingsProtocol.Error.UNAVAILABLE)
-        fun confirm(title: Int, message: String, apply: () -> Boolean) {
+        fun confirmAction(title: Int, message: String, positiveLabel: Int, apply: () -> Unit) {
             if (dialog != null) {
                 unavailable()
                 return
@@ -82,8 +112,8 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
             dialog = MaterialAlertDialogBuilder(activity)
                 .setTitle(title)
                 .setMessage(message)
-                .setPositiveButton(android.R.string.ok) { _, _ ->
-                    if (allowed()) done(runCatching(apply).getOrDefault(false))
+                .setPositiveButton(positiveLabel) { _, _ ->
+                    if (allowed()) apply()
                 }
                 .setNegativeButton(android.R.string.cancel) { _, _ -> complete(null, WebSettingsProtocol.Error.CANCELLED) }
                 .setOnCancelListener { complete(null, WebSettingsProtocol.Error.CANCELLED) }
@@ -92,12 +122,18 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                 }
         }
 
+        fun confirm(title: Int, message: String, apply: () -> Boolean) =
+            confirmAction(title, message, android.R.string.ok) { done(runCatching(apply).getOrDefault(false)) }
+
         if (!allowed()) return
         if (openingNativeScreen) {
             unavailable()
             return
         }
         val account = Account(row.name, row.type)
+        fun canSwitchNotes() = allowed() && WebCalendar.get().enabledProfile(row)?.let {
+            it.name == profile && it.state == WebCalendarProfileState.ACTIVE
+        } == true
         val scope = activity.getString(R.string.web_settings_device_scope)
         fun confirmDevice(title: Int, explanation: String, write: () -> Boolean) =
             confirm(title, "$scope\n\n$explanation", write)
@@ -109,7 +145,7 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                     val types = checkNotNull(SystemSyncPolicy(activity).read(account, row.creationId)).types
                     complete(JSONObject().apply {
                         types.forEach { (type, state) -> put(type.name.lowercase(), state.mode.visible) }
-                        put("notesEditor", "native")
+                        put("notesEditor", notesEditor(row))
                     }, null)
                 }
                 WebSettingsProtocol.Operation.readDeviceSettings -> complete(deviceSnapshot(prefs), null)
@@ -149,7 +185,80 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                         saved
                     }
                 }
-                WebSettingsProtocol.Operation.beginNotesHandoff, WebSettingsProtocol.Operation.settleWebNotesHandoff -> unavailable() // E.
+                WebSettingsProtocol.Operation.beginNotesHandoff -> {
+                    val target = request.string("owner")
+                    val from = notesEditor(row)
+                    if (switchingToWeb || webAttempt?.valid() == true || target == from || from == "transition" ||
+                        !activity.hasBundledNotes() || !canSwitchNotes()) {
+                        unavailable()
+                        return
+                    }
+                    val message = if (target == "web") R.string.web_notes_confirm_web else R.string.web_notes_confirm_android
+                    confirmAction(R.string.web_notes_confirm_title, activity.getString(message), R.string.web_notes_switch_editor) {
+                        if (!canSwitchNotes() || notesEditor(row) != from || webAttempt?.valid() == true || switchingToWeb) {
+                            unavailable()
+                        } else if (target == "native") {
+                            val attempt = WebAttempt(UUID.randomUUID().toString(), clock(), ::canSwitchNotes)
+                            webAttempt = attempt
+                            complete(JSONObject().put("attemptId", attempt.id), null)
+                        } else {
+                            switchingToWeb = true
+                            activity.lifecycleScope.launch {
+                                try {
+                                    val switched = runInterruptible(Dispatchers.IO) {
+                                        NativeNotesCustody.withCleanStore(activity, account, row.creationId) {
+                                            runBlocking(Dispatchers.Main.immediate) {
+                                                if (canSwitchNotes()) AccountSettings.writeNotesEditor(manager, account,
+                                                    row.creationId, profile, NotesEditor.WEB)
+                                                Unit
+                                            }
+                                        }
+                                    }
+                                    if (allowed()) {
+                                        if (switched || notesEditor(row) == "web") done()
+                                        else complete(null, if (notesEditor(row) == "native")
+                                            WebSettingsProtocol.Error.BLOCKED else WebSettingsProtocol.Error.FAILED)
+                                    }
+                                } finally {
+                                    switchingToWeb = false
+                                }
+                            }
+                        }
+                    }
+                }
+                WebSettingsProtocol.Operation.settleWebNotesHandoff -> {
+                    val attempt = webAttempt
+                    if (attempt == null || attempt.id != request.string("attemptId")) {
+                        complete(null, WebSettingsProtocol.Error.STALE)
+                        return
+                    }
+                    webAttempt = null
+                    if (!attempt.valid() || notesEditor(row) != "web") {
+                        complete(null, WebSettingsProtocol.Error.STALE)
+                    } else if (request.string("result") == "blocked") {
+                        complete(null, WebSettingsProtocol.Error.BLOCKED)
+                    } else {
+                        runCatching {
+                            AccountSettings.writeNotesEditor(manager, account, row.creationId, profile,
+                                NotesEditor.NATIVE, enableNative = true)
+                        }
+                        val switched = notesEditor(row) == "native"
+                        if (switched) runCatching {
+                            NotesSyncCoordinator.request(activity, account, row.creationId, NotesSyncPolicy.Trigger.TOGGLE)
+                        }
+                        done(switched)
+                    }
+                }
+                WebSettingsProtocol.Operation.syncNativeNotesForHandoff -> {
+                    val admission = NativeNotesCustody.acquire(activity, account, row.creationId)
+                    if (admission == null) {
+                        complete(null, if (notesEditor(row) == "web") WebSettingsProtocol.Error.WEB_NOTES
+                            else WebSettingsProtocol.Error.BLOCKED)
+                    } else admission.use {
+                        val decision = NotesSyncCoordinator.request(activity, account, row.creationId, NotesSyncPolicy.Trigger.MANUAL)
+                        done(decision != NotesSyncPolicy.Decision.DROPPED)
+                    }
+                }
                 WebSettingsProtocol.Operation.setSystemSync -> {
                     val type = SystemSyncPolicy.Type.entries.single { it.name.lowercase() == request.string("type") }
                     val mode = SystemSyncPolicy.Mode.entries.single { it.wireName() == request.string("mode") }
@@ -180,13 +289,24 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
                     }
                 }
                 WebSettingsProtocol.Operation.reviewWebAppData ->
-                    done(open(AppSettingsActivity.newIntent(activity, account, row.creationId, SettingsCategory.ACCOUNT)))
-                WebSettingsProtocol.Operation.setNotesEnabled ->
-                    done(AppSettingsActivity.setNativeNotesEnabled(activity, account, row.creationId, request.enabled))
-                WebSettingsProtocol.Operation.setNotesAutomaticNetwork ->
-                    done(AccountSettings.writeNotesAutomaticNetwork(manager, account, request.notesNetwork()))
-                WebSettingsProtocol.Operation.setNotesSyncNowNetwork ->
-                    done(AccountSettings.writeNotesSyncNowNetwork(manager, account, request.notesNetwork()))
+                    done(open(AppSettingsActivity.newIntent(activity, account, row.creationId, SettingsCategory.EXPERIMENTAL)))
+                WebSettingsProtocol.Operation.setNotesEnabled,
+                WebSettingsProtocol.Operation.setNotesAutomaticNetwork,
+                WebSettingsProtocol.Operation.setNotesSyncNowNetwork -> {
+                    val admission = NativeNotesCustody.acquire(activity, account, row.creationId)
+                    if (admission == null) {
+                        complete(null, if (notesEditor(row) == "web") WebSettingsProtocol.Error.WEB_NOTES
+                            else WebSettingsProtocol.Error.UNAVAILABLE)
+                    } else admission.use {
+                        done(when (request.operation) {
+                            WebSettingsProtocol.Operation.setNotesEnabled ->
+                                AppSettingsActivity.setNativeNotesEnabled(activity, account, row.creationId, request.enabled)
+                            WebSettingsProtocol.Operation.setNotesAutomaticNetwork ->
+                                AccountSettings.writeNotesAutomaticNetwork(manager, account, request.notesNetwork())
+                            else -> AccountSettings.writeNotesSyncNowNetwork(manager, account, request.notesNetwork())
+                        })
+                    }
+                }
                 WebSettingsProtocol.Operation.readBirthdaysState -> {
                     activity.lifecycleScope.launch {
                         if (!allowed()) return@launch
@@ -469,7 +589,7 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
             .put("useWebHome", WebHome.choice(activity, row) == true)
             .put("activeConsent", active)
             .put("hasEarlierWebData", records.any { it.state == WebCalendarProfileState.KEPT && it.sameAccount(row) })
-            .put("notesEditor", "native")
+            .put("notesEditor", notesEditor(row))
             .put("notesEnabled", AccountSettings.notesEnabled(manager, account))
             .put("notesAutomaticNetwork", notes.automatic.wire())
             .put("notesSyncNowNetwork", notes.syncNow.wire())
@@ -506,6 +626,14 @@ internal class WebSettingsActions(private val activity: WebAppActivity) {
     private fun integrations() = listOf("calendar", "contacts", "tasks").associateWith(::integration)
 
     companion object {
+        internal var notesClockForTesting: (() -> Long)? = null
+            set(value) {
+                check(BuildConfig.DEBUG)
+                field = value
+            }
+
+        private fun clock() = notesClockForTesting?.invoke() ?: SystemClock.elapsedRealtime()
+
         private const val PERMISSIONS_REQUEST = 4740
 
         @Volatile

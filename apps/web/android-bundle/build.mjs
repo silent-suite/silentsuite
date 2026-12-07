@@ -13,6 +13,8 @@ import {
   ALLOWED_PAGES,
   BUNDLE_NOTICES,
   CONTENT_TYPES,
+  NOTES_MARKDOWN_WORKER,
+  NOTES_MARKDOWN_WORKER_POLICY,
   THIRD_PARTY_NOTICE,
   contentSecurityPolicy,
   inlineScriptHashes,
@@ -64,29 +66,34 @@ function packageBundle() {
   mkdirSync(path.join(distDir, 'files'), { recursive: true })
 
   const files = {}
-  let bytes = 0
+  const storedAssets = new Map()
+  let rawBytes = 0
   for (const relative of walk(exportDir)) {
+    const source = path.join(exportDir, relative)
+    rawBytes += statSync(source).size
     if (!isBundledPath(relative)) continue
     const extension = path.extname(relative).toLowerCase()
     const contentType = CONTENT_TYPES[extension]
     if (!contentType) throw new Error(`no content type for bundled file ${relative}`)
-    const content = readFileSync(path.join(exportDir, relative))
+    const content = readFileSync(source)
     const sha256 = createHash('sha256').update(content).digest('hex')
     // Files are stored under their hash: the Android packager drops folders
     // whose names start with an underscore, which is where Next keeps scripts.
     const asset = `files/${sha256}${extension}`
     writeFileSync(path.join(distDir, asset), content)
+    storedAssets.set(asset, content.length)
     const entry = { asset, contentType, sha256 }
+    const urlPath = urlPathFor(relative)
     if (extension === '.html') {
       entry.contentSecurityPolicy = contentSecurityPolicy({
         scriptHashes: inlineScriptHashes(content.toString('utf8')),
         connectSources: [SYNC_SERVER, SYNC_SERVER.replace('https://', 'wss://'), BILLING_API],
       })
+    } else if (NOTES_MARKDOWN_WORKER.test(urlPath)) {
+      entry.contentSecurityPolicy = NOTES_MARKDOWN_WORKER_POLICY
     }
-    const urlPath = urlPathFor(relative)
     if (files[urlPath]) throw new Error(`two bundled files answer ${urlPath}`)
     files[urlPath] = entry
-    bytes += statSync(path.join(exportDir, relative)).size
   }
 
   for (const page of ALLOWED_PAGES) {
@@ -114,7 +121,8 @@ function packageBundle() {
   }
   writeFileSync(path.join(distDir, THIRD_PARTY_NOTICE), notices)
   writeFileSync(path.join(distDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-  console.log(`android bundle: ${Object.keys(files).length} files, ${(bytes / 1024 / 1024).toFixed(2)} MB in ${path.relative(webRoot, distDir)}`)
+  const storedBytes = [...storedAssets.values()].reduce((total, size) => total + size, 0)
+  console.log(`android bundle: ${Object.keys(files).length} paths, ${rawBytes} raw export bytes, ${storedBytes} unique stored asset bytes`)
 }
 
 if (!process.argv.includes('--package')) build()

@@ -8,7 +8,7 @@ export function ReportFailureLink({ reason, domains }: { reason: 'domain' | 'syn
   return (
     <Link prefetch={false} onClick={(event) => {
       if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) establishReportSelection(reason, domains)
-    }} href={'/settings/report?reason=' + reason}
+    }} href={'/settings/report?reason=' + reason + (reason === 'domain' && domains?.length ? '&domains=' + domains.join(',') : '')}
       className="inline-flex min-h-11 items-center rounded px-1 text-xs underline focus-visible:ring-2 focus-visible:ring-emerald-500">
       {t('sendReport')}
     </Link>

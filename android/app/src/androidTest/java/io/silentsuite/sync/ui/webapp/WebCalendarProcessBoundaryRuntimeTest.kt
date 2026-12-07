@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import io.silentsuite.sync.AccountSettings
+import io.silentsuite.sync.AccountSettings.Companion.NotesEditor
 import io.silentsuite.sync.App
 import io.silentsuite.sync.ui.ExactAccountIdentity
 import org.json.JSONObject
@@ -81,6 +82,7 @@ class WebCalendarProcessBoundaryRuntimeTest {
                     val cookies = checkNotNull(store.getProfile(keepName)).cookieManager
                     assertTrue(cookies.getCookie(ORIGIN).orEmpty().contains("process-boundary=kept"))
                     cookies.flush()
+                    assertTrue(AccountSettings.writeNotesEditor(manager, kept.account(), kept.creationId, keepName, NotesEditor.WEB))
                     val toKeep = checkNotNull(calendar.beginChoice(kept))
                     assertEquals(toKeep.profile.name, keepName)
                     assertEquals(WebCalendarProfileState.ASKING_ACTIVE, calendar.enabledProfile(kept)?.state)
@@ -118,14 +120,22 @@ class WebCalendarProcessBoundaryRuntimeTest {
         }
     }
 
+    private fun startupsSince(previous: String): Int {
+        val epochs = startupProbe.readLines()
+        assertEquals("Each probe entry is a distinct app process", epochs.distinct(), epochs)
+        assertEquals("The reader ran Application startup", App.processEpoch, epochs.last())
+        val previousIndex = epochs.indexOf(previous)
+        assertTrue("The reader started after the named writer process", previousIndex in 0 until epochs.lastIndex)
+        return epochs.lastIndex - previousIndex
+    }
+
     @Test fun nextStartupKeepsUnconfirmedDataAndDeletesTheConfirmedProfile() {
         val nonce = checkNotNull(fixture.getString("nonce", null)).toLong()
         val kept = row("kept", nonce)
         val removed = row("removed", nonce)
         try {
             val writer = checkNotNull(fixture.getString("epoch", null))
-            assertEquals("The reader is the first startup after seeding", listOf(writer, App.processEpoch), startupProbe.readLines())
-            assertFalse(writer == App.processEpoch)
+            val startupCount = startupsSince(writer)
             assertNull(calendar.bundle())
             assertTrue(calendar.current(kept))
             assertFalse(calendar.current(removed))
@@ -148,49 +158,87 @@ class WebCalendarProcessBoundaryRuntimeTest {
                         assertTrue("Kept profile survived restart (WebView $providerVersion)", keptProfile in names)
                         assertFalse("Confirmed profile remains after startup (WebView $providerVersion, ledger state $deleteState)",
                             checkNotNull(deleteName) in names)
-                        assertEquals("This startup has yet to confirm the deletion is durable",
-                            WebCalendarProfileState.DELETE, deleteState)
+                        // Android can start the app between instrumentation steps. On the first
+                        // startup only the deletion request can have run, while a later startup can
+                        // also have observed the profile absent and removed its tombstone.
+                        if (startupCount == 1 || deleteState != null)
+                            assertEquals(WebCalendarProfileState.DELETE, deleteState)
                         val profile = checkNotNull(calendar.ownProfile(kept))
                         assertEquals(keepName, profile.name)
                         assertEquals(WebCalendarProfileState.KEPT, profile.state)
+                        assertTrue(calendar.notesLossWarning(profile))
+                        assertEquals(NotesEditor.WEB, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
                         assertNull(calendar.enabledProfile(kept))
                         assertTrue(calendar.recover(profile.offer(), kept))
                         assertEquals(keepName, calendar.enabledProfile(kept)?.name)
                         val cookie = store.getProfile(keptProfile)!!.cookieManager.getCookie(ORIGIN)
                         assertTrue(cookie.orEmpty().contains("process-boundary=kept"))
-                        assertTrue(calendar.settleChoice(checkNotNull(calendar.beginChoice(kept)), delete = true) != null)
+                        assertEquals(WebCalendarProfileState.DELETE,
+                            calendar.settleChoice(checkNotNull(calendar.beginChoice(kept)), delete = true)?.state)
+                        assertTrue(keptProfile in store.allProfileNames)
+                        assertEquals(NotesEditor.WEB, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
                     }
                 }
                 if (keepName != null && deleteName != null)
                     awaitPersistedProfileNames(setOf(keepName), absent = setOf(deleteName))
             }
             check(fixture.edit().putString("sweepEpoch", App.processEpoch).commit())
-        } finally {
+        } catch (failure: Throwable) {
             if (calendar.current(kept)) manager.removeAccountExplicitly(kept.account())
+            throw failure
+        } finally {
             if (calendar.current(removed)) manager.removeAccountExplicitly(removed.account())
         }
     }
 
     @Test fun laterStartupConfirmsTheProfileIsGoneAndClearsTheDeletionRecord() {
-        try {
-            val writer = checkNotNull(fixture.getString("epoch", null))
-            val sweeper = checkNotNull(fixture.getString("sweepEpoch", null))
-            assertEquals("The confirmation is the first startup after the sweep",
-                listOf(writer, sweeper, App.processEpoch), startupProbe.readLines())
-            assertTrue(App.processEpoch != sweeper && App.processEpoch != writer)
-            val deleteName = fixture.getString("deleteProfile", null)
-            main {
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                    checkNotNull(deleteName)
-                    assertFalse("The confirmed profile is absent after a later startup",
-                        deleteName in ProfileStore.getInstance().allProfileNames)
-                    assertFalse("This startup cleared the deletion record",
-                        calendar.records()!!.any { it.name == deleteName })
+        val writer = checkNotNull(fixture.getString("epoch", null))
+        val sweeper = checkNotNull(fixture.getString("sweepEpoch", null))
+        assertTrue(startupsSince(writer) > 1)
+        val startupsSinceDelete = startupsSince(sweeper)
+        val kept = row("kept", checkNotNull(fixture.getString("nonce", null)).toLong())
+        val deleteName = fixture.getString("deleteProfile", null)
+        val keepName = fixture.getString("keepProfile", null)
+        main {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                checkNotNull(deleteName)
+                assertFalse("The confirmed profile is absent after a later startup",
+                    deleteName in ProfileStore.getInstance().allProfileNames)
+                assertFalse("This startup cleared the deletion record",
+                    calendar.records()!!.any { it.name == deleteName })
+                val notesDelete = calendar.records()!!.singleOrNull { it.name == keepName }?.state
+                if (startupsSinceDelete == 1 || notesDelete != null) {
+                    assertEquals(WebCalendarProfileState.DELETE, notesDelete)
+                    assertEquals(NotesEditor.WEB, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
                 } else {
-                    assertNull(deleteName)
+                    assertFalse(keepName in ProfileStore.getInstance().allProfileNames)
+                    assertEquals(NotesEditor.NATIVE, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
+                }
+            } else {
+                assertNull(deleteName)
+                assertNull(keepName)
+            }
+        }
+        if (keepName != null) awaitPersistedProfileNames(emptySet(), absent = setOf(keepName))
+        check(fixture.edit().putString("confirmEpoch", App.processEpoch).commit())
+    }
+
+    @Test fun confirmedDeletionOfTheNotesProfileRestoresNativeCustodyOnItsExactRow() {
+        val kept = row("kept", checkNotNull(fixture.getString("nonce", null)).toLong())
+        try {
+            val previous = checkNotNull(fixture.getString("confirmEpoch", null))
+            startupsSince(previous)
+            assertTrue(calendar.current(kept))
+            val keepName = fixture.getString("keepProfile", null)
+            if (keepName != null) {
+                main {
+                    assertFalse(keepName in ProfileStore.getInstance().allProfileNames)
+                    assertFalse(calendar.records()!!.any { it.name == keepName })
                 }
             }
+            assertEquals(NotesEditor.NATIVE, AccountSettings.notesEditor(manager, kept.account(), kept.creationId))
         } finally {
+            if (calendar.current(kept)) assertTrue(manager.removeAccountExplicitly(kept.account()))
             check(startupProbe.delete())
             check(fixture.edit().clear().commit())
         }

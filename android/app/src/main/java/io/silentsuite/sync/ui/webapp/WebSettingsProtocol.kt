@@ -25,7 +25,7 @@ internal object WebSettingsProtocol {
 
     enum class Error(val wire: String) {
         INVALID("invalid"), UNAVAILABLE("unavailable"), STALE("stale"), CANCELLED("cancelled"), FAILED("failed"),
-        CONTACTS_SYNC_PAUSED("contactsSyncPaused"), CONTACTS_SYNC_ENABLING("contactsSyncEnabling")
+        BLOCKED("blocked"), WEB_NOTES("webNotes"), CONTACTS_SYNC_PAUSED("contactsSyncPaused"), CONTACTS_SYNC_ENABLING("contactsSyncEnabling")
     }
 
     private enum class Shape { EMPTY, ENABLED, OWNER, HANDOFF, NETWORK, MODE, TYPE, INTERVAL, THEME, PROXY }
@@ -34,7 +34,7 @@ internal object WebSettingsProtocol {
     enum class Operation(private val shape: Shape = Shape.EMPTY) {
         readPresentation, readDeviceSettings, readAccountSettings, readBirthdaysState,
         openSyncOverview, openAccountPicker, addAccount, openSubscription, setUseWebHome(Shape.ENABLED),
-        reviewWebAppData, beginNotesHandoff(Shape.OWNER), settleWebNotesHandoff(Shape.HANDOFF),
+        reviewWebAppData, syncNativeNotesForHandoff, beginNotesHandoff(Shape.OWNER), settleWebNotesHandoff(Shape.HANDOFF),
         setNotesEnabled(Shape.ENABLED), setNotesAutomaticNetwork(Shape.NETWORK), setNotesSyncNowNetwork(Shape.NETWORK),
         setBirthdaysEnabled(Shape.ENABLED), setWidgetsEnabled(Shape.ENABLED), setSystemSync(Shape.MODE),
         openIntegrationPermissions(Shape.TYPE), setSyncInterval(Shape.INTERVAL), setSyncWifiOnly(Shape.ENABLED),

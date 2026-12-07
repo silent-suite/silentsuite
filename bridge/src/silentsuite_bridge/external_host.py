@@ -22,7 +22,7 @@ from . import external_ical as ical
 from .external_caldav_wire import COLLECTION_TYPE, ReplicaHeader, ReplicaRecord, read_replica_header, read_replica_record
 from .external_caldav_write import header_bytes, json_bytes, record_bytes, source_key
 from .external_host_store import HostScope, HostStore, StoreBusy, StoreUnavailable
-from .external_provider import CalDAVProvider, ProviderError
+from .external_provider import CalDAVProvider, ProviderError, parse_collection_url
 from .external_replica import LinkedReplica, ReplicaUnavailable, _inventory, _owner, _pages, require
 from .external_sync import ExternalSync, SyncPaused
 from .radicale.creds import Credentials
@@ -368,7 +368,21 @@ def cli():
         action = input("Action (connect, list, status, pause, resume, disconnect, resolve): ").strip()
         if action == "connect":
             url = input("Selected calendar HTTPS URL: ").strip()
+            try:
+                parse_collection_url(url)
+            except ProviderError:
+                if "?" in url:
+                    print("The CalDAV calendar URL can’t contain a query string.")
+                else:
+                    print("Enter a valid HTTPS URL for the CalDAV calendar.")
+                return 1
             user = input("Provider username: ")
+            if not user:
+                print("Enter the provider username.")
+                return 1
+            if ":" in user:
+                print("The provider username can’t contain a colon.")
+                return 1
             display_name = input("Calendar name in SilentSuite [Connected calendar]: ").strip() or "Connected calendar"
             with warnings.catch_warnings():
                 warnings.simplefilter("error", GetPassWarning)

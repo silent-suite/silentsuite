@@ -124,6 +124,7 @@ internal class WebCalendarProfiles(
         bundlePresent: Boolean,
         allowLegacyAdoption: Boolean = bundlePresent,
         readProfileNames: () -> Collection<String>?,
+        deletionVerified: (WebCalendarProfile) -> Boolean = { true },
         deleteProfile: (String) -> Unit,
     ) {
         val ledger = read()
@@ -162,10 +163,12 @@ internal class WebCalendarProfiles(
         // The catalog was read before any deletion this process. WebView can acknowledge a
         // deletion before persisting its catalog, so the request alone cannot clear the ledger.
         if (profileNames == null) return
-        val remaining = restored.filterNot { it.state == WebCalendarProfileState.DELETE && it.name !in profileNames }
+        val remaining = restored.filterNot {
+            it.state == WebCalendarProfileState.DELETE && it.name !in profileNames && deletionVerified(it)
+        }
         if (remaining.size != restored.size) save(reconciled.copy(profiles = remaining))
         for (profile in remaining) {
-            if (profile.state == WebCalendarProfileState.DELETE) deleteProfile(profile.name)
+            if (profile.state == WebCalendarProfileState.DELETE && profile.name in profileNames) deleteProfile(profile.name)
         }
     }
 

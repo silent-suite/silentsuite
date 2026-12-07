@@ -236,7 +236,8 @@ export function collectBillingCopyViolations(overrides = {}) {
 
   const strings = contentFor(androidStrings)
   const manager = contentFor(androidManager)
-  if (!strings.includes('payment and account settings') || !manager.includes('https://app.silentsuite.io/settings/subscription')) {
+  if (!strings.includes('<string name="settings_subscription_summary">Manage your plan and payment in the browser</string>') ||
+      !manager.includes('https://app.silentsuite.io/settings/subscription')) {
     violations.push({ file: 'android', rule: 'subscription-management-route' })
   }
 

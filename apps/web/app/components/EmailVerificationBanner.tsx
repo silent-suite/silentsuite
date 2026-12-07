@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, type FormEvent } from 'react'
 import { MailWarning, Loader2 } from 'lucide-react'
+import { useTranslations } from 'next-intl'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { isSelfHosted } from '@/app/lib/self-hosted'
 import { BILLING_API_URL } from '@/app/lib/config'
@@ -13,6 +14,7 @@ import { normalizeEmailForComparison, signupEmailSchema } from '@/app/lib/email-
 const REFRESH_THROTTLE_MS = 5_000
 
 export function EmailVerificationBanner() {
+  const t = useTranslations('SharedEmail')
   const user = useAuthStore((s) => s.user)
   const refreshSession = useAuthStore((s) => s.refreshSession)
   const [resending, setResending] = useState(false)
@@ -68,12 +70,12 @@ export function EmailVerificationBanner() {
       if (res.ok) {
         setResent(true)
       } else if (res.status === 429) {
-        setError('Too many requests. Please try again later.')
+        setError(t('tooManyRequests'))
       } else {
-        setError('Could not send verification email. Please try again.')
+        setError(t('resendFailed'))
       }
     } catch {
-      setError('Network error. Please check your connection.')
+      setError(t('networkError'))
     } finally {
       setResending(false)
     }
@@ -86,7 +88,8 @@ export function EmailVerificationBanner() {
 
     const parsed = signupEmailSchema.safeParse({ email: newEmail, confirmEmail: confirmNewEmail })
     if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? 'Enter a valid email address.')
+      // The schema's only custom issue is the confirmation mismatch; any other issue is an invalid address.
+      setError(parsed.error.issues[0]?.code === 'custom' ? t('emailMismatch') : t('invalidEmail'))
       return
     }
 
@@ -102,9 +105,9 @@ export function EmailVerificationBanner() {
       if (!res.ok) {
         const errData = await res.json().catch(() => null)
         if (res.status === 429) {
-          throw new Error('Too many requests. Please try again later.')
+          throw new Error(t('tooManyRequests'))
         }
-        throw new Error(errData?.detail ?? 'Could not change email. Please try again.')
+        throw new Error(errData?.detail ?? t('changeFailed'))
       }
       const data = await res.json().catch(() => null)
       const updatedEmail = normalizeEmailForComparison(data?.email ?? normalizedEmail)
@@ -113,12 +116,12 @@ export function EmailVerificationBanner() {
       setResent(false)
       setChangeSuccess(
         data?.sent === false
-          ? `Email changed to ${updatedEmail}, but the verification email could not be sent. Try Resend email in a moment.`
-          : `Verification email sent to ${updatedEmail}.`,
+          ? t('changedNotSent', { email: updatedEmail })
+          : t('sentTo', { email: updatedEmail }),
       )
       await refreshSession()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not change email. Please try again.')
+      setError(err instanceof Error ? err.message : t('changeFailed'))
     } finally {
       setChangingEmail(false)
     }
@@ -132,8 +135,8 @@ export function EmailVerificationBanner() {
           {changeSuccess
             ? changeSuccess
             : resent
-              ? 'Verification email sent. Check your inbox.'
-              : 'Please verify your email so you can receive account and billing messages.'}
+              ? t('sent')
+              : t('verifyPrompt')}
         </span>
         {!resent && !changeSuccess && (
           <button
@@ -144,7 +147,7 @@ export function EmailVerificationBanner() {
             {resending ? (
               <Loader2 className="w-3 h-3 animate-spin" />
             ) : (
-              'Resend email'
+              t('resend')
             )}
           </button>
         )}
@@ -156,18 +159,18 @@ export function EmailVerificationBanner() {
           }}
           className="shrink-0 text-xs font-medium text-amber-800 underline underline-offset-2 hover:text-amber-900 dark:text-amber-300 dark:hover:text-amber-200"
         >
-          Change email
+          {t('change')}
         </button>
       </div>
 
       {showChangeEmail && (
         <form onSubmit={handleChangeEmail} className="mt-3 grid gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 sm:grid-cols-2">
           <p className="text-xs text-amber-900 dark:text-amber-100 sm:col-span-2">
-            This changes the email we use for account and billing messages. Your current login email may stay the same for now.
+            {t('changeExplanation')}
           </p>
           <div className="space-y-1">
             <label htmlFor="account-contact-email" className="block text-xs font-medium">
-              New email
+              {t('newEmail')}
             </label>
             <input
               id="account-contact-email"
@@ -179,7 +182,7 @@ export function EmailVerificationBanner() {
           </div>
           <div className="space-y-1">
             <label htmlFor="account-contact-email-confirm" className="block text-xs font-medium">
-              Confirm new email
+              {t('confirmNewEmail')}
             </label>
             <input
               id="account-contact-email-confirm"
@@ -195,14 +198,14 @@ export function EmailVerificationBanner() {
               disabled={changingEmail}
               className="rounded-md bg-amber-500 px-3 py-1.5 text-xs font-medium text-slate-950 hover:bg-amber-400 disabled:opacity-50"
             >
-              {changingEmail ? 'Saving...' : 'Save email'}
+              {changingEmail ? t('saving') : t('save')}
             </button>
             <button
               type="button"
               onClick={() => setShowChangeEmail(false)}
               className="text-xs font-medium text-amber-800 underline underline-offset-2 hover:text-amber-900 dark:text-amber-300 dark:hover:text-amber-200"
             >
-              Cancel
+              {t('cancel')}
             </button>
           </div>
         </form>

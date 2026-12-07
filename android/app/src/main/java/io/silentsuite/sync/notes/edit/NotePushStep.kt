@@ -287,7 +287,7 @@ internal class NotePushStep(
                     // A copy still waiting on its original, or on the write that clears its link, a file
                     // that cannot be read, and text confirmed for a discard that has not finished: the run
                     // does not record success over any of them.
-                    Refusal.LINKED_COPY, Refusal.UNREADABLE, Refusal.DISCARD_CONFIRMED -> noteFailure(FailureKind.LOCAL)
+                    Refusal.LINKED_COPY, Refusal.UNREADABLE, Refusal.DISCARD_CONFIRMED, Refusal.WRITER_UNAVAILABLE -> noteFailure(FailureKind.LOCAL)
                     Refusal.NOTHING -> Unit
                 }
                 settled += uid

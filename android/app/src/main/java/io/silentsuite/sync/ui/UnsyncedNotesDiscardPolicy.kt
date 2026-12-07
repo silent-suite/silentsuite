@@ -20,6 +20,8 @@ internal object UnsyncedNotesDiscardPolicy {
 
     /** What the screen does after a confirmation, and what it says. */
     sealed class Result {
+        object WebOwned : Result()
+
         /** The store's folder is gone. */
         object Done : Result()
 
@@ -153,6 +155,7 @@ internal object UnsyncedNotesDiscardPolicy {
      */
     @StringRes
     fun message(result: Result): Int? = when (result) {
+        Result.WebOwned -> R.string.notes_uses_web_editor
         Result.Done -> R.string.notes_discard_done
         Result.NothingDeleted -> R.string.notes_discard_nothing_deleted
         is Result.NotFinished -> R.string.notes_discard_not_finished

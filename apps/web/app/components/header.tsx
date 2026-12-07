@@ -31,6 +31,7 @@ export function Header() {
   const pathname = usePathname()
   const t = useTranslations('Navigation')
   const android = useTranslations('AndroidSettings')
+  const chrome = useTranslations('SharedChrome')
   const { user, logout } = useAuthStore()
   const [menuOpen, setMenuOpen] = useState(false)
   // Changes only on this device that a sign-out would delete, counted for this account.
@@ -126,7 +127,7 @@ export function Header() {
         <SyncIndicator />
         <div className="hidden sm:flex items-center gap-1 rounded-full bg-success-500/10 px-2 py-1">
           <Lock className="h-3 w-3 text-success-500" />
-          <span className="text-[10px] font-medium text-success-500">E2E Encrypted</span>
+          <span className="text-[10px] font-medium text-success-500">{chrome('e2eEncrypted')}</span>
         </div>
         <ThemeToggle />
 
@@ -135,7 +136,7 @@ export function Header() {
           <button
             onClick={() => setMenuOpen(!menuOpen)}
             className="flex items-center gap-1 rounded-md px-2 py-1.5 min-h-[44px] md:min-h-0 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 transition-colors"
-            aria-label="User menu"
+            aria-label={chrome('userMenu')}
             aria-haspopup="true"
             aria-expanded={menuOpen}
           >
@@ -149,7 +150,7 @@ export function Header() {
             <div
               className="absolute right-0 top-full z-[100] mt-1 w-48 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] py-1 shadow-lg"
               role="menu"
-              aria-label="User menu"
+              aria-label={chrome('userMenu')}
               onKeyDown={handleMenuKeyDown}
             >
               <div className="border-b border-[rgb(var(--border))] px-3 py-2">
@@ -166,7 +167,7 @@ export function Header() {
                 className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none transition-colors"
               >
                 <Settings className="h-4 w-4" />
-                Account settings
+                {chrome('accountSettings')}
               </DesktopBrowserLink>}
               <button
                 ref={(el) => { menuItemsRef.current[1] = el }}
@@ -179,7 +180,7 @@ export function Header() {
                 className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none transition-colors"
               >
                 <LogOut className="h-4 w-4" />
-                {isAndroidBundle ? android('signOut') : 'Log out'}
+                {isAndroidBundle ? android('signOut') : chrome('logOut')}
               </button>
             </div>
           )}

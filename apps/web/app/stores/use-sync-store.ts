@@ -13,7 +13,7 @@ import { requestNoteContactLinkRefresh } from '@/app/lib/note-contact-links/trig
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { allowsAndroidQueueReplay, isAndroidBundle } from '@/app/lib/android-bundle'
-import { androidDomainVisible, runAndroidDomainWrite } from '@/app/lib/android-presentation'
+import { androidDomainVisible, captureAndroidNotesAccess, runAndroidDomainWrite } from '@/app/lib/android-presentation'
 
 async function captureQueueGuard(): Promise<OfflineQueueAccountGuard> {
   const accountEpoch = getAccountEpoch()
@@ -202,15 +202,18 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
 
     logger.log(`[sync-store] Replaying ${count} queued offline mutations...`)
 
-    const executeMutation = (entry: QueueEntry, checkpoint: ReplayCheckpoint): Promise<ConfirmedRemoteMutation | null> =>
-      runAndroidDomainWrite<ConfirmedRemoteMutation | null>(entry.collectionType, null, async () => {
+    const executeMutation = (entry: QueueEntry, checkpoint: ReplayCheckpoint): Promise<ConfirmedRemoteMutation | null> => {
+      const notesAccess = captureAndroidNotesAccess(entry.collectionType, guard.accountFingerprint)
+      return runAndroidDomainWrite<ConfirmedRemoteMutation | null>(entry.collectionType, null, async () => {
         const { useEtebaseStore } = await import('@/app/stores/use-etebase-store')
         assertCurrentAccountEpoch(guard.accountEpoch)
+        if (!notesAccess()) return null
         const etebase = useEtebaseStore.getState()
         if (!etebase.account || etebase.accountFingerprint !== guard.accountFingerprint
           || (desktopAuth && !desktopAuth.getState().canWrite())) throw new AccountBoundaryChangedError()
         return etebase.replayQueuedMutation(entry, guard, checkpoint)
       })
+    }
 
     const results = await replay(executeMutation, guard)
     assertCurrentAccountEpoch(guard.accountEpoch)
@@ -328,6 +331,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       const { usePreferencesSyncStore } = await import('@/app/stores/use-preferences-sync-store')
       let partialDomainCount = 0
       if (!engine?.appliesSnapshots) {
+        const notesAccess = captureAndroidNotesAccess('notes', accountFingerprint)
         // Then refresh every collection of each type from the server
         const [taskItems, contactItems, eventItems, noteItems] = await Promise.all([
           androidDomainVisible('tasks') ? reconciledEtebase.refreshCollection('tasks') : Promise.resolve([]),
@@ -385,7 +389,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
         }
 
         const notes = noteItems.map((item) => ({ ...core.noteFromEtebaseItem(item.uid, item.content, item.meta, item.collectionUid), revision: item.revision }))
-        if (androidDomainVisible('notes') && domainLoadState.notes === 'loaded') {
+        if (notesAccess() && domainLoadState.notes === 'loaded') {
           assertCurrentAccountEpoch(accountEpoch)
           useNoteStore.getState().syncFromRemote(notes)
         } else if (androidDomainVisible('notes')) {
