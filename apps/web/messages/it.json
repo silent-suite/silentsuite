@@ -674,6 +674,7 @@
     "addEventsTo": "Aggiungi eventi a",
     "noCalendar": "Nessun calendario disponibile",
     "showScheduled": "Mostra le attività con l'etichetta «{label}»",
+    "showScheduledTasks": "Mostra le attività pianificate",
     "armedHint": "Fai clic su una fascia oraria per pianificare l'attività. Premi Esc per annullare.",
     "cancelPlacing": "Annulla la pianificazione di {title}",
     "placeTask": "Pianifica {title}",
@@ -682,6 +683,12 @@
     "cancel": "Annulla",
     "untitled": "Senza titolo",
     "empty": "Nessuna attività aperta da pianificare.",
+    "due": {
+      "today": "Scadenza oggi",
+      "tomorrow": "Scadenza domani",
+      "yesterday": "Scadenza ieri",
+      "on": "Scadenza {date}"
+    },
     "blocked": {
       "notOpen": "Si possono pianificare solo le attività aperte.",
       "recurring": "Le attività ricorrenti non si possono ancora pianificare.",
@@ -694,14 +701,21 @@
       "noCalendar": "Scegli un calendario a cui puoi aggiungere eventi.",
       "maybeNotSaved": "L'evento potrebbe non essere stato salvato. Controlla il calendario prima di riprovare. L'attività non è stata modificata.",
       "notAdded": "Impossibile aggiungere l'evento. L'attività non è stata modificata.",
-      "addedOffline": "«{title}» è stato aggiunto al calendario. L'evento verrà sincronizzato quando tornerai online; l'attività è rimasta invariata.",
+      "addedOffline": "In coda per la sincronizzazione; l'attività è rimasta invariata.",
       "accountChanged": "L'account è cambiato; l'attività non è stata modificata.",
-      "addedTaskEdited": "«{title}» è stato aggiunto al calendario. L'attività è rimasta invariata perché nel frattempo è stata modificata.",
+      "addedTaskEdited": "L'attività è rimasta invariata perché nel frattempo è stata modificata.",
       "addedTaskNotUpdated": "«{title}» è stato aggiunto al calendario, ma non è stato possibile aggiornare l'attività.",
-      "added": "«{title}» è stato aggiunto al calendario.",
-      "labelled": "L'attività ha l'etichetta «{label}».",
-      "completed": "L'attività è contrassegnata come completata.",
-      "deleted": "L'attività è stata eliminata.",
+      "added": "Evento aggiunto a «{calendar}»: {slot}.",
+      "addedNoCalendarName": "Evento aggiunto al calendario: {slot}.",
+      "stillOpen": "Attività ancora aperta.",
+      "stillOpenDue": {
+        "today": "Attività ancora aperta, scadenza oggi.",
+        "tomorrow": "Attività ancora aperta, scadenza domani.",
+        "yesterday": "Attività ancora aperta, scadenza ieri.",
+        "on": "Attività ancora aperta, scadenza {date}."
+      },
+      "completed": "Attività contrassegnata come completata.",
+      "deleted": "Attività eliminata.",
       "taskChangeQueued": "La modifica dell'attività verrà sincronizzata quando tornerai online."
     }
   },

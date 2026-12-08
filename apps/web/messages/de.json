@@ -674,6 +674,7 @@
     "addEventsTo": "Termine hinzufügen zu",
     "noCalendar": "Kein Kalender verfügbar",
     "showScheduled": "Aufgaben mit dem Label „{label}“ anzeigen",
+    "showScheduledTasks": "Eingeplante Aufgaben anzeigen",
     "armedHint": "Klicke auf ein Zeitfenster, um die Aufgabe einzuplanen. Drücke Esc zum Abbrechen.",
     "cancelPlacing": "Einplanen von {title} abbrechen",
     "placeTask": "{title} einplanen",
@@ -682,6 +683,12 @@
     "cancel": "Abbrechen",
     "untitled": "Ohne Titel",
     "empty": "Keine offenen Aufgaben zum Einplanen.",
+    "due": {
+      "today": "Heute fällig",
+      "tomorrow": "Morgen fällig",
+      "yesterday": "Gestern fällig",
+      "on": "Fällig am {date}"
+    },
     "blocked": {
       "notOpen": "Nur offene Aufgaben können eingeplant werden.",
       "recurring": "Wiederkehrende Aufgaben können noch nicht eingeplant werden.",
@@ -694,14 +701,21 @@
       "noCalendar": "Wähle einen Kalender, zu dem du Termine hinzufügen kannst.",
       "maybeNotSaved": "Der Termin wurde möglicherweise nicht gespeichert. Prüfe den Kalender, bevor du es erneut versuchst. Die Aufgabe wurde nicht geändert.",
       "notAdded": "Der Termin konnte nicht hinzugefügt werden. Die Aufgabe wurde nicht geändert.",
-      "addedOffline": "„{title}“ wurde zum Kalender hinzugefügt. Der Termin wird synchronisiert, sobald du wieder online bist; die Aufgabe blieb unverändert.",
+      "addedOffline": "Zum Synchronisieren vorgemerkt; die Aufgabe blieb unverändert.",
       "accountChanged": "Das Konto wurde gewechselt; die Aufgabe wurde nicht geändert.",
-      "addedTaskEdited": "„{title}“ wurde zum Kalender hinzugefügt. Die Aufgabe wurde nicht geändert, weil sie inzwischen bearbeitet wurde.",
+      "addedTaskEdited": "Die Aufgabe wurde nicht geändert, weil sie inzwischen bearbeitet wurde.",
       "addedTaskNotUpdated": "„{title}“ wurde zum Kalender hinzugefügt, aber die Aufgabe konnte nicht aktualisiert werden.",
-      "added": "„{title}“ wurde zum Kalender hinzugefügt.",
-      "labelled": "Die Aufgabe hat das Label „{label}“.",
-      "completed": "Die Aufgabe ist als erledigt markiert.",
-      "deleted": "Die Aufgabe wurde gelöscht.",
+      "added": "Termin am {slot} zu „{calendar}“ hinzugefügt.",
+      "addedNoCalendarName": "Termin am {slot} zum Kalender hinzugefügt.",
+      "stillOpen": "Aufgabe bleibt offen.",
+      "stillOpenDue": {
+        "today": "Aufgabe bleibt offen, heute fällig.",
+        "tomorrow": "Aufgabe bleibt offen, morgen fällig.",
+        "yesterday": "Aufgabe bleibt offen, gestern fällig.",
+        "on": "Aufgabe bleibt offen, fällig am {date}."
+      },
+      "completed": "Aufgabe als erledigt markiert.",
+      "deleted": "Aufgabe gelöscht.",
       "taskChangeQueued": "Die Änderung der Aufgabe wird synchronisiert, sobald du wieder online bist."
     }
   },
