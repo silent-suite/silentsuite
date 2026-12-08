@@ -931,7 +931,165 @@ export async function loadNoteCopyItem(
   }
 }
 
+/**
+ * Whether a stored prepared copy (#1113 D1) loads as its own UID at its own revision, whichever
+ * notebook it was made for. Its title and text are not decrypted, and nothing is sent.
+ */
+export function isOwnNoteCopyItem(collectionUid: string, copy: SealedNoteCopy): boolean {
+  const { account, collections } = useEtebaseStore.getState()
+  if (!account) return false
+  const collection = resolveCollection(collections, 'notes', collectionUid)
+  if (!collection) return false
+  try {
+    const item = account.getCollectionManager().getItemManager(collection).cacheLoad(base64ToBytes(copy.item))
+    return item.uid === copy.uid && item.etag === copy.revision
+  } catch {
+    return false
+  }
+}
+
 type UpdateItemOptions = NonNullable<Parameters<EtebaseActions['updateItem']>[3]>
+
+/**
+ * Why a note save was refused, when known: the note moved on, or its notebook was
+ * deleted elsewhere or can no longer be read by this account (no longer shared).
+ */
+export type NoteSaveRefusal = 'changed' | 'notebook-deleted'
+
+/**
+ * Notes notebooks a fresh read found deleted on the server, or no longer readable by
+ * this account, each with the account epoch it was read in. The server still accepts
+ * item writes into a deleted notebook, which then leave the list with it, so Save as a
+ * copy never goes there.
+ */
+const deletedNotebooks = new Map<string, { accountEpoch: number; mark: number }>()
+// Orders marks against notebook listings: a listing that began before a mark does not clear it.
+let deletedNotebookMarks = 0
+
+/** Whether a fresh read in this account found the notes notebook deleted or unreadable. */
+export function isNotebookKnownDeleted(collectionUid: string): boolean {
+  const found = deletedNotebooks.get(collectionUid)
+  if (!found) return false
+  if (isCurrentAccountEpoch(found.accountEpoch)) return true
+  deletedNotebooks.delete(collectionUid)
+  return false
+}
+
+function notebookFoundDeleted(collectionUid: string, accountEpoch: number): void {
+  if (!isCurrentAccountEpoch(accountEpoch)) return
+  // Marks from an earlier account are dropped rather than kept until looked up.
+  for (const [uid, found] of deletedNotebooks) if (!isCurrentAccountEpoch(found.accountEpoch)) deletedNotebooks.delete(uid)
+  deletedNotebooks.set(collectionUid, { accountEpoch, mark: ++deletedNotebookMarks })
+}
+
+/** Where a notebook listing starts, for `notebooksListedLive`. */
+function deletedNotebookListingStart(): number {
+  return deletedNotebookMarks
+}
+
+/** Where a fresh read of a notes notebook (the sync poll's or a write's) starts, for `notebookReadLive`. */
+export function notebookReadStart(): number {
+  return deletedNotebookListingStart()
+}
+
+/**
+ * A fresh read (the sync poll's, or a save's, new note's, copy's or move's) found a notes
+ * notebook live, shared again or after a one-off 404: a mark made before that read began is
+ * dropped, so the notebook takes saves and copies again; a later one stays.
+ */
+export function notebookReadLive(collectionUid: string, readStart: number, accountEpoch: number): void {
+  notebooksListedLive([collectionUid], readStart, accountEpoch)
+}
+
+/** A notes listing that began after a notebook was marked lists it again: the mark is dropped. */
+function notebooksListedLive(collectionUids: Iterable<string>, listingStart: number, accountEpoch: number): void {
+  if (!isCurrentAccountEpoch(accountEpoch)) return
+  for (const uid of collectionUids) {
+    const found = deletedNotebooks.get(uid)
+    if (found && found.accountEpoch === accountEpoch && found.mark <= listingStart) deletedNotebooks.delete(uid)
+  }
+}
+
+let deletedNotebookReconcile: { accountEpoch: number; running: Promise<void>; started: boolean; again: boolean } | null = null
+
+/** The longest a reconcile waits for a running poll to end before it starts anyway. */
+const RECONCILE_AFTER_POLL_MAX_MS = 60_000
+
+/**
+ * Resolves once the sync engine is not polling. A reconcile pauses the engine, and a
+ * poll that ends while paused never settles its status or schedules the next poll.
+ */
+function afterRunningPoll(): Promise<void> {
+  const engine = useEtebaseStore.getState().syncEngine
+  if (typeof engine?.getStatus !== 'function' || typeof engine.onStatusChange !== 'function' || engine.getStatus() !== 'syncing') {
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => {
+    let unsubscribe: (() => void) | undefined
+    const done = () => {
+      clearTimeout(timer)
+      unsubscribe?.()
+      resolve()
+    }
+    const timer = setTimeout(done, RECONCILE_AFTER_POLL_MAX_MS)
+    unsubscribe = engine.onStatusChange((status: string) => {
+      if (status !== 'syncing') done()
+    })
+  })
+}
+
+/**
+ * A fresh read (the sync poll's, a save's, a copy's or a move's) found a notes notebook
+ * deleted, or a save's or a copy's found it no longer readable by this account: it is
+ * recorded as such, and once no poll is running the notebooks are
+ * reconciled as Sync now does, so it leaves the list instead of taking more writes. A note
+ * in it that holds text that was not saved stays listed, read-only (#744). One reconcile
+ * runs at a time; a notebook found while one runs, whose listing may predate it, gets one
+ * more reconcile after it.
+ */
+export function notebookDeletedOnServer(collectionUid: string, accountEpoch: number): void {
+  if (!isCurrentAccountEpoch(accountEpoch)) return
+  notebookFoundDeleted(collectionUid, accountEpoch)
+  if (deletedNotebookReconcile?.accountEpoch === accountEpoch) {
+    // One still waiting for the poll lists after this; one already listing may have missed it.
+    if (deletedNotebookReconcile.started) deletedNotebookReconcile.again = true
+    return
+  }
+  reconcileDeletedNotebooks(accountEpoch)
+}
+
+function reconcileDeletedNotebooks(accountEpoch: number): void {
+  const entry: NonNullable<typeof deletedNotebookReconcile> = { accountEpoch, running: Promise.resolve(), started: false, again: false }
+  entry.running = afterRunningPoll()
+    .then(() => {
+      if (!isCurrentAccountEpoch(accountEpoch)) return undefined
+      entry.started = true
+      return useEtebaseStore.getState().reconcileCollections('notes')
+    })
+    // reconcileCollections logs its own failure; the next poll reports the notebook again.
+    .catch(() => undefined)
+    .finally(() => {
+      if (deletedNotebookReconcile !== entry) return
+      deletedNotebookReconcile = null
+      if (entry.again && isCurrentAccountEpoch(accountEpoch)) reconcileDeletedNotebooks(accountEpoch)
+    })
+  deletedNotebookReconcile = entry
+}
+
+/**
+ * Test reset: waits for a reconcile a found-deleted notebook started, so it cannot land in the
+ * next case, then forgets every notebook found deleted.
+ */
+export async function _resetDeletedNotebooksForTests(): Promise<void> {
+  await _settleDeletedNotebookReconcileForTests()
+  deletedNotebooks.clear()
+}
+
+/** Test only: waits for the reconcile a found-deleted notebook started, and any it chained. */
+export async function _settleDeletedNotebookReconcileForTests(): Promise<void> {
+  // A reconcile may start one more after it; each needs a new report, so this ends.
+  while (deletedNotebookReconcile) await deletedNotebookReconcile.running
+}
 
 /**
  * A sealed-intent note save (#744 §7). It dispatches only at the captured
@@ -952,7 +1110,7 @@ async function updateNoteAtCapturedBase(
   const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
   if (!offlineQueueGuard) return false
   // 'changed' only with proof that the note moved on from the base (#1113 D1).
-  const refuse = (reason?: 'changed'): false => {
+  const refuse = (reason?: NoteSaveRefusal): false => {
     if (isCurrentAccountEpoch(accountEpoch)) options.onRefused?.(reason)
     return false
   }
@@ -1023,8 +1181,42 @@ async function updateNoteAtCapturedBase(
   try {
     const core = await import('@silentsuite/core')
     assertGuard()
+    // The notebook is read fresh before the write, as replay does: the server accepts a write
+    // into a notebook another device deleted, and the text would then leave the list with it.
+    const readNotebook = async (): Promise<any | null> => {
+      let read: any = null
+      const readStart = notebookReadStart()
+      try {
+        read = await readNotebookFresh(core, account, collection.uid)
+      } catch (err) {
+        // A notebook this account can no longer read (no longer shared) takes no note either.
+        if (!sdkErrorNamed(err, 'NotFoundError')) throw err
+      }
+      assertGuard()
+      if (read && !read.isDeleted) {
+        notebookReadLive(collection.uid, readStart, accountEpoch)
+        return read
+      }
+      notebookDeletedOnServer(collection.uid, accountEpoch)
+      return null
+    }
+    let notebook: any = await readNotebook()
+    if (!notebook) return refuse('notebook-deleted')
+    // After a refused write: whether the notebook changed since the write read it (its rename,
+    // not the note, may have refused the write), or was deleted. It is read again either way.
+    const notebookMoved = async (): Promise<boolean | 'deleted'> => {
+      const before = notebook
+      const read = await readNotebook()
+      if (!read) return 'deleted'
+      notebook = read
+      return read.etag !== before.etag
+    }
+    // The write depends on the notebook as read, so a delete that lands first is refused (409).
+    // It goes through the notebook object already held, with the cached item or one fetched
+    // through that notebook.
     const dispatch = (source: any, etag: string) => core.updateItemIfUnchanged(account, collection, source, content, meta, {
       etagOverride: etag,
+      deps: [notebook.item],
       beforeDispatch: assertGuard,
     })
     // `replaced` is the revision the write went over; null when the server already held the text.
@@ -1048,34 +1240,47 @@ async function updateNoteAtCapturedBase(
       if (first.kind === 'saved') return await publish(first, admissionRevision)
       sawConflict = true
     }
-    // One rebind: a fresh, live copy that still equals the editing base.
+    // A rebind: a fresh, live copy that still equals the editing base.
     proving = true
-    const fresh = await core.fetchItemFresh(account, collection, itemUid)
-    assertGuard()
-    // A missing copy is not proof of anything; a live or deleted one that differs is.
-    if (!fresh) return refuse()
-    // The server already holds exactly this text (the banner's Retry replayed this note's own
-    // record, or the same edit was saved elsewhere): nothing is written, and the save is done
-    // at that revision.
-    const typedTitle = meta?.name
-    if (typeof typedTitle === 'string' && await noteMatchesBase(core, fresh, itemUid, { title: typedTitle, content, revision: null }, assertGuard)) {
-      const heldRevision = core.savedRevisionOf(fresh)
-      if (heldRevision) return await publish({ item: fresh, etag: heldRevision }, null)
+    // A refused write may have depended on a notebook deleted since it was read.
+    if (sawConflict && await notebookMoved() === 'deleted') return refuse('notebook-deleted')
+    // A write refused while its notebook changed gets one more rebind; a write refused while
+    // the notebook stayed as read was refused for the note alone.
+    for (let rebinds = 1; ; rebinds++) {
+      const fresh = await core.fetchItemFresh(account, collection, itemUid)
+      assertGuard()
+      // A missing copy is not proof of anything; a live or deleted one that differs is.
+      if (!fresh) return refuse()
+      // The server already holds exactly this text (the banner's Retry replayed this note's own
+      // record, or the same edit was saved elsewhere): nothing is written, and the save is done
+      // at that revision.
+      const typedTitle = meta?.name
+      if (typeof typedTitle === 'string' && await noteMatchesBase(core, fresh, itemUid, { title: typedTitle, content, revision: null }, assertGuard)) {
+        const heldRevision = core.savedRevisionOf(fresh)
+        if (heldRevision) return await publish({ item: fresh, etag: heldRevision }, null)
+      }
+      // A digest-only base cannot be compared, so a mismatch proves nothing about it.
+      if (!await noteMatchesBase(core, fresh, itemUid, base, assertGuard)) return base.digestOnly !== undefined ? refuse() : refuse('changed')
+      const freshRevision = core.savedRevisionOf(fresh)
+      if (!freshRevision) return refuse()
+      if (!admissionRevision) admissionRevision = freshRevision
+      const second = await dispatch(fresh, freshRevision)
+      assertGuard()
+      if (second.kind === 'saved') return await publish(second, freshRevision)
+      // A known conflict from here on: a connection lost on the read below never admits it offline.
+      sawConflict = true
+      const moved = await notebookMoved()
+      if (moved === 'deleted') return refuse('notebook-deleted')
+      if (!moved) return refuse('changed')
+      if (rebinds >= 2) return refuse()
     }
-    // A digest-only base cannot be compared, so a mismatch proves nothing about it.
-    if (!await noteMatchesBase(core, fresh, itemUid, base, assertGuard)) return base.digestOnly !== undefined ? refuse() : refuse('changed')
-    const freshRevision = core.savedRevisionOf(fresh)
-    if (!freshRevision) return refuse()
-    if (!admissionRevision) admissionRevision = freshRevision
-    const second = await dispatch(fresh, freshRevision)
-    assertGuard()
-    if (second.kind === 'saved') return await publish(second, freshRevision)
-    return refuse('changed')
   } catch (err) {
     if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return false
     if (!isOfflineError(err)) {
       console.error('[etebase-store] Failed to update notes item', getSafeErrorDetails(err))
-      if (sawConflict || (proving && !standIn)) return refuse()
+      // An obligated save writes only after a fresh proof, so a failed read refuses it, as a
+      // failed proof does.
+      if (sawConflict || options.obligated || (proving && !standIn)) return refuse()
       if (!options.suppressErrorToast) showErrorToast(`Failed to save ${itemSaveNoun('notes')}. Please try again.`)
       return false
     }
@@ -1269,14 +1474,94 @@ export type NoteCopyUpload =
   | { kind: 'copied'; item: any; revision: string | null; title: string; content: string }
   /** The copy's UID holds a tombstone: it landed and was deleted, so a new copy needs a new UID. */
   | { kind: 'deleted' }
-  /** Sent, but not confirmed: the copy may or may not exist. */
-  | { kind: 'unconfirmed' }
-  /** The server refused the write. */
+  /** Not confirmed: the copy may or may not exist, unless `unsent` says nothing was sent. */
+  | { kind: 'unconfirmed'; unsent?: true }
+  /** The server refused the write: nothing this call sent landed. */
   | { kind: 'refused' }
   | { kind: 'no-notebook' }
+  /**
+   * A fresh read found the notebook deleted, or this account can no longer read it: nothing was
+   * sent, or the server refused what was sent (a 409 on the notebook dependency).
+   */
+  | { kind: 'notebook-deleted' }
 
 function sdkErrorNamed(err: unknown, name: string): boolean {
   return err instanceof Error && err.name === name
+}
+
+/**
+ * Reads a notebook fresh before a note is written into it. The read's deleted state and revision
+ * decide whether the write is sent, and its main item is the write's dependency; the write itself
+ * goes through the notebook object this browser already holds. A read whose uid is not the one
+ * asked sends nothing.
+ */
+async function readNotebookFresh(core: typeof import('@silentsuite/core'), account: any, notebookUid: string): Promise<any> {
+  const read = await core.getCollection(account, notebookUid)
+  if (read?.uid !== notebookUid) throw new Error('A notebook read answered for another notebook')
+  return read
+}
+
+/**
+ * New note: sends the note only into a notebook a fresh read finds live, and makes it depend on
+ * the notebook as read. The server takes a note into a notebook another device deleted, out of
+ * view, and it would leave the list with the notebook at the next Sync now or reload. A refused
+ * send wrote nothing; one refused while the notebook changed (a rename elsewhere) goes once more
+ * against the notebook as read again. Resolves null when a read found the notebook deleted or no
+ * longer readable by this account (a 404): nothing was created. Throws what a read or send threw,
+ * except that a read failing after a refused send throws the refusal, so it is never queued.
+ * A read decides whether the note is sent and gives its dependency; the note is made with
+ * `notebook`, the object already held.
+ */
+async function createNoteInLiveNotebook(
+  core: typeof import('@silentsuite/core'),
+  account: any,
+  notebook: any,
+  content: string,
+  meta: ItemMeta | undefined,
+  assertGuard: () => void,
+  accountEpoch: number,
+): Promise<any | null> {
+  const readNotebook = async (): Promise<any | null> => {
+    let read: any = null
+    const readStart = notebookReadStart()
+    try {
+      read = await readNotebookFresh(core, account, notebook.uid)
+    } catch (err) {
+      // A notebook this account can no longer read (no longer shared) takes no note either.
+      if (!sdkErrorNamed(err, 'NotFoundError')) throw err
+    }
+    assertGuard()
+    if (read && !read.isDeleted) {
+      notebookReadLive(notebook.uid, readStart, accountEpoch)
+      return read
+    }
+    notebookDeletedOnServer(notebook.uid, accountEpoch)
+    return null
+  }
+  let asRead = await readNotebook()
+  if (!asRead) return null
+  const manager = account.getCollectionManager().getItemManager(notebook)
+  const item = await core.prepareItem(manager, content, meta)
+  for (let sends = 1; ; sends++) {
+    assertGuard()
+    try {
+      // Depends on the notebook as read, so a delete that lands first is refused (409).
+      await manager.transaction([item], [asRead.item])
+      return item
+    } catch (err) {
+      if (sends >= 2 || !sdkErrorNamed(err, 'ConflictError')) throw err
+      let reread: any
+      try {
+        reread = await readNotebook()
+      } catch (readErr) {
+        if (readErr instanceof AccountBoundaryChangedError) throw readErr
+        throw err
+      }
+      if (!reread) return null
+      if (reread.etag === asRead.etag) throw err
+      asRead = reread
+    }
+  }
 }
 
 /**
@@ -1292,39 +1577,83 @@ export async function uploadNoteCopyItem(collectionUid: string, prepared: any, o
   const accountEpoch = getAccountEpoch()
   const { account, collections, accountFingerprint } = useEtebaseStore.getState()
   const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
-  if (!guard) return { kind: 'unconfirmed' }
+  if (!guard) return { kind: 'unconfirmed', unsent: true }
   const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
   const collection = resolveCollection(collections, 'notes', collectionUid)
   if (!collection) return { kind: 'no-notebook' }
   const core = await import('@silentsuite/core')
   assertGuard()
-  const itemManager = account.getCollectionManager().getItemManager(collection)
-  let committed: any
-  let fetched = false
+  // Read fresh before anything is sent: the server accepts a write into a notebook another
+  // device deleted, and the copy would then leave the list with it.
+  let notebook: any
+  const readStart = notebookReadStart()
   try {
-    const clone = prepared._clone()
-    // A clone reads as saved at its own revision; the copy goes out as a create, with no etag.
-    clone.encryptedItem.lastEtag = null
-    await itemManager.transaction([clone])
+    notebook = await readNotebookFresh(core, account, collection.uid)
     assertGuard()
-    committed = clone
   } catch (err) {
     if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
-    if (sdkErrorNamed(err, 'PermissionDeniedError')) return { kind: 'refused' }
-    if (!sdkErrorNamed(err, 'ConflictError')) {
-      logger.warn('[etebase-store] Note copy upload not confirmed', getSafeErrorDetails(err))
-      return { kind: 'unconfirmed' }
-    }
+    if (!sdkErrorNamed(err, 'NotFoundError')) return { kind: 'unconfirmed', unsent: true }
+    // This account can no longer read the notebook (no longer shared): it takes no copy either.
+    notebookDeletedOnServer(collection.uid, accountEpoch)
+    return { kind: 'notebook-deleted' }
+  }
+  if (notebook.isDeleted) {
+    notebookDeletedOnServer(collection.uid, accountEpoch)
+    return { kind: 'notebook-deleted' }
+  }
+  notebookReadLive(collection.uid, readStart, accountEpoch)
+  let committed: any
+  let fetched = false
+  // The copy is sent at most twice: again only when a notebook changed (renamed) since it was
+  // read refused it and no copy landed, as the copy's dependency on that notebook did.
+  for (let sends = 1; !committed; sends++) {
     try {
-      committed = await core.fetchItemFresh(account, collection, prepared.uid)
+      const clone = prepared._clone()
+      // A clone reads as saved at its own revision; the copy goes out as a create, with no etag.
+      clone.encryptedItem.lastEtag = null
+      // Depends on the notebook as read, so a delete that lands first is refused (409). The copy
+      // was prepared with, and goes to, the notebook object already held.
+      await account.getCollectionManager().getItemManager(collection).transaction([clone], [notebook.item])
       assertGuard()
-    } catch (fetchErr) {
-      if (fetchErr instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
-      return { kind: 'unconfirmed' }
+      committed = clone
+    } catch (err) {
+      if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+      if (sdkErrorNamed(err, 'PermissionDeniedError')) return { kind: 'refused' }
+      if (!sdkErrorNamed(err, 'ConflictError')) {
+        logger.warn('[etebase-store] Note copy upload not confirmed', getSafeErrorDetails(err))
+        return { kind: 'unconfirmed' }
+      }
+      let reread: any
+      try {
+        // The 409 may be the notebook dependency: a notebook deleted meanwhile, or one this
+        // account can no longer read (no longer shared), takes no copy.
+        try {
+          reread = await readNotebookFresh(core, account, collection.uid)
+        } catch (readErr) {
+          if (!sdkErrorNamed(readErr, 'NotFoundError')) throw readErr
+          reread = null
+        }
+        assertGuard()
+        if (!reread || reread.isDeleted) {
+          notebookDeletedOnServer(collection.uid, accountEpoch)
+          return { kind: 'notebook-deleted' }
+        }
+        committed = await core.fetchItemFresh(account, collection, prepared.uid)
+        assertGuard()
+      } catch (fetchErr) {
+        if (fetchErr instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+        return { kind: 'unconfirmed' }
+      }
+      if (committed) {
+        if (committed.isDeleted) return { kind: 'deleted' }
+        fetched = true
+      } else if (sends >= 2 || reread.etag === notebook.etag) {
+        // No copy landed, and the notebook as read did not refuse it, or refused it twice.
+        return { kind: 'unconfirmed' }
+      } else {
+        notebook = reread
+      }
     }
-    if (!committed) return { kind: 'unconfirmed' }
-    if (committed.isDeleted) return { kind: 'deleted' }
-    fetched = true
   }
   let { title, content } = own
   const revision = core.savedRevisionOf(committed)
@@ -2186,14 +2515,15 @@ async function removeItemsFromDomainStore(type: CollectionTypeKey, collectionUid
     return removed
   }
   if (type === 'notes') {
-    const { useNoteStore, hasUnsavedNoteText, getNoteObligation } = await import('@/app/stores/use-note-store')
+    const { useNoteStore, hasUnsavedNoteText, getNoteObligation, isNoteSaveClosing } = await import('@/app/stores/use-note-store')
     if (accountEpoch !== undefined) assertCurrentAccountEpoch(accountEpoch)
     let removed = 0
     useNoteStore.setState((state) => ({
       notes: state.notes.filter((note) => {
-        // Every removal keeps a note with unsaved typing, held text (#1113 D1) or an owed
-        // reconciliation, read here at the removal itself, after any earlier await (#744).
-        const owned = hasUnsavedNoteText(note.id) || Boolean(getNoteObligation(note.id))
+        // Every removal keeps a note with unsaved typing, held text (#1113 D1), a closing save
+        // still running (its refusal holds the text with this row) or an owed reconciliation,
+        // read here at the removal itself, after any earlier await (#744).
+        const owned = hasUnsavedNoteText(note.id) || isNoteSaveClosing(note.id) || Boolean(getNoteObligation(note.id))
         const shouldRemove = !owned && (itemUidSet
           ? itemUidSet.has(note.id)
           : (note.notebookId ?? 'default') === collectionUid)
@@ -2273,10 +2603,11 @@ function collectionDisplayName(type: CollectionTypeKey): string {
 
 /**
  * Why `createItem` neither created nor queued an item: the offline queue refused
- * it ('queue-refused', as it does for a note's text), or the request or the queue
- * failed another way ('failed').
+ * it ('queue-refused', as it does for a note's text), a fresh read found a note's
+ * notebook deleted or no longer readable by this account ('notebook-deleted', notes
+ * only), or the request or the queue failed another way ('failed').
  */
-export type CreateItemRefusal = 'queue-refused' | 'failed'
+export type CreateItemRefusal = 'queue-refused' | 'failed' | 'notebook-deleted'
 
 type PreparedItem = Awaited<ReturnType<typeof import('@silentsuite/core').prepareItem>>
 
@@ -2527,7 +2858,7 @@ interface EtebaseActions {
     options?: {
       /** Skip the generic "Please try again." toasts when the item was neither created nor queued. */
       suppressErrorToast?: boolean
-      /** Called once when the create request or the queue failed. Not called for a missing session or collection, an account change, or a queued create. */
+      /** Called once when the create request or the queue failed, or a note's notebook was found gone. Not called for a missing session or collection, an account change, or a queued create. */
       onRefused?: (reason: CreateItemRefusal) => void
       /** Called once when the create was queued for replay instead of created now. The call still resolves null. */
       onQueued?: () => void
@@ -2688,9 +3019,10 @@ interface EtebaseActions {
       onSaved?: (etag: string, replaced?: string | null) => void
       /**
        * Called when the save is refused because reconciliation is unproved; a note
-       * save passes 'changed' when the note proved to have moved on (#1113 D1).
+       * save passes 'changed' when the note proved to have moved on (#1113 D1), and
+       * 'notebook-deleted' when a fresh read found its notebook deleted.
        */
-      onRefused?: (reason?: 'changed') => void
+      onRefused?: (reason?: NoteSaveRefusal) => void
       /** A bundled contact favorite could not be saved because the connection was unavailable. */
       onOfflineFavoriteRefused?: () => void
       /** The note owes a reconciliation proof: write only through a proved fresh copy, never offline (#744 §7). */
@@ -3302,6 +3634,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const core = await import('@silentsuite/core')
       const previousCollections = get().collections
       const discoveryStartedAt = Date.now()
+      const listingStart = deletedNotebookListingStart()
       const discover = async () => {
         if (scope !== 'notes') return ensureCollectionsForAccount(account, core, accountEpoch)
         const notes = await core.listCollections(account, core.COLLECTION_TYPE_NOTES)
@@ -3316,6 +3649,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       })
       recordWebSyncStep(accountEpoch, 'discovery', 'recovered', discoveryStartedAt)
       assertCurrentAccountEpoch(accountEpoch)
+      // A notes notebook found deleted or unreadable that this listing shows again is live.
+      notebooksListedLive(activeCollections.notes.map((collection) => collection.uid), listingStart, accountEpoch)
       const removedCollections = new Set<string>()
       const cleanupPromises: Promise<unknown>[] = []
       let removedCollectionCount = 0
@@ -4294,9 +4629,19 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         })
         if (!await withRequestTimeout(transaction, CONTACT_CREATE_TIMEOUT_MS, new Error('Contact create timed out'))) return null
         assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+      } else if (type === 'notes') {
+        // Notes only; other types are created as before.
+        const created = await createNoteInLiveNotebook(core, account, collection, content, meta,
+          () => assertOfflineQueueAccountGuard(offlineQueueGuard, get()), accountEpoch)
+        if (!created) {
+          logger.warn(`[etebase-store] Did not create ${type}: the ${collectionDisplayName(type)} was deleted or is no longer shared`)
+          if (!options?.suppressErrorToast) showErrorToast(`No ${itemSaveNoun(type)} was created: this ${collectionDisplayName(type)} is no longer available to this account.`)
+          options?.onRefused?.('notebook-deleted')
+          return null
+        }
+        item = created
       } else {
-        item = await core.createItem(account, collection, content, meta,
-        ...(isAndroidBundle && type === 'notes' ? [() => assertOfflineQueueAccountGuard(offlineQueueGuard, get())] as const : []))
+        item = await core.createItem(account, collection, content, meta)
       }
       assertOfflineQueueAccountGuard(offlineQueueGuard, get())
       // Sync may have seen an unconfirmed contact before the retry settled.
@@ -4779,8 +5124,52 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
       const core = await import('@silentsuite/core')
       assertOfflineQueueAccountGuard(offlineQueueGuard, get())
-      const created = await core.createItem(account, targetCollection, content, meta,
-        ...(isAndroidBundle && type === 'notes' ? [() => assertOfflineQueueAccountGuard(offlineQueueGuard, get())] as const : []))
+      let created: any
+      if (type === 'notes') {
+        // The server accepts a note into a notebook another device deleted, out of view, and the
+        // move then deletes the original: the target is read fresh, and the copy depends on it.
+        const readTarget = async (): Promise<any | null> => {
+          let read: any = null
+          const readStart = notebookReadStart()
+          try {
+            read = await readNotebookFresh(core, account, targetCollection.uid)
+          } catch (err) {
+            // A target this account can no longer read (no longer shared) takes no note either.
+            if (!sdkErrorNamed(err, 'NotFoundError')) throw err
+          }
+          assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+          if (read && !read.isDeleted) {
+            notebookReadLive(targetCollection.uid, readStart, accountEpoch)
+            return read
+          }
+          notebookDeletedOnServer(targetCollection.uid, accountEpoch)
+          logger.warn(`[etebase-store] Did not move ${type}/${itemUid}: the target notebook was deleted or is no longer shared`)
+          return null
+        }
+        let target = await readTarget()
+        if (!target) return null
+        // The read decides whether the copy is sent and gives its dependency; the copy is
+        // prepared with, and sent to, the target object already held.
+        const targetManager = account.getCollectionManager().getItemManager(targetCollection)
+        created = await core.prepareItem(targetManager, content, meta)
+        // A refused send wrote nothing. When the target changed meanwhile (a rename on another
+        // device), the copy is sent once more against it as read again.
+        for (let sends = 1; ; sends++) {
+          assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+          try {
+            await targetManager.transaction([created], [target.item])
+            break
+          } catch (err) {
+            if (sends >= 2 || !sdkErrorNamed(err, 'ConflictError')) throw err
+            const reread = await readTarget()
+            if (!reread) return null
+            if (reread.etag === target.etag) throw err
+            target = reread
+          }
+        }
+      } else {
+        created = await core.createItem(account, targetCollection, content, meta)
+      }
       assertOfflineQueueAccountGuard(offlineQueueGuard, get())
       let keepSourceUntilQueuedDelete = false
 

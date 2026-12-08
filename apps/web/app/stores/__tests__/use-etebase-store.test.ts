@@ -28,6 +28,8 @@ const coreMock = vi.hoisted(() => ({
   listCollections: vi.fn(),
   createCollection: vi.fn(),
   listItems: vi.fn(),
+  getCollection: vi.fn(),
+  prepareItem: vi.fn(),
   isMarkdownNoteItem: vi.fn(() => true),
   // The real core contract: a revision only for an SDK object saved at that etag.
   savedRevisionOf: vi.fn((item: any) => {
@@ -790,21 +792,31 @@ describe('useEtebaseStore.createItem failure reporting', () => {
     return new OfflineQueueRefusedError('Offline queue refuses to persist plaintext notes create content without encrypted local persistence.')
   }
 
+  // A new note is sent as a transaction that depends on its notebook as read fresh.
+  const transaction = vi.fn(async (_items: unknown[], _deps?: unknown[]) => {})
+  const account = { id: 'acct', getCollectionManager: () => ({ getItemManager: () => ({ transaction }) }) }
+  const liveNotebook = { uid: 'notebook-1', isDeleted: false, etag: 'notebook-rev', item: { uid: 'notebook-1' } }
+
   beforeEach(() => {
     useEtebaseStore.setState({
-      account: { id: 'acct' } as any,
+      account: account as any,
       accountFingerprint: 'fingerprint',
       collections: { calendar: [], tasks: [], contacts: [], notes: [{ uid: 'notebook-1' }] as any[], preferences: [] },
     })
+    coreMock.getCollection.mockResolvedValue(liveNotebook)
+    coreMock.prepareItem.mockResolvedValue({ uid: 'new-note' })
     errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
   })
 
   afterEach(() => {
+    transaction.mockReset()
+    coreMock.getCollection.mockReset()
+    coreMock.prepareItem.mockReset()
     errorSpy.mockRestore()
   })
 
   it('without the options, a queue refusal still shows the generic offline-sync toast (other callers unchanged)', async () => {
-    coreMock.createItem.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    transaction.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     offlineQueueMock.isOfflineError.mockReturnValue(true)
     offlineQueueMock.enqueue.mockRejectedValueOnce(await queueRefusal())
 
@@ -815,7 +827,7 @@ describe('useEtebaseStore.createItem failure reporting', () => {
   })
 
   it('without the options, another failure still shows the generic toast', async () => {
-    coreMock.createItem.mockRejectedValueOnce(new Error('server said no'))
+    transaction.mockRejectedValueOnce(new Error('server said no'))
 
     await expect(useEtebaseStore.getState().createItem('notes', 'text', undefined, 'notebook-1')).resolves.toBeNull()
 
@@ -824,7 +836,7 @@ describe('useEtebaseStore.createItem failure reporting', () => {
   })
 
   it('with the options, a queue refusal shows no toast and reports queue-refused', async () => {
-    coreMock.createItem.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    transaction.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     offlineQueueMock.isOfflineError.mockReturnValue(true)
     offlineQueueMock.enqueue.mockRejectedValueOnce(await queueRefusal())
     const onRefused = vi.fn()
@@ -838,7 +850,7 @@ describe('useEtebaseStore.createItem failure reporting', () => {
   })
 
   it('with the options, a queue that fails another way reports failed', async () => {
-    coreMock.createItem.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    transaction.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     offlineQueueMock.isOfflineError.mockReturnValue(true)
     offlineQueueMock.enqueue.mockRejectedValueOnce(new Error('IndexedDB is unavailable'))
     const onRefused = vi.fn()
@@ -850,7 +862,7 @@ describe('useEtebaseStore.createItem failure reporting', () => {
   })
 
   it('with the options, a request that fails for another reason shows no toast and reports failed', async () => {
-    coreMock.createItem.mockRejectedValueOnce(new Error('server said no'))
+    transaction.mockRejectedValueOnce(new Error('server said no'))
     const onRefused = vi.fn()
 
     await expect(useEtebaseStore.getState().createItem('notes', 'text', undefined, 'notebook-1', undefined, undefined, { suppressErrorToast: true, onRefused })).resolves.toBeNull()
@@ -860,8 +872,39 @@ describe('useEtebaseStore.createItem failure reporting', () => {
     expect(onRefused).toHaveBeenCalledWith('failed')
   })
 
+  it('reads the notebook fresh and sends the note depending on it, and never through core.createItem', async () => {
+    const onRefused = vi.fn()
+
+    await expect(useEtebaseStore.getState().createItem('notes', 'text', undefined, 'notebook-1', undefined, undefined, { suppressErrorToast: true, onRefused })).resolves.toBe('new-note')
+
+    expect(coreMock.getCollection).toHaveBeenCalledWith(account, 'notebook-1')
+    expect(transaction).toHaveBeenCalledWith([{ uid: 'new-note' }], [liveNotebook.item])
+    expect(coreMock.createItem).not.toHaveBeenCalled()
+    expect(onRefused).not.toHaveBeenCalled()
+  })
+
+  it('with the options, a notebook found deleted shows no toast, sends nothing and reports notebook-deleted', async () => {
+    coreMock.getCollection.mockResolvedValue({ ...liveNotebook, isDeleted: true })
+    const onRefused = vi.fn()
+
+    await expect(useEtebaseStore.getState().createItem('notes', 'text', undefined, 'notebook-1', undefined, undefined, { suppressErrorToast: true, onRefused })).resolves.toBeNull()
+
+    expect(transaction).not.toHaveBeenCalled()
+    expect(offlineQueueMock.enqueue).not.toHaveBeenCalled()
+    expect(toastStoreMock.showErrorToast).not.toHaveBeenCalled()
+    expect(onRefused).toHaveBeenCalledExactlyOnceWith('notebook-deleted')
+  })
+
+  it('without the options, a notebook found deleted shows its own toast, not a try again', async () => {
+    coreMock.getCollection.mockResolvedValue({ ...liveNotebook, isDeleted: true })
+
+    await expect(useEtebaseStore.getState().createItem('notes', 'text', undefined, 'notebook-1')).resolves.toBeNull()
+
+    expect(toastStoreMock.showErrorToast).toHaveBeenCalledExactlyOnceWith('No note was created: this notebook is no longer available to this account.')
+  })
+
   it('with the options, a create the queue accepted is not reported as refused', async () => {
-    coreMock.createItem.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    transaction.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     offlineQueueMock.isOfflineError.mockReturnValue(true)
     const onRefused = vi.fn()
 
@@ -1250,12 +1293,16 @@ describe('useEtebaseStore.moveItem', () => {
   })
 
   it('recreates the item with the given metadata, so a moved note keeps its title', async () => {
-    const account = { id: 'account' }
+    const transaction = vi.fn(async () => {})
+    const account = { id: 'account', getCollectionManager: () => ({ getItemManager: () => ({ transaction }) }) }
     const sourceCollection = { uid: 'nb-1' }
     const targetCollection = { uid: 'nb-2' }
+    // The target notebook as read fresh before the copy is sent; the copy depends on it.
+    const freshTarget = { uid: 'nb-2', isDeleted: false, item: { uid: 'nb-2' } }
     const sourceItem = { uid: 'note-old' }
     const targetItem = { uid: 'note-new' }
-    coreMock.createItem.mockResolvedValue(targetItem)
+    coreMock.getCollection.mockResolvedValueOnce(freshTarget)
+    coreMock.prepareItem.mockResolvedValueOnce(targetItem)
     coreMock.deleteItem.mockResolvedValue(undefined)
     useEtebaseStore.setState({
       account: account as any,
@@ -1272,7 +1319,9 @@ describe('useEtebaseStore.moveItem', () => {
     const result = await useEtebaseStore.getState().moveItem('notes', 'note-old', '- milk', 'nb-2', undefined, meta)
 
     expect(result).toBe('note-new')
-    expect(coreMock.createItem).toHaveBeenCalledWith(account, targetCollection, '- milk', meta)
+    expect(coreMock.prepareItem).toHaveBeenCalledWith(expect.anything(), '- milk', meta)
+    expect(transaction).toHaveBeenCalledWith([targetItem], [freshTarget.item])
+    expect(coreMock.createItem).not.toHaveBeenCalled()
     expect(useEtebaseStore.getState().itemCollectionMap.get('note-new')).toBe('nb-2')
   })
 

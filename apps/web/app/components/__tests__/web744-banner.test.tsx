@@ -268,6 +268,27 @@ describe('#744 the pending sync banner lists kept and legacy offline changes', (
     expect(document.body.textContent).not.toMatch(/not (saved|on) (to )?the server/i)
   })
 
+  it('says held note text is kept because its notebook is gone, once the loaded notebook list no longer has it', async () => {
+    const { collection, item } = await savedNote()
+    // A save refused because the notebook was deleted elsewhere is held with this same reason.
+    expect(await insertIfNoOutstanding(
+      { type: 'sealed-update', collectionType: 'notes', collectionUid: collection.uid, itemUid: item.uid, sealed: { iv: [1], ct: [1] }, rev: 1 },
+      queueGuard(),
+    )).toBe(true)
+    const [record] = await queueRecords()
+    expect(await casStub(record.id, 1, { held: 'retry-exhausted' }, queueGuard())).toBe(true)
+    const { collections } = useEtebaseStore.getState()
+    useEtebaseStore.setState({ collections: { ...collections, notes: [] } } as any)
+    // Precondition: Notes has loaded, so a notebook it does not list is gone.
+    expect(useEtebaseStore.getState().domainLoadState.notes).toBe('loaded')
+
+    renderBanner()
+    await settle()
+
+    expect(ui().queryByText(TARGET_MISSING_TEXT)).not.toBeNull()
+    expect(ui().queryByText("The server didn't confirm this change. Kept on this device.")).toBeNull()
+  })
+
   it('#744 retries a held edit only by making it eligible, and replay holds it again without overwriting', async () => {
     const { account, collection, item, held } = await noteWithHeldEdit()
     renderBanner()
