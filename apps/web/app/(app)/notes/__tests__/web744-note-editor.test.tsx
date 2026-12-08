@@ -81,7 +81,7 @@ import NotesPage from '../page'
 import { _resetForTests as resetOfflineQueue, getAll, insertIfNoOutstanding, replay } from '@/app/lib/offline-queue'
 import { _resetForTests as resetDataCache } from '@/app/lib/data-cache'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
-import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { _resetDeletedNotebooksForTests, useEtebaseStore } from '@/app/stores/use-etebase-store'
 import {
   getMountedNoteEditor,
   getNoteObligation,
@@ -235,6 +235,8 @@ describe('#744 the rendered note editor saves only through its captured base', (
     while (mounted.length > 0) mounted.pop()!.unmount()
     // Unmount flushes finish against this case's reference server, never the real transport.
     await settle()
+    // A notebook list reconcile a case started ends before the next case resets the stores under it.
+    await _resetDeletedNotebooksForTests()
     EtebaseRequest.default = originalRequest
     useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
     useNoteStore.setState({ notes: [] })
@@ -297,14 +299,14 @@ describe('#744 the rendered note editor saves only through its captured base', (
   const isTransaction = (method: string, path: string) => method === 'post' && path.endsWith('item/transaction')
 
   /** A second writable notebook, known to the server and to this context. */
-  async function addNotebook(account: any) {
-    const target = await account.getCollectionManager().create('etebase.md.note', { name: 'Target 849', mtime: 1 }, '')
+  async function addNotebook(account: any, name = 'Target 849') {
+    const target = await account.getCollectionManager().create('etebase.md.note', { name, mtime: 1 }, '')
     target.encryptedCollection.__markSaved()
     server.seed(target, [])
     act(() => {
       const { collections } = useEtebaseStore.getState()
       useEtebaseStore.setState({ collections: { ...collections, notes: [...collections.notes, target] } } as any)
-      useNotebookStore.setState((state: any) => ({ lists: [...state.lists, { id: target.uid, name: 'Target 849', color: '#fff', visible: true, accessLevel: 2 }] }))
+      useNotebookStore.setState((state: any) => ({ lists: [...state.lists, { id: target.uid, name, color: '#fff', visible: true, accessLevel: 2 }] }))
     })
     return target
   }
@@ -777,6 +779,107 @@ describe('#744 the rendered note editor saves only through its captured base', (
     expect(await serverTitle(account, collection, item.uid)).toBe(BASE_TITLE)
   })
 
+  /** Another device deletes the notebook: the server now holds its tombstone. */
+  async function deleteNotebookElsewhere(account: any, collection: any) {
+    const gone = await account.getCollectionManager().fetch(collection.uid)
+    gone.delete()
+    server.replaceCollection(gone)
+  }
+
+  const copyTargetPicker = () => ui().getByRole('combobox', { name: 'Notebook for the copy' }) as HTMLSelectElement
+
+  it('says why typing into a notebook deleted elsewhere was not saved, and copies it into a notebook the user picks', async () => {
+    const { account, collection, item } = await openSavedNote()
+    const target = await addNotebook(account)
+    await deleteNotebookElsewhere(account, collection)
+    fireEvent.change(titleBox(), { target: { value: DRAFT_TITLE } })
+    hideTab()
+    await settle()
+
+    expect(saveStatus()).toHaveTextContent('Not saved')
+    expect(ui().getByTestId('note-notice')).toHaveTextContent("This note's notebook is no longer available to this account, so your text was not saved.")
+    expect(await serverTitle(account, collection, item.uid)).toBe(BASE_TITLE)
+    // The save that found it deleted takes it off the list; the typing stays, read-only.
+    await vi.waitFor(() => expect(useNotebookStore.getState().lists.map((list) => list.id)).toEqual([target.uid]))
+    await settle()
+    expect([titleBox().value, titleBox().readOnly]).toEqual([DRAFT_TITLE, true])
+    // Nothing is copied until the user picks the notebook, which may be shared with others.
+    expect(Array.from(copyTargetPicker().options).map((option) => [option.value, option.text])).toEqual([['', 'Choose a notebook'], [target.uid, 'Target 849']])
+    const copyButton = ui().getByRole('button', { name: 'Save as a copy' })
+    expect(copyButton).toBeDisabled()
+    expect(ui().queryByRole('button', { name: 'Show newer version' })).toBeNull()
+
+    fireEvent.change(copyTargetPicker(), { target: { value: target.uid } })
+    expect(copyButton).not.toBeDisabled()
+    fireEvent.click(copyButton)
+    await settle()
+
+    expect(movedCopy(target)?.title).toBe(`${DRAFT_TITLE} (conflicted copy)`)
+    expect(titleBox().value).toBe(`${DRAFT_TITLE} (conflicted copy)`)
+    expect(await serverTitle(account, collection, item.uid)).toBe(BASE_TITLE)
+  })
+
+  it('says where an earlier copy may already be when another notebook is picked for the text, and sends nothing there', async () => {
+    const { account, collection } = await openSavedNote()
+    const first = await addNotebook(account, 'First pick')
+    const second = await addNotebook(account, 'Second pick')
+    await deleteNotebookElsewhere(account, collection)
+    fireEvent.change(titleBox(), { target: { value: DRAFT_TITLE } })
+    hideTab()
+    await settle()
+    await vi.waitFor(() => expect(useNotebookStore.getState().lists.map((list) => list.id)).toEqual([first.uid, second.uid]))
+    await settle()
+    // The copy lands in the notebook picked first, but its response is lost.
+    let lose = true
+    EtebaseRequest.default = async (url: string, options: any) => {
+      const response = await server.handle(url, options)
+      const path = new URL(url).pathname.split('/').filter(Boolean).join('/')
+      if (lose && isTransaction(String(options?.method ?? 'get').toLowerCase(), path)) {
+        lose = false
+        throw new TypeError('Network request failed')
+      }
+      return response
+    }
+    const titlesIn = async (notebook: any): Promise<string[]> => (await account.getCollectionManager().getItemManager(notebook).list()).data
+      .filter((candidate: any) => !candidate.isDeleted)
+      .map((candidate: any) => candidate.getMeta().name)
+    fireEvent.change(copyTargetPicker(), { target: { value: first.uid } })
+    fireEvent.click(ui().getByRole('button', { name: 'Save as a copy' }))
+    await settle()
+    expect(await titlesIn(first)).toEqual([`${DRAFT_TITLE} (conflicted copy)`])
+    const sent = server.transactions.length
+
+    fireEvent.change(copyTargetPicker(), { target: { value: second.uid } })
+    fireEvent.click(ui().getByRole('button', { name: 'Save as a copy' }))
+    await settle()
+
+    const notice = ui().getByTestId('note-notice')
+    expect(notice).toHaveTextContent('Not copied: an earlier copy of this text may already be in First pick.')
+    // The decrypted name, in the message and in the menu, stays out of browser page translation.
+    const named = within(notice).getAllByText('First pick')
+    expect(named.map((element) => [element.tagName, element.getAttribute('translate')])).toEqual([['SPAN', 'no'], ['OPTION', 'no']])
+    expect(server.transactions).toHaveLength(sent)
+    expect(await titlesIn(second)).toEqual([])
+    expect(titleBox().value).toBe(DRAFT_TITLE)
+  })
+
+  it('offers no copy when no other notebook can take the text of a note whose notebook was deleted elsewhere', async () => {
+    const { account, collection } = await openSavedNote()
+    await deleteNotebookElsewhere(account, collection)
+    fireEvent.change(titleBox(), { target: { value: DRAFT_TITLE } })
+    hideTab()
+    await settle()
+    // The last notebook leaves; the notebook list then shows only its placeholder, which takes no writes.
+    await vi.waitFor(() => expect(useEtebaseStore.getState().collections.notes).toHaveLength(0))
+    await settle()
+
+    expect([titleBox().value, titleBox().readOnly]).toEqual([DRAFT_TITLE, true])
+    // The notice says how to get a notebook for the copy, not to choose from an empty menu.
+    expect(ui().getByTestId('note-notice')).toHaveTextContent('To save it as a copy, add a notebook or show a hidden one, then choose it below.')
+    expect(Array.from(copyTargetPicker().options).map((option) => option.value)).toEqual([''])
+    expect(ui().getByRole('button', { name: 'Save as a copy' })).toBeDisabled()
+  })
+
   it('#744 keeps typing that began while a delete of the open note was in flight', async () => {
     await openSavedNote()
     const deleting = server.holdNext(isTransaction)
@@ -809,7 +912,8 @@ describe('#744 the rendered note editor saves only through its captured base', (
     const moved = movedCopy(target)
     expect([notebookPicker().value, titleBox().readOnly, bodyBox().readOnly, saveStatus().textContent]).toEqual([target.uid, false, false, ''])
     expect(ui().getAllByRole('button', { name: new RegExp(BASE_TITLE) })).toHaveLength(1)
-    expect(server.transactions.length - before).toBe(1)
+    // The copy, which depends on the target notebook as read, and the source delete: no save.
+    expect(server.transactions.length - before).toBe(2)
     expect(await serverText(account, target, moved!.id)).toBe(BASE_BODY)
   })
 
@@ -1028,6 +1132,79 @@ describe('#744 the rendered note editor saves only through its captured base', (
       expect(response.data.filter((candidate: any) => candidate.getMeta().name === `${DRAFT_TITLE} (conflicted copy)`)).toHaveLength(1)
       expect(await serverText(account, collection, item.uid)).toBe(PEER_BODY)
       expect(await getAll(queueGuard())).toEqual([])
+    })
+
+    it('after a reload, asks again before newer text goes onto an earlier copy in another notebook', async () => {
+      const { account, collection, item } = await seedSavedNote()
+      const first = await addNotebook(account, 'First pick')
+      renderNotesPage()
+      fireEvent.click(baseRow())
+      await settle()
+      // The note's own notebook reads as unreadable (a 404, as a lost share would) until the
+      // reload; the copy lands in the notebook the user picks, but its response is lost.
+      const ownRead = new RegExp(`^api/v1/collection/${collection.uid}$`)
+      let missing = true
+      let lose = false
+      EtebaseRequest.default = async (url: string, options: any) => {
+        const [method, path] = requestOf(url, options)
+        if (missing && method === 'get' && ownRead.test(path)) return respond(404, { detail: 'Not found.' })
+        const response = await server.handle(url, options)
+        if (lose && isTransaction(method, path)) {
+          lose = false
+          throw new TypeError('Network request failed')
+        }
+        return response
+      }
+      fireEvent.change(titleBox(), { target: { value: DRAFT_TITLE } })
+      hideTab()
+      await settle()
+      expect(saveStatus()).toHaveTextContent('Not saved')
+      lose = true
+      fireEvent.change(copyTargetPicker(), { target: { value: first.uid } })
+      fireEvent.click(ui().getByRole('button', { name: 'Save as a copy' }))
+      await settle()
+      expect(ui().getByTestId('note-notice')).toHaveTextContent('Not copied: the server did not confirm the copy.')
+
+      // A reload: the page closes (a real reload runs no closing save, so the notebook stays
+      // unreadable until then), and opens again with the note's own notebook listed and live.
+      while (mounted.length > 0) mounted.pop()!.unmount()
+      await settle()
+      missing = false
+      await _resetDeletedNotebooksForTests()
+      act(() => {
+        const { collections } = useEtebaseStore.getState()
+        useEtebaseStore.setState({ collections: { ...collections, notes: [collection, first] } } as any)
+        useNotebookStore.setState({
+          lists: [{ id: collection.uid, name: 'Notebook 744', color: '#fff', visible: true, accessLevel: 2 }, { id: first.uid, name: 'First pick', color: '#fff', visible: true, accessLevel: 2 }],
+        } as any)
+      })
+      resetNoteLifecycle()
+      renderNotesPage()
+      await settle()
+      expect(await serverTitle(account, collection, item.uid)).toBe(BASE_TITLE)
+      fireEvent.click(baseRow())
+      await settle()
+      expect([titleBox().value, saveStatus().textContent]).toEqual([DRAFT_TITLE, 'Not saved'])
+      // The note's own notebook takes a copy, so no notebook is asked for yet.
+      expect(ui().queryByRole('combobox', { name: 'Notebook for the copy' })).toBeNull()
+      const sent = server.transactions.length
+
+      fireEvent.click(ui().getByRole('button', { name: 'Save as a copy' }))
+      await settle()
+
+      // Nothing goes onto the earlier copy until the user picks its notebook again.
+      expect(ui().getByTestId('note-notice')).toHaveTextContent('Not copied: an earlier copy of this text may already be in First pick.')
+      expect(server.transactions).toHaveLength(sent)
+      expect(copyTargetPicker().value).toBe('')
+      expect(ui().getByRole('button', { name: 'Save as a copy' })).toBeDisabled()
+
+      fireEvent.change(copyTargetPicker(), { target: { value: first.uid } })
+      fireEvent.click(ui().getByRole('button', { name: 'Save as a copy' }))
+      await settle()
+
+      expect(titleBox().value).toBe(`${DRAFT_TITLE} (conflicted copy)`)
+      expect(movedCopy(first)?.title).toBe(`${DRAFT_TITLE} (conflicted copy)`)
+      expect(await serverText(account, collection, item.uid)).toBe(BASE_BODY)
     })
 
     it('reopens text whose save failed with an error after a reload, and saves it', async () => {
