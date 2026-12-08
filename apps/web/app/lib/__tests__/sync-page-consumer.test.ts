@@ -3,6 +3,8 @@ import * as core from '@silentsuite/core'
 import { createWebPageConsumer } from '../sync-page-consumer'
 import { useEtebaseStore } from '../../stores/use-etebase-store'
 import { useContactStore } from '../../stores/use-contact-store'
+import { useNoteStore } from '../../stores/use-note-store'
+import { useSyncStore } from '../../stores/use-sync-store'
 import { getAccountEpoch } from '../account-epoch'
 
 afterEach(() => vi.useRealTimers())
@@ -74,6 +76,70 @@ describe('contact page application', () => {
     expect(useContactStore.getState().contacts.map(c => c.id)).toEqual(['gone'])
     await begin()(batch as never, true, () => true)
     expect(useContactStore.getState().contacts.map(c => c.id)).toEqual(['good'])
+  })
+})
+
+describe('note page application', () => {
+  function note(uid: string, name: string, unreadable?: 'meta' | 'body') {
+    return {
+      uid, isDeleted: false, etag: name, encryptedItem: { lastEtag: name },
+      getMeta: unreadable === 'meta' ? () => { throw new Error('metadata does not decode') } : () => ({ name, mtime: 1700000000000 }),
+      getContent: unreadable === 'body' ? vi.fn(async () => { throw new Error('body does not decode') }) : vi.fn(async () => name),
+    }
+  }
+
+  function notebooks() {
+    const account = {}
+    useEtebaseStore.setState(s => ({
+      account, collections: { ...s.collections, notes: [{ uid: 'a' }, { uid: 'b' }] },
+      domainLoadState: { ...s.domainLoadState, notes: 'loaded' },
+      itemCache: new Map(), itemTypeMap: new Map(), itemCollectionMap: new Map(),
+    }) as never)
+    useNoteStore.setState({ notes: [] })
+    useSyncStore.getState().setPartialLoad(false, 0)
+    const consumer = createWebPageConsumer(core, account, getAccountEpoch())
+    const run = async (items: unknown[], snapshot: boolean) => {
+      const page = await consumer.begin('etebase.md.note', 'a')!(items as never, snapshot, () => true)
+      if (page) { page.check(); page.publish() }
+    }
+    return { consumer, run }
+  }
+
+  const shownIds = () => useNoteStore.getState().notes.map((shown) => shown.id)
+
+  it('leaves out a changed note whose metadata does not decode, as a full listing does, and Notes stays loaded', async () => {
+    const { run } = notebooks()
+    await run([note('good', 'Good'), note('other', 'Other')], true)
+    expect(shownIds()).toEqual(['good', 'other'])
+
+    // Another device saved a revision of it that this browser cannot decode.
+    await run([note('other', 'Other', 'meta')], false)
+
+    expect(shownIds()).toEqual(['good'])
+    expect(useEtebaseStore.getState().itemCache.has('other')).toBe(false)
+    expect(useEtebaseStore.getState().domainLoadState.notes).toBe('loaded')
+    expect(useSyncStore.getState().partialLoad).toBe(false)
+  })
+
+  it('still fails a delta page whose changed note body cannot be read: Notes shows failed until a full listing leaves it out', async () => {
+    const { consumer, run } = notebooks()
+    await run([note('good', 'Good')], true)
+    expect(useEtebaseStore.getState().domainLoadState.notes).toBe('loaded')
+
+    const bad = note('bad', 'Bad', 'body')
+    await expect(run([bad], false)).rejects.toThrow('Unreadable changed item')
+    // What core sync does with that error: the collection read failed.
+    consumer.collectionReadFailed!('etebase.md.note', 'a')
+    expect(useEtebaseStore.getState().domainLoadState.notes).toBe('failed')
+    expect(useSyncStore.getState().partialLoad).toBe(true)
+    expect(consumer.needsDomainSnapshot!('etebase.md.note')).toBe(true)
+
+    // The next poll lists the notebook in full, which leaves the note out.
+    await run([note('good', 'Good'), bad], true)
+    consumer.domainSnapshotApplied!('etebase.md.note')
+    expect(useEtebaseStore.getState().domainLoadState.notes).toBe('loaded')
+    expect(useSyncStore.getState().partialLoad).toBe(false)
+    expect(shownIds()).toEqual(['good'])
   })
 })
 

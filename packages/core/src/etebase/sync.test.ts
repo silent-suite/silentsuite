@@ -907,6 +907,91 @@ describe('SyncEngine', () => {
   });
 });
 
+describe('deleted collections', () => {
+  it('reports a tracked collection the poll reads as deleted, and polls on as before', async () => {
+    const { account, mockCollection, mockItemManager } = createMockAccount(createMockListResponse([createMockItem('kept')]));
+    Object.assign(mockCollection, { isDeleted: true });
+    const deleted = vi.fn();
+    const result = vi.fn();
+    const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => undefined, collectionDeleted: deleted });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    // @ts-expect-error partial SDK fixture
+    await engine.start(account, result);
+    expect(deleted).toHaveBeenCalledExactlyOnceWith(COLLECTION_TYPE_CALENDAR, 'col-1');
+    expect(result).toHaveBeenCalledExactlyOnceWith(true);
+    expect(mockItemManager.list).toHaveBeenCalledTimes(1);
+    engine.stop();
+  });
+
+  it('reports a tracked collection the poll cannot find (no longer shared), which stays an incomplete poll', async () => {
+    const { account, mockCollectionManager, mockItemManager } = createMockAccount();
+    mockCollectionManager.fetch.mockRejectedValue(Object.assign(new Error('missing'), { name: 'NotFoundError' }));
+    const deleted = vi.fn(() => { throw new Error('consumer failure'); });
+    const result = vi.fn();
+    const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => undefined, collectionDeleted: deleted });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    // @ts-expect-error partial SDK fixture
+    await engine.start(account, result);
+    expect(deleted).toHaveBeenCalledExactlyOnceWith(COLLECTION_TYPE_CALENDAR, 'col-1');
+    expect(result).toHaveBeenCalledExactlyOnceWith(false);
+    expect(engine.getStatus()).toBe('synced');
+    expect(mockItemManager.list).not.toHaveBeenCalled();
+    engine.stop();
+  });
+
+  it('reports nothing for a live collection, and a throwing report does not fail the poll', async () => {
+    const { account, mockCollection } = createMockAccount();
+    const deleted = vi.fn(() => { throw new Error('consumer failure'); });
+    const result = vi.fn();
+    const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => undefined, collectionDeleted: deleted });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    // @ts-expect-error partial SDK fixture
+    await engine.start(account, result);
+    expect(deleted).not.toHaveBeenCalled();
+    Object.assign(mockCollection, { isDeleted: true });
+    await engine.syncNow(result);
+    expect(deleted).toHaveBeenCalledTimes(1);
+    expect(result.mock.calls).toEqual([[true], [true]]);
+    expect(engine.getStatus()).toBe('synced');
+    engine.stop();
+  });
+
+  it('reports a tracked collection the poll reads live on every poll, and never as deleted too', async () => {
+    const { account, mockCollection } = createMockAccount();
+    const live = vi.fn(() => { throw new Error('consumer failure'); });
+    const deleted = vi.fn();
+    const result = vi.fn();
+    const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => undefined, collectionDeleted: deleted, collectionLive: live });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    // @ts-expect-error partial SDK fixture
+    await engine.start(account, result);
+    await engine.syncNow(result);
+    expect(live.mock.calls).toEqual([[COLLECTION_TYPE_CALENDAR, 'col-1'], [COLLECTION_TYPE_CALENDAR, 'col-1']]);
+    Object.assign(mockCollection, { isDeleted: true });
+    await engine.syncNow(result);
+    expect(live).toHaveBeenCalledTimes(2);
+    expect(deleted).toHaveBeenCalledTimes(1);
+    expect(result.mock.calls).toEqual([[true], [true], [true]]);
+    engine.stop();
+  });
+
+  it('does not report a collection untracked while its read was running', async () => {
+    const { account, mockCollection, mockCollectionManager } = createMockAccount();
+    Object.assign(mockCollection, { isDeleted: true });
+    const deleted = vi.fn();
+    const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => undefined, collectionDeleted: deleted });
+    engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+    mockCollectionManager.fetch.mockImplementationOnce(async () => {
+      engine.untrackCollection('col-1');
+      return mockCollection;
+    });
+    // @ts-expect-error partial SDK fixture
+    await engine.start(account);
+    expect(deleted).not.toHaveBeenCalled();
+    engine.stop();
+  });
+});
+
 describe('awaited page application', () => {
   it('retains the last cursor after rejection and replaces from the complete readable snapshot', async () => {
     const { account, mockItemManager } = createMockAccount();

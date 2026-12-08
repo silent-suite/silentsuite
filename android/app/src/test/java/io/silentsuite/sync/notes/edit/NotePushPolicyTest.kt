@@ -31,28 +31,32 @@ class NotePushPolicyTest {
 
     @Test fun `our own landed upload with nothing newer is done`() {
         // Spike 3a: the response was lost, the upload had landed, and the resend conflicts with it.
-        assertEquals(ConflictOutcome.DONE, NotePushPolicy.decide(upsert("r1", listOf("r1")), null, ServerCopy("r1", false)))
+        assertEquals(ConflictOutcome.DONE, NotePushPolicy.decide(upsert("r1", listOf("r1")), ServerCopy("r1", false)))
     }
 
     @Test fun `our own landed upload with a newer save is rebased`() {
-        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(upsert("r2", listOf("r1", "r2")), null, ServerCopy("r1", false)))
+        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(upsert("r2", listOf("r1", "r2")), ServerCopy("r1", false)))
     }
 
     @Test fun `a create whose first send landed is recognized as ours`() {
         // Spike 3c: a create can conflict with its own landed first send.
-        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(upsert("c2", listOf("c1", "c2"), isCreate = true), null, ServerCopy("c1", false)))
+        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(upsert("c2", listOf("c1", "c2"), isCreate = true), ServerCopy("c1", false)))
     }
 
-    @Test fun `the landed record also counts as ours for saves made on the old base`() {
-        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(upsert("r3", listOf("r3")), "r1", ServerCopy("r1", false)))
+    @Test fun `a landed upload counts as ours only through the sent list`() {
+        // A save built on this device's own landed upload carries its revision in the sent list (the store adds it), and is
+        // rebased onto it. A save not built on it, while it may be another editor's save on this device that landed, keeps
+        // both: no landed record makes a copy ours, so no rebase writes over that save.
+        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(upsert("r3", listOf("r1", "r3")), ServerCopy("r1", false)))
+        assertEquals(ConflictOutcome.KEEP_BOTH, NotePushPolicy.decide(upsert("r3", listOf("r3")), ServerCopy("r1", false)))
     }
 
     @Test fun `an edit against an edit made elsewhere keeps both`() {
-        assertEquals(ConflictOutcome.KEEP_BOTH, NotePushPolicy.decide(upsert("r2", listOf("r2")), null, ServerCopy("web-1", false)))
+        assertEquals(ConflictOutcome.KEEP_BOTH, NotePushPolicy.decide(upsert("r2", listOf("r2")), ServerCopy("web-1", false)))
     }
 
     @Test fun `an edit against a delete made elsewhere becomes a new note`() {
-        assertEquals(ConflictOutcome.RECREATE_AS_NEW_NOTE, NotePushPolicy.decide(upsert("r2", listOf("r2")), null, ServerCopy("web-del", true)))
+        assertEquals(ConflictOutcome.RECREATE_AS_NEW_NOTE, NotePushPolicy.decide(upsert("r2", listOf("r2")), ServerCopy("web-del", true)))
     }
 
     // ---- a pending delete (design section 3.4) ----
@@ -61,24 +65,25 @@ class NotePushPolicyTest {
         PendingEntry("n", "b", PendingEntry.State.DELETE, 1, revision, false, sent, fromConflict = fromConflict, blob = ByteArray(0))
 
     @Test fun `a delete whose own upload landed is done`() {
-        assertEquals(ConflictOutcome.DONE, NotePushPolicy.decide(delete("d1", listOf("d1")), null, ServerCopy("d1", true)))
+        assertEquals(ConflictOutcome.DONE, NotePushPolicy.decide(delete("d1", listOf("d1")), ServerCopy("d1", true)))
     }
 
     @Test fun `a delete against a copy deleted elsewhere, or by an earlier upload of ours, is already done`() {
-        assertEquals(ConflictOutcome.ALREADY_DELETED, NotePushPolicy.decide(delete("d1", listOf("d1")), null, ServerCopy("web-del", true)))
-        assertEquals(ConflictOutcome.ALREADY_DELETED, NotePushPolicy.decide(delete("d2", listOf("d1", "d2")), null, ServerCopy("d1", true)))
+        assertEquals(ConflictOutcome.ALREADY_DELETED, NotePushPolicy.decide(delete("d1", listOf("d1")), ServerCopy("web-del", true)))
+        assertEquals(ConflictOutcome.ALREADY_DELETED, NotePushPolicy.decide(delete("d2", listOf("d1", "d2")), ServerCopy("d1", true)))
     }
 
-    @Test fun `a delete against an earlier upload of our own text is rebased onto it`() {
-        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(delete("d1", listOf("r1", "d1")), null, ServerCopy("r1", false)))
-        assertEquals("through the landed record", ConflictOutcome.REBASE,
-            NotePushPolicy.decide(delete("d1", listOf("d1")), "r1", ServerCopy("r1", false)))
+    @Test fun `a delete is rebased onto an earlier upload of our own text only through its sent list`() {
+        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(delete("d1", listOf("r1", "d1")), ServerCopy("r1", false)))
+        // A delete built on the landed record has it in its sent list, the row above; one that was not is not over our text.
+        assertEquals("only through the sent list", ConflictOutcome.RESTORE_SERVER_NOTE,
+            NotePushPolicy.decide(delete("d1", listOf("d1")), ServerCopy("r1", false)))
     }
 
     @Test fun `a delete against an edit made elsewhere restores the note, also for a note made from a conflict`() {
-        assertEquals(ConflictOutcome.RESTORE_SERVER_NOTE, NotePushPolicy.decide(delete("d1", listOf("d1")), null, ServerCopy("web-1", false)))
+        assertEquals(ConflictOutcome.RESTORE_SERVER_NOTE, NotePushPolicy.decide(delete("d1", listOf("d1")), ServerCopy("web-1", false)))
         assertEquals("the mark of a note made from a conflict does not apply", ConflictOutcome.RESTORE_SERVER_NOTE,
-            NotePushPolicy.decide(delete("d1", listOf("d1"), fromConflict = true), null, ServerCopy("web-1", false)))
+            NotePushPolicy.decide(delete("d1", listOf("d1"), fromConflict = true), ServerCopy("web-1", false)))
     }
 
     @Test fun `a delete dropped where an edit would be held says why, unless the notebook is gone`() {
@@ -121,19 +126,22 @@ class NotePushPolicyTest {
     @Test fun `a marked note whose server copy is not ours is held, not copied again`() {
         // The server answers every push with a 409 and a copy the client never sent, edited or deleted.
         val marked = upsert("c1", listOf("c1"), isCreate = true).copy(fromConflict = true)
-        assertEquals(ConflictOutcome.HOLD_REPEATED_CONFLICT, NotePushPolicy.decide(marked, null, ServerCopy("srv-1", false)))
-        assertEquals(ConflictOutcome.HOLD_REPEATED_CONFLICT, NotePushPolicy.decide(marked, null, ServerCopy("srv-del", true)))
-        assertEquals("a landed record of another revision does not make the copy ours",
-            ConflictOutcome.HOLD_REPEATED_CONFLICT, NotePushPolicy.decide(marked, "c0", ServerCopy("srv-1", false)))
+        assertEquals(ConflictOutcome.HOLD_REPEATED_CONFLICT, NotePushPolicy.decide(marked, ServerCopy("srv-1", false)))
+        assertEquals(ConflictOutcome.HOLD_REPEATED_CONFLICT, NotePushPolicy.decide(marked, ServerCopy("srv-del", true)))
+        assertEquals("an older upload of its own in the sent list does not make the copy ours",
+            ConflictOutcome.HOLD_REPEATED_CONFLICT, NotePushPolicy.decide(marked.copy(sent = listOf("c0", "c1")), ServerCopy("srv-1", false)))
     }
 
     @Test fun `a marked note whose server copy is ours is handled like any other`() {
         // A healthy server: the copy's upload landed and its response was lost.
         val marked = upsert("c1", listOf("c1"), isCreate = true).copy(fromConflict = true)
-        assertEquals(ConflictOutcome.DONE, NotePushPolicy.decide(marked, null, ServerCopy("c1", false)))
+        assertEquals(ConflictOutcome.DONE, NotePushPolicy.decide(marked, ServerCopy("c1", false)))
         val savedAgain = upsert("c2", listOf("c1", "c2"), isCreate = true).copy(fromConflict = true)
-        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(savedAgain, null, ServerCopy("c1", false)))
-        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(upsert("c3", listOf("c3")).copy(fromConflict = true), "c1", ServerCopy("c1", false)))
+        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(savedAgain, ServerCopy("c1", false)))
+        // Saved again after it landed: the save on its landed upload carries that revision in its sent list.
+        assertEquals(ConflictOutcome.REBASE, NotePushPolicy.decide(upsert("c3", listOf("c1", "c3")).copy(fromConflict = true), ServerCopy("c1", false)))
+        assertEquals("a landed copy the save was not built on is not ours", ConflictOutcome.HOLD_REPEATED_CONFLICT,
+            NotePushPolicy.decide(upsert("c3", listOf("c3")).copy(fromConflict = true), ServerCopy("c1", false)))
     }
 
     @Test fun `an unmarked note is never held for a repeated conflict`() {
@@ -141,7 +149,7 @@ class NotePushPolicyTest {
         val servers = listOf(ServerCopy("web-1", false), ServerCopy("web-del", true), ServerCopy("r1", false), ServerCopy("r2", false))
         for (entry in listOf(upsert("r2", listOf("r1", "r2")), upsert("c1", listOf("c1"), isCreate = true))) {
             for (server in servers) {
-                assertTrue(NotePushPolicy.decide(entry, null, server) != ConflictOutcome.HOLD_REPEATED_CONFLICT)
+                assertTrue(NotePushPolicy.decide(entry, server) != ConflictOutcome.HOLD_REPEATED_CONFLICT)
             }
         }
     }
@@ -159,12 +167,12 @@ class NotePushPolicyTest {
     }
 
     @Test fun `without the server copy nothing is decided`() {
-        assertEquals(ConflictOutcome.RETRY_LATER, NotePushPolicy.decide(upsert("r1", listOf("r1")), null, null))
+        assertEquals(ConflictOutcome.RETRY_LATER, NotePushPolicy.decide(upsert("r1", listOf("r1")), null))
     }
 
     @Test fun `held text is never pushed so it is never decided`() {
         val held = PendingEntry("n", "b", PendingEntry.State.HELD, 1, "r", false, held = PendingEntry.Held(HeldReason.READ_ONLY, 1), blob = ByteArray(0))
-        assertThrows(IllegalArgumentException::class.java) { NotePushPolicy.decide(held, null, ServerCopy("x", false)) }
+        assertThrows(IllegalArgumentException::class.java) { NotePushPolicy.decide(held, ServerCopy("x", false)) }
     }
 
     // ---- failures ----
