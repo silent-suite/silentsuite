@@ -47,6 +47,7 @@ class PendingNotesStoreTest {
 
     @After fun reset() {
         PendingNotesStore.checksumStreamForTesting = null
+        PendingNotesStore.beforeReadForTesting = null
         PendingNotesStore.beforeOriginalRemovedForTesting = null
         PendingNotesStore.beforeRenameForTesting = null
         PendingNotesStore.beforeRemoveForTesting = null
@@ -510,7 +511,7 @@ class PendingNotesStoreTest {
         store.clearLanded("n1")
         val e = entry("n1")
         assertEquals(listOf("r1"), e.sent)
-        assertEquals(NotePushPolicy.ConflictOutcome.REBASE, NotePushPolicy.decide(e, null, NotePushPolicy.ServerCopy("r1", false)))
+        assertEquals(NotePushPolicy.ConflictOutcome.REBASE, NotePushPolicy.decide(e, NotePushPolicy.ServerCopy("r1", false)))
     }
 
     // ---- pushing ----
@@ -1007,11 +1008,15 @@ class PendingNotesStoreTest {
 
     @Test fun `an editor registered on the original points at the copy once the copy is made`() {
         store.saveLocal("orig", "b1", "r1", blob("mine"), isCreate = false)
-        val editor = store.editorOpened("orig")
+        // Its load showed that entry, the text the copy takes, as an editor's load names it.
+        val editor = store.editorOpened("orig", entry("orig").version)
+        // This one's load showed the note's server copy: the copy does not hold its text.
+        val showedServer = store.editorOpened("orig")
         val elsewhere = store.editorOpened("other")
         assertEquals("orig", editor.noteUid)
         assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "srv", newNote()))
         assertEquals("copy1", editor.noteUid)
+        assertEquals("an editor whose text the copy does not hold stays on the original", "orig", showedServer.noteUid)
         assertEquals("an editor on another note is left alone", "other", elsewhere.noteUid)
         // A save that was built for the original writes nothing and names the copy.
         assertEquals(SaveOutcome.Moved("copy1"), store.saveLocal(editor, "orig", "b1", "r2", blob("typed after the copy"), isCreate = false))
@@ -1025,7 +1030,8 @@ class PendingNotesStoreTest {
 
     @Test fun `a copy that lands before the editor rebinds keeps its landed record for that editor`() {
         store.saveLocal("orig", "b1", "r1", blob("mine"), isCreate = false)
-        val editor = store.editorOpened("orig")
+        // Its load showed that entry, the text the copy takes.
+        val editor = store.editorOpened("orig", entry("orig").version)
         assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "srv", newNote()))
         val snapshot = store.beginSend("copy1")!!
         assertEquals(SendOutcome.Done, store.completeSend("copy1", snapshot.version, "c1", blob("copy as landed")))
@@ -1070,7 +1076,8 @@ class PendingNotesStoreTest {
 
     @Test fun `editors are moved even when removing the original fails, and recovery finishes the rest`() {
         store.saveLocal("orig", "b1", "r1", blob("mine"), isCreate = false)
-        val editor = store.editorOpened("orig")
+        // Its load showed that entry, the text the copy takes.
+        val editor = store.editorOpened("orig", entry("orig").version)
         PendingNotesStore.beforeRemoveForTesting = { if (it.name == "orig.note") throw java.io.IOException("could not remove orig.note") }
         assertThrows(java.io.IOException::class.java) { store.replaceWithNewNote("orig", entry("orig").version, "srv", newNote()) }
         PendingNotesStore.beforeRemoveForTesting = null
@@ -1091,12 +1098,258 @@ class PendingNotesStoreTest {
 
     @Test fun `an editor follows its text through a second copy`() {
         store.saveLocal("orig", "b1", "r1", blob("mine"), isCreate = false)
-        val editor = store.editorOpened("orig")
+        // Its load showed that entry; the first copy's version then becomes its base, which the second copy takes.
+        val editor = store.editorOpened("orig", entry("orig").version)
         assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "srv", newNote()))
         assertTrue(store.replaceWithNewNote("copy1", entry("copy1").version, "srv-2", newNote("copy2", "c2")))
         assertEquals("copy2", editor.noteUid)
         assertEquals(SaveOutcome.Moved("copy2"), store.saveLocal(editor, "copy1", "b1", "c1b", blob("late"), isCreate = true))
         assertEquals(listOf("copy2"), store.scan().entries.map { it.noteUid })
+    }
+
+    @Test fun `an editor's save over another editor's save that landed does not count that save as its own`() {
+        val first = store.editorOpened("n1")
+        val second = store.editorOpened("n1")
+        assertTrue(store.saveLocal(second, "n1", "b1", "r1", blob("the second editor's"), isCreate = false) is SaveOutcome.Saved)
+        assertEquals(SendOutcome.Done, store.completeSend("n1", store.beginSend("n1")!!.version, "r1", blob("landed")))
+        assertEquals("r1", store.landed("n1")?.revision)
+        // With no entry there: not a create, since the note is on the server, and the landed save is not this editor's, so
+        // the push that meets it on the server keeps both.
+        assertTrue(store.saveLocal(first, "n1", "b1", "r2", blob("the first editor's"), isCreate = true) is SaveOutcome.Saved)
+        val e = entry("n1")
+        assertFalse(e.isCreate)
+        assertEquals(emptyList<String>(), e.sent)
+        assertEquals(NotePushPolicy.ConflictOutcome.KEEP_BOTH, NotePushPolicy.decide(e, NotePushPolicy.ServerCopy("r1", false)))
+    }
+
+    @Test fun `a conflict copy takes only the editors whose text it holds, and the landed save it met stays for the others`() {
+        val first = store.editorOpened("orig")
+        val second = store.editorOpened("orig")
+        assertTrue(store.saveLocal(second, "orig", "b1", "r1", blob("the second editor's"), isCreate = false) is SaveOutcome.Saved)
+        store.completeSend("orig", store.beginSend("orig")!!.version, "r1", blob("the second editor's, landed"))
+        assertTrue(store.saveLocal(first, "orig", "b1", "r2", blob("mine"), isCreate = false) is SaveOutcome.Saved)
+        // The first editor's push met the second editor's save on the server: the copy holds the first editor's text only.
+        assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "r1", newNote()))
+        assertEquals("copy1", first.noteUid)
+        assertEquals("orig", second.noteUid)
+        assertEquals("the landed save is the server's copy, and stays for the editor that wrote it", "r1", store.landed("orig")?.revision)
+        // The second editor's next save goes onto the original, on its own landed save, never into the copy.
+        assertTrue(store.saveLocal(second, "orig", "b1", "r3", blob("the second editor's, again"), isCreate = false) is SaveOutcome.Saved)
+        assertEquals(listOf("r1"), entry("orig").sent)
+        assertArrayEquals(blob("mine as copy"), entry("copy1").blob)
+        // Once no editor is open on the original, its landed record goes as always.
+        store.editorClosed(second)
+        assertNull(store.landed("orig"))
+    }
+
+    @Test fun `the original's landed record goes when it is not the server's copy, though an editor stays`() {
+        val first = store.editorOpened("orig")
+        val second = store.editorOpened("orig")
+        assertTrue(store.saveLocal(second, "orig", "b1", "r1", blob("the second editor's"), isCreate = false) is SaveOutcome.Saved)
+        store.completeSend("orig", store.beginSend("orig")!!.version, "r1", blob("the second editor's, landed"))
+        assertTrue(store.saveLocal(first, "orig", "b1", "r2", blob("mine"), isCreate = false) is SaveOutcome.Saved)
+        // Another device changed the note since: the record no longer describes the server's copy.
+        assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "srv", newNote()))
+        assertEquals("orig", second.noteUid)
+        assertNull(store.landed("orig"))
+        assertFalse(File(dir, "orig.landed").exists())
+    }
+
+    /** Two editors on "orig": the second one's save landed as r1, and the first one's save over it is the entry. */
+    private fun firstSavedOverSecondsLandedSave(): Pair<PendingNotesStore.EditorHandle, PendingNotesStore.EditorHandle> {
+        val first = store.editorOpened("orig")
+        val second = store.editorOpened("orig")
+        assertTrue(store.saveLocal(second, "orig", "b1", "r1", blob("the second editor's"), isCreate = false) is SaveOutcome.Saved)
+        store.completeSend("orig", store.beginSend("orig")!!.version, "r1", blob("the second editor's, landed"))
+        assertTrue(store.saveLocal(first, "orig", "b1", "r2", blob("mine"), isCreate = false) is SaveOutcome.Saved)
+        assertEquals("the landed record is there before the conflict", "r1", store.landed("orig")?.revision)
+        return first to second
+    }
+
+    @Test fun `the original's landed record goes when no editor stays, though it is the server's copy`() {
+        val (first, second) = firstSavedOverSecondsLandedSave()
+        store.editorClosed(second)
+        assertEquals("the first editor is still open on the note", "r1", store.landed("orig")?.revision)
+        assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "r1", newNote()))
+        assertEquals("copy1", first.noteUid)
+        assertNull(store.landed("orig"))
+        assertFalse(File(dir, "orig.landed").exists())
+    }
+
+    @Test fun `the original's landed record goes when it does not decode, though an editor stays`() {
+        val (_, second) = firstSavedOverSecondsLandedSave()
+        File(dir, "orig.landed").writeBytes(byteArrayOf(0))
+        assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "r1", newNote()))
+        assertEquals("orig", second.noteUid)
+        assertFalse(File(dir, "orig.landed").exists())
+        // The staying editor's next save is not counted as built on a record it cannot show.
+        assertTrue(store.saveLocal(second, "orig", "b1", "r3", blob("the second editor's, again"), isCreate = false) is SaveOutcome.Saved)
+        assertEquals(emptyList<String>(), entry("orig").sent)
+    }
+
+    @Test fun `the original's landed record goes when it cannot be read, though an editor stays`() {
+        val (_, second) = firstSavedOverSecondsLandedSave()
+        PendingNotesStore.beforeReadForTesting = { if (it.name == "orig.landed") throw java.io.IOException("could not read orig.landed") }
+        assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "r1", newNote()))
+        PendingNotesStore.beforeReadForTesting = null
+        assertEquals("orig", second.noteUid)
+        assertFalse(File(dir, "orig.landed").exists())
+    }
+
+    @Test fun `discarding a linked copy keeps the landed save the conflict met for an editor that stays`() {
+        val (first, second) = firstSavedOverSecondsLandedSave()
+        var attempts = 0
+        PendingNotesStore.beforeRemoveForTesting = {
+            if (it.name == "orig.note" && ++attempts <= 2) throw java.io.IOException("could not remove orig.note")
+        }
+        assertThrows(java.io.IOException::class.java) { store.replaceWithNewNote("orig", entry("orig").version, "r1", newNote()) }
+        assertEquals("copy1", first.noteUid)
+        // The recovery before the discard fails once more, so the discard removes the original itself.
+        store.discard("copy1")
+        PendingNotesStore.beforeRemoveForTesting = null
+        assertEquals(3, attempts)
+        assertTrue(store.scan().entries.isEmpty())
+        assertEquals("orig", second.noteUid)
+        assertEquals("r1", store.landed("orig")?.revision)
+    }
+
+    @Test fun `an editor that followed its text to a copy goes on to the next copy, though another editor saved over it there`() {
+        val follower = store.editorOpened("orig")
+        assertTrue(store.saveLocal(follower, "orig", "b1", "r1", blob("mine"), isCreate = false) is SaveOutcome.Saved)
+        assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "srv", newNote()))
+        assertEquals("copy1", follower.noteUid)
+        // A window opened on the copy saves over it, and that save's push meets a change made on another device.
+        val other = store.editorOpened("copy1", entry("copy1").version)
+        assertTrue(store.saveLocal(other, "copy1", "b1", "c2", blob("the other window's"), isCreate = false) is SaveOutcome.Saved)
+        assertTrue(store.replaceWithNewNote("copy1", entry("copy1").version, "srv2", newNote("copy2", "c3")))
+        assertEquals("copy2", other.noteUid)
+        // The follower pinned nothing of the first copy, whose entry is gone: it goes on with the text, as before.
+        assertEquals("copy2", follower.noteUid)
+        assertEquals(SaveOutcome.Moved("copy2"), store.saveLocal(follower, "copy1", "b1", "c4", blob("mine, typed later"), isCreate = false))
+    }
+
+    /**
+     * An editor follows its text to "copy1", whose upload lands; a window opens on that copy, and the follower's next save
+     * lands as c2. The window's save on its pin then meets [met] on the server, c2 unless another device changed the note,
+     * and becomes "copy2". [beforeConflict] runs just before that copy is made. Returns the follower and the window.
+     */
+    private fun windowMeetsFollowersLandedSave(
+        closeFollower: Boolean,
+        met: String = "c2",
+        beforeConflict: () -> Unit = {},
+    ): Pair<PendingNotesStore.EditorHandle, PendingNotesStore.EditorHandle> {
+        val follower = store.editorOpened("orig")
+        assertTrue(store.saveLocal(follower, "orig", "b1", "r1", blob("mine"), isCreate = false) is SaveOutcome.Saved)
+        assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "srv", newNote()))
+        assertEquals(SendOutcome.Done, store.completeSend("copy1", store.beginSend("copy1")!!.version, "c1", blob("mine as copy, landed")))
+        val window = store.editorOpened("copy1")
+        assertTrue(store.saveLocal(follower, "copy1", "b1", "c2", blob("mine, typed later"), isCreate = false) is SaveOutcome.Saved)
+        assertEquals(SendOutcome.Done, store.completeSend("copy1", store.beginSend("copy1")!!.version, "c2", blob("mine, typed later, landed")))
+        if (closeFollower) store.editorClosed(follower)
+        assertTrue(store.saveLocal(window, "copy1", "b1", "c3", blob("the window's"), isCreate = false) is SaveOutcome.Saved)
+        // The window stays open on the copy, so the follower's landed save is kept, closed or not.
+        assertEquals("the follower's landed save is there before the conflict", "c2", store.landed("copy1")?.revision)
+        beforeConflict()
+        assertTrue(store.replaceWithNewNote("copy1", entry("copy1").version, met, newNote("copy2", "c4")))
+        PendingNotesStore.beforeReadForTesting = null
+        assertEquals("copy2", window.noteUid)
+        return follower to window
+    }
+
+    @Test fun `an editor that followed its text to a copy stays on its own landed save there, which another window's copy met`() {
+        val (follower, _) = windowMeetsFollowersLandedSave(closeFollower = false)
+        assertEquals("the follower's upload is still the note on the server", "copy1", follower.noteUid)
+        assertEquals("c2", store.landed("copy1")?.revision)
+        // Its next save goes on from its own upload, never over the window's text in the new copy.
+        assertTrue(store.saveLocal(follower, "copy1", "b1", "c5", blob("mine, typed later still"), isCreate = false) is SaveOutcome.Saved)
+        assertEquals(listOf("c2"), entry("copy1").sent)
+        assertArrayEquals(blob("mine as copy"), entry("copy2").blob)
+        assertEquals(listOf("copy1", "copy2"), store.scan().entries.map { it.noteUid })
+    }
+
+    @Test fun `a closed editor that followed its text to a copy goes on to the next copy, since no landed save is kept for it`() {
+        val (follower, _) = windowMeetsFollowersLandedSave(closeFollower = true)
+        assertEquals("copy2", follower.noteUid)
+        assertNull(store.landed("copy1"))
+    }
+
+    @Test fun `an editor that followed its text to a copy goes on to the next copy when its landed save there is not what the conflict met`() {
+        val (follower, _) = windowMeetsFollowersLandedSave(closeFollower = false, met = "srv2")
+        assertEquals("copy2", follower.noteUid)
+        assertNull(store.landed("copy1"))
+    }
+
+    @Test fun `the store reads a follower's landed save once for a conflict, and keeps it when the follower stays for it`() {
+        val (follower, _) = windowMeetsFollowersLandedSave(closeFollower = false, beforeConflict = {
+            // Any read of the record after the first fails, as a passing I/O error would.
+            var reads = 0
+            PendingNotesStore.beforeReadForTesting = {
+                if (it.name == "copy1.landed" && ++reads > 1) throw java.io.IOException("could not read copy1.landed")
+            }
+        })
+        assertEquals("copy1", follower.noteUid)
+        assertEquals("the record the follower stayed for is still there", "c2", store.landed("copy1")?.revision)
+        assertTrue(store.saveLocal(follower, "copy1", "b1", "c5", blob("mine, typed later still"), isCreate = false) is SaveOutcome.Saved)
+        assertEquals(listOf("c2"), entry("copy1").sent)
+    }
+
+    @Test fun `an editor that followed its text to a copy goes on to the next copy when the landed save there is another window's`() {
+        val follower = store.editorOpened("orig")
+        assertTrue(store.saveLocal(follower, "orig", "b1", "r1", blob("mine"), isCreate = false) is SaveOutcome.Saved)
+        assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "srv", newNote()))
+        assertEquals(SendOutcome.Done, store.completeSend("copy1", store.beginSend("copy1")!!.version, "c1", blob("mine as copy, landed")))
+        // A window opened on the copy saves over it, and that save lands as c2: the window's upload, not the follower's.
+        val window = store.editorOpened("copy1")
+        assertTrue(store.saveLocal(window, "copy1", "b1", "c2", blob("the window's"), isCreate = false) is SaveOutcome.Saved)
+        assertEquals(SendOutcome.Done, store.completeSend("copy1", store.beginSend("copy1")!!.version, "c2", blob("the window's, landed")))
+        // A third window's save on its pin meets c2 on the server and becomes "copy2".
+        val third = store.editorOpened("copy1")
+        assertTrue(store.saveLocal(third, "copy1", "b1", "c3", blob("the third window's"), isCreate = false) is SaveOutcome.Saved)
+        assertTrue(store.replaceWithNewNote("copy1", entry("copy1").version, "c2", newNote("copy2", "c4")))
+        assertEquals("copy2", third.noteUid)
+        // The window pinned the copy and stays, and the landed save it owns stays for it.
+        assertEquals("copy1", window.noteUid)
+        assertEquals("c2", store.landed("copy1")?.revision)
+        // The follower pinned nothing there and that landed save is not its own: it goes on with the text, as before.
+        assertEquals("copy2", follower.noteUid)
+    }
+
+    @Test fun `a landed upload of a save whose rename landed before its directory sync failed counts as the editor's own`() {
+        // The sync after the entry's own rename fails, as a power cut or an I/O error there would leave it.
+        var armed = false
+        var failSync = false
+        val s = PendingNotesStore.open(dir, syncDirectory = { if (failSync) throw java.io.IOException("the sync fails") }, rename = { from, to ->
+            atomicMove(from, to)
+            if (armed && to.name == "n1.note") failSync = true
+        })
+        val editor = s.editorOpened("n1")
+        armed = true
+        assertThrows(java.io.IOException::class.java) { s.saveLocal(editor, "n1", "b1", "r1", blob("mine"), isCreate = false) }
+        armed = false
+        failSync = false
+        // The rename went through, so the entry is there, is sent, and lands.
+        assertArrayEquals(blob("mine"), s.entry("n1").blob)
+        assertEquals(SendOutcome.Done, s.completeSend("n1", s.beginSend("n1")!!.version, "r1", blob("landed")))
+        assertTrue(s.saveLocal(editor, "n1", "b1", "r2", blob("mine, and more"), isCreate = false) is SaveOutcome.Saved)
+        assertEquals(listOf("r1"), s.entry("n1").sent)
+    }
+
+    @Test fun `recovery that finishes a copy keeps the landed save it met for an editor that stays`() {
+        val first = store.editorOpened("orig")
+        val second = store.editorOpened("orig")
+        assertTrue(store.saveLocal(second, "orig", "b1", "r1", blob("the second editor's"), isCreate = false) is SaveOutcome.Saved)
+        store.completeSend("orig", store.beginSend("orig")!!.version, "r1", blob("the second editor's, landed"))
+        assertTrue(store.saveLocal(first, "orig", "b1", "r2", blob("mine"), isCreate = false) is SaveOutcome.Saved)
+        PendingNotesStore.beforeRemoveForTesting = { if (it.name == "orig.note") throw java.io.IOException("could not remove orig.note") }
+        assertThrows(java.io.IOException::class.java) { store.replaceWithNewNote("orig", entry("orig").version, "r1", newNote()) }
+        PendingNotesStore.beforeRemoveForTesting = null
+        assertEquals("copy1", first.noteUid)
+        assertEquals("orig", second.noteUid)
+        // The next operation's recovery removes the original and clears the copy's link.
+        assertEquals(listOf("copy1"), store.scan().entries.map { it.noteUid })
+        assertNull(entry("copy1").origin)
+        assertEquals("orig", second.noteUid)
+        assertEquals("r1", store.landed("orig")?.revision)
     }
 
     @Test fun `an editor that never meets a conflict keeps its note and saves as before`() {
@@ -1122,7 +1375,8 @@ class PendingNotesStoreTest {
 
     @Test fun `a save that arrives after its editor closed is still kept away from a replaced original`() {
         store.saveLocal("orig", "b1", "r1", blob("mine"), isCreate = false)
-        val editor = store.editorOpened("orig")
+        // Its load showed that entry, the text the copy takes.
+        val editor = store.editorOpened("orig", entry("orig").version)
         store.editorClosed(editor)
         assertTrue(store.replaceWithNewNote("orig", entry("orig").version, "srv", newNote()))
         assertEquals("copy1", editor.noteUid)
