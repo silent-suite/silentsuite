@@ -280,7 +280,7 @@
     "descriptionLabel": "Descrizione (facoltativa)",
     "counter": "{count} / {max}",
     "emailLabel": "Email per la risposta (facoltativa)",
-    "emailHint": "Solo se vuoi una risposta.",
+    "emailHint": "Ti consiglio di indicarne una. Va bene qualsiasi indirizzo, anche un alias. Così posso avvisarti quando è risolto, o chiederti dettagli se non riesco a capire il problema da solo.",
     "includeDiagnostics": "Includi informazioni diagnostiche",
     "previewLabel": "Informazioni diagnostiche che verranno inviate",
     "previewHint": "Questo è esattamente ciò che verrà inviato con la segnalazione. Non contiene dati dell'account, indirizzi del server né contenuti.",
