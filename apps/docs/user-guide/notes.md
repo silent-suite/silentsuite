@@ -73,7 +73,7 @@ A note cannot change notebooks on the server, so a move creates the note again i
 
 Changes save automatically 1.5 seconds after you stop typing, when you switch to another note or leave Notes, and when the browser tab is hidden, for example when you switch tabs. Each save is encrypted on your device before it is sent.
 
-A label next to the editor shows **Unsaved changes**, **Saving…**, **Saved**, or **Not saved**, and **Saved as a copy** on a note that **Save as a copy** just made. **Not saved** means the last save failed, for example while offline without local storage, or was refused because the note changed somewhere else (see [When a Note Changes in Two Places](#when-a-note-changes-in-two-places)).
+A label next to the editor shows **Unsaved changes**, **Saving…**, **Saved**, or **Not saved**, and **Saved as a copy** on a note that **Save as a copy** just made. **Not saved** means the last save failed, for example while offline without local storage, or was refused because the note changed somewhere else (see [When a Note Changes in Two Places](#when-a-note-changes-in-two-places)) or its notebook was deleted somewhere else (see [When a Notebook Is Deleted Somewhere Else](#when-a-notebook-is-deleted-somewhere-else)).
 
 ### Text That Was Not Saved
 
@@ -95,7 +95,7 @@ If the same note changes in two places, SilentSuite does not overwrite either ve
 
 In the web app, a save that conflicts is refused. The editor shows **Not saved**, keeps your text, and says why: the note changed somewhere else after you started editing, or this browser could not confirm that it did not. Two buttons let you decide what to do:
 
-- **Save as a copy** saves your text as a new note in the same notebook, with a title that ends in "(conflicted copy)", and opens it. The other version stays as it is.
+- **Save as a copy** saves your text as a new note in the same notebook, with a title that ends in "(conflicted copy)", and opens it. The other version stays as it is. If that notebook was deleted somewhere else, the copy goes to another notebook you choose (see [When a Notebook Is Deleted Somewhere Else](#when-a-notebook-is-deleted-somewhere-else)).
 - **Show newer version** shows the other version, read-only, and changes nothing in your text. The note's row in the list then shows that version too.
 
 If **Save as a copy** finds that an earlier version of the copy already reached the server, your newer text goes onto the copy and is kept the same way until it is saved there. If the copy was changed somewhere else before this browser could confirm that your latest text reached it, **Save as a copy** says so and keeps your text, and the next **Save as a copy** makes a new copy.
@@ -103,6 +103,18 @@ If **Save as a copy** finds that an earlier version of the copy already reached 
 An edit made offline that conflicts is not sent when you reconnect. It stays in this browser, and a banner says it was not saved to the server because the note changed somewhere else after your edit, with **Retry** and **Discard** buttons. The same banner lists text whose save was refused online.
 
 The Android app keeps both versions instead: the other version stays, and your text becomes a separate note whose title ends in "(conflicted copy)". See [Notes on Android](./apps/android.md#conflicts-and-unsynced-text).
+
+### When a Notebook Is Deleted Somewhere Else
+
+The server keeps a deleted notebook and would still accept notes saved into it, out of view. So before each save, the web app reads the note's notebook again. If another device deleted it, or this account can no longer read it (for example after you were removed from a shared notebook), the save is refused: the editor shows **Not saved**, keeps your text, and says the notebook is no longer available to this account.
+
+The notebook then leaves the list. The open web app also notices a notebook deleted somewhere else, or one this account can no longer read, at its next check for changes, about every 30 seconds, and removes it as **Sync now** does. Its notes leave the list with it, except a note with text that was not saved, which stays, read-only.
+
+For such a note, the editor has a **Notebook for the copy** menu instead of **Show newer version**. It lists the notebooks you can write to that are not hidden, and none is chosen for you, because the one you pick may be shared with other people. **Save as a copy** is turned off until you choose one, then saves your text there as a new note. It never saves into the deleted notebook. If no other notebook can take the text, add one or show a hidden one first. If an earlier **Save as a copy** of the same text may already have reached a notebook that the menu still offers, for example when its answer was lost, choosing a different notebook copies nothing: the message names the notebook where the earlier copy may be, and choosing that notebook saves your text onto that copy instead of making a second one. When that notebook is not in the menu, for example because you can no longer write to it or it is hidden, the notebook you choose gets a new copy, so the text may then be in both. After a reload, even with the note's own notebook available again, **Save as a copy** of that text copies nothing either: the message names the notebook where the earlier copy may be, and the menu appears, so the text goes there only when you choose that notebook again. If the menu no longer offers that notebook, or it is no longer in your list, **Save as a copy** makes a new copy as if there were no earlier one, so the text may then be in both.
+
+A move into a notebook deleted somewhere else, or no longer available to this account, is not made: the editor says it could not move the note, the note stays where it was, and that notebook leaves the list.
+
+**New note** in a notebook deleted somewhere else, or no longer available to this account, creates nothing: a message says so, and that notebook leaves the list.
 
 Other apps that use the same notes format may overwrite a newer version without warning, so avoid editing the same note in SilentSuite and in another app at the same time.
 

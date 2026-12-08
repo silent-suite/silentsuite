@@ -116,7 +116,7 @@ class BirthdayGenerationFenceRuntimeTest {
             for (authority in TaskProvider.TASK_PROVIDERS.map { it.authority } + CalendarContract.AUTHORITY) {
                 ContentResolver.setIsSyncable(original, authority, 0)
             }
-            ContentResolver.setIsSyncable(original, App.addressBooksAuthority, 1)
+            awaitSyncManagerKnows(original)
             AccountSettings.setUserData(manager, original, URI(fake.baseUrl), username)
             AccountSettings(context, original).etebaseSession = session
             assertEquals("the original's stored username is the SDK user", username, AccountSettings(context, original).username())
@@ -295,7 +295,7 @@ class BirthdayGenerationFenceRuntimeTest {
             for (authority in TaskProvider.TASK_PROVIDERS.map { it.authority } + CalendarContract.AUTHORITY) {
                 ContentResolver.setIsSyncable(row, authority, 0)
             }
-            ContentResolver.setIsSyncable(row, App.addressBooksAuthority, 1)
+            awaitSyncManagerKnows(row)
             AccountSettings.setUserData(manager, row, URI(fake.baseUrl), username)
             AccountSettings(context, row).etebaseSession = session
             assertEquals("the stored username is the SDK user", username, AccountSettings(context, row).username())
@@ -445,6 +445,20 @@ class BirthdayGenerationFenceRuntimeTest {
         itemMgr.batch(arrayOf(item))
         return item
     }
+
+    /**
+     * Waits until the platform's sync manager knows the new account. It learns of accounts from the
+     * accounts-changed broadcast, and a manual request whose job starts before then is dropped without
+     * a sync and is not retried ("account doesn't exist" in a verbose SyncManager log). The address-books
+     * adapter is always syncable: once the sync manager knows the account, it sets the account's unknown
+     * state to syncable, asynchronously (SyncManager.scheduleSync, after the adapter's
+     * onUnsyncableAccount). Nothing requests a sync, turns on automatic sync or sets the authority
+     * syncable for the account before this wait, so that write shows the sync manager knows it.
+     */
+    private fun awaitSyncManagerKnows(account: Account) =
+        waitUntil("the sync manager to know the account") {
+            ContentResolver.getIsSyncable(account, App.addressBooksAuthority) > 0
+        }
 
     /** Content-free state of one generation's CONTACTS status, for a timeout message only. */
     private fun statusDiagnostics(identity: SyncStatusStore.MainIdentity): String = try {

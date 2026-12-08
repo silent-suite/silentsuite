@@ -4,7 +4,7 @@ import { getAll as getQueuedMutations } from './offline-queue'
 import { captureOfflineQueueAccountGuard } from './offline-queue-account'
 import { assertCurrentAccountEpoch, isCurrentAccountEpoch } from './account-epoch'
 import { androidDomainVisible, captureAndroidNotesAccess } from './android-presentation'
-import { useEtebaseStore } from '../stores/use-etebase-store'
+import { notebookDeletedOnServer, notebookReadLive, notebookReadStart, useEtebaseStore } from '../stores/use-etebase-store'
 import { useContactStore } from '../stores/use-contact-store'
 import { useNoteStore } from '../stores/use-note-store'
 import { useSyncStore } from '../stores/use-sync-store'
@@ -117,6 +117,8 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
     }
     return index.get(collectionUid) ?? new Map<string, Witness>()
   }
+  // Where the poll's read of each notes notebook began, for `collectionLive`.
+  const notebookReadStarts = new Map<string, number>()
   function publishDomainStatus(domain: Domain, status: 'loaded' | 'failed') {
     useEtebaseStore.setState(s => ({ domainLoadState: { ...s.domainLoadState, [domain]: status } }))
     const statuses = useEtebaseStore.getState().domainLoadState
@@ -151,9 +153,27 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
       if (state.account !== account || !state.collections[domain].some(c => c.uid === collectionUid)) return
       if (state.domainLoadState[domain] !== 'failed') publishDomainStatus(domain, 'failed')
     },
+    collectionDeleted(type, collectionUid) {
+      // Notes only: the server accepts note writes into a deleted notebook, which then left the
+      // list with it at the next Sync now or reload, so the notebook is removed from view now.
+      // A notebook the poll could not find (no longer shared) is reconciled the same way: the
+      // listing that follows removes it only if it does not show it.
+      if (domains.get(type) !== 'notes' || !active() || !isCurrentAccountEpoch(epoch) || !androidDomainVisible('notes')) return
+      const state = useEtebaseStore.getState()
+      if (state.account !== account || !state.collections.notes.some(c => c.uid === collectionUid)) return
+      notebookDeletedOnServer(collectionUid, epoch)
+    },
+    collectionLive(type, collectionUid) {
+      // A one-off 404 marked the notebook, and the listing that followed could not run.
+      if (domains.get(type) !== 'notes' || !active() || !isCurrentAccountEpoch(epoch)) return
+      const readStart = notebookReadStarts.get(collectionUid)
+      if (readStart !== undefined) notebookReadLive(collectionUid, readStart, epoch)
+    },
     begin(type, collectionUid) {
       const domain = domains.get(type)
       if (!domain) return
+      // Before the poll reads the notebook: its live read drops only marks made before this.
+      if (domain === 'notes') notebookReadStarts.set(collectionUid, notebookReadStart())
       const notesAccess = captureAndroidNotesAccess(domain)
       if (!notesAccess()) throw new core.SyncPageDeferred('Notes ownership changed')
       const before = capture(collectionUid)
