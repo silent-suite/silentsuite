@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Calendars
 import android.provider.ContactsContract
@@ -306,6 +307,50 @@ class SystemSyncPolicyRuntimeTest {
         }
     }
 
+    @Test fun tasksPauseSettlesAfterTheInitializationSyncsHaveEnded() = withAccount { account ->
+        // Android queues one initialization sync per Tasks authority for a new account. Let both
+        // end first, as they have long before a user changes a setting.
+        val targets = taskTargets(account)
+        awaitOneOffsEnded(targets, "the Tasks initialization syncs")
+        assertSettles("Tasks pause after initialization", targets, { policy.reconcile(account, generation, Type.TASKS) }) {
+            policy.setMode(account, generation, Type.TASKS, Mode.WEB_ONLY)
+        }
+        assertFalse(requireNotNull(policy.read(account, generation)).types.getValue(Type.TASKS).waiting)
+    }
+
+    @Test fun intervalChangeSettlesAfterTheTasksInitializationSyncsHaveEnded() = withAccount { account ->
+        val targets = taskTargets(account)
+        awaitOneOffsEnded(targets, "the Tasks initialization syncs")
+        // Enabling Tasks, here through an interval change, first turns off every Tasks authority
+        // other than the wanted one.
+        assertSettles("interval change after initialization", targets, { policy.reconcile(account, generation) }) {
+            policy.setInterval(account, generation, 3600)
+        }
+    }
+
+    @Test fun calendarPauseWithoutSchedulesSettlesAfterAOneOffSyncHasEnded() =
+        withCalendarLeaseAccounts { account, _ ->
+            val authority = CalendarContract.AUTHORITY
+            val targets = mapOf("Calendar" to (account to authority))
+            assertEquals(Result.APPLIED,
+                policy.setInterval(account, generation, AccountSettings.SYNC_INTERVAL_MANUALLY))
+            awaitSystemSync("the manual interval to remove the Calendar schedules") {
+                ContentResolver.getPeriodicSyncs(account, authority).isEmpty()
+            }
+            // Admission refuses a background request while master sync is off, so this job ends
+            // at once without provider work.
+            ContentResolver.requestSync(account, authority, Bundle().apply {
+                putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
+                putBoolean(ContentResolver.SYNC_EXTRAS_DO_NOT_RETRY, true)
+            })
+            awaitOneOffsEnded(targets, "the one-off Calendar sync")
+            assertSettles("Calendar pause without schedules", targets,
+                { policy.reconcile(account, generation, Type.CALENDAR) }) {
+                policy.setMode(account, generation, Type.CALENDAR, Mode.WEB_ONLY)
+            }
+            assertFalse(requireNotNull(policy.read(account, generation)).types.getValue(Type.CALENDAR).waiting)
+        }
+
     @Test fun resetUnreadableModesRequiresTheExactRowAndPreservesProviderState() = withAccount { account ->
         val raw = "invalid-mode-record"
         val authority = CalendarContract.AUTHORITY
@@ -481,6 +526,67 @@ class SystemSyncPolicyRuntimeTest {
                 val endpoint = Regex("""^JobId=\d+ $exactRow u\d+ $exactAuthority """)
                 pending.count(endpoint::containsMatchIn)
             }
+        }
+    }
+
+    private fun taskTargets(account: Account): Map<String, Pair<Account, String>> =
+        TaskProvider.TASK_PROVIDERS.associate { it.name to (account to it.authority) }
+
+    /**
+     * Waits until Android has queued a one-off sync for every target and each one has ended:
+     * none is running and no job is left for it. A Tasks job can wait 10 s while another account
+     * of this type syncs the same authority, or about 30 s of backoff after a failed sync, so
+     * this allows 45 s.
+     */
+    private fun awaitOneOffsEnded(targets: Map<String, Pair<Account, String>>, description: String) {
+        val deadline = SystemClock.elapsedRealtime() + 45_000
+        val queued = mutableSetOf<String>()
+        var endedSince: Long? = null
+        while (true) {
+            val jobs = pendingFixtureJobs(targets)
+            val active = targets.mapValues { (_, target) -> ContentResolver.isSyncActive(target.first, target.second) }
+            val pending = targets.mapValues { (_, target) -> ContentResolver.isSyncPending(target.first, target.second) }
+            for (name in targets.keys) {
+                if ((jobs?.get(name) ?: 0) > 0 || active.getValue(name) || pending.getValue(name)) queued += name
+            }
+            val ended = jobs != null && queued == targets.keys &&
+                targets.keys.all { jobs.getValue(it) == 0 && !active.getValue(it) }
+            val now = SystemClock.elapsedRealtime()
+            endedSince = if (ended) endedSince ?: now else null
+            // Android marks a one-off pending just before it hands the job to JobScheduler, so
+            // the ended state must hold on reads at least 250 ms apart.
+            if (endedSince?.let { now - it >= 250 } == true) {
+                // The state these cases cover: no job is left, but Android still reports one.
+                assertTrue("$description ended without a stale pending flag: pending=$pending", pending.values.all { it })
+                return
+            }
+            assertTrue("Timed out waiting for $description to end: queued=$queued, jobs=${jobs ?: "unavailable"}, " +
+                "active=$active, pending=$pending", now < deadline)
+            SystemClock.sleep(100)
+        }
+    }
+
+    /**
+     * Applies [change], then reconciles until it settles. A first WAITING is fine: a pause also
+     * waits for Android to remove periodic syncs, which it does asynchronously.
+     */
+    private fun assertSettles(phase: String, targets: Map<String, Pair<Account, String>>,
+        reconcile: () -> Result, change: () -> Result) {
+        val first = change()
+        assertTrue("$phase: $first", first in setOf(Result.APPLIED, Result.WAITING))
+        if (first == Result.APPLIED) return
+        try {
+            awaitSystemSync("$phase to settle") {
+                val result = reconcile()
+                assertTrue("$phase: $result", result in setOf(Result.APPLIED, Result.WAITING))
+                result == Result.APPLIED
+            }
+        } catch (failure: AssertionError) {
+            val evidence = runCatching {
+                val matched = runCatching { pendingFixtureJobs(targets) }.getOrNull()
+                "switches=${fixtureSwitches(targets)}, matchedPendingRows=${matched ?: "unavailable"}"
+            }.getOrElse { "state unavailable (${it.javaClass.simpleName})" }
+            throw AssertionError("$phase: $evidence", failure)
         }
     }
 

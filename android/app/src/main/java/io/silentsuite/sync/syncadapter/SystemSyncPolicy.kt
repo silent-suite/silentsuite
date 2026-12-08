@@ -312,7 +312,17 @@ internal class SystemSyncPolicy(
             ContentResolver.setIsSyncable(account, authority, 0)
         // Android can remove a periodic job's pending one-offs without clearing its pending flag.
         // Cancel pending and active work before enqueueing periodic removal.
-        if (target.busy()) ContentResolver.cancelSync(account, authority)
+        if (target.busy()) {
+            ContentResolver.cancelSync(account, authority)
+            // Android also keeps the flag set after a one-off job ends, and the cancel above clears
+            // it only for a job it finds. Cancelling a one-off request recomputes it from the jobs
+            // left. Every recompute notifies sync observers, this app's too, so only while it is set.
+            if (isSyncPending(account, authority)) ContentResolver.cancelSync(SyncRequest.Builder()
+                .setSyncAdapter(account, authority)
+                .setExtras(Bundle())
+                .syncOnce()
+                .build())
+        }
         for (schedule in periodic(target)) {
             if (calendarPause) {
                 // Android's request cancellation also refreshes pending state. There is no
