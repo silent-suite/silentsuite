@@ -314,9 +314,11 @@ internal class SystemSyncPolicy(
         // Cancel pending and active work before enqueueing periodic removal.
         if (target.busy()) {
             ContentResolver.cancelSync(account, authority)
-            // Android also keeps the flag set after a one-off job ends, and the cancel above clears
-            // it only for a job it finds. Cancelling a one-off request recomputes it from the jobs
-            // left. Every recompute notifies sync observers, this app's too, so only while it is set.
+            // Android can also leave the flag set with no job left: after a job it drops at start,
+            // on every version, and after a one-off job that ran, on Android 14 and later. The
+            // cancel above clears it only for a job it finds. Cancelling a one-off request
+            // recomputes it from the jobs left. Every recompute notifies sync observers, this
+            // app's too, so only while it is set.
             if (isSyncPending(account, authority)) ContentResolver.cancelSync(SyncRequest.Builder()
                 .setSyncAdapter(account, authority)
                 .setExtras(Bundle())

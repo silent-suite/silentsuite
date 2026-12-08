@@ -15,6 +15,7 @@ import android.os.SystemClock
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Calendars
 import android.provider.ContactsContract
+import android.util.Log
 import androidx.test.rule.GrantPermissionRule
 import androidx.test.platform.app.InstrumentationRegistry
 import at.bitfire.ical4android.TaskProvider
@@ -307,23 +308,23 @@ class SystemSyncPolicyRuntimeTest {
         }
     }
 
-    @Test fun tasksPauseSettlesAfterTheInitializationSyncsHaveEnded() = withAccount { account ->
-        // Android queues one initialization sync per Tasks authority for a new account. Let both
-        // end first, as they have long before a user changes a setting.
+    @Test fun tasksPauseSettlesAfterTasksJobsWereDroppedAtStart() = withAccount { account ->
         val targets = taskTargets(account)
-        awaitOneOffsEnded(targets, "the Tasks initialization syncs")
-        assertSettles("Tasks pause after initialization", targets, { policy.reconcile(account, generation, Type.TASKS) }) {
+        val setup = tryLeaveJobsDroppedAtStart(targets)
+        assertSettles("Tasks pause after dropped jobs", targets, setup,
+            { policy.reconcile(account, generation, Type.TASKS) }) {
             policy.setMode(account, generation, Type.TASKS, Mode.WEB_ONLY)
         }
         assertFalse(requireNotNull(policy.read(account, generation)).types.getValue(Type.TASKS).waiting)
     }
 
-    @Test fun intervalChangeSettlesAfterTheTasksInitializationSyncsHaveEnded() = withAccount { account ->
+    @Test fun intervalChangeSettlesAfterTasksJobsWereDroppedAtStart() = withAccount { account ->
         val targets = taskTargets(account)
-        awaitOneOffsEnded(targets, "the Tasks initialization syncs")
+        val setup = tryLeaveJobsDroppedAtStart(targets)
         // Enabling Tasks, here through an interval change, first turns off every Tasks authority
         // other than the wanted one.
-        assertSettles("interval change after initialization", targets, { policy.reconcile(account, generation) }) {
+        assertSettles("interval change after dropped jobs", targets, setup,
+            { policy.reconcile(account, generation) }) {
             policy.setInterval(account, generation, 3600)
         }
     }
@@ -343,8 +344,12 @@ class SystemSyncPolicyRuntimeTest {
                 putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
                 putBoolean(ContentResolver.SYNC_EXTRAS_DO_NOT_RETRY, true)
             })
-            awaitOneOffsEnded(targets, "the one-off Calendar sync")
-            assertSettles("Calendar pause without schedules", targets,
+            // Android 14 and later keep the flag set after this job ends: the job list they read
+            // includes running jobs, so the refresh when the job starts still finds it. Android 10
+            // to 13 leave running jobs out and clear the flag then, so there this case checks only
+            // that the pause settles.
+            val setup = awaitNoWork(targets, 45_000, queuedWithinMs = 5_000)
+            assertSettles("Calendar pause without schedules", targets, "one-off sync: $setup",
                 { policy.reconcile(account, generation, Type.CALENDAR) }) {
                 policy.setMode(account, generation, Type.CALENDAR, Mode.WEB_ONLY)
             }
@@ -533,45 +538,92 @@ class SystemSyncPolicyRuntimeTest {
         TaskProvider.TASK_PROVIDERS.associate { it.name to (account to it.authority) }
 
     /**
-     * Waits until Android has queued a one-off sync for every target and each one has ended:
-     * none is running and no job is left for it. A Tasks job can wait 10 s while another account
-     * of this type syncs the same authority, or about 30 s of backoff after a failed sync, so
-     * this allows 45 s.
+     * Tries to leave every target as a job that Android dropped at start leaves it: marked
+     * pending, with no job left. Android drops a queued job whose target was turned off when the
+     * job starts, and returns before it refreshes the flag, on every supported version. No Tasks
+     * provider is installed, so a Tasks sync fails at once and Android backs the target off for
+     * about 30 s; a sync that ignores settings but not backoff then waits, and the target is
+     * turned off while it waits. Nothing here asserts: where the platform does not hold or drop a
+     * job, the case still checks that the change settles. The whole setup is capped at 210 s, so
+     * the lane keeps its margin under its Gradle timeout even when no wait ends early. Returns
+     * what it saw.
      */
-    private fun awaitOneOffsEnded(targets: Map<String, Pair<Account, String>>, description: String) {
-        val deadline = SystemClock.elapsedRealtime() + 45_000
+    private fun tryLeaveJobsDroppedAtStart(targets: Map<String, Pair<Account, String>>): String {
+        val deadline = SystemClock.elapsedRealtime() + 210_000
+        fun within(capMs: Long) = minOf(capMs, deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+        val initial = awaitNoWork(targets, within(45_000))
+        for ((row, authority) in targets.values) ContentResolver.setIsSyncable(row, authority, 1)
+        val held = mutableSetOf<String>()
+        for (attempt in 1..3) {
+            val waiting = targets.filterKeys { it !in held }
+            if (waiting.isEmpty()) break
+            awaitNoWork(waiting, within(45_000))
+            for ((row, authority) in waiting.values) ContentResolver.requestSync(row, authority, Bundle().apply {
+                putBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_SETTINGS, true)
+                putBoolean(ContentResolver.SYNC_EXTRAS_DO_NOT_RETRY, true)
+            })
+            // A job still queued after 2 s is held, most likely by backoff (inferred, not checked
+            // here); Android drops any held job at start once its target is turned off. A job that
+            // ran has failed, so the next request waits for backoff.
+            SystemClock.sleep(2_000)
+            val jobs = runCatching { pendingFixtureJobs(waiting) }.getOrNull()
+            held += waiting.keys.filter { (jobs?.get(it) ?: 0) > 0 }
+        }
+        for ((row, authority) in targets.values) ContentResolver.setIsSyncable(row, authority, 0)
+        // A second failure doubles the backoff to about 60 s, and a job can start late: on an
+        // API 36 emulator a 30 s backoff ended after about 53 s.
+        val dropped = awaitNoWork(targets, within(150_000))
+        return "initial=($initial), held=$held, after=($dropped)"
+    }
+
+    private class Observed(
+        val quiet: Boolean, val queued: Set<String>, val jobs: Map<String, Int>?,
+        val active: Map<String, Boolean>, val pending: Map<String, Boolean>,
+    ) {
+        override fun toString() =
+            "quiet=$quiet, queued=$queued, jobs=${jobs ?: "unavailable"}, active=$active, pending=$pending"
+    }
+
+    /**
+     * Waits up to [timeoutMs] until no target has a job or a running sync, and returns what it
+     * saw last. It asserts nothing; a failed job read counts as not quiet. Within
+     * [queuedWithinMs] a target also has to have been seen queued, running or pending first. A
+     * Tasks job can wait 10 s while another account of this type syncs the same authority, or
+     * for the backoff after a failed sync.
+     */
+    private fun awaitNoWork(targets: Map<String, Pair<Account, String>>, timeoutMs: Long,
+        queuedWithinMs: Long = 0): Observed {
+        val start = SystemClock.elapsedRealtime()
         val queued = mutableSetOf<String>()
-        var endedSince: Long? = null
+        var quietSince: Long? = null
         while (true) {
-            val jobs = pendingFixtureJobs(targets)
+            val jobs = runCatching { pendingFixtureJobs(targets) }.getOrNull()
             val active = targets.mapValues { (_, target) -> ContentResolver.isSyncActive(target.first, target.second) }
             val pending = targets.mapValues { (_, target) -> ContentResolver.isSyncPending(target.first, target.second) }
             for (name in targets.keys) {
                 if ((jobs?.get(name) ?: 0) > 0 || active.getValue(name) || pending.getValue(name)) queued += name
             }
-            val ended = jobs != null && queued == targets.keys &&
-                targets.keys.all { jobs.getValue(it) == 0 && !active.getValue(it) }
             val now = SystemClock.elapsedRealtime()
-            endedSince = if (ended) endedSince ?: now else null
+            val quiet = jobs != null && (queued == targets.keys || now - start >= queuedWithinMs) &&
+                targets.keys.all { jobs.getValue(it) == 0 && !active.getValue(it) }
+            quietSince = if (quiet) quietSince ?: now else null
             // Android marks a one-off pending just before it hands the job to JobScheduler, so
-            // the ended state must hold on reads at least 250 ms apart.
-            if (endedSince?.let { now - it >= 250 } == true) {
-                // The state these cases cover: no job is left, but Android still reports one.
-                assertTrue("$description ended without a stale pending flag: pending=$pending", pending.values.all { it })
-                return
-            }
-            assertTrue("Timed out waiting for $description to end: queued=$queued, jobs=${jobs ?: "unavailable"}, " +
-                "active=$active, pending=$pending", now < deadline)
+            // the quiet state must hold on reads at least 250 ms apart.
+            val reached = quietSince?.let { now - it >= 250 } == true
+            if (reached || now - start >= timeoutMs) return Observed(reached, queued, jobs, active, pending)
             SystemClock.sleep(100)
         }
     }
 
     /**
      * Applies [change], then reconciles until it settles. A first WAITING is fine: a pause also
-     * waits for Android to remove periodic syncs, which it does asynchronously.
+     * waits for Android to remove periodic syncs, which it does asynchronously. [setup] says what
+     * the case saw before the change. It goes to logcat, so a passing run shows whether the stale
+     * flag was there, and into the failure message.
      */
-    private fun assertSettles(phase: String, targets: Map<String, Pair<Account, String>>,
+    private fun assertSettles(phase: String, targets: Map<String, Pair<Account, String>>, setup: String,
         reconcile: () -> Result, change: () -> Result) {
+        Log.i("SystemSyncPolicyTest", "$phase, before the change: $setup")
         val first = change()
         assertTrue("$phase: $first", first in setOf(Result.APPLIED, Result.WAITING))
         if (first == Result.APPLIED) return
@@ -586,7 +638,7 @@ class SystemSyncPolicyRuntimeTest {
                 val matched = runCatching { pendingFixtureJobs(targets) }.getOrNull()
                 "switches=${fixtureSwitches(targets)}, matchedPendingRows=${matched ?: "unavailable"}"
             }.getOrElse { "state unavailable (${it.javaClass.simpleName})" }
-            throw AssertionError("$phase: $evidence", failure)
+            throw AssertionError("$phase: $evidence; before the change: $setup", failure)
         }
     }
 
