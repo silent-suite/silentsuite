@@ -16,12 +16,12 @@ import com.etebase.client.ItemMetadata
 import com.etebase.client.exceptions.EtebaseException
 import com.etebase.client.CollectionAccessLevel
 import io.silentsuite.sync.AccountSettings
-import io.silentsuite.sync.App
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.EtebaseLocalCache
 import io.silentsuite.sync.HttpClient
 import io.silentsuite.sync.InvalidAccountException
 import io.silentsuite.sync.log.Logger
+import io.silentsuite.sync.notes.NativeNotesCustody
 import io.silentsuite.sync.notes.NotesSyncCoordinator
 import io.silentsuite.sync.notes.NotesSyncPolicy
 import io.silentsuite.sync.notes.edit.EtebasePushRemote
@@ -33,7 +33,6 @@ import io.silentsuite.sync.notes.edit.PendingEntry
 import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.notes.edit.PendingNotesStore.SaveOutcome
 import io.silentsuite.sync.ui.ProcessIncarnation
-import io.silentsuite.sync.ui.setup.ExactAccountRouting
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +49,7 @@ import kotlinx.coroutines.withContext
  * The note editor (design 3.2): its text ([core], on the main thread) and every call it makes to the pending store,
  * all inside `withContext(Dispatchers.IO)`. The store calls are [PendingNotesStore.forIdentity], [PendingNotesStore.observe]
  * (through [NotesLoader.note] and for the status line), [PendingNotesStore.editorOpened], the reads a save builds on
- * ([PendingNotesStore.read], [PendingNotesStore.landed], [PendingNotesStore.notebook]), the landed record's reads before a
+ * ([PendingNotesStore.read], [PendingNotesStore.landed], [PendingNotesStore.notebook]), the landed record's reads for a
  * delete or a move ([PendingNotesStore.landedRead], [PendingNotesStore.landedAbsent]), [PendingNotesStore.saveLocal]
  * through the editor's handle, [PendingNotesStore.deleteNote] for the user's confirmed delete ([askDelete], [delete]),
  * [PendingNotesStore.moveNote] for the user's move to another notebook ([askMove], [move]), and
@@ -205,12 +204,19 @@ internal class NoteEditorViewModel(
         var closed = false
     }
 
+    private var editorAdmission: AutoCloseable? = null
+
     // ---- opening ----
 
     /** Opens the editor, or finds that the viewer stays. Runs once per ViewModel; later loads go through [reload]. */
     fun open() {
         if (opened != null || openStarted) return
         openStarted = true
+        editorAdmission = NativeNotesCustody.acquire(app, account, creationId)
+        if (editorAdmission == null) {
+            applyOpening(Opening.Stale, first = true)
+            return
+        }
         background.launch {
             steps.withLock {
                 val uid = noteUid
@@ -489,8 +495,12 @@ internal class NoteEditorViewModel(
 
     /**
      * One save of [draft] onto the note the handle names now. Its item is the note's entry when there is one (a run
-     * may have rebased it), else its landed record (an upload of this editor's text that landed), else the item the
-     * editor opened on; a conflict copy has an entry or a landed record of its own.
+     * may have rebased it), else its landed record when that holds an upload of this editor's own text that landed
+     * since the pin ([PendingNotesStore.owns]), else the item the editor opened on; a conflict copy has an entry or a
+     * landed record of its own. On the note it pinned, another editor's save that landed since the pin is not the base:
+     * the save goes on the pin, the store does not count that save as this one's own ([PendingNotesStore.saveLocal]), and
+     * the push that meets it on the server keeps both. Two cases still take another editor's text as the base, as before: an entry,
+     * whoever saved it, and on a conflict copy this editor has no pin for, the copy's landed record.
      */
     private fun attempt(draft: NoteEditorCore.Draft): Pair<SaveOutcome, Boolean> {
         val store = checkNotNull(session.store)
@@ -507,9 +517,14 @@ internal class NoteEditorViewModel(
             PendingNotesStore.Read.Missing -> {
                 val landed = store.landed(target)
                 val pinned = session.pinned.takeIf { target == session.pinnedUid }
-                // The landed record when an upload landed since the pin; otherwise the pin, which is at least as new.
-                if (landed != null && (pinned == null || landed.revision != session.landedAtPin)) landed.blob
-                else pinned ?: throw IOException("nothing to save the note onto")
+                // The landed record when this editor's own upload landed since the pin; otherwise the pin, which is at least
+                // as new as anything this editor showed. With no pin for the note (a conflict copy this editor's text moved
+                // to), the copy's landed record is the only item there is.
+                if (landed != null && (pinned == null || landed.revision != session.landedAtPin && store.owns(handle, landed.version))) {
+                    landed.blob
+                } else {
+                    pinned ?: throw IOException("nothing to save the note onto")
+                }
             }
         }
         val access = notebook(store.notebook(notebookUid))
@@ -603,7 +618,7 @@ internal class NoteEditorViewModel(
         EtebaseLocalCache.getEtebase(app, HttpClient.sharedClient, AccountSettings(app, account)).collectionManager
 
     private fun current(): Boolean =
-        ExactAccountRouting.validate(account, creationId, App.accountType, AccountManager.get(app)) != null
+        NativeNotesCustody.canWrite(AccountManager.get(app), account, creationId)
 
     // ---- deleting ----
 
@@ -727,9 +742,12 @@ internal class NoteEditorViewModel(
     /**
      * The delete on IO: the note item the editor shows, marked deleted, goes to the store with what the confirmation
      * showed ([PendingNotesStore.deleteNote]), which checks it against what is there under its lock. The item is the
-     * note's entry when there is one, else its landed record when an upload landed since the pin, else the pinned item:
-     * the same choice a save makes ([attempt]), so its base is the revision the user saw. With no entry, the landed record
-     * that choice read goes to the store too, which answers Changed unless it is still the one there under its lock.
+     * note's entry when there is one, else its landed record when an upload landed since the pin, whoever saved it, else
+     * the pinned item ([baseWithoutEntry]); with no entry, an item that is not the revision the confirmation showed
+     * answers Changed. On the note it pinned, a save makes that choice only for this editor's own upload ([attempt]).
+     * With no entry, the landed record that choice read goes to the store too, which answers Changed unless it is still
+     * the one there under its lock. A record that does not decode answers [DeleteAnswer.LANDED_UNREADABLE] here, before
+     * anything is built, and the store answers the same for one that stops decoding after this read.
      */
     private fun deleteOnIo(shown: DeleteShown, discardConfirmed: Boolean): DeleteAnswer {
         if (!current()) return DeleteAnswer.STALE
@@ -748,7 +766,11 @@ internal class NoteEditorViewModel(
                 }
                 is PendingNotesStore.Read.Unreadable -> return DeleteAnswer.UNREADABLE
                 PendingNotesStore.Read.Missing -> {
-                    landed = store.landed(target)
+                    // Read once, with a record that does not decode told from none, as [readDelete] reads it: such a record may
+                    // hold this editor's own upload, the revision the confirmation showed, so it is never taken for none.
+                    val record = store.landedRead(target)
+                    if (record == PendingNotesStore.LandedRead.Undecodable) return DeleteAnswer.LANDED_UNREADABLE
+                    landed = (record as? PendingNotesStore.LandedRead.Found)?.record
                     baseWithoutEntry(store, target, landed) ?: return DeleteAnswer.CHANGED
                 }
             }
@@ -832,8 +854,10 @@ internal class NoteEditorViewModel(
 
     /**
      * The item the editor shows for a note with no entry: its landed record when an upload landed since the pin, else the
-     * item it opened on, the same choice a save makes ([attempt]); null when it has neither. [landed] is the note's landed
-     * record, read once by a caller that needs it too.
+     * item it opened on, the same choice a save makes ([attempt]) for this editor's own upload; null when it has neither.
+     * A landed save of another editor is taken too, never the pin under it: a delete or a move built on it fails the check
+     * against the revision the user saw, and answers that the note changed. [landed] is the note's landed record, read once
+     * by a caller that needs it too.
      */
     private fun baseWithoutEntry(store: PendingNotesStore, uid: String, landed: LandedRecord? = store.landed(uid)): ByteArray? {
         val pinned = session.pinned.takeIf { uid == session.pinnedUid }
@@ -1023,6 +1047,7 @@ internal class NoteEditorViewModel(
      * The move on IO: the copy is a new note in [target] with the text and metadata of the item the editor shows, byte for
      * byte (the same item a delete marks: [deleteOnIo]); the original is that item marked deleted. Both go to the store
      * with what the picker showed ([PendingNotesStore.moveNote]), which checks it against what is there under its lock.
+     * With no entry, a landed record that does not decode answers [MoveAnswer.LANDED_UNREADABLE], as for a delete.
      * Returns the answer, and the copy's uid when the move was recorded.
      */
     private fun moveOnIo(shown: DeleteShown, target: MoveTarget): Pair<MoveAnswer, String?> {
@@ -1042,7 +1067,10 @@ internal class NoteEditorViewModel(
                 }
                 is PendingNotesStore.Read.Unreadable -> return MoveAnswer.UNREADABLE to null
                 PendingNotesStore.Read.Missing -> {
-                    landed = store.landed(uid)
+                    // Read once, with a record that does not decode told from none, as for a delete ([deleteOnIo]).
+                    val record = store.landedRead(uid)
+                    if (record == PendingNotesStore.LandedRead.Undecodable) return MoveAnswer.LANDED_UNREADABLE to null
+                    landed = (record as? PendingNotesStore.LandedRead.Found)?.record
                     baseWithoutEntry(store, uid, landed) ?: return MoveAnswer.CHANGED to null
                 }
             }
@@ -1220,17 +1248,20 @@ internal class NoteEditorViewModel(
         // The last save, the handle's close, and the request a closing editor makes, in one step of the app's. A leave the
         // user started saved first and asked before leaving with text that is not saved ([requestLeave]); this is one more
         // try after Leave anyway, and the only one for a leave the user did not start (the screen finishing for the account).
+        val admission = editorAdmission
         background.launch {
-            steps.withLock {
-                saveStep()
-                if (session.closed) return@withLock
-                session.closed = true
-                // Closed even after a redirect that did not finish: no save follows, and a handle left open would keep
-                // a landed copy of the note for every later push in this process.
-                val store = session.store
-                val handle = session.handle
-                if (store != null && handle != null) withContext(Dispatchers.IO) { closeHandle(store, handle) }
-                if (session.savedAny) requestSync(0)
+            admission.use {
+                steps.withLock {
+                    saveStep()
+                    if (session.closed) return@withLock
+                    session.closed = true
+                    // Closed even after a redirect that did not finish: no save follows, and a handle left open would keep
+                    // a landed copy of the note for every later push in this process.
+                    val store = session.store
+                    val handle = session.handle
+                    if (store != null && handle != null) withContext(Dispatchers.IO) { closeHandle(store, handle) }
+                    if (session.savedAny) requestSync(0)
+                }
             }
         }
         super.onCleared()

@@ -1,4 +1,5 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
+import { act, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import SettingsLayout, { metadata } from '../layout'
 import SettingsPage from '../page'
@@ -6,6 +7,7 @@ import SettingsPage from '../page'
 const state = vi.hoisted(() => ({
   pathname: '/settings',
   android: false,
+  desktop: false,
   selfHosted: false,
   isAdmin: false,
   redirect: vi.fn(),
@@ -18,6 +20,11 @@ vi.mock('@/app/lib/android-bundle', async importOriginal => ({
   ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
   get isAndroidBundle() { return state.android },
   appPageHref: (path: string) => state.android ? `${path}/` : path,
+}))
+
+vi.mock('@/app/lib/desktop-bundle', async importOriginal => ({
+  ...await importOriginal<typeof import('@/app/lib/desktop-bundle')>(),
+  get isDesktopBundle() { return state.desktop },
 }))
 
 vi.mock('next/navigation', () => ({
@@ -45,7 +52,7 @@ vi.mock('@/app/components/OnboardingChecklist', () => ({
 }))
 
 const hostedLinks = [
-  ['Account', '/settings/account', 'Profile, date & time, reminders'],
+  ['Account', '/settings/account', 'Profile, language, date & time, reminders'],
   ['Security', '/settings/security', 'Password & account fingerprint'],
   ['Subscription', '/settings/subscription', 'Plan & billing'],
   ['Sharing', '/settings/sharing', 'Invitations & members'],
@@ -67,7 +74,7 @@ function navLinks() {
 
 function renderDetail(pathname: string) {
   state.pathname = pathname
-  return render(
+  return renderWithIntl(
     <SettingsLayout>
       <p>detail content</p>
     </SettingsLayout>,
@@ -77,6 +84,7 @@ function renderDetail(pathname: string) {
 describe('settings navigation', () => {
   beforeEach(() => {
     state.pathname = '/settings'
+    state.desktop = false
     state.android = false
     state.selfHosted = false
     state.isAdmin = false
@@ -100,16 +108,29 @@ describe('settings navigation', () => {
     onTestFinished(() => { vi.unstubAllEnvs() })
     state.isAdmin = true
     state.pathname = '/settings/'
-    render(<SettingsLayout><SettingsPage /></SettingsLayout>)
+    renderWithIntl(<SettingsLayout><SettingsPage /></SettingsLayout>)
     expect(navLinks().map(link => link.getAttribute('href'))).toEqual([
       '/settings/account/', '/settings/security/', '/settings/sharing/', '/settings/experimental/', '/settings/android/',
     ])
+    expect(navLinks()[0]).toHaveTextContent('Profile, date & time, reminders')
     expect(screen.queryByTestId('onboarding-checklist')).not.toBeInTheDocument()
+  })
+
+  it('opens Language inside the desktop app directly after the browser Account link', () => {
+    state.desktop = true
+    renderWithIntl(<SettingsPage />)
+    const [account, language] = navLinks()
+    expect(account).toHaveTextContent('Profile, date & time, reminders')
+    expect(account).toHaveAttribute('target', '_blank')
+    expect(language).toHaveAccessibleName(/^Language/)
+    expect(language).toHaveTextContent('Language of this app')
+    expect(language).toHaveAttribute('href', '/settings/language')
+    expect(language).not.toHaveAttribute('target')
   })
 
   it('opens Account straight away when the settings rail is visible', () => {
     state.wide = true
-    render(
+    renderWithIntl(
       <SettingsLayout>
         <SettingsPage />
       </SettingsLayout>,
@@ -120,7 +141,7 @@ describe('settings navigation', () => {
   })
 
   it('keeps the overview list below lg and opens Account if the window widens', () => {
-    const view = render(
+    const view = renderWithIntl(
       <SettingsLayout>
         <SettingsPage />
       </SettingsLayout>,
@@ -135,7 +156,7 @@ describe('settings navigation', () => {
   })
 
   it('renders /settings as a grouped overview on narrow screens', () => {
-    render(
+    renderWithIntl(
       <SettingsLayout>
         <SettingsPage />
       </SettingsLayout>,
@@ -162,7 +183,7 @@ describe('settings navigation', () => {
   })
 
   it('opens the overview with the phone-width onboarding checklist', () => {
-    render(<SettingsPage />)
+    renderWithIntl(<SettingsPage />)
     const checklist = screen.getByTestId('onboarding-checklist')
     expect(checklist).toHaveTextContent('below-md')
     expect(checklist.parentElement).toBe(settingsNav().parentElement)
@@ -175,7 +196,7 @@ describe('settings navigation', () => {
   })
 
   it('does not duplicate a rail or back link on the overview', () => {
-    render(
+    renderWithIntl(
       <SettingsLayout>
         <SettingsPage />
       </SettingsLayout>,
@@ -199,7 +220,7 @@ describe('settings navigation', () => {
 
   it('omits Subscription from the overview and the rail when self-hosted', () => {
     state.selfHosted = true
-    const view = render(<SettingsPage />)
+    const view = renderWithIntl(<SettingsPage />)
     expect(navLinks().map((link) => link.getAttribute('href'))).not.toContain('/settings/subscription')
     // Self-hosted users are admins, so the overview adds the Admin link.
     expect(navLinks()).toHaveLength(hostedLinks.length)
@@ -213,12 +234,12 @@ describe('settings navigation', () => {
   // The desktop sidebar holds the Admin link; below md the sidebar is hidden, so the
   // phone-width settings overview carries it instead.
   it('lists Admin last in the overview for hosted admins only', () => {
-    const view = render(<SettingsPage />)
+    const view = renderWithIntl(<SettingsPage />)
     expect(within(settingsNav()).queryByRole('link', { name: /^Admin/ })).toBeNull()
     view.unmount()
 
     state.isAdmin = true
-    render(<SettingsPage />)
+    renderWithIntl(<SettingsPage />)
     const admin = within(settingsNav()).getByRole('link', { name: /^Admin/ })
     expect(admin).toHaveAttribute('href', '/admin')
     expect(admin).toHaveClass('min-h-11')
@@ -228,7 +249,7 @@ describe('settings navigation', () => {
 
   it('lists Admin in the overview for self-hosted users', () => {
     state.selfHosted = true
-    render(<SettingsPage />)
+    renderWithIntl(<SettingsPage />)
     expect(within(settingsNav()).getByRole('link', { name: /^Admin/ })).toHaveAttribute('href', '/admin')
   })
 
@@ -251,7 +272,7 @@ describe('settings navigation', () => {
 
   it('offers Report a problem in the overview and the rail, also when self-hosted', () => {
     state.selfHosted = true
-    const view = render(<SettingsPage />)
+    const view = renderWithIntl(<SettingsPage />)
     expect(within(settingsNav()).getByRole('link', { name: /^Report a problem/ })).toHaveAttribute('href', '/settings/report')
     view.unmount()
 

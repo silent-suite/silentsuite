@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
+import { useTranslations } from 'next-intl'
 import { CalendarListPanel } from './CalendarListPanel'
 import { TaskListPanel } from './TaskListPanel'
 import { ContactListPanel } from './ContactListPanel'
@@ -45,6 +46,7 @@ function focusableIn(sheet: HTMLElement) {
 }
 
 export function MobileCollectionSheet({ type, open, onClose }: MobileCollectionSheetProps) {
+  const t = useTranslations('SharedCollections')
   useAndroidOverlayBack(type !== 'notes' && open, onClose)
   const sheetRef = useRef<HTMLDivElement>(null)
   const restoreRef = useRef<HTMLElement | null>(null)
@@ -65,7 +67,7 @@ export function MobileCollectionSheet({ type, open, onClose }: MobileCollectionS
       if (document.activeElement instanceof Node && sheet.contains(document.activeElement)) return
       // Another open dialog owns focus, as it owns the keyboard in onKeyDown below.
       if (Array.from(document.querySelectorAll('[aria-modal="true"]')).some((el) => el !== sheet)) return
-      sheet.querySelector<HTMLElement>('[aria-label="Close collections"]')?.focus()
+      sheet.querySelector<HTMLElement>('[data-sheet-close]')?.focus()
     })
     function onKeyDown(event: KeyboardEvent) {
       const sheet = sheetRef.current
@@ -127,17 +129,18 @@ export function MobileCollectionSheet({ type, open, onClose }: MobileCollectionS
         ref={sheetRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Collections"
+        aria-label={t('title')}
         className="fixed inset-x-0 bottom-0 z-[60] max-h-[80vh] overflow-y-auto rounded-t-xl border-t border-[rgb(var(--border))] bg-[rgb(var(--background))] pb-[env(safe-area-inset-bottom)] shadow-2xl supports-[height:1dvh]:max-h-[80dvh]"
       >
         {/* Header */}
         <div className="sticky top-0 flex items-center justify-between border-b border-[rgb(var(--border))] bg-[rgb(var(--background))] px-4 py-3">
-          <span className="text-sm font-semibold text-[rgb(var(--foreground))]">Collections</span>
+          <span className="text-sm font-semibold text-[rgb(var(--foreground))]">{t('title')}</span>
           <button
             type="button"
             onClick={onClose}
             className="touch-target rounded-md text-[rgb(var(--muted))] hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
-            aria-label="Close collections"
+            aria-label={t('close')}
+            data-sheet-close
           >
             <X className="h-5 w-5" />
           </button>

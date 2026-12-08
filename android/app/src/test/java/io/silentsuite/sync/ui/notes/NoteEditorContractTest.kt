@@ -68,6 +68,17 @@ class NoteEditorContractTest {
         assertTrue(close.contains("background.launch {"))
     }
 
+    @Test fun `a save with no entry builds on the landed record only when this editor's own upload landed since the pin`() {
+        // Another editor's save that landed is never the base: the save goes on the pin, the text this editor showed, and the
+        // push that meets that save on the server keeps both. The store counts the landed record as this save's own only
+        // under the same condition, under its lock.
+        val attempt = function("attempt")
+        assertEquals(1, Regex("""store\.landed\(target\)""").findAll(attempt).count())
+        assertTrue(attempt.contains(
+            "if (landed != null && (pinned == null || landed.revision != session.landedAtPin && store.owns(handle, landed.version))) {"))
+        assertTrue(attempt.indexOf("store.owns(handle, landed.version)") in 0 until attempt.indexOf("store.saveLocal(handle,"))
+    }
+
     @Test fun `the editor writes metadata only through the codec, never a typed setMeta`() {
         for ((name, text) in listOf("NoteEditorViewModel" to modelCode, "NoteEditing" to code(editing))) {
             assertFalse("$name: no typed setMeta", Regex("\\.setMeta\\s*\\(").containsMatchIn(text))
@@ -164,9 +175,18 @@ class NoteEditorContractTest {
         assertTrue(screen.contains("if (answer == NoteEditorViewModel.DeleteAnswer.CHANGED) model.reload()"))
         // The landed record is read once, with the delete's base, and handed to the store, which checks it under its lock, so
         // an upload that lands in between is never taken as one the user saw.
-        assertEquals(1, Regex("""store\.landed\(target\)""").findAll(onIo).count())
-        assertTrue(onIo.indexOf("landed = store.landed(target)") in 0 until onIo.indexOf("baseWithoutEntry(store, target, landed)"))
+        assertFalse(onIo.contains("store.landed("))
+        assertEquals(1, Regex("""store\.landedRead\(""").findAll(onIo).count())
+        assertTrue(onIo.contains("landed = (record as? PendingNotesStore.LandedRead.Found)?.record"))
         assertTrue(onIo.contains("landedRevision = landed?.revision"))
+        // A record that does not decode may hold this editor's own upload, the revision the confirmation showed: it answers
+        // that the record cannot be read before a base is chosen, so the revision check never answers that the note changed
+        // over it, and the store still answers the same for a record that stops decoding after this read.
+        val undecodableOnIo = "if (record == PendingNotesStore.LandedRead.Undecodable) return DeleteAnswer.LANDED_UNREADABLE"
+        assertTrue(onIo.indexOf("val record = store.landedRead(target)") in 0 until onIo.indexOf(undecodableOnIo))
+        assertTrue(onIo.indexOf(undecodableOnIo) in 0 until onIo.indexOf("baseWithoutEntry(store, target, landed)"))
+        assertTrue(onIo.indexOf("baseWithoutEntry(store, target, landed)") in 0 until onIo.indexOf("item.etag != shown.revision"))
+        assertTrue(onIo.contains("PendingNotesStore.NoteDelete.LandedUnreadable -> DeleteAnswer.LANDED_UNREADABLE"))
         // A failed write that left the delete in place is never reported as nothing deleted.
         assertTrue(onIo.contains("e is IOException && deleteIsThere(store, shown.noteUid) -> DeleteAnswer.UNSURE"))
         // A removal that left the note's own entry in place (a replaced original went first) deleted nothing.
@@ -208,9 +228,15 @@ class NoteEditorContractTest {
         assertTrue(onIo.indexOf("item.etag != shown.revision") in 0 until onIo.indexOf("into.itemMgr.create("))
         // The landed record the copy is built from is read once and handed to the store, which checks it under its lock, so
         // an upload that lands in between is never taken as one the copy holds.
-        assertEquals(1, Regex("""store\.landed\(uid\)""").findAll(onIo).count())
-        assertTrue(onIo.indexOf("landed = store.landed(uid)") in 0 until onIo.indexOf("baseWithoutEntry(store, uid, landed)"))
+        assertFalse(onIo.contains("store.landed("))
+        assertEquals(1, Regex("""store\.landedRead\(""").findAll(onIo).count())
+        assertTrue(onIo.contains("landed = (record as? PendingNotesStore.LandedRead.Found)?.record"))
         assertTrue(onIo.contains("landedRevision = landed?.revision"))
+        // A record that does not decode answers as for a delete, before a base is chosen and the revision checked.
+        val undecodable = "if (record == PendingNotesStore.LandedRead.Undecodable) return MoveAnswer.LANDED_UNREADABLE to null"
+        assertTrue(onIo.indexOf("val record = store.landedRead(uid)") in 0 until onIo.indexOf(undecodable))
+        assertTrue(onIo.indexOf(undecodable) in 0 until onIo.indexOf("baseWithoutEntry(store, uid, landed)"))
+        assertTrue(onIo.indexOf("baseWithoutEntry(store, uid, landed)") in 0 until onIo.indexOf("item.etag != shown.revision"))
         // Like the delete, the picker offers nothing over text this editor did not show, such as another editor's save: the
         // read answers that the note changed, and the screen loads it again.
         assertTrue(function("readMove").contains("DeleteAnswer.CHANGED -> MoveAnswer.CHANGED"))

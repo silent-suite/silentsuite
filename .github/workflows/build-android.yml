@@ -283,6 +283,9 @@ jobs:
       - name: Build 16 KB-aligned Etebase client AAR
         run: scripts/build-etebase-client-16kb.sh
 
+      - name: Test the etebase-rs patch
+        run: scripts/test-etebase-rs-patch.sh
+
       - name: Verify Etebase 16 KB AAR
         run: |
           python3 scripts/verify-native-16kb.py \
@@ -911,11 +914,11 @@ jobs:
             app/build/outputs/apk/release/*.apk \
             app/build/outputs/bundle/release/*.aab
 
-      # libconscrypt_jni.so and the upstream 32-bit libetebase_android.so ship
-      # pre-stripped, so no symbols can be extracted for them; only the locally
-      # rebuilt 64-bit Etebase libraries carry symbol tables. AGP 8.11.1 does
-      # not emit a native-debug-symbols.zip for prebuilt-AAR-only native
-      # libraries, so the ZIP is packaged manually from the rebuilt AAR.
+      # libconscrypt_jni.so ships pre-stripped, so no symbols can be extracted
+      # for it; the locally rebuilt Etebase libraries carry symbol tables, and
+      # the ZIP holds the two 64-bit ones. AGP 8.11.1 does not emit a
+      # native-debug-symbols.zip for prebuilt-AAR-only native libraries, so the
+      # ZIP is packaged manually from the rebuilt AAR.
       - name: Package release native debug symbols
         run: |
           python3 scripts/package-native-debug-symbols.py \
@@ -1179,10 +1182,10 @@ jobs:
             expected={pair for pair in canonical if pair[0] in owners}
           else:
             raise SystemExit(f'unsupported API/shard {key}')
-          expected_sizes={'29:mixed':1,'29:account-dashboard':39,'29:first-run-setup':20,'29:status-routes':134,'29:sibling-routes':48,'35:all':242,'36:account-dashboard':33,'36:first-run-setup':20,'36:launcher-recovery':7,'36:sibling-routes':48,'36:status-routes':134}
+          expected_sizes={'29:mixed':1,'29:account-dashboard':40,'29:first-run-setup':20,'29:status-routes':194,'29:sibling-routes':91,'35:all':346,'36:account-dashboard':34,'36:first-run-setup':20,'36:launcher-recovery':7,'36:sibling-routes':91,'36:status-routes':194}
           # Floors, not exact sizes: new runtime tests can land in the same PR as their ledger entries,
           # while a shrinking ledger still fails here. The runner script checks exact counts.
-          if len(canonical) < 242 or len(expected) < expected_sizes[key]:
+          if len(canonical) < 346 or len(expected) < expected_sizes[key]:
             raise SystemExit(f'bad expected ledger size for {key}: canonical={len(canonical)} expected={len(expected)}')
           seen=[]
           for path in glob.glob('app/build/outputs/androidTest-results/connected/**/*.xml', recursive=True):

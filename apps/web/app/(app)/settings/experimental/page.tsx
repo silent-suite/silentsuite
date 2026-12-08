@@ -1,9 +1,10 @@
 'use client'
 
 import { useState } from 'react'
+import { useTranslations } from 'next-intl'
 import { useContactsMapMode } from '@/app/hooks/use-contacts-map-mode'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
-import { BrowserExperiments, LanguageSetting } from '@/app/(app)/settings/experimental/browser-experiments'
+import { BrowserExperiments } from '@/app/(app)/settings/experimental/browser-experiments'
 import { AndroidSettingsControls } from '../android/settings-controls'
 import { usePlanningDisposition, usePlanningDuration, usePlanningEnabled } from '@/app/hooks/use-planning-enabled'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
@@ -17,11 +18,12 @@ export default function ExperimentalSettingsPage() {
 }
 
 function ExperimentalSettings() {
+  const t = useTranslations('SettingsNavigation')
   return (
     <section className="space-y-4">
       <div>
-        <h2 className="text-base font-semibold text-[rgb(var(--foreground))]">Experimental</h2>
-        <p className="mt-1 text-sm text-[rgb(var(--muted))]">Try optional features that are still being developed.</p>
+        <h2 className="text-base font-semibold text-[rgb(var(--foreground))]">{t('experimental')}</h2>
+        <p className="mt-1 text-sm text-[rgb(var(--muted))]">{t('experimentalDescription')}</p>
       </div>
       {isAndroidBundle ? <AndroidSettingsControls experimental /> : <BrowserExperiments />}
       <PlanningSetting />
@@ -29,7 +31,6 @@ function ExperimentalSettings() {
       {!isAndroidBundle && (
         <>
           <AppearanceSetting />
-          <LanguageSetting />
           <ExternalSharingSetting />
         </>
       )}

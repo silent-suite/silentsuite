@@ -139,6 +139,7 @@ export function LabelEditor({
   'aria-label'?: string
 }) {
   const t = useTranslations('Labels')
+  const sharedLabels = useTranslations('SharedLabels')
   const [input, setInput] = useState('')
   const [isFocused, setIsFocused] = useState(false)
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(0)
@@ -229,7 +230,7 @@ export function LabelEditor({
         />
       )}
       {showSuggestions && (
-        <div className="mt-2 w-full rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-1 shadow-lg" role="listbox" aria-label="Label suggestions">
+        <div className="mt-2 w-full rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-1 shadow-lg" role="listbox" aria-label={sharedLabels('suggestions')}>
           {suggestions.map((suggestion, index) => (
             <button
               key={suggestion}

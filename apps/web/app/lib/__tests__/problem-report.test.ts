@@ -30,12 +30,14 @@ function diagnosticsInput(overrides: Partial<DiagnosticsInput> = {}): Diagnostic
     userAgent: FIREFOX_LINUX_UA,
     customServer: false,
     isOnline: true,
+    initialized: true,
     syncStatus: 'synced',
     syncError: null,
     lastSyncedAt: new Date(NOW - 5 * 60 * 1000),
     domainLoadState: { calendar: 'loaded', contacts: 'loaded', tasks: 'loaded', notes: 'unknown', preferences: 'loaded' },
     restoreSnapshot: null,
     nowMs: NOW,
+    syncRunning: true,
     ...overrides,
   }
 }
@@ -100,6 +102,30 @@ describe('buildWebDiagnostics', () => {
         restore_status: 'none',
       },
     })
+  })
+
+  it('reports the idle start-up status as unknown and keeps observed statuses', () => {
+    // Before restore, or after a restore that yielded no account: idle 'synced', no engine, no success.
+    const idle = buildWebDiagnostics(diagnosticsInput({
+      syncRunning: false, syncStatus: 'synced', lastSyncedAt: null, domainLoadState: undefined,
+    }))
+    expect(idle.sync_status).toBe('unknown')
+    expect(idle.last_success).toBe('unknown')
+    expect(idle.fields).toMatchObject({ domain_calendar: 'unknown', domain_contacts: 'unknown', domain_tasks: 'unknown', domain_notes: 'unknown' })
+    expect(buildWebDiagnostics(diagnosticsInput({ syncRunning: false, isOnline: false })).sync_status).toBe('offline')
+
+    // A restore in progress or a failed discovery is an observed status even without an engine.
+    expect(buildWebDiagnostics(diagnosticsInput({ syncRunning: false, syncStatus: 'syncing', lastSyncedAt: null })))
+      .toMatchObject({ sync_status: 'syncing', last_success: 'unknown' })
+    expect(buildWebDiagnostics(diagnosticsInput({ syncRunning: false, syncStatus: 'error', lastSyncedAt: null })))
+      .toMatchObject({ sync_status: 'error', last_success: 'unknown' })
+    // A success recorded earlier in this page stays real after the engine is gone.
+    expect(buildWebDiagnostics(diagnosticsInput({ syncRunning: false, syncStatus: 'synced' })))
+      .toMatchObject({ sync_status: 'synced', last_success: 'under_1h' })
+
+    // An engine running without a success in this tab: the status is observed, the last success is not known.
+    expect(buildWebDiagnostics(diagnosticsInput({ syncRunning: true, syncStatus: 'synced', lastSyncedAt: null })))
+      .toMatchObject({ sync_status: 'synced', last_success: 'unknown' })
   })
 
   it('maps the fixed sync errors, failed domains and a failed restore by table lookup', () => {
@@ -169,7 +195,13 @@ describe('buildWebDiagnostics', () => {
 
   it('reports offline when the browser is offline and buckets the last success', () => {
     expect(buildWebDiagnostics(diagnosticsInput({ isOnline: false, syncStatus: 'synced' })).sync_status).toBe('offline')
-    expect(lastSuccessBucket(null, NOW)).toBe('never')
+    // Before this tab has loaded the account, the store still holds its default "synced".
+    const loading = buildWebDiagnostics(diagnosticsInput({ initialized: false, syncStatus: 'synced', lastSyncedAt: null,
+      domainLoadState: { calendar: 'unknown', contacts: 'unknown', tasks: 'unknown', notes: 'unknown' } }))
+    expect([loading.sync_status, loading.last_success]).toEqual(['unknown', 'unknown'])
+    expect(buildWebDiagnostics(diagnosticsInput({ initialized: false, isOnline: false })).sync_status).toBe('offline')
+    // The web app keeps the last success in memory only, so a missing one is unknown, not "never".
+    expect(lastSuccessBucket(null, NOW)).toBe('unknown')
     expect(lastSuccessBucket(new Date(NOW - 2 * 3600_000), NOW)).toBe('under_1d')
     expect(lastSuccessBucket(new Date(NOW - 3 * 86400_000), NOW)).toBe('under_7d')
     expect(lastSuccessBucket(new Date(NOW - 30 * 86400_000), NOW)).toBe('over_7d')

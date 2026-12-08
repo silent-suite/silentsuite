@@ -1,6 +1,5 @@
 package io.silentsuite.sync.ui.webapp
 
-import android.accounts.Account
 import android.view.LayoutInflater
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -33,7 +32,11 @@ internal object WebCalendarPrompts {
         var choiceMade = false
         val dialog = choiceDialog(
             activity,
-            body = activity.getString(if (kept) R.string.web_calendar_kept_body else R.string.web_calendar_choice_body),
+            body = activity.getString(when {
+                calendar.notesLossWarning(choice.profile) -> R.string.web_notes_delete_warning
+                kept -> R.string.web_calendar_kept_body
+                else -> R.string.web_calendar_choice_body
+            }),
             kept = kept,
             canOpen = calendar.availability(row) == WebCalendar.Availability.AVAILABLE,
             onOpen = {
@@ -107,7 +110,7 @@ internal object WebCalendarPrompts {
         var confirmingOpen = false
         choiceDialog(
             activity,
-            body = body,
+            body = if (calendar.notesLossWarning(profile)) "$body\n\n${activity.getString(R.string.web_notes_delete_warning)}" else body,
             kept = true,
             canOpen = canOpen,
             onOpen = {
@@ -179,11 +182,7 @@ internal object WebCalendarPrompts {
     }
 
     fun open(activity: AppCompatActivity, row: ExactAccountIdentity) {
-        if (WebCalendar.get().enabledProfile(row) == null) {
-            changed(activity)
-            return
-        }
-        activity.startActivity(WebAppActivity.newIntent(activity, Account(row.name, row.type), row.creationId))
+        if (!WebCalendar.get().open(activity, row)) changed(activity)
     }
 
     fun changed(activity: AppCompatActivity) {

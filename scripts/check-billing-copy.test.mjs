@@ -16,8 +16,10 @@ test('getting-started docs preserve the mandatory hosted email-verification sign
     const content = readFileSync(resolve(repoRoot, file), 'utf8')
     assert.match(content, /verification link/i,
       `${file} must describe the emailed verification link required for hosted signup`)
-    assert.match(content, /same browser/i,
-      `${file} must direct users to open the verification link in the same browser they signed up in`)
+    assert.match(content, /15 minutes/i,
+      `${file} must say how long the verification link works`)
+    assert.match(content, /another device or browser[^.\n]{0,80}email address/i,
+      `${file} must say that a link opened on another device or browser asks for the email address`)
     assert.match(content, /plan[^.\n]{0,160}(?:unlocks?|locked)|(?:unlocks?|locked)[^.\n]{0,160}plan/i,
       `${file} must state that plan selection stays locked until the emailed link is opened`)
     assert.match(content, /re-?enter[^.\n]{0,80}password|password[^.\n]{0,80}re-?enter/i,

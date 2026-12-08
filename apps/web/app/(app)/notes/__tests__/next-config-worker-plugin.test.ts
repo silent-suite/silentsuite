@@ -32,7 +32,7 @@ describe('the build settings the Notes preview worker depends on', () => {
 
     // The bundler finds a worker file from this exact call; a variable or a wrapper
     // would leave it out of the build, and every note would show as plain text.
-    expect(source).toContain("new Worker(new URL('./note-markdown-probe.worker.ts', import.meta.url))")
+    expect(source).toContain(`new Worker(new URL(/* webpackChunkName: "note-markdown-probe" */ './note-markdown-probe.worker.ts', import.meta.url))`)
     expect(readFileSync(path.join(notes, 'note-markdown-probe.worker.ts'), 'utf8')).toContain('scope.onmessage')
   })
 })

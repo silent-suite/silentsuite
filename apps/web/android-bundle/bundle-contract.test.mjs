@@ -6,7 +6,10 @@ import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { contentSecurityPolicy, hasStaticJavaScriptAttribution, inlineScriptHashes, isBundledPath, NEXT_NOMODULE_SHA256, urlPathFor } from './bundle-contract.mjs'
+import {
+  contentSecurityPolicy, hasStaticJavaScriptAttribution, inlineScriptHashes, isBundledPath,
+  NEXT_NOMODULE_SHA256, NOTES_MARKDOWN_WORKER, NOTES_MARKDOWN_WORKER_POLICY, urlPathFor,
+} from './bundle-contract.mjs'
 
 test('the Android runtime Back fixture is built from the current production hook', () => {
   const assets = new URL('../../../android/app/src/androidTest/assets/webapp/', import.meta.url)
@@ -41,6 +44,7 @@ test('only the exact login, data and Settings routes and payloads are bundled', 
   for (const kept of [
     'index.html', 'index.txt', '404.html', '404/index.html', 'login/index.html', 'login/index.txt',
     'calendar/index.html', 'tasks/index.html', 'tasks/index.txt', 'contacts/index.html', 'contacts/index.txt',
+    'notes/index.html', 'notes/index.txt',
     'settings/index.html', 'settings/index.txt',
     ...['account', 'security', 'sharing', 'experimental', 'android'].flatMap(page => [
       `settings/${page}/index.html`, `settings/${page}/index.txt`,
@@ -53,9 +57,10 @@ test('only the exact login, data and Settings routes and payloads are bundled', 
     'signup/index.html', 'signup/plan/index.html', 'verify-email/index.html', 'confirm-login-email/index.html',
     'admin/index.html', 'settings/subscription/index.html', 'settings/subscription/index.txt',
     'settings/external-sharing/index.html', 'settings/external-sharing/index.txt',
+    'settings/language/index.html', 'settings/language/index.txt',
     'settings/report/index.html', 'settings/report/index.txt',
     'settings/security/unknown/index.html', 'settings/unknown/index.txt', 'tasks/other/index.html',
-    'notes/index.html', 'offline/index.html', 'offline.html', 'oauth/callback/index.html',
+    'notes/other/index.html', 'notes/other/index.txt', 'offline/index.html', 'offline.html', 'oauth/callback/index.html',
     'channel-icons/x.png',
   ]) {
     assert.equal(isBundledPath(left), false, left)
@@ -67,16 +72,17 @@ test('route code of left-out pages stays out, shared code stays in', () => {
   for (const kept of [
     'layout-1.js', 'error-1.js', '(app)/layout-1.js', '_not-found/page-1.js',
     '(auth)/login/page-1.js', '(app)/calendar/page-1.js', '(app)/tasks/page-1.js',
-    '(app)/tasks/error-1.js', '(app)/contacts/page-1.js', '(app)/contacts/error-1.js',
+    '(app)/tasks/error-1.js', '(app)/contacts/page-1.js', '(app)/contacts/error-1.js', '(app)/notes/page-1.js',
     '(app)/settings/layout-1.js', '(app)/settings/page-1.js',
     ...['account', 'security', 'sharing', 'experimental', 'android'].map(page => `(app)/settings/${page}/page-1.js`),
   ]) {
     assert.equal(isBundledPath(chunk(kept)), true, kept)
   }
   for (const left of [
-    '(app)/settings/subscription/page-1.js', '(app)/settings/security/unknown/page-1.js',
+    '(app)/settings/language/page-1.js', '(app)/settings/subscription/page-1.js', '(app)/settings/security/unknown/page-1.js',
     '(app)/settings/external-sharing/page-1.js', '(app)/settings/report/page-1.js',
-    '(app)/notes/page-1.js', '(auth)/signup/page-1.js', '(app)/admin/page-1.js', 'offline/page-1.js',
+    '(app)/notes/other/page-1.js', '(app)/settings/export/page-1.js',
+    '(auth)/signup/page-1.js', '(app)/admin/page-1.js', 'offline/page-1.js',
   ]) {
     assert.equal(isBundledPath(chunk(left)), false, left)
   }
@@ -85,7 +91,7 @@ test('route code of left-out pages stays out, shared code stays in', () => {
   assert.equal(isBundledPath('_next/static/chunks/123-abc.js.map'), false)
 })
 
-test('the Android webpack resolver replaces browser-only Settings imports', async (t) => {
+test('the Android webpack resolver replaces browser-only component imports', async (t) => {
   const previous = process.env.SILENTSUITE_ANDROID_BUNDLE
   process.env.SILENTSUITE_ANDROID_BUNDLE = '1'
   t.after(() => {
@@ -117,8 +123,10 @@ test('the Android webpack resolver replaces browser-only Settings imports', asyn
   const stub = join(webDir, 'android-bundle', 'hidden-settings.tsx')
 
   for (const modulePath of [
+    'app/(app)/notes/NoteContactLinks',
     'app/(app)/settings/account/birthdays-setting',
     'app/(app)/settings/account/change-login-email',
+    'app/(app)/settings/account/language-setting',
     'app/(app)/settings/experimental/appearance-setting',
     'app/(app)/settings/experimental/browser-experiments',
     'app/(app)/settings/security/delete-account-section',
@@ -131,6 +139,15 @@ test('the Android webpack resolver replaces browser-only Settings imports', asyn
       assert.equal(await resolveImport({}, importer, request, {}), stub, request)
     }
   }
+})
+
+test('only the named Notes worker entry selects the fixed worker policy', () => {
+  const entry = '/_next/static/chunks/note-markdown-probe.123abc.js'
+  assert.equal(isBundledPath(entry.slice(1)), true)
+  assert.match(entry, NOTES_MARKDOWN_WORKER)
+  assert.doesNotMatch('/_next/static/chunks/123-123abc.js', NOTES_MARKDOWN_WORKER)
+  assert.doesNotMatch('/_next/static/chunks/app/(app)/notes/page-123abc.js', NOTES_MARKDOWN_WORKER)
+  assert.equal(NOTES_MARKDOWN_WORKER_POLICY, "default-src 'none'; script-src 'self'")
 })
 
 test('no service worker file is bundled', () => {

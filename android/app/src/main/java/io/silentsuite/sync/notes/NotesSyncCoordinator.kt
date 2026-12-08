@@ -68,6 +68,14 @@ object NotesSyncCoordinator {
         forceRefresh: Boolean = false,
     ): NotesSyncPolicy.Decision {
         require(creationId.isNotBlank()) { "Notes sync needs the exact account generation" }
+        val admission = NativeNotesCustody.acquire(context, account, creationId) ?: return NotesSyncPolicy.Decision.DROPPED
+        return admission.use { enqueue(context, account, creationId, trigger, requestId, forceRefresh) }
+    }
+
+    private fun enqueue(
+        context: Context, account: Account, creationId: String, trigger: NotesSyncPolicy.Trigger,
+        requestId: String?, forceRefresh: Boolean,
+    ): NotesSyncPolicy.Decision {
         val identity = ExactAccountIdentity(account.type, account.name, creationId)
         val decision: NotesSyncPolicy.Decision
         synchronized(lock) {
@@ -164,12 +172,15 @@ object NotesSyncCoordinator {
         notify(identity)
         var listedCollections = false
         try {
-            val override = runnerOverride
-            listedCollections = if (override != null) {
-                override(appContext, account, identity.creationId, request)
-                true
-            } else {
-                NotesSyncRunner.run(appContext, account, identity.creationId, request)
+            val admission = NativeNotesCustody.acquire(appContext, account, identity.creationId) ?: return
+            admission.use {
+                val override = runnerOverride
+                listedCollections = if (override != null) {
+                    override(appContext, account, identity.creationId, request)
+                    true
+                } else {
+                    NotesSyncRunner.run(appContext, account, identity.creationId, request)
+                }
             }
         } catch (e: Throwable) {
             // The runner records its own outcomes; anything escaping it must not kill the executor.

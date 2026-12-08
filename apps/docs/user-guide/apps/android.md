@@ -112,8 +112,8 @@ The app will sync your collections. Your calendars, contacts, and tasks now appe
 
 ## Calendar, Tasks & Contacts (experimental)
 
-On builds with the switch, turn on **Calendar, Tasks & Contacts in the app
-(experimental)** under your account’s **Experimental** settings. Open
+On builds with the switch, open **Settings → Experimental** for your account
+and turn on **Calendar, Tasks & Contacts in the app**. Open
 **Calendar, Tasks & Contacts** from the drawer and sign in once for all three.
 These screens require a hosted SilentSuite account.
 
@@ -125,8 +125,8 @@ web app in your browser.
 
 ### Web home
 
-On experimental builds that include **Use web home (experimental)**, open
-your account’s **Experimental** settings to choose the web home for the
+On experimental builds that offer it, turn on **Web home** under
+**Settings → Experimental** to open your account’s web home from the
 launcher. New eligible accounts can choose it during setup. It requires a
 hosted SilentSuite account and a separate web sign-in, which the app can
 remember on this device. The setting is off in release builds.
@@ -177,8 +177,8 @@ For tasks, use:
 
 The app can show and edit your encrypted [notes](../notes.md). Notes is off by default and is turned on per account:
 
-1. Open **Settings**, then **Account**.
-2. Under **Experimental**, turn on **Notes (experimental)**. The app tries to sync your notebooks right away.
+1. Open **Settings → Experimental** for the account.
+2. Turn on **Notes**. The app tries to sync your notebooks right away.
 3. Open **Notes** from the navigation drawer, and tap a notebook to see its notes.
 4. Tap a note to edit it, or tap **New note**. A note opens read-only when its notebook is read-only, when its change on this device cannot be read, or when its text is kept under **Unsynced text**; in that last case an **Open Unsynced text** button takes you there.
 
@@ -205,7 +205,7 @@ Not in this version: a formatted view of a note, and notebooks in the import and
 
 Open the note, open the menu in the top bar, and choose **Move to notebook**, then tap a notebook. Only notebooks you can write to are listed, and notebooks other people share with you are marked as shared, unless they gave you admin access. If no other notebook can take the note, a message says so.
 
-The app saves the note's text first. A note whose text is kept under **Unsynced text**, or whose text could not be saved, is not moved, and a message says why. If the app finds that the note changed after the screen showed it, nothing is moved either: a message says so, and the note shows as it is now, so you can check it and move it again. If the app cannot read its record of the note's last synced change, nothing is moved, and a message says to close the note everywhere it is open, then open it again and move it.
+The app saves the note's text first. A note whose text is kept under **Unsynced text**, or whose text could not be saved, is not moved, and a message says why. If the app finds that the note changed after the screen showed it, nothing is moved either: a message says so, and the note shows as it is now, so you can check it and move it again. When all of this device's changes to the note have synced, the app reads its record of the note's last synced change, if it has one. If it cannot read that record, nothing is moved, and a message says to close the note everywhere it is open, then open it again and move it.
 
 Otherwise the note opens in its new notebook at once, also offline. Its text, including text that has not synced yet, its title, its last-edited time and anything else another app stored with it go across unchanged. The move is sent at the next Notes sync that is allowed to run, like a saved edit.
 
@@ -221,13 +221,13 @@ One case gets no message: if another device deletes the note or its new notebook
 
 ### Delete a note
 
-Open the note, open the menu in the top bar, and choose **Delete note**, then confirm. If the note has text on this device that has not synced, a second confirmation asks before that text is discarded. If the note changed after the screen showed it, for example in another window of the same note, nothing is deleted: a message says so, the note reloads to show the change, and you can delete it again. If the app cannot read its record of the note's last synced change, nothing is deleted, and a message says to close the note everywhere it is open, then open it again and delete it.
+Open the note, open the menu in the top bar, and choose **Delete note**, then confirm. If the note has text on this device that has not synced, a second confirmation asks before that text is discarded. If the note changed after the screen showed it, for example in another window of the same note, nothing is deleted: a message says so, the note reloads to show the change, and you can delete it again. When all of this device's changes to the note have synced, the app reads its record of the note's last synced change, if it has one. If it cannot read that record, nothing is deleted, and a message says to close the note everywhere it is open, then open it again and delete it.
 
 The note leaves the list at once and is deleted on the server at the next Notes sync that is allowed to run, like a saved edit. A note that never synced is only removed from this device; if it is the copy of a synced note you moved there, and the move has not synced yet, the original in its old notebook is deleted on the server at the next sync. If the delete cannot be done, for example because another device changed the note first or the notebook became read-only for you, the note is not deleted: it shows again, with any change made on the other device, and the notebook list says why until you tap **Dismiss**.
 
 ### Conflicts and unsynced text
 
-- If a note changed on another device since you started editing it, the other version stays, and your text is saved as a separate note whose title ends in "(conflicted copy)". Both sync. If the note was deleted on another device, your text becomes a new note with your title.
+- If a note changed on another device since you started editing it, the other version stays, and your text is saved as a separate note whose title ends in "(conflicted copy)". Both sync. This can also happen when the change was made, and synced, in another window of the same note on this device. If the note was deleted on another device, your text becomes a new note with your title.
 - Text that cannot sync from its notebook, for example after you lose access to a shared notebook or when a conflicted copy conflicts again, is kept under **Unsynced text** in the notebook list. There, depending on why the text is kept, you can copy it, send it again with **Try again**, or discard it. Text that cannot be read can only be discarded together with all of the account's unsynced Notes text, in **Settings**, **Unsynced Notes**.
 - If a discard of all unsynced Notes text in **Settings**, **Unsynced Notes** did not finish, no note can be edited until you finish it there.
 - Before you sign out with **Sign out** in the app, it counts the Notes changes that have not synced and offers **Sync now**. Signing out without syncing deletes them from this device, after a separate confirmation. If the changes cannot be read at all, going on deletes nothing, and the account stays signed in.
@@ -236,7 +236,7 @@ The note leaves the list at once and is deleted on the server at the next Notes 
 
 ### How notes sync
 
-An edit or move saved offline waits on this device until the next Notes sync that is allowed to run. Two settings under **Settings**, **Account**, **Experimental** decide which connections notes use. Each can be set to **Wi-Fi only** or **Wi-Fi or mobile data**.
+An edit or move saved offline waits on this device until the next Notes sync that is allowed to run. When Notes is on for the account, **Settings → Sync → Notes** has two network settings. Each can be set to **Wi-Fi only** or **Wi-Fi or mobile data**.
 
 | Setting | Covers | Default |
 |---|---|---|

@@ -1,5 +1,6 @@
 'use client'
 
+import { useTranslations } from 'next-intl'
 import { useEffect, useMemo, useState } from 'react'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
@@ -13,6 +14,7 @@ import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import type { DayBoundaryHour, DefaultReminder } from '@silentsuite/core'
 import { ChangeLoginEmail } from '@/app/(app)/settings/account/change-login-email'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { LanguageSetting } from './language-setting'
 import { BirthdaysSetting } from './birthdays-setting'
 
 interface AccountDetails {
@@ -24,6 +26,7 @@ interface AccountDetails {
 }
 
 export default function AccountPage() {
+  const android = useTranslations('AndroidSettings')
   const { user } = useAuthStore()
   const [account, setAccount] = useState<AccountDetails | null>(null)
   const [loading, setLoading] = useState(true)
@@ -91,7 +94,7 @@ export default function AccountPage() {
           : formatDate(d, dateFormat)
       })()
     : '—'
-  const status = isSelfHosted ? 'Self-Hosted' : (account?.provisioningStatus ?? (isAndroidBundle ? 'Unavailable' : 'Free trial'))
+  const status = isSelfHosted ? 'Self-Hosted' : (account?.provisioningStatus ?? (isAndroidBundle ? android('unavailable') : 'Free trial'))
 
   const syncPreferencesNow = async () => {
     setPreferencesSyncStatus('syncing')
@@ -143,6 +146,8 @@ export default function AccountPage() {
             <h2 className="text-sm font-semibold text-[rgb(var(--foreground))]">Preferences</h2>
 
             <div className="space-y-4">
+              {!isAndroidBundle && <LanguageSetting />}
+
               {/* Time Format */}
               <div className="space-y-2">
                 <p className="text-xs text-[rgb(var(--muted))]">Time format</p>
@@ -254,7 +259,7 @@ export default function AccountPage() {
                   <option value="60">1 hour before</option>
                   <option value="1440">1 day before</option>
                 </select>
-                {isAndroidBundle && <p className="text-xs text-[rgb(var(--muted))]">Android delivery depends on Calendar system sync and your notification settings.</p>}
+                {isAndroidBundle && <p className="text-xs text-[rgb(var(--muted))]">{android('reminderDelivery')}</p>}
               </div>
 
               {/* Default Timezone */}

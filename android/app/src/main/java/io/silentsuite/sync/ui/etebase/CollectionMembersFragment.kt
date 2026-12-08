@@ -284,18 +284,20 @@ class CollectionMembersFragment : Fragment() {
         lifecycleScope.launch {
             try {
                 val after = withContext(Dispatchers.IO) {
-                    val ended = NotebookLeaveOrDelete.remove(shown,
-                        validate = { identity.validate(applicationContext) },
-                        count = { NotebookLeaveOrDelete.count(applicationContext, identity) },
-                        running = { NotebookLeaveOrDelete.running(identity) },
-                        cancel = { NotebookLeaveOrDelete.cancel(identity) },
-                        server = {
-                            stoppedBefore = NotebookLeaveOrDelete.stopped(applicationContext, identity)
-                            val membersManager = model.value!!.colMgr.getMemberManager(collectionModel.value!!.col)
-                            membersManager.leave()
-                            true
-                        },
-                        discard = { NotebookLeaveOrDelete.discard(applicationContext, identity, it) })
+                    val ended = identity.withWriteAdmission(applicationContext) {
+                        NotebookLeaveOrDelete.remove(shown,
+                            validate = { identity.canWrite(applicationContext) },
+                            count = { NotebookLeaveOrDelete.count(applicationContext, identity) },
+                            running = { NotebookLeaveOrDelete.running(identity) },
+                            cancel = { NotebookLeaveOrDelete.cancel(identity) },
+                            server = {
+                                stoppedBefore = NotebookLeaveOrDelete.stopped(applicationContext, identity)
+                                val membersManager = model.value!!.colMgr.getMemberManager(collectionModel.value!!.col)
+                                membersManager.leave()
+                                true
+                            },
+                            discard = { NotebookLeaveOrDelete.discard(applicationContext, identity, it) })
+                    } ?: Ended.AccountChanged
                     // As before, once the server call went through.
                     val removed = ended is Ended.Removed || ended is Ended.DiscardFailed
                     if (removed && identity.validate(applicationContext)) {
@@ -355,8 +357,10 @@ class CollectionMembersFragment : Fragment() {
         lifecycleScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    val ended = NotebookLeaveOrDelete.again(now, validate = { identity.validate(applicationContext) },
-                        discard = { NotebookLeaveOrDelete.discard(applicationContext, identity, it) })
+                    val ended = identity.withWriteAdmission(applicationContext) {
+                        NotebookLeaveOrDelete.again(now, validate = { identity.canWrite(applicationContext) },
+                            discard = { NotebookLeaveOrDelete.discard(applicationContext, identity, it) })
+                    } ?: Ended.AccountChanged
                     val after = NotebookLeaveOrDeletePolicy.after(ended, askedAgain = true)
                     if (after is After.Say) NotebookLeaveOrDelete.postResult(applicationContext, after.text)
                 }
@@ -528,8 +532,10 @@ class AddMemberFragment : DialogFragment() {
                                 try {
                                     val invited = withContext(Dispatchers.IO) {
                                         if (!identity.validate(applicationContext)) return@withContext false
-                                        invitationManager.invite(cachedCollection.col, username, profile.pubkey, accessLevel)
-                                        true
+                                        identity.withWriteAdmission(applicationContext) {
+                                            invitationManager.invite(cachedCollection.col, username, profile.pubkey, accessLevel)
+                                            true
+                                        } ?: false
                                     }
                                     if (!invited) {
                                         clearAction()

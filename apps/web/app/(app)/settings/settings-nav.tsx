@@ -1,57 +1,16 @@
 'use client'
 
+import { useTranslations } from 'next-intl'
 import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import { ChevronRight } from 'lucide-react'
 import { isSelfHosted } from '@/app/lib/self-hosted'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { formatDaysLeft, useAccountTrialCountdown } from '@/app/hooks/use-trial-countdown'
 import { appPageHref, isAndroidAppPage, isAndroidBundle } from '@/app/lib/android-bundle'
+import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 
-type SettingsLink = { label: string; href: string; hint: string; hostedOnly?: boolean }
+type SettingsLink = { label: string; href: string; hint: string; hostedOnly?: boolean; desktopOnly?: boolean }
 type SettingsGroup = { id: string; label: string; links: SettingsLink[] }
-
-const settingsGroups: SettingsGroup[] = [
-  {
-    id: 'account',
-    label: 'Account',
-    links: [
-      { label: 'Account', href: '/settings/account', hint: 'Profile, date & time, reminders' },
-      { label: 'Security', href: '/settings/security', hint: 'Password & account fingerprint' },
-      { label: 'Subscription', href: '/settings/subscription', hint: 'Plan & billing', hostedOnly: true },
-    ],
-  },
-  {
-    id: 'data',
-    label: 'Data',
-    links: [
-      { label: 'Sharing', href: '/settings/sharing', hint: 'Invitations & members' },
-      { label: 'Import', href: '/settings/import', hint: 'Calendars, tasks & contacts' },
-      { label: 'Export', href: '/settings/export', hint: 'Download your data' },
-    ],
-  },
-  {
-    id: 'apps',
-    label: 'Get the apps',
-    links: [
-      { label: 'Mobile app', href: '/settings/mobile', hint: 'Android install options' },
-      { label: 'Desktop bridge', href: '/settings/desktop', hint: 'Use desktop calendar clients' },
-    ],
-  },
-  {
-    id: 'advanced',
-    label: 'Advanced',
-    links: [
-      { label: 'Experimental', href: '/settings/experimental', hint: 'Optional features in development' },
-    ],
-  },
-  {
-    id: 'help',
-    label: 'Help',
-    links: [
-      { label: 'Report a problem', href: '/settings/report', hint: 'Problems & feature requests' },
-    ],
-  },
-]
 
 // The desktop sidebar links Admin; the sidebar is hidden on phones, so the overview
 // (shown only below lg) lists it too. The rail sits beside the sidebar and leaves it out.
@@ -61,20 +20,67 @@ const adminGroup: SettingsGroup = {
   links: [{ label: 'Admin', href: '/admin', hint: 'Server administration' }],
 }
 
-function visibleGroups(withAdmin: boolean): SettingsGroup[] {
+function useVisibleGroups(withAdmin: boolean): SettingsGroup[] {
+  const t = useTranslations('SettingsNavigation')
+  const language = useTranslations('SettingsAccount.Preferences.Language')
+  const android = useTranslations('AndroidSettings')
+  const settingsGroups: SettingsGroup[] = [
+    {
+      id: 'account',
+      label: android('account'),
+      links: [
+        { label: android('account'), href: '/settings/account', hint: isAndroidBundle || isDesktopBundle ? t('accountHint') : t('accountHintWithLanguage') },
+        { label: language('title'), href: '/settings/language', hint: t('languageHint'), desktopOnly: true },
+        { label: t('security'), href: '/settings/security', hint: t('securityHint') },
+        { label: 'Subscription', href: '/settings/subscription', hint: 'Plan & billing', hostedOnly: true },
+      ],
+    },
+    {
+      id: 'data',
+      label: t('data'),
+      links: [
+        { label: t('sharing'), href: '/settings/sharing', hint: t('sharingHint') },
+        { label: 'Import', href: '/settings/import', hint: 'Calendars, tasks & contacts' },
+        { label: 'Export', href: '/settings/export', hint: 'Download your data' },
+      ],
+    },
+    {
+      id: 'apps',
+      label: 'Get the apps',
+      links: [
+        { label: 'Mobile app', href: '/settings/mobile', hint: 'Android install options' },
+        { label: 'Desktop bridge', href: '/settings/desktop', hint: 'Use desktop calendar clients' },
+      ],
+    },
+    {
+      id: 'advanced',
+      label: t('advanced'),
+      links: [
+        { label: t('experimental'), href: '/settings/experimental', hint: t('experimentalHint') },
+      ],
+    },
+    {
+      id: 'help',
+      label: 'Help',
+      links: [
+        { label: 'Report a problem', href: '/settings/report', hint: 'Problems & feature requests' },
+      ],
+    },
+  ]
+
+
   if (isAndroidBundle) {
-    return [...settingsGroups, { id: 'android', label: 'This device', links: [
-      { label: 'Android settings', href: '/settings/android', hint: 'System sync, notifications and app controls' },
+    return [...settingsGroups, { id: 'android', label: android('thisDevice'), links: [
+      { label: android('title'), href: '/settings/android', hint: android('description') },
     ] }].map(group => ({
       ...group,
       links: group.links.filter(link => isAndroidAppPage(link.href)),
     })).filter(group => group.links.length > 0)
   }
   const groups = withAdmin ? [...settingsGroups, adminGroup] : settingsGroups
-  if (!isSelfHosted) return groups
   return groups.map((group) => ({
     ...group,
-    links: group.links.filter((link) => !link.hostedOnly),
+    links: group.links.filter((link) => (!link.hostedOnly || !isSelfHosted) && (!link.desktopOnly || isDesktopBundle)),
   }))
 }
 
@@ -92,9 +98,12 @@ export function SettingsNav({ variant, pathname }: { variant: 'overview' | 'rail
   // Same rule as the sidebar: every self-hosted user administers their own server.
   const isAdmin = useAuthStore((s) => s.user?.isAdmin) || isSelfHosted
 
+  const t = useTranslations('Navigation')
+  const groups = useVisibleGroups(isOverview && isAdmin)
+
   return (
-    <nav aria-label="Settings" className={isOverview ? 'space-y-6' : 'space-y-4'}>
-      {visibleGroups(isOverview && isAdmin).map((group) => {
+    <nav aria-label={t('settings')} className={isOverview ? 'space-y-6' : 'space-y-4'}>
+      {groups.map((group) => {
         const headingId = `settings-${variant}-${group.id}`
         return (
           <section key={group.id} aria-labelledby={headingId} className="space-y-2">

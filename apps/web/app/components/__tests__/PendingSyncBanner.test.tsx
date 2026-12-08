@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
+import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { describe, expect, it, vi } from 'vitest'
 import { PendingSyncBanner } from '../PendingSyncBanner'
 
@@ -42,7 +43,7 @@ vi.mock('@/app/lib/account-epoch', () => ({
 
 describe('PendingSyncBanner', () => {
   it('uses contrasting foregrounds for every light and dark warning state', async () => {
-    const { container } = render(<PendingSyncBanner />)
+    const { container } = renderWithIntl(<PendingSyncBanner />)
 
     const mainBanner = container.firstElementChild?.firstElementChild
     expect(mainBanner).toHaveClass('text-amber-800', 'dark:text-amber-200')

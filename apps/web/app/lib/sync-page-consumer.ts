@@ -3,6 +3,7 @@ import type * as Core from '@silentsuite/core'
 import { getAll as getQueuedMutations } from './offline-queue'
 import { captureOfflineQueueAccountGuard } from './offline-queue-account'
 import { assertCurrentAccountEpoch, isCurrentAccountEpoch } from './account-epoch'
+import { androidDomainVisible, captureAndroidNotesAccess } from './android-presentation'
 import { useEtebaseStore } from '../stores/use-etebase-store'
 import { useContactStore } from '../stores/use-contact-store'
 import { useNoteStore } from '../stores/use-note-store'
@@ -126,10 +127,10 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
   return {
     active,
     owns: type => domains.has(type),
-    observeStage(type, stage, succeeded, startedAt) {
+    observeStage(type, stage, succeeded, startedAt, error) {
       const domain = domains.get(type)
       if (domain && useEtebaseStore.getState().account === account) {
-        recordWebSyncStep(epoch, stage, succeeded ? 'recovered' : 'failed', startedAt, domain)
+        recordWebSyncStep(epoch, stage, succeeded ? 'recovered' : 'failed', startedAt, domain, succeeded ? undefined : error)
       }
     },
     needsDomainSnapshot: type => {
@@ -138,14 +139,14 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
     },
     domainSnapshotApplied: type => {
       const domain = domains.get(type)
-      if (!domain) return
+      if (!domain || (domain === 'notes' && !androidDomainVisible(domain))) return
       assertCurrentAccountEpoch(epoch)
       publishDomainStatus(domain, 'loaded')
       if (domain !== 'notes') useDomainSnapshotStore.getState().markApplied(domain, epoch)
     },
     collectionReadFailed(type, collectionUid) {
       const domain = domains.get(type)
-      if (!domain || !active() || !isCurrentAccountEpoch(epoch)) return
+      if (!domain || !active() || !isCurrentAccountEpoch(epoch) || (domain === 'notes' && !androidDomainVisible(domain))) return
       const state = useEtebaseStore.getState()
       if (state.account !== account || !state.collections[domain].some(c => c.uid === collectionUid)) return
       if (state.domainLoadState[domain] !== 'failed') publishDomainStatus(domain, 'failed')
@@ -153,13 +154,15 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
     begin(type, collectionUid) {
       const domain = domains.get(type)
       if (!domain) return
+      const notesAccess = captureAndroidNotesAccess(domain)
+      if (!notesAccess()) throw new core.SyncPageDeferred('Notes ownership changed')
       const before = capture(collectionUid)
       const shownBefore = visibleRows(domain)
       return async (items, snapshot, current) => {
         const guard = () => {
           assertCurrentAccountEpoch(epoch)
           const state = useEtebaseStore.getState()
-          if (!active() || !current() || state.account !== account || !state.collections[domain].some(c => c.uid === collectionUid)) {
+          if (!notesAccess() || !active() || !current() || state.account !== account || !state.collections[domain].some(c => c.uid === collectionUid)) {
             throw new core.SyncPageDeferred('Collection changed during sync')
           }
         }

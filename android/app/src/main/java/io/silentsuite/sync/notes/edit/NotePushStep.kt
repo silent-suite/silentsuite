@@ -287,7 +287,7 @@ internal class NotePushStep(
                     // A copy still waiting on its original, or on the write that clears its link, a file
                     // that cannot be read, and text confirmed for a discard that has not finished: the run
                     // does not record success over any of them.
-                    Refusal.LINKED_COPY, Refusal.UNREADABLE, Refusal.DISCARD_CONFIRMED -> noteFailure(FailureKind.LOCAL)
+                    Refusal.LINKED_COPY, Refusal.UNREADABLE, Refusal.DISCARD_CONFIRMED, Refusal.WRITER_UNAVAILABLE -> noteFailure(FailureKind.LOCAL)
                     Refusal.NOTHING -> Unit
                 }
                 settled += uid
@@ -493,8 +493,7 @@ internal class NotePushStep(
             settled += uid
             return
         }
-        val decision = NotePushPolicy.decide(latest, store.landed(uid)?.revision,
-            NotePushPolicy.ServerCopy(server.revision, server.deleted))
+        val decision = NotePushPolicy.decide(latest, NotePushPolicy.ServerCopy(server.revision, server.deleted))
         when (decision) {
             // A pending delete whose note is deleted on the server is done as well: the deleted copy goes into the
             // cache, and the entry is dropped.

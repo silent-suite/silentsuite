@@ -111,10 +111,18 @@ After successful login, the dashboard shows your CalDAV/CardDAV URLs:
 Save the DAV password when Bridge displays it after sign-in. Bridge stores only
 its verifier. Use your SilentSuite account password to sign in to Bridge itself.
 If you upgrade an existing setup, its old DAV login works until you sign in to
-Bridge again or choose **Generate DAV password** on the account's dashboard card.
-Once Bridge generates a password, update each connected app. Use **Reset DAV
-password** if you lose it or want to replace it. Signing in again after migration
-keeps the current DAV password.
+Bridge again or run the reset command below. Once Bridge generates a password,
+update each connected app. If you lose it or want to replace it, run this in a terminal
+as the user who runs Bridge:
+
+```bash
+silentsuite-bridge --reset-dav-password your@email.com
+```
+
+If you start Bridge from a downloaded file instead of an installed `silentsuite-bridge`
+command, add `--reset-dav-password your@email.com` to that same file's name.
+
+Signing in again after migration keeps the current DAV password.
 
 You can always find these URLs on the dashboard at `http://localhost:37358/`.
 

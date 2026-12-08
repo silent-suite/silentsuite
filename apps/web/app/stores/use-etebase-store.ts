@@ -3,6 +3,7 @@
 import { isConnectedId } from '@/app/lib/connected-calendar-id'
 import { resetConnectedCalendars } from './connected-calendars'
 import { recordSyncOutcome, recordWebSyncStep } from '@/app/lib/sync-activity'
+import type { ImportFacts } from '@/app/lib/import-report'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
@@ -45,7 +46,7 @@ import {
 import { secureGet } from '@/app/lib/secure-storage'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
-import { androidDomainVisible, runAndroidDomainWrite } from '@/app/lib/android-presentation'
+import { androidDomainVisible, assertAndroidNotesAccess, captureAndroidNotesAccess, runAndroidDomainWrite } from '@/app/lib/android-presentation'
 import { logger } from '@/app/lib/logger'
 import { parseVCard, splitVCardFile } from '@silentsuite/core/utils/vcard-parser'
 import {
@@ -376,6 +377,7 @@ async function loadInitialDomainItems(
     itemCollectionMap: Map<string, string>
   },
   accountEpoch: number,
+  notesAccess: () => boolean,
 ): Promise<{ itemCount: number; pageCount: number; seeds: Map<string, string> }> {
   const seeds = new Map<string, string>()
   let itemCount = 0
@@ -387,9 +389,10 @@ async function loadInitialDomainItems(
     const nextStoken = nextItemPageStoken()
 
     while (!done) {
-      if (!androidDomainVisible(key)) return { itemCount, pageCount, seeds }
+      if (!notesAccess() || !androidDomainVisible(key)) return { itemCount, pageCount, seeds }
       const response = await core.listItems(account, collection, stoken)
       assertCurrentAccountEpoch(accountEpoch)
+      if (!notesAccess()) return { itemCount, pageCount, seeds }
       pageCount += 1
       for (const item of response.items) {
         assertCurrentAccountEpoch(accountEpoch)
@@ -769,7 +772,7 @@ export async function writeHeldNoteRecord(
 ): Promise<HeldNoteRecordRef | null | 'blocked'> {
   const accountEpoch = getAccountEpoch()
   const { account, accountFingerprint } = useEtebaseStore.getState()
-  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
   if (!guard) return null
   const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
   await cacheEnsureFingerprint(guard.accountFingerprint, accountEpoch)
@@ -833,7 +836,7 @@ export async function writeHeldNoteRecord(
 /** Deletes a held note record at its revision only (#1113 D1); false when it moved on or is gone. */
 export async function deleteHeldNoteRecord(known: HeldNoteRecordRef): Promise<boolean> {
   const { account, accountFingerprint } = useEtebaseStore.getState()
-  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
   if (!guard) return false
   const deleted = await casStub(known.id, known.rev, 'delete', guard)
   assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
@@ -850,7 +853,7 @@ export async function deleteHeldNoteRecord(known: HeldNoteRecordRef): Promise<bo
 export async function openHeldNoteRecords(): Promise<ReopenedHeldNote[] | 'not-ready'> {
   const accountEpoch = getAccountEpoch()
   const { account, accountFingerprint } = useEtebaseStore.getState()
-  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
   if (!guard) return 'not-ready'
   const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
   const entries = await getQueuedMutations(guard)
@@ -946,7 +949,7 @@ async function updateNoteAtCapturedBase(
 ): Promise<'remote' | 'queued' | false> {
   const accountEpoch = getAccountEpoch()
   const { account, collections, itemCache, itemCollectionMap, accountFingerprint } = get()
-  const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
   if (!offlineQueueGuard) return false
   // 'changed' only with proof that the note moved on from the base (#1113 D1).
   const refuse = (reason?: 'changed'): false => {
@@ -1113,7 +1116,7 @@ export async function hasOutstandingNoteCustody(itemUid: string): Promise<boolea
  */
 export async function proveLiveNoteBase(itemUid: string, base: SealedEditingBase): Promise<boolean> {
   const { account, accountFingerprint, collections, itemCollectionMap } = useEtebaseStore.getState()
-  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
   if (!guard) return false
   const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
   const collectionUid = itemCollectionMap.get(itemUid)
@@ -1152,7 +1155,7 @@ export interface ProvedNote {
  */
 export async function proveNoteRevision(itemUid: string, base: SealedEditingBase): Promise<ProvedNote | null> {
   const { account, accountFingerprint, collections, itemCollectionMap } = useEtebaseStore.getState()
-  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
   if (!guard) return null
   const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
   const collectionUid = itemCollectionMap.get(itemUid)
@@ -1188,7 +1191,7 @@ export type LiveNoteRead =
  */
 export async function readLiveNote(itemUid: string, collectionUid?: string): Promise<LiveNoteRead> {
   const { account, accountFingerprint, collections, itemCollectionMap } = useEtebaseStore.getState()
-  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
   if (!guard) return { kind: 'unknown' }
   const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
   const knownCollectionUid = itemCollectionMap.get(itemUid) ?? collectionUid
@@ -1288,7 +1291,7 @@ function sdkErrorNamed(err: unknown, name: string): boolean {
 export async function uploadNoteCopyItem(collectionUid: string, prepared: any, own: { title: string; content: string }): Promise<NoteCopyUpload> {
   const accountEpoch = getAccountEpoch()
   const { account, collections, accountFingerprint } = useEtebaseStore.getState()
-  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
   if (!guard) return { kind: 'unconfirmed' }
   const assertGuard = () => assertOfflineQueueAccountGuard(guard, useEtebaseStore.getState())
   const collection = resolveCollection(collections, 'notes', collectionUid)
@@ -1483,7 +1486,7 @@ async function deleteCollectionIfProved(
   get: () => EtebaseState,
 ): Promise<'deleted' | CollectionDeleteRefusal> {
   const { account, accountFingerprint } = get()
-  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+  const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, type)
   // Without the account guard nothing owed here can be checked: an error, not a refusal.
   if (!guard) throw new Error('No account guard for a proved collection delete')
   const assertGuard = () => assertOfflineQueueAccountGuard(guard, get())
@@ -2357,8 +2360,10 @@ async function createItemsForFileImport(
   collectionUid: string | undefined,
   onCommitted: ((tempId: string, item: any) => void) | undefined,
   upload: FileImportUpload,
+  facts?: ImportFacts,
 ): Promise<(string | null)[]> {
   const accountEpoch = getAccountEpoch()
+  const notesAccess = captureAndroidNotesAccess(type)
   const { account, collections, syncEngine } = get()
   // A replayed item already had an attempt whose outcome is unknown.
   const ambiguous = contents.map((_, index) => upload.replay?.has(index) === true)
@@ -2396,6 +2401,7 @@ async function createItemsForFileImport(
       for (let attempt = 1; ; attempt++) {
         try {
           assertCurrentAccountEpoch(accountEpoch)
+          assertAndroidNotesAccess(notesAccess)
           await withFileImportTimeout(itemManager.batch(positions.map((position) => items[position])))
           assertCurrentAccountEpoch(accountEpoch)
           for (const position of positions) results[position]!.outcome = 'saved'
@@ -2418,6 +2424,7 @@ async function createItemsForFileImport(
             break batches
           }
           logger.warn(`[etebase-store] File import batch ${start / 20 + 1} failed (attempt ${attempt}/${FILE_IMPORT_ATTEMPTS}), retrying`)
+          if (facts) facts.retried = true
           await sleep(1000 * 2 ** (attempt - 1))
           assertCurrentAccountEpoch(accountEpoch)
         }
@@ -2450,11 +2457,13 @@ async function createItemsForFileImport(
       console.error('[etebase-store] File import failed', getSafeErrorDetails(failure))
       showErrorToast(saved > 0 ? `Imported ${saved} of ${items.length} ${noun}. Please try again to import the rest.` : `Failed to import ${noun}. Please try again.`)
     }
+    if (failure && facts) facts.error = failure
     settle()
     return uids
   } catch (err) {
     settle()
     if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return contents.map(() => null)
+    if (facts) facts.error = err
     console.error(`[etebase-store] Failed to file-import ${type} items`, getSafeErrorDetails(err))
     showErrorToast(`Failed to import ${noun}. Please try again.`)
     return contents.map(() => null)
@@ -2556,7 +2565,7 @@ interface EtebaseActions {
   /**
    * Re-list remote collections and reconcile local state with active collections.
    */
-  reconcileCollections: () => Promise<void>
+  reconcileCollections: (scope?: 'notes') => Promise<void>
   updateAndroidDomainTracking: () => CollectionTypeKey[]
 
   /**
@@ -2637,7 +2646,7 @@ interface EtebaseActions {
     /** Receives each acknowledged SDK item with its temp id, after it is published (#744). */
     onCommitted?: (tempId: string, item: any) => void,
     /** File contact import only: bounded requests, retry policy, progress, per-item outcomes. */
-    options?: { fileImport?: FileImportUpload },
+    options?: { fileImport?: FileImportUpload; report?: ImportFacts },
   ) => Promise<(string | null)[]>
 
   /** The concrete collection uid an alias such as 'default' resolves to, or null. */
@@ -2648,7 +2657,8 @@ interface EtebaseActions {
    * bounded wait per request. Read-only: no store or cache writes, no cached fallback.
    * Null on any error, timeout, unreadable item, or a changed account.
    */
-  readCollectionVCardUids: (type: CollectionTypeKey, collectionUid: string) => Promise<Set<string> | null>
+  /** `report.error` receives the read failure, for the import's problem-report cause only. */
+  readCollectionVCardUids: (type: CollectionTypeKey, collectionUid: string, report?: ImportFacts) => Promise<Set<string> | null>
 
   /**
    * Update an existing item by UID.
@@ -2913,7 +2923,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) {
           throw new AccountBoundaryChangedError()
         }
-        recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt)
+        recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt, undefined, err)
         // The session restored fine; only discovery failed (offline or server).
         // Report every visible domain as failed through the per-domain contract
         // so the existing Retry path can recover, without publishing any partial
@@ -2974,6 +2984,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         : COLLECTION_DEFINITIONS
       for (const [key] of loadOrder) {
         if (!androidDomainVisible(key)) continue
+        const notesAccess = captureAndroidNotesAccess(key)
         const phase = `listItems:${key}` as const
         diagnostics.startPhase(phase)
         const typedCollections = collections[key]
@@ -2993,8 +3004,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             itemCache: loadedMaps.itemCache,
             itemTypeMap: loadedMaps.itemTypeMap,
             itemCollectionMap: loadedMaps.itemCollectionMap,
-          }, accountEpoch)
-          if (!androidDomainVisible(key)) {
+          }, accountEpoch, notesAccess)
+          if (!notesAccess() || !androidDomainVisible(key)) {
             diagnostics.completePhase(phase, { collectionType: key, collectionCount: typedCollections.length,
               itemCount: counts.itemCount, pageCount: counts.pageCount })
             continue
@@ -3016,9 +3027,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) {
             throw new AccountBoundaryChangedError()
           }
+          if (!notesAccess()) continue
           domainLoadState[key] = 'failed'
           status = 'failed'
-          recordWebSyncStep(accountEpoch, 'download', 'failed', downloadStartedAt, key)
+          recordWebSyncStep(accountEpoch, 'download', 'failed', downloadStartedAt, key, err)
           diagnostics.failActivePhase(err)
           logger.warn(`[etebase-store] Failed to load ${key} items`, getSafeErrorDetails(err))
         }
@@ -3040,7 +3052,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           })
         } catch (error) {
           if (!(error instanceof AccountBoundaryChangedError) && status === 'loaded') {
-            recordWebSyncStep(accountEpoch, 'apply', 'failed', applyStartedAt, key)
+            recordWebSyncStep(accountEpoch, 'apply', 'failed', applyStartedAt, key, error)
           }
           throw error
         }
@@ -3086,7 +3098,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const failedPhase = diagnostics.snapshot().failedPhase
       if ((failedPhase === 'sessionRead' || failedPhase === 'restoreSession') &&
           logoutGenerationAtStart === readLogoutGeneration()) {
-        recordWebSyncStep(accountEpoch, 'session', 'failed', sessionStartedAt)
+        recordWebSyncStep(accountEpoch, 'session', 'failed', sessionStartedAt, undefined, err)
       }
       const isSessionRestoreFailure =
         !isOfflineError(err) && (failedPhase === 'sessionRead' || failedPhase === 'restoreSession')
@@ -3099,7 +3111,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   createCollection: async (type: CollectionTypeKey, name: string, color?: string) => {
     const accountEpoch = getAccountEpoch()
-    const { account, collections, syncEngine } = get()
+    const notesAccess = captureAndroidNotesAccess(type)
+    const { account, syncEngine } = get()
     if (!account) {
       logger.warn('[etebase-store] Cannot create collection: no account')
       return null
@@ -3108,9 +3121,13 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
+      assertAndroidNotesAccess(notesAccess)
       const colType = keyToCollectionType(type)
-      const collection = await core.createCollection(account, colType, { name, color, mtime: Date.now() })
+      const collection = await core.createCollection(account, colType, { name, color, mtime: Date.now() },
+        ...(isAndroidBundle && type === 'notes' ? [() => assertAndroidNotesAccess(notesAccess)] as const : []))
       assertCurrentAccountEpoch(accountEpoch)
+      assertAndroidNotesAccess(notesAccess)
+      const { collections } = get()
       const newCollections = {
         ...collections,
         [type]: [...collections[type], collection],
@@ -3129,6 +3146,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   deleteCollection: async (type: CollectionTypeKey, collectionUid: string, options) => {
     const accountEpoch = getAccountEpoch()
+    const notesAccess = captureAndroidNotesAccess(type)
     const { account, collections, domainLoadState, syncEngine, accountFingerprint } = get()
     const collection = resolveCollection(collections, type, collectionUid)
     if (!account || !collection) {
@@ -3157,6 +3175,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
+      assertAndroidNotesAccess(notesAccess)
       if (type === 'notes' || type === 'contacts') {
         // #744 §9: only a proved, unchanged collection with nothing owed here is tombstoned.
         const deleted = await deleteCollectionIfProved(type, collection.uid, get)
@@ -3210,6 +3229,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   updateCollectionMeta: async (type: CollectionTypeKey, collectionUid: string, updates: CollectionMetaUpdates) => {
     const accountEpoch = getAccountEpoch()
+    const notesAccess = captureAndroidNotesAccess(type)
     const { account, collections, accountFingerprint } = get()
     const collection = resolveCollection(collections, type, collectionUid)
     if (!account || !collection) {
@@ -3220,6 +3240,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
+      assertAndroidNotesAccess(notesAccess)
       const currentMeta = collection?.getMeta?.() ?? {}
       const updatedMeta: CollectionMetaUpdates = {}
       if (updates.name !== undefined) updatedMeta.name = updates.name
@@ -3229,7 +3250,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (updates.color !== undefined) updatedMeta.color = updates.color
       else if (currentMeta.color !== undefined) updatedMeta.color = currentMeta.color
       updatedMeta.mtime = Date.now()
-      const updatedCollection = await core.updateCollectionMeta(account, collection, updatedMeta)
+      const updatedCollection = await core.updateCollectionMeta(account, collection, updatedMeta,
+        ...(isAndroidBundle && type === 'notes' ? [() => assertAndroidNotesAccess(notesAccess)] as const : []))
       assertCurrentAccountEpoch(accountEpoch)
       const newCollections = {
         ...get().collections,
@@ -3267,7 +3289,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     return restored
   },
 
-  reconcileCollections: async () => {
+  reconcileCollections: async (scope) => {
     const accountEpoch = getAccountEpoch()
     const { account, syncEngine, accountFingerprint } = get()
     if (!account) {
@@ -3280,9 +3302,15 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const core = await import('@silentsuite/core')
       const previousCollections = get().collections
       const discoveryStartedAt = Date.now()
-      const activeCollections = await ensureCollectionsForAccount(account, core, accountEpoch).catch(error => {
+      const discover = async () => {
+        if (scope !== 'notes') return ensureCollectionsForAccount(account, core, accountEpoch)
+        const notes = await core.listCollections(account, core.COLLECTION_TYPE_NOTES)
+        assertCurrentAccountEpoch(accountEpoch)
+        return { ...get().collections, notes }
+      }
+      const activeCollections = await discover().catch(error => {
         if (!(error instanceof AccountBoundaryChangedError)) {
-          recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt)
+          recordWebSyncStep(accountEpoch, 'discovery', 'failed', discoveryStartedAt, undefined, error)
         }
         throw error
       })
@@ -3293,6 +3321,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       let removedCollectionCount = 0
 
       for (const [type, colType] of COLLECTION_DEFINITIONS) {
+        if (scope && type !== scope) continue
         if (!androidDomainVisible(type)) {
           // Keep the queued work and cached items while the tab is hidden.
           for (const { uid } of previousCollections[type]) untrackCollectionWithSyncEngine(syncEngine, uid)
@@ -3332,7 +3361,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       // collections reach 'loaded' through their item refresh.
       const emptyDomainState: Partial<DomainLoadState> = {}
       for (const [type] of COLLECTION_DEFINITIONS) {
-        if (activeCollections[type].length === 0) emptyDomainState[type] = 'loaded'
+        if ((!scope || type === scope) && activeCollections[type].length === 0) emptyDomainState[type] = 'loaded'
       }
 
       assertCurrentAccountEpoch(accountEpoch)
@@ -3347,18 +3376,19 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           itemCollectionMap.delete(uid)
         }
         return {
-          collections: activeCollections, itemCache, itemTypeMap, itemCollectionMap,
+          collections: scope ? { ...state.collections, notes: activeCollections.notes } : activeCollections,
+          itemCache, itemTypeMap, itemCollectionMap,
           domainLoadState: { ...state.domainLoadState, ...emptyDomainState },
         }
       })
       await Promise.all(cleanupPromises)
       assertCurrentAccountEpoch(accountEpoch)
-      await hydrateListStores(activeCollections, accountEpoch)
+      await hydrateListStores(get().collections, accountEpoch)
 
       // Initial discovery failed before the SyncEngine started: start it once
       // now that discovery succeeded for the same account.
       const pendingStart = pendingSyncEngineStart
-      if (pendingStart?.accountEpoch === accountEpoch && !get().syncEngine) {
+      if (!scope && pendingStart?.accountEpoch === accountEpoch && !get().syncEngine) {
         pendingSyncEngineStart = null
         try {
           const engine = await startSyncEngine(core, account, getServerUrl(), activeCollections, accountEpoch, undefined, pendingStart.onSuccessfulPoll)
@@ -3531,6 +3561,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   prepareCollectionInvite: async (type: CollectionTypeKey, collectionUid: string, username: string, accessLevel: CollectionAccessLevel) => {
     const accountEpoch = getAccountEpoch()
+    const notesAccess = captureAndroidNotesAccess(type)
     const { account, collections, accountFingerprint } = get()
     const collection = findExactSharingCollection(collections, type, collectionUid)
     const recipient = username.trim()
@@ -3539,7 +3570,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       return null
     }
     const boundary: SharingBoundary = { accountEpoch, account, accountFingerprint }
-    const isCurrentTarget = () => isCurrentSharingBoundary(boundary, get())
+    const isCurrentTarget = () => notesAccess() && isCurrentSharingBoundary(boundary, get())
       && findExactSharingCollection(get().collections, type, collectionUid) === collection
 
     try {
@@ -3562,6 +3593,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
   },
 
   confirmCollectionInvite: async (pending: PendingCollectionInvite) => {
+    const notesAccess = captureAndroidNotesAccess(pending.type)
     const binding = pendingInviteBindings.get(pending)
     // Single-use: the token is spent before any await, so a second confirm can never dispatch.
     pendingInviteBindings.delete(pending)
@@ -3578,7 +3610,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       }
       const state = get()
       if (
-        !isCurrentSharingBoundary(binding, state)
+        !notesAccess() || !isCurrentSharingBoundary(binding, state)
         || findExactSharingCollection(state.collections, pending.type, pending.collectionUid) !== collection
       ) {
         throw new AccountBoundaryChangedError()
@@ -3619,6 +3651,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   removeCollectionMember: async (type: CollectionTypeKey, collectionUid: string, username: string) => {
     const accountEpoch = getAccountEpoch()
+    const notesAccess = captureAndroidNotesAccess(type)
     const { account, collections, accountFingerprint } = get()
     const collection = resolveCollection(collections, type, collectionUid)
     if (!account || !collection) {
@@ -3629,6 +3662,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
+      assertAndroidNotesAccess(notesAccess)
       await core.removeCollectionMember(account, collection, username)
       assertCurrentAccountEpoch(accountEpoch)
       return true
@@ -3642,6 +3676,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   leaveCollection: async (type: CollectionTypeKey, collectionUid: string) => {
     const accountEpoch = getAccountEpoch()
+    const notesAccess = captureAndroidNotesAccess(type)
     const { account, collections, accountFingerprint } = get()
     const collection = resolveCollection(collections, type, collectionUid)
     if (!account || !collection) {
@@ -3652,6 +3687,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
+      assertAndroidNotesAccess(notesAccess)
       await core.leaveCollection(account, collection)
       assertCurrentAccountEpoch(accountEpoch)
       await get().reconcileCollections()
@@ -3667,6 +3703,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   modifyCollectionMemberAccess: async (type: CollectionTypeKey, collectionUid: string, username: string, accessLevel: CollectionAccessLevel) => {
     const accountEpoch = getAccountEpoch()
+    const notesAccess = captureAndroidNotesAccess(type)
     const { account, collections, accountFingerprint } = get()
     const collection = resolveCollection(collections, type, collectionUid)
     if (!account || !collection) {
@@ -3677,6 +3714,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       const core = await import('@silentsuite/core')
       assertCurrentAccountEpoch(accountEpoch)
+      assertAndroidNotesAccess(notesAccess)
       await core.modifyCollectionMemberAccess(account, collection, username, accessLevel)
       assertCurrentAccountEpoch(accountEpoch)
       return true
@@ -3691,7 +3729,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
   deleteItemsInCollection: async (type: CollectionTypeKey, collectionUid: string) => {
     const accountEpoch = getAccountEpoch()
     const { account, collections, domainLoadState, itemCache, itemCollectionMap, accountFingerprint } = get()
-    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, type)
     if (!offlineQueueGuard) return 0
     const collection = resolveCollection(collections, type, collectionUid)
     if (!collection) {
@@ -3812,7 +3850,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
   },
 
-  replayQueuedMutation: async (entry, guard, checkpoint = async () => {}) => {
+  replayQueuedMutation: async (entry, accountGuard, checkpoint = async () => {}) => {
+    const guard = isAndroidBundle && entry.collectionType === 'notes'
+      ? { ...accountGuard, notesAccess: captureAndroidNotesAccess('notes', accountGuard.accountFingerprint) }
+      : accountGuard
+    const beforeDispatch = guard.notesAccess ? [() => assertOfflineQueueAccountGuard(guard, get())] as const : []
     assertOfflineQueueAccountGuard(guard, get())
     const { account, collections, itemCache, itemCollectionMap } = get()
     if (!account) throw new ReplayNotConfirmedError('Replay requires an active Etebase account')
@@ -3939,7 +3981,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         let created = await findRemoteItem(collection, entry.content, entry.confirmedTargetUid)
         if (!created) {
           assertOfflineQueueAccountGuard(guard, get())
-          created = await core.createItem(account, collection, entry.content)
+          created = await core.createItem(account, collection, entry.content, undefined, ...beforeDispatch)
         }
         const createdUid = created?.uid
         if (!createdUid) throw new ReplayNotConfirmedError('Replay create did not return a server UID')
@@ -3967,7 +4009,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         const collection = requireCollection(entry.collectionUid, 'owner')
         const item = await requireItem()
         assertOfflineQueueAccountGuard(guard, get())
-        await core.updateItem(account, collection, item, content, itemMeta)
+        await core.updateItem(account, collection, item, content, itemMeta, ...beforeDispatch)
         assertOfflineQueueAccountGuard(guard, get())
         return { remoteMutationConfirmed: true }
       }
@@ -4168,7 +4210,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         if (sourceCollection.uid === targetCollection.uid) {
           const item = await requireItem()
           assertOfflineQueueAccountGuard(guard, get())
-          await core.updateItem(account, sourceCollection, item, entry.content)
+          await core.updateItem(account, sourceCollection, item, entry.content, undefined, ...beforeDispatch)
           assertOfflineQueueAccountGuard(guard, get())
           return { remoteMutationConfirmed: true, itemUid: entry.itemUid }
         }
@@ -4180,7 +4222,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         let targetItem = await findRemoteItem(targetCollection, entry.content, entry.confirmedTargetUid)
         if (!targetItem) {
           assertOfflineQueueAccountGuard(guard, get())
-          targetItem = await core.createItem(account, targetCollection, entry.content)
+          targetItem = await core.createItem(account, targetCollection, entry.content, undefined, ...beforeDispatch)
         }
         const targetItemUid = targetItem?.uid
         if (!targetItemUid) throw new ReplayNotConfirmedError('Replay move create did not return a server UID')
@@ -4189,6 +4231,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
         const sourceItem = await findRemoteItemByUid(sourceCollection, entry.itemUid)
         if (sourceItem) {
+          assertOfflineQueueAccountGuard(guard, get())
           await core.deleteItem(account, sourceCollection, sourceItem)
           assertOfflineQueueAccountGuard(guard, get())
         }
@@ -4201,7 +4244,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
   createItem: async (type: CollectionTypeKey, content: string, tempId?: string, collectionUid?: string, meta?: ItemMeta, onCommitted?: (item: any) => void, options?) => {
     const accountEpoch = getAccountEpoch()
     const { account, collections, accountFingerprint } = get()
-    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, type)
     if (!offlineQueueGuard) return null
     const contactAttempt = options?.contactAttempt
     const retry = contactAttempt?.unconfirmed
@@ -4233,7 +4276,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     try {
       if (contactAttempt && !navigator.onLine) return retry ? null : queueCreate()
       const core = await import('@silentsuite/core')
-      assertCurrentAccountEpoch(accountEpoch)
+      assertOfflineQueueAccountGuard(offlineQueueGuard, get())
       let item: PreparedItem
       if (contactAttempt) {
         assertOfflineQueueAccountGuard(offlineQueueGuard, get())
@@ -4252,9 +4295,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         if (!await withRequestTimeout(transaction, CONTACT_CREATE_TIMEOUT_MS, new Error('Contact create timed out'))) return null
         assertOfflineQueueAccountGuard(offlineQueueGuard, get())
       } else {
-        item = await core.createItem(account, collection, content, meta)
+        item = await core.createItem(account, collection, content, meta,
+        ...(isAndroidBundle && type === 'notes' ? [() => assertOfflineQueueAccountGuard(offlineQueueGuard, get())] as const : []))
       }
-      assertCurrentAccountEpoch(accountEpoch)
+      assertOfflineQueueAccountGuard(offlineQueueGuard, get())
       // Sync may have seen an unconfirmed contact before the retry settled.
       if (!contactAttempt || !get().itemCache.has(item.uid)) {
         const itemCache = new Map(get().itemCache)
@@ -4287,7 +4331,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
   resolveCollectionUid: (type: CollectionTypeKey, collectionUid?: string) =>
     resolveCollection(get().collections, type, collectionUid)?.uid ?? null,
 
-  readCollectionVCardUids: async (type: CollectionTypeKey, collectionUid: string) => {
+  readCollectionVCardUids: async (type: CollectionTypeKey, collectionUid: string, report?: ImportFacts) => {
     const accountEpoch = getAccountEpoch()
     const { account, collections } = get()
     const collection = (collections[type] ?? []).find((candidate: any) => candidate.uid === collectionUid)
@@ -4329,16 +4373,18 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       return uids
     } catch (err) {
       if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+      if (report) report.error = err
       console.error(`[etebase-store] Failed to read ${type} before import`, getSafeErrorDetails(err))
       return null
     }
   },
 
-  createItemsBatch: async (type: CollectionTypeKey, contents: { content: string; tempId: string }[], collectionUid?: string, onCommitted?: (tempId: string, item: any) => void, options?: { fileImport?: FileImportUpload }) => {
-    if (options?.fileImport) return createItemsForFileImport(get, set, type, contents, collectionUid, onCommitted, options.fileImport)
+  createItemsBatch: async (type: CollectionTypeKey, contents: { content: string; tempId: string }[], collectionUid?: string, onCommitted?: (tempId: string, item: any) => void, options?: { fileImport?: FileImportUpload; report?: ImportFacts }) => {
+    if (options?.fileImport) return createItemsForFileImport(get, set, type, contents, collectionUid, onCommitted, options.fileImport, options.report)
+    const report = options?.report
     const accountEpoch = getAccountEpoch()
     const { account, collections, accountFingerprint } = get()
-    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, type)
     if (!offlineQueueGuard) return contents.map(() => null)
     const collection = resolveCollection(collections, type, collectionUid)
     if (!collection) {
@@ -4404,7 +4450,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
         while (attempt < MAX_BATCH_RETRIES) {
           try {
-            assertCurrentAccountEpoch(accountEpoch)
+            assertOfflineQueueAccountGuard(offlineQueueGuard, get())
             await itemManager.batch(batch)
             assertCurrentAccountEpoch(accountEpoch)
             succeeded = true
@@ -4417,6 +4463,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             // acknowledged prefix is settled below and only the rest is queued.
             if (isOfflineError(err)) {
               if (lastSuccessfulItemIndex < 0) throw err
+              if (report) report.error = err
               offlineAfterAck = true
               break
             }
@@ -4426,6 +4473,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
               break
             }
             const backoffMs = 1000 * 2 ** (attempt - 1) // 1s, 2s, 4s
+            if (report) report.retried = true
             logger.warn(
               `[etebase-store] Batch ${i / BATCH_SIZE + 1} failed (attempt ${attempt}/${MAX_BATCH_RETRIES}), retrying in ${backoffMs}ms:`,
               err,
@@ -4480,10 +4528,13 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (offlineAfterAck && !await enqueueCreates(contents.slice(lastSuccessfulItemIndex + 1))) {
         return contents.map(() => null)
       }
+      if (permanentFailure && report) report.error = permanentFailure
 
       return uids
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return contents.map(() => null)
+      // The queue outcome is unchanged; the error only gives the import's report row its cause.
+      if (report) report.error = err
       if (isOfflineError(err)) {
         if (!await enqueueCreates(contents)) return contents.map(() => null)
       } else {
@@ -4513,7 +4564,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
     const accountEpoch = getAccountEpoch()
     const { account, collections, itemCache, itemCollectionMap, accountFingerprint } = get()
-    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, type)
     if (!offlineQueueGuard) return false
     const knownCollectionUid = itemCollectionMap.get(itemUid) ?? options?.collectionUid
     const collection = resolveCollection(collections, type, knownCollectionUid)
@@ -4533,8 +4584,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       assertCurrentAccountEpoch(accountEpoch)
       // The SDK changes its argument before dispatch. Keep the saved cache
       // behind a bundled task edit intact if that edit is refused.
-      const source = isAndroidBundle && type === 'tasks' ? item._clone() : item
-      const updated = await core.updateItem(account, collection, source, content, options?.meta)
+      assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+      const source = isAndroidBundle && (type === 'tasks' || type === 'notes') ? item._clone() : item
+      const updated = await core.updateItem(account, collection, source, content, options?.meta,
+        ...(isAndroidBundle && type === 'notes' ? [() => assertOfflineQueueAccountGuard(offlineQueueGuard, get())] as const : []))
       assertCurrentAccountEpoch(accountEpoch)
       const newCache = new Map(get().itemCache)
       newCache.set(itemUid, updated)
@@ -4706,7 +4759,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     const sourceRevision = options?.sourceRevision
     const accountEpoch = getAccountEpoch()
     const { account, collections, itemCache, itemCollectionMap, accountFingerprint } = get()
-    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, type)
     if (!offlineQueueGuard) return null
     const resolvedSourceCollectionUid = itemCollectionMap.get(itemUid) ?? sourceCollectionUid
     const sourceCollection = resolveCollection(collections, type, resolvedSourceCollectionUid)
@@ -4725,9 +4778,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       }
 
       const core = await import('@silentsuite/core')
-      assertCurrentAccountEpoch(accountEpoch)
-      const created = await core.createItem(account, targetCollection, content, meta)
-      assertCurrentAccountEpoch(accountEpoch)
+      assertOfflineQueueAccountGuard(offlineQueueGuard, get())
+      const created = await core.createItem(account, targetCollection, content, meta,
+        ...(isAndroidBundle && type === 'notes' ? [() => assertOfflineQueueAccountGuard(offlineQueueGuard, get())] as const : []))
+      assertOfflineQueueAccountGuard(offlineQueueGuard, get())
       let keepSourceUntilQueuedDelete = false
 
       const moveFailed = (): null => {
@@ -4776,6 +4830,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           // The source changed after this move was authorized: it stays, and the copy is taken back.
           if (removed.kind === 'conflict') return await takeBackCopy()
         } else {
+          assertOfflineQueueAccountGuard(offlineQueueGuard, get())
           await core.deleteItem(account, sourceCollection, item)
         }
         assertCurrentAccountEpoch(accountEpoch)
@@ -4802,7 +4857,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           return await takeBackCopy()
         } else {
           try {
-            assertCurrentAccountEpoch(accountEpoch)
+            assertOfflineQueueAccountGuard(offlineQueueGuard, get())
             await core.deleteItem(account, targetCollection, created)
             assertCurrentAccountEpoch(accountEpoch)
           } catch (rollbackErr) {
@@ -4849,7 +4904,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
   deleteItem: async (type: CollectionTypeKey, itemUid: string, options) => {
     const accountEpoch = getAccountEpoch()
     const { account, collections, itemCache, itemCollectionMap, accountFingerprint } = get()
-    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint })
+    const offlineQueueGuard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, type)
     if (!offlineQueueGuard) return false
     const knownCollectionUid = itemCollectionMap.get(itemUid) ?? options?.collectionUid
     const collection = resolveCollection(collections, type, knownCollectionUid)
@@ -4924,7 +4979,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
     try {
       const core = await import('@silentsuite/core')
-      assertCurrentAccountEpoch(accountEpoch)
+      assertOfflineQueueAccountGuard(offlineQueueGuard, get())
       await core.deleteItem(account, collection, item)
       assertCurrentAccountEpoch(accountEpoch)
       const newCache = new Map(get().itemCache)
@@ -4969,13 +5024,15 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
   fetchAllItems: async (type: CollectionTypeKey, accountEpoch = getAccountEpoch()) => {
     assertCurrentAccountEpoch(accountEpoch)
-    if (!androidDomainVisible(type)) return []
+    const notesAccess = captureAndroidNotesAccess(type)
+    if (!notesAccess() || !androidDomainVisible(type)) return []
     const { itemCache, itemTypeMap, itemCollectionMap } = get()
     const results: CachedContentItem[] = []
     const { savedRevisionOf } = await import('@silentsuite/core')
     assertCurrentAccountEpoch(accountEpoch)
 
     for (const [uid, item] of itemCache.entries()) {
+      if (!notesAccess()) return []
       if (itemTypeMap.get(uid) !== type) continue
       try {
         const content = await item.getContent()
@@ -4991,12 +5048,13 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
 
     assertCurrentAccountEpoch(accountEpoch)
-    return results
+    return notesAccess() ? results : []
   },
 
   refreshCollection: async (type: CollectionTypeKey, collectionUid?: string, report?: { unreadable: number }) => {
     const accountEpoch = getAccountEpoch()
-    if (!androidDomainVisible(type)) return []
+    const notesAccess = captureAndroidNotesAccess(type)
+    if (!notesAccess() || !androidDomainVisible(type)) return []
     const startedAt = Date.now()
     const service = type === 'preferences' ? undefined : type
     const { account, collections, accountFingerprint } = get()
@@ -5013,10 +5071,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const allResults: CachedContentItem[] = []
 
       for (const collection of targetCollections) {
-        if (!androidDomainVisible(type)) return []
+        if (!notesAccess() || !androidDomainVisible(type)) return []
         // Fetch fresh collection reference from server
         const freshCollection = await colManager.fetch(collection.uid)
         assertCurrentAccountEpoch(accountEpoch)
+        if (!notesAccess()) return []
 
         // Fetch ALL items (no stoken = full fetch)
         const itemManager = colManager.getItemManager(freshCollection)
@@ -5027,9 +5086,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         let done = false
         const nextStoken = nextItemPageStoken()
         while (!done) {
-          if (!androidDomainVisible(type)) return []
+          if (!notesAccess() || !androidDomainVisible(type)) return []
           const response: { data: any[]; stoken: string | null; done: boolean } = await itemManager.list({ stoken })
           assertCurrentAccountEpoch(accountEpoch)
+          if (!notesAccess()) return []
           for (const item of response.data) {
             if (item.isDeleted) continue
             const meta = itemMetaOf(item)
@@ -5037,6 +5097,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             try {
               const content = await item.getContent()
               assertCurrentAccountEpoch(accountEpoch)
+              if (!notesAccess()) return []
               const contentStr = typeof content === 'string' ? content : new TextDecoder().decode(content)
               collectionItems.push({ item, content: contentStr })
               allResults.push({ uid: item.uid, content: contentStr, collectionUid: freshCollection.uid, meta, revision: core.savedRevisionOf(item) })
@@ -5053,6 +5114,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         refreshed.push({ collection: freshCollection, items: collectionItems })
       }
 
+      if (!notesAccess()) return []
       const refreshedUids = new Set(refreshed.map((entry) => entry.collection.uid))
       assertCurrentAccountEpoch(accountEpoch)
       const newItemCache = new Map(get().itemCache)
@@ -5100,7 +5162,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
       if (err instanceof AccountBoundaryChangedError) throw err
       assertCurrentAccountEpoch(accountEpoch)
-      if (service) recordWebSyncStep(accountEpoch, 'download', 'failed', startedAt, service)
+      if (!notesAccess()) return []
+      if (service) recordWebSyncStep(accountEpoch, 'download', 'failed', startedAt, service, err)
       console.error(`[etebase-store] Failed to refresh ${type}`, getSafeErrorDetails(err))
       assertCurrentAccountEpoch(accountEpoch)
       set((state) => ({ domainLoadState: { ...state.domainLoadState, [type]: 'failed' } }))

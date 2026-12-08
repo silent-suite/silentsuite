@@ -2,13 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PanelRightClose } from 'lucide-react'
+import { useLocale, useTranslations } from 'next-intl'
 import type { Task } from '@silentsuite/core'
 import { findItemCollection } from '@/app/lib/collection-access'
+import { formatLocale } from '@/app/lib/date'
 import { useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
-import { formatPlanDue, hasScheduledLabel, isOpenTask, isOverdue, planBlockReason, plannableCalendars, TASK_DRAG_TYPE } from '../lib/plan-task'
+import { hasScheduledLabel, isOpenTask, isOverdue, planBlockReason, planDue, plannableCalendars, SCHEDULED_LABEL, TASK_DRAG_TYPE } from '../lib/plan-task'
 
 const PRIORITY_ORDER: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 }
 
@@ -43,6 +45,8 @@ interface PlanningPanelProps {
 
 /** Open tasks that can be dragged onto the week grid, or armed and placed with a slot click. */
 export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm, pendingTaskIds, canPlace, onClose, note, onNoteDone }: PlanningPanelProps) {
+  const t = useTranslations('CalendarViewsPlanning')
+  const locale = formatLocale(useLocale())
   const tasks = useTaskStore((s) => s.tasks)
   const taskLists = useTaskListStore((s) => s.lists)
   const calendarLists = useCalendarListStore((s) => s.calendars)
@@ -55,6 +59,10 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
   const showScheduledRef = useRef<HTMLInputElement>(null)
   const rows = useRef(new Map<string, HTMLLIElement>())
   const listable = (task: Task) => isOpenTask(task) && (findItemCollection(taskLists, task.listId)?.visible ?? true)
+  const dueLabel = (due: Date) => {
+    const { when, date } = planDue(due, locale)
+    return t(`due.${when}`, { date })
+  }
 
   const visibleTasks = useMemo(
     () => tasks
@@ -89,26 +97,24 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
   }, [armedTaskId, onArm])
 
   return (
-    <aside id="planning-sidebar" aria-label="Tasks to plan" className="flex w-72 shrink-0 flex-col gap-3 overflow-hidden border-l border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3">
+    <aside id="planning-sidebar" aria-label={t('sidebarLabel')} className="flex w-72 shrink-0 flex-col gap-3 overflow-hidden border-l border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3">
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-[rgb(var(--foreground))]">Tasks</h3>
+          <h3 className="text-sm font-semibold text-[rgb(var(--foreground))]">{t('title')}</h3>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Hide tasks sidebar"
+            aria-label={t('hideSidebar')}
             aria-expanded={true}
             aria-controls="planning-sidebar"
-            title="Hide tasks"
+            title={t('hide')}
             className="no-min-size rounded p-1 text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
           >
             <PanelRightClose className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
         <p className="text-xs text-[rgb(var(--muted))]">
-          {canPlace
-            ? 'Drag a task into a time slot, or choose Place and then click a slot.'
-            : 'Switch to the week view to place tasks in a time slot.'}
+          {canPlace ? t('hintPlace') : t('hintWeekView')}
         </p>
       </div>
       <div role="status">
@@ -126,30 +132,30 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
                 }}
                 className="no-min-size rounded px-1 py-0.5 font-medium text-[rgb(var(--primary-text))] hover:bg-[rgb(var(--surface))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
               >
-                Show scheduled tasks
+                {t('showScheduledTasks')}
               </button>
             )}
           </div>
         )}
       </div>
       <label className="flex flex-col gap-1 text-xs text-[rgb(var(--muted))]">
-        Add events to
+        {t('addEventsTo')}
         <select
           value={calendarId ?? ''}
           onChange={(e) => onCalendarChange(e.target.value)}
           disabled={calendars.length === 0}
           className="rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-2 py-1 text-sm text-[rgb(var(--foreground))]"
         >
-          {calendars.length === 0 && <option value="">No calendar available</option>}
+          {calendars.length === 0 && <option value="">{t('noCalendar')}</option>}
           {calendars.map((calendar) => <option key={calendar.id} value={calendar.id}>{calendar.name}</option>)}
         </select>
       </label>
       <label className="flex items-center gap-2 text-xs text-[rgb(var(--muted))]">
         <input ref={showScheduledRef} type="checkbox" checked={showScheduled} onChange={(e) => setShowScheduled(e.target.checked)} className="accent-emerald-600" />
-        Show tasks labelled &ldquo;Scheduled&rdquo;
+        {t('showScheduled', { label: SCHEDULED_LABEL })}
       </label>
       {armedTaskId && (
-        <p role="status" className="text-xs text-[rgb(var(--foreground))]">Click a time slot to place the task. Press Escape to cancel.</p>
+        <p role="status" className="text-xs text-[rgb(var(--foreground))]">{t('armedHint')}</p>
       )}
       <ul className="-mx-1 flex-1 space-y-1 overflow-y-auto px-1">
         {visibleTasks.map((task) => {
@@ -171,10 +177,10 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="flex min-w-0 items-baseline gap-1">
-                  <span className="truncate text-[rgb(var(--foreground))]">{task.title || 'Untitled'}</span>
+                  <span className="truncate text-[rgb(var(--foreground))]">{task.title || t('untitled')}</span>
                   {task.due_date && (
                     <span className={`shrink-0 text-xs ${isOverdue(new Date(task.due_date)) ? 'text-red-400' : 'text-[rgb(var(--muted))]'}`}>
-                      · Due {formatPlanDue(new Date(task.due_date))}
+                      · {dueLabel(new Date(task.due_date))}
                     </span>
                   )}
                 </span>
@@ -183,17 +189,17 @@ export function PlanningPanel({ calendarId, onCalendarChange, armedTaskId, onArm
                   onClick={() => onArm(armed ? null : task.id)}
                   disabled={!usable}
                   aria-pressed={armed}
-                  aria-label={`${armed ? 'Cancel placing' : 'Place'} ${task.title || 'Untitled'}`}
+                  aria-label={t(armed ? 'cancelPlacing' : 'placeTask', { title: task.title || t('untitled') })}
                   className="no-min-size shrink-0 rounded px-1.5 py-0.5 text-xs font-medium text-[rgb(var(--primary-text))] hover:bg-[rgb(var(--surface))] disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 >
-                  {pending ? 'Adding…' : armed ? 'Cancel' : 'Place'}
+                  {pending ? t('adding') : armed ? t('cancel') : t('place')}
                 </button>
               </div>
-              {reason && <p className="mt-0.5 text-xs text-[rgb(var(--muted))]">{reason}</p>}
+              {reason && <p className="mt-0.5 text-xs text-[rgb(var(--muted))]">{t(`blocked.${reason}`)}</p>}
             </li>
           )
         })}
-        {visibleTasks.length === 0 && <li className="text-xs text-[rgb(var(--muted))]">No open tasks to plan.</li>}
+        {visibleTasks.length === 0 && <li className="text-xs text-[rgb(var(--muted))]">{t('empty')}</li>}
       </ul>
     </aside>
   )

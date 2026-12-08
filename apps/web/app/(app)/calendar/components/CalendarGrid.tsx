@@ -10,6 +10,7 @@ import {
 import { createEventsServicePlugin } from '@schedule-x/events-service'
 import { createCurrentTimePlugin } from '@schedule-x/current-time'
 import { useTheme } from 'next-themes'
+import { useLocale, useTranslations } from 'next-intl'
 import { useCalendarStore, type CalendarView } from '@/app/stores/use-calendar-store'
 import { isConnectedId } from '@/app/lib/connected-calendar-id'
 import { useConnectedCalendars } from '@/app/stores/connected-calendars'
@@ -17,7 +18,7 @@ import { useShownCalendars } from '@/app/lib/birthday-calendar/shown'
 import { isManagedBirthdayCalendar } from '@/app/lib/birthday-calendar/session'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import type { CalendarEvent, DateRange, FirstDayOfWeek } from '@silentsuite/core'
+import type { CalendarEvent, DateRange, FirstDayOfWeek, TimeFormat } from '@silentsuite/core'
 import { resolveUserTimezone, instantFromWallClock } from '@/app/lib/tz'
 import { startOfWeek, endOfWeek } from '@/app/lib/date'
 import {
@@ -50,6 +51,20 @@ const VIEW_MAP: Record<CalendarGridDisplayView, string> = {
   sevenDay: 'week',
   week: 'week',
   month: 'month-grid',
+}
+
+/**
+ * Schedule-X locale. Schedule-X takes its weekday names, month-grid wording and event chip times
+ * from the locale. With the 12-hour preference every language uses en-US, as before translation:
+ * Schedule-X 4.3.1 has no hour-cycle option for chip times and rejects `-u-hc-` locale tags
+ * (it accepts only `xx-YY`), and custom chip components leak in @schedule-x/react 4.1.0, which
+ * never unmounts them. With 24-hour time the app language is used (English: en-GB).
+ */
+export function scheduleXLocaleFor(appLocale: string, timeFormat: TimeFormat): string {
+  if (timeFormat !== '24h') return 'en-US'
+  if (appLocale === 'de') return 'de-DE'
+  if (appLocale === 'it') return 'it-IT'
+  return 'en-GB'
 }
 
 function toScheduleXWeekday(date: Date): number {
@@ -238,6 +253,8 @@ interface CalendarGridProps {
 
 export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, externalDragType, onExternalDrop, externalDropMinutes = 30 }: CalendarGridProps) {
   const { resolvedTheme } = useTheme()
+  const t = useTranslations('CalendarViewsGrid')
+  const locale = useLocale()
   const canWrite = useAuthStore((s) => s.canWrite())
   const currentView = useCalendarStore((s) => s.currentView)
   const effectiveView = displayView ?? currentView
@@ -488,8 +505,9 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
   // Capture initial view so useNextCalendarApp config doesn't change on view switch
   const initialViewRef = useRef(VIEW_MAP[effectiveView])
   const initialDateRef = useRef(selectedDate)
-  const scheduleXLocale = timeFormat === '24h' ? 'en-GB' : 'en-US'
+  const scheduleXLocale = scheduleXLocaleFor(locale, timeFormat)
   const initialLocaleRef = useRef(scheduleXLocale)
+  const initialUse12hRef = useRef(use12h)
   // Capture initial timezone for Schedule-X config (changes are pushed via signal below)
   const initialTimezoneRef = useRef(userTz)
   // Capture initial first-day-of-week for Schedule-X config (changes pushed via signal below)
@@ -537,6 +555,8 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
       // are visible. See issue #330.
       eventOverlap: false,
       nDays: effectiveWeekDays,
+      // Schedule-X's default axis format plus the 12/24-hour preference (changes pushed below).
+      timeAxisFormatOptions: { hour: 'numeric', hour12: initialUse12hRef.current },
     },
     plugins: [eventsPlugin, currentTimePlugin],
     callbacks: {
@@ -626,14 +646,20 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
       if (
         weekOptionsSignal?.value &&
         (weekOptionsSignal.value.nDays !== effectiveWeekDays ||
-          weekOptionsSignal.value.gridHeight !== gridHeight)
+          weekOptionsSignal.value.gridHeight !== gridHeight ||
+          weekOptionsSignal.value.timeAxisFormatOptions?.hour12 !== use12h)
       ) {
-        weekOptionsSignal.value = { ...weekOptionsSignal.value, nDays: effectiveWeekDays, gridHeight }
+        weekOptionsSignal.value = {
+          ...weekOptionsSignal.value,
+          nDays: effectiveWeekDays,
+          gridHeight,
+          timeAxisFormatOptions: { hour: 'numeric', hour12: use12h },
+        }
       }
     } catch {
       // Schedule-X internals may not be ready
     }
-  }, [calendar, effectiveWeekDays, weekLayout.gridHeight])
+  }, [calendar, effectiveWeekDays, weekLayout.gridHeight, use12h])
 
   // Push adaptive day boundaries into Schedule-X and our drag/select math.
   useEffect(() => {
@@ -907,12 +933,12 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
       // A zero-length event keeps its zero length; its preview is as tall as its drawn chip.
       const heightPx = ((dragMoveStartRef.current.duration || ZERO_LENGTH_DISPLAY_MS) / (60 * 60 * 1000)) * pixelsPerHour
 
-      const timeLabel = `${clampedStart.toLocaleTimeString('en-US', {
+      const timeLabel = `${clampedStart.toLocaleTimeString(locale, {
         hour: 'numeric',
         minute: '2-digit',
         hour12: use12h,
         timeZone: userTz,
-      })} \u2013 ${clampedEnd.toLocaleTimeString('en-US', {
+      })} \u2013 ${clampedEnd.toLocaleTimeString(locale, {
         hour: 'numeric',
         minute: '2-digit',
         hour12: use12h,
@@ -932,7 +958,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
         newEnd: clampedEnd,
       })
     },
-    [getDayColumnInfo, getTimeFromY, buildDateFromHour, use12h, userTz, displayDayStartHour, displayDayEndHour, displayEvents],
+    [getDayColumnInfo, getTimeFromY, buildDateFromHour, use12h, locale, userTz, displayDayStartHour, displayDayEndHour, displayEvents],
   )
 
   /** Shared helper: complete drag-move drop */
@@ -1177,12 +1203,12 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
           wrapperRect.top
         const heightPx = (clampedEndHour - origStartHour) * pixelsPerHour
 
-        const timeLabel = `${origStart.toLocaleTimeString('en-US', {
+        const timeLabel = `${origStart.toLocaleTimeString(locale, {
           hour: 'numeric',
           minute: '2-digit',
           hour12: use12h,
           timeZone: userTz,
-        })} \u2013 ${newEnd.toLocaleTimeString('en-US', {
+        })} \u2013 ${newEnd.toLocaleTimeString(locale, {
           hour: 'numeric',
           minute: '2-digit',
           hour12: use12h,
@@ -1331,7 +1357,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
         endTime,
       })
     },
-    [getTimeFromY, buildDateFromHour, getDayColumnInfo, updateDragMovePosition, viewRange, use12h, userTz, displayDayStartHour, displayDayEndHour],
+    [getTimeFromY, buildDateFromHour, getDayColumnInfo, updateDragMovePosition, viewRange, use12h, locale, userTz, displayDayStartHour, displayDayEndHour],
   )
 
   const handleMouseUp = useCallback(
@@ -1641,7 +1667,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
       const slotHour = Math.floor(getTimeFromY(clientY, gridEl) * 2) / 2
       const hour = Math.max(displayDayStartHour, Math.min(slotHour, displayDayEndHour - 0.5))
       const start = buildDateFromHour(dayInfo.date, hour)
-      const formatTime = (date: Date) => date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: use12h, timeZone: userTz })
+      const formatTime = (date: Date) => date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', hour12: use12h, timeZone: userTz })
       const pixelsPerHour = gridEl.scrollHeight / (displayDayEndHour - displayDayStartHour)
       const wrapperRect = wrapper.getBoundingClientRect()
       return {
@@ -1656,7 +1682,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
         },
       }
     },
-    [getDayColumnInfo, getTimeFromY, buildDateFromHour, displayDayStartHour, displayDayEndHour, use12h, userTz, externalDropMinutes],
+    [getDayColumnInfo, getTimeFromY, buildDateFromHour, displayDayStartHour, displayDayEndHour, use12h, locale, userTz, externalDropMinutes],
   )
 
   const handleExternalDragOver = useCallback(
@@ -1732,7 +1758,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
             {dragSelection.startTime && dragSelection.endTime && (
               <>
                 <span className="text-[11px] font-medium text-[rgb(var(--primary-text))] leading-none">
-                  {dragSelection.startTime.toLocaleTimeString('en-US', {
+                  {dragSelection.startTime.toLocaleTimeString(locale, {
                     hour: 'numeric',
                     minute: '2-digit',
                     hour12: use12h,
@@ -1740,7 +1766,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
                   })}
                 </span>
                 <span className="text-[11px] font-medium text-[rgb(var(--primary-text))] leading-none self-end">
-                  {dragSelection.endTime.toLocaleTimeString('en-US', {
+                  {dragSelection.endTime.toLocaleTimeString(locale, {
                     hour: 'numeric',
                     minute: '2-digit',
                     hour12: use12h,
@@ -1806,7 +1832,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
       {/* Phase 2B: Undo toast — OUTSIDE the calendar wrapper to avoid pointer-events-none during drag */}
       {undoToast && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-lg bg-[rgb(var(--foreground))] px-4 py-3 text-sm text-[rgb(var(--background))] shadow-xl animate-in slide-in-from-bottom-2">
-          <span>Event moved</span>
+          <span>{t('eventMoved')}</span>
           <button
             onClick={() => {
               void updateEvent(undoToast.eventId, {
@@ -1818,7 +1844,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
             }}
             className="font-medium text-emerald-300 hover:text-emerald-200 dark:text-emerald-800 dark:hover:text-emerald-900 transition-colors"
           >
-            Undo
+            {t('undo')}
           </button>
           <button
             onClick={() => {
@@ -1826,7 +1852,7 @@ export function CalendarGrid({ events, displayView, onSlotClick, onEventClick, e
               if (undoTimerRef.current) clearTimeout(undoTimerRef.current)
             }}
             className="ml-1 text-[rgb(var(--background))]/60 hover:text-[rgb(var(--background))] transition-colors"
-            aria-label="Dismiss"
+            aria-label={t('dismiss')}
           >
             &times;
           </button>

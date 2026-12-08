@@ -8,11 +8,11 @@ const contacts = { href: '/contacts', labelKey: 'contacts', icon: Users }
 export const settingsNavItem = { href: '/settings', labelKey: 'settings', icon: Settings }
 export const browserDataNavItems = [calendar, tasks, notes, contacts]
 
-export const androidNavItems = [
+export const androidNavItems = (notesVisible: boolean) => [
   { ...calendar, href: '/calendar/' },
   { ...tasks, href: '/tasks/' },
   { ...contacts, href: '/contacts/' },
-  { ...notes, href: androidNotesSettingsHref },
+  { ...notes, href: notesVisible ? '/notes/' : androidNotesSettingsHref },
   { ...settingsNavItem, href: '/settings/' },
 ]
 

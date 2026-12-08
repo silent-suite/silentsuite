@@ -40,6 +40,7 @@ SIGNING_SECRETS = {
 }
 WORKFLOW_DIR = Path(".github/workflows")
 # The signing lane. Reachable only through workflow_call from the controller.
+STORE_RELEASE_SIGNAL = WORKFLOW_DIR / "store-release-signal.yml"
 ROOT_WORKFLOW = WORKFLOW_DIR / "release-android.yml"
 # Unprivileged Android CI. It keeps the same structural policy job and Conscrypt
 # producer, and must never regain a release-producing job.
@@ -1151,10 +1152,24 @@ def check_control_plane(
 ) -> None:
     """The release authority: where it is loaded from, and what it may reach."""
 
-    # 1. Nothing anywhere is triggered by a tag push. This is what makes "no
-    #    tag-sourced workflow code can obtain a privilege" a structural fact
-    #    rather than a per-job argument.
+    # GitHub loads release definitions from the tag. Only this constant,
+    # credential-free notification may run there.
+    if loaded.get(STORE_RELEASE_SIGNAL) != {
+        "name": "Store Release Signal",
+        "on": {"release": {"types": ["published"]}},
+        "permissions": {},
+        "jobs": {"signal": {
+            "runs-on": "ubuntu-24.04",
+            "steps": [{"run": 'echo "GitHub release published"'}],
+        }},
+    }:
+        violations.append(f"{STORE_RELEASE_SIGNAL} must be the exact credential-free release signal")
+
     for relative, workflow in loaded.items():
+        events = workflow.get("on")
+        has_release = events == "release" or (isinstance(events, (dict, list)) and "release" in events)
+        if relative != STORE_RELEASE_SIGNAL and has_release:
+            violations.append(f"{relative} must not subscribe to release outside the store signal")
         push = triggers(workflow).get("push")
         if isinstance(push, Mapping) and "tags" in push:
             violations.append(

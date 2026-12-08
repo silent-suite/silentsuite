@@ -7,7 +7,9 @@ import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
 
-const calls = vi.hoisted(() => ({ create: vi.fn(), canWrite: vi.fn(() => true), reconcile: vi.fn() }))
+const calls = vi.hoisted(() => ({
+  create: vi.fn(), canWrite: vi.fn(() => true), reconcile: vi.fn(), refreshNotebooks: vi.fn(),
+}))
 vi.mock('@/app/lib/birthday-calendar/trigger', () => ({ requestBirthdayReconcile: calls.reconcile }))
 vi.mock('next/navigation', () => ({ usePathname: () => '/settings/experimental', useRouter: () => ({ refresh: vi.fn() }) }))
 vi.mock('@/app/stores/use-auth-store', () => ({ useAuthStore: { getState: () => ({ canWrite: calls.canWrite }) } }))
@@ -16,6 +18,7 @@ vi.mock('@/app/stores/use-etebase-store', async () => {
   return { useEtebaseStore: create(() => ({
     account: {}, accountFingerprint: 'account-a', isInitialized: true, restoreBlocked: false,
     domainLoadState: { notes: 'loaded' }, collections: { notes: [] }, createCollection: calls.create,
+    reconcileCollections: calls.refreshNotebooks,
   })) }
 })
 
@@ -28,12 +31,19 @@ beforeEach(() => {
   localStorage.clear()
   useExperimentalStore.setState({ hydrated: false, notesAccounts: [], planningAccounts: [], planningDispositions: {}, planningDurations: {}, contactsMapModes: {} })
   calls.reconcile.mockReset()
+  calls.refreshNotebooks.mockReset().mockResolvedValue(undefined)
   useEtebaseStore.setState({ accountFingerprint: 'account-a', isInitialized: true, restoreBlocked: false, collections: { calendar: [], tasks: [], contacts: [], notes: [], preferences: [] }, domainLoadState: { calendar: 'loaded', tasks: 'loaded', contacts: 'loaded', notes: 'loaded', preferences: 'unknown' } })
   calls.canWrite.mockReturnValue(true)
   calls.create.mockReset().mockImplementation(async () => {
     useEtebaseStore.setState({ collections: { ...useEtebaseStore.getState().collections, notes: [{ uid: 'notebook' }] } })
     return 'notebook'
   })
+})
+
+it('keeps the language preference off the Experimental page', () => {
+  renderSettings()
+  expect(screen.getByRole('heading', { name: 'Experimental' })).toBeVisible()
+  expect(screen.queryByText('Language')).toBeNull()
 })
 
 describe('Experimental Notes opt-in', () => {
@@ -89,6 +99,7 @@ describe('Experimental Notes opt-in', () => {
     expect(screen.getByRole('switch', { name: 'Enable Notes' })).not.toBeChecked()
     fireEvent.click(screen.getByRole('switch', { name: 'Enable Notes' }))
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Enable Notes' })).toBeChecked())
+    expect(calls.refreshNotebooks).toHaveBeenCalledOnce()
   })
 
   it('does not apply a stale enable when the account changes during creation', async () => {

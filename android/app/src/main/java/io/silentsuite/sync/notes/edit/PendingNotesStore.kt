@@ -1,5 +1,7 @@
 package io.silentsuite.sync.notes.edit
 
+import android.accounts.Account
+import android.accounts.AccountManager
 import android.annotation.SuppressLint
 import android.content.Context
 import android.system.ErrnoException
@@ -7,6 +9,7 @@ import android.system.Os
 import android.system.OsConstants
 import androidx.annotation.VisibleForTesting
 import io.silentsuite.sync.log.Logger
+import io.silentsuite.sync.notes.NativeNotesCustody
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -79,6 +82,7 @@ internal class PendingNotesStore private constructor(
     private val link: (File) -> Boolean?,
 ) {
     private val lock = Any()
+    @Volatile private var nativeOwnership: (() -> Boolean)? = null
     private var closed = false
     private var recovered = false
     private var recoveryProblems: List<Read.Unreadable> = emptyList()
@@ -141,7 +145,7 @@ internal class PendingNotesStore private constructor(
 
     /**
      * Editors that closed. They count for nothing but the redirect: a save that reaches the store after
-     * its editor closed must still be kept away from a note that a conflict copy replaced. Held weakly,
+     * its editor closed must still follow its text to a conflict copy ([moveEditors]). Held weakly,
      * so a handle goes when its editor drops it.
      */
     private val closedEditors = ArrayList<WeakReference<EditorHandle>>()
@@ -149,10 +153,14 @@ internal class PendingNotesStore private constructor(
     /**
      * One editor's registration, from [editorOpened] to [editorClosed]. The editor saves
      * through it, and it follows the editor's text: when a conflict gives that text a new note
-     * ([replaceWithNewNote], or recovery finishing one), every handle on the original points at the copy
-     * from then on, closed handles included. It belongs to the editor, not to the uid, so an editor
-     * opened on the original once that entry is gone is not moved. Kept in memory only, which is enough,
-     * since no editor outlives its process.
+     * ([replaceWithNewNote], or recovery finishing one), every handle whose text the replaced entry holds
+     * ([owns]) points at the copy from then on, closed handles included, and so does every handle that came to
+     * the original by following its text from another note ([openedOn]), unless it is open and its own upload of the
+     * original is the server's copy the conflict met ([moveEditors]). Any other handle on the original stays there,
+     * since the copy does not hold its text: its editor showed another version of the note, or another editor saved
+     * over its text in the entry. It belongs to the editor, not to the uid, so an editor opened on the
+     * original once that entry is gone is not moved. Kept in memory only, which is enough, since no editor
+     * outlives its process.
      *
      * It also keeps the editor's base: the version of the entry the editor's text was built on, which a save
      * into held text must match ([saveLocal]). It starts as the version of the entry the editor's load showed,
@@ -162,6 +170,13 @@ internal class PendingNotesStore private constructor(
      * rename may have gone through before the directory sync failed, so that entry may be the editor's own.
      */
     inner class EditorHandle internal constructor(noteUid: String, base: Long?) {
+        /**
+         * The note this handle was opened on. The note screen opens a handle for each load, and for a new note at its
+         * first save, and pins the item it showed or made, so an editor has a pinned item of this note only
+         * ([NoteEditorViewModel.attempt]).
+         */
+        internal val openedOn = noteUid
+
         /** Guarded by the store lock. */
         internal var target = noteUid
         internal var open = true
@@ -469,14 +484,21 @@ internal class PendingNotesStore private constructor(
      * conflict has given the editor's text a new note since ([replaceWithNewNote]), nothing is written
      * and the outcome names that note: the editor applies its text to the copy's item (its entry, or
      * its landed record once the copy has been pushed) and saves again. The store cannot take that
-     * step, because a blob is encrypted for one item. So a save that still names the original never
-     * writes a new entry for it, which would get the same 409 and become a second conflicted copy.
+     * step, because a blob is encrypted for one item. So a save of text that moved to a copy never
+     * writes a new entry for the original, which would get the same 409 and become a second conflicted copy.
      * A handle that was closed still saves, so text is not lost to a save that arrives late, and it is
      * still redirected.
      *
      * Into held text it writes only when the held entry is the editor's own ([EditorHandle.owns]): the version its
      * base names, or the version of its last save that threw. Otherwise nothing is written and the answer is
      * [SaveOutcome.HeldChanged]. Each version it writes becomes the handle's base.
+     *
+     * With no entry, the note's landed record counts as ours ([PendingEntry.sent]) only when this editor owns its
+     * version ([EditorHandle.owns]): an upload of its own text, which the editor builds on unless its pin is as new
+     * ([NoteEditorViewModel.attempt]). Another editor's save that landed is not this one's text, so the push that meets
+     * it on the server is decided as against a copy from another device ([NotePushPolicy.decide]): an edit keeps both.
+     * An editor with no pinned item of the note, on a conflict copy it followed, builds on such a save instead, and its
+     * push goes over it. A save over an entry checks no owner: two editors on one entry replace each other's text.
      */
     fun saveLocal(
         editor: EditorHandle,
@@ -486,11 +508,13 @@ internal class PendingNotesStore private constructor(
         blob: ByteArray,
         isCreate: Boolean,
         notebookCopy: ByteArray? = null,
-    ): SaveOutcome = locked {
+    ): SaveOutcome = nativeMutation<SaveOutcome>(SaveOutcome.RemovalPending) locked@{
         movedTo(editor, noteUid)?.let { return@locked SaveOutcome.Moved(it) }
         if (editor.movedAway) return@locked SaveOutcome.MovedAway
         // Set before the write: a save that throws after its rename leaves that version on disk as the editor's.
-        val outcome = saveLocal(noteUid, notebookUid, revision, blob, isCreate, notebookCopy, editor::owns) { editor.unsure = it }
+        val outcome = saveLocal(noteUid, notebookUid, revision, blob, isCreate, notebookCopy, editor::owns, editor::owns) {
+            editor.unsure = it
+        }
         when (outcome) {
             is SaveOutcome.Saved -> outcome.version
             is SaveOutcome.SavedToHolding -> outcome.version
@@ -521,7 +545,9 @@ internal class PendingNotesStore private constructor(
      * content may push where the old did not. [notebookCopy], when given, is written in the same step.
      * While a removal hold stands on the store, nothing is written ([SaveOutcome.RemovalPending]). Into held text it
      * writes only when [base] is the held entry's version, the text the caller built this save on; with no base, or
-     * another one, nothing is written ([SaveOutcome.HeldChanged]).
+     * another one, nothing is written ([SaveOutcome.HeldChanged]). With no entry, the note's landed record counts as the
+     * caller's own upload: a save by uid has no editor to tell it from another editor's, so the app saves through a
+     * handle, and only tests call this one.
      */
     fun saveLocal(
         noteUid: String,
@@ -531,11 +557,15 @@ internal class PendingNotesStore private constructor(
         isCreate: Boolean,
         notebookCopy: ByteArray? = null,
         base: Long? = null,
-    ): SaveOutcome = locked {
-        saveLocal(noteUid, notebookUid, revision, blob, isCreate, notebookCopy, owns = { base != null && it == base }) {}
+    ): SaveOutcome = nativeMutation<SaveOutcome>(SaveOutcome.RemovalPending) {
+        saveLocal(noteUid, notebookUid, revision, blob, isCreate, notebookCopy, owns = { base != null && it == base },
+            ownsLanded = { true }) {}
     }
 
-    /** Both saves, under the lock: [owns] says whether a held entry's version is the caller's text; [writing] gets the version about to be written. */
+    /**
+     * Both saves, under the lock: [owns] says whether a held entry's version is the caller's text, and [ownsLanded] whether
+     * the landed record's version is ([savedOverLanded]); [writing] gets the version about to be written.
+     */
     private fun saveLocal(
         noteUid: String,
         notebookUid: String,
@@ -544,9 +574,9 @@ internal class PendingNotesStore private constructor(
         isCreate: Boolean,
         notebookCopy: ByteArray?,
         owns: (Long) -> Boolean,
+        ownsLanded: (Long) -> Boolean,
         writing: (Long) -> Unit,
     ): SaveOutcome {
-        if (heldForRemoval()) return SaveOutcome.RemovalPending
         if (blob.size > PendingCodec.MAX_BLOB) return SaveOutcome.TooLarge
         var outcome: SaveOutcome = SaveOutcome.Blocked
         update(noteUid) { read ->
@@ -554,9 +584,12 @@ internal class PendingNotesStore private constructor(
                 Read.Missing -> {
                     notebookCopy?.let { putNotebookLocked(notebookUid, it) }
                     val version = nextVersion()
+                    // Asked before [writing], which may replace the version the caller owned the landed upload by.
+                    val entry = savedOverLanded(PendingEntry(noteUid, notebookUid, PendingEntry.State.UPSERT, version, revision,
+                        isCreate, blob = blob), ownsLanded)
                     outcome = SaveOutcome.Saved(version)
                     writing(version)
-                    Change.Write(fromLanded(PendingEntry(noteUid, notebookUid, PendingEntry.State.UPSERT, version, revision, isCreate, blob = blob)))
+                    Change.Write(entry)
                 }
                 is Read.Present -> when (read.entry.state) {
                     PendingEntry.State.UPSERT -> {
@@ -624,7 +657,8 @@ internal class PendingNotesStore private constructor(
      * nothing back. Once this instance has shown the permit gone, nothing is held back until a [discardStore],
      * which has it read the permit again.
      */
-    fun startSend(noteUid: String, copyShown: PendingEntry.Move? = null): SendStart = locked {
+    fun startSend(noteUid: String, copyShown: PendingEntry.Move? = null): SendStart =
+        nativeMutation<SendStart>(SendStart.Refused(Refusal.WRITER_UNAVAILABLE)) locked@{
         val confirmed = permitNames()
         if (confirmed == null || noteFile(noteUid).name in confirmed) {
             return@locked SendStart.Refused(Refusal.DISCARD_CONFIRMED)
@@ -679,6 +713,8 @@ internal class PendingNotesStore private constructor(
     enum class Refusal {
         /** No entry, or held text: nothing to push. */
         NOTHING,
+        /** The store is held or native Notes no longer owns writes. */
+        WRITER_UNAVAILABLE,
         /** The entry's file cannot be read. */
         UNREADABLE,
         /** An original that a conflict copy has not finished replacing. */
@@ -763,7 +799,7 @@ internal class PendingNotesStore private constructor(
      *
      * [onto] is an upload of ours that landed, so the note is on the server and the mark of a note made
      * from a conflict is cleared. [onto] also moves to the newest end of the sent list, or joins it there
-     * when it was matched through the landed record. Every rebase makes a new revision and the next send
+     * when it is missing from it. Every rebase makes a new revision and the next send
      * appends it, so under a server that keeps answering 409 with the same copy of ours, the cap would
      * otherwise drop that copy's revision after about 31 runs, and the user's own text would then read
      * as another client's and become a conflicted copy (design 3.8). No other revision is removed here;
@@ -1066,8 +1102,7 @@ internal class PendingNotesStore private constructor(
         deleted: ByteArray,
         notebookCopy: ByteArray? = null,
         landedRevision: String? = null,
-    ): NoteDelete = locked {
-        if (heldForRemoval()) return@locked NoteDelete.RemovalPending
+    ): NoteDelete = nativeMutation<NoteDelete>(NoteDelete.RemovalPending) locked@{
         if (namedThere(permitNames())) return@locked NoteDelete.Refused(DeleteRefusal.DISCARD_UNFINISHED)
         if (noteUid in unfinishedOriginals) {
             recovered = false
@@ -1286,11 +1321,10 @@ internal class PendingNotesStore private constructor(
         notebookCopy: ByteArray? = null,
         targetCopy: ByteArray? = null,
         landedRevision: String? = null,
-    ): NoteMove = locked {
+    ): NoteMove = nativeMutation<NoteMove>(NoteMove.RemovalPending) locked@{
         require(copy.noteUid != noteUid && copy.notebookUid != notebookUid) { "a move makes a new note in another notebook" }
         require(copy.state == PendingEntry.State.UPSERT && copy.isCreate && copy.sent.isEmpty() && copy.origin == null &&
             !copy.fromConflict) { "the copy is a plain pending create" }
-        if (heldForRemoval()) return@locked NoteMove.RemovalPending
         if (namedThere(permitNames())) return@locked NoteMove.Refused(DeleteRefusal.DISCARD_UNFINISHED)
         if (noteUid in unfinishedOriginals) {
             recovered = false
@@ -1697,9 +1731,10 @@ internal class PendingNotesStore private constructor(
         val origin = copy.origin ?: return
         when (val original = readEntry(origin.noteUid)) {
             is Read.Present -> if (original.entry.version == origin.version && original.entry.revision == origin.revision) {
-                moveEditors(origin.noteUid, copy.noteUid, origin.version, copy.version)
+                val met = metLanded(origin.noteUid, origin.serverRevision)
+                moveEditors(origin.noteUid, copy.noteUid, origin.version, copy.version, met)
                 remove(noteFile(origin.noteUid))
-                remove(landedFile(origin.noteUid))
+                removeReplacedLanded(origin.noteUid, met)
             }
             is Read.Unreadable -> throw IOException("the note this copy replaced cannot be read")
             Read.Missing -> Unit
@@ -1715,10 +1750,12 @@ internal class PendingNotesStore private constructor(
      * is finished by recovery. False when the original moved on or is not a plain edit.
      *
      * The new note carries the mark of a note made from a conflict ([PendingEntry.fromConflict]). Once
-     * its file is written it owns the text, so the editors registered on the original are pointed at it
-     * in the same step, under the lock: the copy can be pushed before an editor has rebound, and a save
-     * that still named the original would otherwise write a new entry for it (design 3.2). The
-     * original's landed record goes with its entry, since it no longer describes the server's copy.
+     * its file is written it owns the text, so the editors whose text the original's entry holds are pointed
+     * at it in the same step, under the lock: the copy can be pushed before an editor has rebound, and a save
+     * that still named the original would otherwise write a new entry for it (design 3.2). An editor that followed
+     * its text to the original goes on with it, unless it stays for its own upload, and any other editor on the
+     * original stays there ([moveEditors]). The original's landed record goes with its entry, unless
+     * it is the server's copy the conflict met and an editor stays on the original ([removeReplacedLanded]).
      *
      * While a file the store's discard permit names is there, or a permit that may be there cannot be read or was
      * recorded as for an answer that could not be counted, it throws and writes nothing ([nextRunVersion]).
@@ -1741,13 +1778,41 @@ internal class PendingNotesStore private constructor(
                 File(dir, copyFile.name + NEW).delete()
                 throw failed
             }
-            moveEditors(originalUid, copy.noteUid, e.version, copy.version)
+            val met = metLanded(originalUid, serverRevision)
+            moveEditors(originalUid, copy.noteUid, e.version, copy.version, met)
             beforeOriginalRemovedForTesting?.invoke()
             remove(noteFile(originalUid))
-            remove(landedFile(originalUid))
+            removeReplacedLanded(originalUid, met)
             writeAtomically(noteFile(copy.noteUid), PendingCodec.encodeEntry(copy.copy(origin = null)))
             true
         }
+
+    /**
+     * [noteUid]'s landed record when it is the server's copy a conflict met ([serverRevision]), else null: there is
+     * none, it is another revision, or it does not decode or cannot be read. Read once, when first asked, so
+     * [moveEditors] and [removeReplacedLanded] act on the same answer: a follower that stays for its own upload keeps
+     * that record.
+     */
+    private fun metLanded(noteUid: String, serverRevision: String): Lazy<LandedRecord?> =
+        lazy(LazyThreadSafetyMode.NONE) {
+            try {
+                readLanded(noteUid)?.takeIf { it.revision == serverRevision }
+            } catch (_: IOException) {
+                null
+            }
+        }
+
+    /**
+     * Removes [noteUid]'s landed record once a conflict copy took the text of its entry, unless an editor stays open on
+     * the note ([moveEditors]) and the record is the server's copy the conflict met ([met], [metLanded]). Such a record
+     * still describes the note on the server: a staying editor that owns it saves over it as its own, and any other
+     * builds on its pin ([NoteEditorViewModel.attempt]). A follower, which has no pin there, stays only for its own
+     * upload. A record that is not the server's copy, does not decode or cannot be read goes, and only editors with a
+     * pin stay then.
+     */
+    private fun removeReplacedLanded(noteUid: String, met: Lazy<LandedRecord?>) {
+        if (!hasEditor(noteUid) || met.value == null) remove(landedFile(noteUid))
+    }
 
     // ---- landed records ----
 
@@ -1822,13 +1887,26 @@ internal class PendingNotesStore private constructor(
     }
 
     /**
-     * Points every handle on [from] at [to], open or closed: the text they edit lives in [to] now. A handle whose base
-     * was [fromVersion], the original entry the copy replaced, takes [toVersion], the copy's, as its base.
+     * Points the handles on [from] whose text [fromVersion], the original entry the copy replaced, holds ([EditorHandle.owns])
+     * at [to], open or closed: the text they edit lives in [to] now, and [toVersion], the copy's, becomes their base.
+     *
+     * A handle that came to [from] by following its text from another note ([EditorHandle.openedOn]) pinned no item
+     * of [from] ([NoteEditorViewModel.attempt]). It stays only when it is open and owns [met], the landed record of
+     * [from] that is the server's copy the conflict met: that record stays for it ([removeReplacedLanded]) and it
+     * saves on from its own upload. Otherwise it goes to [to] with its text: a closed handle's record goes when the
+     * last open editor on the note closes, a record that is not the server's copy goes, and another editor's upload
+     * is not its text to build on.
+     *
+     * Any other handle on [from] stays, since the copy does not hold its text: it showed another version of the note,
+     * or another editor saved over its text in the entry. Its next save goes onto the original, whose push meets the
+     * server's copy as any edit does.
      */
-    private fun moveEditors(from: String, to: String, fromVersion: Long, toVersion: Long) {
+    private fun moveEditors(from: String, to: String, fromVersion: Long, toVersion: Long, met: Lazy<LandedRecord?>) {
         for (editor in handles()) if (editor.target == from) {
+            val owns = editor.owns(fromVersion)
+            if (!owns && (editor.openedOn == from || editor.open && met.value?.let { editor.owns(it.version) } == true)) continue
             editor.target = to
-            if (editor.owns(fromVersion)) {
+            if (owns) {
                 editor.base = toVersion
                 editor.unsure = null
             }
@@ -2149,6 +2227,16 @@ internal class PendingNotesStore private constructor(
             permits.read(dir.name)?.covers(answer) == true -> RemovalCheck.Covered
             else -> RemovalCheck.Blocks(answer)
         }
+    }
+
+    /** A clean count alone does not read the discard permit or detect interrupted recovery. */
+    fun handoffRecoveryClear(): Boolean = synchronized(lock) {
+        checkNotDropped()
+        if (!heldForRemoval() || !followable() || clearStopped() || unlinkUnsynced ||
+            editors.isNotEmpty() || unsyncedLevels.isNotEmpty() || recoveryProblems.isNotEmpty() ||
+            unfinishedOriginals.isNotEmpty()) return false
+        val files = listDirectory(dir) ?: if (shownGone(dir)) emptyArray() else return false
+        files.none { isKnownWrite(it.name) } && permits.lookup(dir.name) == PendingNotesDiscardPermits.Lookup.Absent
     }
 
     /**
@@ -2902,13 +2990,18 @@ internal class PendingNotesStore private constructor(
      * recovery can remove an original and move editors, and what the outer call read or decided before
      * the inner one must still hold when the inner one writes.
      */
+    private inline fun <T> nativeMutation(refused: T, block: () -> T): T = synchronized(lock) {
+        if (closed) throw Cleared()
+        if (heldForRemoval() || nativeOwnership?.invoke() == false) refused else locked(block)
+    }
+
     private inline fun <T> locked(block: () -> T): T = synchronized(lock) {
         if (closed) throw Cleared()
         if (depth == 0 && !followable()) {
             recovered = false
             throw IOException(LINKED)
         }
-        if (depth == 0 && !recovered) {
+        if (depth == 0 && !recovered && nativeOwnership?.invoke() != false) {
             // Done only once it returned with nothing left over: a recovery that ends with an error
             // that is not an I/O failure (out of memory on a large entry) runs again as well.
             recoveryProblems = recoverLocked()
@@ -2929,6 +3022,17 @@ internal class PendingNotesStore private constructor(
     private fun fromLanded(entry: PendingEntry): PendingEntry {
         val landed = readLanded(entry.noteUid) ?: return entry
         return entry.copy(isCreate = false).withSent(landed.revision)
+    }
+
+    /**
+     * A save's new entry for a note that landed earlier: not a create, since the note is on the server, and the landed
+     * revision is ours only when [owns] its version, the saver's own upload. Another editor's save that landed stays out
+     * of the sent list, so a push that meets it on the server is decided as against a copy from another device
+     * ([NotePushPolicy.decide]).
+     */
+    private fun savedOverLanded(entry: PendingEntry, owns: (Long) -> Boolean): PendingEntry {
+        val landed = readLanded(entry.noteUid) ?: return entry
+        return if (owns(landed.version)) entry.copy(isCreate = false).withSent(landed.revision) else entry.copy(isCreate = false)
     }
 
     /**
@@ -3361,12 +3465,13 @@ internal class PendingNotesStore private constructor(
                 if (sameEntry) {
                     // Until the original is gone it must not be pushed: it would conflict and be copied again.
                     unfinished += origin.noteUid
-                    // The copy's file is committed, so it owns the text: editors still on the original
-                    // follow it, as in replaceWithNewNote, which may have failed before it moved them.
-                    moveEditors(origin.noteUid, copy.noteUid, origin.version, copy.version)
+                    // The copy's file is committed, so it owns the text: editors still on the original whose
+                    // text it is follow it, as in replaceWithNewNote, which may have failed before it moved them.
+                    val met = metLanded(origin.noteUid, origin.serverRevision)
+                    moveEditors(origin.noteUid, copy.noteUid, origin.version, copy.version, met)
                     remove(noteFile(origin.noteUid))
                     unfinished -= origin.noteUid
-                    remove(landedFile(origin.noteUid))
+                    removeReplacedLanded(origin.noteUid, met)
                 }
                 // Keep the link only while the original cannot be read, since then it cannot be told apart.
                 // It is not pushed in the meantime either. Nothing failed here, so no problem is recorded
@@ -3945,7 +4050,13 @@ internal class PendingNotesStore private constructor(
         /** Outside backup and device transfer, and outside the Etebase cache's per-username directories. */
         fun forIdentity(context: Context, accountType: String, accountName: String, creationId: String) =
             forNoBackup(context.noBackupFilesDir, accountType, accountName, creationId, androidDirectorySync,
-                androidRename, lstatPresence, lstatIdentity, lstatLink)
+                androidRename, lstatPresence, lstatIdentity, lstatLink).apply {
+                if (nativeOwnership == null) {
+                    val manager = AccountManager.get(context.applicationContext)
+                    val account = Account(accountName, accountType)
+                    nativeOwnership = { NativeNotesCustody.canWrite(manager, account, creationId) }
+                }
+            }
 
         /**
          * The store in folder [name] of notes-pending ([storeDirectories]), opened as [forIdentity] opens it, for a

@@ -1,13 +1,14 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { recordActivity, recordSyncOutcome } from '@/app/lib/sync-activity'
+import { recordActivity, recordSyncOutcome, recordWebHistoryFailure } from '@/app/lib/sync-activity'
 import * as Sentry from '@sentry/nextjs'
 import type { SyncStatus } from '@silentsuite/core'
 import { replayAfterEngineRecovery, runPollRecovery, useSyncStore } from '@/app/stores/use-sync-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
-import { androidDomainVisible } from '@/app/lib/android-presentation'
+import { androidDomainVisible, captureAndroidNotesAccess } from '@/app/lib/android-presentation'
+import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
 import { useTaskStore } from '@/app/stores/use-task-store'
@@ -116,7 +117,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   }, [etebaseIsInitialized, accountFingerprint])
 
   useEffect(() => {
-    if (notesEnabled) return startNoteContactLinkSession()
+    if (!isAndroidBundle && notesEnabled) return startNoteContactLinkSession()
   }, [notesEnabled])
 
   // 2. Initialize Etebase + load data + wire sync
@@ -272,7 +273,9 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
      * domain (Slice 4) keeps its existing store contents untouched.
      */
     async function loadDomainIntoStore(type: VisibleDomain) {
+      const notesAccess = captureAndroidNotesAccess(type)
       const startedAt = nowMs()
+      const applyStartedAt = Date.now()
       try {
         const items = await useEtebaseStore.getState().fetchAllItems(type, accountEpoch)
         assertCurrentAccountEpoch(accountEpoch)
@@ -281,7 +284,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         if (useEtebaseStore.getState().domainLoadState[type] === 'loaded') {
           const core = await import('@silentsuite/core')
           assertCurrentAccountEpoch(accountEpoch)
-          if (useEtebaseStore.getState().domainLoadState[type] !== 'loaded') return
+          if (!notesAccess() || useEtebaseStore.getState().domainLoadState[type] !== 'loaded') return
           if (type === 'tasks') {
             const tasks = parseRemoteItems('tasks', items, (item) => {
               // Use the Etebase item UID only as the local id so updates/deletes
@@ -331,6 +334,9 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         if (err instanceof AccountBoundaryChangedError) return
         safeLogSyncTiming(TIMING_PHASE_BY_TYPE[type], startedAt, { source: 'server', status: 'failed', errorCategory: 'deserialize' })
+        // Report history only: the domain keeps its state and guided reports keep their selection, as
+        // before. The error feeds just the fixed cause.
+        recordWebHistoryFailure(accountEpoch, 'apply', applyStartedAt, type, err)
         reportSyncError(`load ${type}`, err)
       }
     }

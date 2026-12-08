@@ -8,9 +8,14 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import io.silentsuite.sync.BuildConfig
+import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.ui.ExactAccountIdentity
 import io.silentsuite.sync.ui.webapp.WebSettingsProtocol.Error
 import io.silentsuite.sync.ui.webapp.WebSettingsProtocol.Operation
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.InputStream
 import java.io.SequenceInputStream
@@ -37,15 +42,23 @@ internal class WebSettingsChannel(
     private val loads = AtomicLong()
     private val served = AtomicReference<Proof?>()
     private var navigation = 0L
+    private var routeRevision = 0L
+    private var routePath: String? = null
     private var committed: Proof? = null
     private var resumed = false
     private var closed = false
+    private var contactsWriterObserver: Job? = null
 
-    fun register() {
+    fun register(scope: CoroutineScope) {
         WebViewCompat.addWebMessageListener(view, WebSettingsProtocol.BRIDGE, setOf(bundle.originUrl)) {
                 sender, message, origin, mainFrame, reply ->
             if (sender === view && mainFrame && exactOrigin(origin) && message.type == WebMessageCompat.TYPE_STRING)
                 receive(message.data, reply)
+        }
+        contactsWriterObserver = scope.launch {
+            SystemSyncPolicy.contactsWriterChanges.drop(1).collect {
+                if (path(view.url) == "/settings/experimental/") refresh()
+            }
         }
     }
 
@@ -64,7 +77,20 @@ internal class WebSettingsChannel(
     fun navigationStarted() {
         navigation++
         committed = null
+        actions.invalidateNotesAttempt()
         actions.dismissConfirmation()
+    }
+
+    fun locationChanged(url: String) {
+        val path = path(url)
+        if (routePath == path) return
+        val hadPath = routePath != null
+        routePath = path
+        if (hadPath) {
+            routeRevision++
+            actions.invalidateNotesAttempt()
+            actions.dismissConfirmation()
+        }
     }
 
     fun navigationRefused() {
@@ -123,11 +149,13 @@ internal class WebSettingsChannel(
 
     fun pause() {
         resumed = false
+        actions.invalidateNotesAttempt()
         actions.dismissConfirmation()
     }
 
     fun close() {
         closed = true
+        contactsWriterObserver?.cancel()
         navigationRefused()
         runCatching { WebViewCompat.removeWebMessageListener(view, WebSettingsProtocol.BRIDGE) }
     }
@@ -155,7 +183,12 @@ internal class WebSettingsChannel(
             send(reply, id, error = Error.INVALID)
             return
         }
-        val allowed = { admitted(document, settingsOnly) }
+        val handoffPath = if (request.operation == Operation.beginNotesHandoff) path(view.url) else null
+        val handoffRevision = routeRevision
+        val allowed = {
+            admitted(document, settingsOnly) &&
+                (handoffPath == null || (handoffPath == path(view.url) && handoffRevision == routeRevision))
+        }
         actions.run(row, request, allowed) { result, error ->
             if (allowed()) send(reply, id, result, error)
         }

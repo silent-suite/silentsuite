@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createTranslator } from 'next-intl'
+import en from '@/messages/en.json'
+import de from '@/messages/de.json'
+import itMessages from '@/messages/it.json'
 import type { CalendarEvent, Task } from '@silentsuite/core'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
 import { CalendarSaveError, useCalendarStore } from '@/app/stores/use-calendar-store'
@@ -6,12 +10,13 @@ import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { formatPlanDue, formatPlacedSlot, planTask, SCHEDULED_LABEL } from '../plan-task'
+import { formatPlacedSlot, planDue, planTask, planTaskMessage, resultHidesTask, SCHEDULED_LABEL, type PlacedSlot } from '../plan-task'
 
 const auth = vi.hoisted(() => ({ canWrite: vi.fn(() => true) }))
 vi.mock('@/app/stores/use-auth-store', () => ({ useAuthStore: { getState: () => ({ canWrite: auth.canWrite }) } }))
 
 const START = new Date('2026-11-16T09:00:00Z')
+const SLOT: PlacedSlot = { start: START, end: new Date('2026-11-16T09:30:00Z'), timeFormat: '24h', timeZone: 'UTC', calendar: 'Personal' }
 
 function task(overrides: Partial<Task> = {}): Task {
   return {
@@ -65,19 +70,17 @@ describe('planTask', () => {
   it('marks the task completed when that is the chosen disposition', async () => {
     const result = await planTask('task-1', START, 'cal-a', 'complete')
     expect(updateTask).toHaveBeenCalledExactlyOnceWith('task-1', { completed: true, status: 'completed', percent_complete: 100 })
-    expect(result).toEqual({ kind: 'done', title: 'Write report', message: 'Added Mon 09:00–09:30 to Personal. Task marked completed.', hidesTask: false })
+    expect(result).toEqual({ kind: 'done', code: 'added', title: 'Write report', slot: SLOT, disposition: 'complete', due: null, taskChangeQueued: false })
+    expect(resultHidesTask(result)).toBe(false)
   })
 
   it('says where a labelled task went, with its deadline, and that the filter now hides it', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 10, 16, 8))
-    try {
-      expect(await planTask('task-1', START, 'cal-a', 'label')).toEqual({ kind: 'done', title: 'Write report', message: 'Added Mon 09:00–09:30 to Personal. Task still open.', hidesTask: true })
-      useTaskStore.setState({ tasks: [task({ due_date: new Date(2026, 10, 20) })] })
-      expect(await planTask('task-1', START, 'cal-a', 'label')).toMatchObject({ message: 'Added Mon 09:00–09:30 to Personal. Task still open, due Fri.' })
-    } finally {
-      vi.useRealTimers()
-    }
+    const result = await planTask('task-1', START, 'cal-a', 'label')
+    expect(result).toEqual({ kind: 'done', code: 'added', title: 'Write report', slot: SLOT, disposition: 'label', due: null, taskChangeQueued: false })
+    expect(resultHidesTask(result)).toBe(true)
+    const due = new Date(2026, 10, 20)
+    useTaskStore.setState({ tasks: [task({ due_date: due })] })
+    expect(await planTask('task-1', START, 'cal-a', 'label')).toMatchObject({ code: 'added', due })
   })
 
   it('deletes the task only after the event is acknowledged', async () => {
@@ -89,7 +92,7 @@ describe('planTask', () => {
   it.each(['label', 'complete', 'delete'] as const)('leaves the task untouched when the event is only queued offline (%s)', async (disposition) => {
     createEvent.mockResolvedValue({ id: 'temp-uid', uid: 'temp-uid' })
     const result = await planTask('task-1', START, 'cal-a', disposition)
-    expect(result).toMatchObject({ kind: 'done', message: expect.stringContaining('left unchanged') })
+    expect(result).toEqual({ kind: 'done', code: 'addedOffline', title: 'Write report', slot: SLOT })
     expect(updateTask).not.toHaveBeenCalled()
     expect(deleteTask).not.toHaveBeenCalled()
   })
@@ -140,7 +143,7 @@ describe('planTask', () => {
     useTaskStore.setState({ tasks: [task({ description: 'Newer notes', updated_at: new Date('2026-11-15T00:00:00Z') })] })
     confirm({ id: 'server-item', uid: 'temp-uid' } as CalendarEvent)
     const result = await pending
-    expect(result.message).toContain('edited meanwhile')
+    expect(result).toEqual({ kind: 'done', code: 'addedTaskEdited', title: 'Write report', slot: SLOT })
     expect(deleteTask).not.toHaveBeenCalled()
   })
 
@@ -167,7 +170,7 @@ describe('planTask', () => {
   it('reports a task update failure after the event was added', async () => {
     updateTask.mockRejectedValue(new Error('read-only'))
     const result = await planTask('task-1', START, 'cal-a', 'complete')
-    expect(result).toMatchObject({ kind: 'error', message: expect.stringContaining('could not be updated') })
+    expect(result).toEqual({ kind: 'error', code: 'addedTaskNotUpdated', title: 'Write report' })
   })
 
   it('does not delete a task whose uncopied fields changed without a new LAST-MODIFIED', async () => {
@@ -176,7 +179,7 @@ describe('planTask', () => {
     const pending = planTask('task-1', START, 'cal-a', 'delete')
     useTaskStore.setState({ tasks: [task({ due_date: new Date('2026-11-20T00:00:00Z'), priority: 'low', unknownProperties: ['X-ALARM:1'] })] })
     confirm({ id: 'server-item', uid: 'temp-uid' } as CalendarEvent)
-    expect((await pending).message).toContain('edited meanwhile')
+    expect(await pending).toEqual({ kind: 'done', code: 'addedTaskEdited', title: 'Write report', slot: SLOT })
     expect(deleteTask).not.toHaveBeenCalled()
   })
 
@@ -184,13 +187,13 @@ describe('planTask', () => {
     updateTask.mockResolvedValue(false)
     deleteTask.mockResolvedValue(false)
     const result = await planTask('task-1', START, 'cal-a', disposition)
-    expect(result).toMatchObject({ kind: 'error', message: expect.stringContaining('could not be updated') })
+    expect(result).toEqual({ kind: 'error', code: 'addedTaskNotUpdated', title: 'Write report' })
   })
 
   it('says when the task change is only queued', async () => {
     updateTask.mockResolvedValue('queued')
     const result = await planTask('task-1', START, 'cal-a', 'complete')
-    expect(result).toMatchObject({ kind: 'done', message: expect.stringContaining('will sync when you are back online') })
+    expect(result).toMatchObject({ kind: 'done', code: 'added', disposition: 'complete', taskChangeQueued: true })
   })
 
   it.each([[10, '09:10'], [60, '10:00'], [95, '10:35']])('uses the chosen event length of %i minutes', async (minutes, end) => {
@@ -208,22 +211,24 @@ describe('Planning date labels', () => {
   const now = new Date(2026, 10, 16, 15) // Monday afternoon, local time
 
   it.each([
-    [new Date(2026, 10, 16), 'today'],
-    [new Date(2026, 10, 17, 23, 59), 'tomorrow'],
-    [new Date(2026, 10, 15), 'yesterday'],
-    [new Date(2026, 10, 20), 'Fri'],
-    [new Date(2026, 10, 22), 'Sun'],
-    [new Date(2026, 10, 23), 'Nov 23'],
-    [new Date(2026, 10, 10), 'Nov 10'],
-  ])('labels a deadline of %s as %s', (due, label) => {
-    expect(formatPlanDue(due, now)).toBe(label)
+    [new Date(2026, 10, 16), { when: 'today', date: '' }],
+    [new Date(2026, 10, 17, 23, 59), { when: 'tomorrow', date: '' }],
+    [new Date(2026, 10, 15), { when: 'yesterday', date: '' }],
+    [new Date(2026, 10, 20), { when: 'on', date: 'Fri' }],
+    [new Date(2026, 10, 22), { when: 'on', date: 'Sun' }],
+    [new Date(2026, 10, 23), { when: 'on', date: 'Nov 23' }],
+    [new Date(2026, 10, 10), { when: 'on', date: 'Nov 10' }],
+  ])('labels a deadline of %s as %o', (due, label) => {
+    expect(planDue(due, 'en-US', now)).toEqual(label)
   })
 
-  it('formats the placed slot in the event zone and the chosen clock', () => {
+  it('formats the placed slot in the event zone, the chosen clock and the language', () => {
     const end = new Date('2026-11-16T09:30:00Z')
-    expect(formatPlacedSlot(START, end, '24h', 'UTC')).toBe('Mon 09:00–09:30')
-    expect(formatPlacedSlot(START, end, '12h', 'UTC')).toBe('Mon 9:00 AM–9:30 AM')
-    expect(formatPlacedSlot(START, end, '24h', 'Pacific/Auckland')).toBe('Mon 22:00–22:30')
+    expect(formatPlacedSlot(START, end, '24h', 'UTC', 'en-US')).toBe('Mon 09:00–09:30')
+    expect(formatPlacedSlot(START, end, '12h', 'UTC', 'en-US')).toBe('Mon 9:00 AM–9:30 AM')
+    expect(formatPlacedSlot(START, end, '24h', 'Pacific/Auckland', 'en-US')).toBe('Mon 22:00–22:30')
+    // Exact non-English output depends on the runtime's CLDR data; the weekday must be German.
+    expect(formatPlacedSlot(START, end, '24h', 'UTC', 'de')).toMatch(/^Mo\.? /)
   })
 })
 
@@ -245,5 +250,43 @@ describe('plannableCalendars and Birthdays calendars', () => {
     useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'fp-a', activeIds: ['bday-1'], retiredIds: ['bday-old'] } })
     expect(plannableCalendars().map((calendar) => calendar.id)).toEqual(['cal-a', 'cal-named'])
     useBirthdayMarkerStore.setState({ snapshot: null })
+  })
+})
+
+describe('planTaskMessage', () => {
+  function translator(locale: 'en' | 'de' | 'it') {
+    const messages = { en, de, it: itMessages }[locale]
+    return createTranslator({ locale, messages, namespace: 'CalendarViewsPlanning' }) as unknown as Parameters<typeof planTaskMessage>[1]
+  }
+  const now = new Date(2026, 10, 16, 8) // Monday morning, local time
+
+  it('keeps the English wording', async () => {
+    const t = translator('en')
+    const added = (disposition: 'label' | 'complete' | 'delete', due: Date | null = null, taskChangeQueued = false) =>
+      planTaskMessage({ kind: 'done', code: 'added', title: 'Write report', slot: SLOT, disposition, due, taskChangeQueued }, t, 'en-US', now)
+    expect(added('label')).toBe('Added Mon 09:00–09:30 to Personal. Task still open.')
+    expect(added('label', new Date(2026, 10, 20))).toBe('Added Mon 09:00–09:30 to Personal. Task still open, due Fri.')
+    expect(added('label', new Date(2026, 10, 16))).toBe('Added Mon 09:00–09:30 to Personal. Task still open, due today.')
+    expect(added('complete', null, true)).toBe('Added Mon 09:00–09:30 to Personal. Task marked completed. The task change will sync when you are back online.')
+    expect(added('delete')).toBe('Added Mon 09:00–09:30 to Personal. Task deleted.')
+    expect(planTaskMessage({ kind: 'done', code: 'addedOffline', title: 'Write report', slot: SLOT }, t, 'en-US'))
+      .toBe('Added Mon 09:00–09:30 to Personal. Queued to sync; the task was left unchanged.')
+    expect(planTaskMessage({ kind: 'done', code: 'addedTaskEdited', title: 'Write report', slot: { ...SLOT, calendar: '' } }, t, 'en-US'))
+      .toBe('Added Mon 09:00–09:30 to the calendar. The task was not changed because it was edited meanwhile.')
+    expect(planTaskMessage({ kind: 'error', code: 'addedTaskNotUpdated', title: 'Write report' }, t))
+      .toBe('Added “Write report” to the calendar, but the task could not be updated.')
+    expect(planTaskMessage({ kind: 'error', code: 'recurring' }, t)).toBe('Repeating tasks can’t be planned yet.')
+    expect(planTaskMessage({ kind: 'error', code: 'maybeNotSaved' }, t))
+      .toBe('The event may not have been saved. Check the calendar before trying again. The task was not changed.')
+  })
+
+  it('translates every result, with the slot and deadline in the app language', async () => {
+    const tDe = translator('de')
+    expect(planTaskMessage({ kind: 'done', code: 'added', title: 'Bericht', slot: SLOT, disposition: 'label', due: new Date(2026, 10, 17), taskChangeQueued: false }, tDe, 'de', now))
+      .toBe(`Termin am ${formatPlacedSlot(SLOT.start, SLOT.end, '24h', 'UTC', 'de')} zu „Personal“ hinzugefügt. Aufgabe bleibt offen, morgen fällig.`)
+    expect(planTaskMessage({ kind: 'error', code: 'readOnlyList' }, tDe)).toBe('Diese Aufgabenliste ist schreibgeschützt.')
+    const tIt = translator('it')
+    expect(planTaskMessage({ kind: 'done', code: 'added', title: 'Relazione', slot: SLOT, disposition: 'complete', due: null, taskChangeQueued: false }, tIt, 'it', now))
+      .toBe(`Evento aggiunto a «Personal»: ${formatPlacedSlot(SLOT.start, SLOT.end, '24h', 'UTC', 'it')}. Attività contrassegnata come completata.`)
   })
 })

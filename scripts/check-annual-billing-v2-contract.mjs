@@ -25,6 +25,7 @@ const assert = (condition, message) => { if (!condition) throw new Error(message
 const canonicalPaths = {
   emailProofRequest: '/auth/signup-email-verifications/v2',
   emailProofConsume: '/auth/signup-email-verifications/v2/consume',
+  emailProofRetire: '/auth/signup-email-verifications/v2/retire',
   anonymousOffer: '/auth/offers/v2',
   anonymousActivate: '/auth/offers/v2/activate',
   authenticatedOffer: '/subscription/offers/v2',
@@ -161,7 +162,7 @@ export function checkAnnualBillingV2Contract(root = process.cwd()) {
   const definitions = schema?.$defs
   assert(definitions && typeof definitions === 'object', 'Canonical annual v2 schema lacks definitions')
   assert(JSON.stringify(Object.fromEntries(Object.entries(definitions.Paths.properties).map(([name, shape]) => [name, shape.const]))) === JSON.stringify(canonicalPaths), 'Canonical annual v2 endpoint map drifted')
-  for (const name of ['OfferRequest', 'OfferResponse', 'EmailProofRequest', 'EmailProofConsume', 'EmailProofResponse', 'ActivateRequest', 'ActivateResponse', 'ProvisionRequest', 'ProvisionResponse', 'PaymentSessionRequest', 'StripePaymentSessionResponse', 'BtcpayPaymentSessionResponse', 'FinalizeRequest', 'FinalizeResponse', 'AuthenticatedFlowRequest', 'AuthenticatedStripeFlowResponse', 'AuthenticatedBtcpayFlowResponse', 'PaymentSessionRecoveryRequest', 'PaymentSessionRecoveryResponse']) {
+  for (const name of ['OfferRequest', 'OfferResponse', 'EmailProofRequest', 'EmailProofConsume', 'EmailProofRetire', 'EmailProofResponse', 'ActivateRequest', 'ActivateResponse', 'ProvisionRequest', 'ProvisionResponse', 'PaymentSessionRequest', 'StripePaymentSessionResponse', 'BtcpayPaymentSessionResponse', 'FinalizeRequest', 'FinalizeResponse', 'AuthenticatedFlowRequest', 'AuthenticatedStripeFlowResponse', 'AuthenticatedBtcpayFlowResponse', 'PaymentSessionRecoveryRequest', 'PaymentSessionRecoveryResponse']) {
     assert(definitions[name]?.additionalProperties === false, `${name} must remain a closed canonical object`)
   }
   assert(JSON.stringify(definitions.Disclosure.properties.periodEndRule.enum) === JSON.stringify(['activation_plus_trial', 'first_charge_plus_1_utc_calendar_year', 'confirmation_plus_1_utc_calendar_year', 'confirmation_bonus_then_1_utc_calendar_year', 'account_confirmation_rules_v1']), 'Canonical disclosure period-end rules drifted')

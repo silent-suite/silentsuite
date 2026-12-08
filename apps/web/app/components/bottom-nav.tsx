@@ -16,7 +16,7 @@ export function BottomNav() {
   const pathname = usePathname()
   const presentation = useAndroidPresentation()
 
-  const visibleItems = isAndroidBundle ? androidNavItems.filter(({ href }) => {
+  const visibleItems = isAndroidBundle ? androidNavItems(notesEnabled).filter(({ href }) => {
     const domain = androidPageDomain(href)
     return !domain || presentation[domain]
   }) : browserItems.filter(({ href }) => href !== '/notes' || notesEnabled)
