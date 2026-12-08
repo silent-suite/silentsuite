@@ -146,21 +146,21 @@ To link contacts:
 
 1. Open the note.
 2. Select **Link contacts**, below the row with **Preview** and **Delete**.
-3. Check the contacts to link. **Search contacts** narrows the list. It shows contacts in address books that are not hidden, except those already linked to the note.
+3. Check the contacts to link. **Search contacts** narrows the list. The list shows contacts in address books that are not hidden, except those already linked to the note.
 4. Select the button that counts the contacts you checked, such as **Link 2 contacts**.
 
 Linked contacts appear next to **Link contacts**. Select one to open it in Contacts. To remove a link, select the **X** beside the contact. Linking and removing a link change neither the note nor the contact.
 
-- Links are private to your account. They are kept in a separate encrypted collection that the web app never shares, so people you share a notebook or address book with do not see them, and you can link notes and contacts that others shared with you, read-only ones included.
-- Links are in the web app only, while Notes is turned on in that browser. The Android app and the [SilentSuite Bridge](./apps/dav-bridge.md) do not show them.
-- Linking and removing a link need a connection, and on the hosted service an active subscription. While either is missing, **Link contacts** is turned off and the **X** buttons are hidden.
+- Links are private to your account. They are kept in a separate encrypted collection that the web app never shares, so people you share a notebook or address book with do not see them. You can also link notes and contacts that others shared with you, including read-only ones.
+- Links are in the web app only, while Notes is turned on in this browser. The Android app and the [SilentSuite Bridge](./apps/dav-bridge.md) do not show them.
+- Linking and removing a link need a connection. On the hosted service, they also need an active subscription. While either is missing, **Link contacts** is turned off and the **X** buttons are hidden.
 - A note does not show links to contacts in hidden address books.
 - If links cannot be loaded, the note shows **Could not load links.** with a **Reload links** button.
 - Exports leave links out: the Markdown files and the `.vcf` file do not mention them.
 
 What happens to a note's links:
 
-- **Moving the note in the web app:** the links move with it, right after the move. They stay with the original note, as below, if the connection drops during the move. They also stay if the tab closes, you sign out, or you turn Notes off before this browser has moved them, for example while the connection is down.
+- **Moving the note in the web app:** the links move with it, right after the move. If the connection drops during the move, they stay with the original note, as they do after a move in the Android app. They also stay if the tab closes, you sign out, or you turn Notes off before this browser has moved them, for example while the connection is down.
 - **Moving the note in the Android app:** the links stay with the original note. Once it is gone, linked contacts show **Unavailable note** in its place, with an **X** to remove that link.
 - **Deleting the note:** its links stay. Linked contacts show **Unavailable note**, with an **X** to remove that link.
 - **Deleting a linked contact:** the note shows **Unavailable contact**, with an **X** to remove that link.
