@@ -1002,7 +1002,9 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
         />
         {!editorReadOnly && (
           <p id={editorHintId} className="hidden text-xs text-[rgb(var(--muted))] group-focus-within:block">
-            {t('editorKeyboardHint')}
+            {t('editorKeyboardHint')}{' '}
+            {/* Only screen reader users need the NVDA advice; the description still reads both. */}
+            <span className="sr-only">{t('editorKeyboardHintNvda')}</span>
           </p>
         )}
       </div>

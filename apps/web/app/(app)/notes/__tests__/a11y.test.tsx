@@ -351,11 +351,17 @@ describe('Notes editor keyboard hint', () => {
     const body = await noteBody()
     const hintId = body.getAttribute('aria-describedby')
     expect(hintId).toBeTruthy()
-    const hint = document.getElementById(hintId!)
-    expect(hint).toHaveTextContent('Tab indents. To leave the editor, press Escape and then Tab within two seconds, or press Ctrl+M (Shift+Alt+M on macOS) so that Tab moves focus. With NVDA, press Escape twice before Tab, or use Ctrl+M: NVDA takes the first Escape.')
+    const hint = document.getElementById(hintId!)!
+    const visible = 'Tab indents. To leave the editor, press Escape and then Tab within two seconds, or press Ctrl+M (Shift+Alt+M on macOS) so that Tab moves focus.'
+    const nvda = 'With NVDA, press Escape twice before Tab, or use Ctrl+M: NVDA takes the first Escape.'
     // Shown only while the editor has focus.
-    expect(hint!.className).toContain('group-focus-within:block')
-    expect(body).toHaveAccessibleDescription(hint!.textContent!)
+    expect(hint.className).toContain('group-focus-within:block')
+    // The NVDA advice is for screen reader users only: in the description, not on screen.
+    const shown = hint.cloneNode(true) as HTMLElement
+    shown.querySelectorAll('.sr-only').forEach((element) => element.remove())
+    expect(shown.textContent!.trim()).toBe(visible)
+    expect(within(hint).getByText(nvda)).toHaveClass('sr-only')
+    expect(body).toHaveAccessibleDescription(`${visible} ${nvda}`)
   })
 
   it('offers no hint for a read-only note, where Tab does not indent', async () => {
