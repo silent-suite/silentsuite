@@ -96,7 +96,13 @@ class BirthdayContactSyncRuntimeTest {
             for (authority in TaskProvider.TASK_PROVIDERS.map { it.authority } + CalendarContract.AUTHORITY) {
                 ContentResolver.setIsSyncable(account, authority, 0)
             }
-            ContentResolver.setIsSyncable(account, App.addressBooksAuthority, 1)
+            // The manual request below is dropped without a sync if its job starts before the platform's
+            // sync manager knows the account. The address-books adapter is always syncable, so the platform
+            // sets the account's unknown state to syncable once it knows it (SyncManager.scheduleSync, after
+            // the adapter's onUnsyncableAccount); nothing else makes it syncable first, so that is waited for.
+            waitUntil("the sync manager to know the account") {
+                ContentResolver.getIsSyncable(account, App.addressBooksAuthority) > 0
+            }
             AccountSettings.setUserData(manager, account, URI(fake.baseUrl), username)
             check(AccountSettings.writeVerified(manager, account, AccountSettings.KEY_CREATION_ID, generation))
             // Birthdays is on for this account through the calendar's own active marker: the sync's collection refresh
