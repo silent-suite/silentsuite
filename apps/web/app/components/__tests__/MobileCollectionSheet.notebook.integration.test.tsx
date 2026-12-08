@@ -103,4 +103,22 @@ describe('MobileCollectionSheet notebook confirmation', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Collections' })).not.toBeInTheDocument())
   })
+
+  it('wraps Tab past the last menu item when Delete is disabled, not into the hidden color input', () => {
+    // The only notebook cannot be deleted, so Change color is the last item a user can reach.
+    useNotebookStore.setState({ lists: [{ id: 'nb-1', name: 'Personal', color: '#f59e0b', visible: true, accessLevel: 1 }] })
+    renderWithIntl(<SheetHarness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open Personal actions' }))
+    expect(screen.getByRole('menuitem', { name: 'Delete notebook' })).toBeDisabled()
+    const changeColor = screen.getByRole('menuitem', { name: 'Change color' })
+    const close = screen.getByRole('button', { name: 'Close collections' })
+
+    changeColor.focus()
+    // Its own precondition: focus starts on the last reachable item, inside the sheet.
+    expect(changeColor).toHaveFocus()
+    fireEvent.keyDown(document, { key: 'Tab' })
+    expect(close).toHaveFocus()
+    // Focus left the row, so its menu closed.
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
 })

@@ -38,6 +38,9 @@ function isTextField(node: EventTarget | null) {
 
 function focusableIn(sheet: HTMLElement) {
   return Array.from(sheet.querySelectorAll<HTMLElement>(SHEET_FOCUSABLE)).filter((el) => {
+    // Out of the Tab order (a row's hidden color input): as an end of the wrap it would let
+    // Tab leave the sheet, since the browser skips it.
+    if (el.tabIndex < 0) return false
     if (el.closest('[hidden], [aria-hidden="true"]')) return false
     if (el.offsetParent !== null) return true
     const style = window.getComputedStyle(el)
@@ -138,7 +141,7 @@ export function MobileCollectionSheet({ type, open, onClose }: MobileCollectionS
           <button
             type="button"
             onClick={onClose}
-            className="touch-target rounded-md text-[rgb(var(--muted))] hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+            className="touch-target rounded-md text-[rgb(var(--muted))] hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2"
             aria-label={t('close')}
             data-sheet-close
           >
