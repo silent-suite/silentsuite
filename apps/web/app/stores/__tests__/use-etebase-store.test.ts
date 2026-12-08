@@ -600,6 +600,27 @@ describe('useEtebaseStore.initialize incremental domain loading', () => {
     expect(useEtebaseStore.getState().isInitialized).toBe(true)
   })
 
+  it('skips a note whose metadata does not decode and still loads the other notes', async () => {
+    await primeSuccessfulRestore()
+    const unreadable = { ...mockItem('note-unreadable', '# Unreadable'), getMeta: vi.fn(() => { throw new Error('Decryption failed') }) }
+    coreMock.listItems.mockImplementation(async (_account: unknown, collection: { uid: string }) => {
+      if (collection.uid === 'note-1') {
+        return { items: [mockItem('note-item-1', '# One'), unreadable, mockItem('note-item-2', '# Two')], stoken: null, done: true }
+      }
+      return { items: [], stoken: null, done: true }
+    })
+    const events: string[] = []
+
+    await useEtebaseStore.getState().initialize({ onDomainLoaded: (event) => { events.push(`${event.type}:${event.status}`) } })
+
+    // Precondition: the load really read this note's metadata.
+    expect(unreadable.getMeta).toHaveBeenCalled()
+    expect(events).toContain('notes:loaded')
+    const state = useEtebaseStore.getState()
+    expect(state.domainLoadState.notes).toBe('loaded')
+    expect([state.itemCache.has('note-item-1'), state.itemCache.has('note-item-2'), state.itemCache.has('note-unreadable')]).toEqual([true, true, false])
+  })
+
   it('marks a failed domain without aborting later domains and still starts sync', async () => {
     await primeSuccessfulRestore()
     coreMock.listItems.mockImplementation(async (_account: unknown, collection: { uid: string }) => {
@@ -1955,6 +1976,39 @@ describe('useEtebaseStore.refreshCollection', () => {
     expect(state.itemCache.get('existing')).toBe(existingItem)
     expect(state.itemCollectionMap.get('existing')).toBe('col-1')
     expect(state.domainLoadState.calendar).toBe('failed')
+    errorSpy.mockRestore()
+  })
+
+  it('still fails a calendar refresh on an item whose metadata does not decode, rather than skipping it', async () => {
+    const existingItem = mockItem('existing', 'existing calendar')
+    const unreadable = { ...mockItem('unreadable', 'unreadable calendar'), getMeta: vi.fn(() => { throw new Error('Decryption failed') }) }
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const account = {
+      getCollectionManager: () => ({
+        fetch: vi.fn(async () => ({ uid: 'col-1' })),
+        getItemManager: () => ({ list: vi.fn(async () => ({ data: [unreadable], stoken: null, done: true })) }),
+      }),
+    }
+    useEtebaseStore.setState({
+      account: account as any,
+      collections: { calendar: [{ uid: 'col-1' }] as any[], tasks: [], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['existing', existingItem]]),
+      itemTypeMap: new Map([['existing', 'calendar']]),
+      itemCollectionMap: new Map([['existing', 'col-1']]),
+      isInitialized: true,
+      domainLoadState: loadedDomainLoadState(),
+      syncEngine: null,
+    })
+    const report = { unreadable: 0 }
+
+    await useEtebaseStore.getState().refreshCollection('calendar', undefined, report)
+
+    // Precondition: the refresh really read that item's metadata.
+    expect(unreadable.getMeta).toHaveBeenCalled()
+    // Its callers read a skipped item as absent, so the refresh fails as before.
+    expect(useEtebaseStore.getState().domainLoadState.calendar).toBe('failed')
+    expect(report.unreadable).toBe(0)
+    expect(useEtebaseStore.getState().itemCache.get('existing')).toBe(existingItem)
     errorSpy.mockRestore()
   })
 

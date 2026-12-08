@@ -397,8 +397,19 @@ async function loadInitialDomainItems(
       for (const item of response.items) {
         assertCurrentAccountEpoch(accountEpoch)
         if (item.isDeleted) continue
-        // Etebase notes spec: only items with an empty `type` are notes.
-        if (key === 'notes' && !core.isMarkdownNoteItem(itemMetaOf(item))) continue
+        if (key === 'notes') {
+          let meta: ItemMeta | undefined
+          try {
+            meta = itemMetaOf(item)
+          } catch (err) {
+            // Metadata that does not decode here skips this note alone; it never fails the
+            // other notes.
+            logger.warn('[etebase-store] Skipped a note whose metadata does not decode', getSafeErrorDetails(err))
+            continue
+          }
+          // Etebase notes spec: only items with an empty `type` are notes.
+          if (!core.isMarkdownNoteItem(meta)) continue
+        }
         maps.itemCache.set(item.uid, item)
         maps.itemTypeMap.set(item.uid, key)
         maps.itemCollectionMap.set(item.uid, collection.uid)
@@ -1805,9 +1816,11 @@ async function clearMembersConditionally(
  */
 /**
  * Why a proved notebook or address book delete was refused (#1113 D1): this device
- * still owes work on it, or the server holds items or changes this context does not show.
+ * still owes work on it, the server holds items or changes this context does not show,
+ * or a notebook holds a note whose metadata does not decode here ('unreadable'). A delete
+ * cannot be undone, so a note this app cannot show is never deleted with its notebook.
  */
-export type CollectionDeleteRefusal = 'unsaved' | 'changed'
+export type CollectionDeleteRefusal = 'unsaved' | 'changed' | 'unreadable'
 
 async function deleteCollectionIfProved(
   type: 'notes' | 'contacts',
@@ -1856,9 +1869,19 @@ async function deleteCollectionIfProved(
       assertGuard()
       for (const child of page.items) {
         if (child.isDeleted) continue
-        if (type === 'notes' && !core.isMarkdownNoteItem(itemMetaOf(child))) return 'changed'
+        // A note whose metadata does not decode is never shown here, and it refuses the delete
+        // with its own reason rather than failing it.
+        let meta: ItemMeta | undefined
+        if (type === 'notes') {
+          try {
+            meta = itemMetaOf(child)
+          } catch {
+            return 'unreadable'
+          }
+        }
         const revision = members.get(child.uid)
         if (!knownRevision(revision) || core.savedRevisionOf(child) !== revision) return 'changed'
+        if (type === 'notes' && !core.isMarkdownNoteItem(meta)) return 'changed'
       }
       if (page.done) break
       pageToken = nextStoken(page)
@@ -3083,7 +3106,8 @@ interface EtebaseActions {
    * Re-fetch all items from the Etebase server for a collection type.
    * Updates the local cache and returns fresh content.
    * This is what the sync change handler should call.
-   * `report.unreadable` counts server items left out because their content could not be read.
+   * `report.unreadable` counts server items left out because their content, or a note's
+   * metadata, could not be read.
    */
   refreshCollection: (type: CollectionTypeKey, collectionUid?: string, report?: { unreadable: number }) => Promise<CachedContentItem[]>
 
@@ -5481,9 +5505,15 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           if (!notesAccess()) return []
           for (const item of response.data) {
             if (item.isDeleted) continue
-            const meta = itemMetaOf(item)
-            if (type === 'notes' && !core.isMarkdownNoteItem(meta)) continue
+            // Other types still fail the refresh on metadata that does not decode: their callers
+            // read a missing item as absent (preferences would then write a second item).
+            let meta = type === 'notes' ? undefined : itemMetaOf(item)
             try {
+              if (type === 'notes') {
+                // Inside the per-item checks: a note whose metadata does not decode is skipped alone.
+                meta = itemMetaOf(item)
+                if (!core.isMarkdownNoteItem(meta)) continue
+              }
               const content = await item.getContent()
               assertCurrentAccountEpoch(accountEpoch)
               if (!notesAccess()) return []
@@ -5492,7 +5522,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
               allResults.push({ uid: item.uid, content: contentStr, collectionUid: freshCollection.uid, meta, revision: core.savedRevisionOf(item) })
             } catch (err) {
               if (err instanceof AccountBoundaryChangedError) throw err
-              // Skip items that fail to decode
+              // Skip items whose content, or a note's metadata, fails to decode
               if (report) report.unreadable += 1
             }
           }
