@@ -407,6 +407,9 @@ class SettingsRuntimeTest {
                 AppSettingsActivity.newIntent(context, account, "settings-generation-a", SettingsCategory.SYNC)
             ).use { scenario ->
                 scenario.onActivity { it.supportFragmentManager.executePendingTransactions() }
+                // The SYNC screen's Birthdays state check revalidates the account when it ends and finishes the screen
+                // for a removed one, so it must end before the removal: only the listener below may finish the screen.
+                awaitBirthdaysIdle(scenario)
                 removeAccountAndWait(manager, account)
                 val replacementAccount = Account(account.name, account.type)
                 replacement = replacementAccount
@@ -418,6 +421,7 @@ class SettingsRuntimeTest {
                     val fragment = activity.supportFragmentManager.findFragmentById(android.R.id.content)
                         as AppSettingsActivity.CategoryFragment
                     val wifiOnly = fragment.findPreference<SwitchPreferenceCompat>("sync_wifi_only")!!
+                    assertFalse("the screen was finishing before the listener ran", activity.isFinishing)
                     assertFalse(wifiOnly.callChangeListener(true))
                     assertTrue(activity.isFinishing)
                 }
@@ -1693,6 +1697,22 @@ class SettingsRuntimeTest {
         val deadline = SystemClock.uptimeMillis() + 5_000
         while (refusalNotice(context) != null) {
             if (SystemClock.uptimeMillis() > deadline) throw AssertionError("the refusal notification stayed")
+            SystemClock.sleep(50)
+        }
+    }
+
+    /** Until the SYNC screen's Birthdays state check has ended, for at most 10 s. */
+    private fun awaitBirthdaysIdle(scenario: ActivityScenario<AppSettingsActivity>) {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (true) {
+            var busy = true
+            scenario.onActivity { activity ->
+                busy = (activity.supportFragmentManager.findFragmentById(android.R.id.content)
+                    as AppSettingsActivity.CategoryFragment).birthdaysBusy
+            }
+            if (!busy) return
+            if (SystemClock.uptimeMillis() > deadline)
+                throw AssertionError("the Birthdays state check did not end in 10 s")
             SystemClock.sleep(50)
         }
     }
