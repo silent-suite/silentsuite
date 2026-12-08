@@ -3432,4 +3432,39 @@ class NotePushStepTest {
         notebooks["b3"] = Notebook.READ_ONLY
         assertEquals(mapOf(NotePushPolicy.DeleteNotDone.MOVE_NOT_DONE to 1), runCountingDeletes().deletesNotDone)
     }
+
+    @Test fun `a second editor's save that lands before this editor's save takes the lock keeps both, and each editor keeps its text`() {
+        server.items["n1"] = Item("n1", null, "srv-0", false, "theirs")
+        val first = store.editorOpened("n1")
+        val second = store.editorOpened("n1")
+        // The first editor reads the note: no entry and no landed record, so it builds its save on srv-0, the item it opened on.
+        assertEquals(Read.Missing, store.read("n1"))
+        assertNull(store.landed("n1"))
+        val mine = Item("n1", "srv-0", revision(), false, "typed in this editor")
+        // Before its save takes the store lock, the second editor's save lands.
+        val theirs = Item("n1", "srv-0", revision(), false, "typed in the second editor")
+        assertTrue(store.saveLocal(second, "n1", "b1", theirs.revision, theirs.blob(), isCreate = false) is SaveOutcome.Saved)
+        assertTrue(run().succeeded)
+        assertEquals(theirs.revision, store.landed("n1")?.revision)
+        assertTrue(store.saveLocal(first, "n1", "b1", mine.revision, mine.blob(), isCreate = false) is SaveOutcome.Saved)
+        assertEquals("the second editor's landed save is not counted as this editor's", emptyList<String>(), entry("n1").sent)
+        assertFalse("the note is on the server", entry("n1").isCreate)
+
+        assertTrue(run().succeeded)
+        assertEquals("the second editor's save stays the note", "typed in the second editor", server.items.getValue("n1").text)
+        assertEquals("this editor's text became a conflicted copy", listOf("copy-1"), built)
+        assertEquals("typed in this editor", server.items.getValue("copy-1").text)
+        assertEquals("this editor follows its text", "copy-1", first.noteUid)
+        assertEquals("the second editor stays with its own", "n1", second.noteUid)
+        assertEquals("its landed save stays for it", theirs.revision, store.landed("n1")?.revision)
+
+        // The second editor saves again on its landed save, which counts as its own, and lands with no further copy.
+        val again = Item("n1", theirs.revision, revision(), false, "typed again in the second editor")
+        assertTrue(store.saveLocal(second, "n1", "b1", again.revision, again.blob(), isCreate = false) is SaveOutcome.Saved)
+        assertEquals(listOf(theirs.revision), entry("n1").sent)
+        assertTrue(run().succeeded)
+        assertEquals("typed again in the second editor", server.items.getValue("n1").text)
+        assertEquals("no further copy", listOf("copy-1"), built)
+        assertEquals(Read.Missing, store.read("n1"))
+    }
 }
