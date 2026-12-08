@@ -138,6 +138,36 @@ The deletion syncs to your other devices. If the note changed somewhere else aft
 
 In the Android app, open the note, open the menu in the top bar, and choose **Delete note**. See [Notes on Android](./apps/android.md#delete-a-note) for what happens to text that has not synced.
 
+## Linked Contacts
+
+In the web app, you can link a note to one or more contacts. The note then lists those contacts, and each contact's card lists its notes under **Linked notes** (see [Contacts](./contacts.md#linked-notes)).
+
+To link contacts:
+
+1. Open the note.
+2. Select **Link contacts**, below the row with **Preview** and **Delete**.
+3. Check the contacts to link. **Search contacts** narrows the list. It shows contacts in address books that are not hidden, except those already linked to the note.
+4. Select the button that counts the contacts you checked, such as **Link 2 contacts**.
+
+Linked contacts appear next to **Link contacts**. Select one to open it in Contacts. To remove a link, select the **X** beside the contact. Linking and removing a link change neither the note nor the contact.
+
+- Links are private to your account. They are kept in a separate encrypted collection that the web app never shares, so people you share a notebook or address book with do not see them, and you can link notes and contacts that others shared with you, read-only ones included.
+- Links are in the web app only, while Notes is turned on in that browser. The Android app and the [SilentSuite Bridge](./apps/dav-bridge.md) do not show them.
+- Linking and removing a link need a connection, and on the hosted service an active subscription. While either is missing, **Link contacts** is turned off and the **X** buttons are hidden.
+- A note does not show links to contacts in hidden address books.
+- If links cannot be loaded, the note shows **Could not load links.** with a **Reload links** button.
+- Exports leave links out: the Markdown files and the `.vcf` file do not mention them.
+
+What happens to a note's links:
+
+- **Moving the note in the web app:** the links move with it, right after the move. They stay with the original note, as below, if the connection drops during the move. They also stay if the tab closes, you sign out, or you turn Notes off before this browser has moved them, for example while the connection is down.
+- **Moving the note in the Android app:** the links stay with the original note. Once it is gone, linked contacts show **Unavailable note** in its place, with an **X** to remove that link.
+- **Deleting the note:** its links stay. Linked contacts show **Unavailable note**, with an **X** to remove that link.
+- **Deleting a linked contact:** the note shows **Unavailable contact**, with an **X** to remove that link.
+- **Deleting a notebook or address book, or losing access to a shared one:** links to its notes or contacts are no longer shown.
+
+**Unavailable note** and **Unavailable contact** appear only once the web app has checked with the server that the item is gone from a notebook or address book you can still read.
+
 ## Offline
 
 Edits made while offline to a note that is already open are encrypted locally and sent when you reconnect, unless the note changed somewhere else in the meantime. Then your edit stays in this browser and is not sent (see [When a Note Changes in Two Places](#when-a-note-changes-in-two-places)). A note you delete while offline leaves the list at once, and the delete is sent when you reconnect. If the note has changes still waiting in this browser, the delete does not happen while you are offline, and no message says why. On the hosted service with "Keep me signed in on this device" off (the default), edits and deletes still waiting when you close the tab can be lost: opening SilentSuite in a new tab while you are online and no other tab is signed in to the same account signs you out and deletes them, as it does text that was not saved (see [Text That Was Not Saved](#text-that-was-not-saved)).
@@ -164,7 +194,7 @@ Each file starts with a YAML header (frontmatter) holding the note's `title` and
 - Names longer than 60 bytes (60 unaccented letters, or 20 Chinese or Japanese characters) are cut.
 - Names that would be the same get a number, such as `Ideas (2).md`.
 
-The export lists your notebooks and notes from the server again, so it needs a connection, and decrypts every note in your browser: no note title, text, or notebook name is sent anywhere. A note that cannot be decrypted is left out, and a message says how many were left out. Changes to notes that are still waiting to sync on that device are not included until they sync. The `.zip` itself is not encrypted, so anyone who gets the file can read your notes.
+The export lists your notebooks and notes from the server again, so it needs a connection, and decrypts every note in your browser: no note title, text, or notebook name is sent anywhere. A note that cannot be decrypted is left out, and a message says how many were left out. Changes to notes that are still waiting to sync on that device are not included until they sync. The `.zip` itself is not encrypted, so anyone who gets the file can read your notes. Links to contacts are not exported (see [Linked Contacts](#linked-contacts)).
 
 ## Not Available Yet
 
