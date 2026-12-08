@@ -5,6 +5,7 @@ import SubscriptionPage from '@/app/(app)/settings/subscription/page'
 import AccountPage from '@/app/(app)/settings/account/page'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
 vi.mock('next/dynamic', () => ({ default: () => function MockStripePaymentForm() { return null } }))
 vi.mock('@/app/lib/date', () => ({ formatDate: (date: Date) => date.toISOString().slice(0, 10) }))
 vi.mock('@/app/lib/self-hosted', () => ({ isSelfHosted: false, isCustomServer: () => false }))

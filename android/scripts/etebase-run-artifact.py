@@ -38,7 +38,7 @@ from pathlib import Path
 AAR_NAME = "client-2.3.2-16kb.aar"
 PROVENANCE_NAME = "etebase-16kb-provenance.json"
 LIBRARY = "libetebase_android.so"
-# The script rebuilds the two 64-bit libraries and keeps upstream's 32-bit ones.
+# The script rebuilds the library for each of the four ABIs.
 ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 ABI_ENTRIES = [f"jni/{abi}/{LIBRARY}" for abi in ABIS]
 BUILD_SCRIPT = "scripts/build-etebase-client-16kb.sh"

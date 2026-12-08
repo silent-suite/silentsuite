@@ -2502,7 +2502,7 @@ REPORT_HTML = r"""<!DOCTYPE html>
 
             <label for="reportContact">Reply email (optional)</label>
             <input type="email" id="reportContact" autocomplete="email">
-            <div class="note">Only if you want an answer.</div>
+            <div class="note">I recommend adding one. Any address works, even an alias. Then I can tell you when it's fixed, or ask you about it if I can't work out the problem myself.</div>
 
             <div class="check" style="margin-top:16px;">
                 <input type="checkbox" id="includeDiagnostics" checked>

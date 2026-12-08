@@ -212,7 +212,7 @@ def test_lock_matches_pyproject():
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ('"vobject>=0.9.6"', '"vobject[extra]>=0.9.6"'),
+        ('"vobject>=0.9.6,<0.9.11"', '"vobject[extra]>=0.9.6,<0.9.11"'),
         ('requires = ["hatchling"]', 'requires = ["hatchling>=2"]'),
         ('"appdirs>=1.4.3",', '"appdirs>=1.4.3",\n    "click>=8",'),
         ('"radicale==3.9.2"', '"radicale==3.9.3"'),

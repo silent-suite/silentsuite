@@ -1,0 +1,198 @@
+Fix etebase-rs #52 at b3aad3e01, the etebase-rs revision etebase-java v2.3.2 pins.
+build-etebase-client-16kb.sh applies this with `git apply` and checks its SHA-256.
+
+EncryptedRevision::set_content keeps one copy of each repeated chunk, but the index list it
+stored still addressed the chunk list before duplicates were dropped, and was overwritten at
+shuffled rather than original positions. Content with two identical chunks (32 KiB or more
+with an exact repeat) then read back in the wrong order, or not at all.
+
+- set_content maps every original position to its chunk's position among the kept chunks.
+  The stored format is unchanged.
+- content returns Error::Encryption("Got an invalid chunk index") for an index outside the
+  stored chunks.
+- chunk_index_tests in encrypted_models.rs covers both.
+- A dated notice under the license header says the file was changed (LGPL-2.1 section 2(b)).
+
+diff --git a/src/encrypted_models.rs b/src/encrypted_models.rs
+index d9c023cf0a78af51eeb74b6efec941fb4bd7f4ff..31086df7eac0984c879d6009f52ecfd94a857bbd 100644
+--- a/src/encrypted_models.rs
++++ b/src/encrypted_models.rs
+@@ -1,5 +1,9 @@
+ // SPDX-FileCopyrightText: © 2020 Etebase Authors
+ // SPDX-License-Identifier: LGPL-2.1-only
++//
++// Changed for SilentSuite on 2026-12-07 (android/scripts/etebase-rs-chunk-index.patch):
++// set_content stores the right chunk index list for repeated chunks, and content
++// returns an error for an index outside the stored chunks (etebase-rs #52).
+ 
+ extern crate rmp_serde;
+ 
+@@ -568,27 +572,35 @@ impl EncryptedRevision {
+ 
+         // Shuffle the items and save the ordering if we have more than one
+         if chunks.len() > 0 {
+-            let mut indices = shuffle(&mut chunks);
++            let indices = shuffle(&mut chunks);
+ 
+-            // Filter duplicates and construct the indice list.
++            // Filter duplicates and construct the indice list. `indices` maps each original
++            // position to a shuffled position, and `kept_indices` maps each shuffled position to
++            // its chunk's position among the kept chunks, which is what the reader indexes.
+             let mut uid_indices: HashMap<String, usize> = HashMap::new();
++            let mut kept_indices: Vec<usize> = Vec::with_capacity(chunks.len());
+             chunks = chunks
+                 .into_iter()
+-                .enumerate()
+-                .filter_map(|(i, chunk)| {
++                .filter_map(|chunk| {
+                     let uid = &chunk.0;
+                     match uid_indices.get(uid) {
+                         Some(previous_index) => {
+-                            indices[i] = *previous_index;
++                            kept_indices.push(*previous_index);
+                             None
+                         },
+                         None => {
+-                            uid_indices.insert(uid.to_string(), i);
++                            let index = uid_indices.len();
++                            uid_indices.insert(uid.to_string(), index);
++                            kept_indices.push(index);
+                             Some(chunk)
+                         }
+                     }
+                 })
+                 .collect();
++            let indices: Vec<usize> = indices
++                .into_iter()
++                .map(|shuffled_index| kept_indices[shuffled_index])
++                .collect();
+ 
+             // If we have more than one chunk we need to encode the mapping header in the last chunk
+             if indices.len() > 1 {
+@@ -658,12 +670,14 @@ impl EncryptedRevision {
+         match indices {
+             Some(indices) => {
+                 if indices.len() > 1 {
+-                    let sorted_chunks: Vec<u8> = indices
+-                        .into_iter()
+-                        .map(|index| &decrypted_chunks[index])
+-                        .flatten()
+-                        .map(|x| *x)
+-                        .collect::<Vec<u8>>();
++                    // An index outside the stored chunks is an error.
++                    let mut sorted_chunks: Vec<u8> = Vec::new();
++                    for index in indices {
++                        match decrypted_chunks.get(index) {
++                            Some(chunk) => sorted_chunks.extend_from_slice(chunk),
++                            None => return Err(Error::Encryption("Got an invalid chunk index")),
++                        }
++                    }
+ 
+                     Ok(sorted_chunks)
+                 } else {
+@@ -863,3 +877,105 @@ impl EncryptedItem {
+             .collect()
+     }
+ }
++
++#[cfg(test)]
++mod chunk_index_tests {
++    use super::*;
++
++    fn crypto_manager() -> ItemCryptoManager {
++        crate::init().unwrap();
++        ItemCryptoManager::new(&[7; 32], CURRENT_VERSION).unwrap()
++    }
++
++    fn chunk(crypto_manager: &ItemCryptoManager, buf: &[u8]) -> ChunkArrayItem {
++        let hash = to_base64(&crypto_manager.0.calculate_mac(buf).unwrap()).unwrap();
++        ChunkArrayItem(hash, Some(crypto_manager.0.encrypt(&buffer_pad(buf).unwrap(), None).unwrap()))
++    }
++
++    fn stored_indices(crypto_manager: &ItemCryptoManager, revision: &EncryptedRevision) -> Vec<usize> {
++        let header = revision.chunks.last().unwrap().1.as_ref().unwrap();
++        let header = buffer_unpad(&crypto_manager.0.decrypt(header, None).unwrap()).unwrap();
++        let (indices, ): (Vec<usize>, ) = rmp_serde::from_read_ref(&header).unwrap();
++        indices
++    }
++
++    // Deterministic bytes in which no 16 KiB chunk repeats.
++    fn unique_content(len: usize) -> Vec<u8> {
++        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
++        (0..len)
++            .map(|_| {
++                state ^= state << 13;
++                state ^= state >> 7;
++                state ^= state << 17;
++                (state >> 24) as u8
++            })
++            .collect()
++    }
++
++    // Writes `content` many times (each write shuffles anew), reads it back, and checks that the
++    // stored index list addresses each of the `distinct` stored chunks.
++    fn assert_round_trip(content: &[u8], distinct: usize) {
++        let crypto_manager = crypto_manager();
++        for _ in 0..24 {
++            let revision = EncryptedRevision::new(&crypto_manager, b"ad", b"meta", content).unwrap();
++            let read = revision.content(&crypto_manager).unwrap();
++            assert!(read == content, "content read back differs");
++
++            assert_eq!(revision.chunks.len(), distinct + 1);
++            let mut used = stored_indices(&crypto_manager, &revision);
++            used.sort();
++            used.dedup();
++            assert_eq!(used, (0..distinct).collect::<Vec<_>>());
++        }
++    }
++
++    #[test]
++    fn repeated_chunks_are_read_back() {
++        // Two identical 64 KiB chunks and a shorter last one: before the fix, every shuffle
++        // order of these stored an index outside the kept chunks.
++        assert_round_trip(&vec![b'='; 140_000], 2);
++        // Four identical 64 KiB chunks and a last one (the example in etebase-rs #52).
++        assert_round_trip(&vec![0; 300 * 1024], 2);
++    }
++
++    #[test]
++    fn repeated_chunks_point_at_one_stored_chunk() {
++        let crypto_manager = crypto_manager();
++        let content = vec![b'='; 140_000];
++        for _ in 0..24 {
++            let revision = EncryptedRevision::new(&crypto_manager, b"ad", b"meta", &content).unwrap();
++            let indices = stored_indices(&crypto_manager, &revision);
++            // Two stored chunks: the first two original chunks are the same one, the last is the other.
++            assert_eq!(indices.len(), 3);
++            assert!(indices.iter().all(|&index| index < 2), "{:?}", indices);
++            assert_eq!(indices[0], indices[1]);
++            assert_ne!(indices[0], indices[2]);
++        }
++    }
++
++    #[test]
++    fn content_without_repeated_chunks_is_unchanged() {
++        let content = unique_content(200_000);
++        let crypto_manager = crypto_manager();
++        let revision = EncryptedRevision::new(&crypto_manager, b"ad", b"meta", &content).unwrap();
++        let chunks = revision.chunks.len() - 1;
++        assert!(chunks > 2);
++        assert_round_trip(&content, chunks);
++
++        // Content of one chunk has no index list.
++        let revision = EncryptedRevision::new(&crypto_manager, b"ad", b"meta", b"short note").unwrap();
++        assert_eq!(revision.chunks.len(), 1);
++        assert_eq!(revision.content(&crypto_manager).unwrap(), b"short note");
++    }
++
++    #[test]
++    fn invalid_chunk_index_is_an_error() {
++        let crypto_manager = crypto_manager();
++        let mut revision = EncryptedRevision::new(&crypto_manager, b"ad", b"meta", b"").unwrap();
++        // One stored chunk, and an index list that points outside it.
++        let header = rmp_serde::to_vec_named(&(vec![0usize, 1], )).unwrap();
++        revision.chunks = vec![chunk(&crypto_manager, b"only chunk"), chunk(&crypto_manager, &header)];
++
++        assert!(matches!(revision.content(&crypto_manager), Err(Error::Encryption(_))));
++    }
++}

@@ -225,16 +225,20 @@
     "notesExportFailed": "Notizexport fehlgeschlagen. Bitte versuche es erneut.",
     "allDataWithNotes": "Enthält alle Kalender, Aufgabenlisten, Adressbücher und Notizbücher in einem einzigen Archiv."
   },
+  "SettingsAccount": {
+    "Preferences": {
+      "Language": {
+        "desktopDescription": "Die Übersetzungen ins Deutsche und Italienische sind unvollständig. Einige Ansichten bleiben auf Englisch. Die Auswahl wird in dieser App gespeichert.",
+        "title": "Sprache",
+        "description": "Die Übersetzungen ins Deutsche und Italienische sind unvollständig. Einige Ansichten bleiben auf Englisch. Die Auswahl wird in diesem Browser gespeichert."
+      }
+    }
+  },
   "SettingsExperimental": {
     "BirthdaysContacts": {
       "contactsSyncPaused": "Synchronisiere Kontakte mit Android, um den Geburtstagskalender zu ändern.",
       "contactsSyncEnabling": "Android aktiviert noch die Kontaktsynchronisierung.",
       "openContactsSync": "Kontaktsynchronisierung öffnen"
-    },
-    "Language": {
-      "title": "Sprache",
-      "description": "Der Großteil der App ist noch auf Englisch. Deutsch deckt bisher nur einige Bildschirme ab. Diese Auswahl gilt nur für diesen Browser und wird nicht mit deinem Konto oder anderen Geräten synchronisiert.",
-      "partialTag": "(teilweise, experimentell)"
     },
     "Appearance": {
       "title": "Darstellung",
@@ -259,7 +263,7 @@
     "summarySync": "Synchronisierung schlägt wiederholt fehl",
     "summaryDomain": "{domain, select, calendar {Mein Kalender konnte nicht geladen werden} contacts {Meine Kontakte konnten nicht geladen werden} tasks {Meine Aufgaben konnten nicht geladen werden} notes {Meine Notizen konnten nicht geladen werden} other {Einige meiner Daten konnten nicht geladen werden}}",
     "includeActivity": "Aktuelles Aktivitätsprotokoll anhängen ({count, plural, one {# Eintrag} other {# Einträge}})",
-    "timestampHint": "Zeitstempel zeigen ungefähr, wann du die App genutzt hast, auf die Stunde gerundet.",
+    "timestampHint": "Zeitstempel zeigen ungefähr, wann du die App genutzt hast, auf die Stunde gerundet. Einträge können zeigen, welcher Schritt fehlgeschlagen ist, welchen Fehlercode der Server gesendet hat und ob ein Dateiimport abgeschlossen wurde. Sie enthalten nie Termindetails, Dateinamen oder Serveradressen.",
     "activityPreview": "Aktivitätsprotokoll, das angehängt wird",
     "clearLog": "Protokoll leeren",
     "logCleared": "Aktivitätsprotokoll geleert.",
@@ -276,10 +280,11 @@
     "descriptionLabel": "Beschreibung (optional)",
     "counter": "{count} / {max}",
     "emailLabel": "E-Mail-Adresse für Antwort (optional)",
-    "emailHint": "Nur wenn du eine Antwort möchtest.",
+    "emailHint": "Ich empfehle, eine anzugeben. Jede Adresse geht, auch ein Alias. Dann kann ich dir Bescheid geben, wenn es behoben ist, oder nachfragen, wenn ich das Problem nicht selbst finde.",
     "includeDiagnostics": "Diagnoseinformationen anhängen",
     "previewLabel": "Diagnoseinformationen, die gesendet werden",
     "previewHint": "Genau das wird mit deinem Bericht gesendet. Es enthält keine Kontodetails, Serveradressen oder Inhalte.",
+    "previewLoading": "Deine Daten werden noch geladen. Diese Vorschau wird aktualisiert, sobald das Laden abgeschlossen ist.",
     "disclosure": "Dein Bericht wird über Cloudflare gesendet und per E-Mail (über Resend) an das SilentSuite-Support-Postfach zugestellt. Er ist nicht Ende-zu-Ende-verschlüsselt und nicht mit deinem Konto verknüpft. Wir bewahren ihn so lange auf, wie wir ihn zur Bearbeitung deines Berichts brauchen. Wenn du ihn löschen lassen möchtest, schreib an {email}.",
     "privacyLink": "Datenschutzerklärung",
     "send": "Senden",
@@ -400,6 +405,8 @@
     "experimentalDescription": "Probiere optionale Funktionen aus, die noch in Entwicklung sind.",
     "security": "Sicherheit",
     "accountHint": "Profil, Datum und Uhrzeit, Erinnerungen",
+    "languageHint": "Sprache dieser App",
+    "accountHintWithLanguage": "Profil, Sprache, Datum und Uhrzeit, Erinnerungen",
     "securityHint": "Passwort und Konto-Fingerabdruck",
     "data": "Daten",
     "sharing": "Freigaben",
