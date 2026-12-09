@@ -41,6 +41,8 @@ interface MarkdownEditorProps {
   readOnly?: boolean
   placeholder?: string
   className?: string
+  /** Id of the element that describes the editor, such as how to leave it with the keyboard. */
+  ariaDescribedBy?: string
 }
 
 /** Marks document replacements that come from props, so they are not reported as edits. */
@@ -98,7 +100,7 @@ const markdownHighlight = HighlightStyle.define([
   { tag: tags.strong, fontWeight: '600' },
   { tag: tags.emphasis, fontStyle: 'italic' },
   { tag: tags.strikethrough, textDecoration: 'line-through' },
-  { tag: [tags.link, tags.url], color: 'rgb(16, 185, 129)', textDecoration: 'underline' },
+  { tag: [tags.link, tags.url], color: 'rgb(var(--primary-text))', textDecoration: 'underline' },
   {
     tag: tags.monospace,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
@@ -596,6 +598,7 @@ export function MarkdownEditor({
   readOnly = false,
   placeholder = '',
   className,
+  ariaDescribedBy,
 }: MarkdownEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -607,6 +610,7 @@ export function MarkdownEditor({
     readOnly: new Compartment(),
     placeholder: new Compartment(),
     label: new Compartment(),
+    description: new Compartment(),
   }))
 
   useEffect(() => {
@@ -642,6 +646,8 @@ export function MarkdownEditor({
             if (update.transactions.some((transaction) => transaction.annotation(externalChange))) return
             onChangeRef.current(update.state.doc.toString())
           }),
+          // Filled in by the effect below once the editor exists.
+          compartments.description.of([]),
         ],
       }),
     })
@@ -686,6 +692,14 @@ export function MarkdownEditor({
     })
   }, [ariaLabel, compartments])
 
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: compartments.description.reconfigure(descriptionFor(ariaDescribedBy)) })
+  }, [ariaDescribedBy, compartments])
+
   // translate="no": a browser's page translation would send the note text to its service.
   return <div ref={hostRef} className={className} translate="no" />
+}
+
+function descriptionFor(id: string | undefined): Extension {
+  return id ? EditorView.contentAttributes.of({ 'aria-describedby': id }) : []
 }

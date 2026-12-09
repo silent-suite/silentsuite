@@ -152,6 +152,15 @@ function loaded(notes: Note[], lists: Notebook[] = [NOTEBOOK]) {
 
 const hasSkeleton = () => document.querySelector('.skeleton-shimmer') !== null
 
+/** The open note's visible save state; only failures and recoveries are announced. */
+const saveState = () => screen.getByTestId('note-save-state')
+
+/** Chooses a notebook in the open note's picker and presses Move: choosing alone moves nothing. */
+function moveTo(notebookId: string) {
+  fireEvent.change(screen.getByRole('combobox', { name: 'Notebook' }), { target: { value: notebookId } })
+  fireEvent.click(screen.getByRole('button', { name: 'Move' }))
+}
+
 /** The body field of the open note. The page loads its editor with next/dynamic, so wait for that import. */
 async function noteBody() {
   await act(async () => {
@@ -496,7 +505,8 @@ describe('NotesPage', () => {
     loaded([note('existing', { title: 'Existing' })])
     renderWithIntl(<NotesPage />)
 
-    fireEvent.click(screen.getByRole('button', { name: /Existing/ }))
+    // Pointer opens (detail 1): a keyboard open on a hidden list moves focus to the title instead.
+    fireEvent.click(screen.getByRole('button', { name: /Existing/ }), { detail: 1 })
     expect(screen.getByRole('textbox', { name: 'Note title' })).not.toHaveFocus()
 
     fireEvent.click(screen.getByRole('button', { name: 'New note' }))
@@ -507,8 +517,8 @@ describe('NotesPage', () => {
     expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveFocus()
 
     // Reopening the same note from the list later does not grab focus again.
-    fireEvent.click(screen.getByRole('button', { name: /Existing/ }))
-    fireEvent.click(screen.getByRole('button', { name: /Untitled/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Existing/ }), { detail: 1 })
+    fireEvent.click(screen.getByRole('button', { name: /Untitled/ }), { detail: 1 })
     expect(screen.getByRole('textbox', { name: 'Note title' })).toHaveValue('Untitled')
     expect(screen.getByRole('textbox', { name: 'Note title' })).not.toHaveFocus()
   })
@@ -731,20 +741,20 @@ describe('NotesPage', () => {
     loaded([note('note-1', { title: 'Original', content: 'server body' })])
     renderWithIntl(<NotesPage />)
     fireEvent.click(screen.getByRole('button', { name: /Original/ }))
-    expect(screen.getByRole('status')).toHaveTextContent('')
+    expect(saveState()).toHaveTextContent('')
 
     fireEvent.change(await noteBody(), { target: { value: 'draft one' } })
-    expect(screen.getByRole('status')).toHaveTextContent('Unsaved changes')
+    expect(saveState()).toHaveTextContent('Unsaved changes')
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1500)
     })
-    expect(screen.getByRole('status')).toHaveTextContent('Saving')
+    expect(saveState()).toHaveTextContent('Saving')
 
     await act(async () => {
       resolveSave(true)
     })
-    expect(screen.getByRole('status')).toHaveTextContent('Saved')
+    expect(saveState()).toHaveTextContent('Saved')
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Note body' }), { target: { value: 'draft two' } })
     await act(async () => {
@@ -753,7 +763,7 @@ describe('NotesPage', () => {
     await act(async () => {
       resolveSave(false)
     })
-    expect(screen.getByRole('status')).toHaveTextContent('Not saved')
+    expect(saveState()).toHaveTextContent('Not saved')
   })
 
   it('filters by notebook, names each note\'s notebook in the combined view, and has a per-notebook empty state', () => {
@@ -821,7 +831,7 @@ describe('NotesPage', () => {
 
     const picker = screen.getByRole('combobox', { name: 'Notebook' })
     expect(picker).toHaveValue('notes-1')
-    fireEvent.change(picker, { target: { value: 'notes-2' } })
+    moveTo('notes-2')
 
     await vi.waitFor(() => expect(storeMock.noteState.moveNote).toHaveBeenCalledWith('n1', 'notes-2'))
     // The draft was saved under the old item before the move.
@@ -836,9 +846,9 @@ describe('NotesPage', () => {
     storeMock.noteState.moveNote.mockResolvedValue(null)
     renderWithIntl(<NotesPage />)
     fireEvent.click(screen.getByRole('button', { name: /Stay/ }))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Notebook' }), { target: { value: 'notes-2' } })
+    moveTo('notes-2')
 
-    await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Could not move note'))
+    await vi.waitFor(() => expect(saveState()).toHaveTextContent('Could not move note'))
     expect(screen.getByRole('combobox', { name: 'Notebook' })).toHaveValue('notes-1')
     expect(screen.getByRole('combobox', { name: 'Notebook' })).toBeEnabled()
   })
@@ -854,12 +864,12 @@ describe('NotesPage', () => {
     const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Notebook' })
     expect([title.readOnly, body.readOnly]).toEqual([false, false])
 
-    fireEvent.change(picker, { target: { value: 'notes-2' } })
+    moveTo('notes-2')
     await vi.waitFor(() => expect(storeMock.noteState.moveNote).toHaveBeenCalledWith('n1', 'notes-2'))
     expect([title.readOnly, body.readOnly, picker.disabled]).toEqual([true, true, true])
 
     await act(async () => { finishMove(null) })
-    await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Could not move note'))
+    await vi.waitFor(() => expect(saveState()).toHaveTextContent('Could not move note'))
     expect([title.readOnly, body.readOnly]).toEqual([false, false])
   })
 
@@ -872,7 +882,7 @@ describe('NotesPage', () => {
     storeMock.noteState.moveNote.mockImplementation(() => new Promise<string | null>((resolve) => { finishMove = resolve }))
     renderWithIntl(<NotesPage />)
     fireEvent.click(screen.getByRole('button', { name: /Mover/ }))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Notebook' }), { target: { value: 'notes-2' } })
+    moveTo('notes-2')
     await vi.waitFor(() => expect(storeMock.noteState.moveNote).toHaveBeenCalledWith('n1', 'notes-2'))
 
     // Another note, then this one again: a new editor while the move still runs.
@@ -897,7 +907,7 @@ describe('NotesPage', () => {
     storeMock.noteState.moveNote.mockImplementation(() => new Promise<string | null>((resolve) => { finishMove = resolve }))
     renderWithIntl(<NotesPage />)
     fireEvent.click(screen.getByRole('button', { name: /Mover/ }))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Notebook' }), { target: { value: 'notes-2' } })
+    moveTo('notes-2')
     await vi.waitFor(() => expect(storeMock.noteState.moveNote).toHaveBeenCalledWith('n1', 'notes-2'))
 
     fireEvent.click(screen.getByRole('button', { name: /Other/ }))
@@ -1114,7 +1124,7 @@ describe('NotesPage', () => {
         let finishMove: (movedId: string | null) => void = () => {}
         storeMock.noteState.moveNote.mockImplementation(() => new Promise<string | null>((resolve) => { finishMove = resolve }))
         const view = openMover()
-        fireEvent.change(picker(), { target: { value: 'notes-2' } })
+        moveTo('notes-2')
         await vi.waitFor(() => expect(storeMock.noteState.moveNote).toHaveBeenCalledWith('n1', 'notes-2'))
         // Its own precondition: the move is running.
         expect(picker().disabled).toBe(true)

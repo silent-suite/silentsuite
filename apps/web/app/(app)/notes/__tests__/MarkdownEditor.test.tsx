@@ -991,4 +991,31 @@ describe('MarkdownEditor', () => {
     expect(selectedText(view)).toBe('abc')
     expect(onChange).toHaveBeenCalledTimes(editsBefore)
   })
+
+  it('points the editable content at its description, and follows a new one', () => {
+    const { container, rerender } = render(<MarkdownEditor value="" onChange={() => {}} ariaLabel="Note body" />)
+    const content = () => container.querySelector('.cm-content')
+    // Its own precondition: no description without the prop.
+    expect(content()).not.toHaveAttribute('aria-describedby')
+
+    rerender(<MarkdownEditor value="" onChange={() => {}} ariaLabel="Note body" ariaDescribedBy="hint-a" />)
+    expect(content()).toHaveAttribute('aria-describedby', 'hint-a')
+
+    rerender(<MarkdownEditor value="" onChange={() => {}} ariaLabel="Note body" ariaDescribedBy="hint-b" />)
+    expect(content()).toHaveAttribute('aria-describedby', 'hint-b')
+
+    rerender(<MarkdownEditor value="" onChange={() => {}} ariaLabel="Note body" />)
+    expect(content()).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('draws links in the readable primary text color, not the raw brand color', () => {
+    const { container } = render(<MarkdownEditor value="[site](https://example.test)" onChange={() => {}} ariaLabel="Note body" />)
+    const styles = [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]
+      .flatMap((sheet) => [...sheet.cssRules].map((rule) => rule.cssText))
+      .join('\n')
+    // Its own precondition: the link is highlighted at all.
+    expect(container.querySelector('.cm-content span')).not.toBeNull()
+    expect(styles).toContain('rgb(var(--primary-text))')
+    expect(styles).not.toContain('rgb(16, 185, 129)')
+  })
 })
