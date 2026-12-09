@@ -724,6 +724,32 @@ describe('NotesPage', () => {
     expect(screen.getByRole('button', { name: /Alpha/ })).toBeInTheDocument()
   })
 
+  it('finds notes whatever accents or Unicode form the note and the query use', () => {
+    const cityComposed = 'citt' + String.fromCharCode(0xe0)
+    const cityDecomposed = 'citta' + String.fromCharCode(0x300)
+    loaded([
+      note('a', { title: 'Trip', content: `Coffee in the ${cityComposed} center`, updated_at: new Date('2026-03-01T00:00:00Z') }),
+      note('b', { title: 'Plain', content: 'nothing to see', updated_at: new Date('2026-02-01T00:00:00Z') }),
+      note('c', { title: `Map of the ${cityDecomposed}`, content: '', updated_at: new Date('2026-01-01T00:00:00Z') }),
+    ])
+    renderWithIntl(<NotesPage />)
+    const search = screen.getByRole('searchbox', { name: 'Search notes' })
+
+    fireEvent.change(search, { target: { value: 'CITTA' } })
+    expect(screen.getByRole('button', { name: /Trip/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Map of the/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Plain/ })).not.toBeInTheDocument()
+
+    // A composed query finds the note typed with a decomposed accent, and the other way round.
+    fireEvent.change(search, { target: { value: cityComposed } })
+    expect(screen.getByRole('button', { name: /Trip/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Map of the/ })).toBeInTheDocument()
+    fireEvent.change(search, { target: { value: cityDecomposed } })
+    expect(screen.getByRole('button', { name: /Trip/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Map of the/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Plain/ })).not.toBeInTheDocument()
+  })
+
   it('shows autosave progress: unsaved, saving, saved, and not saved', async () => {
     vi.useFakeTimers()
     let resolveSave: (saved: boolean) => void = () => {}
