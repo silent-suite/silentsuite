@@ -16,7 +16,7 @@ import { join, resolve } from 'node:path'
 
 const here = resolve(new URL('.', import.meta.url).pathname)
 const cli = join(here, '..', 'cli.mjs')
-const REPOSITORY = 'silent-suite/silentsuite'
+const REPOSITORY = 'silentsuite-io/silentsuite'
 const MANUAL_REF = `${REPOSITORY}/.github/workflows/zapstore-manual-publish.yml@refs/heads/main`
 const SCHEDULE_REF = `${REPOSITORY}/.github/workflows/zapstore-publish.yml@refs/heads/main`
 const REHEARSAL_REF = `${REPOSITORY}/.github/workflows/zapstore-rehearsal.yml@refs/heads/main`

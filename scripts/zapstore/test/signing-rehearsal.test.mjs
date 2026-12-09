@@ -41,7 +41,7 @@ function signAs(event, sec) {
 // ---------------------------------------------------------------- admission
 
 test('signing rehearsal admission: only a main workflow_dispatch of its own file; other admissions refuse it', () => {
-  const repository = 'silent-suite/silentsuite'
+  const repository = 'silentsuite-io/silentsuite'
   const sha = 'c'.repeat(40)
   const base = { eventName: 'workflow_dispatch', ref: 'refs/heads/main', workflowRef: `${repository}/${SIGNING_REHEARSAL_WORKFLOW_PATH}@refs/heads/main`, sha, workflowSha: sha, repository }
   assert.deepEqual(requireManualSigningRehearsal(base), { revision: sha })
@@ -75,8 +75,8 @@ test('cli admit-signing-rehearsal emits only the revision; select-signing-releas
   const git = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example' } })
   git('init', '-q'); writeFileSync(join(dir, 'a.txt'), 'a\n'); git('add', 'a.txt'); git('commit', '-q', '-m', 'one')
   const head = git('rev-parse', 'HEAD').trim()
-  const ref = `silent-suite/silentsuite/${SIGNING_REHEARSAL_WORKFLOW_PATH}@refs/heads/main`
-  const base = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'silent-suite/silentsuite', GITHUB_WORKFLOW_REF: ref, GITHUB_SHA: head, GITHUB_WORKFLOW_SHA: head }
+  const ref = `silentsuite-io/silentsuite/${SIGNING_REHEARSAL_WORKFLOW_PATH}@refs/heads/main`
+  const base = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'silentsuite-io/silentsuite', GITHUB_WORKFLOW_REF: ref, GITHUB_SHA: head, GITHUB_WORKFLOW_SHA: head }
   const ok = run('admit-signing-rehearsal', ['--workspace', dir], { ...base, ZAPSTORE_AUTOMATION_ENABLED: 'enabled' })
   assert.equal(ok.status, 0, ok.stderr)
   assert.equal(ok.outputs, `revision=${head}\n`)

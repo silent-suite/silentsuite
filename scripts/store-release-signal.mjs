@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-const repository = 'silent-suite/silentsuite'
+const repository = 'silentsuite-io/silentsuite'
 const signalPath = '.github/workflows/store-release-signal.yml'
 
 export function requireStoreReleaseSignal(env = process.env) {
