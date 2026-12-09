@@ -11,10 +11,17 @@ it('does not create the reminder database when none exists', async () => {
 describe('page-side cache cleanup', () => {
   let names: Set<string>
   let remove: ReturnType<typeof vi.fn>
+  let pages: Set<string>
   beforeEach(() => {
-    names = new Set(['cross-origin', 'apis', 'cross-origin-other', 'workbox-precache', 'images'])
+    names = new Set(['cross-origin', 'apis', 'cross-origin-other', 'workbox-precache', 'images', 'pages'])
+    // A sync server under a base path on this origin left its replies in "pages".
+    pages = new Set(['https://app.example.invalid/sync/api/v1/collection/', 'https://app.example.invalid/calendar'])
     remove = vi.fn(async (name: string) => names.delete(name))
-    vi.stubGlobal('caches', { delete: remove })
+    const pagesCache = {
+      keys: async () => [...pages].map((url) => new Request(url)),
+      delete: async (request: Request) => pages.delete(request.url),
+    }
+    vi.stubGlobal('caches', { delete: remove, has: async (name: string) => names.has(name), open: async () => pagesCache })
   })
   afterEach(() => vi.unstubAllGlobals())
 
@@ -22,8 +29,9 @@ describe('page-side cache cleanup', () => {
     vi.stubGlobal('indexedDB', undefined)
     await clearScheduledAlarms()
     await clearScheduledAlarms()
-    expect([...names]).toEqual(['cross-origin-other', 'workbox-precache', 'images'])
+    expect([...names]).toEqual(['cross-origin-other', 'workbox-precache', 'images', 'pages'])
     expect(remove.mock.calls).toEqual([['cross-origin'], ['apis'], ['cross-origin'], ['apis']])
+    expect([...pages]).toEqual(['https://app.example.invalid/calendar'])
   })
 
   it('still deletes the cache if opening the reminder database throws', async () => {

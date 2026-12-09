@@ -23,11 +23,19 @@ export async function clearScheduledAlarms(current?: () => boolean): Promise<voi
   for (const result of results) if (result.status === 'rejected') throw result.reason
 }
 
-// "apis" held same-origin sync server replies with their Authorization header (self-host).
+// "apis" held same-origin sync server replies with their Authorization header (self-host);
+// with the server under a base path they went to "pages". public/sw-cache-cleanup.js matches.
 async function clearResponseCaches(current?: () => boolean): Promise<void> {
   if ((!current || current()) && typeof caches !== 'undefined') {
-    await Promise.all([caches.delete('cross-origin'), caches.delete('apis')])
+    await Promise.all([caches.delete('cross-origin'), caches.delete('apis'), dropSyncEntries('pages')])
   }
+}
+
+async function dropSyncEntries(name: string): Promise<void> {
+  if (!(await caches.has(name))) return
+  const cache = await caches.open(name)
+  const requests = await cache.keys()
+  await Promise.all(requests.filter((request) => new URL(request.url).pathname.includes('/api/v1/')).map((request) => cache.delete(request)))
 }
 
 async function clearReminderRecords(current?: () => boolean): Promise<void> {

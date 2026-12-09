@@ -105,7 +105,7 @@ const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches')
 
 function seededCaches() {
   const names = new Set(['cross-origin', 'apis', 'cross-origin-other', 'workbox-precache'])
-  return { names, delete: vi.fn(async (name: string) => names.delete(name)) }
+  return { names, delete: vi.fn(async (name: string) => names.delete(name)), has: async (name: string) => names.has(name) }
 }
 
 const FP_A = 'synthetic-fingerprint-A'
