@@ -496,7 +496,7 @@ describe('ContactsPage overlays mount above the bottom nav', () => {
 
     fireEvent.blur(given)
     expect(form.querySelector('#name-error')).toBe(slot)
-    expect(slot).toHaveTextContent('At least one name field is required.')
+    expect(slot).toHaveTextContent('Enter a given name, family name, or organization.')
     expect(given).toHaveAttribute('aria-invalid', 'true')
     expect(given).toHaveAttribute('aria-describedby', 'name-error')
 
@@ -505,6 +505,22 @@ describe('ContactsPage overlays mount above the bottom nav', () => {
 
     fireEvent.change(given, { target: { value: 'Ada' } })
     expect(slot.textContent).toBe('')
+  })
+
+  it('refuses submission when the given name, family name, and organization are blank', () => {
+    renderWithIntl(<ContactsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'New Contact' }))
+    const form = within(screen.getByRole('dialog', { name: 'New Contact' }))
+    const given = form.getByPlaceholderText('Given name')
+    const save = form.getByRole<HTMLButtonElement>('button', { name: 'Save Contact' })
+
+    expect(save).toBeDisabled()
+    fireEvent.change(given, { target: { value: '  ' } })
+    fireEvent.change(form.getByPlaceholderText('Family name'), { target: { value: '  ' } })
+    fireEvent.change(form.getByPlaceholderText('Organization'), { target: { value: '  ' } })
+    expect(save).toBeDisabled()
+    fireEvent.submit(save.form!)
+    expect(storeMock.contactState.createContact).not.toHaveBeenCalled()
   })
 
   it('portals the contact delete confirmation at its call site; cancel keeps the contact and confirm deletes once', async () => {
@@ -607,6 +623,46 @@ describe('ContactsPage address books shared read-only', () => {
     fireEvent.click(screen.getByText('Local'))
     expect(screen.getByRole('button', { name: 'Edit contact' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete contact' })).toBeInTheDocument()
+  })
+
+  it('adds and removes optional fields in the create form and saves a typed website', async () => {
+    storeMock.contactState.createContact.mockResolvedValue({ kind: 'saved', contact: contactIn('new', 'Grace', 'book') })
+    renderWithIntl(<ContactsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'New Contact' }))
+    const form = within(screen.getByRole('dialog'))
+    const add = (field: string) => {
+      fireEvent.click(form.getByRole('button', { name: 'More fields' }))
+      fireEvent.change(form.getByRole('combobox', { name: 'Add field' }), { target: { value: field } })
+    }
+    const fill = (name: string, value: string) => {
+      const field = form.getByRole('textbox', { name })
+      fireEvent.change(field, { target: { value } })
+      fireEvent.blur(field)
+    }
+    expect(form.queryByRole('textbox', { name: 'Website' })).toBeNull()
+    fill('Given name', 'Grace')
+    add('role')
+    fill('Role', 'Engineer')
+    fireEvent.click(form.getByRole('button', { name: 'Remove Role' }))
+    add('website')
+    fireEvent.change(form.getByRole('combobox', { name: 'Label' }), { target: { value: 'work' } })
+    fill('Website', 'https://example.org/')
+    fireEvent.click(form.getByRole('button', { name: 'Save Contact' }))
+    await waitFor(() => expect(storeMock.contactState.createContact).toHaveBeenCalledWith(
+      expect.objectContaining({ unknownProperties: ['URL;TYPE=work:https://example.org/'] })))
+  })
+
+  it('shows populated fields immediately, links safe profiles and keeps unknown lines when removing a URL', () => {
+    const raw = ['X-VENDOR:keep', 'URL:javascript:void(0)', 'X-SOCIALPROFILE:https://example.org/u']
+    storeMock.contactState.contacts = [{ ...contactIn('one', 'Grace', 'book'), unknownProperties: raw }]
+    renderWithIntl(<ContactsPage />)
+    fireEvent.click(screen.getByText('Grace'))
+    expect(screen.getByRole('link', { name: 'https://example.org/u' })).toHaveAttribute('href', 'https://example.org/u')
+    expect(screen.getByText('javascript:void(0)').closest('a')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit contact' }))
+    expect(screen.getByRole('textbox', { name: 'Website' })).toHaveValue('javascript:void(0)')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Website' }))
+    expect(storeMock.contactState.updateContact).toHaveBeenCalledWith('one', { unknownProperties: [raw[0], raw[2]] })
   })
 
   it('creates a new contact only in a writable address book, even when the default one is read-only', async () => {

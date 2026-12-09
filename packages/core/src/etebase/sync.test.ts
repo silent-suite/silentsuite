@@ -460,6 +460,27 @@ describe('SyncEngine', () => {
       engine.stop();
     });
 
+    it('applies nothing and keeps its stoken when a collection fails its integrity check', async () => {
+      const { account, mockCollectionManager, mockItemManager } = createMockAccount();
+      mockCollectionManager.fetch.mockRejectedValue(Object.assign(new Error('mac verification failed.'), { name: 'IntegrityError' }));
+      const deleted = vi.fn();
+      const live = vi.fn();
+      const engine = new SyncEngine(defaultOptions(), undefined, { begin: () => undefined, collectionDeleted: deleted, collectionLive: live });
+      engine.trackCollection(COLLECTION_TYPE_CALENDAR, 'col-1');
+      engine.setStoken('col-1', 'prior');
+      const advance = vi.fn();
+      engine.onStokenAdvance(advance);
+      // @ts-expect-error - mock
+      await engine.start(account);
+      expect(engine.getStatus()).toBe('error');
+      expect(engine.getStoken('col-1')).toBe('prior');
+      expect(advance).not.toHaveBeenCalled();
+      expect(deleted).not.toHaveBeenCalled();
+      expect(live).not.toHaveBeenCalled();
+      expect(mockItemManager.list).not.toHaveBeenCalled();
+      engine.stop();
+    });
+
     it('treats a missing collection as settled and keeps its current stoken', async () => {
       const { account, mockCollectionManager, mockItemManager } = createMockAccount();
       mockCollectionManager.fetch.mockRejectedValue(Object.assign(new Error('missing'), { name: 'NotFoundError' }));

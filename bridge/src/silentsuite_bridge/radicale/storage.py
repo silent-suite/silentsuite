@@ -34,6 +34,7 @@ from radicale.storage import (
 
 from .. import birthdays, config, external_dav, sync_reports
 from ..local_cache import (
+    CollectionIntegrityError,
     DavUnresolvedItemsError,
     DoesNotExist,
     SessionSuperseded,
@@ -1646,6 +1647,10 @@ class Storage(BaseStorage):
             collection = Collection(self, path)
         except (pw.OperationalError, external_dav.DavResult):
             raise
+        except CollectionIntegrityError:
+            # A collection that fails its integrity check is unavailable, not absent: a 404
+            # could make a DAV client discard its local copy.
+            raise external_dav.DavResult(503) from None
         except Exception:
             return
 
@@ -1662,7 +1667,11 @@ class Storage(BaseStorage):
             if self.user:
                 yield Collection(self, posixpath.join(path, self.user))
         elif len(attributes) == 1:
-            for journal in self.etesync.list():
+            try:
+                journals = self.etesync.list()
+            except CollectionIntegrityError:
+                raise external_dav.DavResult(503) from None
+            for journal in journals:
                 if journal.col_type not in config.DAV_DISCOVERY_TYPES:
                     continue
                 # A turned-off Birthdays calendar is not listed (and its own URL answers 404).

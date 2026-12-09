@@ -24,6 +24,7 @@ interface NewContact {
   emails?: Contact['emails']
   addresses?: Contact['addresses']
   organization?: string
+  departments?: string[]
   title?: string
   notes?: string
   birthday?: string | null
@@ -102,6 +103,7 @@ function buildContact(input: NewContact, uid: string, now: Date): Contact {
     emails: input.emails ?? [],
     addresses: input.addresses ?? [],
     organization: input.organization ?? '',
+    ...(input.departments?.length ? { departments: input.departments } : {}),
     title: input.title ?? '',
     notes: input.notes ?? '',
     birthday: input.birthday ?? null,

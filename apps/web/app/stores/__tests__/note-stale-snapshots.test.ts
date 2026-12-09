@@ -1,9 +1,11 @@
 // @vitest-environment node
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { _resetForTests as resetOfflineQueue, getAll } from '@/app/lib/offline-queue'
+import * as core from '@silentsuite/core'
+import { _resetForTests as resetOfflineQueue, getAll, replay } from '@/app/lib/offline-queue'
 import { _resetForTests as resetDataCache } from '@/app/lib/data-cache'
-import { bumpAccountEpoch } from '@/app/lib/account-epoch'
+import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { createWebPageConsumer } from '@/app/lib/sync-page-consumer'
 
 const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn() }))
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
@@ -365,5 +367,166 @@ describe('the note store and sync rows read before its own accepted writes', () 
 
     const listed = await account.getCollectionManager().getItemManager(target).list()
     expect([moved, listed.data.map((copy: any) => copy.uid), storedNote(moved!)?.title]).toEqual([listed.data[0]?.uid, [moved], SAVED_TITLE])
+  })
+
+  /** The offline queue replayed as a reconnect runs it. */
+  async function replayQueue() {
+    const guard = queueGuard()
+    return replay((queued, checkpoint) => useEtebaseStore.getState().replayQueuedMutation(queued, guard, checkpoint), guard)
+  }
+
+  /**
+   * A sync page of the notebook, begun and read from the server now, as the sync engine
+   * reads one; `deliver` applies it later, as the engine does once the read is decrypted.
+   */
+  async function readNotebookPage(account: any, collection: any) {
+    const apply = createWebPageConsumer(core, account, getAccountEpoch()).begin('etebase.md.note', collection.uid)!
+    const items = (await account.getCollectionManager().getItemManager(collection).list()).data
+    const deliver = async () => {
+      const page = await apply(items, true, () => true)
+      page!.check()
+      page!.publish()
+    }
+    return { revisions: items.map((read: any) => read.etag), deliver }
+  }
+
+  /** A saved note at R0 whose edit was queued offline and is shown as its queued record. */
+  async function queueOfflineEdit() {
+    const { account, collection, item } = await showSavedNote()
+    server.offline = true
+    const base = { title: BASE_TITLE, content: BASE_BODY, revision: item.etag }
+    expect(await useNoteStore.getState().updateNote(item.uid, { title: SAVED_TITLE }, { base })).toBe(true)
+    server.offline = false
+    expect((await getAll(queueGuard())).map((entry: any) => [entry.type, entry.itemUid])).toEqual([['sealed-update', item.uid]])
+    const queued = storedNote(item.uid)
+    expect(queued).toMatchObject({ title: SAVED_TITLE, revision: null })
+    return { account, collection, item, queued }
+  }
+
+  it('keeps an offline edit it replayed over a sync page read before the replay landed', async () => {
+    const { account, collection, item, queued } = await queueOfflineEdit()
+    const page = await readNotebookPage(account, collection)
+    expect(page.revisions).toEqual([item.etag])
+
+    expect((await replayQueue()).map((result) => result.success)).toEqual([true])
+    const replayed = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    expect([replayed.getMeta().name, replayed.etag === item.etag]).toEqual([SAVED_TITLE, false])
+    await page.deliver()
+
+    expect(storedNote(item.uid)).toBe(queued)
+    // A page read after the replay brings the replayed revision.
+    await (await readNotebookPage(account, collection)).deliver()
+    expect(storedNote(item.uid)).toMatchObject({ title: SAVED_TITLE, revision: replayed.etag })
+  })
+
+  it.each([
+    ['at its base', false],
+    ['at the revision it proved', true],
+  ] as const)('keeps an offline edit it replayed over a sync page read %s, once another device saved the same text', async (_label, readAfterSave) => {
+    const { account, collection, item, queued } = await queueOfflineEdit()
+    const readBefore = readAfterSave ? null : await readNotebookPage(account, collection)
+    // Another device saves the note again with the same text, so the replay proves a newer revision than its base.
+    const manager = account.getCollectionManager().getItemManager(collection)
+    const same = (await manager.fetch(item.uid))._clone()
+    await same.setMeta({ ...same.getMeta() })
+    await manager.transaction([same])
+    expect([same.etag === item.etag, same.getMeta().name]).toEqual([false, BASE_TITLE])
+    const page = readBefore ?? await readNotebookPage(account, collection)
+    expect(page.revisions).toEqual([readAfterSave ? same.etag : item.etag])
+
+    expect((await replayQueue()).map((result) => result.success)).toEqual([true])
+    const replayed = await manager.fetch(item.uid)
+    expect([replayed.getMeta().name, server.transactions.at(-1)!.items.map((sent: any) => sent.etag)]).toEqual([SAVED_TITLE, [same.etag]])
+    await page.deliver()
+
+    expect(storedNote(item.uid)).toBe(queued)
+  })
+
+  it('lists a note it does not list yet from a sync page read before its edit was replayed, as before', async () => {
+    const { account, collection, item } = await queueOfflineEdit()
+    // A reload: the queue outlives the page, whose list and item cache are not loaded yet.
+    resetNoteLifecycle()
+    useNoteStore.setState({ notes: [] })
+    useEtebaseStore.setState({ itemCache: new Map(), itemTypeMap: new Map(), itemCollectionMap: new Map() })
+    const page = await readNotebookPage(account, collection)
+    expect(page.revisions).toEqual([item.etag])
+
+    expect((await replayQueue()).map((result) => result.success)).toEqual([true])
+    const replayed = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    expect([replayed.getMeta().name, replayed.etag === item.etag]).toEqual([SAVED_TITLE, false])
+    await page.deliver()
+
+    // The note is listed as that read found it, never left out; the next page brings the replayed text.
+    expect(storedNote(item.uid)).toMatchObject({ title: BASE_TITLE, revision: item.etag })
+    await (await readNotebookPage(account, collection)).deliver()
+    expect(storedNote(item.uid)).toMatchObject({ title: SAVED_TITLE, revision: replayed.etag })
+  })
+
+  it('keeps a note out after its replayed delete, against a sync page read before the delete landed', async () => {
+    const { account, collection, item } = await showSavedNote()
+    server.offline = true
+    expect(await useNoteStore.getState().deleteNote(item.uid)).toBe(true)
+    server.offline = false
+    expect([storedNote(item.uid), (await getAll(queueGuard())).map((entry: any) => [entry.type, entry.expectedEtag])])
+      .toEqual([undefined, [['delete', item.etag]]])
+    const page = await readNotebookPage(account, collection)
+    expect(page.revisions).toEqual([item.etag])
+
+    expect((await replayQueue()).map((result) => result.success)).toEqual([true])
+    const tombstone = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    expect(tombstone.isDeleted).toBe(true)
+    await page.deliver()
+
+    expect(storedNote(item.uid)).toBeUndefined()
+  })
+
+  it('lists a note whose replayed delete conflicted from a sync page read before the replay', async () => {
+    const { account, collection, item } = await showSavedNote()
+    server.offline = true
+    expect(await useNoteStore.getState().deleteNote(item.uid)).toBe(true)
+    server.offline = false
+    expect(storedNote(item.uid)).toBeUndefined()
+    const page = await readNotebookPage(account, collection)
+    expect(page.revisions).toEqual([item.etag])
+    const other = await anotherDeviceSaves(account, collection, item.uid)
+    toastMock.showErrorToast.mockClear()
+
+    expect((await replayQueue()).map((result) => result.success)).toEqual([true])
+    const kept = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    expect([kept.isDeleted, kept.etag === other, toastMock.showErrorToast.mock.calls.length]).toEqual([false, true, 1])
+    await page.deliver()
+
+    // Nothing was deleted, so nothing is recorded: the note is listed as that read found it.
+    expect(storedNote(item.uid)).toMatchObject({ revision: item.etag })
+  })
+
+  it('keeps a note out once a replayed delete whose response was lost is replayed again', async () => {
+    const { account, collection, item } = await showSavedNote()
+    server.offline = true
+    expect(await useNoteStore.getState().deleteNote(item.uid)).toBe(true)
+    server.offline = false
+    const page = await readNotebookPage(account, collection)
+    expect(page.revisions).toEqual([item.etag])
+    // The first replay's delete lands on the server, and its response is lost.
+    let lost = false
+    EtebaseRequest.default = async (url: string, options: any) => {
+      const response = await server.handle(url, options)
+      if (!lost && String(options?.method).toLowerCase() === 'post' && /item\/transaction\/?$/.test(new URL(url).pathname)) {
+        lost = true
+        throw new TypeError('Network request failed')
+      }
+      return response
+    }
+    expect((await replayQueue()).map((result) => result.success)).toEqual([false])
+    const tombstone = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    expect([lost, tombstone.isDeleted, (await getAll(queueGuard())).map((entry: any) => entry.type)]).toEqual([true, true, ['delete']])
+
+    // The next replay finds the note already deleted, sends nothing, and records the delete as landed.
+    const sent = server.transactions.length
+    expect((await replayQueue()).map((result) => result.success)).toEqual([true])
+    expect([server.transactions.length - sent, await getAll(queueGuard())]).toEqual([0, []])
+    await page.deliver()
+
+    expect(storedNote(item.uid)).toBeUndefined()
   })
 })
