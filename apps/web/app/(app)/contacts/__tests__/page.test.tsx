@@ -496,7 +496,7 @@ describe('ContactsPage overlays mount above the bottom nav', () => {
 
     fireEvent.blur(given)
     expect(form.querySelector('#name-error')).toBe(slot)
-    expect(slot).toHaveTextContent('At least one name field is required.')
+    expect(slot).toHaveTextContent('Enter a given name, family name, or organization.')
     expect(given).toHaveAttribute('aria-invalid', 'true')
     expect(given).toHaveAttribute('aria-describedby', 'name-error')
 
@@ -505,6 +505,22 @@ describe('ContactsPage overlays mount above the bottom nav', () => {
 
     fireEvent.change(given, { target: { value: 'Ada' } })
     expect(slot.textContent).toBe('')
+  })
+
+  it('refuses submission when the given name, family name, and organization are blank', () => {
+    renderWithIntl(<ContactsPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'New Contact' }))
+    const form = within(screen.getByRole('dialog', { name: 'New Contact' }))
+    const given = form.getByPlaceholderText('Given name')
+    const save = form.getByRole<HTMLButtonElement>('button', { name: 'Save Contact' })
+
+    expect(save).toBeDisabled()
+    fireEvent.change(given, { target: { value: '  ' } })
+    fireEvent.change(form.getByPlaceholderText('Family name'), { target: { value: '  ' } })
+    fireEvent.change(form.getByPlaceholderText('Organization'), { target: { value: '  ' } })
+    expect(save).toBeDisabled()
+    fireEvent.submit(save.form!)
+    expect(storeMock.contactState.createContact).not.toHaveBeenCalled()
   })
 
   it('portals the contact delete confirmation at its call site; cancel keeps the contact and confirm deletes once', async () => {

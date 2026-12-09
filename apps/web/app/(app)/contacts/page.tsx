@@ -50,6 +50,12 @@ import type { Contact } from '@silentsuite/core'
 
 // ── Helpers ──
 
+const UNNAMED_CONTACT = 'Unnamed Contact'
+
+function personalDisplayName(given: string, family: string): string {
+  return [given.trim(), family.trim()].filter(Boolean).join(' ')
+}
+
 function getInitials(contact: Contact): string {
   const { given, family } = contact.name
   if (given && family) return `${given[0]}${family[0]}`.toUpperCase()
@@ -396,6 +402,8 @@ function ContactForm({
   const [birthday, setBirthday] = useState('')
   const [notes, setNotes] = useState('')
   const [categories, setCategories] = useState<string[]>([])
+  const displayName = personalDisplayName(given, family) || organization.trim()
+  const hasDisplayName = Boolean(displayName)
 
   const handlePhotoChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -413,13 +421,13 @@ function ContactForm({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     const ownsForm = () => mounted.current && isCurrentAccountEpoch(accountEpoch)
-    if (!ownsForm() || submitting.current || !canWrite || (!given.trim() && !family.trim())) return
+    if (!ownsForm() || submitting.current || !canWrite || !hasDisplayName) return
     submitting.current = true
     setSaving(true)
     let accepted = false
     try {
       const result = await (retrySave.current ? retrySave.current() : createContact({
-        displayName: [given, family].filter(Boolean).join(' ') || 'Unnamed Contact',
+        displayName,
         name: { prefix, given, family, suffix, ...(additional && { additional }) },
         ...(departments.length ? { departments } : {}),
         ...(unknownProperties.length ? { unknownProperties } : {}),
@@ -456,17 +464,13 @@ function ContactForm({
     }
   }
 
-  // Validate name on blur — show error if both given and family are empty
   const handleNameBlur = useCallback(() => {
-    if (!given.trim() && !family.trim()) {
-      setNameError(true)
-    }
-  }, [given, family])
+    if (!hasDisplayName) setNameError(true)
+  }, [hasDisplayName])
 
-  // Clear name error when either field gets a value
   useEffect(() => {
-    if (given.trim() || family.trim()) setNameError(false)
-  }, [given, family])
+    if (hasDisplayName) setNameError(false)
+  }, [hasDisplayName])
 
   if (typeof document === 'undefined') return null
 
@@ -526,8 +530,7 @@ function ContactForm({
                 value={given}
                 onChange={(e) => setGiven(e.target.value)}
                 onBlur={handleNameBlur}
-                placeholder={ct('givenNameRequired')}
-                required
+                placeholder={ct('givenName')}
                 aria-label={ct('givenName')}
                 aria-invalid={nameError || undefined}
                 aria-describedby={nameError ? 'name-error' : undefined}
@@ -700,7 +703,7 @@ function ContactForm({
             </button>
             <button
               type="submit"
-              disabled={saving || (!given.trim() && !family.trim()) || !canWrite}
+              disabled={saving || !hasDisplayName || !canWrite}
               className="flex-1 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors md:flex-initial"
               title={!canWriteAccount ? ct('subscriptionRequired') : !listWritable ? ct('bookReadOnly') : undefined}
             >
@@ -1057,11 +1060,21 @@ function ContactDetail({
   const handleNameUpdate = useCallback(
     (field: keyof Contact['name'], value: string) => {
       const newName = { ...contact.name, [field]: value }
-      const displayName = [newName.given, newName.family].filter(Boolean).join(' ') || 'Unnamed Contact'
+      const displayName = personalDisplayName(newName.given, newName.family) || contact.organization.trim() || UNNAMED_CONTACT
       updateContact(contact.id, { name: newName, displayName })
     },
-    [contact.id, contact.name, updateContact],
+    [contact.id, contact.name, contact.organization, updateContact],
   )
+
+  function handleOrganizationUpdate(organization: string) {
+    const patch: Partial<Contact> = { organization }
+    // Imported cards can have a formatted name that differs from the organization.
+    if (!personalDisplayName(contact.name.given, contact.name.family) &&
+        contact.displayName === (contact.organization.trim() || UNNAMED_CONTACT)) {
+      patch.displayName = organization.trim() || UNNAMED_CONTACT
+    }
+    handleFieldUpdate(patch)
+  }
 
   // Not optimistic: the detail stays until the server accepts the delete.
   const handleDeleteConfirmed = useCallback(async () => {
@@ -1463,7 +1476,7 @@ function ContactDetail({
 
         {/* Work */}
         <DetailSection icon={<Building2 className="h-4 w-4" />} title={ct('work')}>
-          <EditableField value={contact.organization} onChange={(v) => handleFieldUpdate({ organization: v })} placeholder={ct('organization')} />
+          <EditableField value={contact.organization} onChange={handleOrganizationUpdate} placeholder={ct('organization')} />
           <EditableField value={contact.title} onChange={(v) => handleFieldUpdate({ title: v })} placeholder={ct('jobTitle')} />
         </DetailSection>
 
