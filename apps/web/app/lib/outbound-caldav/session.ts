@@ -81,14 +81,16 @@ function holdsSession({ epoch, account, fingerprint, origin, userId }: Session) 
     && verifiedNativeOrigin(account.serverUrl) === origin
 }
 
-type Permission = 'manual' | 'enabled' | 'write'
+// 'passive' keeps existing scheduling shares current in every signed-in session that can write,
+// without the per-browser opt-in that the sharing controls and full-access publishing need.
+type Permission = 'manual' | 'enabled' | 'write' | 'passive'
 
 export function openOwnerScope(session: Session, permission: Permission) {
   const { account, fingerprint, epoch } = session
   const controller = new AbortController()
   const allowed = () => holdsSession(session) && !!account.authToken && navigator.onLine
-    && useSyncStore.getState().isOnline && (permission === 'manual' || optedIn(fingerprint))
-    && (permission !== 'write' || useAuthStore.getState().canWrite())
+    && useSyncStore.getState().isOnline && (permission === 'manual' || permission === 'passive' || optedIn(fingerprint))
+    && ((permission !== 'write' && permission !== 'passive') || useAuthStore.getState().canWrite())
   const check = () => { if (!allowed()) controller.abort() }
   const assertCurrent = () => {
     check()
@@ -102,12 +104,13 @@ export function openOwnerScope(session: Session, permission: Permission) {
     signal: controller.signal,
     control: createOwnerControl({ account, signal: controller.signal, assertCurrent }),
     assertCurrent,
-    async assertSourceIdle(sourceUid: string) {
+    async assertSourcesIdle(sourceUids: readonly string[]) {
       assertCurrent()
       const queue = await getAll({ accountEpoch: epoch, accountFingerprint: fingerprint })
       assertCurrent()
+      const covered = (uid: string | undefined) => !!uid && sourceUids.includes(uid)
       if (queue.some((entry) => entry.collectionType === 'calendar'
-        && (!entry.collectionUid || entry.collectionUid === sourceUid || entry.targetCollectionUid === sourceUid))) {
+        && (!entry.collectionUid || covered(entry.collectionUid) || covered(entry.targetCollectionUid)))) {
         throw new Error('Pending calendar changes')
       }
     },
