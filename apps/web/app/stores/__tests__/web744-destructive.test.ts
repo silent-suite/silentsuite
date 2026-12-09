@@ -918,6 +918,8 @@ describe('#744 destructive note and contact paths delete only what this context 
     holdText(item)
     deleting.release(false)
     await clearing
+    // Let the held text's queued work finish before the next test resets the queue.
+    await flush()
 
     expect(useNoteStore.getState().notes.map((note) => note.id)).toEqual([item.uid])
     expect(useEtebaseStore.getState().itemCache.has(item.uid)).toBe(true)

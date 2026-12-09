@@ -13,9 +13,12 @@
  * AT-REST ENCRYPTION: item content writes are skipped until the encrypted
  * envelope is ready.
  *
- * The `collections` store held sync cursors for a removed instant-reload
- * cache. It stays in the v5 schema, unread, so builds that still expect it can
- * open this database; logout and account changes empty it with the rest.
+ * The `collections` store holds collection key pins (see
+ * `collectionKeyPinStore`): one fingerprint of each collection's key, keyed by
+ * collection UID and tagged with the account. It is read on every collection
+ * listing and fetch, so it must not be removed as unused. Unlike the rest of
+ * this database, pins survive logout; another account's pins, and rows that
+ * older builds left there, are removed when `ensureFingerprint` runs.
  */
 import { logger } from '@/app/lib/logger'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch } from '@/app/lib/account-epoch'
@@ -23,6 +26,7 @@ import { updateWebSyncRows, type Observed, type WebSyncRow } from './web-sync-co
 import { withAccountStorageGuard } from '@/app/lib/account-storage-guard'
 import { updateActivityRecord, type ActivityCode, type ActivityLog } from './activity-log'
 import { DISPLAY_VERSION, MS_PER_HOUR } from './constants'
+import type { CollectionKeyPinStore } from '@silentsuite/core'
 
 export type CollectionTypeKey = 'calendar' | 'tasks' | 'contacts' | 'notes' | 'preferences'
 
@@ -54,6 +58,13 @@ export interface CacheMeta {
   cacheSchemaVersion: number
   /** Last time the cache was wholesale invalidated (logout, schema bump) */
   lastInvalidatedAt: number | null
+}
+
+interface StoredCollectionKeyPin {
+  collectionUid: string
+  /** The `CacheMeta.accountFingerprint` of the account that pinned it. */
+  account: string
+  fingerprint: string
 }
 
 /** Bumped on shape changes to the cached records. */
@@ -624,8 +635,13 @@ export async function accessReportActivity(owner: ActivityOwner, action?: Activi
 // ── Whole-cache operations ──
 
 /**
- * Wipe everything — items, collections, meta, and the crypto envelope. Called
- * on logout, password change, account fingerprint mismatch, or schema bump.
+ * Wipe items, meta, and the crypto envelope. Called on logout, password
+ * change, account fingerprint mismatch, or schema bump.
+ *
+ * Collection key pins are deliberately kept: they hold no collection content,
+ * and wiping them on every logout would make the next login trust whatever
+ * keys the server presents. `ensureFingerprint` removes them when a different
+ * account takes over this cache.
  */
 export async function clearAll(current?: () => boolean): Promise<void> {
   if (current && !current()) throw new AccountBoundaryChangedError()
@@ -634,13 +650,12 @@ export async function clearAll(current?: () => boolean): Promise<void> {
   try {
     const db = await openDB()
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_ITEMS, STORE_COLLECTIONS, STORE_META, STORE_CRYPTO], 'readwrite')
+      const tx = db.transaction([STORE_ITEMS, STORE_META, STORE_CRYPTO], 'readwrite')
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
       tx.onabort = () => reject(tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
       withAccountStorageGuard(tx.objectStore(STORE_META), current, () => {
         tx.objectStore(STORE_ITEMS).clear()
-        tx.objectStore(STORE_COLLECTIONS).clear()
         tx.objectStore(STORE_META).clear()
         tx.objectStore(STORE_CRYPTO).clear()
       })
@@ -705,21 +720,30 @@ export async function ensureFingerprint(accountFingerprint: string, accountEpoch
 
       if (invalidated) {
         tx.objectStore(STORE_ITEMS).clear()
-        tx.objectStore(STORE_COLLECTIONS).clear()
         metaStore.clear()
         if (eraseEnvelope) tx.objectStore(STORE_CRYPTO).clear()
       }
       if (!meta || invalidated || meta.accountFingerprint === null) metaStore.put(current, META_KEY)
 
-      const commitGuard = metaStore.get(META_KEY)
-      commitGuard.onsuccess = () => {
-        try {
-          assertCurrent()
-        } catch {
-          abortForBoundary()
+      // Collection key pins outlive logout and schema changes (see clearAll).
+      // Only another account's pins, and rows older builds left, go here.
+      const pinStore = tx.objectStore(STORE_COLLECTIONS)
+      const pinsReq = pinStore.getAll()
+      pinsReq.onsuccess = () => {
+        for (const row of pinsReq.result as Partial<StoredCollectionKeyPin>[]) {
+          if (row.account !== accountFingerprint && row.collectionUid !== undefined) pinStore.delete(row.collectionUid)
         }
+        const commitGuard = metaStore.get(META_KEY)
+        commitGuard.onsuccess = () => {
+          try {
+            assertCurrent()
+          } catch {
+            abortForBoundary()
+          }
+        }
+        commitGuard.onerror = () => fail(commitGuard.error)
       }
-      commitGuard.onerror = () => fail(commitGuard.error)
+      pinsReq.onerror = () => fail(pinsReq.error)
     }
     metaReq.onerror = () => fail(metaReq.error)
     tx.oncomplete = () => {
@@ -739,6 +763,51 @@ export async function ensureFingerprint(accountFingerprint: string, accountEpoch
     logger.warn('[data-cache] fingerprint or schema mismatch, clearing cache')
   }
   return result.survived
+}
+
+// ── Collection key pins ──
+
+/**
+ * Core's collection key pin store. Reads and writes happen in one transaction,
+ * so two listings racing (in this tab or another) cannot both pin the same key
+ * under different collections. A pin is written only while the cache meta
+ * belongs to the account that produced it, and is never replaced.
+ */
+export const collectionKeyPinStore: CollectionKeyPinStore = {
+  async update(accountFingerprint, admit) {
+    const db = await openDB()
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_COLLECTIONS, STORE_META], 'readwrite')
+      let failure: unknown
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(failure ?? tx.error)
+      tx.onabort = () => reject(failure ?? tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
+      const pinStore = tx.objectStore(STORE_COLLECTIONS)
+      const metaReq = tx.objectStore(STORE_META).get(META_KEY)
+      const pinsReq = pinStore.getAll()
+      pinsReq.onsuccess = () => {
+        try {
+          if ((metaReq.result as CacheMeta | undefined)?.accountFingerprint !== accountFingerprint) {
+            throw new Error('Local cache does not belong to this account')
+          }
+          const pins = new Map<string, string>()
+          for (const row of pinsReq.result as Partial<StoredCollectionKeyPin>[]) {
+            if (row.account === accountFingerprint && typeof row.fingerprint === 'string' && row.collectionUid !== undefined) {
+              pins.set(row.collectionUid, row.fingerprint)
+            }
+          }
+          for (const [collectionUid, fingerprint] of admit(pins)) {
+            if (pins.has(collectionUid)) continue
+            const pin: StoredCollectionKeyPin = { collectionUid, account: accountFingerprint, fingerprint }
+            pinStore.put(pin)
+          }
+        } catch (error) {
+          failure = error
+          tx.abort()
+        }
+      }
+    })
+  },
 }
 
 // ── Test helpers ──

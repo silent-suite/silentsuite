@@ -26,6 +26,7 @@ const offlineQueueMock = vi.hoisted(() => ({
 const coreMock = vi.hoisted(() => ({
   restoreSession: vi.fn(),
   getAccountFingerprint: vi.fn(),
+  setCollectionKeyPinStore: vi.fn(),
   listCollections: vi.fn(),
   createCollection: vi.fn(),
   listItems: vi.fn(),
@@ -65,6 +66,7 @@ const dataCacheMock = vi.hoisted(() => ({
   ensureEncryptedEnvelope: vi.fn(async () => true),
   ensureFingerprint: vi.fn(async () => true),
   putItem: vi.fn(async () => {}),
+  collectionKeyPinStore: { update: vi.fn() },
 }))
 
 const androidBuild = vi.hoisted(() => ({ android: false }))
@@ -104,6 +106,8 @@ beforeEach(() => {
   offlineQueueMock.isOfflineError.mockReset().mockReturnValue(false)
   coreMock.listCollections.mockReset()
   coreMock.createCollection.mockReset()
+  // A refresh reads each collection through core's pin-checked fetch.
+  coreMock.getCollection.mockReset().mockImplementation((account: any, uid: string) => account.getCollectionManager().fetch(uid))
   coreMock.restoreSession.mockReset()
   coreMock.getAccountFingerprint.mockReset()
   coreMock.listItems.mockReset()

@@ -1,5 +1,6 @@
 import * as Etebase from 'etebase';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { setCollectionKeyPinStore } from './collection-key-pins.js';
 import {
   createItem,
   deleteCollection,
@@ -202,10 +203,17 @@ describe('collection integrity', () => {
       list: async () => ({ data: list(), done: true, stoken: 'end' }),
       fetch: async () => fetch(),
     };
-    return { getCollectionManager: () => manager } as unknown as Etebase.Account;
+    return {
+      getCollectionManager: () => manager,
+      _getCryptoManager: () => account,
+      getInvitationManager: () => ({ pubkey: new Uint8Array(32).fill(3) }),
+    } as unknown as Etebase.Account;
   };
 
+  afterAll(() => setCollectionKeyPinStore(null));
+
   beforeAll(async () => {
+    setCollectionKeyPinStore({ update: async (_account, admit) => { admit(new Map()); } });
     await Etebase.ready;
     account = new Etebase.AccountCryptoManager(new Uint8Array(32).fill(7));
     const create = async (name: string) => {

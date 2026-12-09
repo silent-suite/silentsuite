@@ -87,6 +87,12 @@ interface AccountLike {
   }
 }
 
+/** Check collection keys against their pins. Loaded on use: core's pin check needs the SDK. */
+async function admit(account: AccountLike, collections: CollectionLike[]): Promise<void> {
+  const { admitCollections } = await import('@silentsuite/core')
+  await admitCollections(account as never, collections as never)
+}
+
 /** Write paths: same account, write access, online. */
 function gateClosed(gates: BirthdayGates): boolean {
   return readGateClosed(gates) || !gates.canWrite()
@@ -193,6 +199,8 @@ export function createEtebaseBirthdayTransport(account: AccountLike, gates: Birt
         (stoken) => manager.list(types, { stoken }),
       )
       if (!listed.complete) return { complete: false, inventoryToken: null, collections: [] }
+      // Birthday events are written into a listed calendar, so its key must pass its pin.
+      await admit(account, listed.rows)
 
       const result: BirthdayListedCollection[] = []
       for (const collection of listed.rows) {
@@ -346,6 +354,7 @@ export function createEtebaseBirthdayTransport(account: AccountLike, gates: Birt
       const manager = account.getCollectionManager()
       if (!manager.create || !manager.upload) throw new BirthdayTransportClosedError('missing-root')
       const collection = await manager.create(COLLECTION_TYPE_CALENDAR, { name: input.name }, input.content)
+      await admit(account, [collection])
       assertGate(gates)
       try {
         await manager.upload(collection)
