@@ -13,6 +13,16 @@ const crossOriginNetworkOnly = {
   method: 'GET',
 }
 
+// Self-hosted installs serve the sync server from the app's own origin. Its replies
+// must not land in next-pwa's default "apis" cache: Cache Storage keeps each request
+// with its Authorization header, and the replies are per account. `/api/v1/` anywhere
+// in the path also covers a server configured under a base path on this origin.
+const sameOriginApiNetworkOnly = {
+  urlPattern: ({ sameOrigin, url }) => sameOrigin && (url.pathname.startsWith('/api/') || url.pathname.includes('/api/v1/')),
+  handler: 'NetworkOnly',
+  method: 'GET',
+}
+
 // Match the paths the native server sees after URL decoding on self-hosted installs.
 const outboundCalDAVNetworkOnly = {
   urlPattern: ({ sameOrigin, url }) => {
@@ -67,6 +77,7 @@ module.exports = {
   CONTACTS_MAP_DATA_CHUNK,
   runtimeCachingBeforeDefaults: [
     crossOriginNetworkOnly,
+    sameOriginApiNetworkOnly,
     outboundCalDAVNetworkOnly,
     googleApiNetworkOnly,
     microsoftGraphNetworkOnly,

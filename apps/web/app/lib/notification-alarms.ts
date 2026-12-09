@@ -6,7 +6,7 @@ const ALARM_DB = 'silentsuite-alarms'
 const ALARM_STORE = 'alarms'
 
 /**
- * Drop every reminder and the legacy cross-origin response cache. Used on logout.
+ * Drop every reminder and the legacy response caches. Used on logout.
  *
  * The controlling worker is told first, so it clears after any SCHEDULE_ALARMS
  * message still queued behind it. A page can be uncontrolled (first load, hard
@@ -19,12 +19,15 @@ const ALARM_STORE = 'alarms'
  */
 export async function clearScheduledAlarms(current?: () => boolean): Promise<void> {
   // Finish both operations even if one fails; report a failure only after both settle.
-  const results = await Promise.allSettled([clearReminderRecords(current), clearCrossOriginCache(current)])
+  const results = await Promise.allSettled([clearReminderRecords(current), clearResponseCaches(current)])
   for (const result of results) if (result.status === 'rejected') throw result.reason
 }
 
-async function clearCrossOriginCache(current?: () => boolean): Promise<void> {
-  if ((!current || current()) && typeof caches !== 'undefined') await caches.delete('cross-origin')
+// "apis" held same-origin sync server replies with their Authorization header (self-host).
+async function clearResponseCaches(current?: () => boolean): Promise<void> {
+  if ((!current || current()) && typeof caches !== 'undefined') {
+    await Promise.all([caches.delete('cross-origin'), caches.delete('apis')])
+  }
 }
 
 async function clearReminderRecords(current?: () => boolean): Promise<void> {
