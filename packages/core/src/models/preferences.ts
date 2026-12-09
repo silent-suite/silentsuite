@@ -6,6 +6,7 @@ export const SYNCED_PREFERENCE_KEYS = [
   'dateFormat',
   'dayStartHour',
   'dayEndHour',
+  'lastSeenReleaseNotes',
 ] as const;
 
 export type SyncedPreferenceKey = typeof SYNCED_PREFERENCE_KEYS[number];
@@ -23,6 +24,7 @@ export interface SyncedPreferenceValues {
   dateFormat: DateFormat;
   dayStartHour: DayBoundaryHour;
   dayEndHour: DayBoundaryHour;
+  lastSeenReleaseNotes: string;
 }
 
 export interface VersionedPreference<T> {
@@ -41,6 +43,7 @@ export interface SyncedPreferencesV1 {
     dateFormat: VersionedPreference<DateFormat>;
     dayStartHour: VersionedPreference<DayBoundaryHour>;
     dayEndHour: VersionedPreference<DayBoundaryHour>;
+    lastSeenReleaseNotes: VersionedPreference<string>;
   };
 }
 
@@ -54,6 +57,7 @@ export const DEFAULT_SYNCED_PREFERENCES: SyncedPreferenceValues = {
   dateFormat: 'system',
   dayStartHour: 7,
   dayEndHour: 23,
+  lastSeenReleaseNotes: '',
 };
 
 const DEFAULT_TIMESTAMPS: SyncedPreferenceTimestamps = {
@@ -64,6 +68,7 @@ const DEFAULT_TIMESTAMPS: SyncedPreferenceTimestamps = {
   dateFormat: 0,
   dayStartHour: 0,
   dayEndHour: 0,
+  lastSeenReleaseNotes: 0,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -129,6 +134,7 @@ function valuesWithDefaults(values: Partial<SyncedPreferenceValues> = {}): Synce
     defaultTimezone: defaultTimezone(values.defaultTimezone, DEFAULT_SYNCED_PREFERENCES.defaultTimezone),
     dateFormat: dateFormat(values.dateFormat, DEFAULT_SYNCED_PREFERENCES.dateFormat),
     ...dayBounds,
+    lastSeenReleaseNotes: typeof values.lastSeenReleaseNotes === 'string' ? values.lastSeenReleaseNotes : '',
   };
 }
 
@@ -146,6 +152,7 @@ export function createSyncedPreferences(
     dateFormat: timestamp(timestamps.dateFormat, now),
     dayStartHour: timestamp(timestamps.dayStartHour, now),
     dayEndHour: timestamp(timestamps.dayEndHour, now),
+    lastSeenReleaseNotes: timestamp(timestamps.lastSeenReleaseNotes, normalizedValues.lastSeenReleaseNotes ? now : 0),
   };
   const updatedAt = Math.max(...SYNCED_PREFERENCE_KEYS.map((key) => normalizedTimestamps[key]));
 
@@ -160,6 +167,7 @@ export function createSyncedPreferences(
       dateFormat: { value: normalizedValues.dateFormat, updatedAt: normalizedTimestamps.dateFormat },
       dayStartHour: { value: normalizedValues.dayStartHour, updatedAt: normalizedTimestamps.dayStartHour },
       dayEndHour: { value: normalizedValues.dayEndHour, updatedAt: normalizedTimestamps.dayEndHour },
+      lastSeenReleaseNotes: { value: normalizedValues.lastSeenReleaseNotes, updatedAt: normalizedTimestamps.lastSeenReleaseNotes },
     },
   };
 }
@@ -176,6 +184,7 @@ export function normalizeSyncedPreferences(input: unknown): SyncedPreferencesV1 
   const dateFormatField = isRecord(fields.dateFormat) ? fields.dateFormat : {};
   const dayStartHourField = isRecord(fields.dayStartHour) ? fields.dayStartHour : {};
   const dayEndHourField = isRecord(fields.dayEndHour) ? fields.dayEndHour : {};
+  const seen = isRecord(fields.lastSeenReleaseNotes) ? fields.lastSeenReleaseNotes : {};
 
   return createSyncedPreferences(
     {
@@ -184,6 +193,7 @@ export function normalizeSyncedPreferences(input: unknown): SyncedPreferencesV1 
       defaultReminder: defaultReminder(reminderField.value, DEFAULT_SYNCED_PREFERENCES.defaultReminder),
       defaultTimezone: defaultTimezone(timezoneField.value, DEFAULT_SYNCED_PREFERENCES.defaultTimezone),
       dateFormat: dateFormat(dateFormatField.value, DEFAULT_SYNCED_PREFERENCES.dateFormat),
+      lastSeenReleaseNotes: typeof seen.value === 'string' ? seen.value : '',
       ...normalizeDayBounds(
         dayBoundaryHour(dayStartHourField.value, DEFAULT_SYNCED_PREFERENCES.dayStartHour),
         dayBoundaryHour(dayEndHourField.value, DEFAULT_SYNCED_PREFERENCES.dayEndHour),
@@ -197,6 +207,8 @@ export function normalizeSyncedPreferences(input: unknown): SyncedPreferencesV1 
       dateFormat: timestamp(dateFormatField.updatedAt, rootUpdatedAt),
       dayStartHour: timestamp(dayStartHourField.updatedAt, rootUpdatedAt),
       dayEndHour: timestamp(dayEndHourField.updatedAt, rootUpdatedAt),
+      // Older clients omit this field when saving another preference.
+      lastSeenReleaseNotes: timestamp(seen.updatedAt, 0),
     },
     0,
   );
@@ -212,6 +224,7 @@ export function getSyncedPreferenceValues(preferences: SyncedPreferencesV1): Syn
     dateFormat: normalized.fields.dateFormat.value,
     dayStartHour: normalized.fields.dayStartHour.value,
     dayEndHour: normalized.fields.dayEndHour.value,
+    lastSeenReleaseNotes: normalized.fields.lastSeenReleaseNotes.value,
   };
 }
 
@@ -225,6 +238,7 @@ export function getSyncedPreferenceTimestamps(preferences: SyncedPreferencesV1):
     dateFormat: normalized.fields.dateFormat.updatedAt,
     dayStartHour: normalized.fields.dayStartHour.updatedAt,
     dayEndHour: normalized.fields.dayEndHour.updatedAt,
+    lastSeenReleaseNotes: normalized.fields.lastSeenReleaseNotes.updatedAt,
   };
 }
 

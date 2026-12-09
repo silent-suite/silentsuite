@@ -1,4 +1,14 @@
 {
+  "ReleaseNotes": {
+    "title": "Neu in {version}",
+    "description": "Änderungen in dieser Webversion.",
+    "experimental": "Zum Ausprobieren (experimentell, standardmäßig ausgeschaltet)",
+    "turnOn": "Aktivieren →",
+    "fullNotes": "Vollständige Versionshinweise",
+    "close": "Schließen",
+    "ok": "OK",
+    "syncFailed": "Das Schließen konnte nicht synchronisiert werden. Auf einem anderen Gerät siehst du diese Hinweise möglicherweise erneut."
+  },
   "DesktopLogin": {
     "unfinished": "Dein Konto ist noch nicht fertig eingerichtet",
     "billingUnavailable": "Dein Abonnement lässt sich gerade nicht prüfen",
