@@ -27,6 +27,7 @@ export interface Contact {
     country: string;
   }>;
   organization: string;
+  departments?: string[];
   title: string;
   notes: string;
   /** A birthday without a year is `--MM-DD`; never given an invented year. */
@@ -71,6 +72,7 @@ export function toVCard(contact: Contact): string {
       suffix: contact.name.suffix || undefined,
     },
     org: contact.organization || undefined,
+    departments: contact.departments,
     title: contact.title || undefined,
     categories: contact.categories && contact.categories.length > 0 ? contact.categories : undefined,
     note: contact.notes || undefined,
@@ -119,6 +121,7 @@ export function fromVCard(vcardStr: string): Contact {
     emails: vcard.email ?? [],
     addresses: vcard.adr ?? [],
     organization: vcard.org ?? '',
+    ...(vcard.departments ? { departments: vcard.departments } : {}),
     title: vcard.title ?? '',
     notes: vcard.note ?? '',
     birthday: vcard.bday ?? null,

@@ -165,7 +165,8 @@ async function serverTitle(account: any, collection: any, uid: string): Promise<
 
 const titleBox = () => ui().getByRole('textbox', { name: 'Note title' }) as HTMLInputElement
 const bodyBox = () => ui().getByRole('textbox', { name: 'Note body' }) as HTMLTextAreaElement
-const saveStatus = () => ui().getByRole('status')
+// The visible save state; only failures and recoveries go to the announcer.
+const saveStatus = () => ui().getByTestId('note-save-state')
 
 function storedNote(uid: string): any {
   return useNoteStore.getState().notes.find((note) => note.id === uid)
@@ -315,6 +316,11 @@ describe('#744 the rendered note editor saves only through its captured base', (
     method === 'post' && path.includes(collection.uid) && path.endsWith('item/transaction')
   )
   const notebookPicker = () => ui().getByRole('combobox', { name: 'Notebook' }) as HTMLSelectElement
+  /** Chooses the notebook and presses Move: choosing alone moves nothing. */
+  const moveTo = (notebookId: string) => {
+    fireEvent.change(notebookPicker(), { target: { value: notebookId } })
+    fireEvent.click(ui().getByRole('button', { name: 'Move' }))
+  }
   const movedCopy = (target: any) => useNoteStore.getState().notes.find((note: any) => note.notebookId === target.uid)
 
   /** A second saved note in the seeded notebook, known to the server and to this context. */
@@ -903,7 +909,7 @@ describe('#744 the rendered note editor saves only through its captured base', (
     // A clean note saves nothing first, so the first source transaction is the move's delete.
     const sourceDelete = server.holdNext(isSourceTransaction(collection))
 
-    fireEvent.change(notebookPicker(), { target: { value: target.uid } })
+    moveTo(target.uid)
     await sourceDelete.arrived
     expect([titleBox().readOnly, bodyBox().readOnly, notebookPicker().disabled]).toEqual([true, true, true])
 
@@ -926,7 +932,7 @@ describe('#744 the rendered note editor saves only through its captured base', (
     const target = await addNotebook(account)
     const sourceDelete = server.holdNext(isSourceTransaction(collection))
 
-    fireEvent.change(notebookPicker(), { target: { value: target.uid } })
+    moveTo(target.uid)
     await sourceDelete.arrived
     fireEvent.click(ui().getByRole('button', { name: new RegExp(OTHER_TITLE) }))
     await settle()
@@ -991,7 +997,7 @@ describe('#744 the rendered note editor saves only through its captured base', (
       fireEvent.click(baseRow())
       await settle()
       expect(ui().queryByRole('textbox', { name: 'Note title' })).toBeNull()
-      expect(saveStatus()).toHaveTextContent('Saving your last changes to this note…')
+      expect(ui().getByRole('status')).toHaveTextContent('Saving your last changes to this note…')
       expect(document.querySelector('[aria-busy="true"]')?.getAttribute('translate')).toBe('no')
 
       closing.release(false)

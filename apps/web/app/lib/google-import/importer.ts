@@ -104,7 +104,7 @@ export async function loadGoogleContacts({ clientId, win, popup, signal, fetcher
     throwIfAborted(signal)
     const peopleUrl = new URL(`${GOOGLE_PEOPLE_API}/people/me/connections`)
     peopleUrl.searchParams.set('pageSize', '1000')
-    peopleUrl.searchParams.set('personFields', 'names,emailAddresses,phoneNumbers,addresses,birthdays,biographies,organizations,memberships')
+    peopleUrl.searchParams.set('personFields', 'names,emailAddresses,phoneNumbers,addresses,birthdays,biographies,organizations,memberships,nicknames,urls,relations,imClients')
     const people = await googleGetAllPages<GooglePerson>(peopleUrl, 'connections', request)
     return mapGooglePeople(me.resourceName, people, groups)
   } finally {

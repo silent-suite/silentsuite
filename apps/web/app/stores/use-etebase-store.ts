@@ -4305,14 +4305,15 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         stoken = nextStoken(response)
       } while (true)
     }
-    const findRemoteItemByUid = async (collection: any, uid: string) => {
+    // A deleted item is found only with `tombstones`, as itself.
+    const findRemoteItemByUid = async (collection: any, uid: string, tombstones = false) => {
       let stoken: string | null | undefined
       const nextStoken = nextItemPageStoken()
       do {
         assertOfflineQueueAccountGuard(guard, get())
         const response = await core.listItems(account, collection, stoken)
         assertOfflineQueueAccountGuard(guard, get())
-        const found = response.items.find((candidate: any) => !candidate.isDeleted && candidate.uid === uid)
+        const found = response.items.find((candidate: any) => (tombstones || !candidate.isDeleted) && candidate.uid === uid)
         if (found) return found
         if (response.done) return null
         stoken = nextStoken(response)
@@ -4508,7 +4509,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             beforeDispatch: () => assertOfflineQueueAccountGuard(guard, get()),
           })
           assertOfflineQueueAccountGuard(guard, get())
-          // Nothing is published locally; the next refresh brings the server copy and its paired revision.
+          // No row or item is published locally; the next refresh brings the server copy and its paired revision.
           // A contact write obliges no note editor; once this exact record is acknowledged, its queued overlay retires.
           if (written.kind === 'saved' && kind === 'favorite') {
             const { contactSealedFavoriteAcknowledged } = await import('@/app/stores/use-contact-store')
@@ -4524,10 +4525,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             return { remoteMutationConfirmed: true, acknowledgeRev: rev, onAcknowledged }
           }
           if (written.kind === 'saved') {
+            const { noteSealedWriteAccepted, noteReplayAccepted } = await import('@/app/stores/use-note-store')
+            assertOfflineQueueAccountGuard(guard, get())
+            // The server holds this write now, whether or not its record is acknowledged: a sync
+            // row of the note at the revision it was proved at, or at the base it was typed on,
+            // was read before it landed and gives way, as after a live save.
+            noteReplayAccepted(itemUid, written.etag, [provedRevision, payload.base.revision])
             // T3 (#744): this context's own proved write obliges a mounted editor of
             // the note, but only once the queue acknowledged this exact record.
-            const { noteSealedWriteAccepted } = await import('@/app/stores/use-note-store')
-            assertOfflineQueueAccountGuard(guard, get())
             const onAcknowledged = () => {
               if (getAccountEpoch() === guard.accountEpoch) noteSealedWriteAccepted(itemUid)
             }
@@ -4564,9 +4569,19 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           }
           assertOfflineQueueAccountGuard(guard, get())
           if (owner.isDeleted) return { remoteMutationConfirmed: true }
-          const child = await findRemoteItemByUid(owner, entry.itemUid)
+          const child = await findRemoteItemByUid(owner, entry.itemUid, true)
           assertOfflineQueueAccountGuard(guard, get())
-          if (!child || child.isDeleted) return { remoteMutationConfirmed: true }
+          // Not listed proves nothing about the note, so nothing is recorded.
+          if (!child) return { remoteMutationConfirmed: true }
+          // Loaded before the delete, so nothing can fail between the delete and its record.
+          const noteStore = entry.collectionType === 'notes' ? await import('@/app/stores/use-note-store') : null
+          assertOfflineQueueAccountGuard(guard, get())
+          if (child.isDeleted) {
+            // Already deleted on the server (an earlier try's delete whose response was lost, or
+            // another device's): recorded as this delete would be.
+            noteStore?.noteReplayAccepted(entry.itemUid, null, [entry.expectedEtag])
+            return { remoteMutationConfirmed: true }
+          }
           const result = await core.deleteItemIfUnchanged(account, owner, child, {
             etagOverride: entry.expectedEtag,
             beforeDispatch: () => assertOfflineQueueAccountGuard(guard, get()),
@@ -4587,6 +4602,10 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
             } else {
               restored(child)
             }
+          } else {
+            // Deleted on the server at the revision it was authorized at, as a live delete
+            // records: a sync that read the note before stays without it.
+            noteStore?.noteReplayAccepted(entry.itemUid, null, [entry.expectedEtag])
           }
           return { remoteMutationConfirmed: true }
         }
