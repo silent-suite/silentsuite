@@ -766,7 +766,9 @@ def test_owner_edit_or_delete_of_a_copy_and_purge(sharing, owner, monkeypatch):
     native_write(source, copied["uid"], copied["content"]["uid"], deleted=True)
     grant = publish(sharing, state(sharing, grant["id"], headers)["grant"], headers, busy=[], **year_window(now))
     assert not Resource.objects.filter(grant_id=grant["id"], uid="synthetic-deleted").exists()
-    assert book(grant, None, uid="synthetic-deleted", etag=deleted["etag"], method="DELETE") == {"status": 404}
+    # The booking is gone, so its old ETag precondition fails (as for any removed resource).
+    assert book(grant, None, uid="synthetic-deleted", etag=deleted["etag"], method="DELETE") == {"status": 412}
+    assert "synthetic-deleted" not in [row["uid"] for row in dav_store.snapshot(grant["id"])["resources"]]
     assert book(grant, deleted_span, uid="synthetic-reopened")["status"] == 201
 
     assert book(grant, slot(now, 6), uid="synthetic-uncopied")["status"] == 201

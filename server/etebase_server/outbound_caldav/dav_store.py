@@ -107,11 +107,10 @@ def replay(history, fingerprint, source, resource, now, scheduler=False):
     receipt = matches.filter(fingerprint=fingerprint).order_by("-finished_at", "-pk").first()
     if receipt is None:
         return None
-    latest = matches.order_by("-finished_at", "-pk").first()
     if scheduler:
-        # Scheduler receipts record the booking version they produced.
-        if latest.pk != receipt.pk:
-            return {"status": 412}
+        # Scheduler receipts record the booking version they produced. Every
+        # accepted write bumps it, so a version match means no later write
+        # happened; no reliance on timestamps that can tie.
         if receipt.kind == "delete":
             same_result = resource is None or (resource.pk == receipt.resource_id and resource.cancelled)
         else:
@@ -123,6 +122,7 @@ def replay(history, fingerprint, source, resource, now, scheduler=False):
                 and not resource.detached
             )
         return outcome(receipt) if same_result else {"status": 412}
+    latest = matches.order_by("-finished_at", "-pk").first()
     revision = native_revision(source, receipt.native_uid)
     if latest.pk != receipt.pk or revision is None or revision.uid != receipt.result_revision:
         return {"status": 412}

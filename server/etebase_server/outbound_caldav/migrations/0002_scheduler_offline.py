@@ -16,7 +16,12 @@ def refuse_to_drop_bookings(apps, schema_editor):
         raise RuntimeError("outbound CalDAV has bookings that are not copied yet; roll forward instead")
     # The previous code would serve only the destination calendar's busy time.
     multi = [pk for pk, extras in Grant.objects.values_list("pk", "busy_source_uids") if extras]
-    Grant.objects.filter(pk__in=multi).delete()
+    if multi:
+        Grant.objects.filter(pk__in=multi).delete()
+        if schema_editor.connection.vendor == "postgresql":
+            # Run the deferred foreign-key checks of that delete now: PostgreSQL
+            # refuses the following ALTER TABLE while trigger events are pending.
+            schema_editor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 class Migration(migrations.Migration):
