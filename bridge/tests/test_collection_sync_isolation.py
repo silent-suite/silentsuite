@@ -19,6 +19,7 @@ from playhouse.sqlite_ext import SqliteExtDatabase
 
 from silentsuite_bridge.local_cache import (
     _ensure_cache_tables,
+    CollectionIntegrityError,
     Etebase,
     SessionSuperseded,
     db,
@@ -237,6 +238,26 @@ def test_read_only_collection_with_pending_edit_does_not_stop_others(
     assert "Collection sync failed; other collections continue (PermissionDenied)" in (
         caplog.text
     )
+    _assert_private(caplog)
+
+
+def test_collection_failing_integrity_check_does_not_stop_others(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    world = _World(tmp_path)
+    pending = world.pending_edit(BROKEN)
+    world.store.load(world.rows[BROKEN].eb_col).verify.return_value = False
+    world.queue_remote_event(HEALTHY, "remote-new", "s1")
+
+    with pytest.raises(CollectionIntegrityError):
+        world.service.sync()
+
+    assert "remote-new" in {row.remote_uid for row in world.items(HEALTHY)}
+    assert world.collection(HEALTHY).local_stoken == "s1"
+    kept = models.ItemEntity.get_by_id(pending.id)
+    assert kept.dirty is True
+    assert kept.eb_item == pending.eb_item
+    world.item_mgrs[BROKEN].transaction.assert_not_called()
+    world.item_mgrs[BROKEN].list.assert_not_called()
     _assert_private(caplog)
 
 

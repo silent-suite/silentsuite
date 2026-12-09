@@ -56,7 +56,11 @@ def _inventory(account, username, current):
     invited = {i.collection for i in _pages(invitations.list_outgoing, "iterator")}
     manager = account.get_collection_manager()
     entries = {}
+    from .local_cache import collection_verifies
+
     for collection in _pages(lambda options: manager.list([COLLECTION_TYPE], options)):
+        # Checked before the deleted flag is trusted: an unverifiable root is unavailable, not gone.
+        require(collection_verifies(collection), "invalid_collection")
         if collection.deleted or collection.collection_type != COLLECTION_TYPE:
             continue
         header = read_replica_header(collection)

@@ -1947,6 +1947,41 @@ describe('useEtebaseStore.refreshCollection', () => {
     expect(itemManagers['col-2'].list).not.toHaveBeenCalled()
   })
 
+  it('drops a collection a refresh finds deleted on the server instead of publishing it', async () => {
+    const liveItem = mockItem('live-item', 'live calendar')
+    const goneItem = mockItem('gone-item', 'deleted calendar')
+    const itemManagers = {
+      'col-1': { list: vi.fn(async () => ({ data: [liveItem], stoken: null, done: true })) },
+      'col-2': { list: vi.fn(async () => ({ data: [], stoken: null, done: true })) },
+    }
+    const account = {
+      getCollectionManager: () => ({
+        fetch: vi.fn(async (uid: string) => ({ uid, isDeleted: uid === 'col-2' })),
+        getItemManager: (collection: { uid: keyof typeof itemManagers }) => itemManagers[collection.uid],
+      }),
+    }
+
+    useEtebaseStore.setState({
+      account: account as any,
+      collections: { calendar: [{ uid: 'col-1' }, { uid: 'col-2' }] as any[], tasks: [], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['gone-item', goneItem]]),
+      itemTypeMap: new Map([['gone-item', 'calendar']]),
+      itemCollectionMap: new Map([['gone-item', 'col-2']]),
+      isInitialized: true,
+      domainLoadState: loadedDomainLoadState(),
+      syncEngine: null,
+    })
+
+    const result = await useEtebaseStore.getState().refreshCollection('calendar')
+    const state = useEtebaseStore.getState()
+
+    expect(result.map((entry) => entry.uid)).toEqual(['live-item'])
+    expect(state.collections.calendar.map((collection: any) => collection.uid)).toEqual(['col-1'])
+    expect(state.resolveCollectionUid('calendar', 'col-2')).toBeNull()
+    expect(state.itemCache.has('gone-item')).toBe(false)
+    expect(itemManagers['col-2'].list).not.toHaveBeenCalled()
+  })
+
   it('preserves and returns existing items when a network refresh fails', async () => {
     const existingItem = mockItem('existing', 'existing calendar')
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})

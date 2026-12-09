@@ -1360,7 +1360,9 @@ class Etebase:
             self._deferred_collection_failures = None
         self.sync_report_stage = "collection_sync"
         services_by_uid = {}
-        for collection in self.list():
+        # A collection that fails its integrity check fails alone and stays pending.
+        unverified = []
+        for collection in self.list(unverified=unverified):
             service = SERVICE_FOR_TYPE.get(getattr(collection, "col_type", None))
             services_by_uid[collection.uid] = service
             try:
@@ -1370,6 +1372,9 @@ class Etebase:
             except Exception as exc:
                 _log_collection_failure("Collection sync", exc)
                 failures.append((exc, "collection_sync", service))
+        for exc in unverified:
+            _log_collection_failure("Collection sync", exc)
+            failures.append((exc, "collection_sync", None))
         if failures:
             logger.warning(
                 "Sync cycle left %d collection operation(s) unsynchronized",
@@ -2524,13 +2529,22 @@ class Etebase:
 
     # --- CRUD operations ---
 
-    def list(self):
+    def list(self, *, unverified=None):
+        """Live collections. One failing its integrity check raises, or with ``unverified``
+        given is left out and its error appended there."""
         with db.atomic_connection():
             col_mgr = self.etebase.get_collection_manager()
             cache_objects = list(
                 self.user.collections.where(~models.CollectionEntity.deleted)
             )
-            collections = [Collection(col_mgr, cache_obj) for cache_obj in cache_objects]
+            collections = []
+            for cache_obj in cache_objects:
+                try:
+                    collections.append(Collection(col_mgr, cache_obj))
+                except CollectionIntegrityError as exc:
+                    if unverified is None:
+                        raise
+                    unverified.append(exc)
         return collections
 
     def get(self, uid):
