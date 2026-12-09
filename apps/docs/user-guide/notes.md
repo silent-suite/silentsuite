@@ -26,14 +26,15 @@ Notes are grouped into notebooks. Each notebook is its own encrypted collection,
 - The sidebar lists your notebooks. To create one, select the **+** button (**Add notebook**) next to the **Notebooks** heading. Select a notebook's name or color square to show or hide it. Its actions menu has **Rename**, **Set as default**, **Change color**, and **Delete notebook**. The default notebook is marked with a star.
 - When the sidebar is collapsed, the folder button next to **New note** opens it. On a phone, that button opens the notebooks sheet.
 - A notebook's name and color sync to your other devices. Which notebooks are hidden, and which one is the default, is kept in this browser only: until you log out if you chose "Keep me signed in on this device" or use a self-hosted server, and otherwise only in the current tab.
+- A note whose title and details this browser cannot decrypt is left out of the list, and the other notes still load, also when another device changes it later. The list does not say that a note was left out; an export does count it. A notebook that holds such a note cannot be deleted from the web app; see [Delete a Notebook](#delete-a-notebook).
 
 ### Delete a Notebook
 
-Deleting a notebook removes it and every note in it from your apps. The server keeps them, encrypted; see [What the Server Sees in Notes](./notes-server-sees.md#deleting). The confirmation says how many notes the notebook holds.
+Deleting a notebook removes it and every note in it from your apps. The server keeps them, encrypted; see [What the Server Sees in Notes](./notes-server-sees.md#deleting). The confirmation says how many notes this browser shows in it.
 
 - You cannot delete your last notebook. Create another one first.
 - Only an admin of a shared notebook can delete it. For other members, **Delete notebook** is turned off; they can leave the notebook instead, with **Leave collection** in **Settings → Sharing**. A self-hosted SilentSuite server enforces this only from v0.5.22-beta. An older server also accepts the delete from members who can write to the notebook, for example from an earlier version of the web app, so on such a server, share a notebook read-only with anyone who should not be able to delete it.
-- The web app does not delete a notebook while a note in it has changes that are not on the server yet, such as a note marked **Not saved**. It also refuses while this browser cannot confirm that it shows everything in the notebook, for example after a change on another device or for a note just moved there. In both cases a message says why, and nothing is deleted.
+- The web app does not delete a notebook while a note in it has changes that are not on the server yet, such as a note marked **Not saved**. It also refuses while this browser cannot confirm that it shows everything in the notebook, for example after a change on another device or for a note just moved there. Nor does it delete a notebook that holds a note this browser cannot read, because a delete cannot be undone and the web app cannot show you that note. In each case a message says why, and nothing is deleted.
 - Deleting a notebook needs a connection.
 
 ## Create a Note
@@ -51,6 +52,8 @@ New notes go to the notebook the list is narrowed to. With **All** selected, the
 Select a note in the list to open it. The list shows the most recently edited notes first, and each row shows when its note was last edited.
 
 The editor highlights Markdown as you type and continues lists and quotes when you press Enter. Tab and Shift+Tab indent and outdent the current line or the selected lines. The undo history survives switching to the preview and back. Press Ctrl+F (Cmd+F on macOS) to find or replace text inside the note.
+
+Ctrl+B and Ctrl+I (Cmd+B and Cmd+I on macOS) put `**` or `*` around the selected text to make it bold or italic. With nothing selected, they insert the pair and place the cursor between them. Press the same key again to take the markup off: from the selected text, from the bold or italic text the cursor is in, or from an empty pair at the cursor. Ctrl+K (Cmd+K on macOS) turns the selected text into a link, `[text](url)`, and selects `url` so you can type the address over it. Square brackets in the text, outside code and images, get a backslash so the link stays intact. If the selected text is a web address starting with `http://` or `https://`, or a `mailto:` link, it becomes the link's address instead, and the cursor goes between the brackets for the link text. With nothing selected, Ctrl+K inserts `[](url)` with the cursor between the brackets. Spaces at either end of the selection, list, task, quote and heading markers at the start of the line, and a heading's closing `#` marks stay outside the markup. In a table, the markup stays inside one cell, so the `|` between cells stays outside. These keys change nothing when the selected text spans more than one line or more than one table cell, on the row of dashes under a table's header or outside a row's outer `|`, on a heading with no text, a heading underline or a code fence line, or where a backslash would escape the markup and make it show as plain characters. Ctrl+Z (Cmd+Z on macOS) undoes. Ctrl+Shift+Z and Ctrl+Y both redo, also with Caps Lock on; on macOS, Cmd+Shift+Z redoes.
 
 Because Tab indents, moving keyboard focus out of the editor takes an extra step: press Escape and then Tab within two seconds, or press Ctrl+M (Shift+Alt+M on macOS) to make Tab move focus until you press it again.
 
@@ -150,6 +153,36 @@ The deletion syncs to your other devices. If the note changed somewhere else aft
 
 In the Android app, open the note, open the menu in the top bar, and choose **Delete note**. See [Notes on Android](./apps/android.md#delete-a-note) for what happens to text that has not synced.
 
+## Linked Contacts
+
+In the web app, you can link a note to one or more contacts. The note then lists those contacts, and each contact's card lists its notes under **Linked notes** (see [Contacts](./contacts.md#linked-notes)).
+
+To link contacts:
+
+1. Open the note.
+2. Select **Link contacts**, below the row with **Preview** and **Delete**.
+3. Check the contacts to link. **Search contacts** narrows the list. The list shows contacts in address books that are not hidden, except those already linked to the note.
+4. Select the button that counts the contacts you checked, such as **Link 2 contacts**.
+
+Linked contacts appear next to **Link contacts**. Select one to open it in Contacts. To remove a link, select the **X** beside the contact. Linking and removing a link change neither the note nor the contact.
+
+- Links are private to your account. They are kept in a separate encrypted collection that the web app never shares, so people you share a notebook or address book with do not see them. You can also link notes and contacts that others shared with you, including read-only ones.
+- Links are in the web app only, while Notes is turned on in this browser. The Android app and the [SilentSuite Bridge](./apps/dav-bridge.md) do not show them.
+- Linking and removing a link need a connection. On the hosted service, they also need an active subscription. While either is missing, **Link contacts** is turned off and the **X** buttons are hidden.
+- A note does not show links to contacts in hidden address books.
+- If links cannot be loaded, the note shows **Could not load links.** with a **Reload links** button.
+- Exports leave links out: the Markdown files and the `.vcf` file do not mention them.
+
+What happens to a note's links:
+
+- **Moving the note in the web app:** the links move with it, right after the move. If the connection drops during the move, they stay with the original note, as they do after a move in the Android app. They also stay if the tab closes, you sign out, or you turn Notes off before this browser has moved them, for example while the connection is down.
+- **Moving the note in the Android app:** the links stay with the original note. Once it is gone, linked contacts show **Unavailable note** in its place, with an **X** to remove that link.
+- **Deleting the note:** its links stay. Linked contacts show **Unavailable note**, with an **X** to remove that link.
+- **Deleting a linked contact:** the note shows **Unavailable contact**, with an **X** to remove that link.
+- **Deleting a notebook or address book, or losing access to a shared one:** links to its notes or contacts are no longer shown.
+
+**Unavailable note** and **Unavailable contact** appear only once the web app has checked with the server that the item is gone from a notebook or address book you can still read.
+
 ## Offline
 
 Edits made while offline to a note that is already open are encrypted locally and sent when you reconnect, unless the note changed somewhere else in the meantime. Then your edit stays in this browser and is not sent (see [When a Note Changes in Two Places](#when-a-note-changes-in-two-places)). A note you delete while offline leaves the list at once, and the delete is sent when you reconnect. If the note has changes still waiting in this browser, the delete does not happen while you are offline, and no message says why. On the hosted service with "Keep me signed in on this device" off (the default), edits and deletes still waiting when you close the tab can be lost: opening SilentSuite in a new tab while you are online and no other tab is signed in to the same account signs you out and deletes them, as it does text that was not saved (see [Text That Was Not Saved](#text-that-was-not-saved)).
@@ -176,7 +209,7 @@ Each file starts with a YAML header (frontmatter) holding the note's `title` and
 - Names longer than 60 bytes (60 unaccented letters, or 20 Chinese or Japanese characters) are cut.
 - Names that would be the same get a number, such as `Ideas (2).md`.
 
-The export lists your notebooks and notes from the server again, so it needs a connection, and decrypts every note in your browser: no note title, text, or notebook name is sent anywhere. A note that cannot be decrypted is left out, and a message says how many were left out. Changes to notes that are still waiting to sync on that device are not included until they sync. The `.zip` itself is not encrypted, so anyone who gets the file can read your notes.
+The export lists your notebooks and notes from the server again, so it needs a connection, and decrypts every note in your browser: no note title, text, or notebook name is sent anywhere. A note that cannot be decrypted is left out, and a message says how many were left out. Changes to notes that are still waiting to sync on that device are not included until they sync. The `.zip` itself is not encrypted, so anyone who gets the file can read your notes. Links to contacts are not exported (see [Linked Contacts](#linked-contacts)).
 
 ## Not Available Yet
 

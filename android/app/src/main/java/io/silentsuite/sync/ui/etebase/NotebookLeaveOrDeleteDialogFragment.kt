@@ -97,7 +97,7 @@ class NotebookLeaveOrDeleteDialogFragment : DialogFragment() {
                 .create()
             Step.DISCARD -> builder
                 .setTitle(when {
-                    !unlisted -> R.string.notes_discard_title
+                    !unlisted -> R.string.notes_discard_changes_title
                     delete -> R.string.notes_notebook_acknowledge_title_delete
                     else -> R.string.notes_notebook_acknowledge_title_leave
                 })
@@ -120,7 +120,7 @@ class NotebookLeaveOrDeleteDialogFragment : DialogFragment() {
                 // The notebook is gone already, and the screen behind holds it as it was: only an answer closes it.
                 isCancelable = false
                 builder
-                    .setTitle(R.string.notes_discard_title)
+                    .setTitle(R.string.notes_discard_changes_title)
                     .setMessage(when (text) {
                         is Text.Counted -> resources.getQuantityString(if (delete) R.plurals.notes_notebook_again_delete
                             else R.plurals.notes_notebook_again_leave, text.count, text.count)

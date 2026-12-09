@@ -8,6 +8,7 @@ import { useContactListStore } from '../use-contact-list-store'
 import { useNotebookStore } from '../use-notebook-store'
 import { AccountBoundaryChangedError, LOGOUT_GENERATION_KEY, bumpAccountEpoch, getAccountEpoch, releaseLogoutGeneration } from '@/app/lib/account-epoch'
 import { bindNoteContactLinkSync } from '@/app/lib/note-contact-links/trigger'
+import { publishAndroidPresentation } from '@/app/lib/android-presentation'
 
 const offlineQueueMock = vi.hoisted(() => ({
   enqueue: vi.fn(async () => {}),
@@ -64,6 +65,12 @@ const dataCacheMock = vi.hoisted(() => ({
   ensureEncryptedEnvelope: vi.fn(async () => true),
   ensureFingerprint: vi.fn(async () => true),
   putItem: vi.fn(async () => {}),
+}))
+
+const androidBuild = vi.hoisted(() => ({ android: false }))
+vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return androidBuild.android },
 }))
 
 // Stub the offline queue so isOfflineError + enqueue don't try to open IndexedDB.
@@ -598,6 +605,27 @@ describe('useEtebaseStore.initialize incremental domain loading', () => {
     expect(calendarStatusAtCalendarCallback).toBe('loaded')
     expect(calendarItemsAtCalendarCallback).toBe(1)
     expect(useEtebaseStore.getState().isInitialized).toBe(true)
+  })
+
+  it('skips a note whose metadata does not decode and still loads the other notes', async () => {
+    await primeSuccessfulRestore()
+    const unreadable = { ...mockItem('note-unreadable', '# Unreadable'), getMeta: vi.fn(() => { throw new Error('Decryption failed') }) }
+    coreMock.listItems.mockImplementation(async (_account: unknown, collection: { uid: string }) => {
+      if (collection.uid === 'note-1') {
+        return { items: [mockItem('note-item-1', '# One'), unreadable, mockItem('note-item-2', '# Two')], stoken: null, done: true }
+      }
+      return { items: [], stoken: null, done: true }
+    })
+    const events: string[] = []
+
+    await useEtebaseStore.getState().initialize({ onDomainLoaded: (event) => { events.push(`${event.type}:${event.status}`) } })
+
+    // Precondition: the load really read this note's metadata.
+    expect(unreadable.getMeta).toHaveBeenCalled()
+    expect(events).toContain('notes:loaded')
+    const state = useEtebaseStore.getState()
+    expect(state.domainLoadState.notes).toBe('loaded')
+    expect([state.itemCache.has('note-item-1'), state.itemCache.has('note-item-2'), state.itemCache.has('note-unreadable')]).toEqual([true, true, false])
   })
 
   it('marks a failed domain without aborting later domains and still starts sync', async () => {
@@ -1926,6 +1954,144 @@ describe('useEtebaseStore.refreshCollection', () => {
     expect(itemManagers['col-2'].list).not.toHaveBeenCalled()
   })
 
+  it('removes a collection a refresh finds deleted on the server as a reconcile would', async () => {
+    const liveItem = mockItem('live-item', 'live calendar')
+    const goneItem = mockItem('gone-item', 'deleted calendar')
+    const itemManagers = {
+      'col-1': { list: vi.fn(async () => ({ data: [liveItem], stoken: null, done: true })) },
+      'col-2': { list: vi.fn(async () => ({ data: [], stoken: null, done: true })) },
+    }
+    const account = {
+      getCollectionManager: () => ({
+        fetch: vi.fn(async (uid: string) => ({ uid, isDeleted: uid === 'col-2' })),
+        getItemManager: (collection: { uid: keyof typeof itemManagers }) => itemManagers[collection.uid],
+      }),
+    }
+    const syncEngine = { trackCollection: vi.fn(), untrackCollection: vi.fn() }
+    const queued = { id: 1, type: 'create', collectionType: 'calendar', collectionUid: 'col-2', content: 'x' }
+    const sealed = { id: 2, type: 'create', collectionType: 'calendar', collectionUid: 'col-2', sealed: {} }
+    const sibling = { id: 3, type: 'create', collectionType: 'calendar', collectionUid: 'col-1', content: 'y' }
+    offlineQueueMock.getAll.mockResolvedValue([queued, sealed, sibling] as never)
+    onTestFinished(() => { offlineQueueMock.getAll.mockReset().mockResolvedValue([]) })
+
+    useEtebaseStore.setState({
+      account: account as any,
+      collections: { calendar: [{ uid: 'col-1' }, { uid: 'col-2' }] as any[], tasks: [], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['gone-item', goneItem]]),
+      itemTypeMap: new Map([['gone-item', 'calendar']]),
+      itemCollectionMap: new Map([['gone-item', 'col-2']]),
+      isInitialized: true,
+      domainLoadState: loadedDomainLoadState(),
+      syncEngine: syncEngine as any,
+    })
+    useCalendarStore.setState({ events: [{ id: 'gone-item', calendarId: 'col-2', title: 'Gone' } as any] })
+
+    const result = await useEtebaseStore.getState().refreshCollection('calendar')
+    const state = useEtebaseStore.getState()
+
+    expect(result.map((entry) => entry.uid)).toEqual(['live-item'])
+    expect(state.collections.calendar.map((collection: any) => collection.uid)).toEqual(['col-1'])
+    expect(state.resolveCollectionUid('calendar', 'col-2')).toBeNull()
+    expect(state.itemCache.has('gone-item')).toBe(false)
+    expect(state.itemCollectionMap.has('gone-item')).toBe(false)
+    expect(useCalendarStore.getState().events).toEqual([])
+    expect(syncEngine.untrackCollection).toHaveBeenCalledWith('col-2')
+    expect(syncEngine.untrackCollection).not.toHaveBeenCalledWith('col-1')
+    expect(offlineQueueMock.remove.mock.calls.map(([id]) => id)).toEqual([1])
+    expect(itemManagers['col-2'].list).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { hidden: true, outcome: 'keeps' },
+    { hidden: false, outcome: 'removes' },
+  ])('$outcome the queued work and cached items of a deleted Android domain (hidden during the fetch: $hidden)', async ({ hidden }) => {
+    androidBuild.android = true
+    publishAndroidPresentation({ calendar: true, tasks: true, contacts: true })
+    onTestFinished(() => {
+      publishAndroidPresentation({ calendar: true, tasks: true, contacts: true })
+      androidBuild.android = false
+      offlineQueueMock.getAll.mockReset().mockResolvedValue([])
+    })
+    let resolveFetch!: (collection: { uid: string; isDeleted: boolean }) => void
+    const account = {
+      getCollectionManager: () => ({
+        fetch: vi.fn(() => new Promise((resolve) => { resolveFetch = resolve })),
+      }),
+    }
+    const syncEngine = { trackCollection: vi.fn(), untrackCollection: vi.fn() }
+    const queued = { id: 1, type: 'create', collectionType: 'calendar', collectionUid: 'col-1', content: 'x' }
+    offlineQueueMock.getAll.mockResolvedValue([queued] as never)
+    const cachedItem = mockItem('cached-item', 'cached calendar')
+    useEtebaseStore.setState({
+      account: account as any,
+      collections: { calendar: [{ uid: 'col-1' }] as any[], tasks: [], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['cached-item', cachedItem]]),
+      itemTypeMap: new Map([['cached-item', 'calendar']]),
+      itemCollectionMap: new Map([['cached-item', 'col-1']]),
+      isInitialized: true,
+      domainLoadState: loadedDomainLoadState(),
+      syncEngine: syncEngine as any,
+    })
+
+    const refresh = useEtebaseStore.getState().refreshCollection('calendar')
+    await vi.waitFor(() => expect(resolveFetch).toBeDefined())
+    if (hidden) publishAndroidPresentation({ calendar: false, tasks: true, contacts: true })
+    resolveFetch({ uid: 'col-1', isDeleted: true })
+    await refresh
+    const state = useEtebaseStore.getState()
+
+    if (hidden) {
+      expect(state.collections.calendar.map((collection: any) => collection.uid)).toEqual(['col-1'])
+      expect(state.itemCache.get('cached-item')).toBe(cachedItem)
+      expect(syncEngine.untrackCollection).not.toHaveBeenCalled()
+      expect(offlineQueueMock.remove).not.toHaveBeenCalled()
+    } else {
+      expect(state.collections.calendar).toEqual([])
+      expect(state.itemCache.has('cached-item')).toBe(false)
+      expect(syncEngine.untrackCollection).toHaveBeenCalledWith('col-1')
+      expect(offlineQueueMock.remove.mock.calls.map(([id]) => id)).toEqual([1])
+    }
+  })
+
+  it('removes a deleted collection even when a later collection in the same refresh fails', async () => {
+    const goneItem = mockItem('gone-item', 'deleted calendar')
+    const siblingItem = mockItem('sibling-item', 'cached sibling')
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const account = {
+      getCollectionManager: () => ({
+        fetch: vi.fn(async (uid: string) => {
+          if (uid === 'col-2') throw new Error('network down')
+          return { uid, isDeleted: true }
+        }),
+      }),
+    }
+    const syncEngine = { trackCollection: vi.fn(), untrackCollection: vi.fn() }
+
+    useEtebaseStore.setState({
+      account: account as any,
+      collections: { calendar: [{ uid: 'col-1' }, { uid: 'col-2' }] as any[], tasks: [], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['gone-item', goneItem], ['sibling-item', siblingItem]]),
+      itemTypeMap: new Map([['gone-item', 'calendar'], ['sibling-item', 'calendar']]),
+      itemCollectionMap: new Map([['gone-item', 'col-1'], ['sibling-item', 'col-2']]),
+      isInitialized: true,
+      domainLoadState: loadedDomainLoadState(),
+      syncEngine: syncEngine as any,
+    })
+
+    const result = await useEtebaseStore.getState().refreshCollection('calendar')
+    const state = useEtebaseStore.getState()
+
+    expect(result).toEqual([{ uid: 'sibling-item', content: 'cached sibling', collectionUid: 'col-2', revision: null }])
+    expect(state.collections.calendar.map((collection: any) => collection.uid)).toEqual(['col-2'])
+    expect(state.resolveCollectionUid('calendar', 'col-1')).toBeNull()
+    expect(state.itemCache.has('gone-item')).toBe(false)
+    expect(state.itemCache.get('sibling-item')).toBe(siblingItem)
+    expect(state.domainLoadState.calendar).toBe('failed')
+    expect(syncEngine.untrackCollection).toHaveBeenCalledWith('col-1')
+    expect(syncEngine.untrackCollection).not.toHaveBeenCalledWith('col-2')
+    errorSpy.mockRestore()
+  })
+
   it('preserves and returns existing items when a network refresh fails', async () => {
     const existingItem = mockItem('existing', 'existing calendar')
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -1955,6 +2121,39 @@ describe('useEtebaseStore.refreshCollection', () => {
     expect(state.itemCache.get('existing')).toBe(existingItem)
     expect(state.itemCollectionMap.get('existing')).toBe('col-1')
     expect(state.domainLoadState.calendar).toBe('failed')
+    errorSpy.mockRestore()
+  })
+
+  it('still fails a calendar refresh on an item whose metadata does not decode, rather than skipping it', async () => {
+    const existingItem = mockItem('existing', 'existing calendar')
+    const unreadable = { ...mockItem('unreadable', 'unreadable calendar'), getMeta: vi.fn(() => { throw new Error('Decryption failed') }) }
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const account = {
+      getCollectionManager: () => ({
+        fetch: vi.fn(async () => ({ uid: 'col-1' })),
+        getItemManager: () => ({ list: vi.fn(async () => ({ data: [unreadable], stoken: null, done: true })) }),
+      }),
+    }
+    useEtebaseStore.setState({
+      account: account as any,
+      collections: { calendar: [{ uid: 'col-1' }] as any[], tasks: [], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['existing', existingItem]]),
+      itemTypeMap: new Map([['existing', 'calendar']]),
+      itemCollectionMap: new Map([['existing', 'col-1']]),
+      isInitialized: true,
+      domainLoadState: loadedDomainLoadState(),
+      syncEngine: null,
+    })
+    const report = { unreadable: 0 }
+
+    await useEtebaseStore.getState().refreshCollection('calendar', undefined, report)
+
+    // Precondition: the refresh really read that item's metadata.
+    expect(unreadable.getMeta).toHaveBeenCalled()
+    // Its callers read a skipped item as absent, so the refresh fails as before.
+    expect(useEtebaseStore.getState().domainLoadState.calendar).toBe('failed')
+    expect(report.unreadable).toBe(0)
+    expect(useEtebaseStore.getState().itemCache.get('existing')).toBe(existingItem)
     errorSpy.mockRestore()
   })
 

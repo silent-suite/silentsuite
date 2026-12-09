@@ -46,6 +46,9 @@ class SdkCollection:
         self.access_level = 0
         self.item = SdkItem(uid + "-root", {}, b"")
 
+    def verify(self):
+        return True
+
     @property
     def content(self):
         return self.item.content

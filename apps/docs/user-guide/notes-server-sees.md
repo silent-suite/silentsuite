@@ -2,7 +2,7 @@
 
 Note titles, note text and notebook names are encrypted on your device, and the server has no key to read them. It still sees some facts about your notes, listed here.
 
-"The server" is the sync server your account uses: the hosted one, or your own if you self-host. Calendars, task lists, address books and notebooks are all collections. The web app also keeps collections for settings and labels.
+"The server" is the sync server your account uses: the hosted one, or your own if you self-host. Calendars, task lists, address books and notebooks are all collections. The web app also keeps collections for settings and labels. Once you link a note to a contact, it keeps one for those links too.
 
 [How Encryption Works](./encryption-explained.md#what-the-server-can-see) summarizes what the server knows about all your data. This page gives the details for Notes.
 
@@ -24,6 +24,8 @@ Note titles, note text and notebook names are encrypted on your device, and the 
 | Which notes and notebooks are deleted | Yes | The deleted mark is not encrypted. Deleting a note adds a deleted version and keeps the earlier ones. See [Deleting](#deleting). |
 | Members and invitations | Yes | Usernames, access levels, pending invitations (who invited whom), and who was removed or left. |
 | When you use Notes | Partly | See [Timing and logs](#timing-and-logs). |
+| Which notes are linked to which contacts | Partly | Each link is encrypted content in a separate collection that only your account can read, but moving a note and checking for deleted items can tie links to a note or contact. See [Links to contacts](#links-to-contacts). |
+| How many links you have made, and when each changed | Yes | Each link is an item of its own, and removing a link keeps its item. See [Links to contacts](#links-to-contacts). |
 | Your searches | No | The web app searches notes it has already decrypted in your browser. |
 | Your exported files | No | The file is made in your browser. The export first lists your notebooks and notes from the server again, so the server sees those requests. |
 
@@ -59,6 +61,17 @@ These sizes come from the Etebase library the web app uses. The Android app uses
 - The server knows who created each notebook, its members and their access levels (read-only, read-write or admin), who was removed from it or left it, and, while an invitation is pending, its sender, recipient, notebook and access level. The database drops an invitation once it is accepted, declined or withdrawn, and accepting one also drops the record that the person had been removed or left. The request log can still keep the requests that sent and answered an invitation (see [Timing and logs](#timing-and-logs)). Members' copies of the notebook key, and the key inside an invitation, are encrypted. See [what happens when you remove a member](./collections.md#removing-a-member).
 - When you invite someone, the server sees the username or email address you looked up. When you accept, it stores your account's type value for that notebook, so it learns that your value and the sender's mean the same type.
 
+## Links to contacts
+
+The web app keeps the links between notes and contacts ([Linked Contacts](./notes.md#linked-contacts)) in a collection of its own for your account. It is created the first time you link a note to a contact. If two browser tabs make their first link at the same moment, each can create one, and the web app then reads both.
+
+- Its type is an opaque value of its own, which your notebooks, address books and other collections do not have. The web app refuses to share it, so you are its only member. Its encrypted metadata is empty, so it has no name.
+- Each link is one item. Its encrypted content holds the IDs of the note and the contact, their notebook and address book IDs, and whether the link is active. Its metadata is empty. The item itself does not show the server which note or contact a link connects. Linking a note and a contact for the first time creates a new item, so the server can tell that a link was added. A later change to that item can remove the link or restore it, and the server cannot tell which. For a link to a deleted note or contact, it can (see [Timing and logs](#timing-and-logs)).
+- Every link item has the same stored size: its content is padded to 1 KiB.
+- Removing a link writes a new version of its item, marked inactive, instead of deleting it, and earlier versions are kept. The server therefore sees how many note and contact pairs you have ever linked, and when each item changed. Right after you move a note in the web app, the app marks each of its links inactive and adds a new item for the note's new ID. Each new item goes in the same request as the link it replaces, with up to 100 links per request. From the timing, the server can match those items to the moved note and count its links.
+- Deleting a note or a contact does not change the links collection.
+- See [Timing and logs](#timing-and-logs) for when the web app reads the collection.
+
 ## Timing and logs
 
 The database stores no dates or times for collections, notes, versions, members or invitations. The server still learns when things happen:
@@ -66,6 +79,8 @@ The database stores no dates or times for collections, notes, versions, members 
 - By default, note text is stored as files in folders named by the notebook owner's account number (the internal number the server gives each account) and notebook ID, with the piece ID in the path, and file systems record when each file was written.
 - Each sign-in session stores when it was created, and its expiry moves forward when it is used (at most once a minute), which shows roughly when each device was last active.
 - The open web app checks every collection for changes about every 30 seconds, notebooks included, even while Notes is turned off, so these checks do not show when you use Notes.
+- With Notes turned on in a browser, the web app also reads the links collection after each of those checks, so the server can tell when a browser with Notes turned on is open. Before you link anything, it asks for collections of the links type and gets none. Once the collection exists, the request paths contain its ID.
+- While a link points to a note or contact that was deleted, each of those reads also fetches that note or contact by its ID to confirm it is gone, until you remove the link. Those paths contain the deleted item's ID and its notebook or address book ID, so the server can tell that this deleted item is linked to something.
 - On Android, Notes syncs start when you open the Notes screen, after you save a note, after each calendar, contact or task sync, and when you start one yourself. The automatic ones follow the Notes network settings.
 - The server image logs each request: client address, method, path with query string, and status. The line has no time of its own, but Docker's default log driver stores the time each line was written. Paths contain notebook and note IDs, and query strings contain sync positions, markers of how far your device has synced. Text pieces travel in request bodies, which this log does not record.
 - Sharing puts usernames in the log: the invite lookup has the username or email address in its query string, and changing a member's access or removing a member puts their username in the path.
