@@ -767,46 +767,98 @@ export async function ensureFingerprint(accountFingerprint: string, accountEpoch
 
 // ── Collection key pins ──
 
+type PinAdmit = Parameters<CollectionKeyPinStore['update']>[1]
+
 /**
- * Core's collection key pin store. Reads and writes happen in one transaction,
- * so two listings racing (in this tab or another) cannot both pin the same key
- * under different collections. A pin is written only while the cache meta
- * belongs to the account that produced it, and is never replaced.
+ * Pins in IndexedDB. Reads and writes happen in one transaction, so two
+ * listings racing (in this tab or another) cannot both pin the same key under
+ * different collections. A pin is written only while the cache meta belongs
+ * to the account that produced it, and is never replaced.
+ */
+async function updateStoredPins(accountFingerprint: string, admit: PinAdmit): Promise<void> {
+  const db = await openDB()
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_COLLECTIONS, STORE_META], 'readwrite')
+    let failure: unknown
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(failure ?? tx.error)
+    tx.onabort = () => reject(failure ?? tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
+    const pinStore = tx.objectStore(STORE_COLLECTIONS)
+    const metaReq = tx.objectStore(STORE_META).get(META_KEY)
+    const pinsReq = pinStore.getAll()
+    pinsReq.onsuccess = () => {
+      try {
+        if ((metaReq.result as CacheMeta | undefined)?.accountFingerprint !== accountFingerprint) {
+          throw new Error('Local cache does not belong to this account')
+        }
+        const pins = new Map<string, string>()
+        for (const row of pinsReq.result as Partial<StoredCollectionKeyPin>[]) {
+          if (row.account === accountFingerprint && typeof row.fingerprint === 'string' && row.collectionUid !== undefined) {
+            pins.set(row.collectionUid, row.fingerprint)
+          }
+        }
+        for (const [collectionUid, fingerprint] of admit(pins)) {
+          if (pins.has(collectionUid)) continue
+          const pin: StoredCollectionKeyPin = { collectionUid, account: accountFingerprint, fingerprint }
+          pinStore.put(pin)
+        }
+      } catch (error) {
+        failure = error
+        tx.abort()
+      }
+    }
+  })
+}
+
+/** This page's copy of every pin it has seen, per account. Pins are only ever added. */
+let pagePins = new Map<string, Map<string, string>>()
+let pagePinsOnly = false
+
+function remember(accountFingerprint: string, pins: ReadonlyMap<string, string>): Map<string, string> {
+  const own = pagePins.get(accountFingerprint) ?? new Map<string, string>()
+  for (const [collectionUid, fingerprint] of pins) if (!own.has(collectionUid)) own.set(collectionUid, fingerprint)
+  pagePins.set(accountFingerprint, own)
+  return own
+}
+
+/**
+ * Core's collection key pin store.
+ *
+ * Pins persist in IndexedDB when it works. If IndexedDB cannot be used (no
+ * IndexedDB, a failed open or transaction, or a cache the fingerprint check
+ * did not claim for this account), pins are kept in memory for the rest of the
+ * page instead, so collections still load as they did before pins existed.
+ * That still refuses two collections sharing a key and a key changing within
+ * this page; only the memory of keys seen on earlier visits is lost. A refusal
+ * from `admit` itself always propagates and never switches to memory.
  */
 export const collectionKeyPinStore: CollectionKeyPinStore = {
   async update(accountFingerprint, admit) {
-    const db = await openDB()
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_COLLECTIONS, STORE_META], 'readwrite')
-      let failure: unknown
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(failure ?? tx.error)
-      tx.onabort = () => reject(failure ?? tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
-      const pinStore = tx.objectStore(STORE_COLLECTIONS)
-      const metaReq = tx.objectStore(STORE_META).get(META_KEY)
-      const pinsReq = pinStore.getAll()
-      pinsReq.onsuccess = () => {
-        try {
-          if ((metaReq.result as CacheMeta | undefined)?.accountFingerprint !== accountFingerprint) {
-            throw new Error('Local cache does not belong to this account')
+    let refused = false
+    if (!pagePinsOnly) {
+      try {
+        await updateStoredPins(accountFingerprint, (pins) => {
+          let added: ReadonlyMap<string, string>
+          try {
+            added = admit(pins)
+          } catch (error) {
+            refused = true
+            throw error
           }
-          const pins = new Map<string, string>()
-          for (const row of pinsReq.result as Partial<StoredCollectionKeyPin>[]) {
-            if (row.account === accountFingerprint && typeof row.fingerprint === 'string' && row.collectionUid !== undefined) {
-              pins.set(row.collectionUid, row.fingerprint)
-            }
-          }
-          for (const [collectionUid, fingerprint] of admit(pins)) {
-            if (pins.has(collectionUid)) continue
-            const pin: StoredCollectionKeyPin = { collectionUid, account: accountFingerprint, fingerprint }
-            pinStore.put(pin)
-          }
-        } catch (error) {
-          failure = error
-          tx.abort()
-        }
+          // Mirrored before commit: a later failure falls back to a superset of what was stored.
+          remember(accountFingerprint, pins)
+          remember(accountFingerprint, added)
+          return added
+        })
+        return
+      } catch (error) {
+        if (refused) throw error
+        pagePinsOnly = true
+        logger.warn('[data-cache] Collection key pins cannot be stored on this device; keeping them for this page only')
       }
-    })
+    }
+    const own = remember(accountFingerprint, new Map())
+    remember(accountFingerprint, admit(new Map(own)))
   },
 }
 
@@ -826,6 +878,8 @@ export async function _resetForTests(): Promise<void> {
   encryptedCacheAvailableForTests = null
   envelopeKey = null
   envelopeReady = false
+  pagePins = new Map()
+  pagePinsOnly = false
 }
 
 /** Test-only hook that simulates encrypted cache availability. */
