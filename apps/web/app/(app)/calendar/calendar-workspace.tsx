@@ -5,7 +5,7 @@ import { useLocale, useTranslations } from 'next-intl'
 import { useShallow } from 'zustand/react/shallow'
 import { ChevronLeft, ChevronRight, Plus, Folder, PanelRightOpen, Search as SearchIcon } from 'lucide-react'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { formatDate, startOfWeek, getWeekNumber } from '@/app/lib/date'
+import { formatDate, formatLocale, startOfWeek, getWeekNumber } from '@/app/lib/date'
 import { useCalendarStore } from '@/app/stores/use-calendar-store'
 import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useShownCalendars, useShownEventsOf } from '@/app/lib/birthday-calendar/shown'
@@ -26,10 +26,10 @@ import { logCalendarPaintTiming } from '@/app/lib/sync-timing'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import { usePlanningDisposition, usePlanningDuration, usePlanningEnabled } from '@/app/hooks/use-planning-enabled'
 import { showErrorToast, showSuccessToast } from '@/app/stores/use-toast-store'
-import { PlanningPanel } from './components/PlanningPanel'
+import { PlanningPanel, type PlanNote } from './components/PlanningPanel'
 import { RightSidebarPortal } from '@/app/components/right-sidebar'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
-import { planTask, planTaskMessage, plannableCalendars, TASK_DRAG_TYPE } from './lib/plan-task'
+import { planTask, planTaskMessage, plannableCalendars, resultHidesTask, TASK_DRAG_TYPE } from './lib/plan-task'
 import { floatingToDisplay } from './lib/calendar-grid-events'
 import { toSearchResults } from './lib/search-results'
 
@@ -205,12 +205,22 @@ function CalendarPageBody() {
   const [planCalendarId, setPlanCalendarId] = useState<string | undefined>(undefined)
   const [armedTaskId, setArmedTaskId] = useState<string | null>(null)
   const [pendingTaskIds, setPendingTaskIds] = useState<ReadonlySet<string>>(new Set())
+  // The last placement's outcome, shown in the sidebar until the next planning action.
+  const [planNote, setPlanNote] = useState<PlanNote | null>(null)
   const showPlanning = planningEnabled && planningOpen && canWrite
+  // A placement's result goes to the sidebar only while the sidebar is shown and nothing newer
+  // happened there; otherwise (another placement, a new Place, closing it, leaving Calendar) it is a toast.
+  const showPlanningRef = useRef(showPlanning)
+  const planActionRef = useRef(0)
+  useEffect(() => { showPlanningRef.current = showPlanning }, [showPlanning])
+  useEffect(() => () => { showPlanningRef.current = false }, [])
   // Tasks land in a time slot, so placing works only in the week view; the sidebar stays open in month view.
   const canPlace = showPlanning && currentView === 'week'
   const setPlanningOpen = useCallback((open: boolean) => {
     setPlanningOpenState(open)
     setArmedTaskId(null)
+    setPlanNote(null)
+    planActionRef.current += 1
     try { localStorage.setItem(PLANNING_SIDEBAR_KEY, open ? '1' : '0') } catch { /* this browser only; not saving is harmless */ }
   }, [])
   const effectivePlanCalendarId = useMemo(() => {
@@ -223,15 +233,18 @@ function CalendarPageBody() {
   const placeTask = useCallback(async (taskId: string, start: Date) => {
     if (!effectivePlanCalendarId) return
     setArmedTaskId(null)
+    setPlanNote(null)
+    const action = ++planActionRef.current
     setPendingTaskIds((ids) => new Set(ids).add(taskId))
     const epoch = getAccountEpoch()
     try {
       const result = await planTask(taskId, start, effectivePlanCalendarId, planningDisposition, planningDuration)
-      // Results name the task: never show them after a sign-out or account switch.
+      // Results describe this account's data: never show them after a sign-out or account switch.
       if (!isCurrentAccountEpoch(epoch)) return
-      const message = planTaskMessage(result, planningText)
-      if (result.kind === 'done') showSuccessToast(message)
-      else showErrorToast(message)
+      const message = planTaskMessage(result, planningText, formatLocale(locale))
+      if (result.kind === 'error') showErrorToast(message)
+      else if (showPlanningRef.current && planActionRef.current === action) setPlanNote({ taskId, message, hidesTask: resultHidesTask(result) })
+      else showSuccessToast(`${result.title || planningText('untitled')}: ${message}`)
     } finally {
       setPendingTaskIds((ids) => {
         const next = new Set(ids)
@@ -239,7 +252,14 @@ function CalendarPageBody() {
         return next
       })
     }
-  }, [effectivePlanCalendarId, planningDisposition, planningDuration, planningText])
+  }, [effectivePlanCalendarId, planningDisposition, planningDuration, planningText, locale])
+  const armTask = useCallback((taskId: string | null) => {
+    if (taskId) {
+      setPlanNote(null)
+      planActionRef.current += 1
+    }
+    setArmedTaskId(taskId)
+  }, [])
 
   const handleTaskDrop = useCallback((start: Date, dataTransfer: DataTransfer) => {
     const taskId = dataTransfer.getData(TASK_DRAG_TYPE)
@@ -622,8 +642,10 @@ function CalendarPageBody() {
                     calendarId={effectivePlanCalendarId}
                     onCalendarChange={setPlanCalendarId}
                     armedTaskId={armedTaskId}
-                    onArm={setArmedTaskId}
+                    onArm={armTask}
                     pendingTaskIds={pendingTaskIds}
+                    note={planNote}
+                    onNoteDone={() => setPlanNote(null)}
                     canPlace={canPlace}
                     onClose={() => setPlanningOpen(false)}
                   />

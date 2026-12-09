@@ -52,42 +52,97 @@ export function plannableCalendars() {
 
 /**
  * The outcome as CalendarViewsPlanning message codes, translated where it is shown
- * (see planTaskMessage). `title` is the task title for messages that name it.
+ * (see planTaskMessage). `title` is the task title, for messages and toasts that name it.
  */
 export type PlanTaskResult =
-  | { kind: 'done'; code: 'addedOffline' | 'addedTaskEdited'; title: string }
-  | { kind: 'done'; code: 'added'; title: string; disposition: PlanningDisposition; taskChangeQueued: boolean }
+  | { kind: 'done'; code: 'addedOffline' | 'addedTaskEdited'; title: string; slot: PlacedSlot }
+  /** `due` is the task's deadline at the time of the change, for the "still open" note. */
+  | { kind: 'done'; code: 'added'; title: string; slot: PlacedSlot; disposition: PlanningDisposition; due: Date | null; taskChangeQueued: boolean }
   | { kind: 'error'; code: 'addedTaskNotUpdated'; title: string }
   | { kind: 'error'; code: PlanBlockReason }
   | { kind: 'error'; code: 'inFlight' | 'missing' | 'readOnlyAccount' | 'noCalendar' | 'maybeNotSaved' | 'notAdded' | 'accountChanged' }
 
+/** Where the event went, in the zone and clock format it was created with. */
+export interface PlacedSlot {
+  start: Date
+  end: Date
+  timeFormat: string
+  timeZone: string
+  /** The calendar's name; empty when it has none. */
+  calendar: string
+}
+
+/** True when the task got the Scheduled label, so the default Planning filter now hides it. */
+export function resultHidesTask(result: PlanTaskResult): boolean {
+  return result.code === 'added' && result.disposition === 'label'
+}
+
 type PlanningTranslator = (key: string, values?: Record<string, string>) => string
 
-const DISPOSITION_DONE = {
-  label: 'results.labelled',
-  complete: 'results.completed',
-  delete: 'results.deleted',
-} as const satisfies Record<PlanningDisposition, string>
-
-/** Renders a planTask result with the CalendarViewsPlanning translator. */
-export function planTaskMessage(result: PlanTaskResult, t: PlanningTranslator): string {
+/**
+ * Renders a planTask result with the CalendarViewsPlanning translator. `locale` formats the
+ * placed slot and deadline (see formatLocale); undefined uses the browser's own format.
+ */
+export function planTaskMessage(result: PlanTaskResult, t: PlanningTranslator, locale?: string, now: Date = new Date()): string {
   switch (result.code) {
     case 'notOpen':
     case 'recurring':
     case 'readOnlyList':
       return t(`blocked.${result.code}`)
-    case 'added': {
-      const disposition = t(DISPOSITION_DONE[result.disposition], { label: SCHEDULED_LABEL })
-      const queued = result.taskChangeQueued ? ` ${t('results.taskChangeQueued')}` : ''
-      return `${t('results.added', { title: result.title })} ${disposition}${queued}`
-    }
+    case 'added':
     case 'addedOffline':
-    case 'addedTaskEdited':
+    case 'addedTaskEdited': {
+      const { start, end, timeFormat, timeZone, calendar } = result.slot
+      const slot = formatPlacedSlot(start, end, timeFormat, timeZone, locale)
+      const added = calendar ? t('results.added', { slot, calendar }) : t('results.addedNoCalendarName', { slot })
+      if (result.code !== 'added') return `${added} ${t(`results.${result.code}`)}`
+      const queued = result.taskChangeQueued ? ` ${t('results.taskChangeQueued')}` : ''
+      return `${added} ${dispositionDone(result.disposition, result.due, t, locale, now)}${queued}`
+    }
     case 'addedTaskNotUpdated':
-      return t(`results.${result.code}`, { title: result.title })
+      return t('results.addedTaskNotUpdated', { title: result.title })
     default:
       return t(`results.${result.code}`)
   }
+}
+
+function dispositionDone(disposition: PlanningDisposition, due: Date | null, t: PlanningTranslator, locale: string | undefined, now: Date): string {
+  if (disposition === 'complete') return t('results.completed')
+  if (disposition === 'delete') return t('results.deleted')
+  if (!due) return t('results.stillOpen')
+  const { when, date } = planDue(due, locale, now)
+  return t(`results.stillOpenDue.${when}`, { date })
+}
+
+const WEEKDAY: Intl.DateTimeFormatOptions = { weekday: 'short' }
+
+function localDayDiff(date: Date, now: Date): number {
+  const day = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  return Math.round((day.getTime() - today.getTime()) / 86_400_000)
+}
+
+/**
+ * Which Planning deadline wording to use (a CalendarViewsPlanning `due` or `results.stillOpenDue`
+ * key) and, for `on`, the date: the weekday within the coming week ("Fri"), else "Dec 12".
+ */
+export function planDue(due: Date, locale?: string, now: Date = new Date()): { when: 'today' | 'tomorrow' | 'yesterday' | 'on'; date: string } {
+  const diff = localDayDiff(due, now)
+  if (diff === 0) return { when: 'today', date: '' }
+  if (diff === 1) return { when: 'tomorrow', date: '' }
+  if (diff === -1) return { when: 'yesterday', date: '' }
+  if (diff > 1 && diff < 7) return { when: 'on', date: due.toLocaleDateString(locale, WEEKDAY) }
+  return { when: 'on', date: due.toLocaleDateString(locale, { month: 'short', day: 'numeric' }) }
+}
+
+export function isOverdue(due: Date, now: Date = new Date()): boolean {
+  return localDayDiff(due, now) < 0
+}
+
+/** "Wed 10:00–10:30" in the zone and clock format the event was created with. */
+export function formatPlacedSlot(start: Date, end: Date, timeFormat: string, timeZone: string, locale?: string): string {
+  const time = (date: Date) => date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', hour12: timeFormat !== '24h', timeZone })
+  return `${start.toLocaleDateString(locale, { ...WEEKDAY, timeZone })} ${time(start)}–${time(end)}`
 }
 
 const inFlight = new Set<string>()
@@ -134,6 +189,12 @@ export async function planTask(
   const epoch = getAccountEpoch()
   try {
     const description = [task.description?.trim(), task.url?.trim()].filter(Boolean).join('\n\n')
+    const end = new Date(start.getTime() + minutes * 60_000)
+    const timezone = resolveUserTimezone(usePreferencesStore.getState().defaultTimezone)
+    const slot: PlacedSlot = {
+      start, end, timeFormat: usePreferencesStore.getState().timeFormat, timeZone: timezone,
+      calendar: plannableCalendars().find((c) => c.id === calendarId)?.name ?? '',
+    }
     let created
     try {
       created = await useCalendarStore.getState().createEvent({
@@ -142,8 +203,8 @@ export async function planTask(
         location: task.location?.trim() || undefined,
         categories: (task.categories ?? []).filter((c) => c.toLowerCase() !== SCHEDULED_LABEL.toLowerCase()),
         startDate: start,
-        endDate: new Date(start.getTime() + minutes * 60_000),
-        timezone: resolveUserTimezone(usePreferencesStore.getState().defaultTimezone),
+        endDate: end,
+        timezone,
         calendarId,
       })
     } catch (err) {
@@ -156,7 +217,7 @@ export async function planTask(
     // An acknowledged create carries the server item id; a create held in the offline queue keeps
     // its temporary id, which is also its UID. Only an acknowledged event may change the task.
     if (created.id === created.uid) {
-      return { kind: 'done', code: 'addedOffline', title: task.title }
+      return { kind: 'done', code: 'addedOffline', title: task.title, slot }
     }
     if (!isCurrentAccountEpoch(epoch)) return { kind: 'error', code: 'accountChanged' }
     // Re-check: the task or its list may have changed while the event was saving.
@@ -165,7 +226,7 @@ export async function planTask(
     // Labelling and completing act on the current task, so newer labels survive. Deleting would
     // lose anything edited since the event was copied, so it needs the task exactly as copied.
     if (!current || planBlockReason(current) || !useAuthStore.getState().canWrite() || (disposition === 'delete' && !unchanged)) {
-      return { kind: 'done', code: 'addedTaskEdited', title: task.title }
+      return { kind: 'done', code: 'addedTaskEdited', title: task.title, slot }
     }
     let outcome: TaskSyncOutcome
     try {
@@ -176,7 +237,7 @@ export async function planTask(
     if (outcome === false) {
       return { kind: 'error', code: 'addedTaskNotUpdated', title: task.title }
     }
-    return { kind: 'done', code: 'added', title: task.title, disposition, taskChangeQueued: outcome === 'queued' }
+    return { kind: 'done', code: 'added', title: task.title, slot, disposition, due: current.due_date ? new Date(current.due_date) : null, taskChangeQueued: outcome === 'queued' }
   } finally {
     inFlight.delete(taskId)
   }

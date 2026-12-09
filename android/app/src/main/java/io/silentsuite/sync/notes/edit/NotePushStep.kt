@@ -493,8 +493,7 @@ internal class NotePushStep(
             settled += uid
             return
         }
-        val decision = NotePushPolicy.decide(latest, store.landed(uid)?.revision,
-            NotePushPolicy.ServerCopy(server.revision, server.deleted))
+        val decision = NotePushPolicy.decide(latest, NotePushPolicy.ServerCopy(server.revision, server.deleted))
         when (decision) {
             // A pending delete whose note is deleted on the server is done as well: the deleted copy goes into the
             // cache, and the entry is dropped.

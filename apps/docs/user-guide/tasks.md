@@ -61,7 +61,7 @@ With the default settings:
 ### Good to Know
 
 - The event is a separate item. It copies the task's title, notes, link, location and labels. Changing or deleting the event later doesn't change the task, and the other way round.
-- The sidebar hides tasks labelled "Scheduled". Tick **Show tasks labelled "Scheduled"** to see them.
+- The sidebar hides tasks labelled "Scheduled". After you place a task, a note at the top of the sidebar says where it went. Select **Show scheduled tasks** in that note, or tick **Show tasks labelled "Scheduled"**, to see them.
 - Only open tasks can be planned. Repeating tasks and tasks in read-only lists can't be planned yet.
 - The task is changed only after the server has saved the event. If you are offline, the event is saved for later and the task is left as it is.
 

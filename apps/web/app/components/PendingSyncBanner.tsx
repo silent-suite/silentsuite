@@ -17,7 +17,7 @@ import {
   type OfflineQueueAccountGuard,
   type QueueEntry,
 } from '@/app/lib/offline-queue'
-import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { isNotebookKnownDeleted, useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { heldNoteRecordDiscarded, useNoteStore } from '@/app/stores/use-note-store'
 import { useContactStore } from '@/app/stores/use-contact-store'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
@@ -45,6 +45,7 @@ interface QueueNotice {
   rev: number | undefined
   itemUid?: string
   collectionType: QueueEntry['collectionType']
+  collectionUid?: string
   held?: HeldReason
   legacy: boolean
 }
@@ -59,6 +60,8 @@ export function PendingSyncBanner() {
   const account = useEtebaseStore((s) => s.account)
   const accountFingerprint = useEtebaseStore((s) => s.accountFingerprint)
   const notes = useNoteStore((s) => s.notes)
+  const notebooks = useEtebaseStore((s) => s.collections.notes)
+  const notesLoaded = useEtebaseStore((s) => s.domainLoadState.notes === 'loaded')
   const contacts = useContactStore((s) => s.contacts)
   const notesVisible = useAndroidNotesVisible()
 
@@ -86,6 +89,7 @@ export function PendingSyncBanner() {
             rev: entry.rev,
             itemUid: entry.itemUid,
             collectionType: entry.collectionType,
+            collectionUid: entry.collectionUid,
             held: entry.sealed ? entry.held : undefined,
             legacy: isLegacyEntry(entry),
           })))
@@ -199,6 +203,12 @@ export function PendingSyncBanner() {
     }
   }
 
+  const heldText = (notice: QueueNotice): string => {
+    const notebookGone = notice.collectionType === 'notes' && notice.collectionUid !== undefined
+      && (isNotebookKnownDeleted(notice.collectionUid) || (notesLoaded && !notebooks.some((notebook) => notebook.uid === notice.collectionUid)))
+    return notice.held === 'retry-exhausted' && notebookGone ? HELD_TEXT['target-missing'] : HELD_TEXT[notice.held!]
+  }
+
   return (
     <div className="mx-3 mt-2 space-y-2 md:mx-4">
       {/* Main pending/failed banner */}
@@ -242,6 +252,8 @@ export function PendingSyncBanner() {
       )}
 
       {/* Held and legacy records (#744 §12): each action is bound to its record and the rendered account. */}
+      {/* Note text kept because its notebook was deleted elsewhere or left this account (a refused save is
+          kept as 'retry-exhausted') says that, the present fact, rather than that the server did not confirm it. */}
       {renderGuard && notices.map((notice) => {
         const title = titleOf(notice)
         return (
@@ -254,7 +266,7 @@ export function PendingSyncBanner() {
               {/* translate="no": a browser's page translation would send the note title to its service. */}
               {title && <span className="font-medium" translate="no">{title}</span>}
               {title && <span className="mx-1">&middot;</span>}
-              <span>{notice.legacy ? t('legacyPaused') : t(HELD_TEXT[notice.held!])}</span>
+              <span>{notice.legacy ? t('legacyPaused') : t(heldText(notice))}</span>
             </span>
             <div className="flex items-center gap-1">
               {notice.legacy ? (
