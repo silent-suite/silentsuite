@@ -13,6 +13,8 @@ const syncState = {
 const etebaseState = {
   account: {},
   accountFingerprint: 'account-fingerprint',
+  collections: { notes: [] },
+  domainLoadState: { notes: 'loaded' },
 }
 
 vi.mock('@/app/stores/use-sync-store', () => ({
