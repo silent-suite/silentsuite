@@ -1,4 +1,14 @@
 {
+  "ReleaseNotes": {
+    "title": "Novità della versione {version}",
+    "description": "Novità della versione web.",
+    "experimental": "Da provare (funzioni sperimentali, disattivate per impostazione predefinita)",
+    "turnOn": "Attiva →",
+    "fullNotes": "Note di rilascio complete",
+    "close": "Chiudi",
+    "ok": "OK",
+    "syncFailed": "Impossibile sincronizzare la chiusura. Potresti rivedere queste novità su un altro dispositivo."
+  },
   "DesktopLogin": {
     "unfinished": "La configurazione del tuo account non è terminata",
     "billingUnavailable": "Non è possibile verificare l'abbonamento in questo momento",

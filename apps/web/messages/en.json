@@ -1,4 +1,14 @@
 {
+  "ReleaseNotes": {
+    "title": "What's new in {version}",
+    "description": "Changes in this web release.",
+    "experimental": "Try it out (Experimental, off by default)",
+    "turnOn": "Turn on →",
+    "fullNotes": "Full release notes",
+    "close": "Close",
+    "ok": "OK",
+    "syncFailed": "Could not sync your dismissal. You may see these notes on another device."
+  },
   "DesktopLogin": {
     "unfinished": "Your account isn't finished",
     "billingUnavailable": "Can't check your subscription right now",
