@@ -2574,6 +2574,42 @@ async function removeItemsFromDomainStore(type: CollectionTypeKey, collectionUid
   return removed
 }
 
+/**
+ * Removes a collection a fresh read found deleted on the server, with the same steps a
+ * reconcile takes for a collection no longer listed: untrack it, drop it and its cached items,
+ * clear its eligible queued work and its domain items, and refresh the list stores.
+ */
+async function removeDeletedCollection(
+  type: CollectionTypeKey,
+  collectionUid: string,
+  accountEpoch: number,
+  accountFingerprint: string | null,
+): Promise<void> {
+  assertCurrentAccountEpoch(accountEpoch)
+  untrackCollectionWithSyncEngine(useEtebaseStore.getState().syncEngine, collectionUid)
+  useEtebaseStore.setState((state) => {
+    const itemCache = new Map(state.itemCache)
+    const itemTypeMap = new Map(state.itemTypeMap)
+    const itemCollectionMap = new Map(state.itemCollectionMap)
+    for (const [uid, owner] of itemCollectionMap) {
+      if (owner !== collectionUid) continue
+      itemCache.delete(uid)
+      itemTypeMap.delete(uid)
+      itemCollectionMap.delete(uid)
+    }
+    return {
+      collections: { ...state.collections, [type]: state.collections[type].filter((collection) => collection.uid !== collectionUid) },
+      itemCache, itemTypeMap, itemCollectionMap,
+    }
+  })
+  await Promise.all([
+    removeQueuedMutationsForCollection(type, collectionUid, true, accountEpoch, accountFingerprint),
+    removeItemsFromDomainStore(type, collectionUid, undefined, accountEpoch),
+  ])
+  assertCurrentAccountEpoch(accountEpoch)
+  await hydrateListStores(useEtebaseStore.getState().collections, accountEpoch)
+}
+
 async function removeQueuedMutationsForCollection(
   type: CollectionTypeKey,
   collectionUid: string,
@@ -5488,7 +5524,15 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         // Fetch fresh collection reference from server
         const freshCollection = await colManager.fetch(collection.uid)
         assertCurrentAccountEpoch(accountEpoch)
-        if (!notesAccess()) return []
+        // A domain hidden during the fetch keeps its queued work and cached items, as in a reconcile.
+        if (!notesAccess() || !androidDomainVisible(type)) return []
+        // Deleted on the server since it was listed: removed now, as a reconcile removes a
+        // collection no longer listed, so a later failure here cannot leave it as a write target.
+        if (freshCollection.isDeleted) {
+          await removeDeletedCollection(type, collection.uid, accountEpoch, accountFingerprint)
+          if (type === 'notes') notebookDeletedOnServer(collection.uid, accountEpoch)
+          continue
+        }
 
         // Fetch ALL items (no stoken = full fetch)
         const itemManager = colManager.getItemManager(freshCollection)

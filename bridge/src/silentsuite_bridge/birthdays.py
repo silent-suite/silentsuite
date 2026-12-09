@@ -534,9 +534,15 @@ def _read_state(col_mgr, username, *, with_source=True, with_items=True):
             lambda options: col_mgr.list([CALENDAR_TYPE, ADDRESS_BOOK_TYPE], options))
     except _Incomplete:
         return None, "incomplete-inventory"
+    from .local_cache import collection_verifies
+
     calendars = {}
     books = {}
     for collection in collections:
+        # An address book or calendar whose main item does not verify under its key
+        # (deleted or not) decides nothing here.
+        if not collection_verifies(collection):
+            return None, "unreadable-collection"
         if collection.deleted:
             continue
         if collection.collection_type == ADDRESS_BOOK_TYPE:
@@ -693,7 +699,11 @@ def _post_check(col_mgr, state):
         changes, _ = _list_pages(
             lambda options: col_mgr.list([CALENDAR_TYPE, ADDRESS_BOOK_TYPE], options),
             stoken=state["inventory_token"])
+        from .local_cache import collection_verifies
+
         for collection in changes:
+            if not collection_verifies(collection):
+                return check
             if collection.collection_type != ADDRESS_BOOK_TYPE:
                 continue
             if collection.deleted or collection.uid not in state["books"]:
