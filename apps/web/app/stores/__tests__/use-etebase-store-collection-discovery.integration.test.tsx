@@ -267,6 +267,35 @@ describe('useEtebaseStore collection discovery error state', () => {
     expect(create).not.toHaveBeenCalled()
   })
 
+  it('keeps a collection and its queued work when the collection fails its integrity check', async () => {
+    // The SDK rejects a listing that holds a collection failing its integrity check.
+    const integrityError = Object.assign(new Error('mac verification failed.'), { name: 'IntegrityError' })
+    fakeAccount({ ...existingPlan(), [TASKS]: async () => { throw integrityError } })
+    await enqueue({ type: 'update', collectionType: 'tasks', collectionUid: 'tasks-1', itemUid: 'task-1' }, queueGuard())
+    const tasks = collection('tasks-1')
+    const item = { uid: 'task-1', isDeleted: false }
+    useEtebaseStore.setState({
+      account: (await coreMock.restoreSession()) as any,
+      accountFingerprint: TEST_FINGERPRINT,
+      collections: { calendar: [], tasks: [tasks], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['task-1', item]]),
+      itemTypeMap: new Map([['task-1', 'tasks']]),
+      itemCollectionMap: new Map([['task-1', 'tasks-1']]),
+    } as any)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      await expect(useEtebaseStore.getState().reconcileCollections()).rejects.toBe(integrityError)
+    } finally {
+      errorSpy.mockRestore()
+    }
+
+    const state = useEtebaseStore.getState()
+    expect(state.collections.tasks).toEqual([tasks])
+    expect(state.itemCollectionMap.get('task-1')).toBe('tasks-1')
+    expect((await getAll(queueGuard())).map((entry) => entry.itemUid)).toEqual(['task-1'])
+  })
+
   it('clears the failed domains, including Notes without a notebook, after a successful retry', async () => {
     let failTasks = true
     fakeAccount({
