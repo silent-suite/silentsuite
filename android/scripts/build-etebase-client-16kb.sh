@@ -33,6 +33,12 @@ set -euo pipefail
 # applied, and the build is pointed at it the same way as at flapigen. Every
 # ABI the app ships needs that fix, so all four libraries are rebuilt, not only
 # the 64-bit ones the 16 KB requirement covers.
+#
+# Two more patches add CollectionCrypto.calculateMac, the MAC of a message under
+# a collection's key, which the app uses to pin each collection key without the
+# key leaving the library: etebase-rs-collection-mac.patch in etebase-rs and
+# etebase-java-collection-mac.patch in the bindings. The repacked AAR keeps the
+# upstream classes.jar, so the app carries the Java side of that one class.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_DIR="$ROOT_DIR/scripts"
@@ -58,6 +64,12 @@ ETEBASE_RS_REPO_URL="${ETEBASE_RS_REPO_URL:-https://github.com/etesync/etebase-r
 ETEBASE_RS_EXPECTED_COMMIT="b3aad3e01fd602f3547e0af82d3bf1b5701b79a2"
 ETEBASE_RS_PATCH="$SCRIPT_DIR/etebase-rs-chunk-index.patch"
 ETEBASE_RS_PATCH_SHA256="944f15e52194592dfece1fc27864d7eaa1814604fd0d1f2d674123649b20cbd7"
+ETEBASE_RS_MAC_PATCH="$SCRIPT_DIR/etebase-rs-collection-mac.patch"
+ETEBASE_RS_MAC_PATCH_SHA256="24cdb0afc527e75192d9f408b30eed1f6e7cf96b8c0e1cf0555661241a4fd39a"
+ETEBASE_JAVA_MAC_PATCH="$SCRIPT_DIR/etebase-java-collection-mac.patch"
+ETEBASE_JAVA_MAC_PATCH_SHA256="449b64996e08016a600903442bf49b8b9c778487345f6da84c49824fd8319cce"
+# The app's copy of the Java class etebase-java-collection-mac.patch generates.
+APP_COLLECTION_CRYPTO="$ROOT_DIR/app/src/main/java/com/etebase/client/CollectionCrypto.java"
 ETEBASE_RS_SOURCE="$BUILD_DIR/etebase-rs"
 NATIVE_OUT="$BUILD_DIR/native"
 ETEBASE_SOURCE="$BUILD_DIR/etebase-java"
@@ -95,6 +107,15 @@ find_ndk() {
   fi
   echo "error: could not locate Android NDK; set ANDROID_NDK_HOME or ANDROID_HOME" >&2
   exit 1
+}
+
+require_sha256() {
+  local actual
+  actual="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1")"
+  if [[ "$actual" != "$2" ]]; then
+    echo "error: $1 sha256 $actual did not match expected $2" >&2
+    exit 1
+  fi
 }
 
 upper_target_env() {
@@ -217,6 +238,11 @@ if [[ "$etebase_rs_patch_sha256" != "$ETEBASE_RS_PATCH_SHA256" ]]; then
   exit 1
 fi
 git -C "$ETEBASE_RS_SOURCE" apply "$ETEBASE_RS_PATCH"
+# Collection::calculate_mac, on top of the fix above, and its binding.
+require_sha256 "$ETEBASE_RS_MAC_PATCH" "$ETEBASE_RS_MAC_PATCH_SHA256"
+git -C "$ETEBASE_RS_SOURCE" apply "$ETEBASE_RS_MAC_PATCH"
+require_sha256 "$ETEBASE_JAVA_MAC_PATCH" "$ETEBASE_JAVA_MAC_PATCH_SHA256"
+git -C "$ETEBASE_SOURCE" apply "$ETEBASE_JAVA_MAC_PATCH"
 
 python3 - "$ETEBASE_RS_SOURCE" "$ETEBASE_SOURCE" "$ETEBASE_RS_EXPECTED_COMMIT" <<'PY'
 import pathlib
@@ -330,6 +356,29 @@ for i in "${!ABIS[@]}"; do
   mkdir -p "$NATIVE_OUT/jni/$abi"
   cp "$built" "$NATIVE_OUT/jni/$abi/libetebase_android.so"
 done
+
+# The app calls the native method of the Java class flapigen generated for
+# CollectionCrypto through its own copy of that class. A copy whose native
+# method differs would reach the library with the wrong arguments.
+python3 - "$ETEBASE_SOURCE/client/src/main/java/com/etebase/client/CollectionCrypto.java" "$APP_COLLECTION_CRYPTO" <<'PY'
+import pathlib
+import re
+import sys
+
+
+def native(path):
+    text = pathlib.Path(path).read_text(encoding='utf-8')
+    found = re.findall(r'static\s+native\s[^;(]*\bdo_calculateMac\s*\([^)]*\)', text)
+    if len(found) != 1:
+        raise SystemExit(f'error: expected one native do_calculateMac in {path}, found {len(found)}')
+    return re.sub(r'\s+', '', found[0])
+
+
+generated, carried = (native(path) for path in sys.argv[1:])
+if carried != generated:
+    raise SystemExit(f'error: {sys.argv[2]} declares {carried}, but the binding declares {generated}')
+print(f'The app declares the generated CollectionCrypto native method: {generated}')
+PY
 
 python3 - "$NATIVE_OUT" <<'PY'
 import pathlib
@@ -447,6 +496,13 @@ unpatched = sorted(
 )
 if unpatched:
     raise SystemExit(f'error: Etebase libraries built without the etebase-rs fix: {unpatched}')
+# The app pins collection keys through this export; a copy without it fails every pin check.
+without_mac = sorted(
+    name for name, path in replacements.items()
+    if b'Java_com_etebase_client_CollectionCrypto_do_1calculateMac' not in path.read_bytes()
+)
+if without_mac:
+    raise SystemExit(f'error: Etebase libraries built without CollectionCrypto.calculateMac: {without_mac}')
 
 tmp = out.with_suffix(out.suffix + '.tmp')
 out.parent.mkdir(parents=True, exist_ok=True)
