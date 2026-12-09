@@ -20,8 +20,8 @@ description: >-
 developer: SilentSuite
 website: https://silentsuite.io
 dependencies: []
-repo: https://github.com/silent-suite/silentsuite
-support: https://github.com/silent-suite/silentsuite/issues
+repo: https://github.com/silentsuite-io/silentsuite
+support: https://github.com/silentsuite-io/silentsuite/issues
 port: 39128
 gallery: []
 path: ""

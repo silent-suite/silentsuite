@@ -1,7 +1,7 @@
 {
   "$comment": "Trusted Zapstore store listing template. Media and changelog paths are repository-relative and resolved at the protected revision (media) and the release's own source commit (changelog). No URLs to mutable branches are allowed here. Store copy must stay byte-identical to zapstore.yaml; tests enforce that.",
   "package": "io.silentsuite.android",
-  "repository": "https://github.com/silent-suite/silentsuite",
+  "repository": "https://github.com/silentsuite-io/silentsuite",
   "pubkey": "npub1zuusadlzq6vehhaqhqpup0mhnx70q9cnf9hs48t79g6qn4wpg2eqsy8m35",
   "pubkeyHex": "17390eb7e206999bdfa0b803c0bf7799bcf01713496f0a9d7e2a3409d5c142b2",
   "channel": "main",

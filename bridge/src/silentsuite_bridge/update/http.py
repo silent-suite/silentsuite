@@ -32,7 +32,7 @@ _MAX_RELEASE_JSON = 512 * 1024
 # Release listing: the same 100-release search window as a single
 # per_page=100 request, fetched in pages small enough that each response stays
 # under _MAX_RELEASE_JSON (umbrella releases measured about 32 KB each).
-_RELEASES_URL = "https://api.github.com/repos/silent-suite/silentsuite/releases"
+_RELEASES_URL = "https://api.github.com/repos/silentsuite-io/silentsuite/releases"
 RELEASES_PER_PAGE = 10
 MAX_RELEASES = 100
 

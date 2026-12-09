@@ -4,7 +4,7 @@ setup(
     name="silentsuite-server",
     version="0.15.0",
     description="End-to-end encrypted sync server for calendar, contacts & tasks. Built on the Etebase protocol.",
-    url="https://github.com/silent-suite/silentsuite-server",
+    url="https://github.com/silentsuite-io/silentsuite",
     author="Silent Suite",
     author_email="info@silentsuite.io",
     classifiers=[
