@@ -2574,6 +2574,42 @@ async function removeItemsFromDomainStore(type: CollectionTypeKey, collectionUid
   return removed
 }
 
+/**
+ * Removes a collection a fresh read found deleted on the server, with the same steps a
+ * reconcile takes for a collection no longer listed: untrack it, drop it and its cached items,
+ * clear its eligible queued work and its domain items, and refresh the list stores.
+ */
+async function removeDeletedCollection(
+  type: CollectionTypeKey,
+  collectionUid: string,
+  accountEpoch: number,
+  accountFingerprint: string | null,
+): Promise<void> {
+  assertCurrentAccountEpoch(accountEpoch)
+  untrackCollectionWithSyncEngine(useEtebaseStore.getState().syncEngine, collectionUid)
+  useEtebaseStore.setState((state) => {
+    const itemCache = new Map(state.itemCache)
+    const itemTypeMap = new Map(state.itemTypeMap)
+    const itemCollectionMap = new Map(state.itemCollectionMap)
+    for (const [uid, owner] of itemCollectionMap) {
+      if (owner !== collectionUid) continue
+      itemCache.delete(uid)
+      itemTypeMap.delete(uid)
+      itemCollectionMap.delete(uid)
+    }
+    return {
+      collections: { ...state.collections, [type]: state.collections[type].filter((collection) => collection.uid !== collectionUid) },
+      itemCache, itemTypeMap, itemCollectionMap,
+    }
+  })
+  await Promise.all([
+    removeQueuedMutationsForCollection(type, collectionUid, true, accountEpoch, accountFingerprint),
+    removeItemsFromDomainStore(type, collectionUid, undefined, accountEpoch),
+  ])
+  assertCurrentAccountEpoch(accountEpoch)
+  await hydrateListStores(useEtebaseStore.getState().collections, accountEpoch)
+}
+
 async function removeQueuedMutationsForCollection(
   type: CollectionTypeKey,
   collectionUid: string,
@@ -5482,7 +5518,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       const colManager = account.getCollectionManager()
       const refreshed: { collection: any; items: { item: any; content: string }[] }[] = []
       const allResults: CachedContentItem[] = []
-      const deletedUids = new Set<string>()
 
       for (const collection of targetCollections) {
         if (!notesAccess() || !androidDomainVisible(type)) return []
@@ -5490,10 +5525,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         const freshCollection = await colManager.fetch(collection.uid)
         assertCurrentAccountEpoch(accountEpoch)
         if (!notesAccess()) return []
-        // Deleted on the server since it was listed: it leaves the store as a removed collection
-        // would and is never published as a write or sharing target.
+        // Deleted on the server since it was listed: removed now, as a reconcile removes a
+        // collection no longer listed, so a later failure here cannot leave it as a write target.
         if (freshCollection.isDeleted) {
-          deletedUids.add(collection.uid)
+          await removeDeletedCollection(type, collection.uid, accountEpoch, accountFingerprint)
+          if (type === 'notes') notebookDeletedOnServer(collection.uid, accountEpoch)
           continue
         }
 
@@ -5541,7 +5577,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       }
 
       if (!notesAccess()) return []
-      const refreshedUids = new Set([...refreshed.map((entry) => entry.collection.uid), ...deletedUids])
+      const refreshedUids = new Set(refreshed.map((entry) => entry.collection.uid))
       assertCurrentAccountEpoch(accountEpoch)
       const newItemCache = new Map(get().itemCache)
       const newItemTypeMap = new Map(get().itemTypeMap)
@@ -5567,9 +5603,9 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       // Update collection references too (in case metadata changed).
       const refreshedByUid = new Map(refreshed.map((entry) => [entry.collection.uid, entry.collection]))
       const newCollections = { ...get().collections }
-      newCollections[type] = newCollections[type]
-        .filter((collection) => !deletedUids.has(collection.uid))
-        .map((collection) => refreshedByUid.get(collection.uid) ?? collection)
+      newCollections[type] = newCollections[type].map((collection) =>
+        refreshedByUid.get(collection.uid) ?? collection,
+      )
       const nextDomainStatus = collectionUid ? get().domainLoadState[type] : 'loaded'
 
       assertCurrentAccountEpoch(accountEpoch)
@@ -5580,7 +5616,6 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         collections: newCollections,
         domainLoadState: { ...state.domainLoadState, [type]: nextDomainStatus },
       }))
-      if (type === 'notes') for (const uid of deletedUids) notebookDeletedOnServer(uid, accountEpoch)
 
       if (service && !collectionUid) recordWebSyncStep(accountEpoch, 'download', 'recovered', startedAt, service)
       logger.debug(`[etebase-store] Refreshed ${type}: ${allResults.length} items`)

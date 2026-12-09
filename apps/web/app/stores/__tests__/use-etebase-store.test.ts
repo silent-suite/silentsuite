@@ -1947,7 +1947,7 @@ describe('useEtebaseStore.refreshCollection', () => {
     expect(itemManagers['col-2'].list).not.toHaveBeenCalled()
   })
 
-  it('drops a collection a refresh finds deleted on the server instead of publishing it', async () => {
+  it('removes a collection a refresh finds deleted on the server as a reconcile would', async () => {
     const liveItem = mockItem('live-item', 'live calendar')
     const goneItem = mockItem('gone-item', 'deleted calendar')
     const itemManagers = {
@@ -1960,6 +1960,12 @@ describe('useEtebaseStore.refreshCollection', () => {
         getItemManager: (collection: { uid: keyof typeof itemManagers }) => itemManagers[collection.uid],
       }),
     }
+    const syncEngine = { trackCollection: vi.fn(), untrackCollection: vi.fn() }
+    const queued = { id: 1, type: 'create', collectionType: 'calendar', collectionUid: 'col-2', content: 'x' }
+    const sealed = { id: 2, type: 'create', collectionType: 'calendar', collectionUid: 'col-2', sealed: {} }
+    const sibling = { id: 3, type: 'create', collectionType: 'calendar', collectionUid: 'col-1', content: 'y' }
+    offlineQueueMock.getAll.mockResolvedValue([queued, sealed, sibling] as never)
+    onTestFinished(() => { offlineQueueMock.getAll.mockReset().mockResolvedValue([]) })
 
     useEtebaseStore.setState({
       account: account as any,
@@ -1969,8 +1975,9 @@ describe('useEtebaseStore.refreshCollection', () => {
       itemCollectionMap: new Map([['gone-item', 'col-2']]),
       isInitialized: true,
       domainLoadState: loadedDomainLoadState(),
-      syncEngine: null,
+      syncEngine: syncEngine as any,
     })
+    useCalendarStore.setState({ events: [{ id: 'gone-item', calendarId: 'col-2', title: 'Gone' } as any] })
 
     const result = await useEtebaseStore.getState().refreshCollection('calendar')
     const state = useEtebaseStore.getState()
@@ -1979,7 +1986,51 @@ describe('useEtebaseStore.refreshCollection', () => {
     expect(state.collections.calendar.map((collection: any) => collection.uid)).toEqual(['col-1'])
     expect(state.resolveCollectionUid('calendar', 'col-2')).toBeNull()
     expect(state.itemCache.has('gone-item')).toBe(false)
+    expect(state.itemCollectionMap.has('gone-item')).toBe(false)
+    expect(useCalendarStore.getState().events).toEqual([])
+    expect(syncEngine.untrackCollection).toHaveBeenCalledWith('col-2')
+    expect(syncEngine.untrackCollection).not.toHaveBeenCalledWith('col-1')
+    expect(offlineQueueMock.remove.mock.calls.map(([id]) => id)).toEqual([1])
     expect(itemManagers['col-2'].list).not.toHaveBeenCalled()
+  })
+
+  it('removes a deleted collection even when a later collection in the same refresh fails', async () => {
+    const goneItem = mockItem('gone-item', 'deleted calendar')
+    const siblingItem = mockItem('sibling-item', 'cached sibling')
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const account = {
+      getCollectionManager: () => ({
+        fetch: vi.fn(async (uid: string) => {
+          if (uid === 'col-2') throw new Error('network down')
+          return { uid, isDeleted: true }
+        }),
+      }),
+    }
+    const syncEngine = { trackCollection: vi.fn(), untrackCollection: vi.fn() }
+
+    useEtebaseStore.setState({
+      account: account as any,
+      collections: { calendar: [{ uid: 'col-1' }, { uid: 'col-2' }] as any[], tasks: [], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['gone-item', goneItem], ['sibling-item', siblingItem]]),
+      itemTypeMap: new Map([['gone-item', 'calendar'], ['sibling-item', 'calendar']]),
+      itemCollectionMap: new Map([['gone-item', 'col-1'], ['sibling-item', 'col-2']]),
+      isInitialized: true,
+      domainLoadState: loadedDomainLoadState(),
+      syncEngine: syncEngine as any,
+    })
+
+    const result = await useEtebaseStore.getState().refreshCollection('calendar')
+    const state = useEtebaseStore.getState()
+
+    expect(result).toEqual([{ uid: 'sibling-item', content: 'cached sibling', collectionUid: 'col-2', revision: null }])
+    expect(state.collections.calendar.map((collection: any) => collection.uid)).toEqual(['col-2'])
+    expect(state.resolveCollectionUid('calendar', 'col-1')).toBeNull()
+    expect(state.itemCache.has('gone-item')).toBe(false)
+    expect(state.itemCache.get('sibling-item')).toBe(siblingItem)
+    expect(state.domainLoadState.calendar).toBe('failed')
+    expect(syncEngine.untrackCollection).toHaveBeenCalledWith('col-1')
+    expect(syncEngine.untrackCollection).not.toHaveBeenCalledWith('col-2')
+    errorSpy.mockRestore()
   })
 
   it('preserves and returns existing items when a network refresh fails', async () => {
