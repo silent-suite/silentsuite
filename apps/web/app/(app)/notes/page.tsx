@@ -45,7 +45,7 @@ import { useSyncStore } from '@/app/stores/use-sync-store'
 import { useSidebarStore } from '@/app/stores/use-sidebar-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { formatDate } from '@/app/lib/date'
+import { formatDate, formatLocaleTime } from '@/app/lib/date'
 import { PullToRefresh } from '@/app/components/PullToRefresh'
 import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { NotesEmptyState } from '@/app/components/empty-state'
@@ -177,7 +177,7 @@ function isValidDate(date: Date): boolean {
 function formatNoteDate(date: Date, dateFormat: DateFormat, timeFormat: TimeFormat, locale: string, now = new Date()): string {
   if (!isValidDate(date)) return ''
   if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', hour12: timeFormat !== '24h' })
+    return formatLocaleTime(date, locale, { hour: 'numeric', minute: '2-digit', hour12: timeFormat !== '24h' })
   }
   const sameYear = date.getFullYear() === now.getFullYear()
   return formatDate(date, dateFormat, sameYear ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' }, locale)
