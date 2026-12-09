@@ -24,6 +24,7 @@ const ERROR_NAMES: Readonly<Record<string, FailureCause>> = {
   NotFoundError: 'http_404',
   ConflictError: 'http_409',
   IntegrityError: 'decrypt',
+  CollectionIntegrityError: 'decrypt',
   MissingContentError: 'decrypt',
 }
 const EXACT_STATUSES: readonly number[] = [401, 403, 404, 409, 429, 500, 502, 503, 504]

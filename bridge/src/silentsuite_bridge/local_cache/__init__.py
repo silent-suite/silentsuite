@@ -71,6 +71,17 @@ class DavCollectionPathError(ValueError):
     """A DAV collection path has more than one live owner."""
 
 
+class CollectionIntegrityError(ValueError):
+    """A listed collection failed its integrity check."""
+
+
+def _collection_verifies(col):
+    try:
+        return bool(col.verify())
+    except Exception:  # noqa: BLE001 - any verify failure means the check failed
+        return False
+
+
 class CacheServerIdentityError(ValueError):
     """A retained cache cannot be used for the requested sign-in."""
 
@@ -1421,6 +1432,12 @@ class Etebase:
         with self._mutation_session_guard():
             with db.database_proxy.atomic("IMMEDIATE"):
                 for col in col_list.data:
+                    # A collection's wrapped key is not bound to its uid, so its main
+                    # item is verified before the key is used. Raising keeps the
+                    # cached collection and its pending local changes.
+                    if not col.deleted and not _collection_verifies(col):
+                        logger.warning("Collection list rejected (collection_integrity)")
+                        raise CollectionIntegrityError("collection failed its integrity check")
                     if not col.deleted and models.CollectionEntity.select().where(
                         (models.CollectionEntity.local_user == self.user)
                         & ~models.CollectionEntity.deleted

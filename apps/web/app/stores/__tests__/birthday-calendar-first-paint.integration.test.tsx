@@ -66,6 +66,7 @@ const collection = (uid: string, name: string, content = '') => ({
   uid,
   isDeleted: false,
   accessLevel: 1,
+  verify: () => true,
   getMeta: () => ({ name }),
   getContent: vi.fn(async () => content),
 })

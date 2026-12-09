@@ -56,6 +56,7 @@ export {
   reconcileScopedCalendarItems,
   deleteItemIfUnchanged,
   deleteCollectionIfUnchanged,
+  CollectionIntegrityError,
 } from './etebase/collections.js';
 export type { CollectionMeta, CollectionMetaUpdate, ConditionalDeleteResult, ConditionalUpdateResult, ItemListResponse, ScopedCalendarItems } from './etebase/collections.js';
 

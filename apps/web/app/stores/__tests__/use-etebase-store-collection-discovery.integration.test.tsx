@@ -93,7 +93,7 @@ const RESTORE_TOAST = 'Failed to restore session. Please try signing in again.'
 type ListPage = { data: any[]; stoken: string | null; done: boolean }
 type ListPlan = Record<string, (options?: { stoken?: string }) => Promise<ListPage>>
 
-const collection = (uid: string, name = uid) => ({ uid, isDeleted: false, getMeta: () => ({ name }) })
+const collection = (uid: string, name = uid) => ({ uid, isDeleted: false, verify: () => true, getMeta: () => ({ name }) })
 const page = (data: any[]): ListPage => ({ data, stoken: 'end', done: true })
 const serverError = () => new Error('collection list 500')
 
@@ -265,6 +265,34 @@ describe('useEtebaseStore collection discovery error state', () => {
     expect(state.collections.calendar).toEqual([calendar])
     expect(state.itemCollectionMap.get('event-1')).toBe('calendar-1')
     expect(create).not.toHaveBeenCalled()
+  })
+
+  it('keeps a collection and its queued work when the collection fails its integrity check', async () => {
+    const failsCheck = { ...collection('tasks-1'), verify: () => { throw new Error('mac verification failed') } }
+    fakeAccount({ ...existingPlan(), [TASKS]: async () => page([failsCheck]) })
+    await enqueue({ type: 'update', collectionType: 'tasks', collectionUid: 'tasks-1', itemUid: 'task-1' }, queueGuard())
+    const tasks = collection('tasks-1')
+    const item = { uid: 'task-1', isDeleted: false }
+    useEtebaseStore.setState({
+      account: (await coreMock.restoreSession()) as any,
+      accountFingerprint: TEST_FINGERPRINT,
+      collections: { calendar: [], tasks: [tasks], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['task-1', item]]),
+      itemTypeMap: new Map([['task-1', 'tasks']]),
+      itemCollectionMap: new Map([['task-1', 'tasks-1']]),
+    } as any)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      await expect(useEtebaseStore.getState().reconcileCollections()).rejects.toMatchObject({ name: 'CollectionIntegrityError' })
+    } finally {
+      errorSpy.mockRestore()
+    }
+
+    const state = useEtebaseStore.getState()
+    expect(state.collections.tasks).toEqual([tasks])
+    expect(state.itemCollectionMap.get('task-1')).toBe('tasks-1')
+    expect((await getAll(queueGuard())).map((entry) => entry.itemUid)).toEqual(['task-1'])
   })
 
   it('clears the failed domains, including Notes without a notebook, after a successful retry', async () => {

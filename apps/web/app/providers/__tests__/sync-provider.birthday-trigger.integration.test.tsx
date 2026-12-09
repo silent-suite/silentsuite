@@ -70,7 +70,7 @@ vi.setConfig({ testTimeout: 15_000 })
 const VCARD = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:alex', 'FN:Alex Example', 'BDAY:1985-03-15', 'END:VCARD'].join('\r\n')
 
 /** This account's own active Birthdays calendar: the setting is on. */
-const ownBirthdays = (accessLevel = 1) => ({ uid: 'bday-1', isDeleted: false, accessLevel, getMeta: () => ({ name: 'Birthdays' }), getContent: async () => birthdayMarkerContent('active') })
+const ownBirthdays = (accessLevel = 1) => ({ uid: 'bday-1', isDeleted: false, verify: () => true, accessLevel, getMeta: () => ({ name: 'Birthdays' }), getContent: async () => birthdayMarkerContent('active') })
 
 function fakeServer(extraCalendars: any[] = []) {
   const makeItem = (uid: string, content: string) => ({
@@ -79,7 +79,7 @@ function fakeServer(extraCalendars: any[] = []) {
     getContent: async () => content,
     getMeta: () => ({ name: uid }),
   })
-  const collection = (uid: string) => ({ uid, isDeleted: false, getMeta: () => ({ name: uid }) })
+  const collection = (uid: string) => ({ uid, isDeleted: false, verify: () => true, getMeta: () => ({ name: uid }) })
   const collectionsByType: Record<string, any[]> = {
     'etebase.vevent': [collection('calendar-1'), ...extraCalendars],
     'etebase.vtodo': [collection('tasks-1')],
@@ -152,7 +152,7 @@ describe('SyncProvider requests Birthdays generation after a successful contact 
   })
 
   it('marks an active Birthdays calendar as managed before it first appears in the calendar list', async () => {
-    fakeServer([{ uid: 'bday-1', isDeleted: false, getMeta: () => ({ name: 'Birthdays' }), getContent: async () => birthdayMarkerContent('active') }])
+    fakeServer([{ uid: 'bday-1', isDeleted: false, verify: () => true, getMeta: () => ({ name: 'Birthdays' }), getContent: async () => birthdayMarkerContent('active') }])
     let managedWhenListed: readonly string[] | undefined
     const unsubscribe = useCalendarListStore.subscribe((state) => {
       if (managedWhenListed === undefined && state.calendars.some((calendar) => calendar.id === 'bday-1')) {
