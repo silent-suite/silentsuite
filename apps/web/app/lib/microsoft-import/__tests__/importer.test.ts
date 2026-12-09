@@ -93,7 +93,7 @@ describe('Microsoft contact mapping (#48)', () => {
   it('maps names, emails, phones, addresses, birthday, notes, company, job title and categories', () => {
     const [card] = mapMicrosoftContacts('acct', [{
       contact: {
-        id: 'imm-1', displayName: 'Dr. Ann Lee', givenName: 'Ann', middleName: 'B', surname: 'Lee', title: 'Dr.', generation: 'Jr.',
+        id: 'imm-1', businessHomePage: 'https://example.org/', spouseName: 'Bo', department: 'Research', nickName: 'Annie', displayName: 'Dr. Ann Lee', givenName: 'Ann', middleName: 'B', surname: 'Lee', title: 'Dr.', generation: 'Jr.',
         emailAddresses: [{ name: 'Ann', address: ' ann@example.com ' }, { address: '' }],
         mobilePhone: '+49 151 1', homePhones: ['+49 30 2'], businessPhones: ['+49 30 3', ' '],
         homeAddress: { street: 'Hauptstr. 1', city: 'Berlin', postalCode: '10115', countryOrRegion: 'Germany' },
@@ -104,7 +104,8 @@ describe('Microsoft contact mapping (#48)', () => {
     }])
     expect(card).toMatchObject({
       fn: 'Dr. Ann Lee',
-      n: { given: 'Ann B', family: 'Lee', prefix: 'Dr.', suffix: 'Jr.' },
+      departments: ['Research'],
+      n: { given: 'Ann', additional: 'B', family: 'Lee', prefix: 'Dr.', suffix: 'Jr.' },
       email: [{ type: 'other', value: 'ann@example.com' }],
       tel: [{ type: 'cell', value: '+49 151 1' }, { type: 'home', value: '+49 30 2' }, { type: 'work', value: '+49 30 3' }],
       adr: [
@@ -113,7 +114,8 @@ describe('Microsoft contact mapping (#48)', () => {
       ],
       bday: '1980-04-02', note: 'Met at FOSDEM', org: 'Acme', title: 'CTO', categories: ['Work', 'Clients'],
       sourceKey: 'microsoft/acct/contacts/imm-1',
-      unknownProperties: ['X-SILENTSUITE-IMPORT-SOURCE:microsoft/acct/contacts/imm-1'],
+      unknownProperties: ['X-SILENTSUITE-IMPORT-SOURCE:microsoft/acct/contacts/imm-1', 'NICKNAME:Annie',
+        'URL;TYPE=work:https://example.org/', 'RELATED;TYPE=spouse;VALUE=text:Bo'],
     })
   })
 

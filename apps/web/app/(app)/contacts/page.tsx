@@ -44,6 +44,8 @@ import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { canWriteCollection, defaultWritableListId } from '@/app/lib/collection-access'
 import { ContactsMap } from '@/app/components/ContactsMap'
 import { useContactsMapMode } from '@/app/hooks/use-contacts-map-mode'
+import { MoreContactFields } from './MoreContactFields'
+import { extendedRows } from './contact-fields'
 import type { Contact } from '@silentsuite/core'
 
 // ── Helpers ──
@@ -183,11 +185,16 @@ function ContactAvatar({
   )
 }
 
-const PHONE_TYPES = ['cell', 'home', 'work', 'other']
+const PHONE_TYPES = ['cell', 'home', 'work', 'voice', 'fax', 'home,fax', 'work,fax', 'pager', 'text', 'video', 'textphone', 'callback', 'main', 'car', 'msg', 'bbs', 'modem', 'isdn', 'pcs', 'other']
 const EMAIL_TYPES = ['home', 'work', 'other']
 const ADDRESS_TYPES = ['home', 'work', 'other']
 // Types with a ContactsPage label; any other type from a synced card shows as stored.
-const TYPE_LABEL_KEYS: Record<string, string> = { cell: 'typeCell', home: 'typeHome', work: 'typeWork', other: 'typeOther' }
+const TYPE_LABEL_KEYS: Record<string, string> = { cell: 'typeCell', home: 'typeHome', work: 'typeWork', other: 'typeOther',
+  voice: 'typeVoice', fax: 'typeFax', 'home,fax': 'typeHomeFax', 'work,fax': 'typeWorkFax',
+  pager: 'typePager', text: 'typeText', video: 'typeVideo', textphone: 'typeTextphone',
+  callback: 'typeCallback', main: 'typeMain', car: 'typeCar', msg: 'typeMsg',
+  bbs: 'typeBbs', modem: 'typeModem', isdn: 'typeIsdn', pcs: 'typePcs',
+}
 
 function useTypeLabel() {
   const t = useTranslations('ContactsPage')
@@ -376,6 +383,9 @@ function ContactForm({
     setSelectedListId(defaultListId)
   }, [saving, saveProblem, writableLists, defaultListId, selectedListId])
   const [given, setGiven] = useState('')
+  const [additional, setAdditional] = useState('')
+  const [departments, setDepartments] = useState<string[]>([])
+  const [unknownProperties, setUnknownProperties] = useState<string[]>([])
   const [family, setFamily] = useState('')
   const [prefix, setPrefix] = useState('')
   const [suffix, setSuffix] = useState('')
@@ -418,10 +428,12 @@ function ContactForm({
     try {
       const result = await (retrySave.current ? retrySave.current() : createContact({
         displayName,
-        name: { prefix, given, family, suffix },
+        name: { prefix, given, family, suffix, ...(additional && { additional }) },
+        ...(departments.length ? { departments } : {}),
+        ...(unknownProperties.length ? { unknownProperties } : {}),
         phones: phones.filter((p) => p.value.trim()),
         emails: emails.filter((em) => em.value.trim()),
-        addresses: addresses.filter((a) => a.street.trim() || a.city.trim()),
+        addresses: addresses.filter(({ type: _type, ...parts }) => Object.values(parts).some(value => value?.trim())),
         organization,
         title,
         birthday: birthday || null,
@@ -666,6 +678,16 @@ function ContactForm({
               source="contacts"
               aria-label={t('contactLabels')}
             />
+          </fieldset>
+
+          <fieldset disabled={fieldsLocked}>
+            <MoreContactFields values={{ name: { prefix, given, family, additional, suffix }, addresses, departments, unknownProperties }} immediate
+              onChange={patch => {
+                if (patch.name) setAdditional(patch.name.additional ?? '')
+                if (patch.addresses) setAddresses(patch.addresses)
+                if (patch.departments) setDepartments(patch.departments)
+                if (patch.unknownProperties) setUnknownProperties(patch.unknownProperties)
+              }} />
           </fieldset>
 
           {saveProblem && (
@@ -1149,6 +1171,9 @@ function ContactDetail({
 
   // ── Read-only view ──
   if (!editing || !canWrite) {
+    const retained = contact.unknownProperties ?? []
+    const displayed = new Set(extendedRows(retained).flatMap(row => [row.index, row.labelIndex]))
+    const otherFields = retained.filter((_, index) => !displayed.has(index))
     return (
       <div className="flex h-full flex-col overflow-y-auto">
         <div className="flex items-center justify-between md:justify-end">
@@ -1293,9 +1318,10 @@ function ContactDetail({
               <LabelChips labels={contact.categories} />
             </DetailSection>
           )}
-          {contact.unknownProperties && contact.unknownProperties.length > 0 && (
+          <MoreContactFields values={contact} />
+          {otherFields.length > 0 && (
             <DetailSection icon={<List className="h-4 w-4" />} title={ct('otherFields')}>
-              {contact.unknownProperties.map((line, i) => {
+              {otherFields.map((line, i) => {
                 const { label, value } = otherFieldRow(line)
                 return (
                   <div key={i} className="min-w-0 text-sm text-[rgb(var(--foreground))]">
@@ -1467,6 +1493,8 @@ function ContactDetail({
             multiline
           />
         </DetailSection>
+
+        <MoreContactFields values={contact} onChange={handleFieldUpdate} />
 
         {/* Labels */}
         <DetailSection icon={<Tag className="h-4 w-4" />} title={t('sectionTitle')}>
