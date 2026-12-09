@@ -1103,5 +1103,14 @@
     "byCity": "Contacts by city",
     "city": "City",
     "attribution": "Map data: Natural Earth (public domain)."
+  },
+  "FeedbackPrompt": {
+    "title": "How is SilentSuite working for you?",
+    "body": "If something isn't working or you're missing a feature, tell me. I read every report.",
+    "reportProblem": "Report a problem",
+    "suggestFeature": "Suggest a feature",
+    "notNow": "Not now",
+    "dontAskAgain": "Don't ask again",
+    "syncFailed": "Could not sync this choice. Another device may ask once more."
   }
 }

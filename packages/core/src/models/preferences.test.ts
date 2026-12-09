@@ -37,6 +37,9 @@ describe('synced preferences', () => {
       defaultReminder: '30',
       defaultTimezone: 'Europe/Amsterdam',
       dateFormat: 'system',
+      feedbackPromptFirstSeenAt: 0,
+      feedbackPromptLastShownAt: 0,
+      feedbackPromptOff: false,
       dayStartHour: 7,
       dayEndHour: 23,
       lastSeenReleaseNotes: '',
@@ -79,6 +82,9 @@ describe('synced preferences', () => {
       defaultReminder: '15',
       defaultTimezone: 'UTC',
       dateFormat: 'system',
+      feedbackPromptFirstSeenAt: 0,
+      feedbackPromptLastShownAt: 0,
+      feedbackPromptOff: false,
       dayStartHour: 7,
       dayEndHour: 23,
       lastSeenReleaseNotes: '',
@@ -140,9 +146,64 @@ describe('synced preferences', () => {
       defaultReminder: '60',
       defaultTimezone: 'Europe/Amsterdam',
       dateFormat: 'system',
+      feedbackPromptFirstSeenAt: 0,
+      feedbackPromptLastShownAt: 0,
+      feedbackPromptOff: false,
       dayStartHour: 7,
       dayEndHour: 23,
       lastSeenReleaseNotes: '',
+    });
+  });
+
+  describe('feedback card state', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+
+    it('keeps the feedback state when an older client rewrites another field', () => {
+      const recorded = createSyncedPreferences(
+        { feedbackPromptFirstSeenAt: 1 * DAY, feedbackPromptLastShownAt: 20 * DAY, feedbackPromptOff: true },
+        {},
+        20 * DAY,
+      );
+      const legacy = deserializePreferences(JSON.stringify({
+        schemaVersion: 1,
+        updatedAt: 30 * DAY,
+        fields: { timeFormat: { value: '24h', updatedAt: 30 * DAY } },
+      }));
+      expect(legacy.fields.feedbackPromptOff).toEqual({ value: false, updatedAt: 0 });
+
+      for (const items of [[recorded, legacy], [legacy, recorded]]) {
+        const merged = getSyncedPreferenceValues(deserializePreferences(serializePreferences(mergeSyncedPreferences(items))));
+        expect(merged).toMatchObject({
+          timeFormat: '24h',
+          feedbackPromptFirstSeenAt: 1 * DAY,
+          feedbackPromptLastShownAt: 20 * DAY,
+          feedbackPromptOff: true,
+        });
+      }
+    });
+
+    it('carries the last-shown time and a later opt-out across devices', () => {
+      const phone = createSyncedPreferences({ feedbackPromptFirstSeenAt: DAY, feedbackPromptLastShownAt: 40 * DAY }, { feedbackPromptFirstSeenAt: DAY }, 40 * DAY);
+      const laptop = createSyncedPreferences({ feedbackPromptFirstSeenAt: DAY, feedbackPromptOff: true }, { feedbackPromptFirstSeenAt: DAY }, 41 * DAY);
+      const merged = getSyncedPreferenceValues(mergeSyncedPreferences([phone, laptop]));
+      expect(merged).toMatchObject({ feedbackPromptLastShownAt: 40 * DAY, feedbackPromptOff: true });
+    });
+
+    it('treats invalid remote feedback values as unset', () => {
+      const restored = deserializePreferences(JSON.stringify({
+        schemaVersion: 1,
+        updatedAt: 5,
+        fields: {
+          feedbackPromptFirstSeenAt: { value: -1, updatedAt: 5 },
+          feedbackPromptLastShownAt: { value: 'soon', updatedAt: 5 },
+          feedbackPromptOff: { value: 'yes', updatedAt: 5 },
+        },
+      }));
+      expect(getSyncedPreferenceValues(restored)).toMatchObject({
+        feedbackPromptFirstSeenAt: 0,
+        feedbackPromptLastShownAt: 0,
+        feedbackPromptOff: false,
+      });
     });
   });
 });

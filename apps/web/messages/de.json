@@ -1103,5 +1103,14 @@
     "byCity": "Kontakte nach Stadt",
     "city": "Stadt",
     "attribution": "Kartendaten: Natural Earth (gemeinfrei)."
+  },
+  "FeedbackPrompt": {
+    "title": "Wie gut funktioniert SilentSuite für dich?",
+    "body": "Wenn etwas nicht funktioniert oder dir eine Funktion fehlt, sag es mir. Ich lese jede Meldung.",
+    "reportProblem": "Problem melden",
+    "suggestFeature": "Funktion vorschlagen",
+    "notNow": "Nicht jetzt",
+    "dontAskAgain": "Nicht mehr fragen",
+    "syncFailed": "Diese Auswahl konnte nicht synchronisiert werden. Ein anderes Gerät fragt eventuell noch einmal."
   }
 }
