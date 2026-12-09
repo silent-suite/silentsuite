@@ -5524,7 +5524,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         // Fetch fresh collection reference from server
         const freshCollection = await colManager.fetch(collection.uid)
         assertCurrentAccountEpoch(accountEpoch)
-        if (!notesAccess()) return []
+        // A domain hidden during the fetch keeps its queued work and cached items, as in a reconcile.
+        if (!notesAccess() || !androidDomainVisible(type)) return []
         // Deleted on the server since it was listed: removed now, as a reconcile removes a
         // collection no longer listed, so a later failure here cannot leave it as a write target.
         if (freshCollection.isDeleted) {

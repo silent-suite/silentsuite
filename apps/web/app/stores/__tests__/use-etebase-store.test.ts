@@ -8,6 +8,7 @@ import { useContactListStore } from '../use-contact-list-store'
 import { useNotebookStore } from '../use-notebook-store'
 import { AccountBoundaryChangedError, LOGOUT_GENERATION_KEY, bumpAccountEpoch, getAccountEpoch, releaseLogoutGeneration } from '@/app/lib/account-epoch'
 import { bindNoteContactLinkSync } from '@/app/lib/note-contact-links/trigger'
+import { publishAndroidPresentation } from '@/app/lib/android-presentation'
 
 const offlineQueueMock = vi.hoisted(() => ({
   enqueue: vi.fn(async () => {}),
@@ -64,6 +65,12 @@ const dataCacheMock = vi.hoisted(() => ({
   ensureEncryptedEnvelope: vi.fn(async () => true),
   ensureFingerprint: vi.fn(async () => true),
   putItem: vi.fn(async () => {}),
+}))
+
+const androidBuild = vi.hoisted(() => ({ android: false }))
+vi.mock('@/app/lib/android-bundle', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/android-bundle')>(),
+  get isAndroidBundle() { return androidBuild.android },
 }))
 
 // Stub the offline queue so isOfflineError + enqueue don't try to open IndexedDB.
@@ -1992,6 +1999,58 @@ describe('useEtebaseStore.refreshCollection', () => {
     expect(syncEngine.untrackCollection).not.toHaveBeenCalledWith('col-1')
     expect(offlineQueueMock.remove.mock.calls.map(([id]) => id)).toEqual([1])
     expect(itemManagers['col-2'].list).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { hidden: true, outcome: 'keeps' },
+    { hidden: false, outcome: 'removes' },
+  ])('$outcome the queued work and cached items of a deleted Android domain (hidden during the fetch: $hidden)', async ({ hidden }) => {
+    androidBuild.android = true
+    publishAndroidPresentation({ calendar: true, tasks: true, contacts: true })
+    onTestFinished(() => {
+      publishAndroidPresentation({ calendar: true, tasks: true, contacts: true })
+      androidBuild.android = false
+      offlineQueueMock.getAll.mockReset().mockResolvedValue([])
+    })
+    let resolveFetch!: (collection: { uid: string; isDeleted: boolean }) => void
+    const account = {
+      getCollectionManager: () => ({
+        fetch: vi.fn(() => new Promise((resolve) => { resolveFetch = resolve })),
+      }),
+    }
+    const syncEngine = { trackCollection: vi.fn(), untrackCollection: vi.fn() }
+    const queued = { id: 1, type: 'create', collectionType: 'calendar', collectionUid: 'col-1', content: 'x' }
+    offlineQueueMock.getAll.mockResolvedValue([queued] as never)
+    const cachedItem = mockItem('cached-item', 'cached calendar')
+    useEtebaseStore.setState({
+      account: account as any,
+      collections: { calendar: [{ uid: 'col-1' }] as any[], tasks: [], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['cached-item', cachedItem]]),
+      itemTypeMap: new Map([['cached-item', 'calendar']]),
+      itemCollectionMap: new Map([['cached-item', 'col-1']]),
+      isInitialized: true,
+      domainLoadState: loadedDomainLoadState(),
+      syncEngine: syncEngine as any,
+    })
+
+    const refresh = useEtebaseStore.getState().refreshCollection('calendar')
+    await vi.waitFor(() => expect(resolveFetch).toBeDefined())
+    if (hidden) publishAndroidPresentation({ calendar: false, tasks: true, contacts: true })
+    resolveFetch({ uid: 'col-1', isDeleted: true })
+    await refresh
+    const state = useEtebaseStore.getState()
+
+    if (hidden) {
+      expect(state.collections.calendar.map((collection: any) => collection.uid)).toEqual(['col-1'])
+      expect(state.itemCache.get('cached-item')).toBe(cachedItem)
+      expect(syncEngine.untrackCollection).not.toHaveBeenCalled()
+      expect(offlineQueueMock.remove).not.toHaveBeenCalled()
+    } else {
+      expect(state.collections.calendar).toEqual([])
+      expect(state.itemCache.has('cached-item')).toBe(false)
+      expect(syncEngine.untrackCollection).toHaveBeenCalledWith('col-1')
+      expect(offlineQueueMock.remove.mock.calls.map(([id]) => id)).toEqual([1])
+    }
   })
 
   it('removes a deleted collection even when a later collection in the same refresh fails', async () => {
