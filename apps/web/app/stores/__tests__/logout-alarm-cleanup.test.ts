@@ -104,8 +104,8 @@ async function runPeriodicCheck(worker: ReturnType<typeof loadWorker>) {
 const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches')
 
 function seededCaches() {
-  const names = new Set(['cross-origin', 'cross-origin-other', 'workbox-precache'])
-  return { names, delete: vi.fn(async (name: string) => names.delete(name)) }
+  const names = new Set(['cross-origin', 'apis', 'cross-origin-other', 'workbox-precache'])
+  return { names, delete: vi.fn(async (name: string) => names.delete(name)), has: async (name: string) => names.has(name) }
 }
 
 const FP_A = 'synthetic-fingerprint-A'
@@ -223,12 +223,13 @@ describe('logout clears service-worker reminders', () => {
     expect(useAuthStore.getState().user).toBeNull()
   })
 
-  it('real logout deletes only the legacy cross-origin cache', async () => {
+  it('real logout deletes only the legacy response caches', async () => {
     const storage = seededCaches()
     Object.defineProperty(globalThis, 'caches', { configurable: true, value: storage })
     await useAuthStore.getState().logout()
     expect([...storage.names]).toEqual(['cross-origin-other', 'workbox-precache'])
     expect(storage.delete).toHaveBeenCalledWith('cross-origin')
+    expect(storage.delete).toHaveBeenCalledWith('apis')
   })
 
   it('worker drops all reminders on CLEAR_ALARMS', async () => {
