@@ -40,6 +40,7 @@ import {
 } from '@/app/stores/use-note-store'
 import { canWriteNotebook, newNoteNotebook, useNotebookStore, type Notebook } from '@/app/stores/use-notebook-store'
 import { NoteNotCreatedError, type NoteNotCreatedReason } from '@/app/lib/note-not-created'
+import { foldForSearch, noteMatchesFoldedQuery } from '@/app/lib/note-search-fold'
 import { showErrorToast, showWarningToast } from '@/app/stores/use-toast-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { useSidebarStore } from '@/app/stores/use-sidebar-store'
@@ -1100,11 +1101,10 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
     const inNotebook = filteredNotebook
       ? visibleNotes.filter((note) => note.notebookId === filteredNotebook.id)
       : visibleNotes
-    const needle = query.trim().toLowerCase()
+    // Accents, case and Unicode form are folded the same way on both sides.
+    const needle = foldForSearch(query.trim())
     if (!needle) return inNotebook
-    return inNotebook.filter((note) => (
-      note.title.toLowerCase().includes(needle) || note.content.toLowerCase().includes(needle)
-    ))
+    return inNotebook.filter((note) => noteMatchesFoldedQuery(note, needle))
   }, [visibleNotes, filteredNotebook, query])
 
   const navigableNotes = useMemo(() => visibleNotes.filter((note) => (

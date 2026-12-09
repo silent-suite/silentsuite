@@ -143,6 +143,8 @@ The [Notes Markdown profile](https://github.com/silent-suite/silentsuite/blob/ma
 
 The search box above the list matches note titles and text, within the notebook the list is narrowed to. It runs on your device over notes that are already decrypted, so nothing about your search or your notes is sent to the server. Hidden notebooks are not searched.
 
+Search ignores case and accents: "cafe" finds "Café", and "strasse" finds "Straße". It also matches "ø", "ł", "đ", "æ" and "œ" to "o", "l", "d", "ae" and "oe".
+
 ## Delete a Note
 
 1. Open the note.
