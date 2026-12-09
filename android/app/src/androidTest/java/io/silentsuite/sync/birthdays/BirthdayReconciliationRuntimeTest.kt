@@ -1,6 +1,7 @@
 package io.silentsuite.sync.birthdays
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.etebase.client.Client
 import com.etebase.client.Collection
 import com.etebase.client.CollectionAccessLevel
@@ -8,6 +9,7 @@ import com.etebase.client.Item
 import com.etebase.client.ItemMetadata
 import com.etebase.client.User
 import com.etebase.client.exceptions.ConflictException
+import io.silentsuite.sync.CollectionKeyPins
 import io.silentsuite.sync.Constants
 import io.silentsuite.sync.notes.FakeEtebaseServer
 import okhttp3.OkHttpClient
@@ -18,6 +20,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -49,6 +53,14 @@ class BirthdayReconciliationRuntimeTest {
         com.etebase.client.Account.restore(Client.create(OkHttpClient.Builder().addInterceptor(fake).build(), fake.baseUrl), session, null)
     }
 
+    /** This test's own collection key pins, checked as the app checks its account's. */
+    private val pins by lazy {
+        CollectionKeyPins(File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "key-pins-${UUID.randomUUID()}"))
+    }
+    private val admit: (List<Collection>) -> Unit = { collections ->
+        pins.admit(collections.map { it.uid to CollectionKeyPins.fingerprint(it) })
+    }
+
     @After fun tearDown() {
         fake.releaseAll()
     }
@@ -60,7 +72,7 @@ class BirthdayReconciliationRuntimeTest {
         val since = fake.uploadDeps.size
         val requestsBefore = fake.requests.size
 
-        val result = BirthdayReconciler.reconcile(server, username)
+        val result = BirthdayReconciler.reconcile(server, username, admit)
 
         val events = liveItems(calendar.uid)
         assertEquals("FEATURE: one event is generated for the contact's birthday", 1, events.size)
@@ -84,7 +96,7 @@ class BirthdayReconciliationRuntimeTest {
         val ordinary = uploadItem(calendar, "ordinary-dentist", ORDINARY_ICS)
         val since = fake.uploadDeps.size
 
-        val result = BirthdayReconciler.reconcile(server, username)
+        val result = BirthdayReconciler.reconcile(server, username, admit)
 
         val itemMgr = freshItemManager(calendar.uid)
         assertTrue("FEATURE: the generated event of a contact that no longer exists is tombstoned",
@@ -112,7 +124,7 @@ class BirthdayReconciliationRuntimeTest {
         val since = fake.uploadDeps.size
         val requestsBefore = fake.requests.size
 
-        val result = BirthdayReconciler.reconcile(server, username)
+        val result = BirthdayReconciler.reconcile(server, username, admit)
 
         val itemMgr = freshItemManager(calendar.uid)
         assertFalse("the generated event is kept", itemMgr.fetch(generated.uid).isDeleted)
@@ -163,7 +175,7 @@ class BirthdayReconciliationRuntimeTest {
         val since = fake.uploadDeps.size
         val requestsBefore = fake.requests.size
 
-        val result = BirthdayReconciler.reconcile(server, username)
+        val result = BirthdayReconciler.reconcile(server, username, admit)
 
         val events = liveItems(calendar.uid)
         assertEquals("FEATURE: one event per contact, from books shared at every access level", 3, events.size)
@@ -192,7 +204,7 @@ class BirthdayReconciliationRuntimeTest {
         val collections = fake.collectionUids()
         val since = fake.uploadDeps.size
 
-        val result = BirthdayReconciler.reconcile(server, username)
+        val result = BirthdayReconciler.reconcile(server, username, admit)
 
         assertEquals("the shared calendar gets no event", emptyList<Item>(), liveItems(calendar.uid))
         assertEquals("nothing is uploaded", emptyList<List<String>>(), fake.uploadDeps.drop(since))
@@ -208,7 +220,7 @@ class BirthdayReconciliationRuntimeTest {
         val collections = fake.collectionUids()
         val since = fake.uploadDeps.size
 
-        val result = BirthdayReconciler.reconcile(server, username)
+        val result = BirthdayReconciler.reconcile(server, username, admit)
 
         assertEquals("no event is generated", emptyList<Item>(), liveItems(calendar.uid))
         assertEquals("its content is still not a marker", 0, server.collectionManager.fetch(calendar.uid).content.size)
@@ -235,7 +247,7 @@ class BirthdayReconciliationRuntimeTest {
         val since = fake.uploadDeps.size
         val requestsBefore = fake.requests.size
 
-        val result = BirthdayReconciler.reconcile(server, username)
+        val result = BirthdayReconciler.reconcile(server, username, admit)
 
         val events = liveItems(calendar.uid)
         assertEquals("no second copy is made", 1, events.size)
@@ -275,7 +287,7 @@ class BirthdayReconciliationRuntimeTest {
         val since = fake.uploadDeps.size
         val requestsBefore = fake.requests.size
 
-        val result = BirthdayReconciler.reconcile(server, username)
+        val result = BirthdayReconciler.reconcile(server, username, admit)
 
         val live = generatedLive(calendar.uid)
         assertEquals("FEATURE_DUPLICATE: exactly one generated copy of the event remains", 1, live.size)
@@ -315,7 +327,7 @@ class BirthdayReconciliationRuntimeTest {
         val since = fake.uploadDeps.size
         val requestsBefore = fake.requests.size
 
-        val result = BirthdayReconciler.reconcile(server, username)
+        val result = BirthdayReconciler.reconcile(server, username, admit)
 
         val colMgr = server.collectionManager
         assertEquals("FEATURE_RETIRE: the calendar with the larger uid is retired", MARKER_RETIRED,
@@ -381,7 +393,7 @@ class BirthdayReconciliationRuntimeTest {
         val passiveDeps = fake.uploadDeps.size
         val passiveRequests = fake.requests.size
 
-        val passive = BirthdayReconciler.reconcile(server, username)
+        val passive = BirthdayReconciler.reconcile(server, username, admit)
 
         assertEquals("FEATURE_PASSIVE_GATE: the passive run is skipped", BirthdayReconciler.RunStatus.SKIPPED, passive.status)
         assertEquals("FEATURE_PASSIVE_GATE: for want of a qualifying active calendar", "no-active-calendar", passive.reason)
@@ -398,7 +410,7 @@ class BirthdayReconciliationRuntimeTest {
         val since = fake.uploadDeps.size
         val requestsBefore = fake.requests.size
 
-        val result = BirthdayReconciler.disable(server, username)
+        val result = BirthdayReconciler.disable(server, username, admit)
 
         val privateItems = freshItemManager(privateRetired.uid)
         val sharedItems = freshItemManager(sharedRetired.uid)
@@ -508,7 +520,7 @@ class BirthdayReconciliationRuntimeTest {
         val firstWrite = fake.hold("POST", Regex("collection/${Regex.escape(calendar.uid)}/item/transaction/"), answerFirst = true)
         val executor = Executors.newSingleThreadExecutor()
         try {
-            val run = executor.submit<BirthdayReconciler.RunResult> { BirthdayReconciler.reconcile(server, username) }
+            val run = executor.submit<BirthdayReconciler.RunResult> { BirthdayReconciler.reconcile(server, username, admit) }
             firstWrite.awaitArrival()
 
             // Preconditions while the answer is held: the old event is on the server, then the contact changes.
@@ -584,7 +596,7 @@ class BirthdayReconciliationRuntimeTest {
         val firstWrite = fake.hold("POST", Regex("collection/${Regex.escape(calendar.uid)}/item/transaction/"))
         val executor = Executors.newSingleThreadExecutor()
         try {
-            val run = executor.submit<BirthdayReconciler.RunResult> { BirthdayReconciler.reconcile(server, username) }
+            val run = executor.submit<BirthdayReconciler.RunResult> { BirthdayReconciler.reconcile(server, username, admit) }
             firstWrite.awaitArrival()
 
             // Preconditions while it is held: another client renames the calendar with a conditional update.
@@ -667,7 +679,7 @@ class BirthdayReconciliationRuntimeTest {
         var since = fake.uploadDeps.size
         var requestsBefore = fake.requests.size
 
-        val bounded = BirthdayReconciler.reconcile(server, username)
+        val bounded = BirthdayReconciler.reconcile(server, username, admit)
 
         var lines = fake.requests.drop(requestsBefore).map { it.substringBefore('?') }
         val attempts = lines.withIndex().filter { it.value == calendarTransaction }.map { it.index }
@@ -698,7 +710,7 @@ class BirthdayReconciliationRuntimeTest {
         since = fake.uploadDeps.size
         requestsBefore = fake.requests.size
 
-        val next = BirthdayReconciler.reconcile(server, username)
+        val next = BirthdayReconciler.reconcile(server, username, admit)
 
         lines = fake.requests.drop(requestsBefore).map { it.substringBefore('?') }
         assertEquals("CONTROL_BOUND: the next run is done", BirthdayReconciler.RunStatus.DONE, next.status)
@@ -742,7 +754,7 @@ class BirthdayReconciliationRuntimeTest {
         val executor = Executors.newSingleThreadExecutor()
         withRestores({
             val run = executor.submit<BirthdayReconciler.RunResult> {
-                BirthdayReconciler.reconcile(server, username) { keepGoing.get() }
+                BirthdayReconciler.reconcile(server, username, admit) { keepGoing.get() }
             }
             lastPage.awaitArrival()
 
@@ -798,7 +810,7 @@ class BirthdayReconciliationRuntimeTest {
         val postCheckInventory = fake.hold("POST", Regex(Regex.escape("collection/list_multi/")), skip = 1)
         val executor = Executors.newSingleThreadExecutor()
         withRestores({
-            val run = executor.submit<BirthdayReconciler.RunResult> { BirthdayReconciler.reconcile(server, username) }
+            val run = executor.submit<BirthdayReconciler.RunResult> { BirthdayReconciler.reconcile(server, username, admit) }
             postCheckInventory.awaitArrival()
 
             // Controls while the post-check's inventory request is held: the pass is complete.
@@ -867,7 +879,7 @@ class BirthdayReconciliationRuntimeTest {
         val executor = Executors.newSingleThreadExecutor()
         withRestores({
             val run = executor.submit<BirthdayReconciler.RunResult> {
-                BirthdayReconciler.reconcile(server, username) { keepGoing.get() }
+                BirthdayReconciler.reconcile(server, username, admit) { keepGoing.get() }
             }
             retirement.awaitArrival()
 
@@ -947,7 +959,7 @@ class BirthdayReconciliationRuntimeTest {
         val executor = Executors.newSingleThreadExecutor()
         withRestores({
             val run = executor.submit<BirthdayReconciler.RunResult> {
-                BirthdayReconciler.reconcile(server, username) { keepGoing.get() }
+                BirthdayReconciler.reconcile(server, username, admit) { keepGoing.get() }
             }
             bookListing.awaitArrival()
 
@@ -1015,7 +1027,7 @@ class BirthdayReconciliationRuntimeTest {
         val since = fake.uploadDeps.size
         val requestsBefore = fake.requests.size
 
-        val result = BirthdayReconciler.reconcile(server, username) { false }
+        val result = BirthdayReconciler.reconcile(server, username, admit) { false }
         // What the run sent, taken before this test's own reads below.
         val sent = fake.requests.toList().drop(requestsBefore)
         val deps = fake.uploadDeps.toList().drop(since)
@@ -1058,7 +1070,7 @@ class BirthdayReconciliationRuntimeTest {
         val executor = Executors.newSingleThreadExecutor()
         withRestores({
             val run = executor.submit<BirthdayReconciler.RunResult> {
-                BirthdayReconciler.reconcile(server, username) { keepGoing.get() }
+                BirthdayReconciler.reconcile(server, username, admit) { keepGoing.get() }
             }
             postCheckInventory.awaitArrival()
 

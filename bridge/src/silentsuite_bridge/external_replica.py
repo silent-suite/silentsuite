@@ -56,9 +56,12 @@ def _inventory(account, username, current):
     invited = {i.collection for i in _pages(invitations.list_outgoing, "iterator")}
     manager = account.get_collection_manager()
     entries = {}
-    from .local_cache import collection_verifies
+    from .local_cache import collection_keys_are_distinct, collection_verifies
 
-    for collection in _pages(lambda options: manager.list([COLLECTION_TYPE], options)):
+    listed = list(_pages(lambda options: manager.list([COLLECTION_TYPE], options)))
+    # Replica records are written with these keys: a wrapped key stored for two collections is refused.
+    require(collection_keys_are_distinct((c.uid, manager.cache_save(c)) for c in listed), "invalid_collection")
+    for collection in listed:
         # Checked before the deleted flag is trusted: an unverifiable root is unavailable, not gone.
         require(collection_verifies(collection), "invalid_collection")
         if collection.deleted or collection.collection_type != COLLECTION_TYPE:

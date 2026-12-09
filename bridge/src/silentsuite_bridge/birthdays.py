@@ -534,8 +534,11 @@ def _read_state(col_mgr, username, *, with_source=True, with_items=True):
             lambda options: col_mgr.list([CALENDAR_TYPE, ADDRESS_BOOK_TYPE], options))
     except _Incomplete:
         return None, "incomplete-inventory"
-    from .local_cache import collection_verifies
+    from .local_cache import collection_keys_are_distinct, collection_verifies
 
+    # Calendars listed here are written with their own keys, without the cache's list check.
+    if not collection_keys_are_distinct((c.uid, col_mgr.cache_save(c)) for c in collections):
+        return None, "unreadable-collection"
     calendars = {}
     books = {}
     for collection in collections:

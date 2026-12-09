@@ -604,6 +604,9 @@ class EditCollectionFragment : Fragment() {
                     if (col.uid != onScreen.uid || col.collectionType != cachedCollection.collectionType) {
                         throw CollectionMetadataWriteException("The server returned a different collection. Refresh and try again.")
                     }
+                    // Its metadata is encrypted under this key below, so the key must pass its pin first.
+                    val cache = model.value!!.etebaseLocalCache
+                    synchronized(cache) { cache.admitCollections(colMgr, listOf(col)) }
                     // The server's current content decides: a calendar that is a Birthdays calendar there is never
                     // changed here, also from a screen Android restored with an older copy.
                     if (!isCreating && col.collectionType == Constants.ETEBASE_TYPE_CALENDAR &&
