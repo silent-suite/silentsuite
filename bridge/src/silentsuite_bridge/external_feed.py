@@ -3,8 +3,8 @@
 A feed is a single ``text/calendar`` document fetched with ``GET``. Many feeds
 authenticate with a token in the query string, so the full URL is a secret: it
 is kept in the native credential store like a CalDAV app password and never
-reaches logs, the profile or the encrypted replica. Only a redacted form is
-shown.
+reaches logs, the profile or the encrypted replica. Some feeds put the token
+in the path instead, so only the origin is ever shown.
 
 The provider presents the feed through the same interface as CalDAVProvider,
 so ExternalSync mirrors it unchanged. Each event UID becomes one synthetic
@@ -18,12 +18,22 @@ from __future__ import annotations
 import hashlib
 import http.client
 import re
+import time
+from threading import Timer
 from urllib.parse import urlsplit, urlunsplit
 
 from . import __version__
 from . import external_ical as ical
 from .external_caldav_wire import _calendar_envelope
-from .external_provider import CalendarInfo, Inventory, ProviderError, Resource, WriteNotAppliedError
+from .external_provider import (
+    CalendarInfo,
+    Inventory,
+    ProviderError,
+    Resource,
+    WriteNotAppliedError,
+    _end_exchange,
+    _retry_after,
+)
 from .tls import https_context
 
 READ_ONLY = {"read": True, "create": False, "update": False, "delete": False}
@@ -31,8 +41,8 @@ PRODID = b"-//SilentSuite//Bridge iCal feed//EN"
 _FEED_BYTES = 8 << 20
 _EVENT_BYTES = 1 << 20
 _MAX_EVENTS = 8192
-_TIMEOUT = 30
-_HREF = re.compile(r"[0-9a-f]{64}\.ics")
+_TIMEOUT = 60  # The whole exchange, not each socket read.
+_BOM = b"\xef\xbb\xbf"
 _UTC_STAMP = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 _EPOCH_STAMP = "19700101T000000Z"
 _AUTHORITY = re.compile(r"(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]+)?")
@@ -55,13 +65,19 @@ def normalize_url(value):
     if (scheme != "https" or not host or "@" in parts.netloc or not _AUTHORITY.fullmatch(parts.netloc)
             or port == 0 or parts.fragment or not parts.path.startswith("/")):
         raise ProviderError("invalid")
-    return urlunsplit(("https", parts.netloc, parts.path, parts.query, ""))
+    # One spelling per origin, so the same feed always binds to the same connection.
+    authority = f"[{host}]" if ":" in host else host
+    if port not in (None, 443):
+        authority += f":{port}"
+    return urlunsplit(("https", authority, parts.path, parts.query, ""))
 
 
 def redact_url(url):
-    """Drop the query string, which commonly carries the feed's access token."""
+    """Keep only the origin. Tokens sit in the query (Indico) or the path (Google, Outlook, Nextcloud)."""
     parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", "")) + ("?…" if parts.query else "")
+    host = parts.hostname or ""
+    authority = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme}://{authority}{f':{parts.port}' if parts.port else ''}/..."
 
 
 def _principal(url):
@@ -91,6 +107,8 @@ class _Component:
 
 def split_feed(body):
     """Split a feed into {href: (uid, resource bytes)}, one resource per event UID."""
+    if body.startswith(_BOM):  # Some Windows exporters start with a UTF-8 byte order mark.
+        body = body[len(_BOM):]
     try:
         lines = [ical._read_line(*span) for span in ical._logical_lines(body) if span[3].strip()]
     except (UnicodeError, ValueError):
@@ -129,7 +147,10 @@ def split_feed(body):
         if len(stack) != 2:
             continue
         if line.name == "UID" and current.name == "VEVENT":
-            current.uid = ical._text(line.value) if current.uid is None else ""
+            try:
+                current.uid = ical._text(line.value) if current.uid is None else ""
+            except ValueError:  # An ambiguous escape cannot establish identity.
+                current.uid = ""
         elif line.name == "TZID" and current.name == "VTIMEZONE":
             current.tzid = line.value
         elif line.name == "RECURRENCE-ID":
@@ -175,13 +196,6 @@ def _pinned(body, component):
     return _crlf(b"".join(out))
 
 
-def _decode_token(token):
-    if not isinstance(token, str) or not token.startswith("feed1:"):
-        return None
-    hrefs = token[6:].split(",") if len(token) > 6 else []
-    return frozenset(hrefs) if all(_HREF.fullmatch(h) for h in hrefs) else None
-
-
 class ICalFeedProvider:
     """One GET per instance. The host creates a fresh provider for every cycle."""
 
@@ -194,35 +208,61 @@ class ICalFeedProvider:
         self._resources = None
 
     def _fetch(self):
+        # Mirrors CalDAVProvider._request: a hard deadline for the whole exchange,
+        # because a socket timeout resets on every byte a slow server sends.
         conn = http.client.HTTPSConnection(self._host, self._port, timeout=_TIMEOUT, context=https_context())
+        deadline = time.monotonic() + _TIMEOUT
+        timer = None
         try:
+            conn.connect()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProviderError("unavailable")
+            timer = Timer(remaining, _end_exchange, args=(conn.sock,))
+            timer.daemon = True
+            timer.start()
             # No redirects: an expired Indico token answers with a redirect to its login page.
             conn.request("GET", self._target, headers={
                 "Accept": "text/calendar", "Accept-Encoding": "identity",
                 "User-Agent": f"silentsuite-bridge/{__version__}",
             })
-            response = conn.getresponse()
-            status = response.status
-            if status in (401, 407):
-                raise ProviderError("unauthorized")
-            if status == 403 or 300 <= status < 400:
-                raise ProviderError("denied")
-            if status in (404, 410):
-                raise ProviderError("missing")
-            if status == 429:
-                retry = response.getheader("Retry-After", "")
-                raise ProviderError("rate_limited", int(retry) if retry.isdigit() else None)
-            if status != 200:
-                raise ProviderError("unavailable")
-            if response.headers.get_content_type() not in ("text/calendar", "application/octet-stream"):
-                raise ProviderError("unsupported")
-            body = response.read(_FEED_BYTES + 1)
-            if len(body) > _FEED_BYTES:
-                raise ProviderError("incomplete")
-            return body
-        except (OSError, http.client.HTTPException):
+            with conn.getresponse() as response:
+                status = response.status
+                if status in (401, 407):
+                    raise ProviderError("unauthorized")
+                if status == 403 or 300 <= status < 400:
+                    raise ProviderError("denied")
+                if status in (404, 410):
+                    raise ProviderError("missing")
+                if status == 429 or (status == 503 and response.getheader("Retry-After")):
+                    raise ProviderError("rate_limited", _retry_after(response.getheader("Retry-After")))
+                if status != 200:
+                    raise ProviderError("unavailable")
+                if response.headers.get_content_type() not in ("text/calendar", "application/octet-stream"):
+                    raise ProviderError("unsupported")
+                lengths = response.headers.get_all("Content-Length", [])
+                if (response.getheader("Content-Encoding", "identity").lower() != "identity"
+                        or (lengths and (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0])
+                                         or int(lengths[0]) > _FEED_BYTES))):
+                    raise ProviderError("incomplete")
+                data = bytearray()
+                while len(data) <= _FEED_BYTES:
+                    if time.monotonic() >= deadline:
+                        raise ProviderError("unavailable")
+                    chunk = response.read1(min(65536, _FEED_BYTES + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                if len(data) > _FEED_BYTES or (lengths and len(data) != int(lengths[0])):
+                    raise ProviderError("incomplete")
+                if time.monotonic() >= deadline:
+                    raise ProviderError("unavailable")
+                return bytes(data)
+        except (OSError, http.client.HTTPException, UnicodeError, ValueError):
             raise ProviderError("unavailable") from None
         finally:
+            if timer is not None:
+                timer.cancel()
             conn.close()
 
     def _feed(self):
@@ -239,17 +279,9 @@ class ICalFeedProvider:
         return CalendarInfo(redact_url(self._url), principal, dict(READ_ONLY), False)
 
     def inventory(self, token: str | None = None) -> Inventory:
-        """Report feed removals as deletions against the previous cursor.
-
-        A feed drops past events in batches. A full listing would let the engine
-        hold every batch of missing members, so only the first listing is full.
-        """
+        """List the whole feed. Feeds drop past events in batches, and what is missing is gone."""
         members = {href: '"' + hashlib.sha256(raw).hexdigest() + '"' for href, (_, raw) in self._feed().items()}
-        previous = _decode_token(token)
-        cursor = "feed1:" + ",".join(sorted(members))
-        if previous is None:
-            return Inventory(True, members, frozenset(), cursor)
-        return Inventory(False, members, previous - members.keys(), cursor)
+        return Inventory(True, members, frozenset(), None, authoritative=True)
 
     def read(self, href) -> Resource:
         entry = self._feed().get(href)

@@ -40,6 +40,7 @@ def uids(resources):
     ("webcal://example.invalid/a.ics?t=1", "https://example.invalid/a.ics?t=1"),
     ("WEBCALS://example.invalid/a.ics", "https://example.invalid/a.ics"),
     ("https://example.invalid:8443/a.ics", "https://example.invalid:8443/a.ics"),
+    ("https://Indico.Example.INVALID:443/a.ics?t=1", "https://indico.example.invalid/a.ics?t=1"),
 ])
 def test_feed_urls_normalize_to_https(value, expected):
     assert normalize_url(value) == expected
@@ -54,9 +55,16 @@ def test_unsafe_feed_urls_are_refused(value):
         normalize_url(value)
 
 
-def test_redaction_drops_the_token():
-    assert redact_url(FEED_URL) == "https://indico.example.invalid/category/1/events.ics?…"
-    assert redact_url("https://example.invalid/a.ics") == "https://example.invalid/a.ics"
+@pytest.mark.parametrize("url", [
+    FEED_URL,
+    "https://calendar.google.com/calendar/ical/me%40example.invalid/private-0123abcd/basic.ics",
+    "https://outlook.office365.com/owa/calendar/0123abcd@example.invalid/4567efgh/calendar.ics",
+    "https://cloud.example.invalid:8443/remote.php/dav/public-calendars/AbCdEf123?export",
+])
+def test_redaction_keeps_only_the_origin(url):
+    redacted = redact_url(url)
+    assert redacted == url[:url.index("/", 8)] + "/..."
+    assert not any(secret in redacted for secret in ("secret", "0123abcd", "AbCdEf123", "me%40"))
 
 
 def test_split_groups_overrides_and_carries_only_referenced_timezones():
@@ -95,7 +103,12 @@ def test_unmappable_components_are_skipped():
     todo = "BEGIN:VTODO\r\nUID:task\r\nSUMMARY:Task\r\nEND:VTODO\r\n"
     no_uid = event("x").replace("UID:x\r\n", "")
     two_uids = event("y", extra="UID:z\r\n")
-    assert uids(split_feed(feed(todo, no_uid, two_uids, event("ok")))) == ["ok"]
+    bad_escape = event("corp\\event-1")  # "\e" is not a valid TEXT escape.
+    assert uids(split_feed(feed(todo, no_uid, two_uids, bad_escape, event("ok")))) == ["ok"]
+
+
+def test_a_byte_order_mark_is_accepted():
+    assert uids(split_feed(b"\xef\xbb\xbf" + feed(event("a")))) == ["a"]
 
 
 def test_an_empty_feed_has_no_events():
@@ -113,18 +126,27 @@ def test_broken_feeds_never_read_as_removals(raw, code):
 
 
 class FakeResponse:
-    def __init__(self, status, body=b"", content_type="text/calendar; charset=utf-8", headers=None):
+    def __init__(self, status, body=b"", content_type="text/calendar; charset=utf-8", headers=None, chunk=65536):
         self.status = status
         self.body = body
+        self.chunk = chunk
         self.headers = Message()
         self.headers["Content-Type"] = content_type
-        self.extra = headers or {}
+        for name, value in (headers or {}).items():
+            self.headers[name] = value
 
     def getheader(self, name, default=None):
-        return self.extra.get(name, default)
+        return self.headers.get(name, default)
 
-    def read(self, limit):
-        return self.body[:limit]
+    def read1(self, limit):
+        data, self.body = self.body[:min(limit, self.chunk)], self.body[min(limit, self.chunk):]
+        return data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
 
 @pytest.fixture
@@ -135,6 +157,10 @@ def http(monkeypatch):
     class Connection:
         def __init__(self, host, port, *, timeout, context):
             calls.append((host, port))
+            self.sock = None
+
+        def connect(self):
+            self.sock = object()
 
         def request(self, method, target, headers):
             calls.append((method, target))
@@ -159,7 +185,7 @@ def test_one_get_per_cycle_with_the_full_query(http):
     provider.inventory()
     provider.read(next(iter(provider.inventory().members)))
     assert calls == [("indico.example.invalid", None), ("GET", "/category/1/events.ics?user_token=secret")]
-    assert info.url == "https://indico.example.invalid/category/1/events.ics?…"
+    assert info.url == "https://indico.example.invalid/..."
     assert "secret" not in info.principal and info.capabilities == external_feed.READ_ONLY
     assert source_key(info.url, info.principal) != source_key(*_info("https://indico.example.invalid/x?t=2"))
 
@@ -187,11 +213,33 @@ def test_http_failures_map_to_provider_codes(http, response, code):
         ICalFeedProvider(FEED_URL).discover()
 
 
-def test_rate_limit_keeps_retry_after(http):
-    http[0]["response"] = FakeResponse(429, headers={"Retry-After": "120"})
+@pytest.mark.parametrize("status, header, expected", [
+    (429, "120", 120), (503, "30", 30), (429, "\u00b2", None), (429, "9" * 5000, None), (429, None, None),
+])
+def test_rate_limit_keeps_a_sane_retry_after(http, status, header, expected):
+    http[0]["response"] = FakeResponse(status, headers={"Retry-After": header} if header else {})
     with pytest.raises(ProviderError) as error:
         ICalFeedProvider(FEED_URL).discover()
-    assert (error.value.code, error.value.retry_after) == ("rate_limited", 120)
+    assert (error.value.code, error.value.retry_after) == ("rate_limited", expected)
+
+
+@pytest.mark.parametrize("headers", [
+    {"Content-Length": "999999"},  # The connection closed early.
+    {"Content-Length": str(9 << 20)},
+    {"Content-Encoding": "gzip"},
+])
+def test_short_oversized_or_encoded_bodies_are_incomplete(http, headers):
+    http[0]["response"] = FakeResponse(200, feed(event("a")), headers=headers)
+    with pytest.raises(ProviderError, match="incomplete"):
+        ICalFeedProvider(FEED_URL).discover()
+
+
+def test_a_trickling_server_hits_the_whole_exchange_deadline(http, monkeypatch):
+    clock = iter(range(0, 10_000, 7))
+    monkeypatch.setattr(external_feed.time, "monotonic", lambda: next(clock))
+    http[0]["response"] = FakeResponse(200, feed(*(event(f"e{i}") for i in range(50))), chunk=16)
+    with pytest.raises(ProviderError, match="unavailable"):
+        ICalFeedProvider(FEED_URL).discover()
 
 
 def test_another_feed_cannot_take_over_a_connection(http):
@@ -211,16 +259,12 @@ def test_writes_are_refused_without_being_sent(http):
     assert http[1] == []
 
 
-def test_later_inventories_report_removals_against_the_cursor(http):
+def test_every_inventory_is_the_whole_feed(http):
     state, _ = http
     state["response"] = FakeResponse(200, feed(event("a"), event("b"), event("c")))
     first = ICalFeedProvider(FEED_URL).inventory()
-    assert first.full and len(first.members) == 3 and not first.deleted
-    state["response"] = FakeResponse(200, feed(event("c"), event("d")))
-    second = ICalFeedProvider(FEED_URL).inventory(first.token)
-    assert not second.full and len(second.members) == 2
-    assert second.deleted == set(first.members) - set(second.members) and len(second.deleted) == 2
-    assert ICalFeedProvider(FEED_URL).inventory("garbage").full
+    assert first.full and first.authoritative and len(first.members) == 3 and not first.deleted
+    assert first.token is None  # Nothing for removals to go stale against.
 
 
 class Feed:
@@ -299,3 +343,38 @@ def test_engine_keeps_events_while_the_feed_fails(mirror, monkeypatch):
     with pytest.raises(ProviderError, match="denied"):
         _engine(journal, replica).cycle()
     assert _live(replica) == ["a", "b", "c"]
+
+
+def _cycle_to(source, journal, replica, *uids):
+    source.set(*(event(uid) for uid in uids))
+    result = _engine(journal, replica).cycle()
+    return result.held, _live(replica)
+
+
+def test_an_event_that_returns_is_restored_and_removals_continue(mirror):
+    source, journal, replica = mirror
+    steps = [("a", "b", "c"), ("a",), ("a", "b"), ("a", "b", "e"), ("a", "b"), ("a", "b")]
+    assert [_cycle_to(source, journal, replica, *uids) for uids in steps] == [(0, list(uids)) for uids in steps]
+    restored = [r for r in replica.records.values() if r.kind == "event" and b"UID:b" in r.body]
+    assert len(restored) == 1  # Same SDK item, deleted and then live again.
+    assert replica.records["control"].body["lastConfirmedExchange"] is not None
+
+
+def test_a_capped_batch_of_removals_resumes_and_misses_nothing(mirror):
+    source, journal, replica = mirror
+    many = [f"x{i:02}" for i in range(17)]
+    assert _cycle_to(source, journal, replica, "a", *many) == (0, ["a", *many])
+    held, live = _cycle_to(source, journal, replica, "a", "e")
+    assert held == 1 and len(live) == 3  # 16 probes per cycle; one removal waits.
+    assert _cycle_to(source, journal, replica, "a") == (0, ["a"])
+
+
+def test_a_restored_event_follows_later_edits(mirror):
+    source, journal, replica = mirror
+    _cycle_to(source, journal, replica, "a", "b")
+    _cycle_to(source, journal, replica, "a")
+    assert _cycle_to(source, journal, replica, "a", "b") == (0, ["a", "b"])
+    source.set(event("a"), event("b", "Edited after restore"))
+    assert _engine(journal, replica).cycle().changed == 1
+    body, = [r.body for r in replica.records.values() if r.kind == "event" and b"UID:b" in r.body]
+    assert b"SUMMARY:Edited after restore" in body

@@ -47,10 +47,11 @@ def test_feed_is_mirrored_read_only_and_follows_the_source(dav_world, keyring, m
         confirm=lambda info: shown.append(info.url) or True, session_binding=binding, display_name="Indico",
         kind="ical",
     )
-    assert shown == ["https://indico.example.invalid/category/1/events.ics?…"]
+    assert shown == ["https://indico.example.invalid/..."]
     with store.open(scope) as journal:
         profile = json.loads(journal.get("host", "profile"))
-        assert profile["kind"] == "ical" and "secret" not in json.dumps(profile)
+        assert profile["kind"] == "ical" and profile["name"] == "Indico"
+        assert "secret" not in json.dumps(profile) and "category" not in json.dumps(profile)
         assert journal.password() == FEED_URL
 
     _cycle()
@@ -72,6 +73,12 @@ def test_feed_is_mirrored_read_only_and_follows_the_source(dav_world, keyring, m
     served = _served(world, scope)
     assert sorted(served) == ["b", "d"]
     assert b"SUMMARY:Colloquium" in served["b"][1].body
+
+    # A cancelled event that is reinstated shows up again for DAV clients.
+    source["raw"] = feed(event("a", "Reinstated"), event("b", "Colloquium"), event("d"))
+    _cycle()
+    served = _served(world, scope)
+    assert sorted(served) == ["a", "b", "d"] and b"SUMMARY:Reinstated" in served["a"][1].body
 
     status = external_host.run_scope(account, scope, store, current=current, action="status",
                                      session_binding=binding)

@@ -96,7 +96,7 @@ def connect(account, username, server, store, provider, provider_username, passw
             item.content = record_bytes(header, control)
             journal.put("host", "profile", json_bytes(dict(
                 url=info.url, principal=info.principal, username=provider_username, source=source,
-                host=host_id, epoch=1, session=session_binding, kind=kind,
+                host=host_id, epoch=1, session=session_binding, kind=kind, name=display_name,
             )))
             journal.put("host", "enrolled", b"1")
             ExternalSync.initialize(journal, connection_id=connection_id, epoch=1, host_id=host_id)
@@ -436,7 +436,11 @@ def cli():
         def describe(scope):
             try:
                 with store.open(scope) as journal:
-                    return ascii(_profile(journal)["url"])
+                    profile = _profile(journal)
+                # A feed shows only its origin, so its name tells two feeds from one site apart.
+                if profile.get("kind") == "ical":
+                    return ascii(f"{profile.get('name') or 'iCal feed'} ({profile['url']})")
+                return ascii(profile["url"])
             except Exception:
                 return "Unavailable connection"
         if action == "list":
