@@ -73,7 +73,9 @@ beforeEach(() => {
 
 afterEach(() => { vi.unstubAllGlobals() })
 
-it('makes no passive request while disabled, then lists and revokes an existing grant explicitly', async () => {
+it('makes no automatic request while disabled in a read-only session, then lists and revokes an existing grant explicitly', async () => {
+  // A session that can write keeps scheduling shares current without the opt-in; a read-only one stays quiet.
+  fixture.canWrite.mockReturnValue(false)
   const send = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => init?.method === 'DELETE'
     ? new Response(null, { status: 204 }) : Response.json({ grants: [grant] }))
   vi.stubGlobal('fetch', send)
@@ -159,7 +161,9 @@ it('fences account switches while capability is in flight', async () => {
   })
   expect(send.mock.calls[0]![1]?.signal?.aborted).toBe(true)
   await act(async () => finish(Response.json({ enabled: true })))
-  expect(send.mock.calls.map(([url]) => String(url).split('/outbound-caldav')[1])).toEqual(['/capability'])
+  // The new account is not opted in, so only its passive scheduling-share check runs, on a fresh request.
+  expect(send.mock.calls.map(([url]) => String(url).split('/outbound-caldav')[1])).toEqual(['/capability', '/grants'])
+  expect(send.mock.calls[1]![1]?.signal?.aborted).toBe(false)
   expect(screen.getByRole('switch', { name: toggleName })).not.toBeChecked()
 })
 
@@ -178,7 +182,7 @@ it('keeps the publisher and manual controls closed on an insecure web page', () 
 function capableFetch(owned: string[]) {
   const send = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
     if (init?.method === 'POST') return Response.json({
-      grant: { ...grant, mode: 'scheduler', sourceUid: 'cal-b' }, username: 'test-user', password: 'synthetic-share-secret', davUrl: 'https://dav.fixture.invalid/caldav/',
+      grant: { ...grant, mode: 'scheduler', sourceUid: 'cal-b', sources: [{ uid: 'cal-b', token: 'token-b' }, { uid: 'cal-a', token: 'token-a' }] }, username: 'test-user', password: 'synthetic-share-secret', davUrl: 'https://dav.fixture.invalid/caldav/',
     })
     if (String(url).endsWith('/capability')) return Response.json({ enabled: true })
     if (String(url).endsWith('/sources')) return Response.json({ sourceUids: owned })
@@ -279,7 +283,7 @@ it('copies bookings before revoking a scheduling share and asks when some could 
   fireEvent.click(screen.getByRole('button', { name: 'Revoke access for Synthetic recipient' }))
   fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
   await screen.findByText('2 bookings could not be added to your calendar. Revoke anyway?')
-  expect(fixture.reconcile).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: 'share-1' }))
+  expect(fixture.reconcile).toHaveBeenCalledWith(expect.objectContaining({ control: expect.anything() }), 'share-1')
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   fireEvent.click(screen.getByRole('button', { name: 'Revoke access for Synthetic recipient' }))
   fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
@@ -288,7 +292,7 @@ it('copies bookings before revoking a scheduling share and asks when some could 
   fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
   await screen.findByText('No shares.')
   expect(fixture.reconcile).toHaveBeenCalledTimes(2)
-  expect(send.mock.calls.map(([url, init]) => [String(url).split('/outbound-caldav')[1], init?.method])).toEqual([
-    ['/grants', 'GET'], ['/grants/share-1', 'DELETE'],
-  ])
+  // The passive publisher may also list shares; only one write is sent.
+  expect(send.mock.calls.map(([url, init]) => [String(url).split('/outbound-caldav')[1], init?.method])
+    .filter(([, method]) => method !== 'GET')).toEqual([['/grants/share-1', 'DELETE']])
 })

@@ -2,20 +2,13 @@
 
 import Link from 'next/link'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ControlError, type CreateGrant, type Grant, type GrantCredentials } from '@/app/lib/outbound-caldav/control'
-import type { PublisherContext } from '@/app/lib/outbound-caldav/publisher'
+import { ControlError, MAX_SCHEDULER_SOURCES, type CreateGrant, type Grant, type GrantCredentials } from '@/app/lib/outbound-caldav/control'
 import { openOwnerScope, useCanShare, useExternalSharingEnabled, useOutboundSession, useOutboundStatus } from '@/app/lib/outbound-caldav/session'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 
 type Session = NonNullable<ReturnType<typeof useOutboundSession>>
 type Scope = ReturnType<typeof openOwnerScope>
 type Calendar = { uid: string; name: string }
-// Scheduling shares cover several calendars; `sources` lists them destination first, token null when one is gone.
-type ShareGrant = Grant & { sources?: { uid: string; token: string | null }[]; pendingCopies?: number }
-// Copies server-held bookings into the calendar and returns how many still wait to be copied.
-type ReconcileCopies = (context: PublisherContext, grant: Grant) => Promise<number>
-// Matches the server's per-share calendar cap.
-const MAX_SCHEDULER_CALENDARS = 8
 const OUTLINE = 'rounded-md border border-[rgb(var(--border))] px-3 py-2 text-sm disabled:opacity-50'
 const FIELD = `${OUTLINE} block w-full bg-[rgb(var(--background))]`
 const CARD = 'space-y-4 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4'
@@ -95,7 +88,7 @@ function CreateShare({ session }: { session: Session }) {
       eligible.sort((a, b) => a.name.localeCompare(b.name) || a.uid.localeCompare(b.uid))
       setCalendars(eligible)
       // Tick everything only when it fits the cap, so the owner picks the set when there are more.
-      setTicked((current) => current ?? (eligible.length <= MAX_SCHEDULER_CALENDARS ? eligible.map((calendar) => calendar.uid) : []))
+      setTicked((current) => current ?? (eligible.length <= MAX_SCHEDULER_SOURCES ? eligible.map((calendar) => calendar.uid) : []))
     })().catch(() => {
       if (!scope.signal.aborted) setError('Could not load your calendars. Reload the page to try again.')
     })
@@ -139,7 +132,7 @@ function CreateShare({ session }: { session: Session }) {
           return
         }
       }
-      const input: CreateGrant & { busySourceUids?: string[] } = { sourceUid: selected.uid, mode, label: label.trim(), zone: validZone }
+      const input: CreateGrant = { sourceUid: selected.uid, mode, label: label.trim(), zone: validZone }
       if (scheduler) input.busySourceUids = busyUids.filter((uid) => uid !== selected.uid)
       const result = await scope.control.create(input)
       scope.assertCurrent()
@@ -175,7 +168,7 @@ function CreateShare({ session }: { session: Session }) {
                   {calendars?.map((calendar) => {
                     const checked = busyUids.includes(calendar.uid)
                     return <label key={calendar.uid} className="flex items-start gap-2">
-                      <input type="checkbox" checked={checked} disabled={!checked && busyUids.length >= MAX_SCHEDULER_CALENDARS}
+                      <input type="checkbox" checked={checked} disabled={!checked && busyUids.length >= MAX_SCHEDULER_SOURCES}
                         onChange={(e) => toggleCalendar(calendar.uid, e.target.checked)} />
                       <span>{calendar.name}</span>
                     </label>
@@ -286,7 +279,7 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
     }
   }
 
-  const grants = ((enabled ? automatic ?? lastKnown : undefined) ?? manual)?.filter((grant) => !revoked.includes(grant.id)) as ShareGrant[] | undefined
+  const grants = ((enabled ? automatic ?? lastKnown : undefined) ?? manual)?.filter((grant) => !revoked.includes(grant.id))
   const calendarName = (sourceUid: string) => {
     try { return calendars.find((calendar) => calendar.uid === sourceUid)?.getMeta?.()?.name ?? null }
     catch { return null }
@@ -329,7 +322,7 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
           <button type="button" className={OUTLINE} disabled={working} onClick={() => { void run(async (scope) => {
             // Copy bookings into the calendar first; the server deletes uncopied bookings with the share.
             if (confirm.mode === 'scheduler' && pendingCopies === 0) {
-              const remaining = await reconcile(scope, confirm)
+              const remaining = await reconcile(session, confirm)
               scope.assertCurrent()
               if (remaining > 0) { setPendingCopies(remaining); return }
             }
@@ -347,15 +340,19 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
   )
 }
 
-async function reconcile(scope: Scope, grant: ShareGrant): Promise<number> {
+// Copying writes to the calendar, so it runs in its own write-capable scope. 'passive' is the scope every
+// signed-in session that can write uses to keep scheduling shares current, with or without the opt-in.
+async function reconcile(session: Session, grant: Grant): Promise<number> {
+  const scope = openOwnerScope(session, 'passive')
   try {
-    const [publisher, projection] = await Promise.all([import('@/app/lib/outbound-caldav/publisher'), import('@/app/lib/outbound-caldav/projection')])
+    const { reconcileCopies } = await import('@/app/lib/outbound-caldav/publisher')
     scope.assertCurrent()
-    const { reconcileCopies } = publisher as unknown as { reconcileCopies: ReconcileCopies }
-    return await reconcileCopies({ ...scope, projection }, grant)
-  } catch (error) {
-    if (scope.signal.aborted) throw error
-    // The last count the server reported is the best estimate when the copy run fails.
-    return grant.pendingCopies ?? 0
+    return await reconcileCopies(scope, grant.id)
+  } catch {
+    // A read-only or interrupted session reports the last count the server gave; the caller's scope
+    // still fences account switches.
+    return grant.pendingCopies
+  } finally {
+    scope.close()
   }
 }
