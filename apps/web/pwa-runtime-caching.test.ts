@@ -133,7 +133,6 @@ describe('cross-origin requests precede all runtime cache defaults', () => {
     'https://app.silentsuite.io/_next/static/chunks/app.js',
     'https://app.silentsuite.io/icon-192.svg',
     'https://app.silentsuite.io/calendar',
-    'https://app.silentsuite.io/api/local',
   ])('keeps the same-origin route for %s', (href) => {
     expect(firstMatch(routes, href)).toBe(firstMatch(nextPwaDefaults as Rule[], href))
   })
@@ -162,9 +161,36 @@ describe('same-origin outbound CalDAV requests bypass runtime caches', () => {
   })
 
   it.each([
-    '/api/v1/outbound-caldav-other',
     '/outbound-caldav-help',
     '/.well-known/caldav-other',
+  ])('keeps the existing route for %s', (pathname) => {
+    const href = `https://app.silentsuite.io${pathname}`
+    expect(firstMatch(routes, href)).toBe(firstMatch(nextPwaDefaults as Rule[], href))
+  })
+})
+
+describe('same-origin sync server requests bypass runtime caches', () => {
+  const options = pwaOptions()
+  const routes = [...(options.workboxOptions?.runtimeCaching ?? []), ...(nextPwaDefaults as Rule[])]
+
+  it.each([
+    '/api/v1/collection/',
+    '/api/v1/collection/synthetic-col/item/?limit=50',
+    '/api/v1/authentication/is_etebase/',
+    '/api/v1/outbound-caldav-other',
+    '/api/local',
+    '/sync/api/v1/collection/',
+  ])('uses NetworkOnly for %s', (pathname) => {
+    const href = `https://app.silentsuite.io${pathname}`
+    expect(firstMatch(nextPwaDefaults as Rule[], href)?.handler).toBe('NetworkFirst')
+    const route = firstMatch(routes, href)
+    expect(route).toMatchObject({ handler: 'NetworkOnly', method: 'GET' })
+    expect(route?.options).toBeUndefined()
+  })
+
+  it.each([
+    '/apis',
+    '/notes/api-notes',
   ])('keeps the existing route for %s', (pathname) => {
     const href = `https://app.silentsuite.io${pathname}`
     expect(firstMatch(routes, href)).toBe(firstMatch(nextPwaDefaults as Rule[], href))

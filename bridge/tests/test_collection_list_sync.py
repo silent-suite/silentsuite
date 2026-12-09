@@ -8,6 +8,7 @@ from playhouse.sqlite_ext import SqliteExtDatabase
 from silentsuite_bridge.local_cache import (
     _ensure_cache_tables,
     Collection,
+    CollectionIntegrityError,
     Etebase,
     SessionSuperseded,
     db,
@@ -122,6 +123,80 @@ def test_paginated_collection_list_adds_second_address_book_without_hiding_first
     assert all(not row.deleted for row in collections.values())
     assert models.User.get_by_id(user.id).stoken == "page-two"
     assert manager.list.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("verify", "deleted"),
+    [
+        (MagicMock(return_value=False), False),
+        (MagicMock(side_effect=RuntimeError("mac check failed")), False),
+        (MagicMock(return_value=False), True),
+    ],
+    ids=["returns-false", "raises", "labelled-deleted"],
+)
+def test_collection_failing_integrity_check_stops_list_and_keeps_local_state(tmp_path, verify, deleted):
+    database = _database(tmp_path / "collection-integrity.sqlite")
+    user = models.User.create(username="books@example.test", stoken="before")
+    existing = models.CollectionEntity.create(
+        local_user=user,
+        uid="contacts-a",
+        eb_col=b"existing-cache",
+    )
+    pending_item = models.ItemEntity.create(
+        collection=existing,
+        uid="pending-contact",
+        eb_item=b"pending-item",
+        dirty=True,
+    )
+    honest = _remote_collection("contacts-b", stoken="b-1")
+    failing = _remote_collection("contacts-a", stoken="a-2")
+    failing.verify = verify
+    failing.deleted = deleted
+    manager = MagicMock()
+    manager.list.return_value = MagicMock(
+        data=[honest, failing],
+        removed_memberships=[],
+        done=True,
+        stoken="after",
+    )
+    manager.cache_save.return_value = b"unverified-cache"
+    service = _service(database, user, manager)
+
+    with pytest.raises(CollectionIntegrityError):
+        service.sync_collection_list()
+
+    assert models.User.get_by_id(user.id).stoken == "before"
+    assert models.CollectionEntity.get_by_id(existing.id).eb_col == b"existing-cache"
+    assert not models.CollectionEntity.select().where(
+        models.CollectionEntity.uid == "contacts-b"
+    ).exists()
+    assert models.ItemEntity.get_by_id(pending_item.id).dirty is True
+
+
+def test_retained_collection_failing_integrity_check_is_not_uploaded_or_served(tmp_path):
+    database = _database(tmp_path / "retained-integrity.sqlite")
+    user = models.User.create(username="books@example.test", stoken="before")
+    retained = models.CollectionEntity.create(
+        local_user=user,
+        uid="contacts-a",
+        eb_col=b"retained-cache",
+        dirty=True,
+    )
+    failing = _remote_collection("contacts-a", stoken="a-1")
+    failing.verify.return_value = False
+    manager = MagicMock()
+    manager.cache_load.return_value = failing
+    service = _service(database, user, manager)
+
+    with pytest.raises(CollectionIntegrityError):
+        service.push_collection_list()
+    with pytest.raises(CollectionIntegrityError):
+        Collection(manager, retained)
+
+    manager.upload.assert_not_called()
+    persisted = models.CollectionEntity.get_by_id(retained.id)
+    assert persisted.dirty is True
+    assert persisted.eb_col == b"retained-cache"
 
 
 def test_remote_tombstone_preserves_pending_child_for_restoration(tmp_path):

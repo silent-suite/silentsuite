@@ -7,7 +7,7 @@ import pytest
 
 from silentsuite_bridge import local_cache
 from silentsuite_bridge.local_cache import models
-from tests.dav_fixtures import dav_world  # noqa: F401
+from tests.dav_fixtures import SdkCollection, dav_world  # noqa: F401
 from tests.test_carddav_remote_delete_convergence import SYNC_REPORT, _vcard
 from tests.test_macos_dav_discovery import ALLPROP_BODY, DAV, PROPNAME_BODY, USERNAME
 
@@ -575,3 +575,19 @@ def test_ordinary_calendar_sync_token_stays_valid(dav_world):
 
     again = world.request("REPORT", path, SYNC_REPORT.replace(b"{token}", token.encode()))
     assert _sync_token(again) == token
+
+
+def test_collection_failing_integrity_check_answers_unavailable_not_missing(dav_world):
+    """A 404 could make a DAV client discard its copy; an unverifiable collection is unavailable."""
+    obj = SdkCollection("tampered", "etebase.vcard", {"name": "Contacts"})
+    obj.verify = lambda: False
+    row = models.CollectionEntity.create(
+        local_user=dav_world.user, uid="tampered", eb_col=dav_world.remote.store.save(obj)
+    )
+    path = f"/{USERNAME}/tampered/"
+
+    assert dav_world.request("PROPFIND", path, PROPS).status == 503
+    assert dav_world.request("PROPFIND", path + "contact-1.vcf", PROPS).status == 503
+    assert dav_world.request("PROPFIND", f"/{USERNAME}/", PROPS, {"HTTP_DEPTH": "1"}).status == 503
+    row = models.CollectionEntity.get_by_id(row.id)
+    assert not row.deleted
