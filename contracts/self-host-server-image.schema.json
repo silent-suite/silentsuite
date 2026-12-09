@@ -33,8 +33,11 @@
       "pattern": "^[0-9a-f]{40}$"
     },
     "imageRepository": {
-      "description": "Canonical image repository. Runtime selection is always by index digest.",
-      "const": "ghcr.io/silent-suite/silentsuite-server"
+      "description": "Image repository. Releases up to v0.5.24-beta stay under ghcr.io/silent-suite; later releases use ghcr.io/silentsuite-io. Runtime selection is always by index digest.",
+      "enum": [
+        "ghcr.io/silent-suite/silentsuite-server",
+        "ghcr.io/silentsuite-io/silentsuite-server"
+      ]
     },
     "indexDigest": {
       "description": "OCI index digest operators pin in SILENTSUITE_SERVER_IMAGE.",

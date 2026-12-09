@@ -14,8 +14,8 @@ maintainers = []
 [upstream]
 license = "AGPL-3.0-only"
 website = "https://silentsuite.io"
-admindoc = "https://github.com/silent-suite/silentsuite/blob/main/self-host/SELF-HOSTING.md"
-code = "https://github.com/silent-suite/silentsuite"
+admindoc = "https://github.com/silentsuite-io/silentsuite/blob/main/self-host/SELF-HOSTING.md"
+code = "https://github.com/silentsuite-io/silentsuite"
 
 [integration]
 yunohost = ">= 12.1.17"

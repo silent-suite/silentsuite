@@ -162,7 +162,8 @@ fi
 chmod 0644 -- "$SUCCESS_PAGE"
 
 SERVER_IMAGE="$(grep -E '^SILENTSUITE_SERVER_IMAGE=' "$SS_INSTALL_DIR/.env" 2>/dev/null | head -n 1 | cut -d= -f2-)" || SERVER_IMAGE=""
-printf '%s' "$SERVER_IMAGE" | grep -Eqx 'ghcr\.io/silent-suite/silentsuite-server@sha256:[0-9a-f]{64}' ||
+# Releases up to v0.5.24-beta use ghcr.io/silent-suite, later ones ghcr.io/silentsuite-io.
+printf '%s' "$SERVER_IMAGE" | grep -Eqx 'ghcr\.io/(silent-suite|silentsuite-io)/silentsuite-server@sha256:[0-9a-f]{64}' ||
   ss_fail "the installer did not record a digest-pinned server image."
 ss_log "server image: $SERVER_IMAGE"
 

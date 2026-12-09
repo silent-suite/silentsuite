@@ -12,7 +12,7 @@ first `docker compose up`.
 ## Use the installer
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/silent-suite/silentsuite/main/self-host/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/silentsuite-io/silentsuite/main/self-host/install.sh | bash
 ```
 
 The installer resolves a published release, verifies the bundle checksum, the

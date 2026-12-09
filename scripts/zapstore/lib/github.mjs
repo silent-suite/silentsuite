@@ -6,7 +6,7 @@ import { createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
 
-export const REPOSITORY = 'silent-suite/silentsuite'
+export const REPOSITORY = 'silentsuite-io/silentsuite'
 export const HEX64 = /^[0-9a-f]{64}$/
 
 export class EnumerationIncomplete extends Error {}

@@ -69,7 +69,7 @@ Each can be reopened with the maintainer.
 
 ## Shared test vectors
 
-[`contracts/notes-markdown/v1-vectors.json`](https://github.com/silent-suite/silentsuite/blob/main/contracts/notes-markdown/v1-vectors.json) holds the cases. A client's tests read the file in place, as Android's Birthdays test does with `contracts/birthday-calendar/v1-vectors.json`. The file has `"contract": "silentsuite.notes.markdown"` and `"version": 1`; each reader checks both. The web test exists now; Android's comes with its reading view.
+[`contracts/notes-markdown/v1-vectors.json`](https://github.com/silentsuite-io/silentsuite/blob/main/contracts/notes-markdown/v1-vectors.json) holds the cases. A client's tests read the file in place, as Android's Birthdays test does with `contracts/birthday-calendar/v1-vectors.json`. The file has `"contract": "silentsuite.notes.markdown"` and `"version": 1`; each reader checks both. The web test exists now; Android's comes with its reading view.
 
 Each case has:
 
