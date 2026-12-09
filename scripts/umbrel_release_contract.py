@@ -14,8 +14,8 @@ from selfhost_release_contract import (
 )
 
 MANIFEST_NAME = "umbrel-images.json"
-WEB_REPOSITORY = "ghcr.io/silent-suite/silentsuite-web-selfhost"
-SERVER_REPOSITORY = "ghcr.io/silent-suite/silentsuite-server"
+WEB_REPOSITORY = "ghcr.io/silentsuite-io/silentsuite-web-selfhost"
+SERVER_REPOSITORY = "ghcr.io/silentsuite-io/silentsuite-server"
 SCHEMA = Path(__file__).resolve().parents[1] / "contracts/umbrel-images.schema.json"
 BUILD_ARGS = {
     "NEXT_PUBLIC_SELF_HOSTED": "true",
@@ -59,6 +59,10 @@ def verify(text, tag, source, server_text):
     )
     if document["server"] != expected_server:
         raise ContractError("Umbrel server identity differs from server-image.json")
+    # The schema accepts both image namespaces so older release manifests stay
+    # valid; a newly verified release must name the current web repository.
+    if document["web"]["imageRepository"] != WEB_REPOSITORY:
+        raise ContractError("Umbrel web image repository differs from the release namespace")
     if document["web"]["expectedRevision"] != source:
         raise ContractError("Umbrel web revision differs from sourceCommit")
     for name in ("web", "server"):

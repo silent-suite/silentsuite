@@ -10,7 +10,7 @@ concurrency:
   group: "deploy-web-production"
   cancel-in-progress: false
 env:
-  IMAGE_NAME: "ghcr.io/silent-suite/silentsuite-web"
+  IMAGE_NAME: "ghcr.io/silentsuite-io/silentsuite-web"
 jobs:
   admission:
     runs-on: "ubuntu-latest"
@@ -255,7 +255,7 @@ jobs:
             const sha = process.env.EXPECTED_SHA, imageId = process.env.VERIFIED_IMAGE_ID
             assert.ok(/^[a-f0-9]{40}$/.test(sha) && sha.length === 40)
             assert.ok(/^sha256:[a-f0-9]{64}$/.test(imageId) && imageId.length === 71)
-            const imageName = 'ghcr.io/silent-suite/silentsuite-web'
+            const imageName = 'ghcr.io/silentsuite-io/silentsuite-web'
             const imageRef = imageName + ':standalone-' + sha + '-' + process.env.GITHUB_RUN_ID + '-' + process.env.GITHUB_RUN_ATTEMPT
             const docker = args => execFileSync('docker', args, { timeout: 180000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
             const inspect = ref => JSON.parse(docker(['image', 'inspect', ref]).toString('utf8'))[0]
@@ -411,7 +411,7 @@ jobs:
             [[ "${IMAGE_DIGEST:-}" =~ ^sha256:[0-9a-f]{64}$ && "${#IMAGE_DIGEST}" -eq 71 ]]
             [[ "${IMAGE_CONFIG_ID:-}" =~ ^sha256:[0-9a-f]{64}$ && "${#IMAGE_CONFIG_ID}" -eq 71 ]]
             [ "$IMAGE_DIGEST" != "$IMAGE_CONFIG_ID" ]
-            [ "$IMAGE_NAME" = ghcr.io/silent-suite/silentsuite-web ]
+            [ "$IMAGE_NAME" = ghcr.io/silentsuite-io/silentsuite-web ]
             cd ~/etebase
             docker() { command timeout 15s docker "$@"; }
             # Docker's local image handle (inspect .Id, container .Image) depends on the image store:
