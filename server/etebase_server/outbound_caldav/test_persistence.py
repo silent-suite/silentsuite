@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 from django.apps import apps
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, connections
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 from fastapi import FastAPI
@@ -780,6 +780,37 @@ def test_owner_edit_or_delete_of_a_copy_and_purge(sharing, owner, monkeypatch):
     dav_store.snapshot(grant["id"])
     # Ended copied or detached copies are purged; a booking not copied yet stays until copied.
     assert set(Resource.objects.filter(grant_id=grant["id"]).values_list("uid", flat=True)) == {"synthetic-uncopied"}
+
+
+def test_reads_write_nothing_unless_a_booking_copy_needs_purging(sharing, owner):
+    _, source, headers = owner
+    now = timezone.now().replace(microsecond=0)
+    grant = publish(sharing, add_scheduler(sharing, owner), headers, busy=[], **year_window(now))
+    assert book(grant, slot(now, 3), uid="synthetic-copied")["status"] == 201
+    _, _, _, body = copy_once(sharing, grant["id"], headers)
+    assert book(grant, slot(now, 4), uid="synthetic-held")["status"] == 201
+
+    def writes():
+        # An execute wrapper survives the read's own connection reset, unlike the query log.
+        seen = []
+
+        def record(execute, sql, params, many, context):
+            seen.append(sql)
+            return execute(sql, params, many, context)
+
+        with connections["default"].execute_wrapper(record):
+            dav_store.snapshot(grant["id"])
+        assert seen
+        return [sql for sql in seen if sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
+
+    # A recipient's concurrent booking write must not meet a read's write lock (SQLite).
+    assert writes() == []
+    copied = body["item"]
+    native_write(source, copied["uid"], copied["content"]["uid"], deleted=True)
+    # Retention still runs on reads when there is something to purge.
+    assert len(writes()) == 1
+    assert set(Resource.objects.filter(grant_id=grant["id"]).values_list("uid", flat=True)) == {"synthetic-held"}
+    assert writes() == []
 
 
 def test_busy_add_is_monotonic_and_needs_every_change_claimed(sharing, owner):

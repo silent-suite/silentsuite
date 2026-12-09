@@ -382,15 +382,24 @@ def purge_bookings(grant, now):
     if grant.mode != "scheduler":
         return
     rows = Resource.objects.filter(grant=grant)
-    rows.filter(version=F("copied_version"), booking_end__lt=now - timedelta(days=1)).delete()
-    rows.filter(Q(booking_end__lte=now) | Q(cancelled=True), detached=True).delete()
+    ended = Q(version=F("copied_version"), booking_end__lt=now - timedelta(days=1)) | Q(
+        Q(booking_end__lte=now) | Q(cancelled=True), detached=True
+    )
+    gone = list(rows.filter(ended).values_list("pk", flat=True))
     changed = copy_changes(
         rows.filter(detached=False, native_uid__isnull=False).values_list(
             "pk", "grant__source_id", "native_uid", "native_etag"
         )
     )
-    rows.filter(pk__in=[pk for pk, change in changed.items() if change == "deleted"]).delete()
-    rows.filter(pk__in=[pk for pk, change in changed.items() if change == "edited"]).update(detached=True)
+    gone += [pk for pk, change in changed.items() if change == "deleted"]
+    edited = [pk for pk, change in changed.items() if change == "edited"]
+    # Write only when there is something to change: DAV reads call this, and on
+    # SQLite even a DELETE that matches nothing takes the database write lock,
+    # which would refuse a recipient's concurrent booking write.
+    if gone:
+        rows.filter(pk__in=gone).delete()
+    if edited:
+        rows.filter(pk__in=edited).update(detached=True)
 
 
 def booking_allowed(grant, proposed, previous: Resource | None, occupied):
