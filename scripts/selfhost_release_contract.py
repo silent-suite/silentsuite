@@ -21,7 +21,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = ROOT / "contracts" / "self-host-server-image.schema.json"
 MANIFEST_NAME = "server-image.json"
-IMAGE_REPOSITORY = "ghcr.io/silent-suite/silentsuite-server"
+# New releases publish here. Releases up to v0.5.24-beta stay under
+# ghcr.io/silent-suite, so the schema accepts both names for reading.
+IMAGE_REPOSITORY = "ghcr.io/silentsuite-io/silentsuite-server"
 SUPPORTED_PLATFORMS = ("linux/amd64", "linux/arm64")
 
 # Every tracked self-host file ships in the bundle. The inventory is explicit so

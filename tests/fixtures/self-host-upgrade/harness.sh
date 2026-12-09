@@ -148,16 +148,17 @@ for tag in "$FIXTURE_TRANSITIONAL" "$FIXTURE_TRANSFERRED" "$FIXTURE_NEXT"; do
   python3 "$ROOT/scripts/build-self-host-bundle.py" --tag "$tag" --source-commit "$FIXTURE_COMMIT" \
     --index-digest "$digest" --amd64-digest "sha256:$(printf '%064d' 1)" --arm64-digest "sha256:$(printf '%064d' 2)" \
     --self-host-dir "$ROOT/self-host" --output-dir "$FIXTURE_WORK/$tag"
-  publisher=silent-suite
-  if [ "$tag" != "$FIXTURE_TRANSITIONAL" ]; then
-    publisher=silentsuite-io
-    # Simulate the publisher's future manifest under the same schema and closed
-    # inventory. The current production bundle writer still uses silent-suite.
+  publisher=silentsuite-io
+  if [ "$tag" = "$FIXTURE_TRANSITIONAL" ]; then
+    publisher=silent-suite
+    # Recreate the v0.5.24-like manifest under the same schema and closed
+    # inventory. The bundle writer now uses silentsuite-io; releases up to
+    # v0.5.24-beta name silent-suite.
     (
       cd "$FIXTURE_WORK/$tag"
       bundle="silentsuite-self-host-$tag.tar.gz"
       tar -xzf "$bundle"
-      sed -i 's|ghcr.io/silent-suite/|ghcr.io/silentsuite-io/|' server-image.json
+      sed -i 's|ghcr.io/silentsuite-io/|ghcr.io/silent-suite/|' server-image.json
       cp server-image.json "silentsuite-self-host-$tag/server-image.json"
       tar -czf "$bundle" "silentsuite-self-host-$tag"
       sha256sum "$bundle" > "$bundle.sha256"
