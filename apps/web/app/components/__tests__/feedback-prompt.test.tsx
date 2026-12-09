@@ -164,7 +164,7 @@ describe('FeedbackPrompt', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it("stops for good on Don't ask again and warns when that could not sync", async () => {
+  it("stops for good on Don't ask again, even when that could not sync yet", async () => {
     setFeedbackState(15)
     renderWithIntl(<FeedbackPrompt />)
     await waitPastStart()
@@ -174,8 +174,6 @@ describe('FeedbackPrompt', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(usePreferencesStore.getState().feedbackPromptOff).toBe(true)
     expect(pushNow).toHaveBeenCalledTimes(2)
-    expect(useToastStore.getState().toasts.map((toast) => toast.message)).toEqual([
-      'Could not sync this choice. Another device may ask once more.',
-    ])
+    expect(useToastStore.getState().toasts).toEqual([])
   })
 })

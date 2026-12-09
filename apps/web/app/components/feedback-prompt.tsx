@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { buttonVariants } from '@silentsuite/ui'
 import { ACTIVITY_DOMAINS } from '@/app/lib/activity-log'
-import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { getAccountEpoch } from '@/app/lib/account-epoch'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { feedbackPromptAllowed, feedbackPromptDue, userIsBusy } from '@/app/lib/feedback-prompt'
 import { markSessionPopupShown, sessionPopupShown } from '@/app/lib/session-popup'
@@ -14,7 +14,6 @@ import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
-import { showWarningToast } from '@/app/stores/use-toast-store'
 
 export const FEEDBACK_PROMPT_CHECK_MS = 5_000
 
@@ -25,13 +24,9 @@ function syncProblem(): boolean {
     || etebase.restoreBlocked || ACTIVITY_DOMAINS.some((domain) => etebase.domainLoadState[domain] === 'failed')
 }
 
-function savePreferences(epoch: number, onFailure?: () => void) {
-  const failed = () => {
-    if (isCurrentAccountEpoch(epoch)) onFailure?.()
-  }
-  void usePreferencesSyncStore.getState().pushNow().then((saved) => {
-    if (!saved) failed()
-  }, failed)
+/** A failed save is kept locally and goes out with the next one; at worst another device asks once more. */
+function savePreferences() {
+  void usePreferencesSyncStore.getState().pushNow().catch(() => {})
 }
 
 /**
@@ -61,7 +56,7 @@ export function FeedbackPrompt() {
       // The 14 days start the first time this account runs a client with the card.
       if (preferencesReady && prefs.feedbackPromptFirstSeenAt <= 0) {
         prefs.updateFeedbackPrompt({ feedbackPromptFirstSeenAt: now })
-        savePreferences(epoch)
+        savePreferences()
         return
       }
       if (!feedbackPromptDue(prefs, now)) return
@@ -77,7 +72,7 @@ export function FeedbackPrompt() {
       markSessionPopupShown()
       // Recorded on appearance, so another device skips this month even if the card is ignored.
       prefs.updateFeedbackPrompt({ feedbackPromptLastShownAt: now })
-      savePreferences(epoch)
+      savePreferences()
       returnFocusRef.current = document.activeElement
       setOpen(true)
     }, FEEDBACK_PROMPT_CHECK_MS)
@@ -99,9 +94,8 @@ export function FeedbackPrompt() {
   }
 
   const turnOff = () => {
-    const epoch = getAccountEpoch()
     usePreferencesStore.getState().updateFeedbackPrompt({ feedbackPromptOff: true })
-    savePreferences(epoch, () => showWarningToast(t('syncFailed')))
+    savePreferences()
     close()
   }
 

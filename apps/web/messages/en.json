@@ -1110,7 +1110,6 @@
     "reportProblem": "Report a problem",
     "suggestFeature": "Suggest a feature",
     "notNow": "Not now",
-    "dontAskAgain": "Don't ask again",
-    "syncFailed": "Could not sync this choice. Another device may ask once more."
+    "dontAskAgain": "Don't ask again"
   }
 }
