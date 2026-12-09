@@ -13,6 +13,8 @@ vi.mock('@/app/stores/use-label-suggestions-store', () => ({
 }))
 
 import { useEtebaseStore } from '../use-etebase-store'
+// Registers in-memory collection key pins for each test.
+import './web744-sdk-fixture'
 
 // The pinned Etebase 0.43.1 CJS build, resolved the way @silentsuite/core resolves it.
 const requireFromCore = createRequire(new URL('../../../../../packages/core/package.json', import.meta.url))

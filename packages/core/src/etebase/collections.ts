@@ -1,5 +1,6 @@
 import * as Etebase from 'etebase';
 
+import { admitCollections } from './collection-key-pins.js';
 import { EXTERNAL_CALDAV_TYPE } from './external-caldav-wire.js';
 import type { ItemMeta } from './types.js';
 
@@ -53,7 +54,8 @@ export interface ItemListResponse {
 }
 
 /**
- * Create a new collection of the given type.
+ * Create a new collection of the given type. Its key is pinned before upload,
+ * so a later listing must present the key created here.
  */
 export async function createCollection(
   account: Etebase.Account,
@@ -72,6 +74,7 @@ export async function createCollection(
     },
     '',
   );
+  await admitCollections(account, [collection]);
   beforeDispatch?.();
   await collectionManager.upload(collection);
   return collection;
@@ -82,7 +85,8 @@ const MAX_COLLECTION_LIST_PAGES = 1000;
 
 /**
  * List all collections of a given type, following every server page.
- * Throws rather than returning a partial list if paging cannot complete.
+ * Throws rather than returning a partial list if paging cannot complete, and
+ * throws CollectionKeyPinError if any collection's key fails its pin.
  */
 export async function listCollections(
   account: Etebase.Account,
@@ -92,6 +96,9 @@ export async function listCollections(
   let response = await collectionManager.list(collectionType);
   // Later pages win so a tombstone replaces the live copy seen on an earlier page.
   const byUid = new Map<string, Etebase.Collection>();
+  // Every collection the server returned, including tombstones and memberships
+  // removed on a later page, is checked against the pins: their keys still count.
+  const seen: Etebase.Collection[] = [...response.data];
   for (const collection of response.data) byUid.set(collection.uid, collection);
   const seenStokens = new Set<string>();
   let pages = 1;
@@ -109,22 +116,26 @@ export async function listCollections(
     }
     seenStokens.add(stoken);
     response = await collectionManager.list(collectionType, { stoken });
+    seen.push(...response.data);
     for (const collection of response.data) byUid.set(collection.uid, collection);
     for (const removed of response.removedMemberships ?? []) byUid.delete(removed.uid);
   }
+  await admitCollections(account, seen);
   return [...byUid.values()].filter(collection => !collection.isDeleted &&
     (collectionType === EXTERNAL_CALDAV_TYPE || collection.getCollectionType?.() !== EXTERNAL_CALDAV_TYPE));
 }
 
 /**
- * Get a single collection by UID.
+ * Get a single collection by UID, refused if its key fails its pin.
  */
 export async function getCollection(
   account: Etebase.Account,
   collectionUid: string,
 ): Promise<Etebase.Collection> {
   const collectionManager = account.getCollectionManager();
-  return await collectionManager.fetch(collectionUid);
+  const collection = await collectionManager.fetch(collectionUid);
+  await admitCollections(account, [collection]);
+  return collection;
 }
 
 /**

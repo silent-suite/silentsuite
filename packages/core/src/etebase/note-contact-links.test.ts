@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as Etebase from 'etebase';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setCollectionKeyPinStore } from './collection-key-pins.js';
 import { COLLECTION_TYPE_NOTE_CONTACT_LINKS as COLLECTION_TYPE } from './constants.js';
 import { createNoteContactLinkTransport } from './note-contact-links.js';
 import { inviteToCollection } from './sharing.js';
@@ -18,6 +19,19 @@ const saveContent = { saveContent: true };
 const admin = Etebase.CollectionAccessLevel.Admin;
 
 beforeAll(async () => { await Etebase.ready; });
+
+// Collection key pins for the synthetic accounts, fresh for each test.
+beforeEach(() => {
+  const accounts = new Map<string, Map<string, string>>();
+  setCollectionKeyPinStore({
+    async update(account, admit) {
+      const pins = accounts.get(account) ?? new Map<string, string>();
+      for (const [collectionUid, fingerprint] of admit(pins)) pins.set(collectionUid, fingerprint);
+      accounts.set(account, pins);
+    },
+  });
+});
+afterAll(() => setCollectionKeyPinStore(null));
 
 function fixtureAccount(seed = 42): Etebase.Account {
   // Build an inert synthetic account without contacting signup or login.

@@ -1,5 +1,6 @@
 import * as Etebase from 'etebase';
 
+import { admitCollections } from './collection-key-pins.js';
 import { COLLECTION_TYPE_NOTE_CONTACT_LINKS as COLLECTION_TYPE } from './constants.js';
 import {
   deserializeNoteContactRecord,
@@ -76,8 +77,9 @@ async function listComplete<T>(
   throw new Error('Incomplete private link listing');
 }
 
-async function prepareRoot(manager: Etebase.CollectionManager): Promise<Etebase.Collection> {
+async function prepareRoot(account: Etebase.Account, manager: Etebase.CollectionManager): Promise<Etebase.Collection> {
   const root = await manager.create(COLLECTION_TYPE, {}, '');
+  await admitCollections(account, [root]);
   const marker = await manager.create(COLLECTION_TYPE, {}, JSON.stringify({
     v: ROOT_MARKER_VERSION,
     rootUid: root.uid,
@@ -129,6 +131,7 @@ export function createNoteContactLinkTransport(account: Etebase.Account, gates: 
 
   async function inventoryOnce(): Promise<Inventory> {
     const roots = await listComplete(assertCurrent, (stoken) => manager.list(COLLECTION_TYPE, { stoken }), 'stoken');
+    await admitCollections(account, roots);
     const uids = [...new Set(roots.map((root) => root.uid))].sort();
     const inventory: Inventory = { records: new Map(), counter: 0 };
 
@@ -136,6 +139,7 @@ export function createNoteContactLinkTransport(account: Etebase.Account, gates: 
       assertCurrent();
       if (!isNoteContactUid(uid)) throw new Error('Invalid private link collection');
       const collection = await manager.fetch(uid);
+      await admitCollections(account, [collection]);
       assertCurrent();
       if (collection.uid !== uid) throw new Error('Invalid private link collection');
       const ownsMarker = await hasOwnMarker(manager, collection);
@@ -176,6 +180,7 @@ export function createNoteContactLinkTransport(account: Etebase.Account, gates: 
 
       assertCurrent();
       const after = await manager.fetch(uid);
+      await admitCollections(account, [after]);
       assertCurrent();
       if (after.uid !== uid || after.isDeleted || after.etag !== collection.etag || after.stoken !== stoken
         || after.accessLevel !== collection.accessLevel || after.getCollectionType() !== COLLECTION_TYPE) {
@@ -241,7 +246,7 @@ export function createNoteContactLinkTransport(account: Etebase.Account, gates: 
         if (rootAcknowledged || rootAttempts >= MAX_ATTEMPTS) break;
         rootAttempts += 1;
         // Only an explicit link can produce changes with no root in the inventory.
-        const collection = preparedRoot ??= await prepareRoot(manager);
+        const collection = preparedRoot ??= await prepareRoot(account, manager);
         const outcome = await dispatch(() => manager.upload(collection), beforeWrite);
         if (outcome === 'refused') break;
         rootAcknowledged = outcome === 'saved';

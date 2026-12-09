@@ -50,6 +50,7 @@ import { androidDomainVisible, assertAndroidNotesAccess, captureAndroidNotesAcce
 import { logger } from '@/app/lib/logger'
 import { parseVCard, splitVCardFile } from '@silentsuite/core/utils/vcard-parser'
 import {
+  collectionKeyPinStore,
   ensureEncryptedEnvelope as cacheEnsureEncryptedEnvelope,
   ensureFingerprint as cacheEnsureFingerprint,
   putItem as cachePutItem,
@@ -3263,6 +3264,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
       // Dynamic import to avoid SSR issues with etebase WASM
       const core = await import('@silentsuite/core')
+      // Before any collection is listed or fetched: core refuses to admit one without it.
+      core.setCollectionKeyPinStore(collectionKeyPinStore)
       assertCurrent()
 
       // 1. Restore the Account
@@ -5540,8 +5543,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
 
       for (const collection of targetCollections) {
         if (!notesAccess() || !androidDomainVisible(type)) return []
-        // Fetch fresh collection reference from server
-        const freshCollection = await colManager.fetch(collection.uid)
+        // Fetch fresh collection reference from server; its items are cached for later writes.
+        const freshCollection = await core.getCollection(account, collection.uid)
         assertCurrentAccountEpoch(accountEpoch)
         // A domain hidden during the fetch keeps its queued work and cached items, as in a reconcile.
         if (!notesAccess() || !androidDomainVisible(type)) return []
