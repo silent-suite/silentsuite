@@ -580,7 +580,8 @@ const capsLockShift = Prec.high(
 /**
  * Plain-text Markdown editor built on CodeMirror 6: syntax highlighting, list
  * and quote continuation on Enter, Tab/Shift-Tab indentation, undo history
- * (redo on Mod-Shift-z everywhere and Ctrl-y outside macOS), find and replace
+ * (redo on Mod-Shift-z everywhere and Ctrl-y outside macOS; it starts afresh
+ * when a new value comes from outside), find and replace
  * (Mod-f), Mod-b and Mod-i to turn bold and italic markup on or off, and
  * Mod-k for link markup.
  * Keyboard focus can still leave the editor through CodeMirror's tab-focus
@@ -602,6 +603,7 @@ export function MarkdownEditor({
   const initialRef = useRef({ value, ariaLabel, readOnly, placeholder })
   // Compartments let individual extensions be swapped later without rebuilding the editor.
   const [compartments] = useState(() => ({
+    history: new Compartment(),
     readOnly: new Compartment(),
     placeholder: new Compartment(),
     label: new Compartment(),
@@ -621,7 +623,7 @@ export function MarkdownEditor({
         doc: initial.value,
         extensions: [
           markdown(),
-          history(),
+          compartments.history.of(history()),
           // Draw the caret and selection here rather than with the browser's own
           // caret, which sits above the placeholder text on an empty note.
           drawSelection(),
@@ -652,6 +654,11 @@ export function MarkdownEditor({
 
   // A value that differs from the document came from outside (a sync refresh
   // the parent adopted); replace the document without reporting it as an edit.
+  // Undo starts afresh from that text. An older step would bring back the text
+  // it replaced, or, mapped through the replacement, mix older local text into
+  // it, and the parent would save either one as an edit. The replacement runs
+  // with the history removed, and a new one is added back after it; a history
+  // that stays configured through the replacement keeps its older steps.
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
@@ -660,8 +667,10 @@ export function MarkdownEditor({
     view.dispatch({
       changes: { from: 0, to: current.length, insert: value },
       annotations: externalChange.of(true),
+      effects: compartments.history.reconfigure([]),
     })
-  }, [value])
+    view.dispatch({ effects: compartments.history.reconfigure(history()) })
+  }, [value, compartments])
 
   useEffect(() => {
     viewRef.current?.dispatch({ effects: compartments.readOnly.reconfigure(readOnlyExtension(readOnly)) })
