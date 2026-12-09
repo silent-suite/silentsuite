@@ -709,10 +709,7 @@
     <string name="web_settings_disable_verbose_logging">Turn off verbose logging?</string>
     <string name="web_settings_disable_widgets">Hide this account’s calendars from Android home screen widgets?</string>
     <string name="web_home_dashboard">Android sync overview</string>
-    <string name="web_home_enable">Use web home</string>
     <string name="web_home_keep_android">Keep Android home</string>
-    <string name="web_home_setup_title">Choose your home screen</string>
-    <string name="web_home_setup_message">The experimental web home opens Calendar, Tasks, Contacts and Settings inside SilentSuite. It has a separate sign-in. You can return to the Android sync overview at any time.</string>
     <string name="web_home_setup_modes_title">Choose what syncs to Android</string>
     <string name="web_home_setup_modes_message">Show each type in the app, sync it to Android, or do both. Calendar needs Android sync for new reminders and widget data.</string>
     <string name="web_home_mode_both">In this app and sync to Android</string>
