@@ -220,6 +220,16 @@ function noteWriteAccepted(id: string, committed: string | null, older: (string 
 }
 
 /**
+ * Offline replay wrote the note at `committed` (null for its delete) over `older`, and records
+ * it as a live save or delete does. Not a replayed edit of a note this page does not list (its
+ * list not loaded yet): a row read before the edit would then leave the note out of the list.
+ */
+export function noteReplayAccepted(id: string, committed: string | null, older: (string | null | undefined)[]): void {
+  if (committed !== null && !useNoteStore.getState().notes.some((n) => n.id === id)) return
+  noteWriteAccepted(id, committed, older)
+}
+
+/**
  * The record a save made here shows in place of the row it started from, while it runs and,
  * once queued offline, after; mapped to that row (what the save's rollback restores). Held
  * only as long as the record itself.
