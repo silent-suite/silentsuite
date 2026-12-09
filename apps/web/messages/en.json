@@ -801,7 +801,15 @@
     "syncFailedCheckConnection": "Sync failed. Check your connection.",
     "syncFailedRetrying": "Sync failed. Retrying...",
     "eventSaveFailed": "Failed to save event. Please try again.",
-    "eventDeleteFailed": "Failed to delete event. Please try again."
+    "eventDeleteFailed": "Failed to delete event. Please try again.",
+    "dataNotLoaded": "This data hasn't finished loading yet. Retry sync, then try again.",
+    "birthdaysCalendarManaged": "The Birthdays calendar is managed in Settings and can’t be cleared or deleted here.",
+    "collectionCreateFailed": "Failed to create {kind, select, calendar {calendar} tasks {task list} contacts {address book} notes {notebook} other {collection}}. Please try again.",
+    "collectionDeleteFailed": "Failed to delete {kind, select, calendar {calendar} tasks {task list} contacts {address book} notes {notebook} other {collection}}. Please try again.",
+    "collectionDeleteLastRefused": "Create another {kind, select, calendar {calendar} tasks {task list} contacts {address book} notes {notebook} other {collection}} before deleting this one.",
+    "collectionDeleteAdminOnly": "Only an admin of this shared {kind, select, calendar {calendar} tasks {task list} contacts {address book} notes {notebook} other {collection}} can delete it.",
+    "collectionItemsPartlyDeleted": "Deleted {deleted} of {total} {kind, select, calendar {events} tasks {tasks} contacts {contacts} notes {notes} other {items}}. Please try again to delete the rest.",
+    "collectionItemsDeleteFailed": "Failed to delete {kind, select, calendar {events} tasks {tasks} contacts {contacts} notes {notes} other {items}}. Please try again."
   },
   "SharedLabels": {
     "suggestions": "Label suggestions"
