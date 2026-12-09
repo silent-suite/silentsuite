@@ -141,12 +141,19 @@ export function CollectionListItem({
   return (
     <div
       ref={rowRef}
+      // The menu closes when focus moves to an element outside the row, as on Tab out. A blur
+      // with no new focus (the window lost it, as when the color dialog opens) keeps it open,
+      // or the color input would unmount before its change arrives.
+      onBlur={(event) => {
+        const next = event.relatedTarget
+        if (menuOpen && next instanceof Node && !rowRef.current?.contains(next)) setMenuOpen(false)
+      }}
       className="relative flex items-center gap-2 rounded px-1 py-1 hover:bg-[rgb(var(--background))] transition-colors"
     >
       <button
         type="button"
         onClick={onToggleVisibility}
-        className="flex h-5 w-5 shrink-0 items-center justify-center rounded max-md:min-h-[44px] max-md:min-w-[44px] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+        className="flex h-5 w-5 shrink-0 items-center justify-center rounded max-md:min-h-[44px] max-md:min-w-[44px] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))]"
         aria-label={visible ? t('hide', { name }) : t('show', { name })}
       >
         <span
@@ -171,13 +178,16 @@ export function CollectionListItem({
               if (event.key === 'Escape') cancelRename()
             }}
             aria-label={t('renameNamed', { name })}
-            className="w-full bg-transparent text-xs text-[rgb(var(--foreground))] outline-none"
+            className="w-full rounded bg-transparent text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))]"
           />
         ) : (
+          // Out of the Tab order: the swatch before it does the same and names the action, so
+          // the toggle is one Tab stop, not two. A pointer click on the name still works.
           <button
             type="button"
             onClick={onToggleVisibility}
-            className="block w-full min-w-0 text-left focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            tabIndex={-1}
+            className="block w-full min-w-0 text-left focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))]"
           >
             <span className="flex min-w-0 items-baseline gap-1.5">
               <span className={`truncate text-xs ${
@@ -207,7 +217,7 @@ export function CollectionListItem({
           ref={menuButtonRef}
           type="button"
           onClick={() => setMenuOpen((open) => !open)}
-          className="rounded p-0.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          className="rounded p-0.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))]"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           aria-label={t('openActions', { name })}
@@ -227,7 +237,7 @@ export function CollectionListItem({
             type="button"
             role="menuitem"
             onClick={startRename}
-            className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none"
+            className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[rgb(var(--focus-ring))]"
           >
             <Pencil className="h-3.5 w-3.5 text-[rgb(var(--muted))]" />
             {t('rename')}
@@ -241,7 +251,7 @@ export function CollectionListItem({
               menuButtonRef.current?.focus()
             }}
             disabled={isDefault}
-            className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none disabled:cursor-default disabled:text-[rgb(var(--muted))]"
+            className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[rgb(var(--focus-ring))] disabled:cursor-default disabled:text-[rgb(var(--muted))]"
           >
             <Star className={`h-3.5 w-3.5 ${isDefault ? 'fill-current text-amber-500' : 'text-[rgb(var(--muted))]'}`} />
             {isDefault ? defaultLabel : t('setDefault')}
@@ -250,7 +260,7 @@ export function CollectionListItem({
             type="button"
             role="menuitem"
             onClick={() => colorInputRef.current?.click()}
-            className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus:outline-none"
+            className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:bg-[rgb(var(--surface))] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[rgb(var(--focus-ring))]"
           >
             <Palette className="h-3.5 w-3.5 text-[rgb(var(--muted))]" />
             {t('changeColor')}
@@ -265,6 +275,8 @@ export function CollectionListItem({
               menuButtonRef.current?.focus()
             }}
             className="sr-only"
+            // Opened by Change color; as a Tab stop of its own it showed no focus.
+            tabIndex={-1}
             aria-label={t('changeColorNamed', { name })}
           />
           <button
@@ -277,7 +289,7 @@ export function CollectionListItem({
               onDelete()
             }}
             disabled={!canDelete}
-            className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-red-500 hover:bg-red-500/10 focus:bg-red-500/10 focus:outline-none disabled:cursor-not-allowed disabled:text-[rgb(var(--muted))] disabled:hover:bg-transparent"
+            className="flex w-full items-center gap-2 px-3 py-1.5 max-md:min-h-[44px] text-left text-xs text-red-500 hover:bg-red-500/10 focus:bg-red-500/10 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[rgb(var(--focus-ring))] disabled:cursor-not-allowed disabled:text-[rgb(var(--muted))] disabled:hover:bg-transparent"
           >
             <Trash2 className="h-3.5 w-3.5" />
             {deleteLabel}

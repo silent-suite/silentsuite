@@ -20,8 +20,10 @@ import {
   endClosingNoteSave,
   getHeldNoteDraft,
   getNoteCopyInFlight,
+  getNoteCopyNotebook,
   getNoteObligation,
   holdNoteDraft,
+  isNoteRefusal,
   observeNoteCustody,
   proveNoteBase,
   readNewerNoteVersion,
@@ -91,6 +93,7 @@ type SaveState = 'clean' | 'pending' | 'saving' | 'saved' | 'failed' | 'copied'
 const NOT_CREATED_KEY = {
   'queue-refused': 'createQueueRefused',
   failed: 'createFailed',
+  'notebook-deleted': 'createNotebookDeleted',
   queued: 'createQueued',
   'no-session': 'createNoSession',
   unavailable: 'createUnavailable',
@@ -107,6 +110,7 @@ const SAVE_STATE_KEY = {
 const REFUSAL_KEY = {
   changed: 'conflictChanged',
   unproved: 'conflictUnproved',
+  'notebook-deleted': 'notebookUnavailable',
 } as const satisfies Record<NoteRefusal, string>
 
 const COPY_FAILURE_KEY = {
@@ -116,6 +120,8 @@ const COPY_FAILURE_KEY = {
   changed: 'copyFailedChanged',
   'read-only': 'copyFailedReadOnly',
   'no-notebook': 'copyFailedNoNotebook',
+  'notebook-deleted': 'copyFailedNotebookDeleted',
+  elsewhere: 'copyFailedElsewhere',
 } as const satisfies Record<NoteCopyFailure, string>
 
 /** The read-only look at the server's newer version, bound to the revision it read (#1113 D1). */
@@ -284,10 +290,16 @@ function ClosingNoteView({ note, status = 'closingSave' }: { note: Note; status?
  * so each note gets its own draft. Text whose save failed is held in the note
  * store, and the next editor of the note starts from it (#1113 D1).
  */
-function NoteEditor({ note, canWrite, moveRunning, notebooks, offlineNoticeId, autoFocusTitle = false, copied = false, onDelete, onMove, onCopied }: {
+function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRunning, notebooks, offlineNoticeId, autoFocusTitle = false, copied = false, onDelete, onMove, onCopied }: {
   /** With the revision its text was read at; edits save only through that base (#744). */
   note: StoredNote
   canWrite: boolean
+  /** Save as a copy can run: the note's own notebook takes it, or it is gone and another one can. */
+  canCopy: boolean
+  /** The note's notebook is no longer listed in this account (deleted elsewhere, or no longer shared). */
+  notebookGone: boolean
+  /** Shown, writable notebooks other than the note's own: the choices for a copy once its own is gone. */
+  copyTargets: Notebook[]
   /** A move of this note is running, perhaps started from an earlier editor of it (#849). */
   moveRunning: boolean
   /** Choices for the notebook picker: the note's own plus every shown, writable notebook. */
@@ -322,10 +334,24 @@ function NoteEditor({ note, canWrite, moveRunning, notebooks, offlineNoticeId, a
   const [moveFailed, setMoveFailed] = useState(false)
   // Why the server refused this text, while it is unsaved (#1113 D1).
   const [refusal, setRefusal] = useState<NoteRefusal | null>(
-    held?.failed === 'changed' || held?.failed === 'unproved' ? held.failed : null,
+    held && isNoteRefusal(held.failed) ? held.failed : null,
   )
   const [copy, setCopy] = useState<'idle' | 'running' | NoteCopyFailure>(held?.copy ?? 'idle')
   const [newer, setNewer] = useState<NewerView>({ kind: 'closed' })
+  // The copy cannot go into the note's own notebook, which is gone or was found deleted: the
+  // user chooses another one, which may be shared with other people. Nothing is preselected.
+  const needsCopyTarget = notebookGone || refusal === 'notebook-deleted' || copy === 'notebook-deleted'
+  // An earlier copy of this text may be in another notebook, one the user picked before a
+  // reload: the user picks again, that notebook or none.
+  const picksCopyTarget = needsCopyTarget || copy === 'elsewhere'
+  const [copyTarget, setCopyTarget] = useState('')
+  const chosenCopyTarget = copyTargets.some((notebook) => notebook.id === copyTarget) ? copyTarget : ''
+  // With no notebook that can take the copy, the notice says how to get one rather than
+  // pointing at an empty menu.
+  const unavailableKey = copyTargets.length === 0 ? 'notebookUnavailableNoTarget' : 'notebookUnavailable'
+  // Where an earlier copy of this text may already be, when the copy was refused for that.
+  const notebookLists = useNotebookStore((s) => s.lists)
+  const earlierCopyNotebook = copy === 'elsewhere' ? notebookLists.find((notebook) => notebook.id === getNoteCopyNotebook(note.id)) : undefined
   // Moves on when the draft is typed back to the saved text with no save running, or when a
   // save that was not accepted ends with it there, so a refreshed note is adopted then.
   const [cleanGen, setCleanGen] = useState(0)
@@ -521,7 +547,7 @@ function NoteEditor({ note, canWrite, moveRunning, notebooks, offlineNoticeId, a
   // Text carried to a new copy, or held after an error that was not a refusal, saves
   // again once it opens; refused text waits for an edit or Save as a copy.
   useEffect(() => {
-    if (held && !held.copy && held.failed !== 'changed' && held.failed !== 'unproved') schedule({})
+    if (held && !held.copy && !isNoteRefusal(held.failed)) schedule({})
   }, [held, schedule])
 
   // The latest callback, so following a copy does not restart on every render.
@@ -560,6 +586,7 @@ function NoteEditor({ note, canWrite, moveRunning, notebooks, offlineNoticeId, a
   // One copy per click at most: the flag, and the store's own in-flight copy.
   const handleSaveCopy = () => {
     if (copyingRef.current || handedOffRef.current || !isCurrentAccountEpoch(accountEpoch)) return
+    if (picksCopyTarget && !chosenCopyTarget) return
     // A save still running may be accepted; its result decides whether a copy is needed.
     if (inFlightRef.current > 0) return
     if (timerRef.current) {
@@ -572,7 +599,7 @@ function NoteEditor({ note, canWrite, moveRunning, notebooks, offlineNoticeId, a
       draft: draftRef.current,
       base: lineageRef.current.base,
       failed: refusal ?? 'error',
-    }))
+    }, picksCopyTarget ? chosenCopyTarget : undefined))
   }
 
   const toggleNewer = async () => {
@@ -661,6 +688,9 @@ function NoteEditor({ note, canWrite, moveRunning, notebooks, offlineNoticeId, a
   }
 
   const currentNotebook = notebooks.find((notebook) => notebook.id === note.notebookId)
+  // Text that could not be saved because the note's notebook left this account's list: the
+  // editor is read-only, and Save as a copy puts the text in another notebook.
+  const unsavedInGoneNotebook = notebookGone && saveState === 'failed'
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -746,29 +776,55 @@ function NoteEditor({ note, canWrite, moveRunning, notebooks, offlineNoticeId, a
       <NoteContactLinks noteId={note.id} disabled={moving || moveRunning || copy === 'running'} />
       {/* Always rendered, so screen readers announce the notice when it appears. */}
       <div aria-live="polite" data-testid="note-notice">
-      {(refusal || copy !== 'idle') && (
+      {(refusal || copy !== 'idle' || unsavedInGoneNotebook) && (
         <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-[rgb(var(--foreground))]">
           <div className="space-y-1">
-            {refusal && <p>{t(REFUSAL_KEY[refusal])}</p>}
-            {copy !== 'idle' && copy !== 'running' && <p>{t(COPY_FAILURE_KEY[copy])}</p>}
+            {refusal && <p>{t(refusal === 'notebook-deleted' ? unavailableKey : REFUSAL_KEY[refusal])}</p>}
+            {unsavedInGoneNotebook && refusal !== 'notebook-deleted' && <p>{t(unavailableKey)}</p>}
+            {copy !== 'idle' && copy !== 'running' && (
+              copy === 'elsewhere' && earlierCopyNotebook
+                ? <p>{t.rich(COPY_FAILURE_KEY[copy], { notebook: () => <span className="font-medium" translate="no">{earlierCopyNotebook.name}</span> })}</p>
+                : <p>{t(COPY_FAILURE_KEY[copy === 'elsewhere' ? 'unconfirmed' : copy])}</p>
+            )}
           </div>
-          <div className="mt-2 flex flex-wrap gap-2">
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {picksCopyTarget && (
+              <label className="flex min-w-0 items-center gap-1.5">
+                <span aria-hidden="true">{t('copyTargetLabel')}</span>
+                <select
+                  aria-label={t('copyTargetLabel')}
+                  value={chosenCopyTarget}
+                  onChange={(e) => setCopyTarget(e.target.value)}
+                  disabled={copy === 'running' || copyTargets.length === 0}
+                  className="min-w-0 max-w-[11rem] rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] py-1 pl-2 pr-6 text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
+                >
+                  <option value="">{t('copyTargetPlaceholder')}</option>
+                  {/* translate="no": a browser's page translation would send the notebook names to its service. */}
+                  {copyTargets.map((notebook) => (
+                    <option key={notebook.id} value={notebook.id} translate="no">{notebook.name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <button
               type="button"
               onClick={handleSaveCopy}
-              disabled={!canWrite || copy === 'running' || saveState === 'saving' || moving || moveRunning}
+              disabled={!canCopy || (picksCopyTarget && !chosenCopyTarget) || copy === 'running' || saveState === 'saving' || moving || moveRunning}
               className={NOTICE_BUTTON_CLASS}
             >
               {copy === 'running' ? t('savingCopy') : t('saveAsCopy')}
             </button>
-            <button
-              type="button"
-              onClick={() => void toggleNewer()}
-              aria-expanded={newer.kind !== 'closed'}
-              className={NOTICE_BUTTON_CLASS}
-            >
-              {newer.kind === 'closed' ? t('showNewerVersion') : t('hideNewerVersion')}
-            </button>
+            {/* A notebook that is gone holds no newer version this account can use. */}
+            {!needsCopyTarget && (
+              <button
+                type="button"
+                onClick={() => void toggleNewer()}
+                aria-expanded={newer.kind !== 'closed'}
+                className={NOTICE_BUTTON_CLASS}
+              >
+                {newer.kind === 'closed' ? t('showNewerVersion') : t('hideNewerVersion')}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -908,6 +964,17 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   const [selectedId, setSelectedId] = useLinkedItemSelection('notes', fingerprint, navigableNotes, initializing, showUnavailableNote)
   const selectedNote = visibleNotes.find((note) => note.id === selectedId) ?? null
   const canEditSelected = selectedNote !== null && canWriteNote(selectedNote)
+  // A note listed while its notebook is not: deleted elsewhere or no longer shared, kept
+  // because it holds text that was not saved (#744).
+  const notesLoaded = useEtebaseStore((s) => s.domainLoadState.notes === 'loaded')
+  const selectedNotebookGone = notesLoaded && selectedNote?.notebookId !== undefined && !notebookById.has(selectedNote.notebookId)
+  // Save as a copy goes to the note's own notebook while it is writable. Once that is gone or
+  // found deleted, it goes to a shown, writable notebook the user chooses.
+  const copyTargets = useMemo(
+    () => notebooks.filter((notebook) => notebook.id !== selectedNote?.notebookId && notebook.visible && canWriteNotebook(notebook)),
+    [notebooks, selectedNote?.notebookId],
+  )
+  const canCopySelected = canEditSelected || (selectedNotebookGone && canWrite && copyTargets.length > 0)
   // Where New note puts a note: the filtered notebook, the starred default,
   // the open note's notebook, or the first shown writable notebook by name.
   const newNoteTarget = useMemo(
@@ -1161,6 +1228,9 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
               key={`${selectedNote.id}:${heldTextReopenGen}`}
               note={selectedNote}
               canWrite={canEditSelected}
+              canCopy={canCopySelected}
+              notebookGone={selectedNotebookGone}
+              copyTargets={canWrite ? copyTargets : []}
               moveRunning={movingNoteIds.has(selectedNote.id)}
               notebooks={pickerNotebooks}
               offlineNoticeId={offlineNoticeId}

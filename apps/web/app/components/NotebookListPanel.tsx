@@ -5,11 +5,18 @@ import { Plus } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { useNotebookStore, type Notebook } from '@/app/stores/use-notebook-store'
 import { useNoteStore } from '@/app/stores/use-note-store'
-import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { useEtebaseStore, type CollectionDeleteRefusal } from '@/app/stores/use-etebase-store'
 import { CollectionListItem } from '@/app/components/CollectionListItem'
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { canDeleteCollection } from '@/app/lib/collection-access'
+
+/** The message for each reason a notebook delete was refused. */
+const DELETE_REFUSAL_KEY = {
+  unsaved: 'deleteNotebookUnsaved',
+  changed: 'deleteNotebookChanged',
+  unreadable: 'deleteNotebookUnreadable',
+} as const satisfies Record<CollectionDeleteRefusal, string>
 
 export function NotebookListPanel() {
   const t = useTranslations('Notes')
@@ -47,7 +54,7 @@ export function NotebookListPanel() {
     // A refused delete says why and that nothing was deleted (#1113 D1).
     if (target) {
       await deleteCollection('notes', target.id, {
-        onRefused: (reason) => showErrorToast(t(reason === 'unsaved' ? 'deleteNotebookUnsaved' : 'deleteNotebookChanged')),
+        onRefused: (reason) => showErrorToast(t(DELETE_REFUSAL_KEY[reason])),
       })
     }
   }, [deleteCollection, pendingDelete, t])
