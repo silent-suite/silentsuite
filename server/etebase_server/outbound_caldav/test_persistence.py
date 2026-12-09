@@ -1,6 +1,8 @@
 import base64
+import hashlib
+import json
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from django.apps import apps
@@ -17,7 +19,7 @@ from etebase_server.fastapi.routers.collection import item_create
 from etebase_server.fastapi.test_list_limits import _add_collection, _add_member, _uid
 from etebase_server.fastapi.utils import msgpack_decode
 from etebase_server.myauth.models import get_typed_user_model
-from etebase_server.outbound_caldav import control, dav_store
+from etebase_server.outbound_caldav import config, control, dav_store, service
 from etebase_server.outbound_caldav.boundary import ShareBoundary
 from etebase_server.outbound_caldav.models import Grant, Intent, Resource
 from etebase_server.outbound_caldav.owner import router
@@ -28,6 +30,7 @@ BASE = "/api/v1/outbound-caldav"
 ORIGIN = "https://calendar.test"
 EVENT_NAME = "synthetic-pencil.ics"
 EVENT_UID = "synthetic-pencil"
+LATEST = ("outbound_caldav", "0002_scheduler_offline")
 User = get_typed_user_model()
 
 
@@ -367,24 +370,25 @@ def test_strict_busy_scope_expiry_and_private_validation(sharing, owner, caplog)
     body = ics(end.strftime(date), (end + timedelta(hours=1)).strftime(date))
     assert do_stage(grant, body, collection="full", create=True) == {"status": 404}
     staged = do_stage(grant, body, collection="bookings", create=True)
-    assert staged["status"] == 102
+    assert staged["status"] == 201
+    assert not Intent.objects.filter(status=102).exists()
     assert state(sharing, other["id"], headers)["work"] == []
-    assert dav_store.result(other["id"], staged["intentId"]) == {"status": 404}
-
-    Intent.objects.filter(pk=staged["intentId"]).update(expires_at=now - timedelta(seconds=1))
-    assert dav_store.result(grant["id"], staged["intentId"], expire=True) == {"status": 503}
-    assert sharing.post(
-        commit_path(grant, staged), headers=headers, json=guard(grant) | {"item": wire(_uid("item"))}
-    ).status_code == 409
+    # The other share covers the same calendar, so the booking is busy there at once.
+    booked = {"start": utc_string(end), "end": utc_string(end + timedelta(hours=1))}
+    assert [{"start": row["start"], "end": row["end"]} for row in dav_store.snapshot(other["id"])["busy"]] == [
+        {"start": busy["start"], "end": booked["end"]}
+    ]
     assert source.items.count() == 1
-    staged = do_stage(grant, body, collection="bookings", create=True)
-    assert staged["status"] == 102
-    reject_url = commit_path(grant, staged).removesuffix("/commit") + "/reject"
-    rejection = {"generation": grant["generation"], "reason": "conflict"}
+    work = state(sharing, grant["id"], headers)["work"]
+    assert [(entry["kind"], entry["version"], entry["nativeUid"]) for entry in work] == [("create", 1, None)]
+    assert "expiresAt" not in work[0]
+    reject_url = f"{BASE}/grants/{grant['id']}/work/{work[0]['id']}/reject"
+    rejection = {"generation": state(sharing, grant["id"], headers)["grant"]["generation"], "reason": "conflict"}
     assert sharing.post(reject_url, headers=headers, json=rejection).json() == {"rejected": True}
     assert sharing.post(reject_url, headers=headers, json=rejection).status_code == 409
-    assert dav_store.result(grant["id"], staged["intentId"], expire=True) == {"status": 409}
-    assert Intent.objects.get(pk=staged["intentId"]).ics is None
+    assert state(sharing, grant["id"], headers)["work"] == []
+    # A refused copy of a booking that never reached the calendar keeps its time busy.
+    assert booked["end"] in [row["end"] for row in dav_store.snapshot(grant["id"])["busy"]]
     original = Grant.objects.get(pk=grant["id"])
     unavailable = sharing.post(f"{BASE}/grants/{grant['id']}/unavailable", json=guard(grant), headers=headers)
     assert unavailable.json()["grant"]["phase"] == "stale"
@@ -407,17 +411,22 @@ def test_scheduler_booking_keeps_only_submitted_details(sharing, owner):
     date = "%Y%m%dT%H%M%SZ"
     offered = ics(start.strftime(date), end.strftime(date))
     staged = do_stage(grant, offered, collection="bookings", create=True)
-    assert staged["status"] == 102
+    assert staged["status"] == 201
+    current = state(sharing, grant["id"], headers)
     target = _uid("item")
     item = wire(target)
-    assert sharing.post(commit_path(grant, staged), headers=headers, json=guard(grant) | {"item": item}).status_code == 200
+    copy_path = f"{BASE}/grants/{grant['id']}/work/{current['work'][0]['id']}/commit"
+    assert sharing.post(copy_path, headers=headers, json=guard(current["grant"]) | {"item": item}).status_code == 200
     own, foreign = dav_store.snapshot(grant["id"]), dav_store.snapshot(other["id"])
     resource = own["resources"][0]
     assert resource["ics"] == offered
+    assert resource["etag"] == staged["etag"]
     assert set(resource) == {"href", "uid", "ics", "etag"}
     assert target not in str(own)
     assert foreign["resources"] == []
-    assert foreign["fresh"] is False
+    # The copy carried the other share's publication forward; the booking is busy there.
+    assert foreign["fresh"] is True
+    assert [(row["start"], row["end"]) for row in foreign["busy"]] == [(utc_string(start), utc_string(end))]
     assert do_stage(grant, offered, collection="bookings", create=True) == {"status": 201, "etag": resource["etag"]}
 
     changed = wire(target, item["content"]["uid"])
@@ -481,4 +490,408 @@ def test_upgrade_preserves_preexisting_native_data(owner, _backend):
         assert native.Collection.objects.get(pk=native_id).main_item.content.uid == root_revision
         assert not apps.get_model("outbound_caldav", "Grant").objects.exists()
     finally:
-        MigrationExecutor(connection).migrate([after])
+        MigrationExecutor(connection).migrate([LATEST])
+
+
+DATE = "%Y%m%dT%H%M%SZ"
+
+
+def year_window(now):
+    return {"coverageStart": utc_string(now - timedelta(days=1)), "coverageEnd": utc_string(now + timedelta(days=365))}
+
+
+def add_scheduler(client, owner, destination=None, extras=(), label="Synthetic recipient"):
+    _, source, headers = owner
+    body = {"sourceUid": (destination or source).uid, "mode": "scheduler", "label": label, "zone": "UTC"}
+    if extras:
+        body["busySourceUids"] = [extra.uid for extra in extras]
+    created = client.post(f"{BASE}/grants", json=body, headers=headers)
+    assert created.status_code == 201, created.json()
+    return created.json()["grant"]
+
+
+def slot(now, day, hour=10, hours=1):
+    start = (now + timedelta(days=day)).replace(hour=hour, minute=0, second=0, microsecond=0)
+    return start, start + timedelta(hours=hours)
+
+
+def book(grant, span, *, uid="synthetic-booking", etag=None, method="PUT"):
+    body = ics(span[0].strftime(DATE), span[1].strftime(DATE), uid=uid) if method == "PUT" else None
+    return do_stage(
+        grant, body, collection="bookings", href=f"{uid}.ics", uid=uid, method=method, etag=etag,
+        create=method == "PUT" and etag is None,
+    )
+
+
+def served(grant_id):
+    return [(row["start"], row["end"]) for row in dav_store.snapshot(grant_id)["busy"]]
+
+
+def as_wire(span):
+    return (utc_string(span[0]), utc_string(span[1]))
+
+
+def native_write(source, item_uid=None, base=None, *, deleted=False):
+    item = wire(item_uid or _uid("item"), base, deleted=deleted)
+    with native.stoken_write_transaction():
+        item_create(NativeItem.model_validate(item).decoded(), source, validate_etag=True)
+    return item
+
+
+def copy_once(client, grant_id, headers):
+    current = state(client, grant_id, headers)
+    work = current["work"][0]
+    if work["kind"] == "create":
+        item = wire(_uid("item"))
+    else:
+        item = wire(work["nativeUid"], work["nativeEtag"], deleted=work["kind"] == "delete")
+    path = f"{BASE}/grants/{grant_id}/work/{work['id']}/commit"
+    body = guard(current["grant"]) | {"item": item}
+    return client.post(path, json=body, headers=headers), work, path, body
+
+
+def composite(pairs):
+    payload = json.dumps(pairs, separators=(",", ":")).encode()
+    hashed = hashlib.sha256(b"silentsuite-outbound-sources-v1\0" + payload).digest()
+    return base64.urlsafe_b64encode(hashed).decode().rstrip("=")
+
+
+def test_multi_calendar_sources_validation_and_tokens(sharing, owner):
+    user, source, headers = owner
+    other, third = _add_collection(user), _add_collection(user)
+    stranger = User.objects.create_user(username="synthetic-stranger", password=None)
+    foreign = _add_collection(stranger)
+    base = {"sourceUid": source.uid, "mode": "scheduler", "label": "Synthetic", "zone": "UTC"}
+    for extras, status in (
+        ([other.uid, other.uid], 400),
+        ([source.uid], 400),
+        ([_uid(f"extra{index}") for index in range(config.MAX_SCHEDULER_SOURCES)], 400),
+        ([foreign.uid], 404),
+        ([_uid("missing")], 404),
+    ):
+        rejected = sharing.post(f"{BASE}/grants", json=base | {"busySourceUids": extras}, headers=headers)
+        assert rejected.status_code == status, extras
+    full = sharing.post(f"{BASE}/grants", json=base | {"mode": "full", "busySourceUids": [other.uid]}, headers=headers)
+    assert full.status_code == 400
+    assert not Grant.objects.exists()
+
+    grant = add_scheduler(sharing, owner, extras=sorted([third, other], key=lambda c: c.uid, reverse=True))
+    extras = sorted([other.uid, third.uid])
+    assert Grant.objects.get(pk=grant["id"]).busy_source_uids == extras
+    pairs = [[uid, service.current_token(native.Collection.objects.get(uid=uid))] for uid in [source.uid, *extras]]
+    assert grant["sources"] == [{"uid": uid, "token": token} for uid, token in pairs]
+    assert grant["sourceToken"] == composite(pairs)
+    assert len(grant["sourceToken"]) == 43 and grant["pendingCopies"] == 0
+    single = add_scheduler(sharing, owner, label="Single")
+    assert single["sourceToken"] == pairs[0][1] and single["sources"] == [{"uid": source.uid, "token": pairs[0][1]}]
+
+    now = timezone.now().replace(microsecond=0)
+    url = f"{BASE}/grants/{grant['id']}/publish"
+    for start, end in ((now - timedelta(days=5), now + timedelta(days=365)), (now, now + timedelta(days=200))):
+        bad = guard(grant) | {"busy": [], "coverageStart": utc_string(start), "coverageEnd": utc_string(end)}
+        assert sharing.post(url, json=bad, headers=headers).status_code == 400
+    legacy = {"coverageStart": utc_string(now - timedelta(days=30)), "coverageEnd": utc_string(now + timedelta(days=180))}
+    grant = publish(sharing, grant, headers, busy=[], **legacy)
+    assert grant["phase"] == "fresh"
+    grant = publish(sharing, grant, headers, busy=[], **year_window(now))
+    assert Grant.objects.get(pk=grant["id"]).published_stokens == dict(pairs)
+
+    native_write(third)
+    assert dav_store.snapshot(grant["id"])["fresh"] is False
+    grant = publish(sharing, state(sharing, grant["id"], headers)["grant"], headers, busy=[], **year_window(now))
+    assert dav_store.snapshot(grant["id"])["fresh"] is True
+
+    # Removing the owner's access to a covered calendar makes the share stale, never smaller.
+    native.CollectionMember.objects.filter(collection=other, user=user).delete()
+    listed = next(entry for entry in sharing.get(f"{BASE}/grants", headers=headers).json()["grants"] if entry["id"] == grant["id"])
+    assert listed["sourceToken"] is None and listed["phase"] == "stale"
+    assert [entry["token"] is None for entry in listed["sources"]] == [False, *(uid == other.uid for uid in extras)]
+    assert dav_store.snapshot(grant["id"])["fresh"] is False
+    assert book(grant, slot(now, 3)) == {"status": 503}
+
+    # A deleted covered calendar does the same.
+    _add_member(other, user, native.AccessLevels.ADMIN)
+    assert service.grant_tokens(Grant.objects.get(pk=grant["id"]))[1]
+    root = native.CollectionItemRevision.objects.get(item=third.main_item, current=True)
+    native_write(third, third.uid, root.uid, deleted=True)
+    assert service.grant_tokens(Grant.objects.get(pk=grant["id"]))[1] is None
+
+
+def test_scheduler_publication_has_no_lease_but_full_access_does(sharing, owner, monkeypatch):
+    _, source, headers = owner
+    now = timezone.now().replace(microsecond=0)
+    scheduler = publish(sharing, add_scheduler(sharing, owner), headers, busy=[], **year_window(now))
+    full = publish(sharing, add_grant(sharing, owner)["grant"], headers, full=[])
+    later = now + timedelta(hours=1)
+    monkeypatch.setattr(timezone, "now", lambda: later)
+    assert dav_store.snapshot(scheduler["id"])["fresh"] is True
+    assert state(sharing, scheduler["id"], headers)["grant"]["phase"] == "fresh"
+    assert dav_store.snapshot(full["id"])["fresh"] is False
+    assert state(sharing, full["id"], headers)["grant"]["phase"] == "stale"
+    native_write(source)
+    assert dav_store.snapshot(scheduler["id"])["fresh"] is False
+    assert book(scheduler, slot(now, 3)) == {"status": 503}
+
+
+def test_bookings_need_no_owner_app_and_block_every_covering_share(sharing, owner, monkeypatch):
+    user, source, headers = owner
+    other = _add_collection(user)
+    now = timezone.now().replace(microsecond=0)
+    first = publish(sharing, add_scheduler(sharing, owner, extras=[other]), headers, busy=[], **year_window(now))
+    # A share whose bookings go to the other calendar but which also covers the first destination.
+    second = add_scheduler(sharing, owner, destination=other, extras=[source], label="Second")
+    second = publish(sharing, second, headers, busy=[], **year_window(now))
+    later = now + timedelta(hours=2)
+    monkeypatch.setattr(timezone, "now", lambda: later)
+
+    span = slot(now, 3)
+    created = book(first, span)
+    assert created["status"] == 201 and created["etag"]
+    assert not Intent.objects.filter(status=102).exists()
+    assert served(first["id"]) == [as_wire(span)] == served(second["id"])
+    busy_ids = [row["id"] for row in dav_store.snapshot(first["id"])["busy"]]
+    assert UUID(busy_ids[0]).version == 4
+    assert busy_ids[0] not in str(list(Resource.objects.values_list("pk", "grant_id")))
+    overlapping = (span[0] + timedelta(minutes=30), span[1] + timedelta(minutes=30))
+    assert book(first, overlapping, uid="synthetic-overlap") == {"status": 409}
+    assert book(second, overlapping, uid="synthetic-overlap") == {"status": 409}
+    elsewhere = slot(now, 4)
+    assert book(second, elsewhere, uid="synthetic-second")["status"] == 201
+    assert served(first["id"]) == [as_wire(span), as_wire(elsewhere)]
+    assert book(first, slot(now, -1), uid="synthetic-past") == {"status": 409}
+    assert book(first, slot(now, 400), uid="synthetic-outside") == {"status": 409}
+
+    assert book(first, span) == created
+    moved = slot(now, 5)
+    rescheduled = book(first, moved, etag=created["etag"])
+    assert rescheduled["status"] == 204 and rescheduled["etag"] != created["etag"]
+    assert book(first, span) == {"status": 412}
+    assert book(first, moved, etag=created["etag"]) == rescheduled
+    assert served(second["id"]) == [as_wire(elsewhere), as_wire(moved)]
+    assert book(first, elsewhere, etag=rescheduled["etag"]) == {"status": 409}
+
+    # Cancellations only free time, so they are accepted while the share is stale.
+    native_write(other)
+    assert book(first, slot(now, 6), uid="synthetic-stale") == {"status": 503}
+    cancelled = book(first, None, etag=rescheduled["etag"], method="DELETE")
+    assert cancelled == {"status": 204}
+    assert book(first, None, etag=rescheduled["etag"], method="DELETE") == cancelled
+    assert not Resource.objects.filter(grant_id=first["id"]).exists()
+    assert dav_store.snapshot(first["id"])["resources"] == []
+    assert not native.CollectionItem.objects.filter(collection=source).exclude(pk=source.main_item_id).exists()
+
+
+def test_copy_reconcile_is_idempotent_and_carries_publications_forward(sharing, owner):
+    user, source, headers = owner
+    other = _add_collection(user)
+    now = timezone.now().replace(microsecond=0)
+    grant = publish(sharing, add_scheduler(sharing, owner, extras=[other]), headers, busy=[], **year_window(now))
+    covering = publish(sharing, add_scheduler(sharing, owner, label="Covering"), headers, busy=[], **year_window(now))
+    stale = publish(sharing, add_scheduler(sharing, owner, label="Stale"), headers, busy=[], **year_window(now))
+    elsewhere = add_scheduler(sharing, owner, destination=other, label="Elsewhere")
+    elsewhere = publish(sharing, elsewhere, headers, busy=[], **year_window(now))
+    sharing.post(f"{BASE}/grants/{stale['id']}/unavailable", json=guard(stale), headers=headers)
+
+    span = slot(now, 3)
+    created = book(grant, span)
+    current = state(sharing, grant["id"], headers)
+    assert current["grant"]["pendingCopies"] == 1
+    [work] = current["work"]
+    assert work["kind"] == "create" and work["ics"] and work["nativeUid"] is None and work["version"] == 1
+    wrong = guard(current["grant"]) | {"generation": current["grant"]["generation"] + 1}
+    path = f"{BASE}/grants/{grant['id']}/work/{work['id']}/commit"
+    assert sharing.post(path, json=wrong | {"item": wire(_uid("item"))}, headers=headers).status_code == 409
+
+    response, work, path, body = copy_once(sharing, grant["id"], headers)
+    assert response.json() == {"committed": True}
+    assert sharing.post(path, json=body, headers=headers).json() == {"committed": True}
+    target = body["item"]["uid"]
+    assert native.CollectionItem.objects.filter(collection=source).exclude(pk=source.main_item_id).count() == 1
+    stored = Resource.objects.get(grant_id=grant["id"])
+    assert (stored.native_uid, stored.copied_version, stored.version) == (target, 1, 1)
+    assert dav_store.snapshot(grant["id"])["resources"][0]["etag"] == created["etag"]
+    assert state(sharing, grant["id"], headers)["work"] == []
+    assert [dav_store.snapshot(entry["id"])["fresh"] for entry in (grant, covering, stale, elsewhere)] == [
+        True, True, False, True,
+    ]
+    assert as_wire(span) in served(covering["id"])
+
+    moved = slot(now, 4)
+    rescheduled = book(grant, moved, etag=created["etag"])
+    assert rescheduled["status"] == 204
+    response, work, _, body = copy_once(sharing, grant["id"], headers)
+    assert work["kind"] == "replace" and work["nativeUid"] == target and work["version"] == 2
+    assert response.json() == {"committed": True}
+    assert source.items.get(uid=target).content.uid == body["item"]["content"]["uid"]
+    assert dav_store.snapshot(grant["id"])["resources"][0]["etag"] == rescheduled["etag"]
+
+    assert book(grant, None, etag=rescheduled["etag"], method="DELETE") == {"status": 204}
+    response, work, _, _ = copy_once(sharing, grant["id"], headers)
+    assert work["kind"] == "delete" and work["ics"] is None
+    assert response.json() == {"committed": True}
+    assert source.items.get(uid=target).content.deleted
+    assert not Resource.objects.filter(grant_id=grant["id"]).exists()
+    assert dav_store.snapshot(covering["id"])["fresh"] is True
+
+    book(grant, slot(now, 6), uid="synthetic-revoked")
+    current = state(sharing, grant["id"], headers)
+    revoked_path = f"{BASE}/grants/{grant['id']}/work/{current['work'][0]['id']}/commit"
+    late = guard(current["grant"]) | {"item": wire(_uid("late"))}
+    assert sharing.delete(f"{BASE}/grants/{grant['id']}", headers=headers).status_code == 204
+    assert sharing.post(revoked_path, json=late, headers=headers).status_code == 404
+    assert not source.items.filter(uid=late["item"]["uid"]).exists()
+
+
+def test_owner_edit_or_delete_of_a_copy_and_purge(sharing, owner, monkeypatch):
+    _, source, headers = owner
+    now = timezone.now().replace(microsecond=0)
+    grant = publish(sharing, add_scheduler(sharing, owner), headers, busy=[], **year_window(now))
+
+    edited_span = slot(now, 3)
+    edited = book(grant, edited_span, uid="synthetic-edited")
+    _, _, _, body = copy_once(sharing, grant["id"], headers)
+    native_write(source, body["item"]["uid"], body["item"]["content"]["uid"])
+    grant = publish(sharing, state(sharing, grant["id"], headers)["grant"], headers, busy=[], **year_window(now))
+    # The owner's calendar is now the source of that busy time.
+    assert served(grant["id"]) == []
+    assert book(grant, slot(now, 4), uid="synthetic-edited", etag=edited["etag"]) == {"status": 409}
+    assert Resource.objects.get(grant_id=grant["id"], uid="synthetic-edited").detached
+    assert state(sharing, grant["id"], headers)["grant"]["phase"] == "conflict"
+    assert [row["uid"] for row in dav_store.snapshot(grant["id"])["resources"]] == ["synthetic-edited"]
+
+    deleted_span = slot(now, 5)
+    deleted = book(grant, deleted_span, uid="synthetic-deleted")
+    _, _, _, body = copy_once(sharing, grant["id"], headers)
+    copied = body["item"]
+    native_write(source, copied["uid"], copied["content"]["uid"], deleted=True)
+    grant = publish(sharing, state(sharing, grant["id"], headers)["grant"], headers, busy=[], **year_window(now))
+    assert not Resource.objects.filter(grant_id=grant["id"], uid="synthetic-deleted").exists()
+    assert book(grant, None, uid="synthetic-deleted", etag=deleted["etag"], method="DELETE") == {"status": 404}
+    assert book(grant, deleted_span, uid="synthetic-reopened")["status"] == 201
+
+    assert book(grant, slot(now, 6), uid="synthetic-uncopied")["status"] == 201
+    response, work, _, _ = copy_once(sharing, grant["id"], headers)
+    assert response.json() == {"committed": True}
+    assert Resource.objects.get(grant_id=grant["id"], uid="synthetic-reopened").copied_version == 1
+    later = now + timedelta(days=9)
+    monkeypatch.setattr(timezone, "now", lambda: later)
+    dav_store.snapshot(grant["id"])
+    # Ended copied or detached copies are purged; a booking not copied yet stays until copied.
+    assert set(Resource.objects.filter(grant_id=grant["id"]).values_list("uid", flat=True)) == {"synthetic-uncopied"}
+
+
+def test_busy_add_is_monotonic_and_needs_every_change_claimed(sharing, owner):
+    user, source, headers = owner
+    other = _add_collection(user)
+    now = timezone.now().replace(microsecond=0)
+    grant = add_scheduler(sharing, owner, extras=[other])
+    url = f"{BASE}/grants/{grant['id']}/busy-add"
+    first = slot(now, 3)
+
+    def add(current, changed, spans):
+        return sharing.post(
+            url,
+            json=guard(current)
+            | {
+                "changed": [{"sourceUid": c.uid, "nativeUid": item} for c, item in changed],
+                "intervals": [{"start": lo, "end": hi} for lo, hi in map(as_wire, spans)],
+            },
+            headers=headers,
+        )
+
+    assert add(grant, [], []).status_code == 409
+    grant = publish(sharing, grant, headers, busy=[], **year_window(now))
+    written = native_write(other)["uid"]
+    current = state(sharing, grant["id"], headers)["grant"]
+    assert current["phase"] == "stale"
+    assert add(current, [(other, written)], [slot(now, 400)]).status_code == 400
+    assert add(current, [(_add_collection(user), written)], [first]).status_code == 400
+    added = add(current, [(other, written)], [first])
+    assert added.status_code == 200, added.json()
+    current = added.json()["grant"]
+    assert current["phase"] == "fresh" and current["generation"] == grant["generation"] + 1
+    assert served(grant["id"]) == [as_wire(first)]
+
+    # Add-only: a request with no intervals cannot free published busy time.
+    second = native_write(source)["uid"]
+    current = add(state(sharing, grant["id"], headers)["grant"], [(source, second)], []).json()["grant"]
+    assert served(grant["id"]) == [as_wire(first)]
+
+    claimed, unclaimed = native_write(source)["uid"], native_write(other)["uid"]
+    current = state(sharing, grant["id"], headers)["grant"]
+    assert add(current, [(source, claimed)], [slot(now, 4)]).status_code == 409
+    assert dav_store.snapshot(grant["id"])["fresh"] is False
+    added = add(current, [(source, claimed), (other, unclaimed)], [slot(now, 4)])
+    assert added.status_code == 200
+    current = added.json()["grant"]
+
+    unavailable = sharing.post(f"{BASE}/grants/{grant['id']}/unavailable", json=guard(current), headers=headers)
+    current = unavailable.json()["grant"]
+    assert add(current, [], []).status_code == 409
+    full = add_grant(sharing, owner)["grant"]
+    assert sharing.post(
+        f"{BASE}/grants/{full['id']}/busy-add", json=guard(full) | {"changed": [], "intervals": []}, headers=headers
+    ).status_code == 400
+
+
+def test_uncopied_booking_caps(sharing, owner, monkeypatch):
+    _, _, headers = owner
+    now = timezone.now().replace(microsecond=0)
+    grant = publish(sharing, add_scheduler(sharing, owner), headers, busy=[], **year_window(now))
+    monkeypatch.setattr(config, "MAX_UNCOPIED_PER_GRANT", 2)
+    first = book(grant, slot(now, 3), uid="synthetic-one")
+    assert book(grant, slot(now, 4), uid="synthetic-two")["status"] == 201
+    assert book(grant, slot(now, 5), uid="synthetic-three") == {"status": 503}
+    assert book(grant, None, uid="synthetic-one", etag=first["etag"], method="DELETE") == {"status": 204}
+    assert book(grant, slot(now, 5), uid="synthetic-three")["status"] == 201
+    monkeypatch.setattr(config, "MAX_UNCOPIED_PER_GRANT", 64)
+    monkeypatch.setattr(config, "MAX_UNCOPIED_BYTES_PER_GRANT", 1)
+    assert book(grant, slot(now, 6), uid="synthetic-four") == {"status": 503}
+
+
+@pytest.mark.parametrize(
+    "_backend",
+    ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres_only)],
+)
+def test_scheduler_offline_migration_upgrade_and_reverse(owner, _backend):
+    user, source, _ = owner
+    initial = ("outbound_caldav", "0001_initial")
+    try:
+        MigrationExecutor(connection).migrate([initial])
+        old = MigrationExecutor(connection).loader.project_state([initial]).apps
+        OldGrant, OldResource = old.get_model("outbound_caldav", "Grant"), old.get_model("outbound_caldav", "Resource")
+        token_now = service.current_token(source)
+        past = timezone.now() - timedelta(hours=1)
+        grants = {}
+        for mode in ("scheduler", "full"):
+            grants[mode] = OldGrant.objects.create(
+                owner_id=user.pk, source_id=source.pk, mode=mode, username=_uid(mode)[:43], salt=bytes(32),
+                verifier=bytes(32), label="Synthetic", zone="UTC", published_token=token_now, published_at=past,
+                valid_until=past,
+            )
+            OldResource.objects.create(
+                grant=grants[mode], href=f"{mode}.ics", uid=mode, native_uid=_uid("n"), native_etag=_uid("e"),
+                ics=ics(), size=1, etag="synthetic",
+            )
+        MigrationExecutor(connection).migrate([LATEST])
+        assert set(Resource.objects.values_list("version", "copied_version")) == {(1, 1)}
+        scheduler, full = (Grant.objects.get(pk=grants[mode].pk) for mode in ("scheduler", "full"))
+        assert (scheduler.published_token, scheduler.published_stokens, scheduler.busy_source_uids) == (token_now, {}, [])
+        assert service.fresh(scheduler, service.grant_tokens(scheduler)[1], timezone.now())
+        assert not service.fresh(full, service.grant_tokens(full)[1], timezone.now())
+
+        waiting = Resource.objects.create(grant=scheduler, href="waiting.ics", uid="waiting", ics=ics(), size=1, etag="x")
+        with pytest.raises(RuntimeError):
+            MigrationExecutor(connection).migrate([initial])
+        assert Resource.objects.filter(pk=waiting.pk).exists()
+        waiting.delete()
+        multi = Grant.objects.create(
+            owner_id=user.pk, source_id=source.pk, mode="scheduler", username=_uid("multi")[:43], salt=bytes(32),
+            verifier=bytes(32), label="Synthetic", zone="UTC", busy_source_uids=[_add_collection(user).uid],
+        )
+        MigrationExecutor(connection).migrate([initial])
+        old = MigrationExecutor(connection).loader.project_state([initial]).apps
+        remaining = set(old.get_model("outbound_caldav", "Grant").objects.values_list("pk", flat=True))
+        assert remaining == {grants["scheduler"].pk, grants["full"].pk} and multi.pk not in remaining
+    finally:
+        MigrationExecutor(connection).migrate([LATEST])

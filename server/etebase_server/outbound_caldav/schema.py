@@ -9,7 +9,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from etebase_server.fastapi.routers.collection import CollectionItemIn, CollectionItemRevisionInOut
 
-from .config import MAX_OBJECTS
+from .config import (
+    MAX_BUSY_ADD_CHANGED,
+    MAX_BUSY_ADD_INTERVALS,
+    MAX_BUSY_INTERVALS,
+    MAX_OBJECTS,
+    MAX_SCHEDULER_SOURCES,
+)
 
 NativeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{20,43}$")]
 Generation = Annotated[int, Field(ge=0, le=2**53 - 1)]
@@ -36,6 +42,8 @@ class CreateGrant(StrictInput):
     mode: Literal["full", "scheduler"]
     label: Annotated[str, Field(min_length=1, max_length=100)]
     zone: Annotated[str, Field(min_length=1, max_length=100)]
+    # Scheduler only: extra calendars whose busy time the share also covers.
+    busySourceUids: Annotated[list[NativeId], Field(max_length=MAX_SCHEDULER_SOURCES - 1)] | None = None
 
     @field_validator("label")
     @classmethod
@@ -83,7 +91,22 @@ class BusyInterval(StrictInput):
 class BusyPublication(RevisionGuard):
     coverageStart: Annotated[str, Field(max_length=24)]
     coverageEnd: Annotated[str, Field(max_length=24)]
-    busy: Annotated[list[BusyInterval], Field(max_length=MAX_OBJECTS)]
+    busy: Annotated[list[BusyInterval], Field(max_length=MAX_BUSY_INTERVALS)]
+
+
+class BusySpan(StrictInput):
+    start: Annotated[str, Field(max_length=24)]
+    end: Annotated[str, Field(max_length=24)]
+
+
+class ChangedItem(StrictInput):
+    sourceUid: NativeId
+    nativeUid: NativeId
+
+
+class BusyAdd(RevisionGuard):
+    changed: Annotated[list[ChangedItem], Field(max_length=MAX_BUSY_ADD_CHANGED)]
+    intervals: Annotated[list[BusySpan], Field(max_length=MAX_BUSY_ADD_INTERVALS)]
 
 
 def decode_binary(value: str) -> bytes:

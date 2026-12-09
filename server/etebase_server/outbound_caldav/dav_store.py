@@ -5,26 +5,33 @@ import json
 from datetime import datetime
 
 from django.db import DatabaseError, transaction
-from django.db.models import Count, Sum
+from django.db.models import Count, F, Sum
 from django.utils import timezone
 
 from . import config
 from .models import Grant, Intent, Resource
-from .schema import utc_string
+from .schema import utc_instant, utc_string
 from .service import (
     COMMITTED,
     PENDING,
     ShareError,
     booking_allowed,
+    booking_etag,
     clean_database,
+    copy_changes,
     current_token,
     digest,
     finish,
     fresh,
+    grant_tokens,
+    held_bookings,
     live_sources,
     lock_source_and_grant,
+    merge_busy,
     native_revision,
     password_verifier,
+    purge_bookings,
+    served_busy,
     stage_transaction,
     uid as grant_uuid,
 )
@@ -58,11 +65,22 @@ def snapshot(grantId):
         source = live_sources(grant.owner_id).filter(pk=grant.source_id).first()
         if source is None:
             return None
-        token = current_token(source)
-        is_fresh = fresh(grant, token, timezone.now())
+        now = timezone.now()
+        purge_bookings(grant, now)
+        tokens, token = grant_tokens(grant)
+        is_fresh = fresh(grant, token, now)
         resources = []
         if grant.mode == "scheduler" or is_fresh:
-            resources = list(Resource.objects.filter(grant=grant).order_by("href").values("href", "uid", "ics", "etag"))
+            resources = list(
+                Resource.objects.filter(grant=grant, cancelled=False)
+                .order_by("href")
+                .values("href", "uid", "ics", "etag")
+            )
+        busy = []
+        if grant.mode == "scheduler" and is_fresh:
+            # Published busy time plus every live server-held booking in these
+            # calendars, from any of the owner's shares, as one merged set.
+            busy = served_busy(grant, [source_uid for source_uid, _ in tokens], now)
         return {
             "mode": grant.mode,
             "fresh": is_fresh,
@@ -70,7 +88,7 @@ def snapshot(grantId):
             "coverageStart": utc_string(grant.coverage_start) if grant.coverage_start else None,
             "coverageEnd": utc_string(grant.coverage_end) if grant.coverage_end else None,
             "fallbackId": str(grant.fallback_id),
-            "busy": grant.busy if grant.mode == "scheduler" and is_fresh else [],
+            "busy": busy,
             "resources": resources,
         }
 
@@ -84,12 +102,27 @@ def outcome(intent):
     return response
 
 
-def replay(history, fingerprint, source, resource, now):
+def replay(history, fingerprint, source, resource, now, scheduler=False):
     matches = history.filter(status__in=COMMITTED, retain_until__gt=now)
     receipt = matches.filter(fingerprint=fingerprint).order_by("-finished_at", "-pk").first()
     if receipt is None:
         return None
     latest = matches.order_by("-finished_at", "-pk").first()
+    if scheduler:
+        # Scheduler receipts record the booking version they produced.
+        if latest.pk != receipt.pk:
+            return {"status": 412}
+        if receipt.kind == "delete":
+            same_result = resource is None or (resource.pk == receipt.resource_id and resource.cancelled)
+        else:
+            same_result = (
+                resource is not None
+                and resource.pk == receipt.resource_id
+                and str(resource.version) == receipt.result_revision
+                and not resource.cancelled
+                and not resource.detached
+            )
+        return outcome(receipt) if same_result else {"status": 412}
     revision = native_revision(source, receipt.native_uid)
     if latest.pk != receipt.pk or revision is None or revision.uid != receipt.result_revision:
         return {"status": 412}
@@ -105,9 +138,124 @@ def replay(history, fingerprint, source, resource, now):
     return outcome(receipt) if same_result else {"status": 412}
 
 
+def _stage_booking(
+    grant, resources, resource, intents, history, method, href, event_uid, ics, if_match, if_none_match,
+    fingerprint, now,
+):
+    """Decide a recipient booking write at once, with no owner app online. Caller holds the stage locks."""
+    from .dav_ical import booking_interval
+
+    tokens, token = grant_tokens(grant)
+    is_fresh = fresh(grant, token, now)
+    # A cancellation only frees time, so it is accepted while the share is stale.
+    if not is_fresh and method != "DELETE":
+        return {"status": 503}
+    if resource:
+        if if_none_match == "*":
+            return {"status": 412}
+        if resource.cancelled:
+            # The name stays reserved until the cancellation reaches the owner's calendar.
+            return {"status": 412 if if_match is not None or method == "PUT" else 404}
+        if if_match is None:
+            return {"status": 428}
+        if if_match != resource.etag:
+            return {"status": 412}
+        if method == "PUT" and event_uid != resource.uid:
+            return {"status": 409}
+        if resource.detached or (
+            resource.native_uid
+            and copy_changes([(resource.pk, grant.source_id, resource.native_uid, resource.native_etag)])
+        ):
+            # The owner changed the copy in their calendar; the owner's version wins.
+            Resource.objects.filter(pk=resource.pk).update(detached=True)
+            grant.conflicted = True
+            grant.save(update_fields=["conflicted"])
+            return {"status": 409}
+        kind = "replace" if method == "PUT" else "delete"
+    else:
+        if if_match is not None:
+            return {"status": 412}
+        if method == "DELETE":
+            return {"status": 404}
+        if resources.filter(uid=event_uid).exists():
+            return {"status": 409}
+        # A different new create must use a new name while a deletion receipt
+        # is retained, preventing an old create from resurfacing.
+        if history.filter(kind="delete", status=204, retain_until__gt=now).exists():
+            return {"status": 412}
+        kind = "create"
+
+    size = len(ics.encode("utf-8")) if ics else 0
+    if method == "PUT":
+        interval = booking_interval(ics, grant.zone)
+        if interval is None:
+            return {"status": 422}
+        # The served union, minus this booking's own current interval.
+        held = held_bookings(grant.owner_id, [uid for uid, _ in tokens], now, exclude=resource and resource.pk)
+        occupied = merge_busy(grant, grant.busy, held, now)
+        spans = [(utc_instant(row["start"]), utc_instant(row["end"])) for row in occupied]
+        if interval[1] <= now or not booking_allowed(grant, interval, resource, spans):
+            return {"status": 409}
+        waiting = Resource.objects.filter(grant=grant).exclude(version=F("copied_version"))
+        if resource:
+            waiting = waiting.exclude(pk=resource.pk)
+        usage = waiting.aggregate(count=Count("pk"), size=Sum("size"))
+        if (
+            usage["count"] >= config.MAX_UNCOPIED_PER_GRANT
+            or (usage["size"] or 0) + size > config.MAX_UNCOPIED_BYTES_PER_GRANT
+            or (resource is None and resources.count() >= config.MAX_OBJECTS)
+        ):
+            return {"status": 503}
+    if intents.filter(retain_until__gt=now).count() >= config.MAX_RECEIPTS_PER_GRANT:
+        return {"status": 503}
+    intents.filter(retain_until__lte=now).delete()
+
+    etag = ""
+    if kind == "delete":
+        resource_id = resource.pk
+        version = resource.version + 1
+        if resource.native_uid is None:
+            Resource.objects.filter(pk=resource.pk).delete()
+        else:
+            Resource.objects.filter(pk=resource.pk).update(cancelled=True, version=version)
+        status = 204
+    else:
+        if resource is None:
+            resource = Resource(grant=grant, href=href, version=1, copied_version=0)
+        else:
+            resource = Resource.objects.get(pk=resource.pk)
+            resource.version += 1
+        resource_id = resource.pk
+        version = resource.version
+        resource.uid = event_uid
+        resource.ics = ics
+        resource.booking_start, resource.booking_end = interval
+        resource.size, etag = booking_etag(resource.pk, resource.version, ics)
+        resource.etag = etag
+        resource.save()
+        status = 201 if kind == "create" else 204
+    # A finished receipt: an exact retry replays this result and an older retry gets 412.
+    Intent.objects.create(
+        grant=grant,
+        kind=kind,
+        generation=grant.generation,
+        source_token=token or "",
+        href_digest=digest(href),
+        fingerprint=fingerprint,
+        status=status,
+        resource_id=resource_id,
+        result_etag=etag,
+        result_revision=str(version),
+        expires_at=now,
+        finished_at=now,
+        retain_until=now + config.REPLAY_WINDOW,
+    )
+    return {"status": status, "etag": etag} if etag else {"status": status}
+
+
 def _stage(grant_id, collection, href, method, event_uid, ics, if_match, if_none_match, deadline):
     from .dav import valid_resource_name
-    from .dav_ical import booking_interval, validate_calendar
+    from .dav_ical import validate_calendar
 
     if not config.enabled_origin():
         return {"status": 404}
@@ -147,6 +295,16 @@ def _stage(grant_id, collection, href, method, event_uid, ics, if_match, if_none
         resource = resources.filter(href=href).defer("ics").first()
         intents = Intent.objects.filter(grant=grant)
         history = intents.filter(href_digest=href_digest)
+        if grant.mode == "scheduler":
+            purge_bookings(grant, now)
+            resource = resources.filter(href=href).defer("ics").first()
+            previous = replay(history, fingerprint, source, resource, now, scheduler=True)
+            if previous is not None:
+                return previous
+            return _stage_booking(
+                grant, resources, resource, intents, history, method, href, event_uid, ics, if_match, if_none_match,
+                fingerprint, now,
+            )
         previous = replay(history, fingerprint, source, resource, now)
         if previous is not None:
             return previous
@@ -187,12 +345,6 @@ def _stage(grant_id, collection, href, method, event_uid, ics, if_match, if_none
             if history.filter(kind="delete", status=204, retain_until__gt=now).exists():
                 return {"status": 412}
             kind = "create"
-        if collection == "bookings" and method == "PUT":
-            interval = booking_interval(ics, grant.zone)
-            if interval is None:
-                return {"status": 422}
-            if not booking_allowed(grant, interval, resource):
-                return {"status": 409}
 
         active = Intent.objects.filter(status=PENDING, expires_at__gt=now)
         local = active.filter(grant=grant).aggregate(count=Count("pk"), size=Sum("size"))
