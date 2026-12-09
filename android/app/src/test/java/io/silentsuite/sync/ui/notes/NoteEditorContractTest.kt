@@ -25,7 +25,8 @@ class NoteEditorContractTest {
     @Test fun `every store call of the editor runs on the IO dispatcher`() {
         // The functions that call the store, and the only places they are called from.
         val storeCalls = listOf("store.read(", "store.landed(", "store.landedRead(", "store.landedAbsent(", "store.notebook(",
-            "store.saveLocal(", "store.editorOpened(", "store.editorClosed(", "store.observe(", "PendingNotesStore.forIdentity(")
+            "store.saveLocal(", "store.editorOpened(", "store.editorClosed(", "store.observe(", "store.removalOf(",
+            "PendingNotesStore.forIdentity(")
         for (call in storeCalls) assertTrue("$call is made", modelCode.contains(call))
         val ioEntries = mapOf(
             "openNote(uid)" to 2,
@@ -150,6 +151,10 @@ class NoteEditorContractTest {
         val onIo = function("deleteOnIo")
         assertTrue(onIo.indexOf("item.etag != shown.revision") in 0 until onIo.indexOf("EtebasePushRemote.markDeleted("))
         assertTrue(function("readDelete").contains("revision = shown"))
+        // A save through a handle whose note the user removed, or whose text the user discarded, is answered before it is
+        // built: a conflict copy gone from the store leaves nothing to build on, which would read as a passing failure.
+        val attempt = function("attempt")
+        assertTrue(attempt.indexOf("store.removalOf(handle)?.let { return it to false }") in 0 until attempt.indexOf("store.read(target)"))
         // A copy of moves that have not finished is not only on this device: its delete sends the originals' deletes.
         assertTrue(function("readDelete").contains(
             "neverSynced = entry.isCreate && entry.sent.isEmpty() && !store.hasWaitingMoves(uid)"))
@@ -303,6 +308,9 @@ class NoteEditorContractTest {
         // And one of a note moved to another notebook says that, there and in its status line.
         assertTrue(why.contains("SaveResult.MovedAway -> R.string.notes_editor_leave_why_moved"))
         assertTrue(screen.contains("SaveResult.MovedAway -> return getString(R.string.notes_editor_moved)"))
+        // And one whose unsynced text the user discarded says that.
+        assertTrue(why.contains("SaveResult.Discarded -> R.string.notes_editor_leave_why_discarded"))
+        assertTrue(screen.contains("SaveResult.Discarded -> return getString(R.string.notes_editor_discarded)"))
     }
 
     @Test fun `the editor makes no release, discard, hold or send`() {

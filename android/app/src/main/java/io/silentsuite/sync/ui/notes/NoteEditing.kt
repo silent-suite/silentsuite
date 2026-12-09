@@ -177,10 +177,12 @@ internal sealed class SaveResult {
     object RemovalPending : SaveResult()
     /** A discard of the whole store closed it; nothing was written, and nothing will be. */
     object Cleared : SaveResult()
-    /** The note was deleted and the delete waits to be sent; nothing was written, and nothing will be. */
+    /** The note was deleted on this device ([SaveOutcome.Deleted]); nothing was written, and nothing will be. */
     object Deleted : SaveResult()
     /** The note was moved to another notebook on this device ([SaveOutcome.MovedAway]); nothing was written, and nothing will be. */
     object MovedAway : SaveResult()
+    /** The note's unsynced text was discarded on this device ([SaveOutcome.Discarded]); nothing was written, and nothing will be. */
+    object Discarded : SaveResult()
     /** The exact account generation is gone: the screen closes. */
     object Stale : SaveResult()
 }
@@ -213,6 +215,7 @@ internal object SaveRun {
                 SaveOutcome.RemovalPending -> return SaveResult.RemovalPending
                 SaveOutcome.Deleted -> return SaveResult.Deleted
                 SaveOutcome.MovedAway -> return SaveResult.MovedAway
+                SaveOutcome.Discarded -> return SaveResult.Discarded
             }
         }
         // Moved every time: the text is not saved yet, and the next save tries again.
@@ -337,7 +340,8 @@ internal class NoteEditorCore(private val clock: () -> Long = System::currentTim
                 written(draft, result.version)
                 mode = Mode.HELD
             }
-            SaveResult.HeldChanged, SaveResult.Cleared, SaveResult.Deleted, SaveResult.MovedAway -> mode = Mode.STOPPED
+            SaveResult.HeldChanged, SaveResult.Cleared, SaveResult.Deleted, SaveResult.MovedAway, SaveResult.Discarded ->
+                mode = Mode.STOPPED
             SaveResult.Unreadable, SaveResult.TooLarge, SaveResult.NotSaved, SaveResult.RemovalPending, SaveResult.Stale -> Unit
         }
     }
