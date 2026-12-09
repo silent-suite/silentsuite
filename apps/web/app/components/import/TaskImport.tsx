@@ -375,7 +375,7 @@ export default function TaskImport({ onImportComplete, heading }: TaskImportProp
       {error && (
         <div>
           <p className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{error}</p>
-          {error === failedSave && <ReportFailureLink code="import_failed" />}
+          {error === failedSave && <ReportFailureLink code="import_failed" newTab />}
         </div>
       )}
 

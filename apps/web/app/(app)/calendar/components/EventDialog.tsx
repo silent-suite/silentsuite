@@ -1112,7 +1112,7 @@ export function EventDialog({
                 </p>
                 {/* Being offline is not a failure to report. */}
                 {saveError !== te('connectBeforeSaving') && (
-                  <div className="text-center"><ReportFailureLink code="event_save_failed" /></div>
+                  <div className="text-center"><ReportFailureLink code="event_save_failed" newTab /></div>
                 )}
               </>
             )}

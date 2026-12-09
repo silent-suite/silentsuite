@@ -698,7 +698,7 @@ function ContactForm({
                 : ct('saveRejected')}
             </p>
           )}
-          {saveProblem && <ReportFailureLink code="contact_save_failed" />}
+          {saveProblem && <ReportFailureLink code="contact_save_failed" newTab />}
           <div className="flex gap-3 pt-4">
             <button type="button" onClick={close} disabled={saving} className="flex-1 rounded-lg border border-[rgb(var(--border))] px-4 py-2.5 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors md:flex-initial">
               {ct('cancel')}

@@ -462,7 +462,7 @@ function TaskQuickAdd() {
       {error && (
         <>
           <p role="alert" className="mt-2 rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{error}</p>
-          <ReportFailureLink code="task_save_failed" />
+          <ReportFailureLink code="task_save_failed" newTab />
         </>
       )}
     </div>
@@ -693,7 +693,7 @@ function TaskDialog({
             {saveError && (
               <div>
                 <p role="alert" className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{saveError}</p>
-                <ReportFailureLink code="task_save_failed" />
+                <ReportFailureLink code="task_save_failed" newTab />
               </div>
             )}
 

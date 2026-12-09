@@ -874,7 +874,7 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
           </span>
           {/* A refused save (changed elsewhere, or its notebook is gone) has its own notice. */}
           {saveState === 'failed' && !moveFailed && refusal === null && !notebookGone && (
-            <ReportFailureLink code="note_save_failed" />
+            <ReportFailureLink code="note_save_failed" newTab />
           )}
           <span className="sr-only" aria-live="polite" aria-atomic="true" data-testid="note-save-announcement">
             {saveAnnouncement}

@@ -6,9 +6,12 @@ import type { ReportLinkCode } from '@/app/lib/problem-report'
 import { useTranslations } from 'next-intl'
 
 type ReportFailureLinkProps =
-  | { reason: 'domain' | 'sync'; domains?: ActivityDomain[]; code?: never }
-  /** An error screen or a failed action: the report form opens with this code in its diagnostics. */
-  | { code: ReportLinkCode; reason?: never; domains?: never }
+  | { reason: 'domain' | 'sync'; domains?: ActivityDomain[]; code?: never; newTab?: never }
+  /**
+   * An error screen or a failed action: the report form opens with this code in its diagnostics.
+   * `newTab` is for links beside unsaved input (a dialog or editor), so opening the form keeps the draft.
+   */
+  | { code: ReportLinkCode; newTab?: boolean; reason?: never; domains?: never }
 
 export function reportFailureHref(props: ReportFailureLinkProps): string {
   if (props.code) return '/settings/report?code=' + props.code
@@ -26,6 +29,7 @@ export function ReportFailureLink(props: ReportFailureLinkProps) {
         establishReportSelection(props.reason, props.domains)
       }
     }} href={reportFailureHref(props)}
+      {...(props.newTab && { target: '_blank', rel: 'noopener noreferrer' })}
       className="inline-flex min-h-11 items-center rounded px-1 text-xs underline focus-visible:ring-2 focus-visible:ring-emerald-500">
       {t('sendReport')}
     </Link>
