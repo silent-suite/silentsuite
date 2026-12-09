@@ -1,7 +1,6 @@
 import * as Etebase from 'etebase';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
-  CollectionIntegrityError,
   createItem,
   deleteCollection,
   getCollection,
@@ -13,8 +12,8 @@ import {
 
 describe('listCollections', () => {
   it('filters deleted collection tombstones', async () => {
-    const active = { uid: 'active', verify: () => true };
-    const legacyActive = { uid: 'legacy-active', isDeleted: false, verify: () => true };
+    const active = { uid: 'active' };
+    const legacyActive = { uid: 'legacy-active', isDeleted: false };
     const deleted = { uid: 'deleted', isDeleted: true };
     const collectionManager = {
       // done: true is deliberate: a single-page response must say it is complete,
@@ -33,9 +32,9 @@ describe('listCollections', () => {
   });
 
   it('follows stokens and combines every page until the server reports done', async () => {
-    const first = { uid: 'first', verify: () => true };
-    const second = { uid: 'second', verify: () => true };
-    const third = { uid: 'third', verify: () => true };
+    const first = { uid: 'first' };
+    const second = { uid: 'second' };
+    const third = { uid: 'third' };
     const collectionManager = {
       list: vi
         .fn()
@@ -58,8 +57,8 @@ describe('listCollections', () => {
   });
 
   it('does not treat a page without done as the final page', async () => {
-    const first = { uid: 'first', verify: () => true };
-    const second = { uid: 'second', verify: () => true };
+    const first = { uid: 'first' };
+    const second = { uid: 'second' };
     const collectionManager = {
       list: vi
         .fn()
@@ -79,9 +78,9 @@ describe('listCollections', () => {
   it('keeps the later page when a uid repeats and drops collections deleted on a later page', async () => {
     const stale = { uid: 'updated', etag: 'old' };
     const liveThenDeleted = { uid: 'removed' };
-    const fresh = { uid: 'updated', etag: 'new', verify: () => true };
+    const fresh = { uid: 'updated', etag: 'new' };
     const tombstone = { uid: 'removed', isDeleted: true };
-    const other = { uid: 'other', verify: () => true };
+    const other = { uid: 'other' };
     const collectionManager = {
       list: vi
         .fn()
@@ -185,55 +184,74 @@ describe('listCollections', () => {
   });
 });
 
+// The patched SDK checks every collection it hands out against its own main item. These run
+// the real SDK collection manager with only its network layer replaced.
 describe('collection integrity', () => {
   const type = 'etebase.md.note';
-  const account = new Etebase.AccountCryptoManager(new Uint8Array(32).fill(7));
-  let honestA: Etebase.Collection;
-  let honestB: Etebase.Collection;
-  let mismatched: Etebase.Collection;
+  let account: Etebase.AccountCryptoManager;
+  let sentA: ReturnType<Etebase.EncryptedCollection['serialize']>;
+  let sentB: ReturnType<Etebase.EncryptedCollection['serialize']>;
+  let sentTombstone: ReturnType<Etebase.EncryptedCollection['serialize']>;
 
-  // Builds collections with the real SDK the same way a list or fetch response does.
-  const asReceived = (json: Record<string, unknown>) => {
-    const encrypted = Etebase.EncryptedCollection.deserialize({ accessLevel: 1, stoken: 's', ...json } as any);
-    return new Etebase.Collection(encrypted.getCryptoManager(account), encrypted);
-  };
-  const serverWith = (collections: Etebase.Collection[]) => {
-    const collectionManager = {
-      list: vi.fn().mockResolvedValue({ data: collections, done: true }),
-      fetch: vi.fn(async (uid: string) => collections.find(collection => collection.uid === uid)!),
+  const received = (json: object) => Etebase.EncryptedCollection.deserialize({ accessLevel: 1, stoken: 's', ...json } as any);
+  // A's main item sent with B's key.
+  const mismatched = () => received({ ...sentA, collectionKey: sentB.collectionKey, collectionType: sentB.collectionType });
+  const server = (list: () => Etebase.EncryptedCollection[], fetch: () => Etebase.EncryptedCollection) => {
+    const manager = new Etebase.CollectionManager({ _getCryptoManager: () => account, serverUrl: 'http://127.0.0.1:9/', authToken: 'x' } as any);
+    (manager as any).onlineManager = {
+      list: async () => ({ data: list(), done: true, stoken: 'end' }),
+      fetch: async () => fetch(),
     };
-    return { getCollectionManager: () => collectionManager } as unknown as Etebase.Account;
+    return { getCollectionManager: () => manager } as unknown as Etebase.Account;
   };
 
   beforeAll(async () => {
     await Etebase.ready;
-    const a = await Etebase.EncryptedCollection.create(account, type, { name: 'A' }, new Uint8Array());
-    const b = await Etebase.EncryptedCollection.create(account, type, { name: 'B' }, new Uint8Array());
-    a.__markSaved();
-    b.__markSaved();
-    const sentA = a.serialize();
-    const sentB = b.serialize();
-    honestA = asReceived(sentA as any);
-    honestB = asReceived(sentB as any);
-    // A's main item sent with B's key.
-    mismatched = asReceived({ ...sentA, collectionKey: sentB.collectionKey, collectionType: sentB.collectionType } as any);
+    account = new Etebase.AccountCryptoManager(new Uint8Array(32).fill(7));
+    const create = async (name: string) => {
+      const collection = await Etebase.EncryptedCollection.create(account, type, { name }, new Uint8Array());
+      collection.__markSaved();
+      return collection;
+    };
+    const a = await create('A');
+    const b = await create('B');
+    sentA = a.serialize();
+    sentB = b.serialize();
+    const tombstone = await create('Deleted');
+    tombstone.delete(tombstone.getCryptoManager(account));
+    tombstone.__markSaved();
+    sentTombstone = tombstone.serialize();
   });
 
-  it('returns collections whose main item verifies under their key', async () => {
-    const server = serverWith([honestA, honestB]);
-    await expect(listCollections(server, type)).resolves.toEqual([honestA, honestB]);
-    await expect(getCollection(server, honestA.uid)).resolves.toBe(honestA);
+  it('lists and fetches collections whose main item verifies, and leaves genuine tombstones out of the list', async () => {
+    const account = server(() => [received(sentA), received(sentB), received(sentTombstone)], () => received(sentA));
+    const listed = await listCollections(account, type);
+    expect(listed.map((collection) => collection.uid)).toEqual([sentA.item.uid, sentB.item.uid]);
+    expect((await getCollection(account, sentA.item.uid)).uid).toBe(sentA.item.uid);
+    const deleted = await getCollection(server(() => [], () => received(sentTombstone)), sentTombstone.item.uid);
+    expect(deleted.isDeleted).toBe(true);
   });
 
-  it('throws instead of listing a collection whose key does not match its main item', async () => {
-    expect(mismatched.uid).toBe(honestA.uid);
-    await expect(listCollections(serverWith([honestB, mismatched]), type))
-      .rejects.toBeInstanceOf(CollectionIntegrityError);
+  it('throws instead of listing or fetching a collection whose key does not match its main item', async () => {
+    const account = server(() => [received(sentB), mismatched()], () => mismatched());
+    await expect(listCollections(account, type)).rejects.toBeInstanceOf(Etebase.IntegrityError);
+    await expect(getCollection(account, sentA.item.uid)).rejects.toBeInstanceOf(Etebase.IntegrityError);
   });
 
-  it('throws instead of returning a fetched collection whose key does not match its main item', async () => {
-    await expect(getCollection(serverWith([mismatched]), mismatched.uid))
-      .rejects.toBeInstanceOf(CollectionIntegrityError);
+  it('throws instead of dropping a collection whose deleted flag was set without its key', async () => {
+    const forged = () => {
+      const collection = received(sentA);
+      (collection as any).item.content.deleted = true;
+      return collection;
+    };
+    await expect(listCollections(server(() => [received(sentB), forged()], forged), type))
+      .rejects.toBeInstanceOf(Etebase.IntegrityError);
+    await expect(getCollection(server(() => [], forged), sentA.item.uid)).rejects.toBeInstanceOf(Etebase.IntegrityError);
+  });
+
+  it('throws when a fetch answers with a different collection', async () => {
+    await expect(getCollection(server(() => [], () => received(sentB)), sentA.item.uid))
+      .rejects.toBeInstanceOf(Etebase.IntegrityError);
   });
 });
 

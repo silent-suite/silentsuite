@@ -77,26 +77,6 @@ export async function createCollection(
   return collection;
 }
 
-/** A collection from the server failed its integrity check, so its key must not be used. */
-export class CollectionIntegrityError extends Error {
-  constructor() {
-    super('A collection failed its integrity check');
-    this.name = 'CollectionIntegrityError';
-  }
-}
-
-// A collection's wrapped key is not bound to its uid, so its main item is verified before the key
-// is used; this throws rather than dropping the collection so its queued offline work survives.
-// The type is not compared: the server lists untyped legacy collections under every type.
-function verifyCollection(collection: Etebase.Collection): void {
-  try {
-    if (collection.verify()) return;
-  } catch {
-    // Reported below as an integrity failure.
-  }
-  throw new CollectionIntegrityError();
-}
-
 /** Upper bound on server pages read by listCollections before it gives up. */
 const MAX_COLLECTION_LIST_PAGES = 1000;
 
@@ -132,10 +112,8 @@ export async function listCollections(
     for (const collection of response.data) byUid.set(collection.uid, collection);
     for (const removed of response.removedMemberships ?? []) byUid.delete(removed.uid);
   }
-  const live = [...byUid.values()].filter(collection => !collection.isDeleted);
-  for (const collection of live) verifyCollection(collection);
-  return live.filter(collection =>
-    collectionType === EXTERNAL_CALDAV_TYPE || collection.getCollectionType?.() !== EXTERNAL_CALDAV_TYPE);
+  return [...byUid.values()].filter(collection => !collection.isDeleted &&
+    (collectionType === EXTERNAL_CALDAV_TYPE || collection.getCollectionType?.() !== EXTERNAL_CALDAV_TYPE));
 }
 
 /**
@@ -146,9 +124,7 @@ export async function getCollection(
   collectionUid: string,
 ): Promise<Etebase.Collection> {
   const collectionManager = account.getCollectionManager();
-  const collection = await collectionManager.fetch(collectionUid);
-  if (!collection.isDeleted) verifyCollection(collection);
-  return collection;
+  return await collectionManager.fetch(collectionUid);
 }
 
 /**

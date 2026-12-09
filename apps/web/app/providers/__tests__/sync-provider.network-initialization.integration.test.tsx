@@ -145,7 +145,7 @@ function fakeServer({ trackCursors = false, calendarUids = ['calendar-1'] } = {}
     }
     return item
   }
-  const collection = (uid: string) => ({ uid, isDeleted: false, verify: () => true, getMeta: () => ({ name: uid }) })
+  const collection = (uid: string) => ({ uid, isDeleted: false, getMeta: () => ({ name: uid }) })
   const collectionsByType: Record<string, any[]> = {
     [CALENDAR]: calendarUids.map(collection),
     [TASKS]: [collection('tasks-1')],
@@ -728,7 +728,7 @@ describe('real engine and provider over an in-memory SDK server', () => {
     let revision = 0
     let pollStart = 0
     const bookCursors: (string | undefined)[] = []
-    const makeCollection = (uid: string) => ({uid, verify: () => true, getMeta: () => ({name: uid})})
+    const makeCollection = (uid: string) => ({uid, getMeta: () => ({name: uid})})
     const manager = {
       list: async (type: string) => ({data: types.includes(type) ? [makeCollection(type)] : [], done: true}),
       fetch: async (uid: string) => makeCollection(uid),

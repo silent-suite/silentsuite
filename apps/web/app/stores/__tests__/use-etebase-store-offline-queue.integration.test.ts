@@ -52,7 +52,7 @@ import { useNotebookStore } from '../use-notebook-store'
 vi.setConfig({ testTimeout: 15_000 })
 
 const offlineError = () => new TypeError('Failed to fetch')
-const collection = (uid: string) => ({ uid, verify: () => true, getMeta: vi.fn(() => ({})) })
+const collection = (uid: string) => ({ uid, getMeta: vi.fn(() => ({})) })
 const cachedItem = (uid: string) => ({ uid, isDeleted: false, delete: vi.fn(), getContent: vi.fn(async () => 'OLD') })
 const remoteItem = (uid: string, content: string) => ({ uid, isDeleted: false, delete: vi.fn(), getContent: vi.fn(async () => content) })
 

@@ -75,11 +75,27 @@ class CollectionIntegrityError(ValueError):
     """A listed collection failed its integrity check."""
 
 
-def _collection_verifies(col):
+def collection_verifies(col):
+    """Whether a collection's main item verifies under the collection's own key."""
     try:
         return bool(col.verify())
     except Exception:  # noqa: BLE001 - any verify failure means the check failed
         return False
+
+
+def _verified_collection(col):
+    # A collection's wrapped key is not bound to its uid, so its main item is
+    # verified before the key is used, tombstones included. Raising leaves the
+    # cached collection and its pending local changes in place.
+    if not collection_verifies(col):
+        logger.warning("Collection rejected (collection_integrity)")
+        raise CollectionIntegrityError("collection failed its integrity check")
+    return col
+
+
+def _load_collection(col_mgr, eb_col):
+    """A retained collection, verified before its key is used."""
+    return _verified_collection(col_mgr.cache_load(eb_col))
 
 
 class CacheServerIdentityError(ValueError):
@@ -1201,6 +1217,7 @@ class Etebase:
         unresolved = 0
         col_mgr = self.etebase.get_collection_manager()
         for cache_col in self.user.collections:
+            # Reads cached item identities only; the sync and DAV paths verify the collection.
             col = col_mgr.cache_load(cache_col.eb_col)
             if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
                 continue
@@ -1432,12 +1449,7 @@ class Etebase:
         with self._mutation_session_guard():
             with db.database_proxy.atomic("IMMEDIATE"):
                 for col in col_list.data:
-                    # A collection's wrapped key is not bound to its uid, so its main
-                    # item is verified before the key is used. Raising keeps the
-                    # cached collection and its pending local changes.
-                    if not col.deleted and not _collection_verifies(col):
-                        logger.warning("Collection list rejected (collection_integrity)")
-                        raise CollectionIntegrityError("collection failed its integrity check")
+                    _verified_collection(col)
                     if not col.deleted and models.CollectionEntity.select().where(
                         (models.CollectionEntity.local_user == self.user)
                         & ~models.CollectionEntity.deleted
@@ -1569,7 +1581,7 @@ class Etebase:
                 original_deleted = collection.deleted
                 service = None
                 try:
-                    col = col_mgr.cache_load(collection.eb_col)
+                    col = _load_collection(col_mgr, collection.eb_col)
                     service = SERVICE_FOR_TYPE.get(col.collection_type)
 
                     if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
@@ -2182,7 +2194,7 @@ class Etebase:
             col_mgr = self.etebase.get_collection_manager()
             cache_col = models.CollectionEntity.get(local_user=self.user, uid=uid)
 
-            col = col_mgr.cache_load(cache_col.eb_col)
+            col = _load_collection(col_mgr, cache_col.eb_col)
             if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
                 # The linked replica has its own framed records and SDK CAS writer.
                 return
@@ -2271,7 +2283,7 @@ class Etebase:
         with db.database_proxy.connection_context():
             col_mgr = self.etebase.get_collection_manager()
             cache_col = models.CollectionEntity.get(local_user=self.user, uid=uid)
-            col = col_mgr.cache_load(cache_col.eb_col)
+            col = _load_collection(col_mgr, cache_col.eb_col)
             if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
                 pending = models.ExternalDavSubmission.select().where(
                     (models.ExternalDavSubmission.collection == cache_col)
@@ -2542,7 +2554,7 @@ class Collection:
     def __init__(self, col_mgr, cache_col):
         self.col_mgr = col_mgr
         self.cache_col = cache_col
-        self.col = col_mgr.cache_load(cache_col.eb_col)
+        self.col = _load_collection(col_mgr, cache_col.eb_col)
 
     @property
     def uid(self):
@@ -2583,7 +2595,7 @@ class Collection:
             if current_cache.deleted:
                 raise RuntimeError("collection is unavailable")
             previous_state_hash = dav_collection_state_hash(current_cache)
-            current_col = self.col_mgr.cache_load(current_cache.eb_col)
+            current_col = _load_collection(self.col_mgr, current_cache.eb_col)
             meta = dict(current_col.meta)
             meta.update(update_info)
             current_col.meta = meta

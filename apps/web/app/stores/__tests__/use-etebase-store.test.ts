@@ -1883,7 +1883,6 @@ describe('useEtebaseStore.deleteItemsInCollection', () => {
 
 describe('useEtebaseStore.refreshCollection', () => {
   beforeEach(() => {
-    coreMock.getCollection.mockImplementation((account: any, uid: string) => account.getCollectionManager().fetch(uid))
     useEtebaseStore.setState({
       account: null,
       collections: { calendar: [], tasks: [], contacts: [], notes: [], preferences: [] },

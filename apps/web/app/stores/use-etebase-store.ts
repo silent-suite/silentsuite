@@ -5486,7 +5486,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       for (const collection of targetCollections) {
         if (!notesAccess() || !androidDomainVisible(type)) return []
         // Fetch fresh collection reference from server
-        const freshCollection = await core.getCollection(account, collection.uid)
+        const freshCollection = await colManager.fetch(collection.uid)
         assertCurrentAccountEpoch(accountEpoch)
         if (!notesAccess()) return []
 

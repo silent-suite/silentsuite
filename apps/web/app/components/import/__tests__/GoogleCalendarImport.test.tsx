@@ -75,7 +75,7 @@ function installCalendarAccount(batches: ('ok' | 'offline-before-apply' | 'appli
   let contentUnreadable = false
   let collectionSequence = 0
   let itemSequence = 0
-  const collection = (uid: string, meta: { name: string; color?: string }) => ({ uid, getMeta: () => meta, verify: () => true })
+  const collection = (uid: string, meta: { name: string; color?: string }) => ({ uid, getMeta: () => meta })
   const account = {
     getCollectionManager: () => ({
       create: async (_type: string, meta: { name: string; color?: string }) => collection(`created-${++collectionSequence}`, meta),

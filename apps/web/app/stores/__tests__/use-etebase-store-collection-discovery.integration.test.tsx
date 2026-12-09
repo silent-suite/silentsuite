@@ -93,7 +93,7 @@ const RESTORE_TOAST = 'Failed to restore session. Please try signing in again.'
 type ListPage = { data: any[]; stoken: string | null; done: boolean }
 type ListPlan = Record<string, (options?: { stoken?: string }) => Promise<ListPage>>
 
-const collection = (uid: string, name = uid) => ({ uid, isDeleted: false, verify: () => true, getMeta: () => ({ name }) })
+const collection = (uid: string, name = uid) => ({ uid, isDeleted: false, getMeta: () => ({ name }) })
 const page = (data: any[]): ListPage => ({ data, stoken: 'end', done: true })
 const serverError = () => new Error('collection list 500')
 
@@ -268,8 +268,9 @@ describe('useEtebaseStore collection discovery error state', () => {
   })
 
   it('keeps a collection and its queued work when the collection fails its integrity check', async () => {
-    const failsCheck = { ...collection('tasks-1'), verify: () => { throw new Error('mac verification failed') } }
-    fakeAccount({ ...existingPlan(), [TASKS]: async () => page([failsCheck]) })
+    // The SDK rejects a listing that holds a collection failing its integrity check.
+    const integrityError = Object.assign(new Error('mac verification failed.'), { name: 'IntegrityError' })
+    fakeAccount({ ...existingPlan(), [TASKS]: async () => { throw integrityError } })
     await enqueue({ type: 'update', collectionType: 'tasks', collectionUid: 'tasks-1', itemUid: 'task-1' }, queueGuard())
     const tasks = collection('tasks-1')
     const item = { uid: 'task-1', isDeleted: false }
@@ -284,7 +285,7 @@ describe('useEtebaseStore collection discovery error state', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
     try {
-      await expect(useEtebaseStore.getState().reconcileCollections()).rejects.toMatchObject({ name: 'CollectionIntegrityError' })
+      await expect(useEtebaseStore.getState().reconcileCollections()).rejects.toBe(integrityError)
     } finally {
       errorSpy.mockRestore()
     }
