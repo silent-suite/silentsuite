@@ -48,7 +48,8 @@ def sdk(monkeypatch):
     _, event = _record("event")
     admin = CollectionAccessLevel.Admin
     root = SimpleNamespace(uid="root", meta={"name": "Work"}, content=header_bytes(header), deleted=False,
-                           collection_type=COLLECTION["type"], access_level=admin, item=SdkItem("root", {}, b"root"))
+                           collection_type=COLLECTION["type"], access_level=admin, item=SdkItem("root", {}, b"root"),
+                           verify=lambda: True)
     records = {r.uid: SdkItem(r.uid, {}, record_bytes(header, r)) for r in (control, event)}
     monkeypatch.setattr(SdkItem, "missing_content", False, raising=False)
 
@@ -100,6 +101,16 @@ def test_prepared_create_replays_after_ack_without_second_transaction(sdk):
         sdk.replica.header, replace(proposal, body=dict(proposal.body, state="conflict")))
     assert sdk.replica.submit_operation(prepared.payload) == prepared.operation_uid
     sdk.items.transaction.assert_called_once()
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_root_failing_integrity_check_is_unavailable_not_missing(sdk, deleted):
+    sdk.root.verify = lambda: False
+    sdk.root.deleted = deleted
+    for read in (sdk.replica.snapshot, sdk.replica.snapshot_for_display):
+        with pytest.raises(ReplicaUnavailable) as raised:
+            read()
+        assert str(raised.value) == "invalid_collection"
 
 
 @pytest.mark.parametrize("change", ["shared", "invite", "owner", "session", "unknown", "duplicate"])
