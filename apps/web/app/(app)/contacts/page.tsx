@@ -44,6 +44,7 @@ import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { canWriteCollection, defaultWritableListId } from '@/app/lib/collection-access'
 import { ContactsMap } from '@/app/components/ContactsMap'
 import { useContactsMapMode } from '@/app/hooks/use-contacts-map-mode'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { MoreContactFields } from './MoreContactFields'
 import { extendedRows } from './contact-fields'
 import type { Contact } from '@silentsuite/core'
@@ -697,6 +698,7 @@ function ContactForm({
                 : ct('saveRejected')}
             </p>
           )}
+          {saveProblem && <ReportFailureLink code="contact_save_failed" />}
           <div className="flex gap-3 pt-4">
             <button type="button" onClick={close} disabled={saving} className="flex-1 rounded-lg border border-[rgb(var(--border))] px-4 py-2.5 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors md:flex-initial">
               {ct('cancel')}

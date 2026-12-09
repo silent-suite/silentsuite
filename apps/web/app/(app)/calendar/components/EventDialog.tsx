@@ -52,6 +52,7 @@ function makeFormatTime(hour12: boolean, tz: string, locale: string) {
 }
 import { useFocusTrap } from '@/app/lib/use-focus-trap'
 import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 
 type EventTimeFormat = '12h' | '24h'
 
@@ -1105,9 +1106,15 @@ export function EventDialog({
               )}
             </div>
             {saveError && (
-              <p className="mt-2 text-center text-xs text-red-500" role="alert">
-                {saveError}
-              </p>
+              <>
+                <p className="mt-2 text-center text-xs text-red-500" role="alert">
+                  {saveError}
+                </p>
+                {/* Being offline is not a failure to report. */}
+                {saveError !== te('connectBeforeSaving') && (
+                  <div className="text-center"><ReportFailureLink code="event_save_failed" /></div>
+                )}
+              </>
             )}
           </div>
 

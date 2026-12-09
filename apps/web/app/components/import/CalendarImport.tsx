@@ -1,5 +1,6 @@
 'use client'
 
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CheckCircle2, ChevronDown, ExternalLink, Loader2 } from 'lucide-react'
 import { resolveTimeZone, parseVCalendar, parseICalDateValue } from '@silentsuite/core'
@@ -163,6 +164,12 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
   const [groups, setGroups] = useState<CalendarImportGroup[]>([])
   const [importMode, setImportMode] = useState<ImportMode>('single')
   const [error, setError] = useState<string | null>(null)
+  // The message of a save that failed: only that message, not a file or choice problem, offers a report.
+  const [failedSave, setFailedSave] = useState<string | null>(null)
+  const failSave = useCallback((message: string) => {
+    setError(message)
+    setFailedSave(message)
+  }, [])
   const [todoWarning, setTodoWarning] = useState<string | null>(null)
   const [providerNotice, setProviderNotice] = useState<string | null>(null)
   const [isImporting, setIsImporting] = useState(false)
@@ -297,7 +304,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
       const onServer = await serverImportSourceKeys('calendar')
       if (!onServer) {
         report.finish('not_saved')
-        setError(RECONCILE_FAILED_MESSAGE)
+        failSave(RECONCILE_FAILED_MESSAGE)
         setIsImporting(false)
         return
       }
@@ -361,7 +368,7 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
           return
         }
         setGroups(remaining)
-        setError(genericFailure
+        failSave(genericFailure
           ? 'An error occurred while importing events. Please try again.'
           : incompleteImportMessage(saved, unsaved, uncertain, unconfirmedCalendar))
         return
@@ -387,14 +394,14 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
           .map((group) => ({ ...group, events: group.events.filter(() => unsavedPositions.has(position++)) }))
           .filter((group) => group.events.length > 0)
         setGroups(remaining)
-        setError(incompleteImportMessage(err.saved, err.unsaved.length, err.uncertain, null))
+        failSave(incompleteImportMessage(err.saved, err.unsaved.length, err.uncertain, null))
       }
     } catch {
-      setError('An error occurred while importing events. Please try again.')
+      failSave('An error occurred while importing events. Please try again.')
     } finally {
       setIsImporting(false)
     }
-  }, [createCollection, groups, importEvents, importMode, onImportComplete, selectedCalendarId, totalEvents])
+  }, [createCollection, groups, importEvents, importMode, onImportComplete, selectedCalendarId, totalEvents, failSave])
 
   const handleCreateCalendar = useCallback(async (name: string, color: string) => {
     const uid = await createCollection('calendar', name, color)
@@ -475,7 +482,10 @@ export default function CalendarImport({ onImportComplete, heading }: CalendarIm
       )}
 
       {error && (
-        <p className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{error}</p>
+        <div>
+          <p className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{error}</p>
+          {error === failedSave && <ReportFailureLink code="import_failed" />}
+        </div>
       )}
 
       {todoWarning && (

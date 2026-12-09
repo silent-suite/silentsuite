@@ -593,10 +593,15 @@
     "yesNo": { "enum": ["yes", "no"] },
     "domainLoad": { "enum": ["unknown", "loaded", "failed"] },
     "webErrorCode": {
+      "description": "Crash codes name the error screen that was shown; action codes name the action whose unexpected failure was shown. Both are set only by fixed places in the app, never derived from an error.",
       "enum": [
         "sync_init_failed", "sync_failed",
         "calendar_load_failed", "contacts_load_failed", "tasks_load_failed", "notes_load_failed",
-        "restore_failed", "other"
+        "restore_failed",
+        "page_crashed", "app_crashed", "calendar_crashed", "contacts_crashed", "tasks_crashed",
+        "event_save_failed", "task_save_failed", "contact_save_failed", "note_save_failed",
+        "notebook_setup_failed", "import_failed", "subscription_failed",
+        "other"
       ]
     },
     "androidErrorCode": {

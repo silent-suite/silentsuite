@@ -92,7 +92,7 @@ describe('PartialLoadBanner', () => {
     syncState.partialLoad = true
     etebaseState.domainLoadState.calendar = 'failed'
     renderWithIntl(<PartialLoadBanner />)
-    expect(screen.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=domain&domains=calendar')
+    expect(screen.getByRole('link', { name: 'Report this problem' })).toHaveAttribute('href', '/settings/report?reason=domain&domains=calendar')
   })
 
   it('uses static privacy-safe copy and retries sync', () => {
