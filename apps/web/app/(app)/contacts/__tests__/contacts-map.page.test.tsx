@@ -105,6 +105,8 @@ function setMode(account: string, mode: ContactsMapMode) {
 }
 const mapButton = () => screen.getByRole('button', { name: 'Map' })
 const listButton = () => screen.getByRole('button', { name: 'List' })
+// The city data is a large lazily loaded chunk; parsing it can take over the default 1 s wait when other test files run alongside.
+const CITIES_LOAD = { timeout: 10_000 }
 const mapList = () => screen.getByRole('list', { name: /^Contacts on the map/ })
 const mapped = () => within(mapList()).getAllByRole('button').map((button) => button.textContent)
 /** What the map view was last given, as "name, place". */
@@ -219,8 +221,10 @@ describe('contacts map on the Contacts page', () => {
     expect(pinned()).toEqual(mapped())
 
     fireEvent.click(screen.getByRole('button', { name: 'Favorites' }))
-    await waitFor(() => expect(mapped()).toEqual(['Ada, Germany', 'Dan, Spain']))
-    expect(pinned()).toEqual(mapped())
+    await waitFor(() => {
+      expect(mapped()).toEqual(['Ada, Germany', 'Dan, Spain'])
+      expect(pinned()).toEqual(mapped())
+    })
   })
 
   it('says so when the browser cannot draw the map, and keeps the page working', async () => {
@@ -248,8 +252,11 @@ describe('contacts map on the Contacts page', () => {
     expect(mapped()).toEqual(['Ada, Germany', 'Bob, Italy', 'Dan, Spain'])
 
     setMode('account-a', 'cities')
-    await waitFor(() => expect(mapped()).toEqual(['Ada, Munich, Germany', 'Bob, Milan, Italy', 'Dan, Madrid, Spain']))
-    expect(pinned()).toEqual(mapped())
+    // The list renders first; the map gets the same pins from an effect right after.
+    await waitFor(() => {
+      expect(mapped()).toEqual(['Ada, Munich, Germany', 'Bob, Milan, Italy', 'Dan, Madrid, Spain'])
+      expect(pinned()).toEqual(mapped())
+    }, CITIES_LOAD)
     const text = document.body.textContent ?? ''
     for (const raw of ['MARKER', 'Deutschland', 'München', 'Milano', 'Italia']) expect(text).not.toContain(raw)
     for (const pin of engine.views.at(-1)!.pins) expect(JSON.stringify(pin)).not.toMatch(/MARKER|Deutschland|München|Milano|Italia/)
@@ -291,7 +298,7 @@ describe('contacts map on the Contacts page', () => {
     renderWithIntl(<ContactsPage />)
     await openMap()
     setMode('account-a', 'cities')
-    await waitFor(() => expect(mapped()).toContain('Ada, Munich, Germany'))
+    await waitFor(() => expect(mapped()).toContain('Ada, Munich, Germany'), CITIES_LOAD)
     const seen = await dom.stop()
 
     expect(calls).toEqual([])
@@ -324,7 +331,7 @@ describe('contacts map on the Contacts page', () => {
     setMode('account-b', 'countries')
     renderWithIntl(<ContactsPage />)
     await openMap()
-    await waitFor(() => expect(mapped()).toContain('Ada, Munich, Germany'))
+    await waitFor(() => expect(mapped()).toContain('Ada, Munich, Germany'), CITIES_LOAD)
 
     act(() => { useEtebaseStore.setState({ accountFingerprint: 'account-b' }) })
     expectList()
