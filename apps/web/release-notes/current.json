@@ -1,0 +1,36 @@
+{
+  "version": "0.5.24-beta",
+  "en": {
+    "changes": [
+      "Turn on the Birthdays calendar in account settings to see your contacts' birthdays.",
+      "Contacts sort faster and keep an unsaved new contact if saving fails.",
+      "You can open a problem report straight from a sync error."
+    ],
+    "experimental": [
+      { "text": "Notes can link privately to contacts.", "href": "/settings/experimental#enable-notes" },
+      { "text": "Higher contrast and six accent colours.", "href": "/settings/experimental#appearance-title" }
+    ]
+  },
+  "it": {
+    "changes": [
+      "Attiva il calendario Compleanni nelle impostazioni dell’account per vedere i compleanni dei tuoi contatti.",
+      "I contatti si ordinano più velocemente. Se il salvataggio di un nuovo contatto non riesce, i dati inseriti restano disponibili.",
+      "Puoi segnalare un problema direttamente dal messaggio di errore di sincronizzazione."
+    ],
+    "experimental": [
+      { "text": "Puoi inserire nelle note collegamenti privati ai contatti.", "href": "/settings/experimental#enable-notes" },
+      { "text": "Contrasto più elevato e sei colori d’accento.", "href": "/settings/experimental#appearance-title" }
+    ]
+  },
+  "de": {
+    "changes": [
+      "Aktiviere den Geburtstagskalender in den Kontoeinstellungen, um die Geburtstage deiner Kontakte zu sehen.",
+      "Kontakte werden schneller sortiert. Schlägt das Speichern eines neuen Kontakts fehl, bleiben deine Eingaben erhalten.",
+      "Du kannst ein Problem direkt aus der Fehlermeldung zur Synchronisierung melden."
+    ],
+    "experimental": [
+      { "text": "Du kannst in Notizen private Links zu Kontakten einfügen.", "href": "/settings/experimental#enable-notes" },
+      { "text": "Höherer Kontrast und sechs Akzentfarben.", "href": "/settings/experimental#appearance-title" }
+    ]
+  }
+}

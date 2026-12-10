@@ -57,6 +57,8 @@ export {
   deleteItemIfUnchanged,
   deleteCollectionIfUnchanged,
 } from './etebase/collections.js';
+export { CollectionKeyPinError, admitCollections, setCollectionKeyPinStore } from './etebase/collection-key-pins.js';
+export type { CollectionKeyPins, CollectionKeyPinStore } from './etebase/collection-key-pins.js';
 export type { CollectionMeta, CollectionMetaUpdate, ConditionalDeleteResult, ConditionalUpdateResult, ItemListResponse, ScopedCalendarItems } from './etebase/collections.js';
 
 // Sharing / invitations

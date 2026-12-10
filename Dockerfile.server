@@ -24,20 +24,25 @@ ENV PIP_NO_CACHE_DIR=1
 COPY server/requirements.txt /requirements.txt
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r /requirements.txt
 
-# Alpine 3.24 fixes CVE-2026-107494 in OpenSSL 3.5.10-r0 and CVE-2026-140044 in
-# BusyBox 1.37.0-r32. Keep the signed packages in a separate stage until the
-# official Python base includes the fixes.
+# Alpine 3.24 fixes CVE-2026-107494 in OpenSSL 3.5.10-r0, CVE-2026-140044 in
+# BusyBox 1.37.0-r32, the 2026 krb5 advisories in krb5-libs 1.22.3-r0 and
+# CVE-2026-119373/119374/119379 in SQLite 3.54.1-r0. Keep the signed packages in
+# a separate stage until the official Python base includes the fixes.
 FROM scratch AS alpine-apks
 ADD --checksum=sha256:5aa726009dd00e4b0f07cc78b8ed7310c02dd628e2cc093cd8d2af577538b88b https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-1.37.0-r32.apk /amd64/busybox.apk
 ADD --checksum=sha256:d07c503fd58968b3246c37a03084f053e58aaa81e7317a89983e603e93c30b8b https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r32.apk /amd64/busybox-binsh.apk
 ADD --checksum=sha256:4e3079af6bfb7ff406283fca446100744543defdbae4baa61b1787028e4d7739 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ssl_client-1.37.0-r32.apk /amd64/ssl_client.apk
 ADD --checksum=sha256:4d83ddbbfb98473a7a203abcef0388a1ded210d9e08d9605cc3efb1f5904c817 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.10-r0.apk /amd64/libcrypto3.apk
 ADD --checksum=sha256:f854b75592662f5cf4057386deda2af70b88cf24c688ab516c45bb08039534a4 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.10-r0.apk /amd64/libssl3.apk
+ADD --checksum=sha256:fad5b46a953e6a37a1bb61a84538fa08ecb6a07816f439eb06f2735aebfcbfbf https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/krb5-libs-1.22.3-r0.apk /amd64/krb5-libs.apk
+ADD --checksum=sha256:af2609a06b57442f410b6e49d8037243d6fd4a5d9810449ba29f7f00383217a9 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sqlite-libs-3.54.1-r0.apk /amd64/sqlite-libs.apk
 ADD --checksum=sha256:eaeb4010d202044699cf0d58dcf4359bc05091d30cc32f1697daa984a7ec1d00 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/busybox-1.37.0-r32.apk /arm64/busybox.apk
 ADD --checksum=sha256:532756e34e7416f67a49a95823a37930657edb122b59c43f4c30488558ad52c5 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/busybox-binsh-1.37.0-r32.apk /arm64/busybox-binsh.apk
 ADD --checksum=sha256:35ae2327d35ec12592ee3e46718dbcb42cac665ec16a1b0b430c331cd4628a97 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/ssl_client-1.37.0-r32.apk /arm64/ssl_client.apk
 ADD --checksum=sha256:98038bb712e8e3e9c89e892760c509c4ae2f48a8052d5a5d10973b69c0379ee2 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libcrypto3-3.5.10-r0.apk /arm64/libcrypto3.apk
 ADD --checksum=sha256:48f49e5943321632c10d331fe6b27e4e5340df1573f5ee3a42fbe37b63311dc4 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libssl3-3.5.10-r0.apk /arm64/libssl3.apk
+ADD --checksum=sha256:f62ef1b759878909fb173e87bf899de428a12c4d4a7a518619d3258e579c25a0 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/krb5-libs-1.22.3-r0.apk /arm64/krb5-libs.apk
+ADD --checksum=sha256:eca7a0df6fcb81a895c2700bc862ee24ba96610f894eee9ba1ca2601473e07e9 https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/sqlite-libs-3.54.1-r0.apk /arm64/sqlite-libs.apk
 
 # --- Production stage ---
 FROM python:3.12-alpine@sha256:e064671ca452259bab50e8e2c7bd896e39e9a343bb06ca25234adf6fe18d0fc7
@@ -54,7 +59,8 @@ RUN --network=none --mount=type=bind,from=alpine-apks,source=/,target=/mnt/apks 
     apk add --no-network --repositories-file /dev/null \
     "/mnt/apks/${TARGETARCH}/busybox.apk" "/mnt/apks/${TARGETARCH}/busybox-binsh.apk" \
     "/mnt/apks/${TARGETARCH}/ssl_client.apk" \
-    "/mnt/apks/${TARGETARCH}/libcrypto3.apk" "/mnt/apks/${TARGETARCH}/libssl3.apk"
+    "/mnt/apks/${TARGETARCH}/libcrypto3.apk" "/mnt/apks/${TARGETARCH}/libssl3.apk" \
+    "/mnt/apks/${TARGETARCH}/krb5-libs.apk" "/mnt/apks/${TARGETARCH}/sqlite-libs.apk"
 
 # Copy installed packages from builder. The musllinux wheels vendor their own
 # shared libraries (libpq, libffi, libsodium).

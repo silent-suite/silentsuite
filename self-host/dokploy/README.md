@@ -45,7 +45,7 @@ join when you sign them up with the installation password.
 
 ## Apps
 
-The Android app and the [Bridge](https://github.com/silent-suite/silentsuite/releases/latest)
+The Android app and the [Bridge](https://github.com/silentsuite-io/silentsuite/releases/latest)
 connect to `https://your-domain` directly. Calendar and address-book apps that speak CalDAV or
 CardDAV connect to the Bridge on your computer, and the Bridge syncs with this server.
 

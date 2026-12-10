@@ -2,6 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import { EditorView } from '@codemirror/view'
 import { insertNewlineContinueMarkup, markdownLanguage } from '@codemirror/lang-markdown'
 import { ensureSyntaxTree } from '@codemirror/language'
+import { redoDepth, undoDepth } from '@codemirror/commands'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { MarkdownEditor } from '../MarkdownEditor'
 
@@ -150,6 +151,116 @@ describe('MarkdownEditor', () => {
 
     expect(viewOf(container).state.doc.toString()).toBe('edited elsewhere')
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps an adopted value out of undo: Ctrl-z cannot bring back the text it replaced', () => {
+    const onChange = vi.fn()
+    const { container, rerender } = render(<MarkdownEditor value="local" onChange={onChange} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 5)
+    type(view, ' text')
+    expect(onChange).toHaveBeenLastCalledWith('local text')
+    expect(undoDepth(view.state)).toBeGreaterThan(0)
+
+    rerender(<MarkdownEditor value="text from another device" onChange={onChange} ariaLabel="Note body" />)
+    expect(view.state.doc.toString()).toBe('text from another device')
+    const editsBefore = onChange.mock.calls.length
+
+    pressCtrl(view, 'z')
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('text from another device')
+    // Nothing reaches onChange, so the page has nothing to save over the adopted version.
+    expect(onChange).toHaveBeenCalledTimes(editsBefore)
+  })
+
+  it('ignores a browser undo after an adoption, as sent from the Edit menu or another field', () => {
+    const onChange = vi.fn()
+    const { container, rerender } = render(<MarkdownEditor value="local" onChange={onChange} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 5)
+    type(view, ' text')
+    expect(undoDepth(view.state)).toBeGreaterThan(0)
+    rerender(<MarkdownEditor value="text from another device" onChange={onChange} ariaLabel="Note body" />)
+    const editsBefore = onChange.mock.calls.length
+
+    for (const inputType of ['historyUndo', 'historyRedo']) {
+      const event = new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true })
+      act(() => {
+        view.contentDOM.dispatchEvent(event)
+      })
+      // CodeMirror takes the event, so the browser does not undo in the page on its own.
+      expect(event.defaultPrevented).toBe(true)
+    }
+    expect(view.state.doc.toString()).toBe('text from another device')
+    expect(onChange).toHaveBeenCalledTimes(editsBefore)
+  })
+
+  it('mixes no undone deletion into an adopted value', () => {
+    const onChange = vi.fn()
+    const { container, rerender } = render(<MarkdownEditor value="keep this. drop this." onChange={onChange} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    // Undoing a deletion inserts text; a step kept across the replacement would put it into the adopted text.
+    select(view, 10, 21)
+    type(view, '')
+    expect(view.state.doc.toString()).toBe('keep this.')
+    expect(undoDepth(view.state)).toBeGreaterThan(0)
+    rerender(<MarkdownEditor value="text from another device" onChange={onChange} ariaLabel="Note body" />)
+    const editsBefore = onChange.mock.calls.length
+
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('text from another device')
+    expect(onChange).toHaveBeenCalledTimes(editsBefore)
+  })
+
+  // Without the history reset this passes too: the adoption was an undo step of its own, which
+  // cleared the redo. It guards against keeping the old history and leaving only the replacement
+  // out of it, which maps the waiting redo through the replacement into the adopted text.
+  it('drops a redo that was waiting when a new value is adopted', () => {
+    const onChange = vi.fn()
+    const { container, rerender } = render(<MarkdownEditor value="text from this device" onChange={onChange} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 0)
+    type(view, 'My ')
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('text from this device')
+    expect(redoDepth(view.state)).toBeGreaterThan(0)
+    rerender(<MarkdownEditor value="text from another device" onChange={onChange} ariaLabel="Note body" />)
+    const editsBefore = onChange.mock.calls.length
+
+    pressCtrl(view, 'y')
+    pressCtrl(view, 'z', { shift: true })
+    expect(view.state.doc.toString()).toBe('text from another device')
+    expect(onChange).toHaveBeenCalledTimes(editsBefore)
+  })
+
+  it('undoes and redoes typing and formatting after an adoption, back to the adopted value and no further', () => {
+    const onChange = vi.fn()
+    const { container, rerender } = render(<MarkdownEditor value="mine" onChange={onChange} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    select(view, 4)
+    type(view, ' typed here')
+    expect(undoDepth(view.state)).toBeGreaterThan(0)
+    rerender(<MarkdownEditor value="adopted words" onChange={onChange} ariaLabel="Note body" />)
+
+    select(view, 13)
+    type(view, ' then mine')
+    select(view, 0, 7)
+    pressCtrl(view, 'b')
+    expect(view.state.doc.toString()).toBe('**adopted** words then mine')
+
+    // Each format press stays its own undo step, and typing after the adoption still undoes.
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('adopted words then mine')
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('adopted words')
+    pressCtrl(view, 'z')
+    expect(view.state.doc.toString()).toBe('adopted words')
+    expect(onChange).toHaveBeenLastCalledWith('adopted words')
+
+    pressCtrl(view, 'y')
+    expect(view.state.doc.toString()).toBe('adopted words then mine')
+    pressCtrl(view, 'z', { shift: true })
+    expect(view.state.doc.toString()).toBe('**adopted** words then mine')
   })
 
   it('blocks editing while read-only and re-enables it afterwards', () => {
@@ -879,5 +990,32 @@ describe('MarkdownEditor', () => {
     expect(view.state.doc.toString()).toBe('abc')
     expect(selectedText(view)).toBe('abc')
     expect(onChange).toHaveBeenCalledTimes(editsBefore)
+  })
+
+  it('points the editable content at its description, and follows a new one', () => {
+    const { container, rerender } = render(<MarkdownEditor value="" onChange={() => {}} ariaLabel="Note body" />)
+    const content = () => container.querySelector('.cm-content')
+    // Its own precondition: no description without the prop.
+    expect(content()).not.toHaveAttribute('aria-describedby')
+
+    rerender(<MarkdownEditor value="" onChange={() => {}} ariaLabel="Note body" ariaDescribedBy="hint-a" />)
+    expect(content()).toHaveAttribute('aria-describedby', 'hint-a')
+
+    rerender(<MarkdownEditor value="" onChange={() => {}} ariaLabel="Note body" ariaDescribedBy="hint-b" />)
+    expect(content()).toHaveAttribute('aria-describedby', 'hint-b')
+
+    rerender(<MarkdownEditor value="" onChange={() => {}} ariaLabel="Note body" />)
+    expect(content()).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('draws links in the readable primary text color, not the raw brand color', () => {
+    const { container } = render(<MarkdownEditor value="[site](https://example.test)" onChange={() => {}} ariaLabel="Note body" />)
+    const styles = [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]
+      .flatMap((sheet) => [...sheet.cssRules].map((rule) => rule.cssText))
+      .join('\n')
+    // Its own precondition: the link is highlighted at all.
+    expect(container.querySelector('.cm-content span')).not.toBeNull()
+    expect(styles).toContain('rgb(var(--primary-text))')
+    expect(styles).not.toContain('rgb(16, 185, 129)')
   })
 })

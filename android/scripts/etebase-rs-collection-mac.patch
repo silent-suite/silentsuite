@@ -1,0 +1,108 @@
+Add Collection::calculate_mac to etebase-rs at b3aad3e01, the revision etebase-java v2.3.2 pins.
+build-etebase-client-16kb.sh applies this after etebase-rs-chunk-index.patch with `git apply`
+and checks its SHA-256.
+
+SilentSuite pins a fingerprint of each collection key: the MAC of a fixed label under the
+collection's crypto manager, as the web client computes it with etebase-js. etebase-rs keeps the
+collection key and its crypto manager private, so the Android binding cannot compute that MAC
+without this.
+
+- CollectionCryptoManager::calculate_mac returns the keyed MAC under the collection key's MAC
+  subkey, the value etebase-js's CollectionCryptoManager.calculateMac returns.
+- Collection::calculate_mac returns it for a collection. The key never leaves the library.
+- collection_mac_tests in encrypted_models.rs checks it against a value computed with
+  etebase-js, and that the crypto manager's version does not change it.
+- A dated notice under each file's license header says the file was changed (LGPL-2.1
+  section 2(b)).
+
+diff --git a/src/encrypted_models.rs b/src/encrypted_models.rs
+index 31086df7eac0984c879d6009f52ecfd94a857bbd..0ae9c07bdc80bae4b2ed83719f5abadaf03188fa 100644
+--- a/src/encrypted_models.rs
++++ b/src/encrypted_models.rs
+@@ -4,6 +4,9 @@
+ // Changed for SilentSuite on 2026-12-07 (android/scripts/etebase-rs-chunk-index.patch):
+ // set_content stores the right chunk index list for repeated chunks, and content
+ // returns an error for an index outside the stored chunks (etebase-rs #52).
++//
++// Changed for SilentSuite on 2026-12-09 (android/scripts/etebase-rs-collection-mac.patch):
++// CollectionCryptoManager::calculate_mac returns the MAC of a message under the collection key.
+ 
+ extern crate rmp_serde;
+ 
+@@ -87,6 +90,13 @@ impl CollectionCryptoManager {
+             0: CryptoManager::new(key, &context, version)?,
+         })
+     }
++
++    /// The keyed BLAKE2b MAC of `msg` under the collection key's MAC subkey: the value
++    /// etebase-js returns from `CollectionCryptoManager.calculateMac`. The key derivation
++    /// ignores `version`, so the result depends only on the collection key and `msg`.
++    pub fn calculate_mac(&self, msg: &[u8]) -> Result<Vec<u8>> {
++        self.0.calculate_mac(msg)
++    }
+ }
+ 
+ pub struct ItemCryptoManager(CryptoManager);
+@@ -979,3 +989,36 @@ mod chunk_index_tests {
+         assert!(matches!(revision.content(&crypto_manager), Err(Error::Encryption(_))));
+     }
+ }
++
++#[cfg(test)]
++mod collection_mac_tests {
++    use super::*;
++
++    const LABEL: &[u8] = b"silentsuite.collection-key-pin.v1";
++
++    fn key() -> [u8; 32] {
++        let mut key = [0; 32];
++        for (index, byte) in key.iter_mut().enumerate() {
++            *byte = index as u8;
++        }
++        key
++    }
++
++    #[test]
++    fn calculate_mac_matches_etebase_js() {
++        crate::init().unwrap();
++        // etebase-js 0.43.1: new CollectionCryptoManager(key, 1).calculateMac(LABEL), as hex.
++        let expected = "ed8cad9c1ad283b1e1d6a096727924273f4bd27ded064cddb2abffed526dfe10";
++        let mac = CollectionCryptoManager::new(&key(), 1).unwrap().calculate_mac(LABEL).unwrap();
++        let hex: String = mac.iter().map(|byte| format!("{:02x}", byte)).collect();
++        assert_eq!(hex, expected);
++    }
++
++    #[test]
++    fn calculate_mac_does_not_depend_on_the_version() {
++        crate::init().unwrap();
++        let first = CollectionCryptoManager::new(&key(), 1).unwrap().calculate_mac(LABEL).unwrap();
++        let later = CollectionCryptoManager::new(&key(), 2).unwrap().calculate_mac(LABEL).unwrap();
++        assert_eq!(first, later);
++    }
++}
+diff --git a/src/service.rs b/src/service.rs
+index da91448e0d72c252faa8463103e925516a50e622..d1f29b7112e1a091caa3c7a70a33f3d33a0f6ea8 100644
+--- a/src/service.rs
++++ b/src/service.rs
+@@ -1,5 +1,8 @@
+ // SPDX-FileCopyrightText: © 2020 Etebase Authors
+ // SPDX-License-Identifier: LGPL-2.1-only
++//
++// Changed for SilentSuite on 2026-12-09 (android/scripts/etebase-rs-collection-mac.patch):
++// Collection::calculate_mac returns the MAC of a message under the collection key.
+ 
+ extern crate rmp_serde;
+ 
+@@ -714,6 +717,12 @@ impl Collection {
+         self.col.verify(&self.cm)
+     }
+ 
++    /// The MAC of `msg` under this collection's key ([CollectionCryptoManager::calculate_mac]).
++    /// It lets a caller fingerprint the key without the key leaving the library.
++    pub fn calculate_mac(&self, msg: &[u8]) -> Result<Vec<u8>> {
++        self.cm.calculate_mac(msg)
++    }
++
+     pub fn set_meta<T: MsgPackSerilization>(&mut self, meta: &T) -> Result<()> {
+         let meta = meta.to_msgpack()?;
+         self.col.set_meta(&self.cm, &meta)

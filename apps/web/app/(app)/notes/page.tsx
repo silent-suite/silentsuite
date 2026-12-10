@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
@@ -40,6 +40,7 @@ import {
 } from '@/app/stores/use-note-store'
 import { canWriteNotebook, newNoteNotebook, useNotebookStore, type Notebook } from '@/app/stores/use-notebook-store'
 import { NoteNotCreatedError, type NoteNotCreatedReason } from '@/app/lib/note-not-created'
+import { foldForSearch, noteMatchesFoldedQuery } from '@/app/lib/note-search-fold'
 import { showErrorToast, showWarningToast } from '@/app/stores/use-toast-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { useSidebarStore } from '@/app/stores/use-sidebar-store'
@@ -139,7 +140,7 @@ const NEWER_MESSAGE_KEY = {
   unknown: 'newerVersionUnknown',
 } as const
 
-const NOTICE_BUTTON_CLASS = 'touch-target rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 text-sm text-[rgb(var(--foreground))] transition-colors hover:bg-[rgb(var(--background))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-60'
+const NOTICE_BUTTON_CLASS = 'touch-target rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 text-sm text-[rgb(var(--foreground))] transition-colors hover:bg-[rgb(var(--background))] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] disabled:cursor-not-allowed disabled:opacity-60'
 
 /**
  * Breakpoint at which the list and the editor sit side by side. A 320 px list
@@ -163,6 +164,17 @@ const LAYOUT = {
     placeholder: 'lg:flex',
   },
 } as const
+
+/**
+ * Where focus goes after the page renders: the row a note was opened from (Back), the title
+ * when the list that held the row is hidden (keyboard open on a narrow layout), or a
+ * neighboring row once a deleted note has left the list.
+ */
+type FocusRequest =
+  | { kind: 'row'; id: string }
+  | { kind: 'title-if-hidden'; rowId: string }
+  // settled: the delete has finished; a note still shown after that was kept.
+  | { kind: 'after-delete'; deletedId: string; candidates: string[]; settled?: boolean }
 
 /** A note from a misbehaving client must not take the whole list down with it. */
 function isValidDate(date: Date): boolean {
@@ -195,12 +207,11 @@ function NotebookChip({ label, color, selected, onClick }: {
       type="button"
       onClick={onClick}
       aria-pressed={selected}
-      className={`inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+      className={`inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] ${
         selected
-          ? 'border-transparent text-white'
+          ? 'border-transparent bg-[rgb(var(--primary-strong))] text-white'
           : 'border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))]'
       }`}
-      style={selected ? { backgroundColor: color ?? '#059669' } : undefined}
     >
       {color && (
         <span
@@ -214,23 +225,30 @@ function NotebookChip({ label, color, selected, onClick }: {
   )
 }
 
-function NoteRow({ note, notebook, selected, dateLabel, onSelect }: {
+function NoteRow({ note, notebook, selected, dateLabel, tabStop, onSelect, onFocus }: {
   note: Note
   /** Named on the row while the list spans several notebooks. */
   notebook?: Notebook
   selected: boolean
   dateLabel: string
-  onSelect: () => void
+  /** The list's one Tab stop; the arrow keys move between the other rows. */
+  tabStop: boolean
+  /** Receives the click, whose `detail` is 0 when the keyboard opened the note. */
+  onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void
+  onFocus: () => void
 }) {
   const t = useTranslations('Notes')
   return (
     <button
       type="button"
       onClick={onSelect}
+      onFocus={onFocus}
+      tabIndex={tabStop ? 0 : -1}
+      data-note-id={note.id}
       aria-current={selected ? 'true' : undefined}
       // translate="no": a browser's page translation would send the note text to its service.
       translate="no"
-      className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
+      className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:-outline-offset-2 ${
         selected
           ? 'border-emerald-500/40 bg-emerald-500/10'
           : 'border-[rgb(var(--border))] bg-[rgb(var(--surface))] hover:border-[rgb(var(--muted))]/30'
@@ -290,7 +308,7 @@ function ClosingNoteView({ note, status = 'closingSave' }: { note: Note; status?
  * so each note gets its own draft. Text whose save failed is held in the note
  * store, and the next editor of the note starts from it (#1113 D1).
  */
-function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRunning, notebooks, offlineNoticeId, autoFocusTitle = false, copied = false, onDelete, onMove, onCopied }: {
+function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRunning, notebooks, offlineNoticeId, autoFocusTitle = false, autoFocusPicker = false, copied = false, onDelete, onMove, onCopied }: {
   /** With the revision its text was read at; edits save only through that base (#744). */
   note: StoredNote
   canWrite: boolean
@@ -308,6 +326,8 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
   offlineNoticeId: string
   /** Focus the title on mount, for a note the user has just created. */
   autoFocusTitle?: boolean
+  /** Focus the notebook picker on mount, for a note just moved here. */
+  autoFocusPicker?: boolean
   /** The note was just made by Save as a copy here. */
   copied?: boolean
   /** Shows the Delete action when provided; the caller owns the confirmation. */
@@ -332,6 +352,18 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
   )
   const [moving, setMoving] = useState(false)
   const [moveFailed, setMoveFailed] = useState(false)
+  // The notebook chosen in the picker; nothing moves until Move is pressed, because the arrow
+  // keys change a closed select at once in some browsers.
+  const [moveTarget, setMoveTarget] = useState<string | null>(null)
+  const pickerRef = useRef<HTMLSelectElement>(null)
+  const editorHintId = useId()
+  // A move pressed from Move that did not happen returns focus to the picker once it is enabled again.
+  const [refocusPicker, setRefocusPicker] = useState(false)
+  // Whether "Saved" is worth announcing: only for a save that ends a failed state.
+  const failedBeforeRef = useRef(false)
+  const [announceSaved, setAnnounceSaved] = useState(false)
+  // Announcements start empty, so text the editor opens with is read out once it fills in.
+  const [announcing, setAnnouncing] = useState(false)
   // Why the server refused this text, while it is unsaved (#1113 D1).
   const [refusal, setRefusal] = useState<NoteRefusal | null>(
     held && isNoteRefusal(held.failed) ? held.failed : null,
@@ -522,7 +554,11 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
   // typed back to the saved version would look clean and take it; the end of a save that
   // was not accepted checks the row again (cleanGen).
   // A different revision is a different base even when the text is the same.
-  useEffect(() => {
+  // A layout effect: its updates render synchronously, and React runs the editor's effects at
+  // the end of that commit, so the new base, the page's text and the editor's document change in
+  // one browser task and no key lands on the older text in between. As a passive effect the text
+  // followed a task later; a deferred copy of the note between the store and here would do the same.
+  useLayoutEffect(() => {
     if (isDirty() || inFlightRef.current > 0) return
     const base = lineageRef.current.base
     if (base.title === note.title && base.content === note.content && base.revision === note.revision) return
@@ -672,6 +708,48 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
     titleRef.current?.select()
   }, [autoFocusTitle])
 
+  // After a move the note opens under its new id with focus where the move was made, unless
+  // the user has put focus somewhere else while the move ran.
+  useEffect(() => {
+    if (!autoFocusPicker) return
+    const active = document.activeElement
+    if (active !== null && active !== document.body) return
+    pickerRef.current?.focus()
+  }, [autoFocusPicker])
+
+  const pickerDisabled = !canWrite || moving || moveRunning || copy === 'running' || notebooks.length < 2 || !isOnline
+  const editorReadOnly = !canWrite || moving || moveRunning || copy === 'running'
+  // A move that did not happen keeps this editor, so focus goes back to the picker once the
+  // move has ended, unless the user has put it somewhere else meanwhile. A picker that cannot
+  // take focus (offline) hands it to the title.
+  useEffect(() => {
+    if (!refocusPicker || moving || moveRunning) return
+    setRefocusPicker(false)
+    const active = document.activeElement
+    if (active !== null && active !== document.body && active !== pickerRef.current) return
+    if (pickerDisabled) titleRef.current?.focus()
+    else pickerRef.current?.focus()
+  }, [refocusPicker, moving, moveRunning, pickerDisabled])
+
+  // Only failure, a copy and the save that ends a failure are announced; typing, saving and
+  // an ordinary save are shown but not read out (WCAG 4.1.3 without the noise).
+  useEffect(() => {
+    if (saveState === 'failed') {
+      failedBeforeRef.current = true
+      setAnnounceSaved(false)
+    } else if (saveState === 'saved') {
+      if (failedBeforeRef.current) setAnnounceSaved(true)
+      failedBeforeRef.current = false
+    } else {
+      if (saveState === 'clean') failedBeforeRef.current = false
+      setAnnounceSaved(false)
+    }
+  }, [saveState])
+
+  useEffect(() => {
+    setAnnouncing(true)
+  }, [])
+
   // A move recreates the note as a new item in the target notebook, so any
   // pending draft is saved under the current item first.
   const handleMove = async (notebookId: string) => {
@@ -681,11 +759,39 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
     try {
       flush()
       await saveChainRef.current
-      if (!(await onMove(notebookId))) setMoveFailed(true)
+      if (!(await onMove(notebookId)) && !unmountedRef.current) {
+        setMoveFailed(true)
+        setRefocusPicker(true)
+      }
     } finally {
       setMoving(false)
     }
   }
+
+  // A choice that is the note's own notebook, or no longer offered, is no choice.
+  const pendingTarget = moveTarget !== null && moveTarget !== note.notebookId && notebooks.some((notebook) => notebook.id === moveTarget)
+    ? moveTarget
+    : null
+
+  const confirmMove = () => {
+    if (pendingTarget === null || pickerDisabled) return
+    setMoveTarget(null)
+    // Move is about to go away; focus waits on the picker for the result.
+    pickerRef.current?.focus()
+    void handleMove(pendingTarget)
+  }
+
+  const saveAnnouncement = !announcing
+    ? ''
+    : moveFailed
+      ? t('moveFailed')
+      : saveState === 'failed'
+        ? t('saveStateFailed')
+        : saveState === 'copied'
+          ? t('saveStateCopied')
+          : saveState === 'saved' && announceSaved
+            ? t('saveStateSaved')
+            : ''
 
   const currentNotebook = notebooks.find((notebook) => notebook.id === note.notebookId)
   // Text that could not be saved because the note's notebook left this account's list: the
@@ -710,11 +816,20 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
         spellCheck={false}
         autoComplete="off"
         data-gramm="false"
-        className={`w-full border-b border-[rgb(var(--border))] bg-transparent pb-2 text-lg font-semibold text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:outline-none ${!canWrite ? 'opacity-60' : ''}`}
+        data-note-title
+        className={`w-full border-b border-[rgb(var(--border))] bg-transparent pb-2 text-lg font-semibold text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] ${!canWrite ? 'opacity-60' : ''}`}
       />
       {/* Wraps when the column is narrow, so the buttons drop below the picker instead of overlapping it. */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <div className="flex min-w-0 flex-1 basis-56 items-center gap-2">
+        <div
+          className="flex min-w-0 flex-1 basis-56 items-center gap-2"
+          // Focus leaving the picker and Move drops the choice. A blur with no new focus
+          // (a click on a button that takes no focus, as in Safari) keeps it, so Move still works.
+          onBlur={(event) => {
+            const next = event.relatedTarget
+            if (next instanceof Node && !event.currentTarget.contains(next)) setMoveTarget(null)
+          }}
+        >
           {/* The picker doubles as the indicator of where the note lives. */}
           <label className="flex min-w-0 items-center gap-1.5">
             <span className="sr-only">{t('notebookLabel')}</span>
@@ -724,24 +839,44 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
               aria-hidden="true"
             />
             <select
-              value={note.notebookId ?? ''}
-              onChange={(e) => void handleMove(e.target.value)}
-              disabled={!canWrite || moving || moveRunning || copy === 'running' || notebooks.length < 2 || !isOnline}
+              ref={pickerRef}
+              value={pendingTarget ?? note.notebookId ?? ''}
+              onChange={(e) => setMoveTarget(e.target.value === note.notebookId ? null : e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && pendingTarget !== null) {
+                  e.preventDefault()
+                  setMoveTarget(null)
+                }
+              }}
+              disabled={pickerDisabled}
               aria-describedby={moveNeedsConnection ? offlineNoticeId : undefined}
               title={moveNeedsConnection ? t('moveOffline') : undefined}
-              className="min-w-0 max-w-[11rem] rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] py-1 pl-2 pr-6 text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
+              className="min-w-0 max-w-[11rem] rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] py-1 pl-2 pr-6 text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))] disabled:opacity-60"
             >
               {notebooks.map((notebook) => (
                 <option key={notebook.id} value={notebook.id}>{notebook.name}</option>
               ))}
             </select>
           </label>
+          {pendingTarget !== null && (
+            <button
+              type="button"
+              onClick={confirmMove}
+              disabled={pickerDisabled}
+              className={NOTICE_BUTTON_CLASS}
+            >
+              {t('moveNote')}
+            </button>
+          )}
+          {/* Shown, not announced: the announcer below reads out only what needs attention. */}
           <span
-            role="status"
-            aria-live="polite"
-            className={`min-w-0 truncate text-xs ${moveFailed || saveState === 'failed' ? 'text-amber-500' : 'text-[rgb(var(--muted))]'}`}
+            data-testid="note-save-state"
+            className={`min-w-0 break-words text-xs ${moveFailed || saveState === 'failed' ? 'text-[rgb(var(--danger-text))]' : 'text-[rgb(var(--muted))]'}`}
           >
             {moveFailed ? t('moveFailed') : saveState === 'clean' ? '' : t(SAVE_STATE_KEY[saveState])}
+          </span>
+          <span className="sr-only" aria-live="polite" aria-atomic="true" data-testid="note-save-announcement">
+            {saveAnnouncement}
           </span>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -751,7 +886,7 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
             onClick={() => setPreview((value) => !value)}
             aria-pressed={preview}
             aria-label={t('preview')}
-            className={`touch-target gap-1.5 rounded-lg border px-3 text-sm text-[rgb(var(--foreground))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+            className={`touch-target gap-1.5 rounded-lg border px-3 text-sm text-[rgb(var(--foreground))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] ${
               preview
                 ? 'border-emerald-500/40 bg-emerald-500/10'
                 : 'border-[rgb(var(--border))] hover:bg-[rgb(var(--surface))]'
@@ -765,7 +900,7 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
               type="button"
               onClick={onDelete}
               aria-label={t('deleteNote')}
-              className="touch-target gap-1.5 rounded-lg px-3 text-sm text-[rgb(var(--muted))] transition-colors hover:bg-[rgb(var(--surface))] hover:text-red-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              className="touch-target gap-1.5 rounded-lg px-3 text-sm text-[rgb(var(--muted))] transition-colors hover:bg-[rgb(var(--surface))] hover:text-red-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))]"
             >
               <Trash2 className="h-4 w-4" />
               <span className="hidden sm:inline">{t('delete')}</span>
@@ -796,7 +931,7 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
                   value={chosenCopyTarget}
                   onChange={(e) => setCopyTarget(e.target.value)}
                   disabled={copy === 'running' || copyTargets.length === 0}
-                  className="min-w-0 max-w-[11rem] rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] py-1 pl-2 pr-6 text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
+                  className="min-w-0 max-w-[11rem] rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] py-1 pl-2 pr-6 text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))] disabled:opacity-60"
                 >
                   <option value="">{t('copyTargetPlaceholder')}</option>
                   {/* translate="no": a browser's page translation would send the notebook names to its service. */}
@@ -849,24 +984,35 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
       )}
       {preview && (
         // translate="no": a browser's page translation would send the note text to its service.
-        <div className={PREVIEW_CLASS} data-testid="note-preview" translate="no">
+        <div className={PREVIEW_CLASS} data-testid="note-preview" translate="no" role="region" aria-label={t('preview')}>
           <NoteMarkdownPreview content={content} />
         </div>
       )}
-      {/* Hidden rather than unmounted while previewing, so undo history and cursor survive the toggle. */}
-      <MarkdownEditor
-        value={content}
-        onChange={(next) => {
-          setContent(next)
-          schedule({ content: next })
-        }}
-        placeholder={t('bodyPlaceholder')}
-        ariaLabel={t('bodyLabel')}
-        readOnly={!canWrite || moving || moveRunning || copy === 'running'}
-        className={preview
-          ? 'hidden'
-          : `min-h-[16rem] flex-1 overflow-hidden rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] focus-within:ring-2 focus-within:ring-emerald-500 ${!canWrite ? 'opacity-60' : ''}`}
-      />
+      {/* Hidden rather than unmounted while previewing, so undo history and cursor survive the toggle.
+          While the editor has focus, the hint says how to leave it, since Tab indents there. */}
+      <div className={preview ? 'hidden' : 'group flex min-h-[16rem] flex-1 flex-col gap-1'}>
+        <MarkdownEditor
+          value={content}
+          onChange={(next) => {
+            setContent(next)
+            schedule({ content: next })
+          }}
+          placeholder={t('bodyPlaceholder')}
+          ariaLabel={t('bodyLabel')}
+          readOnly={editorReadOnly}
+          className={preview
+            ? 'hidden'
+            : `min-h-0 flex-1 overflow-hidden rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] focus-within:ring-2 focus-within:ring-[rgb(var(--focus-ring))] ${!canWrite ? 'opacity-60' : ''}`}
+          ariaDescribedBy={editorReadOnly ? undefined : editorHintId}
+        />
+        {!editorReadOnly && (
+          <p id={editorHintId} className="hidden text-xs text-[rgb(var(--muted))] group-focus-within:block">
+            {t('editorKeyboardHint')}{' '}
+            {/* Only screen reader users need the NVDA advice; the description still reads both. */}
+            <span className="sr-only">{t('editorKeyboardHintNvda')}</span>
+          </p>
+        )}
+      </div>
     </div>
   )
 }
@@ -924,6 +1070,15 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   const [newNoteId, setNewNoteId] = useState<string | null>(null)
   // The copy just made here by Save as a copy; its editor says so.
   const [copiedNoteId, setCopiedNoteId] = useState<string | null>(null)
+  // The note just moved here; its editor focuses the notebook picker.
+  const [focusPickerNoteId, setFocusPickerNoteId] = useState<string | null>(null)
+  // Where focus goes once the page has rendered the result of Back, a keyboard open or a delete.
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null)
+  // The row that holds the list's one Tab stop, once the user has moved within the list.
+  const [activeRowId, setActiveRowId] = useState<string | null>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const newNoteRef = useRef<HTMLButtonElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
   const [collectionSheetOpen, setCollectionSheetOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [query, setQuery] = useState('')
@@ -950,11 +1105,10 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
     const inNotebook = filteredNotebook
       ? visibleNotes.filter((note) => note.notebookId === filteredNotebook.id)
       : visibleNotes
-    const needle = query.trim().toLowerCase()
+    // Accents, case and Unicode form are folded the same way on both sides.
+    const needle = foldForSearch(query.trim())
     if (!needle) return inNotebook
-    return inNotebook.filter((note) => (
-      note.title.toLowerCase().includes(needle) || note.content.toLowerCase().includes(needle)
-    ))
+    return inNotebook.filter((note) => noteMatchesFoldedQuery(note, needle))
   }, [visibleNotes, filteredNotebook, query])
 
   const navigableNotes = useMemo(() => visibleNotes.filter((note) => (
@@ -1044,12 +1198,22 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
     setMovingNoteIds((ids) => new Set(ids).add(noteId))
     try {
       const movedId = await moveNote(noteId, notebookId)
-      if (movedId) setSelectedId((current) => (current === noteId ? movedId : current))
+      if (movedId) {
+        setFocusPickerNoteId(movedId)
+        setSelectedId((current) => (current === noteId ? movedId : current))
+      }
       return movedId !== null
     } finally {
       setMovingNoteIds((ids) => new Set([...ids].filter((id) => id !== noteId)))
     }
   }, [moveNote, setSelectedId])
+
+  // The picker request is used once, when the moved note is selected and loaded, or dropped
+  // when another note is open, so a later reopen of the moved note never takes focus.
+  useEffect(() => {
+    if (focusPickerNoteId === null) return
+    if (selectedId !== focusPickerNoteId || selectedNote?.id === focusPickerNoteId) setFocusPickerNoteId(null)
+  }, [focusPickerNoteId, selectedId, selectedNote])
 
   // The copy opens in place of its source, unless another note, or none, was opened meanwhile.
   const handleCopied = useCallback((sourceId: string, copyId: string) => {
@@ -1058,34 +1222,133 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
     setSelectedId((current) => (current === sourceId ? copyId : current))
   }, [setSelectedId])
 
+  // The list is one Tab stop: the row last moved to, else the open note, else the first row.
+  const tabStopRowId = listedNotes.some((note) => note.id === activeRowId)
+    ? activeRowId
+    : listedNotes.some((note) => note.id === selectedId)
+      ? selectedId
+      : listedNotes[0]?.id ?? null
+
+  const listedRows = () => Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>('[data-note-id]') ?? [])
+  const rowFor = (id: string) => listedRows().find((row) => row.dataset.noteId === id)
+
+  // Up and Down move one row, Home and End to the ends; nothing opens until Enter or Space.
+  const handleListKeyDown = (event: ReactKeyboardEvent<HTMLUListElement>) => {
+    // Modified keys (Alt+Home, Ctrl+End) keep their browser meaning.
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const rows = listedRows()
+    const index = rows.findIndex((row) => row === document.activeElement)
+    if (index === -1) return
+    const target = event.key === 'ArrowDown' ? rows[Math.min(index + 1, rows.length - 1)]
+      : event.key === 'ArrowUp' ? rows[Math.max(index - 1, 0)]
+        : event.key === 'Home' ? rows[0]
+          : event.key === 'End' ? rows[rows.length - 1]
+            : undefined
+    if (!target) return
+    event.preventDefault()
+    target.focus()
+  }
+
+  // Resolved after the render that carries the change, so the element to focus exists and is shown.
+  useEffect(() => {
+    if (!focusRequest) return
+    const fallback = () => {
+      if (canCreateNote && newNoteRef.current) newNoteRef.current.focus()
+      else headingRef.current?.focus()
+    }
+    if (focusRequest.kind === 'row') {
+      const row = rowFor(focusRequest.id) ?? listedRows().find((candidate) => candidate.tabIndex === 0)
+      if (row) row.focus()
+      else fallback()
+    } else if (focusRequest.kind === 'title-if-hidden') {
+      const row = rowFor(focusRequest.rowId)
+      // The open note hides the list on a narrow layout, which would leave focus on nothing.
+      if (!row || row.getClientRects().length === 0) {
+        const title = document.querySelector<HTMLInputElement>('input[data-note-title]')
+        if (title) title.focus()
+        else headingRef.current?.focus()
+      }
+    } else {
+      // Until the store drops the deleted note, its editor is still here, even when a search
+      // or a filter has taken its row out of the list. A finished delete that left it there
+      // kept it (typed in meanwhile), and the request ends with focus untouched.
+      if (visibleNotes.some((note) => note.id === focusRequest.deletedId)) {
+        if (focusRequest.settled) setFocusRequest(null)
+        return
+      }
+      // Only focus the delete left on nothing moves; focus the user has put somewhere stays.
+      const active = document.activeElement
+      if (active === null || active === document.body) {
+        const next = focusRequest.candidates.map(rowFor).find((row) => row !== undefined)
+        if (next) next.focus()
+        else fallback()
+      }
+    }
+    setFocusRequest(null)
+    // rowFor and listedRows read the DOM this render produced; they need no dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRequest, listedNotes, visibleNotes, canCreateNote])
+
+  const handleDelete = (note: Note) => {
+    setConfirmDelete(false)
+    const index = listedNotes.findIndex((listed) => listed.id === note.id)
+    // The next row, else the previous; a note a search or filter has hidden has neither, so the
+    // first row the list shows.
+    const neighbors = index === -1 ? [listedNotes[0]?.id] : [listedNotes[index + 1]?.id, listedNotes[index - 1]?.id]
+    const candidates = neighbors.filter((id): id is string => id !== undefined)
+    const request: FocusRequest = { kind: 'after-delete', deletedId: note.id, candidates }
+    setFocusRequest(request)
+    // A delete that fails leaves the note, and the dialog has already returned focus to Delete.
+    // One that succeeds has dropped the note from the store before it resolves; if the note
+    // is still shown at the next render, the delete kept it.
+    void deleteNote(note.id).then(
+      (deleted) => setFocusRequest((current) => (
+        current !== request ? current : deleted ? { ...request, settled: true } : null
+      )),
+      (error: unknown) => {
+        setFocusRequest((current) => (current === request ? null : current))
+        throw error
+      },
+    )
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       {isAndroidBundle && fingerprint && <FirstNotebookSetup fingerprint={fingerprint} />}
-      {!isOnline && (
-        <div
-          id={offlineNoticeId}
-          className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400"
-        >
-          <WifiOff className="h-3.5 w-3.5 shrink-0" />
-          {t('offlineMessage')}
-        </div>
-      )}
+      {/* Always rendered, so screen readers announce the banner when it appears. While empty it
+          takes back the gap it would add above the header. */}
+      <div aria-live="polite" data-testid="offline-live-region" className="empty:-mb-3">
+        {!isOnline && (
+          <div
+            id={offlineNoticeId}
+            className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400"
+          >
+            <WifiOff className="h-3.5 w-3.5 shrink-0" />
+            {t('offlineMessage')}
+          </div>
+        )}
+      </div>
 
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           {selectedNote && (
             <button
               type="button"
-              onClick={() => setSelectedId(null)}
+              onClick={() => {
+                // Back returns focus to the note's row, which this hides on a narrow layout.
+                setFocusRequest({ kind: 'row', id: selectedNote.id })
+                setSelectedId(null)
+              }}
               aria-label={t('backToNotes')}
-              className={`touch-target rounded-md text-[rgb(var(--muted))] transition-colors hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 ${layout.backButton}`}
+              className={`touch-target rounded-md text-[rgb(var(--muted))] transition-colors hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2 ${layout.backButton}`}
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
           )}
           {/* The explicit space keeps the accessible name "Notes Experimental";
-              inline text lets the label wrap under the title on narrow phones. */}
-          <h2 className="text-lg font-semibold text-[rgb(var(--foreground))]">
+              inline text lets the label wrap under the title on narrow phones. It takes focus
+              only from code, as the last place left when a row or button is gone. */}
+          <h2 ref={headingRef} tabIndex={-1} className="text-lg font-semibold text-[rgb(var(--foreground))]">
             {t('title')}
             {' '}
             <span
@@ -1101,7 +1364,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
             type="button"
             onClick={() => setCollectionSheetOpen(true)}
             aria-label={collectionsT('manageNotebooks')}
-            className="touch-target rounded-md text-[rgb(var(--muted))] transition-colors hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 md:hidden"
+            className="touch-target rounded-md text-[rgb(var(--muted))] transition-colors hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2 md:hidden"
           >
             <Folder className="h-5 w-5" />
           </button>
@@ -1114,18 +1377,19 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
               onClick={() => setSidebarExpanded(true)}
               aria-label={collectionsT('manageNotebooks')}
               title={collectionsT('manageNotebooks')}
-              className="touch-target max-md:hidden rounded-md text-[rgb(var(--muted))] transition-colors hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+              className="touch-target max-md:hidden rounded-md text-[rgb(var(--muted))] transition-colors hover:bg-[rgb(var(--surface))] hover:text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2"
             >
               <Folder className="h-5 w-5" />
             </button>
           )}
           <button
             type="button"
+            ref={newNoteRef}
             onClick={() => void handleCreate()}
             disabled={!canCreateNote}
             aria-describedby={canWrite && !isOnline ? offlineNoticeId : undefined}
             title={!canWrite ? t('subscriptionRequired') : !isOnline ? t('newNoteOffline') : newNoteTarget ? t('newNoteIn', { name: newNoteTarget.name }) : !isLoading ? t('noWritableNotebook') : undefined}
-            className={`flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 ${!canCreateNote ? 'cursor-not-allowed opacity-50' : 'hover:bg-emerald-800'}`}
+            className={`flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2 ${!canCreateNote ? 'cursor-not-allowed opacity-50' : 'hover:bg-emerald-800'}`}
           >
             <Plus className="h-4 w-4" />
             {t('newNote')}
@@ -1151,7 +1415,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
           ) : (
             <>
               {visibleNotebooks.length > 1 && (
-                <div role="group" aria-label={t('notebookFilterLabel')} className="mb-2 flex gap-1.5 overflow-x-auto pb-0.5">
+                <div role="group" aria-label={t('notebookFilterLabel')} className="mb-2 flex gap-1.5 overflow-x-auto p-0.5">
                   <NotebookChip label={t('allNotebooks')} selected={notebookFilter === 'all'} onClick={() => setNotebookFilter('all')} />
                   {visibleNotebooks.map((notebook) => (
                     <NotebookChip
@@ -1174,7 +1438,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
                   aria-label={t('searchLabel')}
                   spellCheck={false}
                   autoComplete="off"
-                  className="w-full rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] py-2 pl-9 pr-3 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:border-transparent focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] py-2 pl-9 pr-3 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] focus:border-transparent focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))]"
                 />
               </div>
               {listedNotes.length === 0 ? (
@@ -1195,22 +1459,30 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
               ) : (
                 <div className="min-h-0 flex-1">
                   <PullToRefresh>
-                    <div className="space-y-1.5">
+                    {/* role="list" keeps the list semantics that list-style: none drops in Safari. */}
+                    <ul ref={listRef} role="list" className="space-y-1.5" onKeyDown={handleListKeyDown}>
                       {listedNotes.map((note) => (
-                        <NoteRow
-                          key={note.id}
-                          note={note}
-                          notebook={showNotebookOnRows && note.notebookId ? notebookById.get(note.notebookId) : undefined}
-                          selected={note.id === selectedId}
-                          dateLabel={formatNoteDate(note.updated_at, dateFormat, timeFormat, locale)}
-                          onSelect={() => {
-                            setNewNoteId(null)
-                            setCopiedNoteId(null)
-                            setSelectedId(note.id)
-                          }}
-                        />
+                        <li key={note.id}>
+                          <NoteRow
+                            note={note}
+                            notebook={showNotebookOnRows && note.notebookId ? notebookById.get(note.notebookId) : undefined}
+                            selected={note.id === selectedId}
+                            dateLabel={formatNoteDate(note.updated_at, dateFormat, timeFormat, locale)}
+                            tabStop={note.id === tabStopRowId}
+                            onFocus={() => setActiveRowId(note.id)}
+                            onSelect={(event) => {
+                              setNewNoteId(null)
+                              setCopiedNoteId(null)
+                              setFocusPickerNoteId(null)
+                              // A keyboard open (detail 0) moves focus to the title when the list
+                              // hides; a pointer open leaves focus alone, so a tap raises no keyboard.
+                              if (event.detail === 0) setFocusRequest({ kind: 'title-if-hidden', rowId: note.id })
+                              setSelectedId(note.id)
+                            }}
+                          />
+                        </li>
                       ))}
-                    </div>
+                    </ul>
                   </PullToRefresh>
                 </div>
               )}
@@ -1235,6 +1507,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
               notebooks={pickerNotebooks}
               offlineNoticeId={offlineNoticeId}
               autoFocusTitle={selectedNote.id === newNoteId}
+              autoFocusPicker={selectedNote.id === focusPickerNoteId}
               copied={selectedNote.id === copiedNoteId}
               onDelete={canEditSelected ? () => setConfirmDelete(true) : undefined}
               onMove={(notebookId) => handleMove(selectedNote.id, notebookId)}
@@ -1257,10 +1530,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
           cancelLabel={t('cancel')}
           // The message names the note: keep it out of a browser's page translation.
           messageTranslate="no"
-          onConfirm={() => {
-            setConfirmDelete(false)
-            void deleteNote(selectedNote.id)
-          }}
+          onConfirm={() => handleDelete(selectedNote)}
           onCancel={() => setConfirmDelete(false)}
         />,
         document.body,

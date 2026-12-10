@@ -2,10 +2,6 @@
 // Only an address's country and city are read; nothing here touches the network.
 import type { Contact } from '@silentsuite/core'
 
-/** Drawn latitudes; must match NORTH / SOUTH in scripts/build-contacts-map-data.mjs. */
-export const MAP_NORTH = 84
-export const MAP_SOUTH = -58
-
 export interface CountryEntry {
   /** ISO 3166-1 alpha-2. */
   code: string
@@ -17,11 +13,12 @@ export interface CountryEntry {
 }
 
 export interface CountryData {
-  width: number
-  height: number
-  /** SVG path of the land, in tenths of a degree from the top-left corner. */
-  land: string
   countries: CountryEntry[]
+}
+
+/** Polygons of rings; each ring is [lon, lat, dlon, dlat, ...] in hundredths of a degree (see data/README.md). */
+export interface OutlineData {
+  polygons: number[][][]
 }
 
 /** [country code, display name, lon, lat, ...other names] */
@@ -41,10 +38,19 @@ export function normalise(value: string): string {
     .trim()
 }
 
-/** Map coordinates matching the generated land path. */
-export function project(lon: number, lat: number): { x: number; y: number } {
-  const clamped = Math.min(MAP_NORTH, Math.max(MAP_SOUTH, lat))
-  return { x: Math.round((lon + 180) * 10), y: Math.round((MAP_NORTH - clamped) * 10) }
+/** Decodes the bundled outlines into GeoJSON polygon coordinates. */
+export function outlinePolygons(data: OutlineData): number[][][][] {
+  return data.polygons.map((rings) => rings.map((ring) => {
+    const points: number[][] = []
+    let x = 0
+    let y = 0
+    for (let i = 0; i + 1 < ring.length; i += 2) {
+      x += ring[i]!
+      y += ring[i + 1]!
+      points.push([x / 100, y / 100])
+    }
+    return points
+  }))
 }
 
 const AMBIGUOUS = Symbol('ambiguous')
@@ -115,40 +121,42 @@ export function resolveCity(index: Map<string, number>, code: string, value: str
   return key ? index.get(`${code}\u0000${key}`) ?? null : null
 }
 
-export interface MapCounts {
-  /** Contacts per country code; a contact counts once per country. */
-  countries: Map<string, number>
-  /** Contacts per city row id; empty unless a city index was given. */
-  cities: Map<number, number>
-  /** Contacts with no address that resolved to a country. */
-  unplaced: number
-  total: number
+/** One place a contact is shown at. */
+export interface Placement {
+  /** Index into the contacts given to placeContacts. */
+  contact: number
+  /** ISO 3166-1 alpha-2. */
+  country: string
+  /** City row id, or null when the contact sits at the country's marker. */
+  city: number | null
 }
 
-export function aggregate(
+/**
+ * Where each contact goes on the map: once per matched city, and once at the country's marker for a country where
+ * none of its addresses matched a city. Contacts with no country that resolves are left out.
+ */
+export function placeContacts(
   contacts: ReadonlyArray<{ addresses: readonly AddressPlace[] }>,
   countryIndex: CountryIndex,
   cityIndex: Map<string, number> | null,
-): MapCounts {
-  const countries = new Map<string, number>()
-  const cities = new Map<number, number>()
-  let unplaced = 0
-  for (const contact of contacts) {
-    const contactCountries = new Set<string>()
-    const contactCities = new Set<number>()
+): Placement[] {
+  const placements: Placement[] = []
+  contacts.forEach((contact, index) => {
+    const cities = new Map<number, string>()
+    const countries = new Set<string>()
     for (const address of contact.addresses) {
       const { country, city } = address
       const code = resolveCountry(countryIndex, country ?? '')
       if (!code) continue
-      contactCountries.add(code)
+      countries.add(code)
       const cityId = cityIndex ? resolveCity(cityIndex, code, city ?? '') : null
-      if (cityId !== null) contactCities.add(cityId)
+      if (cityId !== null) cities.set(cityId, code)
     }
-    if (contactCountries.size === 0) unplaced += 1
-    for (const code of contactCountries) countries.set(code, (countries.get(code) ?? 0) + 1)
-    for (const id of contactCities) cities.set(id, (cities.get(id) ?? 0) + 1)
-  }
-  return { countries, cities, unplaced, total: contacts.length }
+    for (const [cityId, code] of cities) placements.push({ contact: index, country: code, city: cityId })
+    const withCity = new Set(cities.values())
+    for (const code of countries) if (!withCity.has(code)) placements.push({ contact: index, country: code, city: null })
+  })
+  return placements
 }
 
 /** Canonical country label in the UI locale, never the contact's own text. */

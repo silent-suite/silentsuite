@@ -15,7 +15,7 @@ from etebase_server.fastapi.request_limits import bounded_request
 from etebase_server.fastapi.utils import PERMISSIONS_READ, PERMISSIONS_READWRITE
 
 from . import config, control
-from .schema import BusyPublication, Commit, CreateGrant, FullPublication, Reject, RevisionGuard
+from .schema import BusyAdd, BusyPublication, Commit, CreateGrant, FullPublication, Reject, RevisionGuard
 from .service import ShareError, clean_database, invalid, missing, uid
 
 TOKEN = re.compile(r"Token [A-Za-z0-9]{40}")
@@ -157,6 +157,12 @@ def state(grant_id: str, owner=Depends(owner_user)):
 async def publish(request: Request, grant_id: str, owner=Depends(owner_user)):
     raw = await read_body(request)
     return response(await run_in_threadpool(dispatch_body, control.publish, None, raw, owner.pk, uid(grant_id)))
+
+
+@router.post("/grants/{grant_id}/busy-add", dependencies=WRITE)
+async def busy_add(request: Request, grant_id: str, owner=Depends(owner_user)):
+    raw = await read_body(request)
+    return response(await run_in_threadpool(dispatch_body, control.busy_add, BusyAdd, raw, owner.pk, uid(grant_id)))
 
 
 @router.post("/grants/{grant_id}/unavailable", dependencies=READ)

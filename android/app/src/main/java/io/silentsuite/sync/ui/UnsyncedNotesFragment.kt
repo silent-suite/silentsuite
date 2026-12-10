@@ -351,7 +351,7 @@ class UnsyncedNotesDiscardDialogFragment : DialogFragment() {
             .setNegativeButton(android.R.string.cancel, null)
         return when (UnsyncedNotesDiscardPolicy.step(shown)) {
             Step.DISCARD -> builder
-                .setTitle(R.string.notes_discard_title)
+                .setTitle(R.string.notes_discard_changes_title)
                 .setMessage(if (text is Text.Counted) {
                     resources.getQuantityString(R.plurals.notes_discard_store_text, text.count, text.count, name)
                 } else {

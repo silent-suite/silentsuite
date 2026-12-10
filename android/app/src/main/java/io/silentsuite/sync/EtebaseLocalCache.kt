@@ -31,6 +31,12 @@ class EtebaseLocalCache private constructor(context: Context, username: String) 
      */
     private val pendingCreatesDir: File = File(File(context.noBackupFilesDir, PENDING_CREATES), sha256Hex(username))
 
+    /**
+     * This device's collection key pins for the account ([CollectionKeyPins]). Outside the cache folders, so
+     * [clearUserCache] at sign-out keeps them; named by a hash of the username like [pendingCreatesDir].
+     */
+    private val keyPins = CollectionKeyPins(File(File(context.noBackupFilesDir, KEY_PINS), sha256Hex(username)))
+
     internal fun replicaDirectory(server: String, generation: String?): File {
         val directory = File(pendingCreatesDir, "linked/" + sha256Hex(server + "\u0000" + generation.orEmpty()))
         check(directory.mkdirs() || directory.isDirectory)
@@ -143,7 +149,27 @@ class EtebaseLocalCache private constructor(context: Context, username: String) 
         }
     }
 
-    fun collectionSet(colMgr: CollectionManager, collection: Collection) = writingCollection {
+    /**
+     * Refuses [collections] with [CollectionKeyPinException] when a key fails its pin, and pins the new ones; the
+     * whole list is checked before anything is pinned. Every collection read from the server goes through here
+     * before it is used or cached. Called with this cache's monitor held, like its other reads and writes.
+     *
+     * Before anything is pinned, every collection already in this cache (deleted ones too) is pinned along with
+     * [collections], so collections cached before pins existed are checked like the rest.
+     */
+    fun admitCollections(colMgr: CollectionManager, collections: List<Collection>) {
+        // No cache folder (one cleared at sign-out) means nothing cached to seed from.
+        val cached = if (keyPins.isEmpty && colsDir.isDirectory) collections(colMgr, withDeleted = true) else emptyList()
+        keyPins.admit((cached + collections).map { it.uid to CollectionKeyPins.fingerprint(it) })
+    }
+
+    /** Caches [collection] once its key passes its pin ([admitCollections]). */
+    fun collectionSet(colMgr: CollectionManager, collection: Collection) {
+        admitCollections(colMgr, listOf(collection))
+        writingCollection { setCollection(colMgr, collection) }
+    }
+
+    private fun setCollection(colMgr: CollectionManager, collection: Collection) {
         // A calendar's own content is its Birthdays marker, which the calendar provider's access
         // level is read from after a cache reload, so calendars keep their content here. Every other
         // type, and a collection whose type cannot be read, keeps the existing route.
@@ -250,6 +276,7 @@ class EtebaseLocalCache private constructor(context: Context, username: String) 
 
     companion object {
         private const val PENDING_CREATES = "etebase-pending-creates"
+        private const val KEY_PINS = "etebase-collection-key-pins"
         private val UID = Regex("[A-Za-z0-9_-]+")
 
         private fun isUid(value: String) = UID.matches(value)

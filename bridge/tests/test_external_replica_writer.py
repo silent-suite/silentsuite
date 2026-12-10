@@ -7,6 +7,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import msgpack
 import pytest
 from etebase import CollectionAccessLevel
 
@@ -48,7 +49,8 @@ def sdk(monkeypatch):
     _, event = _record("event")
     admin = CollectionAccessLevel.Admin
     root = SimpleNamespace(uid="root", meta={"name": "Work"}, content=header_bytes(header), deleted=False,
-                           collection_type=COLLECTION["type"], access_level=admin, item=SdkItem("root", {}, b"root"))
+                           collection_type=COLLECTION["type"], access_level=admin, item=SdkItem("root", {}, b"root"),
+                           verify=lambda: True)
     records = {r.uid: SdkItem(r.uid, {}, record_bytes(header, r)) for r in (control, event)}
     monkeypatch.setattr(SdkItem, "missing_content", False, raising=False)
 
@@ -100,6 +102,39 @@ def test_prepared_create_replays_after_ack_without_second_transaction(sdk):
         sdk.replica.header, replace(proposal, body=dict(proposal.body, state="conflict")))
     assert sdk.replica.submit_operation(prepared.payload) == prepared.operation_uid
     sdk.items.transaction.assert_called_once()
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_root_failing_integrity_check_is_unavailable_not_missing(sdk, deleted):
+    sdk.root.verify = lambda: False
+    sdk.root.deleted = deleted
+    for read in (sdk.replica.snapshot, sdk.replica.snapshot_for_display):
+        with pytest.raises(ReplicaUnavailable) as raised:
+            read()
+        assert str(raised.value) == "invalid_collection"
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_inventory_with_a_wrapped_key_stored_for_two_collections_is_unavailable(sdk, shared):
+    # Byte-identical wrapped keys in etebase 0.6.1's cache_save shape (see test_collection_list_sync).
+    def envelope(wrapped):
+        fields = [["item"], 0, wrapped, b"collection-type", None]
+        return msgpack.packb([1, list(msgpack.packb(fields, use_bin_type=True))], use_bin_type=True)
+
+    other = deepcopy(sdk.root)
+    other.uid = "other"
+    other.deleted = True  # skipped by the inventory otherwise, so only the key check can refuse it
+    sdk.manager.list.side_effect = lambda kinds, opts: sdk.page([sdk.root, other])
+    wraps = {"root": b"wrap-root", "other": b"wrap-root" if shared else b"wrap-other"}
+    sdk.manager.cache_save.side_effect = lambda collection: envelope(wraps[collection.uid])
+    if not shared:
+        sdk.replica.snapshot()
+        return
+    for read in (sdk.replica.snapshot, sdk.replica.snapshot_for_display):
+        with pytest.raises(ReplicaUnavailable) as raised:
+            read()
+        assert str(raised.value) == "invalid_collection"
+    sdk.items.transaction.assert_not_called()
 
 
 @pytest.mark.parametrize("change", ["shared", "invite", "owner", "session", "unknown", "duplicate"])

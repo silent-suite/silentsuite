@@ -55,4 +55,16 @@ describe('etebase SDK patch packaging contract', () => {
       expect(source, build).not.toMatch(/indices\[i\] = previousIndex|\(e\[g\]=r,!1\)/);
     }
   });
+
+  // A collection's wrapped key is not bound to its uid: every build checks each collection
+  // the collection manager hands out (fetch, list, cacheLoad) against its own main item.
+  it('patches every shipped SDK build to verify fetched, listed and cache-loaded collections', () => {
+    const sdkRoot = resolve(dirname(createRequire(import.meta.url).resolve('etebase')), '../..');
+    for (const build of ['dist/lib/Etebase.js', 'dist/lib-cjs/Etebase.js', 'dist/umd/Etebase.js']) {
+      const source = readFileSync(resolve(sdkRoot, build), 'utf8');
+      expect(source.match(/"Fetched collection has a different uid"/g)?.length, build).toBe(1);
+      // One verify each in fetch, list and cacheLoad (minified names differ in the UMD build).
+      expect(source.match(/\b\w+\.verify\(\)[;,]/g)?.length, build).toBe(3);
+    }
+  });
 });

@@ -6,10 +6,10 @@ The full guides live in [`apps/docs/contributing/`](./apps/docs/contributing/ind
 
 ## Ways to help
 
-- Test the apps. Try the Android app on your device, the Bridge with your DAV client (Thunderbird, Apple Calendar, Evolution, GNOME Calendar and others), or a fresh self-hosted server, and [open an issue](https://github.com/silent-suite/silentsuite/issues) with what worked and what didn't.
+- Test the apps. Try the Android app on your device, the Bridge with your DAV client (Thunderbird, Apple Calendar, Evolution, GNOME Calendar and others), or a fresh self-hosted server, and [open an issue](https://github.com/silentsuite-io/silentsuite/issues) with what worked and what didn't.
 - Improve the docs. Fix anything unclear, outdated or wrong in [`apps/docs/`](./apps/docs/). Reviews of privacy and security claims are welcome too.
 - Translate. Read the [Translation Guide](./TRANSLATING.md) first. Proposals need a review by a fluent human speaker.
-- Write code. Issues labelled [good first issue](https://github.com/silent-suite/silentsuite/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) are small and should name the files involved. For larger changes, open an issue to talk about the approach before you write much code.
+- Write code. Issues labelled [good first issue](https://github.com/silentsuite-io/silentsuite/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) are small and should name the files involved. For larger changes, open an issue to talk about the approach before you write much code.
 
 ## Before you open a pull request
 

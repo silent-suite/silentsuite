@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { Plus } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { useNotebookStore, type Notebook } from '@/app/stores/use-notebook-store'
@@ -29,16 +29,31 @@ export function NotebookListPanel() {
   const [newName, setNewName] = useState('')
   const [pendingDelete, setPendingDelete] = useState<Notebook | null>(null)
   const isCreatingRef = useRef(false)
+  const addButtonRef = useRef<HTMLButtonElement>(null)
+  const nameInputRef = useRef<HTMLInputElement>(null)
+  // Set when Enter or Escape closes the field, so focus returns to "+" instead of the page.
+  const focusAddRef = useRef(false)
 
-  const handleAdd = useCallback(async () => {
+  useEffect(() => {
+    if (isAdding || !focusAddRef.current) return
+    focusAddRef.current = false
+    addButtonRef.current?.focus()
+  }, [isAdding])
+
+  // fromKeyboard: Enter returns focus to "+" if the field still has it; a blur moves no focus.
+  const handleAdd = useCallback(async (fromKeyboard = false) => {
     if (isCreatingRef.current) return
     const name = newName.trim()
     if (name) {
       isCreatingRef.current = true
       setNewName('')
       const uid = await createCollection('notes', name, getNextColor())
-      if (uid) setIsAdding(false)
-      else setNewName(name)
+      if (uid) {
+        if (fromKeyboard && document.activeElement === nameInputRef.current) focusAddRef.current = true
+        setIsAdding(false)
+      } else {
+        setNewName(name)
+      }
       isCreatingRef.current = false
     }
   }, [createCollection, getNextColor, newName])
@@ -80,6 +95,7 @@ export function NotebookListPanel() {
           {t('notebooks')}
         </span>
         <button
+          ref={addButtonRef}
           onClick={() => setIsAdding(true)}
           className="rounded p-0.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center text-[rgb(var(--muted))] hover:text-[rgb(var(--foreground))] transition-colors"
           aria-label={t('addNotebook')}
@@ -117,13 +133,17 @@ export function NotebookListPanel() {
               style={{ backgroundColor: getNextColor() }}
             />
             <input
+              ref={nameInputRef}
               autoFocus
               type="text"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') handleAdd()
-                if (e.key === 'Escape') setIsAdding(false)
+                if (e.key === 'Enter') void handleAdd(true)
+                if (e.key === 'Escape') {
+                  focusAddRef.current = true
+                  setIsAdding(false)
+                }
               }}
               onBlur={() => {
                 if (newName.trim()) handleAdd()
@@ -131,7 +151,7 @@ export function NotebookListPanel() {
               }}
               placeholder={t('notebookName')}
               aria-label={t('notebookName')}
-              className="flex-1 min-w-0 bg-transparent text-xs text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] outline-none"
+              className="flex-1 min-w-0 bg-transparent text-xs text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] rounded focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))]"
             />
           </div>
         )}

@@ -124,11 +124,11 @@ export default defineConfig({
     },
 
     socialLinks: [
-      { icon: 'github', link: 'https://github.com/silent-suite/silentsuite' },
+      { icon: 'github', link: 'https://github.com/silentsuite-io/silentsuite' },
     ],
 
     editLink: {
-      pattern: 'https://github.com/silent-suite/silentsuite/edit/main/apps/docs/:path',
+      pattern: 'https://github.com/silentsuite-io/silentsuite/edit/main/apps/docs/:path',
       text: 'Edit this page on GitHub',
     },
 

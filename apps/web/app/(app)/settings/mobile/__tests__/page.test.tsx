@@ -50,7 +50,7 @@ describe('MobileSettingsPage Android download choices', () => {
     const directApk = screen.getByRole('link', { name: /Direct APK/i })
     expect(directApk).toHaveAttribute(
       'href',
-      'https://github.com/silent-suite/silentsuite/releases/latest',
+      'https://github.com/silentsuite-io/silentsuite/releases/latest',
     )
     expect(directApk).not.toHaveClass('min-h-28')
     expect(directApk.closest('[data-android-managed-channels]')).toBeNull()

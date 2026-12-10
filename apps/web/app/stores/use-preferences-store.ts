@@ -35,6 +35,7 @@ function zeroTimestamps(): SyncedPreferenceTimestamps {
     dateFormat: 0,
     dayStartHour: 0,
     dayEndHour: 0,
+    lastSeenReleaseNotes: 0,
   }
 }
 
@@ -76,6 +77,8 @@ interface PreferencesState {
   dateFormat: import('@silentsuite/core').DateFormat
   dayStartHour: DayBoundaryHour
   dayEndHour: DayBoundaryHour
+  lastSeenReleaseNotes: string
+  markReleaseNotesSeen: (version: string) => void
   syncedPreferenceUpdatedAt: SyncedPreferenceTimestamps
   setTimeFormat: (format: TimeFormat) => void
   setDateFormat: (format: import('@silentsuite/core').DateFormat) => void
@@ -95,6 +98,13 @@ export const usePreferencesStore = create<PreferencesState>()(
       ...defaultSyncedValues(),
       notificationSound: true,
       syncedPreferenceUpdatedAt: zeroTimestamps(),
+      markReleaseNotesSeen: (version) => set((state) => ({
+        lastSeenReleaseNotes: version,
+        syncedPreferenceUpdatedAt: {
+          ...state.syncedPreferenceUpdatedAt,
+          lastSeenReleaseNotes: Math.max(Date.now(), (state.syncedPreferenceUpdatedAt.lastSeenReleaseNotes ?? 0) + 1),
+        },
+      })),
       setDateFormat: (dateFormat) => set((state) => ({
         dateFormat,
         syncedPreferenceUpdatedAt: { ...state.syncedPreferenceUpdatedAt, dateFormat: Date.now() },
@@ -146,6 +156,7 @@ export const usePreferencesStore = create<PreferencesState>()(
             dateFormat: (state as any).dateFormat,
             dayStartHour: state.dayStartHour,
             dayEndHour: state.dayEndHour,
+            lastSeenReleaseNotes: state.lastSeenReleaseNotes,
           },
           state.syncedPreferenceUpdatedAt,
           0,
@@ -163,6 +174,7 @@ export const usePreferencesStore = create<PreferencesState>()(
           || values.dateFormat !== (state as any).dateFormat
           || values.dayStartHour !== state.dayStartHour
           || values.dayEndHour !== state.dayEndHour
+          || values.lastSeenReleaseNotes !== state.lastSeenReleaseNotes
           || timestamps.timeFormat !== state.syncedPreferenceUpdatedAt.timeFormat
           || timestamps.firstDayOfWeek !== state.syncedPreferenceUpdatedAt.firstDayOfWeek
           || timestamps.defaultReminder !== state.syncedPreferenceUpdatedAt.defaultReminder
@@ -170,6 +182,7 @@ export const usePreferencesStore = create<PreferencesState>()(
           || timestamps.dateFormat !== state.syncedPreferenceUpdatedAt.dateFormat
           || timestamps.dayStartHour !== state.syncedPreferenceUpdatedAt.dayStartHour
           || timestamps.dayEndHour !== state.syncedPreferenceUpdatedAt.dayEndHour
+          || timestamps.lastSeenReleaseNotes !== state.syncedPreferenceUpdatedAt.lastSeenReleaseNotes
 
         if (changed) {
           set({ ...values, syncedPreferenceUpdatedAt: timestamps })

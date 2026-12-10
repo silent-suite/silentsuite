@@ -1160,6 +1160,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             margin-bottom: 20px;
             font-size: 14px;
         }
+        .error-banner a { color: inherit; text-decoration: underline; }
     </style>
 </head>
 <body>
@@ -1477,7 +1478,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                                     location.hash = 'accountManagement';
                                     location.reload();
                                 });
-                                status.replaceChildren(link);
+                                var report = document.createElement('a');
+                                report.href = '/.web/report';
+                                report.textContent = 'Report this problem';
+                                status.replaceChildren(link, ' \u00b7 ', report);
                             }
                         } else {
                             btn.textContent = data.state === 'running' ? 'Syncing...' : 'Queued...';
@@ -1828,7 +1832,7 @@ def _recent_failure_link(user, recovery):
             _report_failures[user] = current
     return (
         '<div class="fingerprint-help">'
-        f'<a href="/.web/report?failure={current.marker}">Report recent failure</a>'
+        f'<a href="/.web/report?failure={current.marker}">Report this problem</a>'
         '</div>'
     )
 
@@ -1906,7 +1910,10 @@ def _render_dashboard():
 
     error_banner = ""
     if status_error:
-        error_banner = f'<div class="error-banner">{esc(status_error)}</div>'
+        error_banner = (
+            f'<div class="error-banner">{esc(status_error)} '
+            '<a href="/.web/report">Report this problem</a></div>'
+        )
 
     # Build sync log HTML
     if _sync_log:
@@ -2019,7 +2026,7 @@ def _render_dashboard():
                     report_url += "?failure=" + failure.marker
                 error_html = (
                     '<div class="fingerprint-help">'
-                    f'{esc(error_text)} <a href="{report_url}">Report this failure</a>'
+                    f'{esc(error_text)} <a href="{report_url}">Report this problem</a>'
                     '</div>'
                 )
             else:

@@ -1,7 +1,7 @@
 {
   "origin": "https://app.silentsuite.io",
   "docsOrigin": "https://docs.silentsuite.io",
-  "bridgeReleaseUrl": "https://github.com/silent-suite/silentsuite/releases/latest",
+  "bridgeReleaseUrl": "https://github.com/silentsuite-io/silentsuite/releases/latest",
   "paths": [
     "/signup/",
     "/settings/subscription/",

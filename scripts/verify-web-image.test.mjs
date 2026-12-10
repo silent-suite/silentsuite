@@ -46,8 +46,8 @@ test('exact protected standalone Web dispatch admits the same checkout, image an
   const { verifyIdentity } = await import('./verify-web-image.mjs')
   const sha = 'a'.repeat(40), otherSha = 'b'.repeat(40)
   const standalone = {
-    repository: 'silent-suite/silentsuite',
-    workflowRef: 'silent-suite/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main',
+    repository: 'silentsuite-io/silentsuite',
+    workflowRef: 'silentsuite-io/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main',
     workflowSha: sha, expectedSha: sha, approvedSha: sha,
   }
   const input = {
@@ -67,8 +67,8 @@ test('exact protected standalone Web dispatch admits the same checkout, image an
 
   for (const change of [
     { standalone: { ...standalone, repository: 'silent-suite/other' } },
-    { standalone: { ...standalone, workflowRef: 'silent-suite/silentsuite/.github/workflows/deploy-web.yml@refs/heads/main' } },
-    { standalone: { ...standalone, workflowRef: 'silent-suite/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/attacker' } },
+    { standalone: { ...standalone, workflowRef: 'silentsuite-io/silentsuite/.github/workflows/deploy-web.yml@refs/heads/main' } },
+    { standalone: { ...standalone, workflowRef: 'silentsuite-io/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/attacker' } },
     { standalone: { ...standalone, workflowSha: otherSha } },
     { standalone: { ...standalone, expectedSha: undefined } },
     { standalone: { ...standalone, expectedSha: otherSha } },
@@ -126,8 +126,8 @@ test('characterization: CLI standalone proof maps exact environment fields and r
   const { standaloneIdentityFromEnvironment, verifyIdentity } = await import('./verify-web-image.mjs')
   const sha = 'a'.repeat(40)
   const env = {
-    GITHUB_REPOSITORY: 'silent-suite/silentsuite',
-    GITHUB_WORKFLOW_REF: 'silent-suite/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main',
+    GITHUB_REPOSITORY: 'silentsuite-io/silentsuite',
+    GITHUB_WORKFLOW_REF: 'silentsuite-io/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main',
     GITHUB_WORKFLOW_SHA: sha, EXPECTED_SHA: sha, WEB_STANDALONE_DEPLOY_APPROVED_SHA: sha,
   }
   const proof = standaloneIdentityFromEnvironment(env)
