@@ -69,7 +69,7 @@ For the Docker Compose setup, follow the [self-hosting guide](../self-host/SELF-
 ## Quick Start (from source)
 
 ```bash
-git clone https://github.com/silent-suite/silentsuite.git
+git clone https://github.com/silentsuite-io/silentsuite.git
 cd silentsuite/server
 
 # Set up Python environment

@@ -40,7 +40,7 @@ const schnorr = await loadSchnorr()
 const SHA = '3111352dbccfaaeee3b83ad325906e591343cfa3'
 const APK_SHA = '3007b51474f8d646c652576b924aef540e46a200b1db2b283d3b772cd309fdd4'
 const CERT = '8035a4ff1511e2045c579c905d26e93af6009b239e741ef78542ae04e7a7ca79'
-const WORKFLOW_REF = 'silent-suite/silentsuite/.github/workflows/zapstore-publish.yml@refs/heads/main'
+const WORKFLOW_REF = 'silentsuite-io/silentsuite/.github/workflows/zapstore-publish.yml@refs/heads/main'
 const passIdentity = async () => true
 const { RELAY_READ_ATTEMPTS, RELAY_RETRY_DELAY_MS } = nostr
 
@@ -202,12 +202,12 @@ test('retired historical failures are omitted by exact id and tag with an audita
 test('admission: the fallback schedule binds to its protected-main definition revision; release and dispatch events are refused', () => {
   assert.throws(() => requireProtectedRef('refs/heads/feature'), /not refs\/heads\/main/)
   assert.throws(() => requireProtectedRef('refs/tags/v0.5.6-beta'))
-  assert.ok(requireProtectedWorkflow(WORKFLOW_REF, { repository: 'silent-suite/silentsuite' }))
-  assert.throws(() => requireProtectedWorkflow('silent-suite/silentsuite/.github/workflows/zapstore-publish.yml@refs/heads/feat', { repository: 'silent-suite/silentsuite' }), /loaded from/)
-  assert.throws(() => requireProtectedWorkflow('silent-suite/silentsuite/.github/workflows/zapstore-publish.yml@refs/tags/v0.5.6-beta', { repository: 'silent-suite/silentsuite' }), /loaded from/)
+  assert.ok(requireProtectedWorkflow(WORKFLOW_REF, { repository: 'silentsuite-io/silentsuite' }))
+  assert.throws(() => requireProtectedWorkflow('silentsuite-io/silentsuite/.github/workflows/zapstore-publish.yml@refs/heads/feat', { repository: 'silentsuite-io/silentsuite' }), /loaded from/)
+  assert.throws(() => requireProtectedWorkflow('silentsuite-io/silentsuite/.github/workflows/zapstore-publish.yml@refs/tags/v0.5.6-beta', { repository: 'silentsuite-io/silentsuite' }), /loaded from/)
   assert.equal(admitTrigger('schedule'), 'schedule')
   for (const event of ['release', 'repository_dispatch', 'workflow_dispatch', 'push', undefined]) assert.throws(() => admitTrigger(event), /unsupported event/, String(event))
-  const context = { eventName: 'schedule', ref: 'refs/heads/main', workflowRef: WORKFLOW_REF, sha: SHA, workflowSha: SHA, repository: 'silent-suite/silentsuite' }
+  const context = { eventName: 'schedule', ref: 'refs/heads/main', workflowRef: WORKFLOW_REF, sha: SHA, workflowSha: SHA, repository: 'silentsuite-io/silentsuite' }
   assert.deepEqual(requireProtectedAutomaticRun(context), { revision: SHA })
   assert.throws(() => requireProtectedAutomaticRun({ ...context, eventName: 'release', ref: 'refs/tags/v0.5.6-beta' }), /unsupported event release/)
   assert.throws(() => requireProtectedAutomaticRun({ ...context, workflowSha: 'a'.repeat(40) }), /GITHUB_WORKFLOW_SHA/)
@@ -221,8 +221,8 @@ test('admission: the fallback schedule binds to its protected-main definition re
 })
 
 test('manual rehearsal admission: only a workflow_dispatch of the rehearsal file on protected main; the scheduled admission refuses it', () => {
-  const REHEARSAL_REF = 'silent-suite/silentsuite/.github/workflows/zapstore-rehearsal.yml@refs/heads/main'
-  const context = { eventName: 'workflow_dispatch', ref: 'refs/heads/main', workflowRef: REHEARSAL_REF, sha: SHA, workflowSha: SHA, repository: 'silent-suite/silentsuite' }
+  const REHEARSAL_REF = 'silentsuite-io/silentsuite/.github/workflows/zapstore-rehearsal.yml@refs/heads/main'
+  const context = { eventName: 'workflow_dispatch', ref: 'refs/heads/main', workflowRef: REHEARSAL_REF, sha: SHA, workflowSha: SHA, repository: 'silentsuite-io/silentsuite' }
   assert.deepEqual(requireManualRehearsal(context), { revision: SHA })
   for (const eventName of ['schedule', 'release', 'repository_dispatch', 'push', 'pull_request', undefined]) assert.throws(() => requireManualRehearsal({ ...context, eventName }), /is not workflow_dispatch/, String(eventName))
   for (const ref of ['refs/heads/feat', 'refs/tags/v0.5.6-beta', undefined]) assert.throws(() => requireManualRehearsal({ ...context, ref }), /is not refs\/heads\/main/, String(ref))
@@ -231,7 +231,7 @@ test('manual rehearsal admission: only a workflow_dispatch of the rehearsal file
     REHEARSAL_REF.replace('refs/heads/main', 'refs/heads/feat'),
     REHEARSAL_REF.replace('refs/heads/main', 'refs/tags/v0.5.6-beta'),
     'other/repo/.github/workflows/zapstore-rehearsal.yml@refs/heads/main',
-    'silent-suite/silentsuite/nested/.github/workflows/zapstore-rehearsal.yml@refs/heads/main',
+    'silentsuite-io/silentsuite/nested/.github/workflows/zapstore-rehearsal.yml@refs/heads/main',
     undefined,
   ]) assert.throws(() => requireManualRehearsal({ ...context, workflowRef }), /GITHUB_WORKFLOW_REF/, String(workflowRef))
   for (const repository of [undefined, '', 'silent-suite']) assert.throws(() => requireManualRehearsal({ ...context, repository }), /GITHUB_REPOSITORY/, String(repository))
@@ -243,8 +243,8 @@ test('manual rehearsal admission: only a workflow_dispatch of the rehearsal file
 })
 
 test('the identity helper sees the real GITHUB_REF and is never handed a fabricated one', () => {
-  const env = { PATH: '/usr/bin', HOME: '/tmp', GITHUB_REPOSITORY: 'silent-suite/silentsuite', GITHUB_REF: 'refs/heads/main', GITHUB_TOKEN: 't' }
-  assert.deepEqual(helperEnvironment(env), { PATH: '/usr/bin', HOME: '/tmp', GITHUB_REPOSITORY: 'silent-suite/silentsuite', GITHUB_API_URL: 'https://api.github.com', GITHUB_TOKEN: 't', GITHUB_REF: 'refs/heads/main' })
+  const env = { PATH: '/usr/bin', HOME: '/tmp', GITHUB_REPOSITORY: 'silentsuite-io/silentsuite', GITHUB_REF: 'refs/heads/main', GITHUB_TOKEN: 't' }
+  assert.deepEqual(helperEnvironment(env), { PATH: '/usr/bin', HOME: '/tmp', GITHUB_REPOSITORY: 'silentsuite-io/silentsuite', GITHUB_API_URL: 'https://api.github.com', GITHUB_TOKEN: 't', GITHUB_REF: 'refs/heads/main' })
   assert.equal('GITHUB_REF' in helperEnvironment({ PATH: '/usr/bin' }), false, 'absent stays absent')
   assert.throws(() => helperEnvironment({ ...env, GITHUB_REF: 'refs/tags/v0.5.6-beta' }), /refusing identity check/)
   const spawned = []
@@ -262,7 +262,7 @@ function fakeGitHub(routes) {
   const calls = []
   const fetchImpl = async (url) => {
     calls.push(url)
-    const path = url.replace('https://api.github.com/repos/silent-suite/silentsuite', '')
+    const path = url.replace('https://api.github.com/repos/silentsuite-io/silentsuite', '')
     const hit = routes[path]
     if (hit === undefined) return { status: 404, json: async () => ({}), text: async () => '' }
     return { status: 200, json: async () => hit, text: async () => (typeof hit === 'string' ? hit : JSON.stringify(hit)) }
@@ -1038,7 +1038,7 @@ test('redaction removes bunker URLs, connection requests, nsec and secrets from 
 
 test('failure issue is structured, quotes untrusted text safely, names the re-run retry, dedupes, and is read back', async () => {
   assert.equal(publicationClaim({ publishAttempted: true, signExit: 1, readbackOutcome: 'incomplete' }), 'unknown')
-  const issue = buildIssue({ releaseId: '383603104', tag: 'v0.5.6-beta', sourceSha: SHA, runUrl: 'https://github.com/silent-suite/silentsuite/actions/runs/1/attempts/2', phase: 'sign', outcome: 'partial', detail: 'x ``` @owner bunker://' + 'a'.repeat(64) + '?secret=s', publication: 'unknown' })
+  const issue = buildIssue({ releaseId: '383603104', tag: 'v0.5.6-beta', sourceSha: SHA, runUrl: 'https://github.com/silentsuite-io/silentsuite/actions/runs/1/attempts/2', phase: 'sign', outcome: 'partial', detail: 'x ``` @owner bunker://' + 'a'.repeat(64) + '?secret=s', publication: 'unknown' })
   assert.equal(issue.title, 'Zapstore publication failed: v0.5.6-beta (release 383603104)')
   assert.doesNotMatch(issue.body, /secret=s\b/)
   assert.doesNotMatch(issue.body, /\n```\n@owner/)
@@ -1051,22 +1051,22 @@ test('failure issue is structured, quotes untrusted text safely, names the re-ru
   assert.match(hostile.body, /\[tag failed validation\]/)
   assert.match(hostile.body, /\[run url failed validation\]/)
   assert.doesNotMatch(hostile.body, /<script>/)
-  const betaN = buildIssue({ releaseId: '400000000', tag: 'v0.5.18-beta.2', sourceSha: SHA, runUrl: 'https://github.com/silent-suite/silentsuite/actions/runs/1/attempts/1', phase: 'sign', outcome: 'failure', detail: '' })
+  const betaN = buildIssue({ releaseId: '400000000', tag: 'v0.5.18-beta.2', sourceSha: SHA, runUrl: 'https://github.com/silentsuite-io/silentsuite/actions/runs/1/attempts/1', phase: 'sign', outcome: 'failure', detail: '' })
   assert.match(betaN.title, /v0\.5\.18-beta\.2/)
   assert.doesNotMatch(betaN.body, /\[tag failed validation\]/)
   const stored = {}
   const fetchImpl = async (url, init) => {
     if (!init?.method || init.method === 'GET') {
       if (url.includes('/issues?')) return { status: 200, json: async () => [] }
-      return { status: 200, json: async () => ({ ...stored.issue, html_url: 'https://github.com/silent-suite/silentsuite/issues/7' }) }
+      return { status: 200, json: async () => ({ ...stored.issue, html_url: 'https://github.com/silentsuite-io/silentsuite/issues/7' }) }
     }
     if (init.method === 'POST') { stored.issue = JSON.parse(init.body); return { status: 201, json: async () => ({ number: 7 }) } }
-    return { status: 200, json: async () => ({ ...stored.issue, html_url: 'https://github.com/silent-suite/silentsuite/issues/7' }) }
+    return { status: 200, json: async () => ({ ...stored.issue, html_url: 'https://github.com/silentsuite-io/silentsuite/issues/7' }) }
   }
   const created = await createIssueWithReadback({ fetchImpl, token: 't', issue })
   assert.equal(created.number, 7)
   assert.equal(created.deduped, false)
-  const open = [{ title: issue.title, number: 9, html_url: 'https://github.com/silent-suite/silentsuite/issues/9' }]
+  const open = [{ title: issue.title, number: 9, html_url: 'https://github.com/silentsuite-io/silentsuite/issues/9' }]
   const dedupeFetch = async (url, init) => {
     if (!init?.method || init.method === 'GET') return { status: 200, json: async () => open }
     throw new Error('must not POST when an open issue exists')
@@ -1085,7 +1085,7 @@ test('failure issue is structured, quotes untrusted text safely, names the re-ru
 })
 
 test('an exhausted pre-sign read-only relay check is reported as incomplete verification, not a publication failure, with a deterministic per-release title', () => {
-  const base = { releaseId: '418222556', tag: 'v0.5.14-beta', sourceSha: 'a91fcdb7e99bf00a1f2305f08d94e8d76c631ce5', runUrl: 'https://github.com/silent-suite/silentsuite/actions/runs/39902659420/attempts/1', phase: 'reconcile', outcome: 'incomplete', reason: 'incomplete', publication: 'not-attempted', detail: 'relay wss://relay.zapstore.dev did not send EOSE within 20000 ms (3 of 3 read-only attempts)' }
+  const base = { releaseId: '418222556', tag: 'v0.5.14-beta', sourceSha: 'a91fcdb7e99bf00a1f2305f08d94e8d76c631ce5', runUrl: 'https://github.com/silentsuite-io/silentsuite/actions/runs/39902659420/attempts/1', phase: 'reconcile', outcome: 'incomplete', reason: 'incomplete', publication: 'not-attempted', detail: 'relay wss://relay.zapstore.dev did not send EOSE within 20000 ms (3 of 3 read-only attempts)' }
   const issue = buildIssue(base)
   assert.equal(issue.title, 'Zapstore relay verification incomplete: v0.5.14-beta (release 418222556)')
   assert.match(issue.body, /^## Zapstore relay verification did not complete\n/)
@@ -1112,7 +1112,7 @@ test('an exhausted pre-sign read-only relay check is reported as incomplete veri
 })
 
 test('a pre-sign incomplete that was never retried (refusal, malformed, truncated, invalid event) makes no retry claim', () => {
-  const base = { releaseId: '418222556', tag: 'v0.5.14-beta', sourceSha: 'a91fcdb7e99bf00a1f2305f08d94e8d76c631ce5', runUrl: 'https://github.com/silent-suite/silentsuite/actions/runs/39902659420/attempts/1', phase: 'reconcile', outcome: 'incomplete', reason: 'incomplete', publication: 'not-attempted' }
+  const base = { releaseId: '418222556', tag: 'v0.5.14-beta', sourceSha: 'a91fcdb7e99bf00a1f2305f08d94e8d76c631ce5', runUrl: 'https://github.com/silentsuite-io/silentsuite/actions/runs/39902659420/attempts/1', phase: 'reconcile', outcome: 'incomplete', reason: 'incomplete', publication: 'not-attempted' }
   for (const detail of [
     'relay closed the subscription: auth-required: sign in',
     'relay sent a non-JSON frame',
@@ -1129,7 +1129,7 @@ test('a pre-sign incomplete that was never retried (refusal, malformed, truncate
 
 test('issues for states a re-run cannot fix say stop, preserve the event ids, and never advise a re-run or a hand-run publisher as the remedy', () => {
   const apkId = 'a'.repeat(64)
-  const base = { releaseId: '383603104', tag: 'v0.5.6-beta', sourceSha: SHA, runUrl: 'https://github.com/silent-suite/silentsuite/actions/runs/1/attempts/1', phase: 'reconcile', outcome: 'partial', publication: 'not-attempted', detail: `present: apk ${apkId}; missing: release; the accepted APK event cannot be reused by the official publisher` }
+  const base = { releaseId: '383603104', tag: 'v0.5.6-beta', sourceSha: SHA, runUrl: 'https://github.com/silentsuite-io/silentsuite/actions/runs/1/attempts/1', phase: 'reconcile', outcome: 'partial', publication: 'not-attempted', detail: `present: apk ${apkId}; missing: release; the accepted APK event cannot be reused by the official publisher` }
   const stop = buildIssue({ ...base, reason: 'partial-unrecoverable' })
   assert.match(stop.body, /- Decision: partial-unrecoverable/)
   assert.match(stop.body, new RegExp(apkId), 'the preserved immutable event id is in the issue')

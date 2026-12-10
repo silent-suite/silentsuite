@@ -425,7 +425,8 @@ def test_paired_identity_of_an_earlier_release_may_still_carry_the_removed_cache
 
 
 @pytest.mark.parametrize("mutation", [
-    "source", "platform", "server", "repository", "arguments", "children", "revision", "controller",
+    "source", "platform", "server", "repository", "namespace", "arguments", "children", "revision",
+    "controller",
 ])
 def test_paired_identity_rejects_mismatches(mutation):
     from selfhost_release_contract import ContractError
@@ -439,7 +440,9 @@ def test_paired_identity_rejects_mismatches(mutation):
     elif mutation == "server":
         document["server"]["indexDigest"] = "sha256:" + "9" * 64
     elif mutation == "repository":
-        document["web"]["imageRepository"] = "ghcr.io/silent-suite/silentsuite-web"
+        document["web"]["imageRepository"] = "ghcr.io/silentsuite-io/silentsuite-web"
+    elif mutation == "namespace":
+        document["web"]["imageRepository"] = "ghcr.io/silent-suite/silentsuite-web-selfhost"
     elif mutation == "arguments":
         document["buildArgs"]["NEXT_PUBLIC_ETEBASE_SERVER_URL"] = "https://server.silentsuite.io"
     elif mutation == "children":

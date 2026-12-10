@@ -1601,7 +1601,7 @@ def test_web_native_producer_and_alias_loop_are_admission_bound():
     assert "for component in server web; do" in merge
     assert 'IMAGE_NAME="$WEB_IMAGE_NAME"' in merge
     assert 'AMD64_DIGEST="$WEB_AMD64_DIGEST"' in merge and 'ARM64_DIGEST="$WEB_ARM64_DIGEST"' in merge
-    assert RELEASE["env"]["WEB_IMAGE_NAME"] == "ghcr.io/silent-suite/silentsuite-web-selfhost"
+    assert RELEASE["env"]["WEB_IMAGE_NAME"] == "ghcr.io/silentsuite-io/silentsuite-web-selfhost"
 
 
 def test_paired_asset_is_verified_before_upload_and_attachment():
