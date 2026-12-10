@@ -221,6 +221,8 @@
     "moveNote": "Sposta",
     "editorKeyboardHint": "Tab aggiunge un rientro. Per uscire dall'editor, premi Esc e poi Tab entro due secondi, oppure premi Ctrl+M (Maiusc+Opzione+M su macOS) in modo che Tab sposti il focus.",
     "editorKeyboardHintNvda": "Con NVDA premi Esc due volte prima di Tab, oppure usa Ctrl+M: NVDA intercetta il primo Esc.",
+    "inputRefusedFile": "Non è ancora possibile aggiungere immagini e altri file alle note. La nota non è stata modificata.",
+    "inputRefusedNoText": "Non c'era testo semplice da aggiungere. La nota non è stata modificata.",
     "deleteNotebookTitle": "Eliminare il blocco appunti?",
     "deleteNotebookMessage": "{count, plural, =0 {\"{name}\" non mostra note e verrà eliminato.} one {\"{name}\" e la nota contenuta al suo interno verranno eliminati.} other {\"{name}\" e le # note contenute al suo interno verranno eliminati.}} Questa azione non può essere annullata. {count, plural, =0 {Il server conserva il blocco appunti, crittografato.} other {Il server conserva il blocco appunti e le sue note, crittografati.}}",
     "deleteNotebookUnsaved": "Blocco appunti non eliminato: una nota al suo interno ha modifiche non ancora presenti sul server, ad esempio una nota segnata come Non salvata. Non è stato eliminato nulla.",
