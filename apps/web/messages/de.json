@@ -800,7 +800,15 @@
     "syncFailedCheckConnection": "Synchronisierung fehlgeschlagen. Prüfe deine Verbindung.",
     "syncFailedRetrying": "Synchronisierung fehlgeschlagen. Neuer Versuch läuft…",
     "eventSaveFailed": "Der Termin konnte nicht gespeichert werden. Bitte versuche es erneut.",
-    "eventDeleteFailed": "Der Termin konnte nicht gelöscht werden. Bitte versuche es erneut."
+    "eventDeleteFailed": "Der Termin konnte nicht gelöscht werden. Bitte versuche es erneut.",
+    "dataNotLoaded": "Diese Daten sind noch nicht vollständig geladen. Synchronisiere erneut und versuche es dann noch einmal.",
+    "birthdaysCalendarManaged": "Der Geburtstagskalender wird in den Einstellungen verwaltet und kann hier nicht geleert oder gelöscht werden.",
+    "collectionCreateFailed": "{kind, select, calendar {Der Kalender konnte nicht erstellt werden.} tasks {Die Aufgabenliste konnte nicht erstellt werden.} contacts {Das Adressbuch konnte nicht erstellt werden.} notes {Das Notizbuch konnte nicht erstellt werden.} other {Die Sammlung konnte nicht erstellt werden.}} Bitte versuche es erneut.",
+    "collectionDeleteFailed": "{kind, select, calendar {Der Kalender konnte nicht gelöscht werden.} tasks {Die Aufgabenliste konnte nicht gelöscht werden.} contacts {Das Adressbuch konnte nicht gelöscht werden.} notes {Das Notizbuch konnte nicht gelöscht werden.} other {Die Sammlung konnte nicht gelöscht werden.}} Bitte versuche es erneut.",
+    "collectionDeleteLastRefused": "{kind, select, calendar {Erstelle einen weiteren Kalender, bevor du diesen löschst.} tasks {Erstelle eine weitere Aufgabenliste, bevor du diese löschst.} contacts {Erstelle ein weiteres Adressbuch, bevor du dieses löschst.} notes {Erstelle ein weiteres Notizbuch, bevor du dieses löschst.} other {Erstelle eine weitere Sammlung, bevor du diese löschst.}}",
+    "collectionDeleteAdminOnly": "{kind, select, calendar {Nur Admins dieses geteilten Kalenders können ihn löschen.} tasks {Nur Admins dieser geteilten Aufgabenliste können sie löschen.} contacts {Nur Admins dieses geteilten Adressbuchs können es löschen.} notes {Nur Admins dieses geteilten Notizbuchs können es löschen.} other {Nur Admins dieser geteilten Sammlung können sie löschen.}}",
+    "collectionItemsPartlyDeleted": "{deleted} von {total} {kind, select, calendar {Terminen} tasks {Aufgaben} contacts {Kontakten} notes {Notizen} other {Einträgen}} gelöscht. Versuche es erneut, um den Rest zu löschen.",
+    "collectionItemsDeleteFailed": "{kind, select, calendar {Die Termine konnten nicht gelöscht werden.} tasks {Die Aufgaben konnten nicht gelöscht werden.} contacts {Die Kontakte konnten nicht gelöscht werden.} notes {Die Notizen konnten nicht gelöscht werden.} other {Die Einträge konnten nicht gelöscht werden.}} Bitte versuche es erneut."
   },
   "SharedLabels": {
     "suggestions": "Label-Vorschläge"
