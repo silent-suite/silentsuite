@@ -460,7 +460,26 @@ describe('hourly projection contracts', () => {
     ], new Map(), 'UTC', 'week', visibleDates, zdt)
 
     expect(projection.events).toHaveLength(2)
-    expect(String(projection.events[1]!.end)).toContain('2026-06-26T23:59:59.999999999')
+    expect(String(projection.events[1]!.end)).toContain('2026-06-26T23:59:00')
+  })
+
+  it('keeps an overnight segment on the last visible day inside the Schedule-X range', () => {
+    // Monday-start week; the event runs from Sunday 23:30 into the next week.
+    const week = {
+      start: Temporal.PlainDate.from('2026-11-30'),
+      end: Temporal.PlainDate.from('2026-12-06'),
+    }
+    const startDate = new Date('2026-12-06T23:30:00.000Z')
+    const projection = toScheduleXProjection([
+      displayEvent({ startDate, endDate: new Date('2026-12-07T00:30:00.000Z'), instanceDate: startDate }),
+    ], new Map(), 'UTC', 'week', week, zdt)
+
+    expect(projection.events).toHaveLength(1)
+    const segment = projection.events[0]!
+    expect(String(segment.start)).toContain('2026-12-06T23:30:00')
+    // Schedule-X ends the range at 23:59:00 on the last visible day and drops events that end later.
+    const rangeEnd = Temporal.ZonedDateTime.from('2026-12-06T23:59:00+00:00[UTC]')
+    expect(Temporal.ZonedDateTime.compare(segment.end as Temporal.ZonedDateTime, rangeEnd)).toBeLessThanOrEqual(0)
   })
 
   it('bounds segments to visible dates and keeps stable opaque ids across input order', () => {

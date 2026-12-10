@@ -112,7 +112,7 @@ function SelfHostedAdmin() {
         <a href={etebaseAdminUrl} target="_blank" rel="noopener noreferrer" className="flex items-center justify-between rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4 transition-colors hover:border-[rgb(var(--primary))]">
           <div className="flex items-center gap-3"><Server className="h-5 w-5 text-[rgb(var(--primary-text))]" /><div><p className="text-sm font-medium text-[rgb(var(--foreground))]">Etebase Admin</p><p className="text-xs text-[rgb(var(--muted))]">Users, collections, server settings</p></div></div><ExternalLink className="h-4 w-4 text-[rgb(var(--muted))]" />
         </a>
-        <a href="https://github.com/silent-suite/silentsuite" target="_blank" rel="noopener noreferrer" className="flex items-center justify-between rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4 transition-colors hover:border-[rgb(var(--primary))]">
+        <a href="https://github.com/silentsuite-io/silentsuite" target="_blank" rel="noopener noreferrer" className="flex items-center justify-between rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4 transition-colors hover:border-[rgb(var(--primary))]">
           <div className="flex items-center gap-3"><Globe className="h-5 w-5 text-[rgb(var(--primary-text))]" /><div><p className="text-sm font-medium text-[rgb(var(--foreground))]">Documentation</p><p className="text-xs text-[rgb(var(--muted))]">Setup guides and troubleshooting</p></div></div><ExternalLink className="h-4 w-4 text-[rgb(var(--muted))]" />
         </a>
       </div>

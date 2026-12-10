@@ -104,12 +104,12 @@ async function checkShell({ app, page }, handlerLog, bundle) {
   const { origin, docsOrigin, paths } = manifest.browserDestinations
   const allowed = [...paths.map(route => origin + route), origin + '/signup/example',
     docsOrigin + '/', docsOrigin + '/self-hosting/configuration/']
-  const bridgeRelease = 'https://github.com/silent-suite/silentsuite/releases/latest'
+  const bridgeRelease = 'https://github.com/silentsuite-io/silentsuite/releases/latest'
   const denied = [origin + '/calendar/', origin + '/settings/account/child/', origin + '/signup/%2Foutside',
     'https://app.silentsuite.io.test/signup/', 'https://docs.silentsuite.io.test/', 'http://app.silentsuite.io/signup/',
     'https://user@app.silentsuite.io/signup/', 'file:///tmp/fixture', 'mailto:fixture@example.test', APP_ORIGIN + '/login/']
   const deniedReleaseUrls = [bridgeRelease + '/', bridgeRelease + '/download', bridgeRelease + '?q=1',
-    bridgeRelease + '#fragment', 'https://github.com/silent-suite/silentsuite/releases',
+    bridgeRelease + '#fragment', 'https://github.com/silentsuite-io/silentsuite/releases',
     bridgeRelease.replace('github.com', 'github.com.test'), bridgeRelease.replace('github.com', 'github.com@test.example')]
   await captureExternal(app)
   await page.evaluate(async url => {

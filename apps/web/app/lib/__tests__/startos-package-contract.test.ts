@@ -83,7 +83,7 @@ describe('StartOS package manifest', () => {
   it('links the package from the bundled guide by repository URL', () => {
     const guide = read('self-host/SELF-HOSTING.md')
     expect(guide).not.toMatch(/\]\(\.\/startos/)
-    expect(guide).toContain('https://github.com/silent-suite/silentsuite/tree/main/self-host/startos')
+    expect(guide).toContain('https://github.com/silentsuite-io/silentsuite/tree/main/self-host/startos')
   })
 
   it('names the license and keeps descriptions within the store limits', () => {

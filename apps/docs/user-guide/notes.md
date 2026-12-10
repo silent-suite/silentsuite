@@ -137,7 +137,7 @@ Some notes are shown as plain text, with a line saying so, instead of formatted:
 
 Open **Preview** again to try again. When a note is plain text only because formatting it took too long or would produce too many parts, or because web workers are not allowed, a **Format anyway** button under the line formats that note on the page; the browser tab may stop responding while it does. A note nested too deeply or with too many table cells stays plain text. If **Format anyway** cannot format a note, Preview remembers it (the last such note only) and shows it as plain text without trying again until the note is edited, the page is reloaded, or you sign out.
 
-The [Notes Markdown profile](https://github.com/silent-suite/silentsuite/blob/main/docs/contributing/notes-markdown.md) gives the exact rules.
+The [Notes Markdown profile](https://github.com/silentsuite-io/silentsuite/blob/main/docs/contributing/notes-markdown.md) gives the exact rules.
 
 ## Search
 

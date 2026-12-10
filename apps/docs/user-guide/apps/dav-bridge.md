@@ -37,8 +37,8 @@ Follow the [Linux desktop bridge guide](./linux-bridge.md) for the stable instal
 
 Download the current Windows bridge binary directly:
 
-- [Download SilentSuite Bridge for Windows x86_64](https://github.com/silent-suite/silentsuite/releases/latest/download/silentsuite-bridge-windows-x86_64.exe)
-- [Windows SHA256 checksum](https://github.com/silent-suite/silentsuite/releases/latest/download/silentsuite-bridge-windows-x86_64.exe.sha256)
+- [Download SilentSuite Bridge for Windows x86_64](https://github.com/silentsuite-io/silentsuite/releases/latest/download/silentsuite-bridge-windows-x86_64.exe)
+- [Windows SHA256 checksum](https://github.com/silentsuite-io/silentsuite/releases/latest/download/silentsuite-bridge-windows-x86_64.exe.sha256)
 
 Save the file in Downloads. You can either keep the release file name or rename it to `silentsuite-bridge.exe`, then run it from an already-open PowerShell or Windows Terminal window so any first-run errors stay visible:
 
@@ -77,11 +77,11 @@ Do not run installer commands from the public `dev` branch. Those scripts may co
 If a PowerShell window closes before you can read the error, reopen PowerShell and run the diagnostic form instead. It downloads the installer to a temporary file and runs it with `-File`, so failures stay visible and are also written to `%LOCALAPPDATA%\SilentSuite\install.log`.
 
 ```powershell
-irm https://raw.githubusercontent.com/silent-suite/silentsuite/main/bridge/install.ps1 -OutFile $env:TEMP\silentsuite-bridge-install.ps1
+irm https://raw.githubusercontent.com/silentsuite-io/silentsuite/main/bridge/install.ps1 -OutFile $env:TEMP\silentsuite-bridge-install.ps1
 powershell -ExecutionPolicy Bypass -File $env:TEMP\silentsuite-bridge-install.ps1
 ```
 
-All downloads are also available from the [GitHub releases](https://github.com/silent-suite/silentsuite/releases) page.
+All downloads are also available from the [GitHub releases](https://github.com/silentsuite-io/silentsuite/releases) page.
 
 ## First-Time Setup
 
@@ -218,7 +218,7 @@ certificate from `--setup-macos-apple-accounts` covers `localhost`,
 `127.0.0.1`, and `::1` only; an explicit Tailscale IP or MagicDNS name is
 not in that SAN set and must be added to a custom certificate. Certificate
 support for explicit Tailscale IPs and MagicDNS names is tracked in
-[#518](https://github.com/silent-suite/silentsuite/issues/518).
+[#518](https://github.com/silentsuite-io/silentsuite/issues/518).
 
 Opening a remote or wildcard listener in a browser can show `Radicale
 works!` or a similar generic Radicale status response. That confirms the

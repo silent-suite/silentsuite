@@ -109,7 +109,7 @@ describe('web release notes', () => {
     await load('0.1.0')
     expect(screen.getByRole('dialog', { name: `What's new in ${DISPLAY_VERSION}` })).toBeVisible()
     const fullNotes = screen.getByRole('link', { name: 'Full release notes' })
-    expect(fullNotes).toHaveAttribute('href', `https://github.com/silent-suite/silentsuite/releases/tag/v${DISPLAY_VERSION}`)
+    expect(fullNotes).toHaveAttribute('href', `https://github.com/silentsuite-io/silentsuite/releases/tag/v${DISPLAY_VERSION}`)
     const [notes, appearance] = screen.getAllByRole('link', { name: /^Turn on/ })
     expect(notes).toHaveAttribute('href', '/settings/experimental#enable-notes')
     expect(appearance).toHaveAttribute('href', '/settings/experimental#appearance-title')

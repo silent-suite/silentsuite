@@ -17,11 +17,11 @@ Libre Workspace server and serves it at `https://silentsuite.<your domain>`.
 It does:
 
 - install the server with the standard self-host installer
-  ([`self-host/install.sh`](https://github.com/silent-suite/silentsuite/blob/main/self-host/install.sh)), pinned to the
+  ([`self-host/install.sh`](https://github.com/silentsuite-io/silentsuite/blob/main/self-host/install.sh)), pinned to the
   SilentSuite release the package was built for. The installer checks that the
   release is published, that its tag points at the recorded source commit, the
   bundle checksum and contents, and the server and PostgreSQL image digests.
-  See [SELF-HOSTING.md](https://github.com/silent-suite/silentsuite/blob/main/self-host/SELF-HOSTING.md);
+  See [SELF-HOSTING.md](https://github.com/silentsuite-io/silentsuite/blob/main/self-host/SELF-HOSTING.md);
 - add one site to the Libre Workspace Caddy, which terminates HTTPS and forwards
   to the server on `127.0.0.1:3735`. On `int.de` test systems the site uses
   Caddy's internal TLS, as the upstream add-ons do;
@@ -201,7 +201,7 @@ A newer add-on package only changes the release used by **new**
 installations. It does not change a running server. The release that is
 installed is recorded in `/root/silentsuite/addon-state`. Moving an existing
 server to a newer release is a manual step: back up first (`backup.sh` in the
-install directory) and follow [SELF-HOSTING.md](https://github.com/silent-suite/silentsuite/blob/main/self-host/SELF-HOSTING.md).
+install directory) and follow [SELF-HOSTING.md](https://github.com/silentsuite-io/silentsuite/blob/main/self-host/SELF-HOSTING.md).
 
 ## Removing
 
@@ -309,4 +309,4 @@ server.
 ## License
 
 AGPL-3.0-only, like the rest of the SilentSuite server and self-host code
-(see [LICENSE](https://github.com/silent-suite/silentsuite/blob/main/LICENSE)).
+(see [LICENSE](https://github.com/silentsuite-io/silentsuite/blob/main/LICENSE)).

@@ -25,7 +25,7 @@ Fixes are made on `main` and ship in a later release. Please give the project a 
 
 ## Supported versions
 
-SilentSuite is in public beta. Reports are most useful against the [latest release](https://github.com/silent-suite/silentsuite/releases/latest), the current `main` branch or the hosted service.
+SilentSuite is in public beta. Reports are most useful against the [latest release](https://github.com/silentsuite-io/silentsuite/releases/latest), the current `main` branch or the hosted service.
 
 ## More context
 

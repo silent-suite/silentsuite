@@ -23,7 +23,7 @@ See LICENSE file for the full GPLv3 license text.
 Builds with the bundled web app also include:
 
 - SilentSuite web app, AGPL-3.0-only. Corresponding source is in apps/web
-  and packages at https://github.com/silent-suite/silentsuite. See
+  and packages at https://github.com/silentsuite-io/silentsuite. See
   assets/webapp/LICENSE-AGPL-3.0.txt and assets/webapp/THIRD-PARTY-NOTICES.txt.
   The third-party notices include the CodeMirror editor and the Markdown worker's
   parser and dependencies.

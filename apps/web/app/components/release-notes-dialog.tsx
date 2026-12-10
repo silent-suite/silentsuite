@@ -95,7 +95,7 @@ function ReleaseNotesContent({ epoch }: { epoch: number }) {
       )}
       <div className="mt-6 flex flex-wrap items-center justify-end gap-4 text-sm">
         <a
-          href={`https://github.com/silent-suite/silentsuite/releases/tag/v${DISPLAY_VERSION}`}
+          href={`https://github.com/silentsuite-io/silentsuite/releases/tag/v${DISPLAY_VERSION}`}
           target="_blank"
           rel="noopener noreferrer"
           onClick={dismiss}
