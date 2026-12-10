@@ -84,6 +84,10 @@ internal object SchedulingBusyAdd {
         RegexOption.IGNORE_CASE)
     private val floating = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss")
     private val recurrence = setOf("RRULE", "RDATE", "EXDATE", "EXRULE", "RECURRENCE-ID")
+    private val fold = Regex("\\r?\\n[ \\t]")
+    private val dateParameters = Regex("^(?:DTSTART|DTEND)((?:;(?:\"[^\"]*\"|[^\":\\r\\n])*)?):",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+    private val tzidParameter = Regex(";TZID=(\"[^\"]*\"|[^;:]*)", RegexOption.IGNORE_CASE)
 
     fun afterUpload(
         sourceUid: String,
@@ -215,6 +219,11 @@ internal object SchedulingBusyAdd {
 
     /** Intervals of the events in [ics]; null for a recurring event or one whose time can't be read for certain. */
     fun intervals(ics: String, zone: ZoneId): List<Pair<Instant, Instant>>? {
+        // Checked on the raw text: when parsing, ical4j's DatePropertyRule (TzHelper) drops a TZID
+        // its registry doesn't know and reads the wall time as UTC, so the parsed event no longer
+        // shows that its zone was unknown.
+        if (!knownZones(ics))
+            return null
         val events = try {
             ICalendar.fromReader(StringReader(ics)).getComponents<VEvent>(Component.VEVENT)
         } catch (e: Exception) {
@@ -230,6 +239,16 @@ internal object SchedulingBusyAdd {
             }
         }
         return result
+    }
+
+    /** Whether every TZID on a DTSTART or DTEND line of [ics] is a tz database zone. */
+    private fun knownZones(ics: String): Boolean {
+        val unfolded = ics.replace(fold, "")
+        return dateParameters.findAll(unfolded).all { line ->
+            tzidParameter.findAll(line.groupValues[1]).all { tzid ->
+                try { ZoneId.of(tzid.groupValues[1].removeSurrounding("\"")); true } catch (e: Exception) { false }
+            }
+        }
     }
 
     private sealed interface Timing
