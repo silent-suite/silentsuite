@@ -53,9 +53,11 @@ describe('ToastContainer', () => {
     renderToasts('it')
     act(() => showErrorToast('Deleted 1 of 3 notes. Please try again to delete the rest.'))
     act(() => showErrorToast('Create another notebook before deleting this one.'))
+    act(() => showErrorToast('Deleted 2 of 5 contacts. Please try again to delete the rest.'))
     const itAlerts = screen.getAllByRole('alert')
-    expect(itAlerts[0]).toHaveTextContent('Eliminate 1 note su 3. Riprova per eliminare il resto.')
+    expect(itAlerts[0]).toHaveTextContent('Eliminata 1 nota su 3. Riprova per eliminare il resto.')
     expect(itAlerts[1]).toHaveTextContent('Prima di eliminarlo, crea un altro blocco appunti.')
+    expect(itAlerts[2]).toHaveTextContent('Eliminati 2 contatti su 5. Riprova per eliminare il resto.')
   })
 
   it('keeps English collection messages identical to the store text', () => {
