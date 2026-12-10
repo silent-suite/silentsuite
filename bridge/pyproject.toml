@@ -50,7 +50,7 @@ silentsuite-bridge = "silentsuite_bridge.__main__:main"
 [project.urls]
 Homepage = "https://silentsuite.io"
 Documentation = "https://docs.silentsuite.io/bridge"
-Repository = "https://github.com/silent-suite/silentsuite"
+Repository = "https://github.com/silentsuite-io/silentsuite"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/silentsuite_bridge"]

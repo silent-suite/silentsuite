@@ -4,7 +4,7 @@ app_version: v0.5.22-beta
 capabilities: []
 categories:
 - productivity
-changelog_url: https://github.com/silent-suite/silentsuite/releases
+changelog_url: https://github.com/silentsuite-io/silentsuite/releases
 date_added: '2026-11-27'
 description: End-to-end encrypted calendar, contacts, tasks and notes, built on the
   Etebase protocol.
@@ -49,7 +49,7 @@ run_as_context:
 screenshots: []
 sources:
 - https://apps.truenas.com/catalog/silentsuite_community/
-- https://github.com/silent-suite/silentsuite
+- https://github.com/silentsuite-io/silentsuite
 - https://github.com/silent-suite/silentsuite/pkgs/container/silentsuite-server
 - https://github.com/silent-suite/silentsuite/pkgs/container/silentsuite-web-selfhost
 title: SilentSuite

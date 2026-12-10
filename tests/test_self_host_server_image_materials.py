@@ -118,6 +118,8 @@ def test_the_image_installs_only_checksum_pinned_alpine_packages_offline():
             ("ssl_client", "1.37.0-r32"),
             ("libcrypto3", "3.5.10-r0"),
             ("libssl3", "3.5.10-r0"),
+            ("krb5-libs", "1.22.3-r0"),
+            ("sqlite-libs", "3.54.1-r0"),
         )
     ]
     assert len(adds) == len(expected_sources)
@@ -132,7 +134,8 @@ def test_the_image_installs_only_checksum_pinned_alpine_packages_offline():
         "apk add --no-network --repositories-file /dev/null "
         '"/mnt/apks/${TARGETARCH}/busybox.apk" "/mnt/apks/${TARGETARCH}/busybox-binsh.apk" '
         '"/mnt/apks/${TARGETARCH}/ssl_client.apk" '
-        '"/mnt/apks/${TARGETARCH}/libcrypto3.apk" "/mnt/apks/${TARGETARCH}/libssl3.apk"'
+        '"/mnt/apks/${TARGETARCH}/libcrypto3.apk" "/mnt/apks/${TARGETARCH}/libssl3.apk" '
+        '"/mnt/apks/${TARGETARCH}/krb5-libs.apk" "/mnt/apks/${TARGETARCH}/sqlite-libs.apk"'
     ]
 
 

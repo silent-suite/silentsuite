@@ -10,6 +10,7 @@ import { RestoreBlockedBanner } from '@/app/components/restore-blocked-banner'
 import { PartialLoadBanner } from '@/app/components/partial-load-banner'
 import { PendingSyncBanner } from '@/app/components/PendingSyncBanner'
 import { OfflineToast } from '@/app/components/OfflineToast'
+import { ReleaseNotesDialog } from '@/app/components/release-notes-dialog'
 import { ToastContainer } from '@/app/components/Toast'
 import { EmailVerificationBanner } from '@/app/components/EmailVerificationBanner'
 import { SyncProvider } from '@/app/providers/sync-provider'
@@ -58,6 +59,7 @@ export default function AuthenticatedShell({ children }: { children: React.React
             <BottomNav />
             <OfflineToast />
             <ToastContainer />
+            <ReleaseNotesDialog />
           </div>
         </NotificationProvider>
       </SyncProvider>
