@@ -316,11 +316,13 @@ internal object SchedulingBusyAdd {
         if (date.isUtc)
             return Fixed(Instant.ofEpochMilli(date.time), ZoneOffset.UTC)
         val timeZone = date.timeZone
+        val tzid = property.getParameter<Parameter>(Parameter.TZID)?.value
+        // The lenient parser reads a TZID it can't resolve in some other zone (or as floating
+        // time): only a zone that is the one named counts.
+        if (tzid != null && timeZone?.id != tzid)
+            return null
         if (timeZone != null)
             return Fixed(Instant.ofEpochMilli(date.time), try { ZoneId.of(timeZone.id) } catch (e: Exception) { null })
-        // A TZID the parser could not resolve would otherwise be read as floating time.
-        if (property.getParameter<Parameter>(Parameter.TZID) != null)
-            return null
         return Floating(LocalDateTime.parse(value, floating))
     }
 
