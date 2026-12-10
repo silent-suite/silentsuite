@@ -114,6 +114,7 @@ The app will sync your collections. Your calendars, contacts, and tasks now appe
 
 Open **Settings → Experimental** for your account and turn on **Calendar, Tasks & Contacts in the app**. Open
 **Calendar, Tasks & Contacts** from the drawer and sign in once for all three.
+The setting is off by default.
 These screens require a hosted SilentSuite account.
 
 Opening the web app offline shows no items until you reconnect. Creating and
