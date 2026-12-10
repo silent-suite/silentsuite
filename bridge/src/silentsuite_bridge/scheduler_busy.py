@@ -258,7 +258,9 @@ def _wall(line, own_zones, owner_zone):
     value = line.value
     names = line.params.get("X-VOBJ-ORIGINAL-TZID") or line.params.get("TZID")
     if names:
-        if len(names) != 1:
+        # vobject gives its UTC object only to a trailing "Z" (forbidden with TZID) or
+        # TZID=UTC; refusing both catches every form the text pre-scan misses.
+        if len(names) != 1 or value.tzinfo is vobject.icalendar.utc:
             raise _Skip()
         zone = own_zones.get(names[0])
         if zone is None:
