@@ -91,6 +91,113 @@ export function formatLocale(appLocale: string): string | undefined {
   return navigator.language.split('-')[0]!.toLowerCase() === appLocale ? undefined : appLocale
 }
 
+// ── Cached Intl formatters ──
+// `Date.prototype.toLocaleDateString(locale, options)` builds a new `Intl.DateTimeFormat` on every call.
+// A list that shows a date per row (5,000 notes) spent most of its render time on that. A built
+// formatter formats much faster, so one is kept per locale, options set and time zone.
+//
+// The output must stay what `toLocaleDateString` / `toLocaleTimeString` returned, so a formatter is
+// used only for option sets where both APIs pick the same fields (the checks below). Anything else,
+// and any date or locale the formatter rejects, goes through the original call.
+
+const FORMATTER_CACHE_LIMIT = 64
+const formatterCache = new Map<string, Intl.DateTimeFormat>()
+
+// A formatter fixes the time zone when it is built, but `toLocaleDateString` follows the current one.
+// The zone's name and its UTC offsets at a few instants are part of every key, so a changed system
+// zone builds a new formatter. They are read at most once a second, because reading them costs
+// about as much as the formatting: a zone change is picked up within a second.
+const ZONE_CHECK_MS = 1000
+const ZONE_PROBES = [Date.UTC(1970, 0, 1), Date.UTC(2000, 0, 1), Date.UTC(2000, 6, 1), Date.UTC(2026, 0, 1), Date.UTC(2026, 6, 1)]
+  .map((ms) => new Date(ms))
+let zoneKey = ''
+let zoneName: string | undefined
+let zoneCheckedAt = Number.NEGATIVE_INFINITY
+
+function currentZoneKey(): string {
+  const now = Date.now()
+  if (now - zoneCheckedAt >= ZONE_CHECK_MS || now < zoneCheckedAt) {
+    zoneCheckedAt = now
+    zoneName = new Intl.DateTimeFormat().resolvedOptions().timeZone
+    zoneKey = `${zoneName ?? ''}|${ZONE_PROBES.map((probe) => probe.getTimezoneOffset()).join(',')}`
+  }
+  return zoneKey
+}
+
+// The types require an options object, but the originals also take undefined (and null throws), so any
+// other value goes to the original call.
+function isOptionsObject(options: unknown): options is Intl.DateTimeFormatOptions {
+  return typeof options === 'object' && options !== null
+}
+
+function hasAny(options: Intl.DateTimeFormatOptions, keys: readonly (keyof Intl.DateTimeFormatOptions)[]): boolean {
+  return keys.some((key) => options[key] !== undefined)
+}
+
+const DATE_FIELDS = ['weekday', 'year', 'month', 'day', 'dateStyle'] as const
+const TIME_FIELDS = ['hour', 'minute', 'second', 'dayPeriod', 'fractionalSecondDigits'] as const
+
+// The key must tell every option set apart. JSON would drop a Symbol, turn an `Intl.Locale` into `{}` and skip
+// inherited properties, so a locale that is not a string, options with a prototype of their own, and values
+// other than strings, numbers, booleans and undefined take the original call.
+function formatterKey(locale: string, options: Intl.DateTimeFormatOptions): string | undefined {
+  if (typeof locale !== 'string') return undefined
+  const prototype: unknown = Object.getPrototypeOf(options)
+  if (prototype !== Object.prototype && prototype !== null) return undefined
+  for (const value of Object.values(options)) {
+    const type = typeof value
+    if (type !== 'string' && type !== 'number' && type !== 'boolean' && type !== 'undefined') return undefined
+  }
+  return JSON.stringify([locale, currentZoneKey(), options])
+}
+
+function cachedFormatter(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat | undefined {
+  const key = formatterKey(locale, options)
+  if (key === undefined) return undefined
+  let formatter = formatterCache.get(key)
+  if (!formatter) {
+    try {
+      formatter = new Intl.DateTimeFormat(locale, options)
+    } catch {
+      // A locale or option the engine rejects: let the original call report it.
+      return undefined
+    }
+    // The key's zone can be up to a second old. A formatter built in a newer zone is not stored under it:
+    // it serves this call, and the next call reads the zone again.
+    if (options.timeZone === undefined && formatter.resolvedOptions().timeZone !== zoneName) {
+      zoneCheckedAt = Number.NEGATIVE_INFINITY
+      return formatter
+    }
+    if (formatterCache.size >= FORMATTER_CACHE_LIMIT) formatterCache.clear()
+    formatterCache.set(key, formatter)
+  }
+  return formatter
+}
+
+/**
+ * Same result as `date.toLocaleDateString(locale, options)`, with the formatter reused. A call with
+ * no locale (the browser default), an option set with no date field (where `toLocaleDateString`
+ * adds year, month and day itself), options that are not an object and an invalid date take the original call.
+ */
+export function formatLocaleDate(date: Date, locale: string | undefined, options: Intl.DateTimeFormatOptions): string {
+  if (locale === undefined || Number.isNaN(date.getTime()) || !isOptionsObject(options) || !hasAny(options, DATE_FIELDS) || options.timeStyle !== undefined) {
+    return date.toLocaleDateString(locale, options)
+  }
+  return cachedFormatter(locale, options)?.format(date) ?? date.toLocaleDateString(locale, options)
+}
+
+/**
+ * Same result as `date.toLocaleTimeString(locale, options)`, with the formatter reused. A call with
+ * no locale, an option set with no time field (where `toLocaleTimeString` adds hour, minute and
+ * second itself), options that are not an object and an invalid date take the original call.
+ */
+export function formatLocaleTime(date: Date, locale: string | undefined, options: Intl.DateTimeFormatOptions): string {
+  if (locale === undefined || Number.isNaN(date.getTime()) || !isOptionsObject(options) || !hasAny(options, TIME_FIELDS) || options.dateStyle !== undefined || options.timeStyle !== undefined) {
+    return date.toLocaleTimeString(locale, options)
+  }
+  return cachedFormatter(locale, options)?.format(date) ?? date.toLocaleTimeString(locale, options)
+}
+
 export function formatDate(input: Date | string | number, format: DateFormat = 'system', options?: Intl.DateTimeFormatOptions, locale?: string) {
   const date = typeof input === 'string' || typeof input === 'number' ? new Date(input) : input
   const y = date.getFullYear()
@@ -110,7 +217,7 @@ export function formatDate(input: Date | string | number, format: DateFormat = '
       return `${d}.${m}.${y}`
     case 'system':
     default:
-      return date.toLocaleDateString(locale ?? undefined, options ?? { year: 'numeric', month: 'long', day: 'numeric' })
+      return formatLocaleDate(date, locale ?? undefined, options ?? { year: 'numeric', month: 'long', day: 'numeric' })
   }
 }
 
