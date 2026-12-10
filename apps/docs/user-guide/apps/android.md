@@ -112,8 +112,7 @@ The app will sync your collections. Your calendars, contacts, and tasks now appe
 
 ## Calendar, Tasks & Contacts (experimental)
 
-On builds with the switch, open **Settings → Experimental** for your account
-and turn on **Calendar, Tasks & Contacts in the app**. Open
+Open **Settings → Experimental** for your account and turn on **Calendar, Tasks & Contacts in the app**. Open
 **Calendar, Tasks & Contacts** from the drawer and sign in once for all three.
 These screens require a hosted SilentSuite account.
 
@@ -125,11 +124,10 @@ web app in your browser.
 
 ### Web home
 
-On experimental builds that offer it, turn on **Web home** under
-**Settings → Experimental** to open your account’s web home from the
-launcher. New eligible accounts can choose it during setup. It requires a
+Turn on **Web home** under **Settings → Experimental** to open your
+account’s web home from the launcher. It is off by default. It requires a
 hosted SilentSuite account and a separate web sign-in, which the app can
-remember on this device. The setting is off in release builds.
+remember on this device.
 
 Choose how each of Calendar, Tasks, and Contacts works in **Android settings**
 under **System sync**.
