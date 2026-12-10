@@ -1022,7 +1022,15 @@
     <string name="notes_notebook_keep">Keep</string>
     <string name="notes_notebook_sync_asked">Asked for a Notes sync. Check the count again before you delete or leave this notebook.</string>
     <string name="notes_notebook_failed_kept">This attempt deleted no unsynced Notes text.</string>
+    <!-- Added to a refused notebook delete: the notebook is still on the server, so the kept text syncs to it. -->
+    <string name="notes_notebook_refused_kept">This attempt deleted no unsynced Notes text. Unsynced text stays on this device and syncs to this notebook as usual.</string>
+    <!-- The same, short, first in the message that stands in for the refusal's dialog. -->
+    <string name="notes_notebook_refused_kept_short">Unsynced text was kept.</string>
     <string name="notes_notebook_delete_confirm_unnamed">This notebook and all its data will be removed from the server.</string>
+    <!-- Delete notebook refused by its check on the server before the server had the deletion: the title, and why. -->
+    <string name="notes_notebook_not_deleted_title">Notebook not deleted</string>
+    <string name="notes_notebook_not_deleted_unshown">It holds an item this device cannot show. A delete cannot be undone, so the app does not delete an item it cannot show you.</string>
+    <string name="notes_notebook_not_deleted_changed">It changed on the server while this device was checking it.</string>
     <!-- The notebook list's network line while Notes do not sync by themselves on this network: one sentence. -->
     <string name="notes_network_waiting_wifi_try_now">Waiting for Wi-Fi to sync Notes, or pull down to sync now.</string>
     <string name="notes_network_waiting_wifi">Waiting for Wi-Fi to sync Notes.</string>

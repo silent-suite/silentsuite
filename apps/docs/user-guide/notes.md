@@ -26,7 +26,7 @@ Notes are grouped into notebooks. Each notebook is its own encrypted collection,
 - The sidebar lists your notebooks. To create one, select the **+** button (**Add notebook**) next to the **Notebooks** heading. Select a notebook's name or color square to show or hide it. Its actions menu has **Rename**, **Set as default**, **Change color**, and **Delete notebook**. The default notebook is marked with a star. A notebook you create becomes the default at once, so your next new note goes there, unless the list is narrowed to another notebook (see [Create a Note](#create-a-note)). Choose **Set as default** on another notebook to change it.
 - When the sidebar is collapsed, the folder button next to **New note** opens it. On a phone, that button opens the notebooks sheet.
 - A notebook's name and color sync to your other devices. Which notebooks are hidden, and which one is the default, is kept in this browser only: until you log out if you chose "Keep me signed in on this device" or use a self-hosted server, and otherwise only in the current tab.
-- A note whose title and details this browser cannot decrypt is left out of the list, and the other notes still load, also when another device changes it later. The list does not say that a note was left out; an export does count it. A notebook that holds such a note cannot be deleted from the web app; see [Delete a Notebook](#delete-a-notebook).
+- A note whose title and details this browser cannot decrypt is left out of the list, and the other notes still load, also when another device changes it later. The list does not say that a note was left out; an export does count it. A notebook that holds such a note cannot be deleted from the web app or the Android app; see [Delete a Notebook](#delete-a-notebook).
 
 ### Delete a Notebook
 
@@ -35,6 +35,7 @@ Deleting a notebook removes it and every note in it from your apps. The server k
 - You cannot delete your last notebook. Create another one first.
 - Only an admin of a shared notebook can delete it. For other members, **Delete notebook** is turned off; they can leave the notebook instead: select it in **Settings → Sharing**, then **Leave**. A self-hosted SilentSuite server enforces this only from v0.5.22-beta. An older server also accepts the delete from members who can write to the notebook, for example from an earlier version of the web app, so on such a server, share a notebook read-only with anyone who should not be able to delete it.
 - The web app does not delete a notebook while a note in it has changes that are not on the server yet, such as a note marked **Not saved**. It also refuses while this browser cannot confirm that it shows everything in the notebook, for example after a change on another device or for a note just moved there. Nor does it delete a notebook that holds a note this browser cannot read, because a delete cannot be undone and the web app cannot show you that note. In each case a message says why, and nothing is deleted.
+- The Android app does not delete a notebook that holds a note it cannot show either; see [Notes on Android](./apps/android.md#notebooks).
 - Deleting a notebook needs a connection.
 
 ## Create a Note

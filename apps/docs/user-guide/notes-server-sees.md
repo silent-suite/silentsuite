@@ -54,7 +54,15 @@ These sizes come from the Etebase library the web app uses. The Android app uses
 
 - A deleted note keeps its ID. Its newest version is marked deleted and has no text (the web app keeps the encrypted title in it; Android blanks it when it can read the metadata). Earlier versions stay with their encrypted text, so deleting a note does not remove it from the server.
 - The mark is not encrypted, so the server can tell which notes and notebooks are deleted.
-- In the web app, a deleted notebook is only marked deleted. Its notes are not marked deleted and keep their encrypted text.
+- In the web app and on Android, a deleted notebook is only marked deleted. Its notes are not marked deleted and keep their encrypted text.
+- Before Android deletes a notebook, it fetches the notebook. If the server already holds it deleted, Android lists nothing and sends no delete, so the server sees only that fetch.
+  - Otherwise Android lists every note in it from the server again, deleted notes included, so the server sees those requests just before the delete. The server sets how many notes each page of that listing holds.
+  - If a page holds a note the app cannot show, the app stops listing there and refuses the delete. The server then sees the fetch, a listing that stops at that page, and no delete.
+  - So the server can tell that a delete was tried and refused, and a server that returns one note per page can tell which note the device could not show.
+  - The delete carries the notebook's sync position from the fetch, so the server refuses it if, in between, the notebook or any note in it changed, or someone joined the notebook or had their access to it changed.
+  - After such a refusal, Android fetches the notebook once more to see whether it was deleted in the meantime, so the server sees one more fetch.
+  - After a delete that ends as done, including one that finds the notebook already deleted, Android asks right away for a sync of calendars, contacts, tasks and Notes. After a refused or failed delete, a Notes sync can follow right away; after a failed one, that sync lists your collections again first.
+  - If a delete fails or is refused after the app sent it, or fails after the app found the notebook deleted already, the next sync of calendars, contacts, tasks or Notes lists your collections again, even within seconds of the last listing, so the server sees that listing. This includes a delete whose answer does not arrive.
 
 ## Sharing
 
@@ -82,6 +90,11 @@ The database stores no dates or times for collections, notes, versions, members 
 - With Notes turned on in a browser, the web app also reads the links collection after each of those checks, so the server can tell when a browser with Notes turned on is open. Before you link anything, it asks for collections of the links type and gets none. Once the collection exists, the request paths contain its ID.
 - While a link points to a note or contact that was deleted, each of those reads also fetches that note or contact by its ID to confirm it is gone, until you remove the link. Those paths contain the deleted item's ID and its notebook or address book ID, so the server can tell that this deleted item is linked to something.
 - On Android, Notes syncs start when you open the Notes screen, after you save a note, after each calendar, contact or task sync, and when you start one yourself. The automatic ones follow the Notes network settings.
+- On Android, deleting a notebook that holds notes that have not synced stops a Notes sync that is running or waiting to run. If the delete is refused, fails or is interrupted, that sync starts again.
+  - It runs under the Sync now setting if the sync that was running or the one waiting to run counted as one you started (you started it, or the app started it right after something you did), and under the automatic settings otherwise.
+  - After a failure or an interruption, or when a stopped sync was to list every collection (as after you accept an invitation), the sync that starts again first catches up from its saved sync position and then lists every collection.
+  - If the network settings stop it, that full listing waits for the next Notes sync. A delete that ends as done passes such a listing on to the syncs it asks for.
+  - The sync that starts again, and a full listing that waits for the next sync, hold only while the app keeps running.
 - The server image logs each request: client address, method, path with query string, and status. The line has no time of its own, but Docker's default log driver stores the time each line was written. Paths contain notebook and note IDs, and query strings contain sync positions, markers of how far your device has synced. Text pieces travel in request bodies, which this log does not record.
 - Sharing puts usernames in the log: the invite lookup has the username or email address in its query string, and changing a member's access or removing a member puts their username in the path.
 - A reverse proxy in front of the server can keep its own log, often with your browser's user agent. For the hosted service, see the [privacy policy](https://silentsuite.io/privacy).

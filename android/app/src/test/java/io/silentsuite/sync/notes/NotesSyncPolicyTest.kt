@@ -85,6 +85,87 @@ class NotesSyncPolicyTest {
         assertTrue(result.exceptionOrNull() is IllegalStateException)
     }
 
+    @Test fun `a canceled run is asked for again as the same kind of run, also behind a run in progress`() {
+        assertNull("nothing canceled, nothing asked", NotesSyncPolicy.resume(null))
+        assertNull("an idle slot that owes nothing held no run", NotesSyncPolicy.resume(NotesSyncPolicy.Slot()))
+        for (trigger in Trigger.values()) {
+            val pending = policy.request(NotesSyncPolicy.Slot(), trigger, null).first
+            for (canceled in listOf(pending, policy.started(pending))) {
+                val resume = NotesSyncPolicy.resume(canceled)!!
+                assertFalse("$trigger: $canceled", resume.forceRefresh)
+                val (again, decision) = policy.request(NotesSyncPolicy.Slot(), resume.trigger, null,
+                    resume.forceRefresh)
+                assertEquals("$trigger: $canceled", Decision.START, decision)
+                assertEquals("$trigger: $canceled", canceled.manual, again.manual)
+            }
+        }
+        // A user request queued behind an automatic run makes the slot one the user started.
+        val running = policy.started(policy.request(NotesSyncPolicy.Slot(), Trigger.PIGGYBACK, null).first)
+        assertEquals(Trigger.SAVE, NotesSyncPolicy.resume(running)?.trigger)
+        assertEquals(Trigger.MANUAL,
+            NotesSyncPolicy.resume(policy.request(running, Trigger.MANUAL, "r").first)?.trigger)
+        // An automatic resume that meets a run started meanwhile queues one automatic run behind it.
+        val (behind, queued) = policy.request(running, NotesSyncPolicy.resume(running)!!.trigger, null)
+        assertEquals(Decision.COALESCED, queued)
+        assertTrue(behind.rerun)
+        assertFalse(behind.manual)
+    }
+
+    @Test fun `a canceled Sync now is asked for again as Sync now, also with an automatic run queued behind it`() {
+        // Sync now runs, and a note saved meanwhile queues an automatic follow-up behind it.
+        val running = policy.started(policy.request(NotesSyncPolicy.Slot(), Trigger.MANUAL, "sync-now").first)
+        val (saved, decision) = policy.request(running, Trigger.SAVE, null)
+        assertEquals(Decision.COALESCED, decision)
+        assertFalse("the follow-up the save queued is automatic", saved.manual)
+        assertTrue("the run in progress is still one the user started", saved.runningManual)
+        assertEquals(NotesSyncPolicy.Resume(Trigger.MANUAL, forceRefresh = false), NotesSyncPolicy.resume(saved))
+        // The same behind an automatic forced refresh, which the resume keeps.
+        val forced = policy.request(running, Trigger.PIGGYBACK, null, forceRefresh = true).first
+        assertFalse(forced.manual)
+        assertEquals(NotesSyncPolicy.Resume(Trigger.MANUAL, forceRefresh = true), NotesSyncPolicy.resume(forced))
+        // An automatic run with an automatic follow-up stays automatic.
+        val automatic = policy.started(policy.request(NotesSyncPolicy.Slot(), Trigger.PIGGYBACK, null).first)
+        assertEquals(Trigger.SAVE, NotesSyncPolicy.resume(policy.request(automatic, Trigger.SAVE, null).first)?.trigger)
+        // The running run's own flag stays with it: the follow-up it queued starts as automatic.
+        val (next, runAgain) = policy.finished(saved)
+        assertTrue(runAgain)
+        assertFalse(next.manual)
+        assertFalse(next.runningManual)
+        assertEquals(Trigger.SAVE, NotesSyncPolicy.resume(next)?.trigger)
+        assertFalse(policy.started(next).runningManual)
+        assertEquals(Trigger.SAVE, NotesSyncPolicy.resume(policy.started(next))?.trigger)
+    }
+
+    @Test fun `a canceled run is asked for again with the forced refresh it owed`() {
+        // A queued run that owes one, as after an accepted invitation, from a user request or an automatic one.
+        val pending = policy.request(NotesSyncPolicy.Slot(), Trigger.MANUAL, "accept", forceRefresh = true).first
+        assertEquals(NotesSyncPolicy.Resume(Trigger.MANUAL, forceRefresh = true), NotesSyncPolicy.resume(pending))
+        val automatic = policy.request(NotesSyncPolicy.Slot(), Trigger.PIGGYBACK, null, forceRefresh = true).first
+        assertEquals(NotesSyncPolicy.Resume(Trigger.SAVE, forceRefresh = true), NotesSyncPolicy.resume(automatic))
+        // A run that started forced may be canceled before its listing: the slot keeps that it started forced.
+        val running = policy.started(pending)
+        assertFalse(running.forceRefresh)
+        assertTrue(running.runningForced)
+        assertEquals(NotesSyncPolicy.Resume(Trigger.MANUAL, forceRefresh = true), NotesSyncPolicy.resume(running))
+        // A forced follow-up queued behind a plain run.
+        val plain = policy.started(policy.request(NotesSyncPolicy.Slot(), Trigger.SCREEN_OPEN, null).first)
+        assertEquals(NotesSyncPolicy.Resume(Trigger.SAVE, forceRefresh = false), NotesSyncPolicy.resume(plain))
+        assertEquals(NotesSyncPolicy.Resume(Trigger.SAVE, forceRefresh = true),
+            NotesSyncPolicy.resume(policy.request(plain, Trigger.PIGGYBACK, null, forceRefresh = true).first))
+        // An idle slot that still owes one: a forced run that ended, without its listing, as the cancel came.
+        val owed = policy.finished(running, forcedRefreshOwed = true).first
+        assertEquals(State.IDLE, owed.state)
+        assertEquals(NotesSyncPolicy.Resume(Trigger.SAVE, forceRefresh = true), NotesSyncPolicy.resume(owed))
+        // The resume starts a forced run, and the bit stays with the run that took it.
+        val (again, decision) = policy.request(NotesSyncPolicy.Slot(), Trigger.SAVE, null, forceRefresh = true)
+        assertEquals(Decision.START, decision)
+        assertTrue(again.forceRefresh)
+        assertEquals("a run that finished its listing leaves nothing behind", NotesSyncPolicy.Slot(),
+            policy.finished(running).first)
+        assertFalse("nor does it carry into a follow-up",
+            policy.finished(policy.request(running, Trigger.SCREEN, null).first).first.runningForced)
+    }
+
     // ---- a forced collection refresh (after an invitation is accepted) ----
 
     @Test fun `a forced refresh starts a forced run and survives every merge into a pending run`() {

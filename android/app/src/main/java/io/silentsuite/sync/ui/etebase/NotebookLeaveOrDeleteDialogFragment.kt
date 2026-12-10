@@ -3,6 +3,7 @@ package io.silentsuite.sync.ui.etebase
 import android.app.Dialog
 import android.content.Context
 import android.os.Bundle
+import androidx.annotation.StringRes
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
@@ -140,6 +141,13 @@ class NotebookLeaveOrDeleteDialogFragment : DialogFragment() {
                     args.getBoolean(ARG_STOPPED)))
                 .setPositiveButton(android.R.string.yes, null)
                 .create()
+            Step.REFUSED -> builder
+                .setIcon(R.drawable.ic_info_dark)
+                .setTitle(R.string.notes_notebook_not_deleted_title)
+                .setMessage(failure(requireContext(), args.getString(ARG_FAILURE), args.getBoolean(ARG_KEPT),
+                    args.getBoolean(ARG_STOPPED), refused = true))
+                .setPositiveButton(android.R.string.ok, null)
+                .create()
         }
     }
 
@@ -166,20 +174,38 @@ class NotebookLeaveOrDeleteDialogFragment : DialogFragment() {
         /** One tag per kind and step. */
         internal fun tag(kind: Kind, step: Step) = "notebook-" + kind.name + "-" + step.name
 
-        /** The words of a server call that failed: its error's message, and the line [line] adds, if any. */
-        internal fun failure(context: Context, message: String?, kept: Boolean, stopped: Boolean): String =
-            listOfNotNull(message?.takeIf { it.isNotBlank() }, line(context, kept, stopped)).joinToString("\n\n")
+        /**
+         * The words of a server call that failed or that a delete's check [refused]: its error's message or the
+         * reason, and the line [line] adds, if any.
+         */
+        internal fun failure(context: Context, message: String?, kept: Boolean, stopped: Boolean,
+            refused: Boolean = false): String =
+            listOfNotNull(message?.takeIf { it.isNotBlank() }, line(context, kept, stopped, refused))
+                .joinToString("\n\n")
 
         /**
          * What a server call that failed adds when [kept], after a confirmation of changes to discard: that this
          * attempt deleted no unsynced Notes text, or, while a clear or a discard of the store that got as far as
          * deleting has stopped in this process ([stopped]), that the discard did not finish and some changes may
-         * already be deleted.
+         * already be deleted. After a delete its check [refused], the server never had the delete and the notebook is
+         * still there, so the line also says that the text stays on this device and syncs to the notebook as usual,
+         * also to a shared one, where another member can cause the refusal.
          */
-        private fun line(context: Context, kept: Boolean, stopped: Boolean): String? = when {
+        private fun line(context: Context, kept: Boolean, stopped: Boolean, refused: Boolean = false): String? = when {
             !kept -> null
             stopped -> context.getString(R.string.notes_discard_not_finished)
+            refused -> context.getString(R.string.notes_notebook_refused_kept)
             else -> context.getString(R.string.notes_notebook_failed_kept)
+        }
+
+        /**
+         * What the message that stands in for a refusal's dialog ([refused]) says first, before the title and the
+         * reason, since from Android 12 on a message shows two lines at most: for kept text a short line that the text
+         * was kept; otherwise what [line] gives, such as the warning after a stopped discard.
+         */
+        private fun refusedLine(context: Context, kept: Boolean, stopped: Boolean): String? = when {
+            kept && !stopped -> context.getString(R.string.notes_notebook_refused_kept_short)
+            else -> line(context, kept, stopped)
         }
 
         /**
@@ -238,6 +264,30 @@ class NotebookLeaveOrDeleteDialogFragment : DialogFragment() {
             if (show(host, identity, kind, Step.FAILED, UnsyncedNotes.NOTHING, message, kept, stopped)) return
             NotebookLeaveOrDelete.postResult(context, listOfNotNull(line(context, kept, stopped),
                 context.getString(R.string.exception), message?.takeIf { it.isNotBlank() }).joinToString("\n"))
+        }
+
+        /**
+         * A delete that its check on the server refused before the server had it ([NotebookDeleteCheck]), for the
+         * reason [text]: the dialog that says why while [host] can show one, else a message. Like a failure, [kept] and
+         * [stopped] add the line [line] gives for a refusal to the dialog. The message says first the line
+         * [refusedLine] gives, as a failure's message says its line first ([failed]), since it shows two lines at most
+         * from Android 12 on, and then the title and the reason. The delete calls this once its screen is started
+         * again, so the dialog shows, or once its screen is destroyed first, so the message shows.
+         */
+        internal fun refused(
+            host: Fragment,
+            context: Context,
+            identity: CollectionLifecycleIdentity,
+            kind: Kind,
+            @StringRes text: Int,
+            kept: Boolean,
+            stopped: Boolean,
+        ) {
+            val message = context.getString(text)
+            if (show(host, identity, kind, Step.REFUSED, UnsyncedNotes.NOTHING, message, kept, stopped)) return
+            val title = context.getString(R.string.notes_notebook_not_deleted_title)
+            NotebookLeaveOrDelete.postResult(context,
+                listOfNotNull(refusedLine(context, kept, stopped), title, message).joinToString("\n"))
         }
     }
 }

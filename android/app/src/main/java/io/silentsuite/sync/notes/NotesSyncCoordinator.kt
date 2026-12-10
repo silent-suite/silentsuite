@@ -102,15 +102,22 @@ object NotesSyncCoordinator {
         slots[identity]?.state == NotesSyncPolicy.State.PENDING
     }
 
-    fun cancel(identity: ExactAccountIdentity) {
+    /**
+     * Cancels the identity's run and the run queued after it. Returns the slot it removed, read under the lock as it
+     * was removed, or null: a caller that asks again for what it canceled ([NotesSyncPolicy.resume]) learns from it
+     * whether the user started that run or the one queued after it, and whether either owed a forced refresh.
+     */
+    fun cancel(identity: ExactAccountIdentity): NotesSyncPolicy.Slot? {
         val future: Future<*>?
+        val canceled: NotesSyncPolicy.Slot?
         synchronized(lock) {
             future = futures.remove(identity)
-            slots.remove(identity)
+            canceled = slots.remove(identity)
             runs.remove(identity)
         }
         future?.cancel(true)
         notify(identity)
+        return canceled
     }
 
     /** Sign-out only knows the account row; stop every generation that shares its name. */

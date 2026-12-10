@@ -25,7 +25,7 @@ class NotebookLeaveOrDeleteContractTest {
         text.substringAfter(start, "").substringBefore("\n$indent}\n")
 
     private val newFiles = listOf("NotebookLeaveOrDelete.kt", "NotebookLeaveOrDeletePolicy.kt",
-        "NotebookLeaveOrDeleteDialogFragment.kt")
+        "NotebookLeaveOrDeleteDialogFragment.kt", "NotebookDeleteCheck.kt")
 
     private companion object {
         /** The Notes branches' confirmed delete and leave, in EditCollectionFragment and CollectionMembersFragment. */
@@ -93,9 +93,11 @@ class NotebookLeaveOrDeleteContractTest {
         // The screen's own collection is marked deleted only once the server has the delete, and is never uploaded:
         // a screen the IO block outlives then cannot bring the notebook back with a Save.
         val steps = listOf("NotebookLeaveOrDelete.remove(shown,",
-            "val col = colMgr.cacheLoad(colMgr.cacheSave(cachedCollection.col))", "col.delete()",
-            "val uploaded = uploadCollection(identity, applicationContext, col)",
-            "if (uploaded) cachedCollection.col.delete()\n", "uploaded\n",
+            "val col = NotebookDeleteCheck.own(remote, notebookUid, admit,\n" +
+                "                                        colMgr.cacheLoad(colMgr.cacheSave(cachedCollection.col)))",
+            "col.delete()", "uploadCollection(identity, applicationContext, col, stoken)",
+            "if (call != ServerCall.ACCOUNT_CHANGED) cachedCollection.col.delete()\n",
+            "                                call\n",
             "discard = { NotebookLeaveOrDelete.discard(applicationContext, identity, it) })", "requestSync(")
         val at = steps.map { delete.indexOf(it) }
         assertTrue("$at", at.first() >= 0 && at.zipWithNext().all { (a, b) -> a < b })
@@ -186,11 +188,16 @@ class NotebookLeaveOrDeleteContractTest {
         assertTrue("a failure shows through it too", body(dialog, "internal fun failed(", "        ")
             .contains("if (show(host, identity, kind, Step.FAILED, UnsyncedNotes.NOTHING, message, kept, stopped)) " +
                 "return"))
-        for (name in listOf("EditCollectionFragment.kt", "CollectionMembersFragment.kt")) {
+        assertTrue("and a refusal", body(dialog, "internal fun refused(", "        ")
+            .contains("if (show(host, identity, kind, Step.REFUSED, UnsyncedNotes.NOTHING, message, kept, stopped)) " +
+                "return"))
+        // Only a delete is refused by its check (NotebookDeleteCheck); a leave never is.
+        for ((name, helpers) in listOf("EditCollectionFragment.kt" to setOf("show", "failed", "refused"),
+                "CollectionMembersFragment.kt" to setOf("show", "failed"))) {
             val screen = code(name)
             val uses = Regex("NotebookLeaveOrDeleteDialogFragment\\.(\\w+)\\(").findAll(screen)
                 .map { it.groupValues[1] }.toSet()
-            assertEquals(name, setOf("show", "failed"), uses)
+            assertEquals(name, helpers, uses)
             assertFalse(name, screen.contains("NotebookLeaveOrDeleteDialogFragment()"))
         }
     }
@@ -246,7 +253,7 @@ class NotebookLeaveOrDeleteContractTest {
         assertTrue(step("AGAIN").contains(
             ".setPositiveButton(R.string.notes_notebook_discard) { _, _ -> send(Answer.DISCARD) }"))
         for ((name, answers) in listOf("PLAIN" to listOf("DISCARD"), "DISCARD" to listOf("DISCARD"),
-                "AGAIN" to listOf("KEEP", "DISCARD"), "FAILED" to emptyList())) {
+                "AGAIN" to listOf("KEEP", "DISCARD"), "FAILED" to emptyList(), "REFUSED" to emptyList())) {
             assertEquals(name, answers, sent(step(name)))
         }
     }
@@ -427,12 +434,36 @@ class NotebookLeaveOrDeleteContractTest {
             assertEquals(name, 1, run.split("stoppedBefore = NotebookLeaveOrDelete.stopped(").size - 1)
         }
         val dialog = code("NotebookLeaveOrDeleteDialogFragment.kt")
-        val line = body(dialog, "private fun line(context: Context, kept: Boolean, stopped: Boolean): String? = when {",
-            "        ")
+        val line = body(dialog,
+            "private fun line(context: Context, kept: Boolean, stopped: Boolean, refused: Boolean = false): " +
+                "String? = when {", "        ")
         val steps = listOf("!kept -> null", "stopped -> context.getString(R.string.notes_discard_not_finished)",
+            "refused -> context.getString(R.string.notes_notebook_refused_kept)",
             "else -> context.getString(R.string.notes_notebook_failed_kept)").map { line.indexOf(it) }
         assertTrue("$steps", steps.first() >= 0 && steps.zipWithNext().all { (a, b) -> a < b })
-        assertTrue(body(dialog, "internal fun failure(", "        ").contains("line(context, kept, stopped)"))
+        assertTrue(body(dialog, "internal fun failure(", "        ").contains("line(context, kept, stopped, refused)"))
+        // A refusal's dialog says the kept text syncs to the notebook as usual: the server never had the delete. A
+        // failure does not, as the server may hold the notebook deleted.
+        assertTrue(dialog.contains("Step.REFUSED -> builder"))
+        assertTrue(dialog.substringAfter("Step.REFUSED -> builder")
+            .contains("args.getBoolean(ARG_STOPPED), refused = true))"))
+        assertEquals("the refusal's dialog alone", 1, dialog.split("refused = true").size - 1)
+        assertTrue(stringText("notes_notebook_refused_kept").endsWith(
+            "Unsynced text stays on this device and syncs to this notebook as usual."))
+        // The message that stands in for it shows two lines at most from Android 12 on, so, as a failure's message, it
+        // says first that the text was kept, or the warning a stopped discard adds, and then the title and the reason.
+        assertTrue(body(dialog, "internal fun refused(", "        ").endsWith(
+            "            val title = context.getString(R.string.notes_notebook_not_deleted_title)\n" +
+                "            NotebookLeaveOrDelete.postResult(context,\n" +
+                "                listOfNotNull(refusedLine(context, kept, stopped), title, message)" +
+                ".joinToString(\"\\n\"))"))
+        val short = body(dialog,
+            "private fun refusedLine(context: Context, kept: Boolean, stopped: Boolean): String? = when {", "        ")
+        val shortSteps = listOf("kept && !stopped -> context.getString(R.string.notes_notebook_refused_kept_short)",
+            "else -> line(context, kept, stopped)").map { short.indexOf(it) }
+        assertTrue("$shortSteps", shortSteps.first() >= 0 && shortSteps.zipWithNext().all { (a, b) -> a < b })
+        // The short line promises no sync: a store whose changes are all unreadable has kept text that never syncs.
+        assertEquals("Unsynced text was kept.", stringText("notes_notebook_refused_kept_short"))
         assertTrue(stringText("notes_discard_not_finished").contains("may already be deleted"))
         // The glue asks the store's own state, and from memory the folders of stopped instances when it cannot open it.
         assertTrue(code("NotebookLeaveOrDelete.kt").contains(
@@ -557,7 +588,7 @@ class NotebookLeaveOrDeleteContractTest {
         // Each result says first what came of this attempt, in the maintainer's sign-out words: "This attempt" stays
         // true after a restart, when an earlier attempt may have deleted some.
         val results = listOf("notes_notebook_kept_unreadable", "notes_notebook_kept_changed",
-            "notes_notebook_nothing_deleted", "notes_notebook_failed_kept")
+            "notes_notebook_nothing_deleted", "notes_notebook_failed_kept", "notes_notebook_refused_kept")
         assertTrue(strings.map { it.first }.containsAll(results))
         val first = "This attempt deleted no unsynced Notes text"
         assertEquals(results.associateWith { first }, results.associateWith { stringText(it).take(first.length) })

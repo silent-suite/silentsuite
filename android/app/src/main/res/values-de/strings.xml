@@ -891,7 +891,12 @@
     <string name="notes_notebook_keep">Behalten</string>
     <string name="notes_notebook_sync_asked">Notizen-Synchronisierung angefordert. Prüfe die Anzahl erneut, bevor du dieses Notizbuch löschst oder verlässt.</string>
     <string name="notes_notebook_failed_kept">Dieser Versuch hat keinen nicht synchronisierten Notiztext gelöscht.</string>
+    <string name="notes_notebook_refused_kept">Dieser Versuch hat keinen nicht synchronisierten Notiztext gelöscht. Nicht synchronisierter Text bleibt auf diesem Gerät und wird wie gewohnt mit diesem Notizbuch synchronisiert.</string>
+    <string name="notes_notebook_refused_kept_short">Nicht synchronisierter Text wurde behalten.</string>
     <string name="notes_notebook_delete_confirm_unnamed">Dieses Notizbuch und alle seine Daten werden vom Server entfernt.</string>
+    <string name="notes_notebook_not_deleted_title">Notizbuch nicht gelöscht</string>
+    <string name="notes_notebook_not_deleted_unshown">Es enthält ein Element, das dieses Gerät nicht anzeigen kann. Löschen lässt sich nicht rückgängig machen, daher löscht die App kein Element, das sie dir nicht zeigen kann.</string>
+    <string name="notes_notebook_not_deleted_changed">Es wurde auf dem Server geändert, während dieses Gerät es geprüft hat.</string>
     <string name="notes_network_waiting_wifi_try_now">Notizen warten auf WLAN. Zum sofortigen Synchronisieren nach unten ziehen.</string>
     <string name="notes_network_waiting_wifi">Warten auf WLAN, um Notizen zu synchronisieren.</string>
     <string name="notes_network_name_saved">Notizen synchronisieren sich nicht von selbst, solange in den Einstellungen unter Synchronisierung ein WLAN-Name gespeichert ist.</string>
