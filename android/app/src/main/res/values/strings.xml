@@ -822,6 +822,7 @@
     <string name="notes_editor_leave_why_removal">A sign-out or removal of this account is being checked.</string>
     <string name="notes_editor_leave_why_deleted">This note was deleted on this device.</string>
     <string name="notes_editor_leave_why_moved">This note was moved to another notebook on this device.</string>
+    <string name="notes_editor_leave_why_discarded">This note\'s unsynced text was discarded on this device.</string>
     <string name="notes_editor_leave_anyway">Leave anyway</string>
     <string name="notes_new_note_unavailable">A new note can\'t be made in this notebook right now.</string>
     <string name="notes_edited">Edited %1$s</string>
@@ -902,6 +903,7 @@
     <string name="notes_delete_unsure">Deleted from this device, but the delete may not last if the device loses power. If the note shows again, delete it again.</string>
     <string name="notes_editor_deleted">This note was deleted, so this text was not saved. Copy it to keep it.</string>
     <string name="notes_editor_moved">This note was moved to another notebook, so this text was not saved. Copy it to keep it.</string>
+    <string name="notes_editor_discarded">This note\'s unsynced text was discarded, so this text was not saved. Copy it to keep it.</string>
     <string name="notes_deletes_not_done_dismiss">Dismiss</string>
     <!-- Moving a note to another notebook: the menu item, the picker, and what the note screen says once the move answered. The answers name no notebook: a toast can show outside the app. notes_move_shared: %1$s is the name of a notebook another account owns; the mark goes before it, so a name cannot reorder the mark or push it out of view. -->
     <string name="notes_move_note">Move to notebook</string>
