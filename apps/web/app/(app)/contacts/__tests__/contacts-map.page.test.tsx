@@ -267,6 +267,16 @@ describe('contacts map on the Contacts page', () => {
     expect(screen.getByTestId('contacts-map')).toBeInTheDocument()
   })
 
+  it('shows the list of mapped contacts over the map while a button in it has keyboard focus', async () => {
+    setMode('account-a', 'countries')
+    renderWithIntl(<ContactsPage />)
+    await openMap()
+    // jsdom applies no CSS, so check the classes that undo sr-only on focus and give the button a visible ring.
+    expect(mapList().className).toMatch(/(^| )sr-only( |$)/)
+    expect(mapList().className).toContain('focus-within:not-sr-only')
+    expect(within(mapList()).getByRole('button', { name: 'Dan, Spain' }).className).toContain('focus-visible:ring-2')
+  })
+
   it('makes no request and adds no resource while opening the map and turning cities on', async () => {
     const calls: string[] = []
     const record = (name: string) => vi.fn((...args: unknown[]) => { calls.push(`${name} ${String(args[0])}`) })

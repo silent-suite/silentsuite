@@ -129,7 +129,7 @@ export function ContactsMap({
       view.current = null
       created.destroy()
     }
-    // Created once; text, theme and pins are applied through the view.
+    // Created once; theme and pins are applied through the view, text is set at creation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready])
   useEffect(() => { if (pins) view.current?.setPins(pins) }, [pins])
@@ -152,10 +152,18 @@ export function ContactsMap({
       )}
       {pins && (
         // The same contacts as the markers, for keyboard and screen-reader use; grouped markers hide some of them.
-        <ul className="sr-only" aria-label={t('listLabel', { count: pins.length })}>
+        // Hidden until a button in it has focus, then shown over the map so the focused button is visible.
+        <ul
+          className="sr-only focus-within:not-sr-only focus-within:absolute focus-within:left-2 focus-within:top-2 focus-within:z-10 focus-within:max-h-[calc(100%-1rem)] focus-within:overflow-auto focus-within:rounded-lg focus-within:border focus-within:border-[rgb(var(--border))] focus-within:bg-[rgb(var(--background))] focus-within:p-1 focus-within:shadow-md"
+          aria-label={t('listLabel', { count: pins.length })}
+        >
           {pins.map((pin, index) => (
             <li key={`${pin.contactId}:${index}`}>
-              <button type="button" onClick={() => onOpenContact(pin.contactId)}>{`${pin.name}, ${pin.place}`}</button>
+              <button
+                type="button"
+                onClick={() => onOpenContact(pin.contactId)}
+                className="w-full rounded-md px-2 py-1 text-left text-sm text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500"
+              >{`${pin.name}, ${pin.place}`}</button>
             </li>
           ))}
         </ul>

@@ -166,12 +166,16 @@ export function createContactsMap(
       event.stopPropagation()
       const source = map.getSource<GeoJSONSource>('contacts')
       if (!source) return
-      const zoom = await source.getClusterExpansionZoom(id)
-      // Contacts at one place never separate; list them instead.
-      if (zoom <= MAX_ZOOM) map.easeTo({ center: at, zoom })
-      else {
-        const leaves = await source.getClusterLeaves(id, count, 0)
-        showPopup(at, leaves.map((leaf) => pins[leaf.properties!.pin as number]!).filter(Boolean))
+      try {
+        const zoom = await source.getClusterExpansionZoom(id)
+        // Contacts at one place never separate; list them instead.
+        if (zoom <= MAX_ZOOM) map.easeTo({ center: at, zoom })
+        else {
+          const leaves = await source.getClusterLeaves(id, count, 0)
+          showPopup(at, leaves.map((leaf) => pins[leaf.properties!.pin as number]!).filter(Boolean))
+        }
+      } catch {
+        // New pins replaced this cluster, or the map closed, while it was being read; the click has nothing left to do.
       }
     })
     return new Marker({ element: button }).setLngLat(at)
