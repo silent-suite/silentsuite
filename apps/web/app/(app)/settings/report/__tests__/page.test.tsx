@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import ReportProblemPage from '../page'
 import { NO_DESCRIPTION, formatDiagnostics } from '@/app/lib/problem-report'
@@ -182,6 +182,27 @@ describe('Report a problem page', () => {
     expect(formatDiagnostics(body.diagnostics)).toBe(shown)
     expect(body.diagnostics.error_codes).toEqual([])
     expect(body.contact_email).toBe('me@example.com')
+  })
+
+  it('puts the code a report link named first in the diagnostics it sends', async () => {
+    window.history.replaceState(null, '', '/settings/report?code=calendar_crashed')
+    state.sync.error = 'Sync failed'
+    renderWithIntl(<ReportProblemPage />)
+    expect(JSON.parse(await previewText()).error_codes).toEqual(['calendar_crashed', 'sync_failed'])
+    fillForm()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Thanks, your report was sent.')).toBeInTheDocument()
+    const [[, init]] = relayCalls()
+    expect(JSON.parse(init!.body as string).diagnostics.error_codes).toEqual(['calendar_crashed', 'sync_failed'])
+  })
+
+  it('ignores a code in the URL that is not a report link code', async () => {
+    for (const code of ['sync_failed', 'other', 'Private_Title', '__proto__', '']) {
+      window.history.replaceState(null, '', `/settings/report?code=${encodeURIComponent(code)}`)
+      const { unmount } = renderWithIntl(<ReportProblemPage />)
+      expect(JSON.parse(await previewText()).error_codes).toEqual([])
+      unmount()
+    }
   })
 
   it('shows unknown values while the tab is loading and freezes the snapshot once loading has settled', async () => {
@@ -475,5 +496,18 @@ describe('recent activity on the report form', () => {
     fireEvent.click(screen.getByLabelText('Feature request'))
     expect(box).not.toBeChecked()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('preselects the kind from the feedback card link', async () => {
+    window.history.replaceState(null, '', '/settings/report?kind=feature')
+    renderWithIntl(<ReportProblemPage />)
+    await waitFor(() => expect(screen.getByLabelText('Feature request')).toBeChecked())
+    expect(screen.getByLabelText('Include diagnostic info')).not.toBeChecked()
+
+    cleanup()
+    window.history.replaceState(null, '', '/settings/report?kind=problem')
+    renderWithIntl(<ReportProblemPage />)
+    expect(screen.getByLabelText('Problem')).toBeChecked()
+    expect(screen.getByLabelText('Include diagnostic info')).toBeChecked()
   })
 })

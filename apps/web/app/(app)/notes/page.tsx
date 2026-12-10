@@ -42,6 +42,7 @@ import { canWriteNotebook, newNoteNotebook, useNotebookStore, type Notebook } fr
 import { NoteNotCreatedError, type NoteNotCreatedReason } from '@/app/lib/note-not-created'
 import { foldForSearch, noteMatchesFoldedQuery } from '@/app/lib/note-search-fold'
 import { showErrorToast, showWarningToast } from '@/app/stores/use-toast-store'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { useSidebarStore } from '@/app/stores/use-sidebar-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
@@ -875,6 +876,10 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
           >
             {moveFailed ? t('moveFailed') : saveState === 'clean' ? '' : t(SAVE_STATE_KEY[saveState])}
           </span>
+          {/* A refused save (changed elsewhere, or its notebook is gone) has its own notice. */}
+          {saveState === 'failed' && !moveFailed && refusal === null && !notebookGone && (
+            <ReportFailureLink code="note_save_failed" newTab />
+          )}
           <span className="sr-only" aria-live="polite" aria-atomic="true" data-testid="note-save-announcement">
             {saveAnnouncement}
           </span>
