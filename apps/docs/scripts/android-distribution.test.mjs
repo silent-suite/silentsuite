@@ -249,11 +249,11 @@ test('hosted Android guide exposes direct logo buttons for every distribution st
   }
 
   assert.match(hostedAndroid, /href="https:\/\/play\.google\.com\/store\/apps\/details\?id=io\.silentsuite\.android"/)
-  assert.match(hostedAndroid, /href="obtainium:\/\/add\/https:\/\/github\.com\/silent-suite\/silentsuite"/)
+  assert.match(hostedAndroid, /href="obtainium:\/\/add\/https:\/\/github\.com\/silentsuite-io\/silentsuite"/)
   assert.match(hostedAndroid, /href="https:\/\/zapstore\.dev\/apps\/io\.silentsuite\.android"/)
-  assert.match(hostedAndroid, /href="https:\/\/github\.com\/silent-suite\/silentsuite\/releases\/latest"/)
-  assert.doesNotMatch(hostedAndroid, /class="android-channel-button"[^>]*href="https:\/\/github\.com\/silent-suite\/silentsuite\/releases\/latest"/)
-  assert.match(hostedAndroid, /class="android-channel-secondary-link"[^>]*href="https:\/\/github\.com\/silent-suite\/silentsuite\/releases\/latest"/)
+  assert.match(hostedAndroid, /href="https:\/\/github\.com\/silentsuite-io\/silentsuite\/releases\/latest"/)
+  assert.doesNotMatch(hostedAndroid, /class="android-channel-button"[^>]*href="https:\/\/github\.com\/silentsuite-io\/silentsuite\/releases\/latest"/)
+  assert.match(hostedAndroid, /class="android-channel-secondary-link"[^>]*href="https:\/\/github\.com\/silentsuite-io\/silentsuite\/releases\/latest"/)
   assert.match(hostedAndroid, /class="android-channel-button" href="https:\/\/f-droid.org\/packages\/io\.silentsuite\.android"/)
   assert.doesNotMatch(hostedAndroid, /class="android-channel-button is-pending"/)
 })

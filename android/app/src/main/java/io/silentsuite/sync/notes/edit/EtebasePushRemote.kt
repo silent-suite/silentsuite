@@ -89,6 +89,7 @@ internal class EtebasePushRemote(
         guard.check()
         val col = colMgr.fetch(notebookUid)
         requireFetchedNotebook(notebookUid, col.uid, { col.collectionType }, col::verify)
+        synchronized(cache) { cache.admitCollections(colMgr, listOf(col)) }
         return NotebookCheck.Found(readOnly = col.accessLevel == CollectionAccessLevel.ReadOnly, deleted = col.isDeleted)
     }
 

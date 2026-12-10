@@ -69,7 +69,7 @@ For the Docker Compose setup, follow the [self-hosting guide](../self-host/SELF-
 ## Quick Start (from source)
 
 ```bash
-git clone https://github.com/silent-suite/silentsuite.git
+git clone https://github.com/silentsuite-io/silentsuite.git
 cd silentsuite/server
 
 # Set up Python environment
@@ -210,11 +210,23 @@ Outbound CalDAV is off by default. It serves a copy of each explicitly shared
 calendar. Full-detail shares store readable event data on the server. Scheduling
 shares store occupied time ranges and the bookings that the recipient submitted.
 
+A scheduling share covers up to eight of the owner's calendars and puts bookings
+in one of them. Its published busy time stays valid until one of those calendars
+changes, so it keeps working with no owner app online. The server accepts or
+refuses each booking itself, counts it as busy at once in every scheduling share
+covering that calendar, and keeps a readable copy until an owner app has added
+it to the encrypted calendar and the booking has ended. Readable copies not yet
+added are capped at 64 per share. A change to a covered calendar by an app that
+does not republish makes the share show every slot as busy until one does.
+Rolling back the `0002` migration refuses while any booking is still waiting to
+be added; roll forward instead. An older server image without that rollback must
+not run against this schema.
+
 Before enabling it, apply the server migrations and configure a single HTTPS
 origin for the native API and CalDAV. Install the locked server requirements so
 the runtime has IANA timezone data for the owner's selected timezone. Use a
 fixed worker count. Each worker can hold eight DAV writes open, and the
-database admits up to 32 live intents across all workers. Set proxy timeouts to allow the ten-second write deadline and its
+database admits up to 32 live intents across all workers (full-detail writes). Set proxy timeouts to allow the ten-second write deadline and its
 response. Limit request body and header sizes at ingress.
 
 Disable access logging for these routes at every proxy. The bundled server image

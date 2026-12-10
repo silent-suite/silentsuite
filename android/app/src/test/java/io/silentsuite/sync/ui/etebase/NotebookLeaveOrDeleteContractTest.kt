@@ -454,6 +454,9 @@ class NotebookLeaveOrDeleteContractTest {
         assertFalse("nothing has started when a dialog is canceled", dialog.contains("onCancel"))
         assertEquals(1, dialog.split("isCancelable = false").size - 1)
         assertTrue(body(dialog, "Step.AGAIN -> {", "            ").contains("isCancelable = false"))
+        // Leaving or deleting a notebook signs no one out, so its question is not titled as a sign-out.
+        assertTrue(body(dialog, "Step.AGAIN -> {", "            ")
+            .contains(".setTitle(R.string.notes_discard_changes_title)\n"))
         // All of the answer, the names it was counted from included, is kept and read back.
         for (field in listOf("count", "sequence", "unreadable", "listed", "names")) {
             val arg = "ARG_" + field.uppercase()
@@ -507,7 +510,7 @@ class NotebookLeaveOrDeleteContractTest {
             "Text.Unlisted -> getString(if (delete) R.string.notes_notebook_acknowledge_delete\n" +
             "                        else R.string.notes_notebook_acknowledge_leave)"))
         assertTrue(dialog.contains("unlisted -> R.string.notes_continue_without_syncing\n"))
-        assertTrue(dialog.contains("!unlisted -> R.string.notes_discard_title\n"))
+        assertTrue(dialog.contains("!unlisted -> R.string.notes_discard_changes_title\n"))
         assertTrue(dialog.contains("unlisted -> R.string.notes_acknowledge_continue\n"))
 
         val messages = listOf("notes_notebook_unsynced_unlisted", "notes_notebook_acknowledge_delete",

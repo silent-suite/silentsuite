@@ -12,6 +12,7 @@ import {
   _setEnvelopeKeyForTests,
 } from '@/app/lib/data-cache'
 import { TEST_FINGERPRINT, queueGuard, resetRealOfflineQueue } from './offline-queue-store-test-utils'
+import { Etebase as Sdk } from './web744-sdk-fixture'
 
 // Only the session restore, fingerprint and live SyncEngine are replaced. Collection
 // discovery, default creation and item listing run through the real @silentsuite/core
@@ -125,6 +126,49 @@ function existingPlan(): ListPlan {
     [TASKS]: async () => page([collection('tasks-1')]),
     [CONTACTS]: async () => page([collection('contacts-1')]),
     [NOTES]: async () => page([]),
+  }
+}
+
+/**
+ * Real SDK task collections for one synthetic account: `honest`, and a copy of
+ * its UID whose main item verifies under another collection's key.
+ */
+async function pinnedTasks() {
+  await Sdk.ready
+  // The SDK's own Uint8Array: under jsdom, raw bytes and TextEncoder output come
+  // from another realm, which libsodium rejects.
+  const Bytes = Sdk.randomBytes(1).constructor as Uint8ArrayConstructor
+  const encode = TextEncoder.prototype.encode
+  vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (this: TextEncoder, text?: string) {
+    return Bytes.from(encode.call(this, text))
+  })
+  try {
+    const accountCrypto = new Sdk.AccountCryptoManager(new Bytes(32).fill(7))
+    const create = async () => {
+      const created = await Sdk.EncryptedCollection.create(accountCrypto, TASKS, { name: 'Tasks' }, new Bytes())
+      created.__markSaved()
+      return created
+    }
+    const x = await create()
+    const y = await create()
+    const yCrypto = y.getCryptoManager(accountCrypto)
+    const item = await Sdk.EncryptedCollectionItem.create(yCrypto, { name: 'Tasks' }, new Bytes())
+    item.uid = x.uid
+    item.setMeta(item.getCryptoManager(yCrypto), { name: 'Tasks' })
+    item.__markSaved()
+    const open = (json: object) => {
+      const encrypted = Sdk.EncryptedCollection.deserialize({ accessLevel: 1, stoken: 's', ...json })
+      return new Sdk.Collection(encrypted.getCryptoManager(accountCrypto), encrypted)
+    }
+    const pubkey = new Bytes(32).fill(3)
+    return {
+      honest: open(x.serialize()),
+      otherKey: open({ ...y.serialize(), item: item.serialize() }),
+      accountSurface: { _getCryptoManager: () => accountCrypto, getInvitationManager: () => ({ pubkey }) },
+      fingerprint: Sdk.getPrettyFingerprint(pubkey) as string,
+    }
+  } finally {
+    vi.mocked(TextEncoder.prototype.encode).mockRestore()
   }
 }
 
@@ -267,6 +311,62 @@ describe('useEtebaseStore collection discovery error state', () => {
     expect(create).not.toHaveBeenCalled()
   })
 
+  it('keeps a collection and its queued work when the collection fails its integrity check', async () => {
+    // The SDK rejects a listing that holds a collection failing its integrity check.
+    const integrityError = Object.assign(new Error('mac verification failed.'), { name: 'IntegrityError' })
+    fakeAccount({ ...existingPlan(), [TASKS]: async () => { throw integrityError } })
+    await enqueue({ type: 'update', collectionType: 'tasks', collectionUid: 'tasks-1', itemUid: 'task-1' }, queueGuard())
+    const tasks = collection('tasks-1')
+    const item = { uid: 'task-1', isDeleted: false }
+    useEtebaseStore.setState({
+      account: (await coreMock.restoreSession()) as any,
+      accountFingerprint: TEST_FINGERPRINT,
+      collections: { calendar: [], tasks: [tasks], contacts: [], notes: [], preferences: [] },
+      itemCache: new Map([['task-1', item]]),
+      itemTypeMap: new Map([['task-1', 'tasks']]),
+      itemCollectionMap: new Map([['task-1', 'tasks-1']]),
+    } as any)
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      await expect(useEtebaseStore.getState().reconcileCollections()).rejects.toBe(integrityError)
+    } finally {
+      errorSpy.mockRestore()
+    }
+
+    const state = useEtebaseStore.getState()
+    expect(state.collections.tasks).toEqual([tasks])
+    expect(state.itemCollectionMap.get('task-1')).toBe('tasks-1')
+    expect((await getAll(queueGuard())).map((entry) => entry.itemUid)).toEqual(['task-1'])
+  })
+
+  it('keeps a collection and its queued work, through the failed-discovery path, when its key no longer matches its pin', async () => {
+    const tasks = await pinnedTasks()
+    let served = tasks.honest
+    const { account } = fakeAccount({ ...existingPlan(), [TASKS]: async () => page([served]) })
+    Object.assign(account, tasks.accountSurface)
+    coreMock.getAccountFingerprint.mockReturnValue(tasks.fingerprint)
+    await useEtebaseStore.getState().initialize()
+    expect(visibleDomainState().tasks).toBe('loaded')
+    const tasksUid = tasks.honest.uid
+    await enqueue({ type: 'update', collectionType: 'tasks', collectionUid: tasksUid, itemUid: 'task-1' }, queueGuard(tasks.fingerprint))
+
+    served = tasks.otherKey
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await expect(useEtebaseStore.getState().reconcileCollections()).rejects.toMatchObject({ name: 'CollectionKeyPinError' })
+    } finally {
+      errorSpy.mockRestore()
+    }
+    expect(useEtebaseStore.getState().collections.tasks.map((entry: any) => entry.uid)).toEqual([tasksUid])
+
+    // A reload meets the same refusal: every domain failed, Retry available, local work kept.
+    useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
+    await useEtebaseStore.getState().initialize()
+    expect(visibleDomainState()).toEqual({ calendar: 'failed', tasks: 'failed', contacts: 'failed', notes: 'failed' })
+    expect((await getAll(queueGuard(tasks.fingerprint))).map((entry) => entry.itemUid)).toEqual(['task-1'])
+  })
+
   it('clears the failed domains, including Notes without a notebook, after a successful retry', async () => {
     let failTasks = true
     fakeAccount({
@@ -325,7 +425,7 @@ describe('useEtebaseStore collection discovery error state', () => {
     expect(useTaskStore.getState().tasks.map((task) => task.id)).toContain('cached-task')
     expect(screen.queryByText(/couldn't be loaded just now/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /retry sync/i })).toBeEnabled()
-    expect(screen.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=domain&domains=calendar,contacts,tasks,notes')
+    expect(screen.getByRole('link', { name: 'Report this problem' })).toHaveAttribute('href', '/settings/report?reason=domain&domains=calendar,contacts,tasks,notes')
     const owner = activityOwner()
     expect(owner).not.toBeNull()
     await waitFor(async () => {

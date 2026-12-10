@@ -2,12 +2,15 @@
 
 from unittest.mock import MagicMock
 
+import msgpack
 import pytest
 from playhouse.sqlite_ext import SqliteExtDatabase
 
+from silentsuite_bridge import birthdays, local_cache
 from silentsuite_bridge.local_cache import (
     _ensure_cache_tables,
     Collection,
+    CollectionIntegrityError,
     Etebase,
     SessionSuperseded,
     db,
@@ -122,6 +125,80 @@ def test_paginated_collection_list_adds_second_address_book_without_hiding_first
     assert all(not row.deleted for row in collections.values())
     assert models.User.get_by_id(user.id).stoken == "page-two"
     assert manager.list.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("verify", "deleted"),
+    [
+        (MagicMock(return_value=False), False),
+        (MagicMock(side_effect=RuntimeError("mac check failed")), False),
+        (MagicMock(return_value=False), True),
+    ],
+    ids=["returns-false", "raises", "labelled-deleted"],
+)
+def test_collection_failing_integrity_check_stops_list_and_keeps_local_state(tmp_path, verify, deleted):
+    database = _database(tmp_path / "collection-integrity.sqlite")
+    user = models.User.create(username="books@example.test", stoken="before")
+    existing = models.CollectionEntity.create(
+        local_user=user,
+        uid="contacts-a",
+        eb_col=b"existing-cache",
+    )
+    pending_item = models.ItemEntity.create(
+        collection=existing,
+        uid="pending-contact",
+        eb_item=b"pending-item",
+        dirty=True,
+    )
+    honest = _remote_collection("contacts-b", stoken="b-1")
+    failing = _remote_collection("contacts-a", stoken="a-2")
+    failing.verify = verify
+    failing.deleted = deleted
+    manager = MagicMock()
+    manager.list.return_value = MagicMock(
+        data=[honest, failing],
+        removed_memberships=[],
+        done=True,
+        stoken="after",
+    )
+    manager.cache_save.return_value = b"unverified-cache"
+    service = _service(database, user, manager)
+
+    with pytest.raises(CollectionIntegrityError):
+        service.sync_collection_list()
+
+    assert models.User.get_by_id(user.id).stoken == "before"
+    assert models.CollectionEntity.get_by_id(existing.id).eb_col == b"existing-cache"
+    assert not models.CollectionEntity.select().where(
+        models.CollectionEntity.uid == "contacts-b"
+    ).exists()
+    assert models.ItemEntity.get_by_id(pending_item.id).dirty is True
+
+
+def test_retained_collection_failing_integrity_check_is_not_uploaded_or_served(tmp_path):
+    database = _database(tmp_path / "retained-integrity.sqlite")
+    user = models.User.create(username="books@example.test", stoken="before")
+    retained = models.CollectionEntity.create(
+        local_user=user,
+        uid="contacts-a",
+        eb_col=b"retained-cache",
+        dirty=True,
+    )
+    failing = _remote_collection("contacts-a", stoken="a-1")
+    failing.verify.return_value = False
+    manager = MagicMock()
+    manager.cache_load.return_value = failing
+    service = _service(database, user, manager)
+
+    with pytest.raises(CollectionIntegrityError):
+        service.push_collection_list()
+    with pytest.raises(CollectionIntegrityError):
+        Collection(manager, retained)
+
+    manager.upload.assert_not_called()
+    persisted = models.CollectionEntity.get_by_id(retained.id)
+    assert persisted.dirty is True
+    assert persisted.eb_col == b"retained-cache"
 
 
 def test_remote_tombstone_preserves_pending_child_for_restoration(tmp_path):
@@ -389,3 +466,122 @@ def test_collection_item_iteration_does_not_leak_transaction_to_consumer(tmp_pat
 
     for _item in collection.list():
         assert database.in_transaction() is False
+
+
+def _envelope(wrapped_key, *, legacy=False):
+    """A collection envelope in the shape etebase 0.6.1's cache_save writes.
+
+    rmp-serde writes structs as arrays and the outer data field (a plain Vec<u8>) as an
+    array of integers; only the wrapped key and collection type are msgpack bin.
+    """
+    item = ["main-item", 2, None, ["revision-uid", b"meta", False, [["chunk", None]]], None]
+    fields = [item, 0, wrapped_key] + ([] if legacy else [b"collection-type"]) + ["stoken"]
+    data = msgpack.packb(fields, use_bin_type=True)
+    return msgpack.packb([1, list(data)], use_bin_type=True)
+
+
+def _list_page(collections, envelopes, *, stoken="after"):
+    manager = MagicMock()
+    manager.list.return_value = MagicMock(
+        data=collections, removed_memberships=[], done=True, stoken=stoken
+    )
+    manager.cache_save.side_effect = lambda col: envelopes[col.uid]
+    return manager
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "before-collection-type"])
+def test_wrapped_collection_key_is_read_from_the_envelope(legacy):
+    wrapped = bytes(range(200, 256)) + b"wrapped"
+
+    assert local_cache._wrapped_collection_key(_envelope(wrapped, legacy=legacy)) == wrapped
+    assert local_cache._wrapped_collection_key(memoryview(_envelope(wrapped))) == wrapped
+    for unreadable in (b"collection-cache", b"", msgpack.packb([1, b"x"])):
+        assert local_cache._wrapped_collection_key(unreadable) is None
+
+
+def test_page_with_one_wrapped_key_under_two_collections_is_refused(tmp_path):
+    database = _database(tmp_path / "shared-wrap-page.sqlite")
+    user = models.User.create(username="books@example.test", stoken="before")
+    manager = _list_page(
+        [_remote_collection("contacts-a", stoken="a-1"), _remote_collection("contacts-b", stoken="b-1")],
+        {"contacts-a": _envelope(b"wrap-a"), "contacts-b": _envelope(b"wrap-a")},
+    )
+    service = _service(database, user, manager)
+
+    with pytest.raises(CollectionIntegrityError):
+        service.sync_collection_list()
+
+    assert models.User.get_by_id(user.id).stoken == "before"
+    assert models.CollectionEntity.select().count() == 0
+
+
+def test_listed_collection_with_a_cached_collections_wrapped_key_is_refused(tmp_path):
+    database = _database(tmp_path / "shared-wrap-cache.sqlite")
+    user = models.User.create(username="books@example.test", stoken="before")
+    # A deleted row still counts: its key may be used again if it is shared again.
+    models.CollectionEntity.create(
+        local_user=user, uid="contacts-a", eb_col=_envelope(b"wrap-a"), deleted=True
+    )
+    target = models.CollectionEntity.create(
+        local_user=user, uid="contacts-b", eb_col=_envelope(b"wrap-b")
+    )
+    manager = _list_page(
+        [_remote_collection("contacts-b", stoken="b-2")],
+        {"contacts-b": _envelope(b"wrap-a")},
+    )
+    service = _service(database, user, manager)
+
+    with pytest.raises(CollectionIntegrityError):
+        service.sync_collection_list()
+
+    assert bytes(models.CollectionEntity.get_by_id(target.id).eb_col) == _envelope(b"wrap-b")
+    assert models.User.get_by_id(user.id).stoken == "before"
+
+
+def test_collection_wrapped_again_under_its_own_uid_is_accepted(tmp_path):
+    """A re-invite wraps the same key again: a new wrap for the same uid is not refused."""
+    database = _database(tmp_path / "rewrapped.sqlite")
+    user = models.User.create(username="books@example.test", stoken="before")
+    row = models.CollectionEntity.create(
+        local_user=user, uid="contacts-a", eb_col=_envelope(b"wrap-a-1")
+    )
+    models.CollectionEntity.create(local_user=user, uid="contacts-b", eb_col=_envelope(b"wrap-b"))
+    manager = _list_page(
+        [_remote_collection("contacts-a", stoken="a-2"), _remote_collection("contacts-b", stoken="b-2")],
+        {"contacts-a": _envelope(b"wrap-a-2"), "contacts-b": _envelope(b"wrap-b")},
+    )
+    service = _service(database, user, manager)
+
+    service.sync_collection_list()
+
+    assert bytes(models.CollectionEntity.get_by_id(row.id).eb_col) == _envelope(b"wrap-a-2")
+    assert models.User.get_by_id(user.id).stoken == "after"
+    assert manager.cache_save.call_count == 2
+
+
+def test_cached_collections_sharing_a_wrapped_key_are_not_uploaded(tmp_path):
+    database = _database(tmp_path / "shared-wrap-upload.sqlite")
+    user = models.User.create(username="books@example.test", stoken="before")
+    models.CollectionEntity.create(local_user=user, uid="contacts-a", eb_col=_envelope(b"wrap-a"))
+    dirty = models.CollectionEntity.create(
+        local_user=user, uid="contacts-b", eb_col=_envelope(b"wrap-a"), dirty=True
+    )
+    manager = MagicMock()
+    service = _service(database, user, manager)
+
+    with pytest.raises(CollectionIntegrityError):
+        service.sync_collection_list()
+
+    manager.upload.assert_not_called()
+    manager.list.assert_not_called()
+    assert models.CollectionEntity.get_by_id(dirty.id).dirty is True
+
+
+def test_birthdays_inventory_with_a_shared_wrapped_key_writes_nothing():
+    calendar = _remote_collection("calendar-a", stoken="c-1")
+    book = _remote_collection("contacts-a", stoken="a-1")
+    calendar.collection_type = birthdays.CALENDAR_TYPE
+    book.collection_type = birthdays.ADDRESS_BOOK_TYPE
+    manager = _list_page([calendar, book], {"calendar-a": _envelope(b"wrap"), "contacts-a": _envelope(b"wrap")})
+
+    assert birthdays._read_state(manager, "books@example.test") == (None, "unreadable-collection")

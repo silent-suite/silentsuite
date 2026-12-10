@@ -26,14 +26,15 @@ Notes are grouped into notebooks. Each notebook is its own encrypted collection,
 - The sidebar lists your notebooks. To create one, select the **+** button (**Add notebook**) next to the **Notebooks** heading. Select a notebook's name or color square to show or hide it. Its actions menu has **Rename**, **Set as default**, **Change color**, and **Delete notebook**. The default notebook is marked with a star.
 - When the sidebar is collapsed, the folder button next to **New note** opens it. On a phone, that button opens the notebooks sheet.
 - A notebook's name and color sync to your other devices. Which notebooks are hidden, and which one is the default, is kept in this browser only: until you log out if you chose "Keep me signed in on this device" or use a self-hosted server, and otherwise only in the current tab.
+- A note whose title and details this browser cannot decrypt is left out of the list, and the other notes still load, also when another device changes it later. The list does not say that a note was left out; an export does count it. A notebook that holds such a note cannot be deleted from the web app; see [Delete a Notebook](#delete-a-notebook).
 
 ### Delete a Notebook
 
-Deleting a notebook removes it and every note in it from your apps. The server keeps them, encrypted; see [What the Server Sees in Notes](./notes-server-sees.md#deleting). The confirmation says how many notes the notebook holds.
+Deleting a notebook removes it and every note in it from your apps. The server keeps them, encrypted; see [What the Server Sees in Notes](./notes-server-sees.md#deleting). The confirmation says how many notes this browser shows in it.
 
 - You cannot delete your last notebook. Create another one first.
 - Only an admin of a shared notebook can delete it. For other members, **Delete notebook** is turned off; they can leave the notebook instead, with **Leave collection** in **Settings → Sharing**. A self-hosted SilentSuite server enforces this only from v0.5.22-beta. An older server also accepts the delete from members who can write to the notebook, for example from an earlier version of the web app, so on such a server, share a notebook read-only with anyone who should not be able to delete it.
-- The web app does not delete a notebook while a note in it has changes that are not on the server yet, such as a note marked **Not saved**. It also refuses while this browser cannot confirm that it shows everything in the notebook, for example after a change on another device or for a note just moved there. In both cases a message says why, and nothing is deleted.
+- The web app does not delete a notebook while a note in it has changes that are not on the server yet, such as a note marked **Not saved**. It also refuses while this browser cannot confirm that it shows everything in the notebook, for example after a change on another device or for a note just moved there. Nor does it delete a notebook that holds a note this browser cannot read, because a delete cannot be undone and the web app cannot show you that note. In each case a message says why, and nothing is deleted.
 - Deleting a notebook needs a connection.
 
 ## Create a Note
@@ -50,7 +51,9 @@ New notes go to the notebook the list is narrowed to. With **All** selected, the
 
 Select a note in the list to open it. The list shows the most recently edited notes first, and each row shows when its note was last edited.
 
-The editor highlights Markdown as you type and continues lists and quotes when you press Enter. Tab and Shift+Tab indent and outdent the current line or the selected lines. The undo history survives switching to the preview and back. Press Ctrl+F (Cmd+F on macOS) to find or replace text inside the note.
+The editor highlights Markdown as you type and continues lists and quotes when you press Enter. Tab and Shift+Tab indent and outdent the current line or the selected lines. The undo history survives switching to the preview and back. It starts again when the editor takes in a newer version of the note's text saved somewhere else, so undo cannot bring back the text that version replaced. Press Ctrl+F (Cmd+F on macOS) to find or replace text inside the note.
+
+Ctrl+B and Ctrl+I (Cmd+B and Cmd+I on macOS) put `**` or `*` around the selected text to make it bold or italic. With nothing selected, they insert the pair and place the cursor between them. Press the same key again to take the markup off: from the selected text, from the bold or italic text the cursor is in, or from an empty pair at the cursor. Ctrl+K (Cmd+K on macOS) turns the selected text into a link, `[text](url)`, and selects `url` so you can type the address over it. Square brackets in the text, outside code and images, get a backslash so the link stays intact. If the selected text is a web address starting with `http://` or `https://`, or a `mailto:` link, it becomes the link's address instead, and the cursor goes between the brackets for the link text. With nothing selected, Ctrl+K inserts `[](url)` with the cursor between the brackets. Spaces at either end of the selection, list, task, quote and heading markers at the start of the line, and a heading's closing `#` marks stay outside the markup. In a table, the markup stays inside one cell, so the `|` between cells stays outside. These keys change nothing when the selected text spans more than one line or more than one table cell, on the row of dashes under a table's header or outside a row's outer `|`, on a heading with no text, a heading underline or a code fence line, or where a backslash would escape the markup and make it show as plain characters. Ctrl+Z (Cmd+Z on macOS) undoes. Ctrl+Shift+Z and Ctrl+Y both redo, also with Caps Lock on; on macOS, Cmd+Shift+Z redoes.
 
 Because Tab indents, moving keyboard focus out of the editor takes an extra step: press Escape and then Tab within two seconds, or press Ctrl+M (Shift+Alt+M on macOS) to make Tab move focus until you press it again.
 
@@ -62,7 +65,7 @@ Notes in a read-only notebook open read-only and have no **Delete** button. On t
 
 ## Move a Note
 
-In the web app, the notebook menu below the note's title shows which notebook the note is in. Choose another notebook there to move the note. The menu lists the notebooks you can write to that are not hidden, and it is turned off for a read-only note or when there is no other such notebook. The note keeps its text and its last-edited time. Moving needs a connection.
+In the web app, the notebook menu below the note's title shows which notebook the note is in. Choose another notebook there, then select **Move** to move the note. Choosing a notebook alone moves nothing, so you can go through the menu with the arrow keys first; Escape puts the menu back to the note's notebook. The menu lists the notebooks you can write to that are not hidden, and it is turned off for a read-only note or when there is no other such notebook. The note keeps its text and its last-edited time. Moving needs a connection.
 
 In the Android app, open the note, open the menu in the top bar, and choose **Move to notebook**. A move there works offline and is sent at the next sync. [Notes on Android](./apps/android.md#move-a-note) says what happens when something gets in the way, such as a change on another device.
 
@@ -72,7 +75,7 @@ A note cannot change notebooks on the server, so a move creates the note again i
 
 Changes save automatically 1.5 seconds after you stop typing, when you switch to another note or leave Notes, and when the browser tab is hidden, for example when you switch tabs. Each save is encrypted on your device before it is sent.
 
-A label next to the editor shows **Unsaved changes**, **Saving…**, **Saved**, or **Not saved**, and **Saved as a copy** on a note that **Save as a copy** just made. **Not saved** means the last save failed, for example while offline without local storage, or was refused because the note changed somewhere else (see [When a Note Changes in Two Places](#when-a-note-changes-in-two-places)).
+A label next to the editor shows **Unsaved changes**, **Saving…**, **Saved**, or **Not saved**, and **Saved as a copy** on a note that **Save as a copy** just made. **Not saved** means the last save failed, for example while offline without local storage, or was refused because the note changed somewhere else (see [When a Note Changes in Two Places](#when-a-note-changes-in-two-places)) or its notebook was deleted somewhere else (see [When a Notebook Is Deleted Somewhere Else](#when-a-notebook-is-deleted-somewhere-else)).
 
 ### Text That Was Not Saved
 
@@ -94,7 +97,7 @@ If the same note changes in two places, SilentSuite does not overwrite either ve
 
 In the web app, a save that conflicts is refused. The editor shows **Not saved**, keeps your text, and says why: the note changed somewhere else after you started editing, or this browser could not confirm that it did not. Two buttons let you decide what to do:
 
-- **Save as a copy** saves your text as a new note in the same notebook, with a title that ends in "(conflicted copy)", and opens it. The other version stays as it is.
+- **Save as a copy** saves your text as a new note in the same notebook, with a title that ends in "(conflicted copy)", and opens it. The other version stays as it is. If that notebook was deleted somewhere else, the copy goes to another notebook you choose (see [When a Notebook Is Deleted Somewhere Else](#when-a-notebook-is-deleted-somewhere-else)).
 - **Show newer version** shows the other version, read-only, and changes nothing in your text. The note's row in the list then shows that version too.
 
 If **Save as a copy** finds that an earlier version of the copy already reached the server, your newer text goes onto the copy and is kept the same way until it is saved there. If the copy was changed somewhere else before this browser could confirm that your latest text reached it, **Save as a copy** says so and keeps your text, and the next **Save as a copy** makes a new copy.
@@ -102,6 +105,18 @@ If **Save as a copy** finds that an earlier version of the copy already reached 
 An edit made offline that conflicts is not sent when you reconnect. It stays in this browser, and a banner says it was not saved to the server because the note changed somewhere else after your edit, with **Retry** and **Discard** buttons. The same banner lists text whose save was refused online.
 
 The Android app keeps both versions instead: the other version stays, and your text becomes a separate note whose title ends in "(conflicted copy)". See [Notes on Android](./apps/android.md#conflicts-and-unsynced-text).
+
+### When a Notebook Is Deleted Somewhere Else
+
+The server keeps a deleted notebook and would still accept notes saved into it, out of view. So before each save, the web app reads the note's notebook again. If another device deleted it, or this account can no longer read it (for example after you were removed from a shared notebook), the save is refused: the editor shows **Not saved**, keeps your text, and says the notebook is no longer available to this account.
+
+The notebook then leaves the list. The open web app also notices a notebook deleted somewhere else, or one this account can no longer read, at its next check for changes, about every 30 seconds, and removes it as **Sync now** does. Its notes leave the list with it, except a note with text that was not saved, which stays, read-only.
+
+For such a note, the editor has a **Notebook for the copy** menu instead of **Show newer version**. It lists the notebooks you can write to that are not hidden, and none is chosen for you, because the one you pick may be shared with other people. **Save as a copy** is turned off until you choose one, then saves your text there as a new note. It never saves into the deleted notebook. If no other notebook can take the text, add one or show a hidden one first. If an earlier **Save as a copy** of the same text may already have reached a notebook that the menu still offers, for example when its answer was lost, choosing a different notebook copies nothing: the message names the notebook where the earlier copy may be, and choosing that notebook saves your text onto that copy instead of making a second one. When that notebook is not in the menu, for example because you can no longer write to it or it is hidden, the notebook you choose gets a new copy, so the text may then be in both. After a reload, even with the note's own notebook available again, **Save as a copy** of that text copies nothing either: the message names the notebook where the earlier copy may be, and the menu appears, so the text goes there only when you choose that notebook again. If the menu no longer offers that notebook, or it is no longer in your list, **Save as a copy** makes a new copy as if there were no earlier one, so the text may then be in both.
+
+A move into a notebook deleted somewhere else, or no longer available to this account, is not made: the editor says it could not move the note, the note stays where it was, and that notebook leaves the list.
+
+**New note** in a notebook deleted somewhere else, or no longer available to this account, creates nothing: a message says so, and that notebook leaves the list.
 
 Other apps that use the same notes format may overwrite a newer version without warning, so avoid editing the same note in SilentSuite and in another app at the same time.
 
@@ -122,11 +137,13 @@ Some notes are shown as plain text, with a line saying so, instead of formatted:
 
 Open **Preview** again to try again. When a note is plain text only because formatting it took too long or would produce too many parts, or because web workers are not allowed, a **Format anyway** button under the line formats that note on the page; the browser tab may stop responding while it does. A note nested too deeply or with too many table cells stays plain text. If **Format anyway** cannot format a note, Preview remembers it (the last such note only) and shows it as plain text without trying again until the note is edited, the page is reloaded, or you sign out.
 
-The [Notes Markdown profile](https://github.com/silent-suite/silentsuite/blob/main/docs/contributing/notes-markdown.md) gives the exact rules.
+The [Notes Markdown profile](https://github.com/silentsuite-io/silentsuite/blob/main/docs/contributing/notes-markdown.md) gives the exact rules.
 
 ## Search
 
 The search box above the list matches note titles and text, within the notebook the list is narrowed to. It runs on your device over notes that are already decrypted, so nothing about your search or your notes is sent to the server. Hidden notebooks are not searched.
+
+Search ignores case and accents: "cafe" finds "Café", and "strasse" finds "Straße". It also matches "ø", "ł", "đ", "æ" and "œ" to "o", "l", "d", "ae" and "oe".
 
 ## Delete a Note
 
@@ -137,6 +154,36 @@ The search box above the list matches note titles and text, within the notebook 
 The deletion syncs to your other devices. If the note changed somewhere else after this browser loaded it, nothing is deleted and the note stays in the list; no message says why. The server keeps the note's earlier versions, encrypted; see [What the Server Sees in Notes](./notes-server-sees.md#deleting).
 
 In the Android app, open the note, open the menu in the top bar, and choose **Delete note**. See [Notes on Android](./apps/android.md#delete-a-note) for what happens to text that has not synced.
+
+## Linked Contacts
+
+In the web app, you can link a note to one or more contacts. The note then lists those contacts, and each contact's card lists its notes under **Linked notes** (see [Contacts](./contacts.md#linked-notes)).
+
+To link contacts:
+
+1. Open the note.
+2. Select **Link contacts**, below the row with **Preview** and **Delete**.
+3. Check the contacts to link. **Search contacts** narrows the list. The list shows contacts in address books that are not hidden, except those already linked to the note.
+4. Select the button that counts the contacts you checked, such as **Link 2 contacts**.
+
+Linked contacts appear next to **Link contacts**. Select one to open it in Contacts. To remove a link, select the **X** beside the contact. Linking and removing a link change neither the note nor the contact.
+
+- Links are private to your account. They are kept in a separate encrypted collection that the web app never shares, so people you share a notebook or address book with do not see them. You can also link notes and contacts that others shared with you, including read-only ones.
+- Links are in the web app only, while Notes is turned on in this browser. The Android app and the [SilentSuite Bridge](./apps/dav-bridge.md) do not show them.
+- Linking and removing a link need a connection. On the hosted service, they also need an active subscription. While either is missing, **Link contacts** is turned off and the **X** buttons are hidden.
+- A note does not show links to contacts in hidden address books.
+- If links cannot be loaded, the note shows **Could not load links.** with a **Reload links** button.
+- Exports leave links out: the Markdown files and the `.vcf` file do not mention them.
+
+What happens to a note's links:
+
+- **Moving the note in the web app:** the links move with it, right after the move. If the connection drops during the move, they stay with the original note, as they do after a move in the Android app. They also stay if the tab closes, you sign out, or you turn Notes off before this browser has moved them, for example while the connection is down.
+- **Moving the note in the Android app:** the links stay with the original note. Once it is gone, linked contacts show **Unavailable note** in its place, with an **X** to remove that link.
+- **Deleting the note:** its links stay. Linked contacts show **Unavailable note**, with an **X** to remove that link.
+- **Deleting a linked contact:** the note shows **Unavailable contact**, with an **X** to remove that link.
+- **Deleting a notebook or address book, or losing access to a shared one:** links to its notes or contacts are no longer shown.
+
+**Unavailable note** and **Unavailable contact** appear only once the web app has checked with the server that the item is gone from a notebook or address book you can still read.
 
 ## Offline
 
@@ -164,7 +211,19 @@ Each file starts with a YAML header (frontmatter) holding the note's `title` and
 - Names longer than 60 bytes (60 unaccented letters, or 20 Chinese or Japanese characters) are cut.
 - Names that would be the same get a number, such as `Ideas (2).md`.
 
-The export lists your notebooks and notes from the server again, so it needs a connection, and decrypts every note in your browser: no note title, text, or notebook name is sent anywhere. A note that cannot be decrypted is left out, and a message says how many were left out. Changes to notes that are still waiting to sync on that device are not included until they sync. The `.zip` itself is not encrypted, so anyone who gets the file can read your notes.
+The export lists your notebooks and notes from the server again, so it needs a connection, and decrypts every note in your browser: no note title, text, or notebook name is sent anywhere. A note that cannot be decrypted is left out, and a message says how many were left out. Changes to notes that are still waiting to sync on that device are not included until they sync. The `.zip` itself is not encrypted, so anyone who gets the file can read your notes. Links to contacts are not exported (see [Linked Contacts](#linked-contacts)).
+
+## Keyboard and Screen Readers
+
+In the web app:
+
+- The note list is one Tab stop. Up Arrow and Down Arrow move between notes, Home and End go to the first and last note, and Enter or Space opens the note that has focus. With NVDA, the arrow keys read the list in browse mode; to move between notes with them, switch to focus mode with NVDA+Space.
+- On a narrow screen, where the open note takes the place of the list, opening a note with the keyboard moves focus to its title. **Back** returns focus to that note in the list.
+- Tab indents in the editor. To leave it with the keyboard, see [Edit a Note](#edit-a-note); while the editor has focus, a line below it says how. With NVDA, press Escape twice before Tab, or use Ctrl+M: NVDA takes the first Escape.
+- To move a note, choose the notebook in the notebook menu, press Tab to reach **Move**, and press Enter. Focus then sits on the notebook menu of the moved note.
+- After you delete a note, focus goes to the next note in the list, or to the one before it when the deleted note was last. If you moved focus somewhere else while the delete ran, it stays there.
+- After Enter adds a notebook in the sidebar, or Escape closes the new notebook's name field, focus returns to the **Add notebook** button.
+- Screen readers announce **Not saved**, **Could not move note** and **Saved as a copy**, and **Saved** only when it follows **Not saved**. **Unsaved changes**, **Saving…** and any other **Saved** are shown but not announced, so typing is not interrupted. Going offline is announced once.
 
 ## Not Available Yet
 

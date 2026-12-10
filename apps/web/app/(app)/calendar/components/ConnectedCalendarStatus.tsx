@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { useLocale, useTranslations } from 'next-intl'
 import { useConnectedCalendars, resolveConnectedConflict, toggleConnectedVisibility, type Proposal } from '@/app/stores/connected-calendars'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
@@ -51,6 +52,7 @@ function PendingChange({ proposal, title, paused }: { proposal: Proposal; title:
         {reviewed && <button type="button" className="underline" disabled={busy} onClick={() => void resolve(true)}>{t('applyMine')}</button>}
       </div>}
       {error && <p role="alert">{t('resolveError')}</p>}
+      {error && <ReportFailureLink code="event_save_failed" />}
     </li>
   )
 }

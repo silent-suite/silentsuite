@@ -207,7 +207,7 @@ internal object BirthdayMaintenance {
                 return
             }
             withOwnedSession(context, row) { settings, _, etebase ->
-                val result = BirthdayReconciler.reconcile(etebase, settings.username(), gate)
+                val result = BirthdayReconciler.reconcile(etebase, settings.username(), keyPinCheck(context, row, etebase), gate)
                 Logger.log.info("Birthdays after the $trigger: ${result.status} ${result.reason ?: ""}")
                 if (result.written.isNotEmpty() && gate()) requestCalendarSyncAfterWrites(context, row, "after the $trigger")
             }
@@ -287,8 +287,8 @@ internal object BirthdayMaintenance {
                 return null
             }
             withOwnedSession(context, main) { settings, httpClient, etebase ->
-                val result = if (on) BirthdayReconciler.enable(etebase, settings.username(), gate)
-                    else BirthdayReconciler.disable(etebase, settings.username(), gate)
+                val result = if (on) BirthdayReconciler.enable(etebase, settings.username(), keyPinCheck(context, main, etebase), gate)
+                    else BirthdayReconciler.disable(etebase, settings.username(), keyPinCheck(context, main, etebase), gate)
                 Logger.log.info("Birthdays $action: ${result.status} ${result.reason ?: ""}")
                 if (result.written.isNotEmpty() && gate()) {
                     try {
@@ -325,7 +325,9 @@ internal object BirthdayMaintenance {
         if (!gate()) {
             State.UNKNOWN
         } else {
-            val on = withOwnedSession(context, main) { settings, _, etebase -> BirthdayReconciler.state(etebase, settings.username(), gate) }
+            val on = withOwnedSession(context, main) { settings, _, etebase ->
+                BirthdayReconciler.state(etebase, settings.username(), keyPinCheck(context, main, etebase), gate)
+            }
             when {
                 on == null || !gate() -> State.UNKNOWN
                 on == true -> State.ON
@@ -335,6 +337,13 @@ internal object BirthdayMaintenance {
     } catch (e: Exception) {
         Logger.log.info("Birthdays state check did not run (${e.javaClass.simpleName})")
         State.UNKNOWN
+    }
+
+    /** The account's collection key pin check ([EtebaseLocalCache.admitCollections]) for a run on [etebase]. */
+    private fun keyPinCheck(context: Context, row: Account, etebase: com.etebase.client.Account): (List<Collection>) -> Unit {
+        val cache = EtebaseLocalCache.getInstance(context, row.name)
+        val colMgr = etebase.collectionManager
+        return { collections -> synchronized(cache) { cache.admitCollections(colMgr, collections) } }
     }
 
     /** This account's settings, a background transport and its Etebase session from the stored session, for [block] only. */

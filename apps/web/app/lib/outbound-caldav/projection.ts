@@ -14,7 +14,10 @@ type Projection = { available: true; busy: BusyInterval[] } | { available: false
 
 const MAX_OBJECTS = 2_000
 const MAX_BYTES = 2 * 1024 * 1024
-const MAX_INTERVALS = 2_000
+const MAX_INTERVALS = 5_000
+// Raw intervals before merging, shared by up to MAX_SOURCES calendars over a 12-month window.
+const MAX_RAW_INTERVALS = 50_000
+const MAX_SOURCES = 8
 const MAX_WINDOW = 366 * DAY
 const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -355,38 +358,47 @@ function intervalIds(previous: Options['previous'], intervals: NumericInterval[]
   })
 }
 
-export function projectBusy(source: readonly { uid: string; ics: string }[], options: Options): Projection {
+/** `sources` holds one item list per calendar. Series are grouped by calendar and iCal UID,
+ * so the same event copied into two calendars stays two series. All caps are shared. */
+export function projectBusy(sources: readonly (readonly { uid: string; ics: string }[])[], options: Options): Projection {
   try {
     const start = utcSecond(options.start)
     const end = utcSecond(options.end)
     requireValid(end > start && end - start <= MAX_WINDOW)
-    requireValid(Array.isArray(source) && source.length <= MAX_OBJECTS)
+    requireValid(Array.isArray(sources) && sources.length > 0 && sources.length <= MAX_SOURCES)
     const budget = new WorkBudget()
     const zones = new CalendarZones(options.zone, budget, end)
     const groups = new Map<string, Event[]>()
-    const nativeUids = new Set<string>()
     let bytes = 0
+    let objects = 0
     let eventsCount = 0
-    for (const item of source) {
-      requireValid(typeof item.uid === 'string' && item.uid.length > 0 && item.uid.length <= 1024 && !nativeUids.has(item.uid))
-      nativeUids.add(item.uid)
-      bytes += calendarBytes(item.ics)
-      requireValid(bytes <= MAX_BYTES)
-      const calendar = readCalendar(item.ics, true)
-      const { uid, events } = eventParts(calendar, zones)
-      eventsCount += events.length
-      requireValid(eventsCount <= MAX_OBJECTS)
-      const group = groups.get(uid)
-      if (group) group.push(...events)
-      else groups.set(uid, events)
-    }
+    sources.forEach((source, calendarIndex) => {
+      requireValid(Array.isArray(source))
+      objects += source.length
+      requireValid(objects <= MAX_OBJECTS)
+      const nativeUids = new Set<string>()
+      for (const item of source) {
+        requireValid(typeof item.uid === 'string' && item.uid.length > 0 && item.uid.length <= 1024 && !nativeUids.has(item.uid))
+        nativeUids.add(item.uid)
+        bytes += calendarBytes(item.ics)
+        requireValid(bytes <= MAX_BYTES)
+        const calendar = readCalendar(item.ics, true)
+        const { uid, events } = eventParts(calendar, zones)
+        eventsCount += events.length
+        requireValid(eventsCount <= MAX_OBJECTS)
+        const key = `${calendarIndex}\0${uid}`
+        const group = groups.get(key)
+        if (group) group.push(...events)
+        else groups.set(key, events)
+      }
+    })
 
     const intervals: NumericInterval[] = []
     function add(time: Moment, length: Length) {
       const a = Math.max(start, time.at)
       const b = Math.min(end, endAt(time, length))
       if (a < b) {
-        requireValid(intervals.length < 20_000)
+        requireValid(intervals.length < MAX_RAW_INTERVALS)
         intervals.push({ start: a, end: b })
       }
     }

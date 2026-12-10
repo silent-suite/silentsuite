@@ -989,6 +989,8 @@ describe('SubscriptionPage S2b confirmation ownership and store refresh', () => 
     await confirmCancellation()
     const dialog = screen.getByRole('dialog', { name: /cancel your subscription/i })
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Cancellation could not be completed.')
+    // Billing's own explanation is something to act on, not a failure to report.
+    expect(within(dialog).queryByRole('link', { name: 'Report this problem' })).not.toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: /^cancel subscription$/i })).toBeEnabled()
     fireEvent.click(within(dialog).getByRole('button', { name: /keep subscription/i }))
     fireEvent.click(screen.getByRole('button', { name: /^cancel subscription$/i }))
@@ -1006,6 +1008,8 @@ describe('SubscriptionPage S2b confirmation ownership and store refresh', () => 
     render(<SubscriptionPage />)
     await confirmCancellation()
     expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent('An unexpected error occurred. Check your connection and try again.')
+    expect(within(screen.getByRole('dialog')).getByRole('link', { name: 'Report this problem' }))
+      .toHaveAttribute('href', '/settings/report?code=subscription_failed')
   })
 
   it('clears cancellation errors before retry and keeps the existing success refresh', async () => {

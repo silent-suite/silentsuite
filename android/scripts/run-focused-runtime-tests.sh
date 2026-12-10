@@ -39,7 +39,7 @@ tests = sorted(
     for class_name, methods in ledger["classes"].items()
     for method in methods
 )
-if len(tests) != 351 or len(set(tests)) != 351:
+if len(tests) != 355 or len(set(tests)) != 355:
     raise SystemExit(f"bad canonical runtime ledger size: {len(tests)}")
 
 mixed = [tuple(pair) for pair in ledger["shards"]["29:mixed"]]
@@ -62,7 +62,7 @@ api29_partition = [mixed, requested, api29_account_dashboard] + [owned(api29_gro
 api29_pairs = [pair for part in api29_partition for pair in part]
 if ledger["shards"]["29:remaining"] != "canonical-minus-mixed":
     raise SystemExit("unsupported API 29 coverage contract")
-if [len(part) for part in api29_partition] != [1, 1, 39, 20, 92, 198]:
+if [len(part) for part in api29_partition] != [1, 1, 39, 20, 93, 201]:
     raise SystemExit(f"bad API 29 partition sizes: {[len(part) for part in api29_partition]}")
 if len(api29_pairs) != len(set(api29_pairs)) or set(api29_pairs) != set(tests):
     raise SystemExit("API 29 execution shards are not a disjoint cover of the canonical runtime ledger")
@@ -85,12 +85,12 @@ expected = {
     "29:mixed": 1,
     "29:requested": 1,
     "29:account-dashboard": 39,
-    "35:all": 351,
+    "35:all": 355,
     "36:account-dashboard": 34,
     "36:first-run-setup": 20,
     "36:launcher-recovery": 7,
-    "36:sibling-routes": 92,
-    "36:status-routes": 198,
+    "36:sibling-routes": 93,
+    "36:status-routes": 201,
 }[mode]
 if len(selected) != expected:
     raise SystemExit(f"bad selector count for {mode}: {len(selected)}")

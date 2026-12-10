@@ -571,6 +571,24 @@ function refreshRetryDelayMs(value: string | null): number {
   return Math.min(2_000, Math.max(250, delay))
 }
 
+// How long one session refresh or subscription read may take, body read
+// included, in hosted restore, subscription reads and the billing-unavailable
+// retry. A network that accepts a request and never answers would otherwise
+// keep the caller, and the startup spinner, waiting forever. The abort makes
+// fetch, or the body read, reject as a dropped connection does, and the caller
+// handles it as one, except that restore skips its sign-out cleanup after a
+// timeout; a server answer within the limit is unchanged.
+const BILLING_REQUEST_TIMEOUT_MS = 5_000
+
+/** Aborts `signal` after BILLING_REQUEST_TIMEOUT_MS unless `end()` runs first. `end()` is idempotent. */
+function billingRequestDeadline(): { signal: AbortSignal; end: () => void } {
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Billing did not answer in time', 'TimeoutError'))
+  }, BILLING_REQUEST_TIMEOUT_MS)
+  return { signal: controller.signal, end: () => clearTimeout(timer) }
+}
+
 const PAID_SIGNUP_RECOVERY_KEY = 'silentsuite-paid-signup-recovery'
 const RECOVERY_SECRET_BYTES = 32
 
@@ -1648,8 +1666,9 @@ async function readSubscription(
     return 'not-published'
   }
 
+  const deadline = billingRequestDeadline()
   try {
-    const res = await fetch(`${BILLING_API_URL}/subscription`, { credentials: 'include' })
+    const res = await fetch(`${BILLING_API_URL}/subscription`, { credentials: 'include', signal: deadline.signal })
     if (!owned()) return discarded()
     if (res.ok) {
       const data = await res.json()
@@ -1677,6 +1696,8 @@ async function readSubscription(
     } else {
       set({ accountNotice: null, ...failExpiryClaim(get().trialExpiryRefreshClaim, originalUser?.id, epoch, sequence) })
     }
+  } finally {
+    deadline.end()
   }
   return 'not-published'
 }
@@ -2880,11 +2901,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const loginAtStart = loginAttempt
     set({ isLoading: true, error: null })
     let confirmedRefreshRetrySequence = false
+    // Each request below, and the body read that follows it, has its own deadline.
+    let deadline = billingRequestDeadline()
     try {
       let res = await fetch(`${BILLING_API_URL}/auth/refresh`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        signal: deadline.signal,
       })
 
       // Three total requests; only this exact transient problem retries.
@@ -2896,6 +2920,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           if (confirmedRefreshRetrySequence) throw error
           return null
         })
+        deadline.end()
         if (!current()) return
         if (!isRecord(problem)
           || problem.type !== 'https://api.silentsuite.io/errors/refresh-unconfirmed'
@@ -2917,12 +2942,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         if (!current()) return
 
         try {
+          deadline = billingRequestDeadline()
           // Do not capture or replay a Cookie header. The browser attaches
           // whichever cookies it currently owns when each request starts.
           res = await fetch(`${BILLING_API_URL}/auth/refresh`, {
             method: 'POST',
             credentials: 'include',
             headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            signal: deadline.signal,
           })
         } catch {
           if (!current()) return
@@ -2933,8 +2960,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       if (!current()) return
       if (!res.ok) confirmedRefreshRetrySequence = false
+      // The deadline covers the answer only: once it is read, a later error is not a timeout.
+      const data = res.ok ? await res.json() : null
+      deadline.end()
       if (res.ok) {
-        const data = await res.json()
         if (!current()) return
         confirmedRefreshRetrySequence = false
         const rememberDevice = data.rememberDevice === true
@@ -3016,6 +3045,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         set({ user: null, isAuthenticated: false, isLoading: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
       }
     } catch (err) {
+      // Read before any await below: the deadline fired while the request or its body read was pending.
+      const timedOut = deadline.signal.aborted
       if (confirmedRefreshRetrySequence) {
         if (!current()) return
         set({ isLoading: false, error: AUTH_REFRESH_RETRY_MESSAGE })
@@ -3074,11 +3105,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           set({ error: AUTH_REFRESH_RETRY_MESSAGE })
           return
         }
+        // A request that ran out of time shows only a slow network, so it skips
+        // this cleanup: this tab is signed out and keeps its stored session and
+        // queued offline edits, as after a 5xx answer. A dropped connection clears.
         // Subscribers of that publication may establish another account; cleanup
         // invalidates the epoch before its own checks, so recheck first.
-        if (hasEtebaseSession && signedOut()) await clearSignedOut()
+        if (hasEtebaseSession && !timedOut && signedOut()) await clearSignedOut()
       }
     } finally {
+      deadline.end()
       if (!generation() && originalUser === null && get().user === null && getAccountEpoch() === owner.epoch && loginAttempt === loginAtStart && !get().pendingSignup) {
         set({ isLoading: false })
       }
@@ -3138,10 +3173,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const signedOut = (epoch = owner.epoch) => generation() && get().user === null && getAccountEpoch() === epoch
     const clearSignedOut = () => clearLocalAuthMaterial('invalid-hosted-auth', signedOut)
 
+    // Each request below, and the body read that follows it, has its own deadline.
+    let deadline = billingRequestDeadline()
     try {
       // Sequential: the refresh is validated before the subscription is read, and state is
       // applied only if BOTH succeed.
-      const refreshRes = await fetch(`${BILLING_API_URL}/auth/refresh`, { method: 'POST', credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      const refreshRes = await fetch(`${BILLING_API_URL}/auth/refresh`, { method: 'POST', credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' }, signal: deadline.signal })
       if (!current()) return false
       if (refreshRes.status === 401 || refreshRes.status === 403 || (refreshRes.status >= 400 && refreshRes.status < 500 && refreshRes.status !== 429)) {
         syncAdminCookie(false)
@@ -3154,6 +3191,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
       if (!refreshRes.ok) return false
       const refreshData = await refreshRes.json()
+      deadline.end()
       if (!current()) return false
       const rememberDevice = refreshData.rememberDevice === true
       let retryUnmarked = false
@@ -3179,7 +3217,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         if (!current() || !latest() || get().user?.id !== refreshData.id) return
         set({ ...failExpiryClaim(get().trialExpiryRefreshClaim, refreshData.id, owner.epoch, sequence) })
       }
-      const subRes = await fetch(`${BILLING_API_URL}/subscription`, { credentials: 'include' }).catch(err => {
+      deadline = billingRequestDeadline()
+      const subRes = await fetch(`${BILLING_API_URL}/subscription`, { credentials: 'include', signal: deadline.signal }).catch(err => {
         failOwnedExpiryClaim()
         throw err
       })
@@ -3220,6 +3259,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch (err) {
       logger.warn('[auth-store] retryBillingConnection failed:', err)
       return false
+    } finally {
+      deadline.end()
     }
   },
 

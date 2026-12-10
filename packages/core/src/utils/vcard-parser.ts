@@ -42,6 +42,7 @@ export interface VCard {
   email?: VCardEmail[];
   adr?: VCardAddress[];
   org?: string;
+  departments?: string[];
   title?: string;
   /** CATEGORIES (RFC 2426/6350) — comma-separated user labels */
   categories?: string[];
@@ -95,6 +96,8 @@ function escapeText(text: string): string {
 function unescapeText(text: string): string {
   return text.replace(/\\([nN,;\\])/g, (_, ch: string) => /n/i.test(ch) ? '\n' : ch);
 }
+
+export { escapeText as escapeVCardText, unescapeText as unescapeVCardText };
 
 /** Split raw list values before decoding so encoded commas remain text. */
 function splitCommaValues(value: string): string[] {
@@ -397,7 +400,7 @@ function splitParams(paramStr: string): string[] {
   return parts;
 }
 
-function parseProperty(line: string): ParsedProperty {
+export function parseProperty(line: string): ParsedProperty {
   const colonIdx = findPropertyColon(line);
   const left = line.slice(0, colonIdx);
   const value = line.slice(colonIdx + 1);
@@ -425,11 +428,39 @@ function parseProperty(line: string): ParsedProperty {
   return { name, group, params, value };
 }
 
+/** Edit just the value or selected parameter of an unfolded property. Other
+ * parameters, Apple groups and opaque sibling properties keep their spelling. */
+export function editVCardProperty(line: string, change: { value?: string; parameter?: [string, string] }, textValue: boolean): string {
+  const prop = parseProperty(line);
+  const [name, ...parts] = splitParams(line.slice(0, findPropertyColon(line)));
+  const params = parts.filter(part => {
+    const key = part.includes('=') ? part.slice(0, part.indexOf('=')).toUpperCase() : 'TYPE';
+    if (change.value !== undefined && (key === 'ENCODING' || key === 'CHARSET')) return false;
+    return key !== change.parameter?.[0];
+  });
+  if (change.parameter) {
+    const [key, value] = change.parameter;
+    if (!/^[A-Z0-9-]+$/.test(key)) throw new Error('Invalid vCard parameter');
+    // RFC 6868 parameter escaping also keeps user-entered labels on one line.
+    const escaped = value.replace(/\^/g, '^^').replace(/"/g, "^'").replace(/\r\n|\r|\n/g, '^n').replace(/[\x00-\x1f\x7f]/g, '');
+    if (escaped) params.push(`${key}=${/^[a-z0-9-]+$/i.test(escaped) ? escaped : `"${escaped}"`}`);
+  }
+  let value = prop.value;
+  if (change.value !== undefined) value = textValue ? escapeText(change.value) : change.value.replace(/[\r\n]/g, '');
+  return `${[name, ...params].join(';')}:${value}`;
+}
+
+export function readVCardPropertyValue(line: string, textValue: boolean): string {
+  const prop = parseProperty(line);
+  return textValue || prop.params.ENCODING ? propertyText(prop, prop.value, false) : prop.value;
+}
+
 /** Type segments are comma-joined. Exporters mark custom (non-standard) types
  *  with a single leading `X-`; strip exactly one per segment and keep the
  *  remainder's original spelling. Standard segments stay lowercased. */
 function stripCustomTypePrefix(segment: string): string {
   if (!/^x-/i.test(segment)) return segment.toLowerCase();
+  if (segment.toLowerCase() === 'x-callback') return 'callback';
   const remainder = segment.slice(2);
   return remainder === '' ? segment.toLowerCase() : remainder;
 }
@@ -678,9 +709,20 @@ export function parseVCard(vcardStr: string, options: { strictTextEncoding?: boo
         });
         break;
       }
-      case 'ORG':
-        vcard.org = text();
+      case 'ORG': {
+        const parts = splitStructuredValue(prop.value);
+        // Decode each component once: an ORG may contain a whole department hierarchy.
+        let units = parts;
+        try {
+          units = parts.map(value => decodeText(value, prop.params));
+        } catch (error) {
+          if (strict) throw error;
+        }
+        vcard.org = units[0] ?? '';
+        if (units.length > 1) vcard.departments = units.slice(1);
+        else delete vcard.departments;
         break;
+      }
       case 'TITLE':
         vcard.title = text();
         break;
@@ -830,7 +872,8 @@ export function generateVCard(vcard: VCard): string {
 
   if (vcard.tel) {
     for (const tel of vcard.tel) {
-      typedProperty('TEL', tel.type, escapeText(tel.value));
+      if (tel.type.toLowerCase() === 'callback') lines.push(foldLine(`TEL;TYPE=X-CALLBACK:${escapeText(tel.value)}`));
+      else typedProperty('TEL', tel.type, escapeText(tel.value));
     }
   }
 
@@ -855,7 +898,9 @@ export function generateVCard(vcard: VCard): string {
     }
   }
 
-  if (vcard.org) lines.push(foldLine(`ORG:${escapeText(vcard.org)}`));
+  if (vcard.org || vcard.departments?.length) {
+    lines.push(foldLine(`ORG:${[vcard.org ?? '', ...(vcard.departments ?? [])].map(escapeText).join(';')}`));
+  }
   if (vcard.title) lines.push(foldLine(`TITLE:${escapeText(vcard.title)}`));
   if (vcard.categories && vcard.categories.length > 0) {
     lines.push(foldLine(`CATEGORIES:${vcard.categories.map(escapeText).join(',')}`));

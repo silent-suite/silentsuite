@@ -1,4 +1,5 @@
 import * as Etebase from 'etebase';
+import { admitCollections } from './collection-key-pins.js';
 import type { CollectionType } from './constants.js';
 import type { SyncStatus, SyncChangeEvent, SyncEngineOptions, ChangeType } from './types.js';
 
@@ -48,6 +49,18 @@ export interface SyncPageConsumer {
   domainSnapshotApplied?(type: CollectionType): void;
   /** Report a failed read that still owns the tracked collection. */
   collectionReadFailed?(type: CollectionType, uid: string): void;
+  /**
+   * Report a tracked collection that the poll's fresh read found deleted, or could not
+   * find (a 404: no longer shared with this account). The server keeps a deleted
+   * collection as a tombstone and still accepts item writes into it, so removing it from
+   * view is left to the caller; the poll goes on as before.
+   */
+  collectionDeleted?(type: CollectionType, uid: string): void;
+  /**
+   * Report a tracked collection that the poll's fresh read found live, on every poll, so a
+   * caller can drop what an earlier read reported, such as a one-off 404.
+   */
+  collectionLive?(type: CollectionType, uid: string): void;
   /**
    * `error` is the first failure of that stage in the poll. It is passed only so the consumer can
    * classify it into a fixed code; it may hold server text and must not be kept.
@@ -431,6 +444,13 @@ export class SyncEngine {
     staged?: (PreparedSyncPage & { acknowledge(): void })[],
   ): Promise<PollResult> {
     const begin = () => this.consumer?.begin(tracked.collectionType, tracked.collectionUid);
+    const reportRead = (gone: boolean) => {
+      if (!current()) return;
+      try {
+        if (gone) this.consumer?.collectionDeleted?.(tracked.collectionType, tracked.collectionUid);
+        else this.consumer?.collectionLive?.(tracked.collectionType, tracked.collectionUid);
+      } catch { /* Reporting must not interrupt sync. */ }
+    };
     let apply = begin();
     const collectionManager = account.getCollectionManager();
 
@@ -442,9 +462,15 @@ export class SyncEngine {
       observe('download', false, err);
       // Leave membership reconciliation to the caller. Report the incomplete poll
       // while allowing sibling collections to keep applying their deltas.
-      if (err instanceof Etebase.NotFoundError || (err instanceof Error && err.name === 'NotFoundError')) return false;
+      if (err instanceof Etebase.NotFoundError || (err instanceof Error && err.name === 'NotFoundError')) {
+        reportRead(true);
+        return false;
+      }
       throw err;
     }
+    // A collection whose key fails its pin is never reported live and its items stay as they were.
+    await admitCollections(account, [collection]);
+    reportRead(collection.isDeleted);
 
     const itemManager = collectionManager.getItemManager(collection);
 

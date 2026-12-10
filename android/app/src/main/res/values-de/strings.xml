@@ -599,10 +599,7 @@
     <string name="web_settings_disable_verbose_logging">Ausführliche Protokollierung ausschalten?</string>
     <string name="web_settings_disable_widgets">Die Kalender dieses Kontos in den Android-Startbildschirm-Widgets ausblenden?</string>
     <string name="web_home_dashboard">Android-Synchronisierungsübersicht</string>
-    <string name="web_home_enable">Web-Startansicht verwenden</string>
     <string name="web_home_keep_android">Android-Startansicht beibehalten</string>
-    <string name="web_home_setup_title">Wähle deine Startansicht</string>
-    <string name="web_home_setup_message">In der experimentellen Web-Startansicht öffnest du Kalender, Aufgaben, Kontakte und Einstellungen direkt in SilentSuite. Dafür meldest du dich separat an. Du kannst jederzeit zur Android-Synchronisierungsübersicht zurückkehren.</string>
     <string name="web_home_setup_modes_title">Wähle, was mit Android synchronisiert wird</string>
     <string name="web_home_setup_modes_message">Du kannst jeden Datentyp in der App anzeigen, mit Android synchronisieren oder beides. Für neue Kalendererinnerungen und Daten in Widgets muss der Kalender mit Android synchronisiert werden.</string>
     <string name="web_home_mode_both">In dieser App anzeigen und mit Android synchronisieren</string>
@@ -704,6 +701,7 @@
     <string name="notes_editor_leave_why_removal">Eine Abmeldung oder Entfernung dieses Kontos wird geprüft.</string>
     <string name="notes_editor_leave_why_deleted">Diese Notiz wurde auf diesem Gerät gelöscht.</string>
     <string name="notes_editor_leave_why_moved">Diese Notiz wurde auf diesem Gerät in ein anderes Notizbuch verschoben.</string>
+    <string name="notes_editor_leave_why_discarded">Der nicht synchronisierte Text dieser Notiz wurde auf diesem Gerät verworfen.</string>
     <string name="notes_editor_leave_anyway">Trotzdem verlassen</string>
     <string name="notes_new_note_unavailable">In diesem Notizbuch kann gerade keine neue Notiz erstellt werden.</string>
     <string name="notes_edited">Bearbeitet: %1$s</string>
@@ -781,6 +779,7 @@
     <string name="notes_delete_unsure">Von diesem Gerät gelöscht, aber das Löschen bleibt möglicherweise nicht erhalten, wenn das Gerät den Strom verliert. Wenn die Notiz wieder erscheint, lösche sie erneut.</string>
     <string name="notes_editor_deleted">Diese Notiz wurde gelöscht, daher wurde dieser Text nicht gespeichert. Kopiere ihn, um ihn zu behalten.</string>
     <string name="notes_editor_moved">Diese Notiz wurde in ein anderes Notizbuch verschoben, daher wurde dieser Text nicht gespeichert. Kopiere ihn, um ihn zu behalten.</string>
+    <string name="notes_editor_discarded">Der nicht synchronisierte Text dieser Notiz wurde verworfen, daher wurde dieser Text nicht gespeichert. Kopiere ihn, um ihn zu behalten.</string>
     <string name="notes_deletes_not_done_dismiss">Ausblenden</string>
     <string name="notes_move_note">In Notizbuch verschieben</string>
     <string name="notes_move_title">In Notizbuch verschieben</string>
@@ -830,6 +829,7 @@
     <string name="notes_stores_others_unknown">Einige Notizdateien auf diesem Gerät haben ein Format, das diese Version nicht lesen kann, und können daher hier nicht angezeigt werden. Sie enthalten möglicherweise nicht synchronisierte Änderungen.</string>
     <string name="notes_stores_none">Gerade nichts anzuzeigen.</string>
     <string name="notes_discard_store_uncounted">Die nicht synchronisierten Notizänderungen von %1$s konnten nicht gezählt werden. Sie werden alle von diesem Gerät gelöscht. Das kann nicht rückgängig gemacht werden.</string>
+    <string name="notes_discard_changes_title">Nicht synchronisierte Änderungen verwerfen?</string>
     <string name="notes_discard">Verwerfen</string>
     <string name="notes_store_acknowledge_text">Die Notizdateien von %1$s können gerade nicht gelesen werden. Wenn du fortfährst, wird nichts gelöscht. Nicht synchronisierter Notiztext kann auf diesem Gerät verbleiben und wird eventuell nicht mehr synchronisiert.</string>
     <string name="notes_discard_done">Nicht synchronisierte Notizänderungen von diesem Gerät gelöscht.</string>

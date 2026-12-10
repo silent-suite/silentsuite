@@ -111,7 +111,7 @@ const jobContracts: Record<string, Record<string, { steps: string; permissions: 
 }
 
 const workflowContracts: Record<string, string> = {
-  'deploy-server.yml': '8c8b1fbf34b763ed707cbae73fa25cd44ae704ede94cd7d8d40e5d1e1dcbae35',
+  'deploy-server.yml': '36cb33779b77c4276ec60e10f7e51c72749e28536512db7b7d4e4c4d9d21cc70',
   'deploy-docs-standalone.yml': 'f26f9bc78ecfe56d61086bebc1aa6d945bed216645f6f443f6de3d825469e9cd',
 }
 
@@ -250,11 +250,11 @@ function sshHostVerificationViolations(parsed: ParsedWorkflow): string[] {
 }
 
 // Complete parsed-object binding and separately readable effective controls for standalone Web.
-const standaloneWebWorkflowDigest = 'cd201baba4a5dd16f3723a387d7808b0a216ac0656afe8ddd5ffd8da393c3a30'
-const standaloneWebAuthorizationDigest = 'b7eb5ce5bef0fba7ece1736fee05cbf1b4cfd86b27d3a88ef6320c130774a069'
+const standaloneWebWorkflowDigest = 'c1d87d00b822d41b69d98648dcf7f622438a870fdde2f3e9c1dd1c578d38bab2'
+const standaloneWebAuthorizationDigest = '294ea34c5db737785094d1f48191e26bfdd44ff406a68d67b652d4951dfbbe9b'
 const standaloneWebPredicates = {
-  "build": "needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silent-suite/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha",
-  "deploy": "needs['build-and-push'].result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silent-suite/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha"
+  "build": "needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silentsuite-io/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha",
+  "deploy": "needs['build-and-push'].result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silentsuite-io/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha"
 }
 const standaloneWebControls = {
   "name": "Deploy Web standalone (production, no annual Stage A)",
@@ -274,7 +274,7 @@ const standaloneWebControls = {
     "cancel-in-progress": false
   },
   "env": {
-    "IMAGE_NAME": "ghcr.io/silent-suite/silentsuite-web"
+    "IMAGE_NAME": "ghcr.io/silentsuite-io/silentsuite-web"
   },
   "jobs": {
     "admission": {
@@ -294,7 +294,7 @@ const standaloneWebControls = {
       ]
     },
     "build-and-push": {
-      "if": "needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silent-suite/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha",
+      "if": "needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silentsuite-io/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha",
       "needs": "admission",
       "runs-on": "ubuntu-latest",
       "timeout-minutes": 35,
@@ -448,7 +448,7 @@ const standaloneWebControls = {
       ]
     },
     "deploy": {
-      "if": "needs['build-and-push'].result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silent-suite/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha",
+      "if": "needs['build-and-push'].result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silentsuite-io/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha",
       "needs": "build-and-push",
       "runs-on": "ubuntu-latest",
       "timeout-minutes": 20,
@@ -940,7 +940,7 @@ function standaloneAdmissionRun(): string {
 
 // Execute the real parsed SSH scalar against owned synthetic transports only.
 const webCutoverIdentities = {
-  imageName: 'ghcr.io/silent-suite/silentsuite-web',
+  imageName: 'ghcr.io/silentsuite-io/silentsuite-web',
   candidateSha: 'a'.repeat(40), previousSha: 'b'.repeat(40), wrongSha: 'c'.repeat(40),
   manifestDigest: 'sha256:' + 'd'.repeat(64),
   candidateConfigId: 'sha256:' + 'e'.repeat(64), previousConfigId: 'sha256:' + 'f'.repeat(64),
@@ -1194,8 +1194,8 @@ try {
 }
 
 const standaloneWebArmedEnvironment: Record<string, string> = {
-  GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REPOSITORY: 'silent-suite/silentsuite',
-  GITHUB_WORKFLOW_REF: 'silent-suite/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main',
+  GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REPOSITORY: 'silentsuite-io/silentsuite',
+  GITHUB_WORKFLOW_REF: 'silentsuite-io/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main',
   GITHUB_WORKFLOW_SHA: admittedSha, GITHUB_REF: 'refs/heads/main', GITHUB_SHA: admittedSha,
   EXPECTED_SHA: admittedSha, WEB_STANDALONE_DEPLOY_APPROVED_SHA: admittedSha,
 }
@@ -1235,7 +1235,7 @@ const standaloneWebAdmissionCases: [string, Record<string, string | undefined>][
   ['event', { GITHUB_EVENT_NAME: 'push' }],
   ['ref', { GITHUB_REF: 'refs/heads/attacker' }],
   ['repository', { GITHUB_REPOSITORY: 'silent-suite/other' }],
-  ['workflow path', { GITHUB_WORKFLOW_REF: 'silent-suite/silentsuite/.github/workflows/deploy-web.yml@refs/heads/main' }],
+  ['workflow path', { GITHUB_WORKFLOW_REF: 'silentsuite-io/silentsuite/.github/workflows/deploy-web.yml@refs/heads/main' }],
   ['workflow source', { GITHUB_WORKFLOW_SHA: otherSha }],
   ['dispatch head', { GITHUB_SHA: otherSha }],
   ['unset expected', { EXPECTED_SHA: undefined }],

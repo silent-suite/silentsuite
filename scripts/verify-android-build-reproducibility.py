@@ -229,7 +229,7 @@ def compiled_web_home_values(lines: Iterable[str]) -> list[bool]:
     return values
 
 
-def check_web_home_disabled(package: Path, dexdump: Path) -> str | None:
+def check_web_home_enabled(package: Path, dexdump: Path) -> str | None:
     directory = "base/dex/" if package.suffix == ".aab" else ""
     dex_entry = re.compile(re.escape(directory) + r"classes[0-9]*\.dex")
     try:
@@ -252,11 +252,11 @@ def check_web_home_disabled(package: Path, dexdump: Path) -> str | None:
                     values.extend(compiled_web_home_values(dump.stdout))
                     if dump.wait() != 0:
                         raise ValueError("dexdump failed")
-            if values != [False]:
-                raise ValueError("expected exactly one compiled web home flag with value false")
+            if values != [True]:
+                raise ValueError("expected exactly one compiled web home flag with value true")
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         return f"{package}: {exc}"
-    print(f"{package}: compiled web home flag is false")
+    print(f"{package}: compiled web home flag is true")
     return None
 
 
@@ -267,8 +267,9 @@ def main() -> int:
     parser.add_argument("--web-bundle", type=Path, help="Generated webapp directory used to verify package entries")
     parser.add_argument("--aab", type=Path, help="Release AAB to compare with both APKs and the independent web bundle")
     parser.add_argument("--check-web-assets", type=Path, nargs="+", help="Check web assets only in these APKs and AABs")
-    parser.add_argument("--check-web-home-disabled", type=Path, metavar="DEXDUMP",
-                        help="Use this SDK dexdump to require the compiled flag off in release packages")
+    parser.add_argument("--check-web-home-enabled", type=Path, metavar="DEXDUMP",
+                        help="Use this SDK dexdump to require the compiled flag on in release packages "
+                             "(web home ships; users opt in under Settings > Experimental)")
     parser.add_argument("--report", type=Path, help="Write a JSON verdict here")
     parser.add_argument(
         "--max-reported",
@@ -285,12 +286,12 @@ def main() -> int:
         parser.error("APK comparison requires --reference and --candidate, with --aab and --web-bundle together")
 
     web_differences = []
-    if arguments.check_web_home_disabled:
+    if arguments.check_web_home_enabled:
         if not arguments.aab and not arguments.check_web_assets:
-            parser.error("--check-web-home-disabled requires an APK/AAB packaging check")
+            parser.error("--check-web-home-enabled requires an APK/AAB packaging check")
         packages = arguments.check_web_assets or [arguments.reference, arguments.candidate, arguments.aab]
         for package in packages:
-            difference = check_web_home_disabled(package, arguments.check_web_home_disabled)
+            difference = check_web_home_enabled(package, arguments.check_web_home_enabled)
             if difference:
                 web_differences.append(difference)
     if arguments.web_bundle:

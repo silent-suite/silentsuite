@@ -6,6 +6,8 @@ import {
   MAX_NOTE_COPY_REVISIONS,
   deleteHeldNoteRecord,
   hasOutstandingNoteCustody,
+  isNotebookKnownDeleted,
+  isOwnNoteCopyItem,
   loadNoteCopyItem,
   noteEditorMatches,
   openHeldNoteRecords,
@@ -21,6 +23,7 @@ import {
   writeHeldNoteRecord,
   type HeldNoteRecordRef,
   type LiveNoteRead,
+  type NoteSaveRefusal,
   type ReopenedHeldNote,
   type SealedEditingBase,
   type SealedNoteCopy,
@@ -54,8 +57,11 @@ export interface NoteSaveCapture {
   obligation?: object
   /** Called with the exact saved etag of this save's own accepted write. */
   onSaved?: (etag: string) => void
-  /** Called when the server refused the save, with 'changed' when the note proved to have moved on. */
-  onRefused?: (reason?: 'changed') => void
+  /**
+   * Called when the server refused the save, with 'changed' when the note proved to have moved on
+   * and 'notebook-deleted' when its notebook was deleted elsewhere.
+   */
+  onRefused?: (reason?: NoteSaveRefusal) => void
 }
 
 /** A mounted note editor's registration (#744 §2): read-only views of its own lineage state. */
@@ -71,12 +77,18 @@ export interface MountedNoteEditor {
 
 /**
  * Why a note save was refused (#1113 D1): the note proved to have changed since
- * the text's base, or this browser could not prove that it did not.
+ * the text's base, or this browser could not prove that it did not, or a fresh read
+ * found the note's notebook deleted elsewhere.
  */
-export type NoteRefusal = 'changed' | 'unproved'
+export type NoteRefusal = 'changed' | 'unproved' | 'notebook-deleted'
+
+/** Whether a held text's last save was refused (it then waits for an edit or a copy), not failed. */
+export function isNoteRefusal(failed: HeldNoteDraft['failed']): failed is NoteRefusal {
+  return failed === 'changed' || failed === 'unproved' || failed === 'notebook-deleted'
+}
 
 /** Why a Save as a copy did not make a copy. */
-export type NoteCopyFailure = 'offline' | 'unconfirmed' | 'deleted' | 'changed' | 'read-only' | 'no-notebook'
+export type NoteCopyFailure = 'offline' | 'unconfirmed' | 'deleted' | 'changed' | 'read-only' | 'no-notebook' | 'notebook-deleted' | 'elsewhere'
 
 /**
  * Text of a note whose last save failed, with the base it was typed on (#1113 D1).
@@ -135,6 +147,8 @@ interface NoteCopyAttempt {
    * null for one sent before a reload (the record keeps only its revision).
    */
   sent: { revision: string; text: NoteText | null }[]
+  /** Whether an upload of it may have reached the server; true for one reopened after a reload. */
+  dispatched?: boolean
 }
 
 // In memory only. Each entry keeps the account epoch it was made under, so a
@@ -203,6 +217,16 @@ function noteWriteAccepted(id: string, committed: string | null, older: (string 
   superseded.splice(0, Math.max(0, superseded.length - MAX_SUPERSEDED_REVISIONS))
   ownNoteWrites.set(id, { superseded, committed, accountEpoch: getAccountEpoch() })
   return new Set(superseded)
+}
+
+/**
+ * Offline replay wrote the note at `committed` (null for its delete) over `older`, and records
+ * it as a live save or delete does. Not a replayed edit of a note this page does not list (its
+ * list not loaded yet): a row read before the edit would then leave the note out of the list.
+ */
+export function noteReplayAccepted(id: string, committed: string | null, older: (string | null | undefined)[]): void {
+  if (committed !== null && !useNoteStore.getState().notes.some((n) => n.id === id)) return
+  noteWriteAccepted(id, committed, older)
 }
 
 /**
@@ -297,7 +321,9 @@ async function writeHeldRecordNow(id: string, accountEpoch: number): Promise<Hel
     const collectionUid = known?.collectionUid ?? useNoteStore.getState().notes.find((n) => n.id === id)?.notebookId
     if (!collectionUid) return 'page-only'
     // Text the server has not confirmed without refusing it (a save that failed, or text
-    // carried to a copy) is held as not confirmed, so it is saved again once it reopens.
+    // carried to a copy) is held as not confirmed, so it is saved again once it reopens. So is
+    // text refused because its notebook was deleted: it did not change elsewhere, and once it
+    // reopens in a notebook that is no longer listed, the editor says so and offers a copy.
     const reason = held.failed === 'changed' || held.failed === 'unproved' ? 'base-changed' : 'retry-exhausted'
     const ref = await writeHeldNoteRecord(id, collectionUid, held.draft, held.base, getNoteCopyAttempt(id)?.stored, known?.ref, reason)
     if (!isCurrentAccountEpoch(accountEpoch)) return 'page-only'
@@ -486,6 +512,11 @@ function getNoteCopyAttempt(id: string): NoteCopyAttempt | undefined {
   return entry.attempt
 }
 
+/** The notebook an earlier Save as a copy of this note's text was made for, if one is kept. */
+export function getNoteCopyNotebook(id: string): string | undefined {
+  return getNoteCopyAttempt(id)?.collectionUid
+}
+
 /**
  * A fresh, read-only look at the note's server copy (#1113 D1). The version read
  * becomes the note's list row and cached SDK item together, as a sync of that one
@@ -528,14 +559,106 @@ async function runNoteCopy(
   accountEpoch: number,
   get: () => NoteState & NoteActions,
   set: (partial: (state: NoteState & NoteActions) => Partial<NoteState>) => void,
+  chosenNotebookId?: string,
 ): Promise<NoteCopyResult> {
   const notesAccess = captureAndroidNotesAccess('notes')
   const failed = (reason: NoteCopyFailure): NoteCopyResult => ({ kind: 'failed', reason })
   try {
     let attempt = getNoteCopyAttempt(id)
-    const notebookId = attempt?.collectionUid ?? get().notes.find((n) => n.id === id)?.notebookId
-    const notebook = useNotebookStore.getState().lists.find((list) => list.id === notebookId)
-    if (!notebookId || !notebook) return failed('no-notebook')
+    const { lists } = useNotebookStore.getState()
+    const listed = (uid: string | undefined) => (uid ? lists.find((list) => list.id === uid) : undefined)
+    // A notebook deleted elsewhere takes no copy, nor does one this account no longer lists once
+    // Notes has loaded: the server would accept the copy there, out of view.
+    const gone = (uid: string) => isNotebookKnownDeleted(uid)
+      || (!listed(uid) && useEtebaseStore.getState().domainLoadState.notes === 'loaded')
+    const ownId = get().notes.find((n) => n.id === id)?.notebookId
+    const ownGone = !ownId || gone(ownId)
+    // The copy goes into the note's own notebook. When that is gone, it goes only into a
+    // notebook the user chose for it, which may be shared with other people. A notebook the
+    // user chose is kept even when their own one reads as live again meanwhile.
+    const target = () => (chosenNotebookId ? (!gone(chosenNotebookId) ? chosenNotebookId : undefined) : !ownGone ? ownId : undefined)
+    // A notebook the editor offers for the copy: another shown, writable one.
+    const offered = (uid: string) => {
+      const notebook = listed(uid)
+      return Boolean(notebook && uid !== ownId && notebook.visible && canWriteNotebook(notebook))
+    }
+    if (attempt?.item && gone(attempt.collectionUid)) {
+      // Prepared for that notebook in this page: any copy of it that landed is out of view.
+      noteCopyAttempts.delete(id)
+      attempt = undefined
+    }
+    if (attempt && !attempt.item && attempt.stored) {
+      // Reopened after a reload from a record kept with the note's own notebook. A copy put in
+      // another notebook before the reload is found by the listed notebook that opens it, so it
+      // is sent again rather than made twice.
+      const stored = attempt.stored
+      const held = (uid: string) => useEtebaseStore.getState().collections.notes.some((notebook) => notebook.uid === uid)
+      const candidates = [
+        ...lists.filter((list) => list.id === attempt!.collectionUid),
+        ...lists.filter((list) => list.id !== attempt!.collectionUid),
+      ]
+      let found: string | undefined
+      // Whether every listed notebook was tried: one found deleted or unreadable since it was
+      // listed (perhaps a one-off 404), or one not held in this page, may still hold the copy.
+      let triedAll = true
+      for (const list of candidates) {
+        if (gone(list.id) || !held(list.id)) {
+          triedAll = false
+          continue
+        }
+        if (!await loadNoteCopyItem(list.id, stored)) continue
+        found = list.id
+        break
+      }
+      if (!isCurrentAccountEpoch(accountEpoch)) return { kind: 'stale' }
+      if (found) {
+        if (found !== attempt.collectionUid) {
+          attempt = { ...attempt, collectionUid: found }
+          noteCopyAttempts.set(id, { attempt, accountEpoch })
+        }
+      } else if (gone(attempt.collectionUid)
+        || (triedAll && useEtebaseStore.getState().domainLoadState.notes === 'loaded' && isOwnNoteCopyItem(attempt.collectionUid, stored))) {
+        // The notebook it was made for is gone, or, with Notes loaded, every notebook this
+        // account lists was tried and none opens this intact copy (it went to a notebook no
+        // longer listed, or no longer decrypts): any copy of it that landed is taken as out of
+        // view. One in a notebook marked deleted after a one-off 404 may still show up there.
+        if (getNoteCopyAttempt(id) === attempt) noteCopyAttempts.delete(id)
+        attempt = undefined
+      }
+      // Otherwise (before Notes has loaded, while a listed notebook could not be tried, or for a
+      // record that does not load as its own item) the load below fails, and the stored copy is
+      // never replaced by a new UID.
+    }
+    if (attempt && chosenNotebookId && attempt.collectionUid !== chosenNotebookId && listed(attempt.collectionUid)) {
+      if ((attempt.item && !attempt.dispatched) || !offered(attempt.collectionUid)) {
+        // Nothing of it left this page, or the notebook it may be in can no longer be picked to
+        // take the text: the notebook picked now takes the copy.
+        if (getNoteCopyAttempt(id) === attempt) noteCopyAttempts.delete(id)
+        attempt = undefined
+      } else {
+        // It may already be on the server there: it is neither sent to another notebook nor made
+        // twice, and the user is told where it may be.
+        return failed('elsewhere')
+      }
+    }
+    if (attempt && !chosenNotebookId && attempt.collectionUid !== ownId && listed(attempt.collectionUid)) {
+      if (!offered(attempt.collectionUid)) {
+        // An earlier copy of this text may be in another notebook that can no longer be picked
+        // to take the text: the copy goes where it would without one.
+        if (getNoteCopyAttempt(id) === attempt) noteCopyAttempts.delete(id)
+        attempt = undefined
+      } else {
+        // An earlier copy of this text went to another notebook the user picked then (found
+        // again after a reload), which may be shared with other people: newer text goes there
+        // only when the user picks it again.
+        return failed('elsewhere')
+      }
+    }
+    const notebookId = attempt ? attempt.collectionUid : target()
+    const notebook = listed(notebookId)
+    // Its own notebook is gone and no other one was chosen: the user picks one.
+    if (!notebookId) return failed(ownGone ? 'notebook-deleted' : 'no-notebook')
+    if (!notebook) return failed('no-notebook')
     if (!useAuthStore.getState().canWrite() || !canWriteNotebook(notebook)) return failed('read-only')
     // Nothing is built or sent while the browser knows it is offline.
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return failed('offline')
@@ -556,6 +679,7 @@ async function runNoteCopy(
         content: loaded.content,
         createdAt: loaded.mtime !== null ? new Date(loaded.mtime) : attempt.createdAt,
         sent: [...earlier, { revision: loaded.item.etag, text: { title: loaded.title, content: loaded.content } }],
+        dispatched: true,
       }
       noteCopyAttempts.set(id, { attempt, accountEpoch })
     }
@@ -572,7 +696,7 @@ async function runNoteCopy(
         : await prepareNoteCopyItem(notebookId, content, meta)
       if (!isCurrentAccountEpoch(accountEpoch)) return { kind: 'stale' }
       if (!item) return failed('no-notebook')
-      attempt = { item, collectionUid: notebookId, title, content, createdAt, sent: attempt?.sent ?? [] }
+      attempt = { item, collectionUid: notebookId, title, content, createdAt, sent: attempt?.sent ?? [], dispatched: attempt?.dispatched }
     }
     // Recorded before anything is sent: a lost response or a retry re-sends this same item.
     if (!attempt.sent.some((sent) => sent.revision === attempt!.item.etag)) {
@@ -590,7 +714,14 @@ async function runNoteCopy(
     if (!isCurrentAccountEpoch(accountEpoch)) return { kind: 'stale' }
     if (where === 'stored' ? !attempt.stored : hadRecord) return failed('unconfirmed')
     if (!notesAccess()) return { kind: 'stale' }
+    // Counts as sent from here on, unless the upload reports that nothing it sent landed:
+    // nothing left this page, or the server refused the copy.
+    const wasDispatched = attempt.dispatched
+    attempt.dispatched = true
     const upload = await uploadNoteCopyItem(attempt.collectionUid, attempt.item, { title: attempt.title, content: attempt.content })
+    if ((upload.kind === 'unconfirmed' && upload.unsent) || upload.kind === 'no-notebook' || upload.kind === 'refused' || upload.kind === 'notebook-deleted') {
+      attempt.dispatched = wasDispatched
+    }
     if (!isCurrentAccountEpoch(accountEpoch)) return { kind: 'stale' }
     if (upload.kind === 'deleted') {
       if (getNoteCopyAttempt(id) === attempt) noteCopyAttempts.delete(id)
@@ -651,6 +782,11 @@ async function runNoteCopy(
     // Unknown, as anything after a send can be: the attempt stays for a retry.
     return failed('unconfirmed')
   }
+}
+
+/** Whether an editor that closed still has a save of this note running. */
+export function isNoteSaveClosing(id: string): boolean {
+  return closingNoteSaves.has(id)
 }
 
 /** An editor closed with a save still to finish; the note opens read-only until it does. */
@@ -1038,10 +1174,12 @@ interface NoteActions {
   moveNote: (id: string, notebookId: string) => Promise<string | null>
   /**
    * Saves a note's text as a new note in the same notebook, titled
-   * "<title> (conflicted copy)" (#1113 D1). The text is held from the call on;
-   * a second call while one runs gets the same result.
+   * "<title> (conflicted copy)" (#1113 D1). When that notebook is gone, the copy goes
+   * into `notebookId`, a notebook the user chose; without one it fails with
+   * 'notebook-deleted'. The text is held from the call on; a second call while one
+   * runs gets the same result.
    */
-  saveNoteCopy: (id: string, held: HeldNoteDraft) => Promise<NoteCopyResult>
+  saveNoteCopy: (id: string, held: HeldNoteDraft, notebookId?: string) => Promise<NoteCopyResult>
   canWriteNote: (note: Note) => boolean
   /**
    * Replaces the list with a sync's rows. Returns, for the display cache, the listed rows
@@ -1355,14 +1493,14 @@ export const useNoteStore = create<NoteState & NoteActions>()(
       }
     },
 
-    saveNoteCopy: (id, held) => runAndroidDomainWrite<NoteCopyResult>('notes', { kind: 'stale' }, () => {
+    saveNoteCopy: (id, held, notebookId) => runAndroidDomainWrite<NoteCopyResult>('notes', { kind: 'stale' }, () => {
       const running = getNoteCopyInFlight(id)
       if (running) return running
       const accountEpoch = getAccountEpoch()
       // Held before the first await: an editor closing now leaves its text here.
       const record: HeldNoteDraft = { ...held, copy: 'running' }
       holdNoteDraft(id, record)
-      const settled: Promise<NoteCopyResult> = runNoteCopy(id, record, accountEpoch, get, set).then((result) => {
+      const settled: Promise<NoteCopyResult> = runNoteCopy(id, record, accountEpoch, get, set, notebookId).then((result) => {
         if (result.kind === 'copied') releaseHeldNoteDraft(id, record)
         else if (result.kind === 'failed') replaceHeldNoteDraft(id, record, { ...record, copy: result.reason })
         if (noteCopiesInFlight.get(id)?.running === settled) noteCopiesInFlight.delete(id)

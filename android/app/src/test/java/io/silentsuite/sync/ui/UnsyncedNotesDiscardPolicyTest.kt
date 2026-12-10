@@ -232,6 +232,8 @@ class UnsyncedNotesDiscardPolicyTest {
         assertTrue("the step comes from the answer the dialog shows",
             dialog.contains("when (UnsyncedNotesDiscardPolicy.step(shown)) {"))
         assertTrue(branch(Step.DISCARD).contains(".setPositiveButton(R.string.notes_discard) { _, _ -> confirm() }"))
+        // A discard of one store signs no one out, so its question is not titled as a sign-out.
+        assertTrue(branch(Step.DISCARD).contains(".setTitle(R.string.notes_discard_changes_title)\n"))
         assertTrue(branch(Step.ACKNOWLEDGE).contains(
             ".setPositiveButton(R.string.notes_acknowledge_continue) { _, _ -> confirm() }"))
         assertEquals("one confirming button per step", 2, Regex("\\.setPositiveButton\\(").findAll(dialog).count())

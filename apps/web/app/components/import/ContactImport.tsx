@@ -1,5 +1,6 @@
 'use client'
 
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { parseVCard, splitVCardFile } from '@silentsuite/core/utils/vcard-parser'
@@ -140,6 +141,12 @@ const PLATFORM_INSTRUCTIONS = [
 export default function ContactImport({ onImportComplete, heading }: ContactImportProps) {
   const [contacts, setContacts] = useState<VCard[]>([])
   const [error, setError] = useState<string | null>(null)
+  // The message of a save that failed: only that message, not a file or choice problem, offers a report.
+  const [failedSave, setFailedSave] = useState<string | null>(null)
+  const failSave = useCallback((message: string) => {
+    setError(message)
+    setFailedSave(message)
+  }, [])
   const [isImporting, setIsImporting] = useState(false)
   const [importedCount, setImportedCount] = useState<number | null>(null)
   const [openAccordion, setOpenAccordion] = useState<string | null>(null)
@@ -256,7 +263,7 @@ export default function ContactImport({ onImportComplete, heading }: ContactImpo
       const onServer = await serverImportSourceKeys('contacts')
       if (!onServer) {
         report.finish('not_saved')
-        setError(RECONCILE_FAILED_MESSAGE)
+        failSave(RECONCILE_FAILED_MESSAGE)
         setIsImporting(false)
         return
       }
@@ -296,6 +303,7 @@ export default function ContactImport({ onImportComplete, heading }: ContactImpo
           country: a.country,
         })),
         organization: contact.org ?? '',
+        departments: contact.departments,
         title: contact.title ?? '',
         notes: contact.note ?? '',
         birthday: contact.bday ?? null,
@@ -331,20 +339,20 @@ export default function ContactImport({ onImportComplete, heading }: ContactImpo
         report.finish(importOutcome(err.saved, err.unsaved.length, err.uncertain))
         const unsaved = new Set(err.unsaved)
         setContacts(toImport.filter((_, position) => unsaved.has(position)))
-        setError(fromFile && err.outcomes ? fileIncompleteMessage(err.outcomes) : incompleteImportMessage(err.saved, err.unsaved.length, err.uncertain))
+        failSave(fromFile && err.outcomes ? fileIncompleteMessage(err.outcomes) : incompleteImportMessage(err.saved, err.unsaved.length, err.uncertain))
       } else if (fromFile && isAlreadyRunning(err)) {
         setError('An import into this contact list is already running. Wait for it to finish, then try again.')
       } else if (fromFile && isReconcileFailed(err)) {
         report.finish('not_saved')
-        setError(RECONCILE_FAILED_MESSAGE)
+        failSave(RECONCILE_FAILED_MESSAGE)
       } else {
         console.error('[contact-import] Import failed', getSafeErrorDetails(err))
-        setError('An error occurred while importing contacts. Please try again.')
+        failSave('An error occurred while importing contacts. Please try again.')
       }
     } finally {
       setIsImporting(false)
     }
-  }, [contacts, importContacts, onImportComplete, selectedListId])
+  }, [contacts, importContacts, onImportComplete, selectedListId, failSave])
 
   const handleCreateList = useCallback(async (name: string, color: string) => {
     const uid = await createCollection('contacts', name, color)
@@ -429,7 +437,10 @@ export default function ContactImport({ onImportComplete, heading }: ContactImpo
       )}
 
       {error && (
-        <p className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{error}</p>
+        <div>
+          <p className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{error}</p>
+          {error === failedSave && <ReportFailureLink code="import_failed" newTab />}
+        </div>
       )}
 
       {contacts.length > 0 && (

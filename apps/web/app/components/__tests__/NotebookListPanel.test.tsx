@@ -123,7 +123,7 @@ describe('NotebookListPanel', () => {
       renderWithIntl(<NotebookListPanel />)
       fireEvent.click(screen.getByLabelText('Open Personal actions'))
       fireEvent.click(screen.getByRole('menuitem', { name: 'Delete notebook' }))
-      expect(screen.getByText('"Personal" is empty and will be deleted. This cannot be undone. The server keeps the notebook, encrypted.')).toBeInTheDocument()
+      expect(screen.getByText('"Personal" shows no notes and will be deleted. This cannot be undone. The server keeps the notebook, encrypted.')).toBeInTheDocument()
     } finally {
       mockNoteState.notes = notes
     }
@@ -143,6 +143,23 @@ describe('NotebookListPanel', () => {
     await vi.waitFor(() => expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({
       variant: 'error',
       message: 'Notebook not deleted: a note in it has changes that are not on the server yet, such as a note marked Not saved. Nothing was deleted.',
+    })]))
+  })
+
+  it('says that a notebook holding a note this browser cannot read was not deleted, and why', async () => {
+    useToastStore.setState({ toasts: [] })
+    mockEtebaseState.deleteCollection.mockImplementation(async (_type: string, _id: string, options?: { onRefused?: (reason: string) => void }) => {
+      options?.onRefused?.('unreadable')
+      return false
+    })
+    renderWithIntl(<NotebookListPanel />)
+    fireEvent.click(screen.getByLabelText('Open Personal actions'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete notebook' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Delete notebook?' })).getByRole('button', { name: 'Delete notebook' }))
+
+    await vi.waitFor(() => expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({
+      variant: 'error',
+      message: 'Notebook not deleted: it holds a note this browser cannot read. A delete cannot be undone, so the web app does not delete a note it cannot show you. Nothing was deleted.',
     })]))
   })
 
@@ -193,6 +210,57 @@ describe('NotebookListPanel', () => {
 
     expect(mockEtebaseState.createCollection).toHaveBeenCalledWith('notes', 'Recipes', '#10b981')
     await vi.waitFor(() => expect(screen.queryByLabelText('Notebook name')).not.toBeInTheDocument())
+  })
+
+  it('returns focus to "+" after Enter adds a notebook', async () => {
+    mockEtebaseState.createCollection.mockResolvedValue('notes-4')
+    renderWithIntl(<NotebookListPanel />)
+    const add = screen.getByRole('button', { name: 'Add notebook' })
+
+    fireEvent.click(add)
+    const input = screen.getByLabelText('Notebook name')
+    // Its own precondition: the field has focus, so a dropped focus would land on the body.
+    expect(input).toHaveFocus()
+    fireEvent.change(input, { target: { value: 'Recipes' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await vi.waitFor(() => expect(screen.queryByLabelText('Notebook name')).not.toBeInTheDocument())
+    expect(add).toHaveFocus()
+  })
+
+  it('returns focus to "+" after Escape, without adding a notebook', () => {
+    renderWithIntl(<NotebookListPanel />)
+    const add = screen.getByRole('button', { name: 'Add notebook' })
+
+    fireEvent.click(add)
+    const input = screen.getByLabelText('Notebook name')
+    expect(input).toHaveFocus()
+    fireEvent.keyDown(input, { key: 'Escape' })
+
+    expect(screen.queryByLabelText('Notebook name')).not.toBeInTheDocument()
+    expect(add).toHaveFocus()
+    expect(mockEtebaseState.createCollection).not.toHaveBeenCalled()
+  })
+
+  it('keeps the field and its focus when adding a notebook fails', async () => {
+    mockEtebaseState.createCollection.mockResolvedValue(null)
+    renderWithIntl(<NotebookListPanel />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add notebook' }))
+    const input = screen.getByLabelText('Notebook name')
+    fireEvent.change(input, { target: { value: 'Recipes' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await vi.waitFor(() => expect(input).toHaveValue('Recipes'))
+    expect(input).toHaveFocus()
+  })
+
+  it('draws a token-colored ring on the add field in place of no outline', () => {
+    renderWithIntl(<NotebookListPanel />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add notebook' }))
+    const input = screen.getByLabelText('Notebook name')
+    expect(input.className).toContain('focus:ring-[rgb(var(--focus-ring))]')
+    expect(input.className).not.toMatch(/(^|\s)outline-none(\s|$)/)
   })
 
   it('gives the add button a mobile-only 44px hit area', () => {

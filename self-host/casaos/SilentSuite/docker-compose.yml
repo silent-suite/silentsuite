@@ -396,9 +396,9 @@ x-casaos:
 
         Backups: stop SilentSuite in the dashboard first, then copy the contents of /DATA/AppData/silentsuite as root into a new, empty folder, keeping owners and permissions: sudo mkdir NEW-FOLDER && sudo cp -a /DATA/AppData/silentsuite/. NEW-FOLDER/ (mkdir refuses a name that is already taken). The folder holds the database, the encrypted files and the generated credentials; a copy taken while the app runs may not restore. To restore, stop the app, move the existing folder aside, recreate /DATA/AppData/silentsuite with sudo mkdir and copy the backup's contents into it, then start the app. The guide linked under Docs has the exact commands.
   website: https://silentsuite.io
-  repo: https://github.com/silent-suite/silentsuite
-  docs: https://github.com/silent-suite/silentsuite/blob/main/self-host/casaos/README.md
-  support: https://github.com/silent-suite/silentsuite/issues
+  repo: https://github.com/silentsuite-io/silentsuite
+  docs: https://github.com/silentsuite-io/silentsuite/blob/main/self-host/casaos/README.md
+  support: https://github.com/silentsuite-io/silentsuite/issues
   version: "0.5.22-beta"
   update_at: "2026-11-25"
   release_notes:

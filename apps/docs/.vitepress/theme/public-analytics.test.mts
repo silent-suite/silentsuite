@@ -33,7 +33,7 @@ test('classifies Android destinations only on the Android guide', () => {
   })
   assert.deepEqual(
     classifyDocsOutboundEvent(
-      'obtainium://add/https://github.com/silent-suite/silentsuite',
+      'obtainium://add/https://github.com/silentsuite-io/silentsuite',
       '/user-guide/apps/android',
     ),
     {
@@ -41,20 +41,20 @@ test('classifies Android destinations only on the Android guide', () => {
       props: { surface: 'docs_android', channel: 'obtainium' },
     },
   )
-  assert.deepEqual(classifyDocsOutboundEvent('https://github.com/silent-suite/silentsuite/releases/latest', '/user-guide/apps/android'), {
+  assert.deepEqual(classifyDocsOutboundEvent('https://github.com/silentsuite-io/silentsuite/releases/latest', '/user-guide/apps/android'), {
     event: 'Android Download Click',
     props: { surface: 'docs_android', channel: 'github_release' },
   })
-  assert.deepEqual(classifyDocsOutboundEvent('https://github.com/silent-suite/silentsuite/tree/main/android', '/user-guide/apps/android'), {
+  assert.deepEqual(classifyDocsOutboundEvent('https://github.com/silentsuite-io/silentsuite/tree/main/android', '/user-guide/apps/android'), {
     event: 'GitHub Click',
     props: { surface: 'docs_android', channel: 'repository' },
   })
   assert.equal(classifyDocsOutboundEvent('https://play.google.com/store/apps/details?id=io.silentsuite.android', '/user-guide/faq'), undefined)
-  assert.equal(classifyDocsOutboundEvent('https://github.com/silent-suite/silentsuite/releases/latest', '/user-guide/faq'), undefined)
+  assert.equal(classifyDocsOutboundEvent('https://github.com/silentsuite-io/silentsuite/releases/latest', '/user-guide/faq'), undefined)
 })
 
 test('does not classify generic, credentialed, or path-bearing external links', () => {
-  assert.equal(classifyDocsOutboundEvent('https://github.com/silent-suite/silentsuite/issues/1', '/user-guide/apps/android'), undefined)
+  assert.equal(classifyDocsOutboundEvent('https://github.com/silentsuite-io/silentsuite/issues/1', '/user-guide/apps/android'), undefined)
   assert.equal(classifyDocsOutboundEvent('https://example.com/?campaign=download', '/user-guide/apps/android'), undefined)
   assert.equal(classifyDocsOutboundEvent('https://user@example.com/secret', '/user-guide/getting-started'), undefined)
   assert.equal(classifyDocsOutboundEvent('not a url', '/user-guide/getting-started'), undefined)

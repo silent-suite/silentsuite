@@ -1,10 +1,10 @@
 # SilentSuite Bridge — Windows PowerShell installer
 #
 # Usage:
-#   irm https://raw.githubusercontent.com/silent-suite/silentsuite/main/bridge/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/silentsuite-io/silentsuite/main/bridge/install.ps1 | iex
 #
 # Safer diagnostic usage if a one-liner fails:
-#   irm https://raw.githubusercontent.com/silent-suite/silentsuite/main/bridge/install.ps1 -OutFile $env:TEMP\silentsuite-bridge-install.ps1
+#   irm https://raw.githubusercontent.com/silentsuite-io/silentsuite/main/bridge/install.ps1 -OutFile $env:TEMP\silentsuite-bridge-install.ps1
 #   powershell -ExecutionPolicy Bypass -File $env:TEMP\silentsuite-bridge-install.ps1
 #
 # This script:
@@ -20,7 +20,7 @@ $PreviousErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = "Stop"
 
 # --- Configuration ---
-$Repo = "silent-suite/silentsuite"
+$Repo = "silentsuite-io/silentsuite"
 $BinaryName = "silentsuite-bridge"
 $InstallDir = if ($env:SILENTSUITE_INSTALL_DIR) { $env:SILENTSUITE_INSTALL_DIR } else { "$env:LOCALAPPDATA\SilentSuite" }
 $ExePath = "$InstallDir\$BinaryName.exe"

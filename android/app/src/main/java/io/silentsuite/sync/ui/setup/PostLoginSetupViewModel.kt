@@ -407,6 +407,7 @@ class PostLoginSetupViewModel(application: Application) : AndroidViewModel(appli
                     if (++pages > MAX_PAGES) throw IllegalStateException("Collection inventory page cap exceeded")
                     val previousToken = stoken
                     val chunk = manager.list(Constants.COLLECTION_TYPES, FetchOptions().stoken(previousToken).limit(PAGE_SIZE))
+                    synchronized(cache) { cache.admitCollections(manager, chunk.data.toList()) }
                     chunk.data.forEach {
                         byUid[it.uid] = CollectionEligibility.Collection(
                             type = it.collectionType,

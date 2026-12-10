@@ -71,7 +71,7 @@ transit and any inconsistency between the bundle, its sidecar, and the manifest
 replaced: the checksum lives on the same release as the bundle, so a repository
 administrator can replace both together. GitHub's immutable-releases feature,
 which would close that gap, is not in use yet — see
-[issue #682](https://github.com/silent-suite/silentsuite/issues/682).
+[issue #682](https://github.com/silentsuite-io/silentsuite/issues/682).
 
 **Who verifies what about the image.** The two checks are different, and neither
 is the other:
@@ -106,7 +106,7 @@ unpins the database.
 ## Quick Start
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/silent-suite/silentsuite/main/self-host/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/silentsuite-io/silentsuite/main/self-host/install.sh | bash
 ```
 
 The installer will:
@@ -146,7 +146,7 @@ To pin to a specific SilentSuite release rather than the latest:
 
 ```bash
 # Curl-pipe style (env var):
-curl -fsSL https://raw.githubusercontent.com/silent-suite/silentsuite/main/self-host/install.sh | SILENTSUITE_VERSION=v0.1.0-beta bash
+curl -fsSL https://raw.githubusercontent.com/silentsuite-io/silentsuite/main/self-host/install.sh | SILENTSUITE_VERSION=v0.1.0-beta bash
 
 # Locally cloned style (CLI flag):
 bash install.sh --version v0.1.0-beta
@@ -179,7 +179,7 @@ single atomic `mkdir` only after every check it performs has passed.
 ## Dokploy
 
 If you run [Dokploy](https://dokploy.com), you can deploy SilentSuite as a Compose service from the
-blueprint in [`self-host/dokploy/`](https://github.com/silent-suite/silentsuite/blob/main/self-host/dokploy/README.md). Dokploy generates the secrets and provides the
+blueprint in [`self-host/dokploy/`](https://github.com/silentsuite-io/silentsuite/blob/main/self-host/dokploy/README.md). Dokploy generates the secrets and provides the
 HTTPS certificate. Switch the domain to HTTPS before the first signup. The package README covers
 install, the first account, backup and restore, and updates.
 
@@ -193,9 +193,9 @@ install, the first account, backup and restore, and updates.
 > image check you would otherwise be skipping.
 
 1. **Download and verify the release bundle** (replace `vX.Y.Z` with the release
-   you want, from [the releases page](https://github.com/silent-suite/silentsuite/releases)):
+   you want, from [the releases page](https://github.com/silentsuite-io/silentsuite/releases)):
    ```bash
-   BASE=https://github.com/silent-suite/silentsuite/releases/download/vX.Y.Z
+   BASE=https://github.com/silentsuite-io/silentsuite/releases/download/vX.Y.Z
    curl -fLO "$BASE/silentsuite-self-host-vX.Y.Z.tar.gz"
    curl -fLO "$BASE/silentsuite-self-host-vX.Y.Z.tar.gz.sha256"
    curl -fLO "$BASE/server-image.json"
@@ -683,14 +683,14 @@ unsure about.
 
 ## StartOS (Start9)
 
-A StartOS package lives in [`self-host/startos/`](https://github.com/silent-suite/silentsuite/tree/main/self-host/startos). It runs the same released
+A StartOS package lives in [`self-host/startos/`](https://github.com/silentsuite-io/silentsuite/tree/main/self-host/startos). It runs the same released
 server and web images, generates its own installation password and database password, and
 uses StartOS backups (a PostgreSQL dump plus the server data). On StartOS, open the
 **Show Installation Password** action, then sign up at the service's `https://` address.
 The Android app needs a public domain on that address, because it only trusts publicly
 issued certificates. The package is built and smoke-tested in CI. It has not been tested on
 a StartOS server yet and is not in the Start9 registry. See
-[`self-host/startos/instructions.md`](https://github.com/silent-suite/silentsuite/blob/main/self-host/startos/instructions.md).
+[`self-host/startos/instructions.md`](https://github.com/silentsuite-io/silentsuite/blob/main/self-host/startos/instructions.md).
 
 ## Security Notes
 
@@ -702,14 +702,14 @@ a StartOS server yet and is not in the Start9 registry. See
 
 ## CasaOS and ZimaOS
 
-A package for the CasaOS / ZimaOS app store lives in the repository's [`self-host/casaos/` folder](https://github.com/silent-suite/silentsuite/blob/main/self-host/casaos/README.md). It runs
+A package for the CasaOS / ZimaOS app store lives in the repository's [`self-host/casaos/` folder](https://github.com/silentsuite-io/silentsuite/blob/main/self-host/casaos/README.md). It runs
 the web app and the sync server together on one port, makes its own credentials on first
 start, and needs your own HTTPS proxy or tunnel before sign-up works. Its backup is a copy of
 the stopped app's folder, described in that README. The `backup.sh` helper in this guide is for the installer stack only.
 
 ## YunoHost
 
-A YunoHost package lives in [`self-host/yunohost/silentsuite_ynh`](https://github.com/silent-suite/silentsuite/tree/main/self-host/yunohost/silentsuite_ynh) in the source repository (it is not part of this release bundle). It installs the published server and web images without Docker: each image is downloaded by its pinned digest, unpacked, and run under systemd. It needs a whole domain or subdomain with a trusted certificate, and is amd64 only for now. It is not in the YunoHost catalogue yet; install it from a local copy with `yunohost app install ./silentsuite_ynh`. The package's `doc/ADMIN.md` explains the installation password and which paths bypass the YunoHost login.
+A YunoHost package lives in [`self-host/yunohost/silentsuite_ynh`](https://github.com/silentsuite-io/silentsuite/tree/main/self-host/yunohost/silentsuite_ynh) in the source repository (it is not part of this release bundle). It installs the published server and web images without Docker: each image is downloaded by its pinned digest, unpacked, and run under systemd. It needs a whole domain or subdomain with a trusted certificate, and is amd64 only for now. It is not in the YunoHost catalogue yet; install it from a local copy with `yunohost app install ./silentsuite_ynh`. The package's `doc/ADMIN.md` explains the installation password and which paths bypass the YunoHost login.
 
 ## Full Documentation
 

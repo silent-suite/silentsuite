@@ -471,6 +471,7 @@ internal object NotesSyncRunner {
                 confirmNotebookGone(e, guard::check) {
                     val col = colMgr.fetch(colUid)
                     check(col.uid == colUid && col.collectionType == Constants.ETEBASE_TYPE_NOTES) { "the server answered with another collection" }
+                    synchronized(cache) { cache.admitCollections(colMgr, listOf(col)) }
                     col.isDeleted
                 }
             }

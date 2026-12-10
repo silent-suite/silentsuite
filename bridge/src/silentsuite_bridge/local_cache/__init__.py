@@ -20,6 +20,7 @@ import time
 from contextlib import contextmanager
 from functools import wraps
 
+import msgpack
 import peewee as pw
 import vobject
 from etebase import Account, Client, CollectionAccessLevel, FetchOptions
@@ -69,6 +70,72 @@ def _unresolved_item_is_skipped(unresolved):
 
 class DavCollectionPathError(ValueError):
     """A DAV collection path has more than one live owner."""
+
+
+class CollectionIntegrityError(ValueError):
+    """A listed collection failed its integrity check."""
+
+
+def collection_verifies(col):
+    """Whether a collection's main item verifies under the collection's own key."""
+    try:
+        return bool(col.verify())
+    except Exception:  # noqa: BLE001 - any verify failure means the check failed
+        return False
+
+
+def _verified_collection(col):
+    # A collection's wrapped key is not bound to its uid, so its main item is
+    # verified before the key is used, tombstones included. Raising leaves the
+    # cached collection and its pending local changes in place.
+    if not collection_verifies(col):
+        logger.warning("Collection rejected (collection_integrity)")
+        raise CollectionIntegrityError("collection failed its integrity check")
+    return col
+
+
+def _wrapped_collection_key(eb_col):
+    """The collection key, still wrapped, from a collection's cache_save envelope, or None.
+
+    etebase 0.6.1 (etebase-py 0.32.0) stores msgpack [version, data], where data packs the
+    collection as an array whose third field is the wrapped key. The envelope is written by the
+    binding on this machine, so its shape is not chosen by the server.
+    """
+    try:
+        _version, data = msgpack.unpackb(bytes(eb_col), strict_map_key=False)
+        key = msgpack.unpackb(bytes(data), strict_map_key=False)[2]
+    except Exception:  # noqa: BLE001 - not an envelope this check can read
+        return None
+    return key if isinstance(key, bytes) and key else None
+
+
+def collection_keys_are_distinct(entries):
+    """False when two collection uids in (uid, envelope) pairs store byte-identical wrapped keys.
+
+    Every collection key is wrapped with a fresh random nonce, so two collections never share
+    wrap bytes unless a stored wrap was copied onto another collection; that is what this
+    catches. It does not catch a key wrapped again (a re-invite does that legitimately, so
+    wraps are never pinned per uid) or a collection's key changing over time. Pinning the
+    key fingerprint itself, as the web and Android clients do, needs a patched etebase-py
+    binding that exposes the collection MAC.
+    """
+    owners = {}
+    for uid, eb_col in entries:
+        key = _wrapped_collection_key(eb_col)
+        if key is not None and owners.setdefault(key, uid) != uid:
+            return False
+    return True
+
+
+def _refuse_shared_collection_keys(entries):
+    if not collection_keys_are_distinct(entries):
+        logger.warning("Collection rejected (collection_key_shared)")
+        raise CollectionIntegrityError("collection key is stored for another collection")
+
+
+def _load_collection(col_mgr, eb_col):
+    """A retained collection, verified before its key is used."""
+    return _verified_collection(col_mgr.cache_load(eb_col))
 
 
 class CacheServerIdentityError(ValueError):
@@ -1190,6 +1257,7 @@ class Etebase:
         unresolved = 0
         col_mgr = self.etebase.get_collection_manager()
         for cache_col in self.user.collections:
+            # Reads cached item identities only; the sync and DAV paths verify the collection.
             col = col_mgr.cache_load(cache_col.eb_col)
             if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
                 continue
@@ -1332,7 +1400,9 @@ class Etebase:
             self._deferred_collection_failures = None
         self.sync_report_stage = "collection_sync"
         services_by_uid = {}
-        for collection in self.list():
+        # A collection that fails its integrity check fails alone and stays pending.
+        unverified = []
+        for collection in self.list(unverified=unverified):
             service = SERVICE_FOR_TYPE.get(getattr(collection, "col_type", None))
             services_by_uid[collection.uid] = service
             try:
@@ -1342,6 +1412,9 @@ class Etebase:
             except Exception as exc:
                 _log_collection_failure("Collection sync", exc)
                 failures.append((exc, "collection_sync", service))
+        for exc in unverified:
+            _log_collection_failure("Collection sync", exc)
+            failures.append((exc, "collection_sync", None))
         if failures:
             logger.warning(
                 "Sync cycle left %d collection operation(s) unsynchronized",
@@ -1401,6 +1474,15 @@ class Etebase:
                 bounded_exception_class(exc),
             )
 
+    def _cached_collection_envelopes(self):
+        """(uid, eb_col) of every cached collection of this user, deleted ones included."""
+        return [
+            (row.uid, row.eb_col)
+            for row in models.CollectionEntity.select(
+                models.CollectionEntity.uid, models.CollectionEntity.eb_col
+            ).where(models.CollectionEntity.local_user == self.user)
+        ]
+
     def sync_collection_list(self):
         """Sync the list of collections (push then pull)."""
         self.push_collection_list()
@@ -1420,7 +1502,17 @@ class Etebase:
     def _apply_collection_list_page(self, col_mgr, col_list):
         with self._mutation_session_guard():
             with db.database_proxy.atomic("IMMEDIATE"):
-                for col in col_list.data:
+                collections = list(col_list.data)
+                envelopes = []
+                for col in collections:
+                    _verified_collection(col)
+                    envelopes.append(col_mgr.cache_save(col))
+                # The whole page and every cached row, before any row is replaced.
+                _refuse_shared_collection_keys(
+                    self._cached_collection_envelopes()
+                    + [(col.uid, envelope) for col, envelope in zip(collections, envelopes)]
+                )
+                for col, envelope in zip(collections, envelopes):
                     if not col.deleted and models.CollectionEntity.select().where(
                         (models.CollectionEntity.local_user == self.user)
                         & ~models.CollectionEntity.deleted
@@ -1461,7 +1553,7 @@ class Etebase:
                         # Shared again after a removed membership purged its
                         # items: pull every item, not only those changed since.
                         collection.local_stoken = None
-                    collection.eb_col = col_mgr.cache_save(col)
+                    collection.eb_col = envelope
                     collection.stoken = col.stoken
                     collection.deleted = col.deleted
                     if collection.deleted:
@@ -1542,6 +1634,9 @@ class Etebase:
         failures = []
 
         with db.database_proxy.connection_context():
+            # Cached keys are used for uploads below and in the item sync after the list sync;
+            # rows cached before this check existed have not passed it yet.
+            _refuse_shared_collection_keys(self._cached_collection_envelopes())
             changed = list(self._collection_list_dirty_get())
 
             for collection in changed:
@@ -1552,7 +1647,7 @@ class Etebase:
                 original_deleted = collection.deleted
                 service = None
                 try:
-                    col = col_mgr.cache_load(collection.eb_col)
+                    col = _load_collection(col_mgr, collection.eb_col)
                     service = SERVICE_FOR_TYPE.get(col.collection_type)
 
                     if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
@@ -2165,7 +2260,7 @@ class Etebase:
             col_mgr = self.etebase.get_collection_manager()
             cache_col = models.CollectionEntity.get(local_user=self.user, uid=uid)
 
-            col = col_mgr.cache_load(cache_col.eb_col)
+            col = _load_collection(col_mgr, cache_col.eb_col)
             if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
                 # The linked replica has its own framed records and SDK CAS writer.
                 return
@@ -2254,7 +2349,7 @@ class Etebase:
         with db.database_proxy.connection_context():
             col_mgr = self.etebase.get_collection_manager()
             cache_col = models.CollectionEntity.get(local_user=self.user, uid=uid)
-            col = col_mgr.cache_load(cache_col.eb_col)
+            col = _load_collection(col_mgr, cache_col.eb_col)
             if col.collection_type == config.EXTERNAL_CALENDAR_TYPE:
                 pending = models.ExternalDavSubmission.select().where(
                     (models.ExternalDavSubmission.collection == cache_col)
@@ -2495,13 +2590,22 @@ class Etebase:
 
     # --- CRUD operations ---
 
-    def list(self):
+    def list(self, *, unverified=None):
+        """Live collections. One failing its integrity check raises, or with ``unverified``
+        given is left out and its error appended there."""
         with db.atomic_connection():
             col_mgr = self.etebase.get_collection_manager()
             cache_objects = list(
                 self.user.collections.where(~models.CollectionEntity.deleted)
             )
-            collections = [Collection(col_mgr, cache_obj) for cache_obj in cache_objects]
+            collections = []
+            for cache_obj in cache_objects:
+                try:
+                    collections.append(Collection(col_mgr, cache_obj))
+                except CollectionIntegrityError as exc:
+                    if unverified is None:
+                        raise
+                    unverified.append(exc)
         return collections
 
     def get(self, uid):
@@ -2525,7 +2629,7 @@ class Collection:
     def __init__(self, col_mgr, cache_col):
         self.col_mgr = col_mgr
         self.cache_col = cache_col
-        self.col = col_mgr.cache_load(cache_col.eb_col)
+        self.col = _load_collection(col_mgr, cache_col.eb_col)
 
     @property
     def uid(self):
@@ -2566,7 +2670,7 @@ class Collection:
             if current_cache.deleted:
                 raise RuntimeError("collection is unavailable")
             previous_state_hash = dav_collection_state_hash(current_cache)
-            current_col = self.col_mgr.cache_load(current_cache.eb_col)
+            current_col = _load_collection(self.col_mgr, current_cache.eb_col)
             meta = dict(current_col.meta)
             meta.update(update_info)
             current_col.meta = meta

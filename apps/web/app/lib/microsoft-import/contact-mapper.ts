@@ -1,4 +1,4 @@
-import type { VCardAddress } from '@silentsuite/core/utils/vcard-parser'
+import { escapeVCardText, editVCardProperty, type VCardAddress } from '@silentsuite/core/utils/vcard-parser'
 import type { ProviderImportVCard } from '@/app/lib/google-import/contact-mapper'
 import { importSourceKey, importSourceLine } from '@/app/lib/google-import/source-key'
 
@@ -30,6 +30,11 @@ export interface GraphContact {
   surname?: string
   title?: string
   generation?: string
+  department?: string
+  businessHomePage?: string
+  imAddresses?: string[]
+  spouseName?: string
+  children?: string[]
   nickName?: string
   emailAddresses?: GraphEmailAddress[]
   businessPhones?: string[]
@@ -54,7 +59,8 @@ export interface GraphContactFolder {
 export const CONTACT_FIELDS = [
   'id', 'displayName', 'givenName', 'middleName', 'surname', 'title', 'generation', 'emailAddresses',
   'businessPhones', 'homePhones', 'mobilePhone', 'homeAddress', 'businessAddress', 'otherAddress',
-  'birthday', 'personalNotes', 'companyName', 'jobTitle', 'categories',
+  'birthday', 'personalNotes', 'companyName', 'jobTitle', 'categories', 'nickName', 'department',
+  'businessHomePage', 'imAddresses', 'spouseName', 'children',
 ].join(',')
 
 /**
@@ -140,7 +146,7 @@ export function mapMicrosoftContacts(accountId: string, contacts: readonly Folde
     cards.push({
       uid: '',
       fn,
-      ...(hasName ? { n: { given: [given, middle].filter(Boolean).join(' '), family, prefix: clean(contact.title), suffix: clean(contact.generation) } } : {}),
+      ...(hasName ? { n: { given, ...(middle ? { additional: escapeVCardText(middle) } : {}), family, prefix: clean(contact.title), suffix: clean(contact.generation) } } : {}),
       ...(phones.length > 0 ? { tel: phones } : {}),
       ...(emails.length > 0 ? { email: emails } : {}),
       ...(addresses.length > 0 ? { adr: addresses } : {}),
@@ -149,7 +155,15 @@ export function mapMicrosoftContacts(accountId: string, contacts: readonly Folde
       ...(note ? { note } : {}),
       ...(bday ? { bday } : {}),
       ...(categories.length > 0 ? { categories } : {}),
-      unknownProperties: [importSourceLine(sourceKey)],
+      ...(clean(contact.department) ? { departments: [clean(contact.department)] } : {}),
+      unknownProperties: [
+        importSourceLine(sourceKey),
+        ...(clean(contact.nickName) ? ['NICKNAME:' + escapeVCardText(clean(contact.nickName))] : []),
+        ...(clean(contact.businessHomePage) ? [editVCardProperty('URL;TYPE=work:', { value: clean(contact.businessHomePage) }, false)] : []),
+        ...(contact.imAddresses ?? []).map(clean).filter(Boolean).map(value => editVCardProperty('IMPP:', { value }, false)),
+        ...(clean(contact.spouseName) ? ['RELATED;TYPE=spouse;VALUE=text:' + escapeVCardText(clean(contact.spouseName))] : []),
+        ...(contact.children ?? []).map(clean).filter(Boolean).map(value => 'RELATED;TYPE=child;VALUE=text:' + escapeVCardText(value)),
+      ],
       sourceKey,
     })
   }
