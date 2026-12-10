@@ -57,6 +57,7 @@ Where the key is kept depends on how you signed in:
 Some things to know:
 
 - **Logging out** removes the key and your calendar, address book, task list and notebook names from this browser. It can't make a copy that someone took earlier useless.
+- **The web app's own pages** stay in the browser after you log out, so the app can open offline. They hold no account data ([Offline](./apps/web.md#offline) in the web app guide).
 - **Changing your password** is meant to sign out your other sessions. If the app shows a warning afterwards, they may still be signed in. Your account's encryption key doesn't change, so data someone already copied stays readable to them.
 - On a shared or untrusted computer, leave "Keep me signed in" off and log out when you're done.
 
