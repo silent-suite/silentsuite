@@ -239,8 +239,8 @@ internal object SchedulingBusyAdd {
     private sealed interface Moment
     private class Day(val date: LocalDate) : Moment
     private class Floating(val time: LocalDateTime) : Moment
-    /** [zone] is the zone for adding whole days, null when it isn't a known tz database zone. */
-    private class Fixed(val instant: Instant, val zone: ZoneId?) : Moment
+    /** [zone] is the zone for adding whole days. */
+    private class Fixed(val instant: Instant, val zone: ZoneId) : Moment
 
     private fun interval(event: VEvent, zone: ZoneId): Timing? {
         var start: DateProperty? = null
@@ -294,7 +294,7 @@ internal object SchedulingBusyAdd {
                     val exact = begin.instant.plusSeconds(length.first * 86_400 + length.second)
                     if (length.first == 0L) occupied(begin.instant, exact)
                     else occupied(begin.instant, laterOf(exact,
-                        begin.instant.atZone(begin.zone ?: return null).plusDays(length.first).toInstant().plusSeconds(length.second)))
+                        begin.instant.atZone(begin.zone).plusDays(length.first).toInstant().plusSeconds(length.second)))
                 }
                 else -> Unoccupied
             }
@@ -317,13 +317,15 @@ internal object SchedulingBusyAdd {
             return Fixed(Instant.ofEpochMilli(date.time), ZoneOffset.UTC)
         val timeZone = date.timeZone
         val tzid = property.getParameter<Parameter>(Parameter.TZID)?.value
-        // The lenient parser reads a TZID it can't resolve in some other zone (or as floating
-        // time): only a zone that is the one named counts.
-        if (tzid != null && timeZone?.id != tzid)
+        if (tzid == null && timeZone == null)
+            return Floating(LocalDateTime.parse(value, floating))
+        // The lenient parser still gives a TZID it can't resolve a zone of that name, with some
+        // other zone's offsets. Only a tz database zone is trusted; for those the patched ical4j
+        // takes offsets from the platform rules, as java.time does.
+        if (tzid == null || timeZone?.id != tzid)
             return null
-        if (timeZone != null)
-            return Fixed(Instant.ofEpochMilli(date.time), try { ZoneId.of(timeZone.id) } catch (e: Exception) { null })
-        return Floating(LocalDateTime.parse(value, floating))
+        val zoneId = try { ZoneId.of(tzid) } catch (e: Exception) { return null }
+        return Fixed(Instant.ofEpochMilli(date.time), zoneId)
     }
 
     /** (whole days, seconds) of a positive DURATION value; null for anything else. */
