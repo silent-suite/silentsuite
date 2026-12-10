@@ -27,6 +27,8 @@ dependencies = [
     "msgpack>=1.0.0",
     # vobject 0.9.11 breaks the NICKNAME list round trip (tests/test_vcard_nickname_list.py); lift once it passes.
     "vobject>=0.9.6,<0.9.11",
+    # Time zones for scheduling-share busy time (also a vobject dependency).
+    "pytz>=2024.1",
     "appdirs>=1.4.3",
     "cryptography>=46",
     "defusedxml>=0.7.1",
