@@ -482,7 +482,6 @@
     "search": "Search contacts",
     "searchPlaceholder": "Search contacts...",
     "view": "Contact view",
-    "display": "Contact display",
     "all": "All",
     "favorites": "Favorites",
     "map": "Map",
@@ -1100,16 +1099,16 @@
   },
   "ContactsMap": {
     "loadFailed": "Could not load the map data. Reload the page and try again.",
+    "unavailable": "This browser can't show the map. Turning on hardware acceleration in its settings may help.",
     "loading": "Loading map…",
-    "mapLabel": "Map of your contacts: {contacts, plural, one {# contact} other {# contacts}} in {countries, plural, one {# country} other {# countries}}.",
-    "countedOncePerCountry": "A contact with addresses in more than one country is counted once in each, so these numbers can add up to more than {total, plural, one {# contact} other {# contacts}}.",
-    "unplaced": "{count, plural, one {# contact is} other {# contacts are}} not on the map: no country, or one that could not be matched exactly.",
-    "byCountry": "Contacts by country",
-    "country": "Country",
-    "contacts": "Contacts",
-    "cityExactOnly": "A city is shown only when it matches one place in the map data exactly.",
-    "byCity": "Contacts by city",
-    "city": "City",
+    "mapTitle": "Map of your contacts",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "close": "Close",
+    "toggleAttribution": "Show map credits",
+    "openContact": "Open contact",
+    "contactsHere": "{count, plural, one {# contact} other {# contacts}} here",
+    "listLabel": "Contacts on the map ({count})",
     "attribution": "Map data: Natural Earth (public domain)."
   }
 }

@@ -8,11 +8,18 @@
 
 Open-source, zero-knowledge sync. Plaintext stays off the server; encryption keys stay on trusted devices.
 
-[![Release](https://img.shields.io/github/v/release/silent-suite/silentsuite?logo=github&label=release)](https://github.com/silent-suite/silentsuite/releases/latest)
+[![Release](https://img.shields.io/github/v/release/silentsuite-io/silentsuite?logo=github&label=release)](https://github.com/silentsuite-io/silentsuite/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-0A1018.svg)](./LICENSE)
-[![Stars](https://img.shields.io/github/stars/silent-suite/silentsuite?style=flat&logo=github)](https://github.com/silent-suite/silentsuite/stargazers)
+[![Stars](https://img.shields.io/github/stars/silentsuite-io/silentsuite?style=flat&logo=github)](https://github.com/silentsuite-io/silentsuite/stargazers)
 
-[Website](https://silentsuite.io) · [Web app](https://app.silentsuite.io) · [Documentation](https://docs.silentsuite.io) · [Latest release](https://github.com/silent-suite/silentsuite/releases/latest) · [Roadmap](./ROADMAP.md)
+[Website](https://silentsuite.io) · [Web app](https://app.silentsuite.io) · [Documentation](https://docs.silentsuite.io) · [Latest release](https://github.com/silentsuite-io/silentsuite/releases/latest) · [Roadmap](./ROADMAP.md)
+
+</div>
+
+> [!NOTE]
+> SilentSuite has moved from the `silent-suite` personal account to the **silentsuite-io** organization: [github.com/silentsuite-io/silentsuite](https://github.com/silentsuite-io/silentsuite). Old links and clones redirect automatically.
+
+<div align="center">
 
 <br />
 
@@ -26,7 +33,7 @@ Open-source, zero-knowledge sync. Plaintext stays off the server; encryption key
 
 <br />
 
-[**Get started for free**](https://app.silentsuite.io/signup) · [Get SilentSuite for Android](https://docs.silentsuite.io/user-guide/apps/android) · [Download the Bridge](https://github.com/silent-suite/silentsuite/releases/latest) · [Self-host](#self-host) · [Read the security model](https://silentsuite.io/security)
+[**Get started for free**](https://app.silentsuite.io/signup) · [Get SilentSuite for Android](https://docs.silentsuite.io/user-guide/apps/android) · [Download the Bridge](https://github.com/silentsuite-io/silentsuite/releases/latest) · [Self-host](#self-host) · [Read the security model](https://silentsuite.io/security)
 
 7 days without a card, or 30 days with a card. No charge during the trial.
 
@@ -79,7 +86,7 @@ Cryptographic building blocks include XChaCha20-Poly1305, Argon2id, libsodium, a
 
 ## Beta status
 
-See the [latest public beta release](https://github.com/silent-suite/silentsuite/releases/latest) for current Android and Bridge binaries, checksums, and release notes.
+See the [latest public beta release](https://github.com/silentsuite-io/silentsuite/releases/latest) for current Android and Bridge binaries, checksums, and release notes.
 
 | Status | Details |
 |---|---|
@@ -104,7 +111,7 @@ explains each channel and its update behavior.
 Featured on [PrivacyTools.io](https://privacytools.io/app/silentsuite) and [AlternativeTo](https://alternativeto.net/software/silentsuite/). Listed in [F-Droid](https://f-droid.org/packages/io.silentsuite.android/), [android-foss](https://github.com/offa/android-foss#-synchronisation), [Awesome Android Apps](https://github.com/fiedri/awesome-android-apps/blob/main/content/ALL_APPS.md) and [IzzyOnDroid's calendar and contact sync list](https://android.izzysoft.de/applists/category/named/office_calendar_sync?lang=en). Works with [Tasks.org](https://github.com/tasks/tasks/blob/main/CHANGELOG.md) and [KashCal](https://github.com/KashCal/KashCal#device-calendar).
 
 Download Bridge binaries and signed Android APKs with checksums from
-[GitHub Releases](https://github.com/silent-suite/silentsuite/releases/latest).
+[GitHub Releases](https://github.com/silentsuite-io/silentsuite/releases/latest).
 
 - [Android setup](https://docs.silentsuite.io/user-guide/apps/android)
 - [DAV Bridge setup](https://docs.silentsuite.io/user-guide/apps/dav-bridge)
@@ -114,7 +121,7 @@ Download Bridge binaries and signed Android APKs with checksums from
 Install a published release with the installer:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/silent-suite/silentsuite/main/self-host/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/silentsuite-io/silentsuite/main/self-host/install.sh | bash
 ```
 
 It verifies the release bundle and the server image, then writes `.env` (with the verified image digest) and `etebase-server.ini` before it starts anything. A plain clone has neither file, so `docker compose up` in `self-host/` will not start the stack on its own.
@@ -131,7 +138,7 @@ Useful contributions include:
 - Translation proposals reviewed by fluent human speakers
 - Documentation and privacy-claim review
 
-Browse the open [good first issues](https://github.com/silent-suite/silentsuite/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22), read the [contributing guide](./CONTRIBUTING.md), or open a [GitHub issue](https://github.com/silent-suite/silentsuite/issues).
+Browse the open [good first issues](https://github.com/silentsuite-io/silentsuite/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22), read the [contributing guide](./CONTRIBUTING.md), or open a [GitHub issue](https://github.com/silentsuite-io/silentsuite/issues).
 
 Do not include passwords, recovery material, private calendar/contact data, or other secrets in reports. Send security disclosures to <security@silentsuite.io> rather than opening a public issue. See the [security policy](./SECURITY.md).
 
@@ -139,25 +146,25 @@ Do not include passwords, recovery material, private calendar/contact data, or o
 
 Thanks to everyone helping build SilentSuite, from code and translations to testing and documentation.
 
-<a href="https://github.com/silent-suite/silentsuite/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=silent-suite/silentsuite" alt="GitHub contributors to SilentSuite" />
+<a href="https://github.com/silentsuite-io/silentsuite/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=silentsuite-io/silentsuite" alt="GitHub contributors to SilentSuite" />
 </a>
 
-[Meet the code contributors](https://github.com/silent-suite/silentsuite/graphs/contributors) · [Find a way to contribute](./CONTRIBUTING.md)
+[Meet the code contributors](https://github.com/silentsuite-io/silentsuite/graphs/contributors) · [Find a way to contribute](./CONTRIBUTING.md)
 
 ### Stargazers
 
 If SilentSuite is useful to you, a star helps others discover the project.
 
-<a href="https://www.star-history.com/#silent-suite/silentsuite&Date">
+<a href="https://www.star-history.com/#silentsuite-io/silentsuite&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=silent-suite/silentsuite&amp;type=Date&amp;theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=silent-suite/silentsuite&amp;type=Date" />
-    <img src="https://api.star-history.com/svg?repos=silent-suite/silentsuite&amp;type=Date" alt="SilentSuite GitHub stars over time" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=silentsuite-io/silentsuite&amp;type=Date&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=silentsuite-io/silentsuite&amp;type=Date" />
+    <img src="https://api.star-history.com/svg?repos=silentsuite-io/silentsuite&amp;type=Date" alt="SilentSuite GitHub stars over time" width="100%" />
   </picture>
 </a>
 
-[See everyone who starred SilentSuite](https://github.com/silent-suite/silentsuite/stargazers)
+[See everyone who starred SilentSuite](https://github.com/silentsuite-io/silentsuite/stargazers)
 
 ## Documentation
 
@@ -175,7 +182,7 @@ If SilentSuite is useful to you, a star helps others discover the project.
 ### Run locally
 
 ```bash
-git clone https://github.com/silent-suite/silentsuite.git
+git clone https://github.com/silentsuite-io/silentsuite.git
 cd silentsuite
 pnpm install
 pnpm dev
@@ -213,6 +220,6 @@ SilentSuite is a multi-license repository:
 
 <div align="center">
 
-[**Star the repo to follow beta releases and app-store updates**](https://github.com/silent-suite/silentsuite/stargazers)
+[**Star the repo to follow beta releases and app-store updates**](https://github.com/silentsuite-io/silentsuite/stargazers)
 
 </div>

@@ -635,7 +635,7 @@ def test_http_adapter_allows_github_redirect_chain():
     transport.get.side_effect = redirect_responses
 
     adapter = SilentSuiteHttpAdapter(transport=transport, timeout=30, max_redirects=5)
-    result = adapter.download(f"{GITHUB_API}/repos/silent-suite/silentsuite/releases")
+    result = adapter.download(f"{GITHUB_API}/repos/silentsuite-io/silentsuite/releases")
 
     assert result == b"asset data"
     assert transport.get.call_count == 3
@@ -656,7 +656,7 @@ def test_http_adapter_rejects_disallowed_redirect_host():
     adapter = SilentSuiteHttpAdapter(transport=transport, timeout=30, max_redirects=5)
 
     with pytest.raises(HttpError, match="disallowed"):
-        adapter.download(f"{GITHUB_API}/repos/silent-suite/silentsuite/releases")
+        adapter.download(f"{GITHUB_API}/repos/silentsuite-io/silentsuite/releases")
 
 
 def test_http_adapter_rejects_too_many_redirects():
@@ -671,7 +671,7 @@ def test_http_adapter_rejects_too_many_redirects():
     adapter = SilentSuiteHttpAdapter(transport=transport, timeout=30, max_redirects=2)
 
     with pytest.raises(HttpError, match="redirect"):
-        adapter.download(f"{ASSETS_HOST}/repos/silent-suite/silentsuite/releases")
+        adapter.download(f"{ASSETS_HOST}/repos/silentsuite-io/silentsuite/releases")
 
 
 def test_http_adapter_passes_configured_timeout_to_transport():
@@ -681,7 +681,7 @@ def test_http_adapter_passes_configured_timeout_to_transport():
     transport.get.return_value = MagicMock(status=200, content=b"ok")
 
     adapter = SilentSuiteHttpAdapter(transport=transport, timeout=45, max_redirects=5)
-    adapter.download(f"{GITHUB_API}/repos/silent-suite/silentsuite/releases")
+    adapter.download(f"{GITHUB_API}/repos/silentsuite-io/silentsuite/releases")
 
     call_kwargs = transport.get.call_args[1]
     assert call_kwargs.get("timeout") == 45
@@ -744,7 +744,7 @@ def test_http_adapter_shares_total_deadline_across_redirect_hops():
     )
 
     with pytest.raises(HttpError, match="timed out"):
-        adapter.download(f"{GITHUB_API}/repos/silent-suite/silentsuite/releases")
+        adapter.download(f"{GITHUB_API}/repos/silentsuite-io/silentsuite/releases")
 
     assert timeouts == [2, 1]
 
@@ -768,7 +768,7 @@ def test_http_adapter_rejects_oversized_response():
                                      max_size=400 * 1024)
 
     with pytest.raises(HttpError, match="size"):
-        adapter.download(f"{ASSETS_HOST}/repos/silent-suite/silentsuite/releases")
+        adapter.download(f"{ASSETS_HOST}/repos/silentsuite-io/silentsuite/releases")
 
 
 def test_http_adapter_rejects_non_2xx_status():
@@ -790,7 +790,7 @@ def test_http_adapter_rejects_redirect_without_location():
 
     adapter = SilentSuiteHttpAdapter(transport=transport, timeout=30, max_redirects=5)
     with pytest.raises(HttpError):
-        adapter.download(f"{GITHUB_API}/repos/silent-suite/silentsuite/releases")
+        adapter.download(f"{GITHUB_API}/repos/silentsuite-io/silentsuite/releases")
 
 
 def test_http_adapter_wraps_transport_errors_as_http_error():
@@ -801,7 +801,7 @@ def test_http_adapter_wraps_transport_errors_as_http_error():
 
     adapter = SilentSuiteHttpAdapter(transport=transport, timeout=30, max_redirects=5)
     with pytest.raises(HttpError, match="Network"):
-        adapter.download(f"{GITHUB_API}/repos/silent-suite/silentsuite/releases")
+        adapter.download(f"{GITHUB_API}/repos/silentsuite-io/silentsuite/releases")
 
 
 def test_http_adapter_rejects_non_https_url_before_any_request():
@@ -811,7 +811,7 @@ def test_http_adapter_rejects_non_https_url_before_any_request():
     adapter = SilentSuiteHttpAdapter(transport=transport, timeout=30, max_redirects=5)
 
     with pytest.raises(HttpError, match="HTTPS"):
-        adapter.download("http://api.github.com/repos/silent-suite/silentsuite/releases")
+        adapter.download("http://api.github.com/repos/silentsuite-io/silentsuite/releases")
 
     transport.get.assert_not_called()
 
@@ -828,7 +828,7 @@ def test_http_adapter_rejects_redirect_to_non_https():
     adapter = SilentSuiteHttpAdapter(transport=transport, timeout=30, max_redirects=5)
 
     with pytest.raises(HttpError, match="HTTPS"):
-        adapter.download(f"{GITHUB_API}/repos/silent-suite/silentsuite/releases")
+        adapter.download(f"{GITHUB_API}/repos/silentsuite-io/silentsuite/releases")
 
     # Only the first hop was requested; the insecure hop was refused
     assert transport.get.call_count == 1
@@ -890,7 +890,7 @@ def test_real_urllib_opener_never_follows_redirects(monkeypatch):
     monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
 
     adapter = SilentSuiteHttpAdapter()
-    result = adapter.download(f"{GITHUB_API}/repos/silent-suite/silentsuite/releases")
+    result = adapter.download(f"{GITHUB_API}/repos/silentsuite-io/silentsuite/releases")
 
     assert result == b"payload"
 

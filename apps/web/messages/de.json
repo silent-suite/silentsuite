@@ -482,7 +482,6 @@
     "search": "Kontakte suchen",
     "searchPlaceholder": "Kontakte suchen …",
     "view": "Kontakte filtern",
-    "display": "Kontaktansicht",
     "all": "Alle",
     "favorites": "Favoriten",
     "map": "Karte",
@@ -1100,16 +1099,16 @@
   },
   "ContactsMap": {
     "loadFailed": "Die Kartendaten konnten nicht geladen werden. Lade die Seite neu und versuche es erneut.",
+    "unavailable": "Dieser Browser kann die Karte nicht anzeigen. Es kann helfen, in seinen Einstellungen die Hardwarebeschleunigung einzuschalten.",
     "loading": "Karte wird geladen…",
-    "mapLabel": "Karte deiner Kontakte: {contacts, plural, one {# Kontakt} other {# Kontakte}} in {countries, plural, one {# Land} other {# Ländern}}.",
-    "countedOncePerCountry": "Ein Kontakt mit Adressen in mehreren Ländern wird in jedem dieser Länder einmal gezählt. Die Summe kann daher mehr als {total, plural, one {# Kontakt} other {# Kontakte}} ergeben.",
-    "unplaced": "{count, plural, one {# Kontakt ist} other {# Kontakte sind}} nicht auf der Karte: kein Land angegeben oder eines, das nicht genau zugeordnet werden konnte.",
-    "byCountry": "Kontakte nach Land",
-    "country": "Land",
-    "contacts": "Kontakte",
-    "cityExactOnly": "Eine Stadt wird nur angezeigt, wenn sie genau einem Ort in den Kartendaten entspricht.",
-    "byCity": "Kontakte nach Stadt",
-    "city": "Stadt",
+    "mapTitle": "Karte deiner Kontakte",
+    "zoomIn": "Vergrößern",
+    "zoomOut": "Verkleinern",
+    "close": "Schließen",
+    "toggleAttribution": "Kartenquellen anzeigen",
+    "openContact": "Kontakt öffnen",
+    "contactsHere": "{count, plural, one {# Kontakt} other {# Kontakte}} hier",
+    "listLabel": "Kontakte auf der Karte ({count})",
     "attribution": "Kartendaten: Natural Earth (gemeinfrei)."
   }
 }

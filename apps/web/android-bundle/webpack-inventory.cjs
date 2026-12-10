@@ -54,6 +54,13 @@ module.exports = {
           }
         }
       }
+      // Asset modules, such as MapLibre's worker file, are emitted outside the chunk graph; their asset info
+      // names the file they were copied from (under its final, content-hashed name).
+      for (const { name, info } of compilation.getAssets()) {
+        if (!sources[name] && info.sourceFilename) {
+          sources[name] = { resources: [path.resolve(compiler.context, info.sourceFilename)], runtime: false }
+        }
+      }
       writeFileSync(path.join(compiler.outputPath, 'android-bundle-sources.json'), JSON.stringify(sources))
     })
   },

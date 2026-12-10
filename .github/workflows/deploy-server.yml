@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE_NAME: ghcr.io/silent-suite/silentsuite-server
+  IMAGE_NAME: ghcr.io/silentsuite-io/silentsuite-server
 
 jobs:
   build-and-push:
