@@ -1,3 +1,4 @@
+import type { MouseEvent } from 'react'
 import Link from 'next/link'
 import { establishReportSelection } from '@/app/lib/sync-activity'
 import type { ActivityDomain } from '@/app/lib/activity-log'
@@ -8,13 +9,14 @@ import type { ReportLinkCode } from '@/app/lib/problem-report'
 import { useTranslations } from 'next-intl'
 
 type ReportFailureLinkProps =
-  | { reason: 'domain' | 'sync'; domains?: ActivityDomain[]; code?: never; newTab?: never }
+  | { reason: 'domain' | 'sync'; domains?: ActivityDomain[]; code?: never; newTab?: never; fullLoad?: never }
   /**
    * An error screen or a failed action: the report form opens with this code in its diagnostics.
    * `newTab` is for links beside unsaved input (a dialog or editor), so opening the form keeps the draft
-   * where it can: see opensInNewTab.
+   * where it can: see opensInNewTab. `fullLoad` is for the root crash screen: the app around it may be
+   * broken, so the form opens with a full page load, like that screen's other links, not an in-app route change.
    */
-  | { code: ReportLinkCode; newTab?: boolean; reason?: never; domains?: never }
+  | { code: ReportLinkCode; newTab?: boolean; fullLoad?: boolean; reason?: never; domains?: never }
 
 export function reportFailureHref(props: ReportFailureLinkProps): string {
   if (props.code) return '/settings/report?code=' + props.code
@@ -38,15 +40,17 @@ export function opensInNewTab(): boolean {
 export function ReportFailureLink(props: ReportFailureLinkProps) {
   const t = useTranslations('SettingsReport')
   if (isAndroidBundle) return null
-  return (
-    <Link prefetch={false} onClick={(event) => {
+  const linkProps = {
+    onClick: (event: MouseEvent<HTMLAnchorElement>) => {
       if (props.reason && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
         establishReportSelection(props.reason, props.domains)
       }
-    }} href={reportFailureHref(props)}
-      {...(props.newTab && opensInNewTab() && { target: '_blank', rel: 'noopener noreferrer' })}
-      className="inline-flex min-h-11 items-center rounded px-1 text-xs underline focus-visible:ring-2 focus-visible:ring-emerald-500">
-      {t('sendReport')}
-    </Link>
-  )
+    },
+    href: reportFailureHref(props),
+    ...(props.newTab && opensInNewTab() && { target: '_blank', rel: 'noopener noreferrer' }),
+    className: 'inline-flex min-h-11 items-center rounded px-1 text-xs underline focus-visible:ring-2 focus-visible:ring-emerald-500',
+  }
+  return props.fullLoad
+    ? <a {...linkProps}>{t('sendReport')}</a>
+    : <Link prefetch={false} {...linkProps}>{t('sendReport')}</Link>
 }
