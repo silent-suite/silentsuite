@@ -477,6 +477,24 @@ def test_bookings_are_writable_and_busy_namespace_is_reserved(wire):
     assert "offered" not in calendar_query(client, BUSY).text
 
 
+def test_final_booking_decision_answers_without_waiting(wire, monkeypatch):
+    client, store = wire
+    decisions = []
+
+    def decide(*args, deadline):
+        decisions.append(args)
+        return {"status": 201, "etag": "synthetic-decided"}
+
+    monkeypatch.setattr(store, "stage", decide)
+    path = BOOKINGS + "decided.ics"
+    created = write(client, "PUT", path, body=ical("decided"), account="scheduler", headers={"If-None-Match": "*"})
+    assert (created.status_code, created.headers["etag"]) == (201, '"synthetic-decided"')
+    assert len(decisions) == 1 and store.events == []
+    monkeypatch.setattr(store, "stage", lambda *args, deadline: {"status": 409})
+    assert write(client, "PUT", path, body=ical("decided"), account="scheduler").status_code == 409
+    assert store.events == []
+
+
 def test_recurrence_matching_and_unsupported_filters(wire):
     client, store = wire
     ics = ical(extra="RRULE:FREQ=DAILY;COUNT=4\r\nEXDATE:20261209T100000Z")

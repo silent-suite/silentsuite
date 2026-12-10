@@ -197,25 +197,24 @@ describe('same-origin sync server requests bypass runtime caches', () => {
   })
 })
 
-describe('contacts map data is cached on first use, not on install (#50)', () => {
+describe('contacts map data and library are cached on first use, not on install (#50)', () => {
   const options = pwaOptions()
   const routes = [...(options.workboxOptions?.runtimeCaching ?? []), ...(nextPwaDefaults as Rule[])]
   const excluded = (name: string) => options.workboxOptions!.exclude!.some((pattern) => pattern.test(name))
 
-  it('keeps next-pwa’s default precache exclusions and adds only the two data chunks', () => {
+  const MAP_CHUNKS = ['countries', 'cities', 'outlines', 'engine', 'library', 'worker']
+
+  it('keeps next-pwa’s default precache exclusions and adds only the contacts map chunks', () => {
     expect(options.workboxOptions!.exclude!.map(String)).toEqual([
-      String(/\/_next\/static\/.*(?<!\.p)\.woff2/), String(/\.map$/), String(/^manifest.*\.js$/), String(/contacts-map-(?:countries|cities)\./),
+      String(/\/_next\/static\/.*(?<!\.p)\.woff2/), String(/\.map$/), String(/^manifest.*\.js$/),
+      String(/contacts-map-(?:countries|cities|outlines|engine|library|worker)\./),
     ])
-    expect(excluded('static/chunks/contacts-map-countries.0123abcd.js')).toBe(true)
-    expect(excluded('static/chunks/contacts-map-cities.0123abcd.js')).toBe(true)
+    for (const name of MAP_CHUNKS) expect(excluded(`static/chunks/contacts-map-${name}.0123abcd.js`)).toBe(true)
     expect(excluded('static/chunks/1100.5ae8184a951e100d.js')).toBe(false)
     expect(excluded('static/chunks/app/(app)/contacts/page-855e007039250542.js')).toBe(false)
   })
 
-  it.each([
-    'https://app.silentsuite.io/_next/static/chunks/contacts-map-countries.e9fa4f05252ef9de.js',
-    'https://app.silentsuite.io/_next/static/chunks/contacts-map-cities.5ae8184a951e100d.js',
-  ])('%s is cached on first use in its own cache', (href) => {
+  it.each(MAP_CHUNKS.map((name) => `https://app.silentsuite.io/_next/static/chunks/contacts-map-${name}.5ae8184a951e100d.js`))('%s is cached on first use in its own cache', (href) => {
     expect(firstMatch(routes, href)).toMatchObject({ handler: 'CacheFirst', options: { cacheName: 'contacts-map-data' } })
   })
 
