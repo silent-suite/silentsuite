@@ -3,6 +3,7 @@
 import { useEffect } from 'react'
 import * as Sentry from '@sentry/nextjs'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { createSafeOperationalError, getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 
 export default function ContactsError({
@@ -42,6 +43,8 @@ export default function ContactsError({
         >
           Retry
         </button>
+        {/* Its own block puts it below Retry; skipped in Android so no empty block adds space. */}
+        {!isAndroidBundle && <div><ReportFailureLink code="contacts_crashed" /></div>}
         <p className="text-xs text-[rgb(var(--muted))]">
           If this keeps happening, contact us at{' '}
           {isAndroidBundle ? 'info@silentsuite.io' : (

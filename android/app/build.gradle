@@ -52,8 +52,8 @@ android {
             }
         }
         release {
-            buildConfigField 'boolean', 'ALLOW_BUNDLED_WEB_HOME',
-                    (providers.gradleProperty('silentsuiteWebHome').orNull == 'true').toString()
+            // Web home ships in release builds; users opt in under Settings > Experimental (off by default).
+            buildConfigField 'boolean', 'ALLOW_BUNDLED_WEB_HOME', 'true'
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
             testProguardFile 'proguard-rules.txt'

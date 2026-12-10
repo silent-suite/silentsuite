@@ -273,6 +273,7 @@ class NoteViewFragment : Fragment(), NotesSyncCoordinator.Listener {
             SaveResult.Cleared -> return getString(R.string.notes_editor_cleared)
             SaveResult.Deleted -> return getString(R.string.notes_editor_deleted)
             SaveResult.MovedAway -> return getString(R.string.notes_editor_moved)
+            SaveResult.Discarded -> return getString(R.string.notes_editor_discarded)
             SaveResult.Stale -> return null
             is SaveResult.SavedToHolding -> return getString(R.string.notes_local_text_held)
             is SaveResult.Saved -> if (result.metadataKept) getString(R.string.notes_editor_saved_details_kept) else getString(R.string.notes_editor_saved)
@@ -627,6 +628,7 @@ class NoteViewFragment : Fragment(), NotesSyncCoordinator.Listener {
             SaveResult.RemovalPending -> R.string.notes_editor_leave_why_removal
             SaveResult.Deleted -> R.string.notes_editor_leave_why_deleted
             SaveResult.MovedAway -> R.string.notes_editor_leave_why_moved
+            SaveResult.Discarded -> R.string.notes_editor_leave_why_discarded
             else -> R.string.notes_editor_leave_why_failed
         })
         return getString(if (prompt.newNote) R.string.notes_editor_leave_new_note else R.string.notes_editor_leave_changes, why)
