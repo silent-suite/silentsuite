@@ -561,6 +561,14 @@ manifest_value() {
 manifest_single_match '^  "schemaVersion": 1,$' || manifest_error "unsupported schema version"
 manifest_single_match "^  \"tag\": \"$(escape_ere "$VERSION")\",\$" || manifest_error "tag mismatch"
 manifest_single_match '^  "sourceCommit": "[0-9a-f]{40}",$' || manifest_error "source commit"
+# Releases up to v0.5.24-beta stay under ghcr.io/silent-suite for good; later
+# ones publish under ghcr.io/silentsuite-io. A fresh install accepts exactly
+# these two, so pinned older versions keep installing. --verify-upgrade keeps
+# the strict per-publisher name chosen above.
+if [ -z "$UPGRADE_PUBLISHER" ] &&
+  manifest_single_match '^  "imageRepository": "ghcr\.io/silentsuite-io/silentsuite-server",$'; then
+  IMAGE_REPOSITORY="ghcr.io/silentsuite-io/silentsuite-server"
+fi
 manifest_single_match "^  \"imageRepository\": \"$(escape_ere "$IMAGE_REPOSITORY")\",\$" || manifest_error "image repository"
 manifest_single_match '^  "indexDigest": "sha256:[0-9a-f]{64}",$' || manifest_error "index digest"
 manifest_single_match '^  "amd64Digest": "sha256:[0-9a-f]{64}",$' || manifest_error "amd64 digest"

@@ -10,7 +10,7 @@ const INSTALL_DOCS_URL = 'https://docs.silentsuite.io/user-guide/apps/android'
 const GOOGLE_PLAY_URL = 'https://play.google.com/store/apps/details?id=io.silentsuite.android'
 const FDROID_URL = 'https://f-droid.org/packages/io.silentsuite.android'
 const ZAPSTORE_URL = 'https://zapstore.dev/apps/io.silentsuite.android'
-const RELEASES_URL = 'https://github.com/silent-suite/silentsuite/releases/latest'
+const RELEASES_URL = 'https://github.com/silentsuite-io/silentsuite/releases/latest'
 
 const activeChannels = [
   {

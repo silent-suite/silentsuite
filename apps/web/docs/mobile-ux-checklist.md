@@ -1,7 +1,7 @@
 # Mobile web UX checklist
 
 Tracking checklist for the mobile web experience of the SilentSuite web app
-(`app.silentsuite.io`). It backs epic [#295](https://github.com/silent-suite/silentsuite/issues/295)
+(`app.silentsuite.io`). It backs epic [#295](https://github.com/silentsuite-io/silentsuite/issues/295)
 and is the reference used for browser QA and for scoping the mobile UX child
 issues.
 

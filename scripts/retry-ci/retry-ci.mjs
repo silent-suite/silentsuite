@@ -16,7 +16,7 @@
 import { pathToFileURL } from 'node:url'
 
 export const CONTRIBUTOR_ID = 313311150 // intigenesis
-export const REPOSITORY = 'silent-suite/silentsuite'
+export const REPOSITORY = 'silentsuite-io/silentsuite'
 export const REPOSITORY_ID = 1186208712
 export const BASE_REF = 'main'
 export const COMMAND = '/retry-ci'

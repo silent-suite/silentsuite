@@ -574,7 +574,7 @@ def test_macos_restart_kickstarts_the_autostart_service_target(tmp_path, monkeyp
 _MEASURED_RELEASE_COUNT = 32
 _MEASURED_LIST_BYTES = 1_017_206
 _RELEASE_JSON_BOUND = 512 * 1024
-_RELEASES_PATH = "/repos/silent-suite/silentsuite/releases"
+_RELEASES_PATH = "/repos/silentsuite-io/silentsuite/releases"
 
 
 def _release_versions():
@@ -621,7 +621,7 @@ def _github_release(index, version, target_bytes):
     import json
 
     api = f"https://api.github.com{_RELEASES_PATH}"
-    web = "https://github.com/silent-suite/silentsuite/releases"
+    web = "https://github.com/silentsuite-io/silentsuite/releases"
     release_id = 250_000_000 + index
     assets = []
     for n, name in enumerate(_umbrella_asset_names(version)):

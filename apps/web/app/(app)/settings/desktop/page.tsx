@@ -3,7 +3,7 @@
 import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
 import { Monitor, ExternalLink, ShieldCheck } from 'lucide-react'
 
-const RELEASES_URL = 'https://github.com/silent-suite/silentsuite/releases/latest'
+const RELEASES_URL = 'https://github.com/silentsuite-io/silentsuite/releases/latest'
 const DOCS_URL = 'https://docs.silentsuite.io/user-guide/apps/dav-bridge'
 
 export default function DesktopSettingsPage() {

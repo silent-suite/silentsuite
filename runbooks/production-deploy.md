@@ -115,7 +115,7 @@ These receipts use Docker's local image handle, the value of `docker inspect .Id
 
 4. From the failed run's `Deploy via SSH` log, copy `Predecessor receipt: image-store=<containerd|classic> image-handle=<sha256:…> revision=<40-hex SHA>` and `Candidate receipt: image-store=<same store> image-handle=<sha256:…>`. Both receipts must name the same store. Cross-check the predecessor receipt against the served SHA and running image recorded in the pre-deployment ledger (step 2 above). If either receipt is missing or they disagree with each other or with the ledger, stop: there is no trusted restoration target.
 5. Set `IMAGE_STORE` and `CANDIDATE_IMAGE_HANDLE` from the candidate receipt, `PREVIOUS_IMAGE_HANDLE` and `PREVIOUS_REVISION` from the predecessor receipt, and `DEPLOY_SHA` to the failed `expected_sha`. Never use a mutable tag or the currently served identity as a restoration source.
-6. Connect only through the trusted host-key custody described above (strict host-key checking against the commissioned fingerprint). Run the block below on the host with `IMAGE_NAME=ghcr.io/silent-suite/silentsuite-web` and the five values exported, for example by piping it to `bash -se`. Before any change, it refuses unless:
+6. Connect only through the trusted host-key custody described above (strict host-key checking against the commissioned fingerprint). Run the block below on the host with `IMAGE_NAME=ghcr.io/silentsuite-io/silentsuite-web` and the five values exported, for example by piping it to `bash -se`. Before any change, it refuses unless:
    - the host still declares the same image store;
    - Compose has exactly one `web` container in any state (running or exited), and it is exactly the failed candidate (local handle and revision);
    - the predecessor image is still cached locally with the recorded revision.
@@ -131,7 +131,7 @@ for name in docker timeout curl python3; do command -v "$name" >/dev/null; done
 [[ "${PREVIOUS_IMAGE_HANDLE:-}" =~ ^sha256:[0-9a-f]{64}$ && "${#PREVIOUS_IMAGE_HANDLE}" -eq 71 ]]
 [[ "${PREVIOUS_REVISION:-}" =~ ^[0-9a-f]{40}$ && "${#PREVIOUS_REVISION}" -eq 40 ]]
 [ "$PREVIOUS_IMAGE_HANDLE" != "$CANDIDATE_IMAGE_HANDLE" ]
-[ "$IMAGE_NAME" = ghcr.io/silent-suite/silentsuite-web ]
+[ "$IMAGE_NAME" = ghcr.io/silentsuite-io/silentsuite-web ]
 cd ~/etebase
 docker() { command timeout 15s docker "$@"; }
 revision_format='{{ index .Config.Labels "org.opencontainers.image.revision" }}'

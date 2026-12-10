@@ -41,7 +41,7 @@ COMMIT = "a" * 40
 INDEX_DIGEST = "sha256:" + "1" * 64
 AMD64_DIGEST = "sha256:" + "2" * 64
 ARM64_DIGEST = "sha256:" + "3" * 64
-SERVER_IMAGE = f"ghcr.io/silent-suite/silentsuite-server@{INDEX_DIGEST}"
+SERVER_IMAGE = f"ghcr.io/silentsuite-io/silentsuite-server@{INDEX_DIGEST}"
 IDENTITY = ReleaseIdentity(TAG, COMMIT, INDEX_DIGEST, AMD64_DIGEST, ARM64_DIGEST)
 
 API = "https://api.github.com/repos/silent-suite/silentsuite"
@@ -479,6 +479,41 @@ def test_installation_verifies_the_registry_identity_before_writing_anything(wor
     assert f"pull {SERVER_IMAGE}" in docker_log
 
 
+@pytest.mark.parametrize("namespace", ["silent-suite", "silentsuite-io"])
+def test_a_fresh_install_accepts_a_release_from_either_image_namespace(workspace, namespace):
+    repository = f"ghcr.io/{namespace}/silentsuite-server"
+    image = f"{repository}@{INDEX_DIGEST}"
+    release = workspace["release"]
+    release.manifest_text = re.sub(
+        r'"imageRepository": "[^"]+"', f'"imageRepository": "{repository}"', release.manifest_text,
+    )
+    release.publish()
+
+    result = run_installer(workspace, env={"SILENTSUITE_FAKE_REPO_DIGEST": image})
+
+    assert result.returncode == 0, result.stderr
+    assert f"SILENTSUITE_SERVER_IMAGE={image}\n" in (install_dir(workspace) / ".env").read_text()
+    assert f"pull {image}" in (workspace["fixtures"] / "docker.log").read_text()
+
+
+@pytest.mark.parametrize("repository", [
+    "ghcr.io/silentsuite/silentsuite-server",
+    "ghcr.io/silentsuite-io/silentsuite-web-selfhost",
+])
+def test_a_fresh_install_refuses_any_other_image_repository(workspace, repository):
+    release = workspace["release"]
+    release.manifest_text = re.sub(
+        r'"imageRepository": "[^"]+"', f'"imageRepository": "{repository}"', release.manifest_text,
+    )
+    release.publish()
+
+    result = run_installer(workspace, env={"SILENTSUITE_FAKE_REPO_DIGEST": f"{repository}@{INDEX_DIGEST}"})
+
+    assert result.returncode != 0
+    assert "image repository" in result.stderr
+    assert not install_dir(workspace).exists()
+
+
 def test_an_explicit_version_is_accepted(workspace):
     workspace["release"].publish()
     staged = workspace["root"] / "staged"
@@ -620,7 +655,7 @@ def test_a_tampered_bundle_is_rejected(workspace):
         (lambda text: text.replace('"schemaVersion": 1', '"schemaVersion": 2'), "unsupported schema version"),
         (
             lambda text: text.replace(
-                '"imageRepository": "ghcr.io/silent-suite/silentsuite-server"',
+                '"imageRepository": "ghcr.io/silentsuite-io/silentsuite-server"',
                 '"imageRepository": "ghcr.io/attacker/silentsuite-server"',
             ),
             "image repository",
@@ -736,7 +771,7 @@ def test_a_missing_archive_member_stops_the_install(workspace):
     [
         ({"SILENTSUITE_FAKE_REVISION": "c" * 40}, "reports revision"),
         ({"SILENTSUITE_FAKE_PLATFORM": "linux/arm64"}, "is linux/arm64, expected linux/amd64"),
-        ({"SILENTSUITE_FAKE_REPO_DIGEST": "ghcr.io/silent-suite/silentsuite-server@sha256:" + "9" * 64}, "is not"),
+        ({"SILENTSUITE_FAKE_REPO_DIGEST": "ghcr.io/silentsuite-io/silentsuite-server@sha256:" + "9" * 64}, "is not"),
         ({"SILENTSUITE_FAKE_PULL_FAILS": "1"}, "could not pull"),
     ],
     ids=["wrong-revision", "wrong-architecture", "wrong-digest", "pull-fails"],
@@ -1509,8 +1544,10 @@ def test_upgrade_publishers_and_transport_are_fixed_in_the_shipped_interface():
         '"silent-suite/silentsuite"',
         '"silentsuite-io/silentsuite"',
     ]
+    # Default, --verify-upgrade transferred, and a fresh install of an org-namespace release.
     assert assignments(installer, "IMAGE_REPOSITORY") == [
         '"ghcr.io/silent-suite/silentsuite-server"',
+        '"ghcr.io/silentsuite-io/silentsuite-server"',
         '"ghcr.io/silentsuite-io/silentsuite-server"',
     ]
     assert assignments(installer, "DOWNLOAD_BASE") == [
