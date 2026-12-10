@@ -999,3 +999,8 @@ body.is-drag-moving * {
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+/* The feedback card is not modal; it steps aside while a dialog or editor is open over the app. */
+body:has([aria-modal="true"]) [data-feedback-prompt] {
+  display: none;
+}

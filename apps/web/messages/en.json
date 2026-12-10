@@ -1110,5 +1110,13 @@
     "contactsHere": "{count, plural, one {# contact} other {# contacts}} here",
     "listLabel": "Contacts on the map ({count})",
     "attribution": "Map data: Natural Earth (public domain)."
+  },
+  "FeedbackPrompt": {
+    "title": "How is SilentSuite working for you?",
+    "body": "If something isn't working or you're missing a feature, tell me. I read every report.",
+    "reportProblem": "Report a problem",
+    "suggestFeature": "Suggest a feature",
+    "notNow": "Not now",
+    "dontAskAgain": "Don't ask again"
   }
 }

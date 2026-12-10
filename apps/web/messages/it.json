@@ -1110,5 +1110,13 @@
     "contactsHere": "{count, plural, one {# contatto} other {# contatti}} qui",
     "listLabel": "Contatti sulla mappa ({count})",
     "attribution": "Dati della mappa: Natural Earth (pubblico dominio)."
+  },
+  "FeedbackPrompt": {
+    "title": "Come ti trovi con SilentSuite?",
+    "body": "Se qualcosa non funziona o ti manca una funzione, dimmelo. Leggo ogni segnalazione.",
+    "reportProblem": "Segnala un problema",
+    "suggestFeature": "Suggerisci una funzione",
+    "notNow": "Non ora",
+    "dontAskAgain": "Non chiedermelo più"
   }
 }
