@@ -170,8 +170,8 @@ def test_recurring_items_are_never_reported(extra):
         ("DTEND:20270110T110000Z",),
         ("DTSTART;TZID=America/New_York:20270110T100000Z", "DTEND;TZID=America/New_York:20270110T110000Z"),
         ("DTSTART:20270110T100000Z", "DTEND;TZID=America/New_York:20270110T110000Z"),
-        ("A.DTSTART;TZID=America/New_York:20270110T100000Z", "DTEND:20270110T110000Z"),
-        ("DTSTART;TZID=America/New_York:20270110T100000Z0", "DTEND:20270110T110000Z"),
+        ("A.DTSTART;TZID=America/New_York:20270110T100000Z", "DTEND;TZID=America/New_York:20270110T110000"),
+        ("DTSTART;TZID=America/New_York:20270110T100000Z0", "DTEND;TZID=America/New_York:20270110T110000"),
     ],
 )
 def test_events_without_a_certain_interval_skip_the_report(lines):
