@@ -168,6 +168,8 @@ def test_recurring_items_are_never_reported(extra):
         ("DTSTART:20270110T100000Z", "DTEND:20270110T110000Z", "DURATION:PT1H"),
         ("DTSTART;TZID=Synthetic/Nowhere:20270110T100000", "DTEND;TZID=Synthetic/Nowhere:20270110T110000"),
         ("DTEND:20270110T110000Z",),
+        ("DTSTART;TZID=America/New_York:20270110T100000Z", "DTEND;TZID=America/New_York:20270110T110000Z"),
+        ("DTSTART:20270110T100000Z", "DTEND;TZID=America/New_York:20270110T110000Z"),
     ],
 )
 def test_events_without_a_certain_interval_skip_the_report(lines):

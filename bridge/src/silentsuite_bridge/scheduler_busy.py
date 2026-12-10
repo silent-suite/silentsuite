@@ -175,13 +175,31 @@ def _scheduler_grants(endpoint, collection_uid):
 # --- Busy intervals of written events -------------------------------------------
 
 
+def _tzid_with_utc(text):
+    """Whether a DTSTART or DTEND has both a TZID and the UTC form ("...Z").
+
+    RFC 5545 forbids it, and vobject would read it as UTC while the item names
+    a zone. The web projection refuses it too.
+    """
+    for line in re.sub(r"\r?\n[ \t]", "", text).splitlines():
+        name = re.split(r"[;:]", line, maxsplit=1)[0].strip().upper()
+        if name in ("DTSTART", "DTEND") and ":" in line:
+            params, value = line.rsplit(":", 1)
+            if "TZID=" in params.upper() and value.strip().upper().endswith("Z"):
+                return True
+    return False
+
+
 def calendar_events(content):
     """(VEVENTs, {TZID: zone of the item's own VTIMEZONE}) of one stored item.
 
     Refuses recurring or unreadable items.
     """
     try:
-        calendar = vobject.readOne(content.decode("utf-8"))
+        text = content.decode("utf-8")
+        if _tzid_with_utc(text):
+            raise _Skip()
+        calendar = vobject.readOne(text)
         zones = {}
         for component in calendar.contents.get("vtimezone", []):
             tzid = str(component.tzid.value)
