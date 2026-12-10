@@ -41,6 +41,12 @@ PRODID = b"-//SilentSuite//Bridge iCal feed//EN"
 _FEED_BYTES = 8 << 20
 _EVENT_BYTES = 1 << 20
 _MAX_EVENTS = 8192
+# Every resource repeats the VTIMEZONEs it references, so a feed under _FEED_BYTES
+# can still expand to gigabytes. Four times the feed leaves room for a full-size
+# feed plus a few KiB of zones copied into each of _MAX_EVENTS resources, while
+# keeping memory (and the replica, which holds every body) within a small multiple
+# of the download.
+_TOTAL_BYTES = 4 * _FEED_BYTES
 _TIMEOUT = 60  # The whole exchange, not each socket read.
 _BOM = b"\xef\xbb\xbf"
 _UTC_STAMP = re.compile(r"[0-9]{8}T[0-9]{6}Z")
@@ -164,21 +170,31 @@ def split_feed(body):
     if len(events) > _MAX_EVENTS:
         raise ProviderError("incomplete")
     resources = {}
+    zone_blocks = {}  # One copy of each zone, shared by every resource that uses it.
+    total = 0
     for uid, components in events.items():
         components.sort(key=lambda c: (c.recurrence is not None, c.recurrence or ""))
         zones = sorted(set().union(*(c.tzids for c in components)) & timezones.keys())
         parts = [b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:" + PRODID + b"\r\n"]
-        parts += [_crlf(body[timezones[tzid].start:timezones[tzid].end]) for tzid in zones]
+        for tzid in zones:
+            if tzid not in zone_blocks:
+                zone_blocks[tzid] = _crlf(body[timezones[tzid].start:timezones[tzid].end])
+            parts.append(zone_blocks[tzid])
         parts += [_pinned(body, c) for c in components]
         parts.append(b"END:VCALENDAR\r\n")
+        size = sum(map(len, parts))
+        # Skip what the replica cannot hold rather than failing the whole feed.
+        if size > _EVENT_BYTES:
+            continue
+        # Dropping resources past the total would read as removals, so fail instead.
+        if total + size > _TOTAL_BYTES:
+            raise ProviderError("incomplete")
         resource = b"".join(parts)
         try:
-            # Skip what the replica cannot hold rather than failing the whole feed.
             _calendar_envelope(resource)
         except (UnicodeError, ValueError):
             continue
-        if len(resource) > _EVENT_BYTES:
-            continue
+        total += size
         resources[_href(uid)] = (uid, resource)
     return resources
 
