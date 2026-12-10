@@ -1,11 +1,10 @@
 'use client'
 
 import { appPageHref, isAndroidBundle } from '@/app/lib/android-bundle'
-import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
-import { MailPlus, RefreshCcw, ShieldCheck, Users } from 'lucide-react'
+import { ChevronDown, ChevronRight, Plus, RefreshCcw } from 'lucide-react'
 import type { CollectionAccessLevel } from '@silentsuite/core'
 import { ExternalSharingLink } from '@/app/lib/outbound-caldav/settings-entry'
 import { isManagedBirthdayCalendar, useManagedBirthdayCalendarIds } from '@/app/lib/birthday-calendar/session'
@@ -15,173 +14,66 @@ import {
   type IncomingInvitationView,
   type PendingCollectionInvite,
 } from '@/app/stores/use-etebase-store'
+import { CollectionDialog } from './collection-dialog'
+import { ShareDialog, type ShareForm } from './share-dialog'
+import { FingerprintConfirmDialog } from './sharing-dialogs'
+import {
+  ACCESS_LEVEL_LABELS,
+  COLLECTION_LABELS,
+  COLLECTION_TYPES,
+  GROUP_LABELS,
+  MANAGED_BIRTHDAYS_MESSAGE,
+  accessChangeMessage,
+  accessLevelLabel,
+  accessSummary,
+  collectionName,
+  groupCards,
+  joinNames,
+  outgoingInvitationTitle,
+  sameName,
+  shareResultMessage,
+  type CollectionCard,
+  type Member,
+} from './sharing-model'
 
-type SharingCollectionType = 'calendar' | 'tasks' | 'contacts' | 'notes'
-
-type CollectionCard = {
-  type: SharingCollectionType
-  uid: string
-  name: string
-  accessLevel?: number
-}
-
-type Member = { username: string; accessLevel: number }
 type MembersByCollection = Record<string, Member[]>
-type AccessDrafts = Record<string, CollectionAccessLevel>
 
-const MANAGED_BIRTHDAYS_MESSAGE = 'This Birthdays calendar is generated from your contacts and can’t be shared.'
-
-type PendingInviteState = {
+type PendingShareItem = {
   pending: PendingCollectionInvite
   card: CollectionCard
   collection: unknown
 }
 
-const COLLECTION_LABELS: Record<SharingCollectionType, string> = {
-  calendar: 'Calendar',
-  tasks: 'Task list',
-  contacts: 'Address book',
-  notes: 'Notebook',
+/**
+ * One fingerprint confirmation covering one or more collections. Every token is single-use and
+ * bound to the form values it was prepared for; any change discards all of them.
+ */
+type PendingShare = {
+  origin: 'share' | 'collection'
+  username: string
+  accessLevel: CollectionAccessLevel
+  items: PendingShareItem[]
 }
 
-const ACCESS_LEVEL_LABELS: Record<CollectionAccessLevel, string> = {
-  admin: 'Admin',
-  readWrite: 'Read/write',
-  readOnly: 'Read-only',
-}
+type AddForm = { username: string; accessLevel: CollectionAccessLevel }
 
-function collectionName(collection: any, fallback: string): string {
-  try {
-    return collection?.getMeta?.()?.name || collection?.meta?.name || fallback
-  } catch {
-    return fallback
-  }
-}
-
-function accessLevelLabel(accessLevel?: number): string {
-  if (accessLevel === 1) return 'Admin'
-  if (accessLevel === 0) return 'Read-only'
-  if (accessLevel === 2) return 'Read/write'
-  return 'Unknown access'
-}
-
-function accessLevelValue(accessLevel?: number): CollectionAccessLevel {
-  if (accessLevel === 1) return 'admin'
-  if (accessLevel === 2) return 'readWrite'
-  return 'readOnly'
-}
+const EMPTY_SHARE_FORM: ShareForm = { username: '', accessLevel: 'readOnly', selected: [] }
+const EMPTY_ADD_FORM: AddForm = { username: '', accessLevel: 'readOnly' }
 
 // The sender name comes from the server; never fall back to the recipient's own username.
 function invitationTitle(invitation: IncomingInvitationView): string {
   return invitation.senderName ?? 'Unknown sender'
 }
 
-function outgoingInvitationTitle(invitation: any): string {
-  return invitation?.username || invitation?.toUsername || 'Unknown recipient'
+function sameUidSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  const set = new Set(a)
+  return b.every((uid) => set.has(uid))
 }
 
-function FingerprintConfirmDialog({
-  title,
-  fingerprint,
-  confirmLabel,
-  submitting,
-  onConfirm,
-  onCancel,
-  children,
-}: {
-  title: string
-  fingerprint: string
-  confirmLabel: string
-  submitting: boolean
-  onConfirm: () => void
-  onCancel: () => void
-  children: ReactNode
-}) {
-  const titleId = useId()
-  const descriptionId = useId()
-  const dialogRef = useRef<HTMLDivElement>(null)
-  const cancelRef = useRef<HTMLButtonElement>(null)
-  useAndroidOverlayBack(true, onCancel, !submitting)
-
-  // Layout effect: focus moves in the commit that shows the dialog, never a task later.
-  useLayoutEffect(() => {
-    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    cancelRef.current?.focus()
-    return () => {
-      previouslyFocused?.focus()
-    }
-  }, [])
-
-  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      if (!submitting) onCancel()
-      return
-    }
-    if (event.key !== 'Tab') return
-    const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]') ?? [])
-    if (focusable.length === 0) {
-      event.preventDefault()
-      return
-    }
-    const first = focusable[0]
-    const last = focusable[focusable.length - 1]
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault()
-      first.focus()
-    }
-  }
-
-  return (
-    <div
-      data-testid="sharing-dialog-backdrop"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) onCancel()
-      }}
-    >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descriptionId}
-        onKeyDown={handleKeyDown}
-        className="w-full max-w-md rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] p-6 shadow-xl space-y-4"
-      >
-        <h3 id={titleId} className="text-sm font-semibold text-[rgb(var(--foreground))]">{title}</h3>
-        <div id={descriptionId} className="space-y-2 text-xs text-[rgb(var(--muted))]">
-          {children}
-        </div>
-        <code className="block break-all rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 font-mono text-xs text-[rgb(var(--foreground))]">
-          {fingerprint}
-        </code>
-        <div className="flex justify-end gap-2">
-          <button
-            ref={cancelRef}
-            type="button"
-            onClick={onCancel}
-            disabled={submitting}
-            className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] disabled:opacity-50"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            disabled={submitting}
-            className="max-md:min-h-[44px] rounded-lg bg-[rgb(var(--primary-strong))] px-3 py-2 text-xs font-medium text-white hover:bg-[rgb(var(--primary-strong-hover))] disabled:opacity-50"
-          >
-            {confirmLabel}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
+const secondaryButton = 'max-md:min-h-[44px] inline-flex items-center gap-1.5 rounded-lg border border-[rgb(var(--border))] px-3 py-1.5 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] disabled:opacity-50'
+const primaryButton = 'max-md:min-h-[44px] inline-flex items-center gap-1.5 rounded-lg bg-[rgb(var(--primary-strong))] px-3 py-1.5 text-xs font-medium text-white hover:bg-[rgb(var(--primary-strong-hover))] disabled:opacity-50'
+const groupLabelClass = 'px-1 text-[11px] font-semibold uppercase tracking-wide text-[rgb(var(--muted))]'
 
 export default function SharingSettingsPage() {
   const account = useEtebaseStore((state) => state.account)
@@ -203,31 +95,37 @@ export default function SharingSettingsPage() {
   const [incomingInvitations, setIncomingInvitations] = useState<IncomingInvitationView[]>([])
   const [outgoingInvitations, setOutgoingInvitations] = useState<any[]>([])
   const [members, setMembers] = useState<MembersByCollection>({})
-  const [inviteUsernames, setInviteUsernames] = useState<Record<string, string>>({})
-  const [inviteAccessLevels, setInviteAccessLevels] = useState<Record<string, CollectionAccessLevel>>({})
-  const [memberAccessDrafts, setMemberAccessDrafts] = useState<AccessDrafts>({})
   const [loadingInvites, setLoadingInvites] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
-  const [pendingInvite, setPendingInvite] = useState<PendingInviteState | null>(null)
+  const [pendingShare, setPendingShare] = useState<PendingShare | null>(null)
   const [pendingAccept, setPendingAccept] = useState<IncomingInvitationView | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [openCollectionUid, setOpenCollectionUid] = useState<string | null>(null)
+  const [addForm, setAddForm] = useState<AddForm>(EMPTY_ADD_FORM)
+  const [shareOpen, setShareOpen] = useState(false)
+  const [shareForm, setShareForm] = useState<ShareForm>(EMPTY_SHARE_FORM)
+  const [notSharedOpen, setNotSharedOpen] = useState(false)
+  const [accessOverrides, setAccessOverrides] = useState<Record<string, CollectionAccessLevel>>({})
   // Bumped on account/server change and unmount so stale async results never publish.
   const requestGeneration = useRef(0)
-  const pendingInviteRef = useRef<PendingInviteState | null>(null)
+  const pendingShareRef = useRef<PendingShare | null>(null)
   const prepareInFlight = useRef(false)
   const submitInFlight = useRef(false)
-  const currentUsername = (account as any)?.user?.username ?? (account as any)?.username ?? null
+  const accountUser = (account as any)?.user
+  const currentUsername: string | null = accountUser?.username ?? (account as any)?.username ?? null
+  const currentEmail: string | null = accountUser?.email ?? null
   const managedCalendarIds = useManagedBirthdayCalendarIds()
   const hiddenCalendarIds = useHiddenCalendarIds()
   // Live identity at the moment of the action, so a stale card or open dialog cannot share it.
   const isManagedCard = (card: CollectionCard) => card.type === 'calendar' && isManagedBirthdayCalendar(card.uid)
+  const isSelf = (name: string | null | undefined) => sameName(name, currentUsername) || sameName(name, currentEmail)
 
   const collectionCards = useMemo<CollectionCard[]>(() => {
     const cards: CollectionCard[] = []
-    for (const type of ['calendar', 'tasks', 'contacts', 'notes'] as const) {
+    for (const type of COLLECTION_TYPES) {
       collections[type].forEach((collection, index) => {
-        // A retired Birthdays calendar is hidden everywhere, here too.
-        if (type === 'calendar' && hiddenCalendarIds.includes(collection.uid)) return
+        // Hidden (retired) and managed Birthdays calendars never appear on this page.
+        if (type === 'calendar' && (hiddenCalendarIds.includes(collection.uid) || managedCalendarIds.includes(collection.uid))) return
         cards.push({
           type,
           uid: collection.uid,
@@ -237,13 +135,53 @@ export default function SharingSettingsPage() {
       })
     }
     return cards
-  }, [collections, hiddenCalendarIds])
+  }, [collections, hiddenCalendarIds, managedCalendarIds])
 
-  function dismissPendingInvite() {
-    const current = pendingInviteRef.current
-    if (current) discardCollectionInvite(current.pending)
-    pendingInviteRef.current = null
-    setPendingInvite(null)
+  const adminCards = useMemo(() => collectionCards.filter((card) => card.accessLevel === 1), [collectionCards])
+  const adminCardsKey = adminCards.map((card) => `${card.type}:${card.uid}`).join('|')
+
+  const pendingByCollection = useMemo(() => {
+    const map = new Map<string, any[]>()
+    for (const invitation of outgoingInvitations) {
+      // SignedInvitation.collection is the collection uid.
+      const uid = typeof invitation?.collection === 'string' ? invitation.collection : null
+      if (!uid) continue
+      map.set(uid, [...(map.get(uid) ?? []), invitation])
+    }
+    return map
+  }, [outgoingInvitations])
+
+  const otherMembers = (uid: string): Member[] | undefined => members[uid]?.filter((member) => !isSelf(member.username))
+
+  const rows = collectionCards.map((card) => ({
+    card,
+    access: accessSummary(card, otherMembers(card.uid), (pendingByCollection.get(card.uid) ?? []).map(outgoingInvitationTitle)),
+  }))
+  const sharedRows = rows.filter((row) => row.access.state === 'shared')
+  const notSharedRows = rows.filter((row) => row.access.state === 'unshared')
+  const loadingAccess = rows.some((row) => row.access.state === 'loading')
+
+  const shareRecipient = shareForm.username.trim()
+  const alreadyShared = useMemo(() => {
+    const uids = new Set<string>()
+    if (!shareRecipient) return uids
+    for (const card of adminCards) {
+      const hasMember = members[card.uid]?.some((member) => sameName(member.username, shareRecipient))
+      const hasInvite = pendingByCollection.get(card.uid)?.some((invitation) => sameName(outgoingInvitationTitle(invitation), shareRecipient))
+      if (hasMember || hasInvite) uids.add(card.uid)
+    }
+    return uids
+  }, [adminCards, members, pendingByCollection, shareRecipient])
+  const shareTargets = adminCards.filter((card) => shareForm.selected.includes(card.uid) && !alreadyShared.has(card.uid))
+  const shareTargetKey = shareTargets.map((card) => card.uid).join('|')
+
+  const openCard = openCollectionUid ? collectionCards.find((card) => card.uid === openCollectionUid) ?? null : null
+
+  function dismissPendingShare() {
+    const current = pendingShareRef.current
+    if (current) current.items.forEach((item) => discardCollectionInvite(item.pending))
+    pendingShareRef.current = null
+    setPendingShare(null)
   }
 
   async function refreshInvitations() {
@@ -262,41 +200,183 @@ export default function SharingSettingsPage() {
     }
   }
 
+  async function loadMembers(cards: CollectionCard[]) {
+    const generation = requestGeneration.current
+    const loaded = await Promise.all(cards.map(async (card) => [card.uid, await listCollectionMembers(card.type, card.uid)] as const))
+    if (generation !== requestGeneration.current) return
+    setMembers((current) => {
+      const next = { ...current }
+      for (const [uid, list] of loaded) next[uid] = list
+      return next
+    })
+  }
+
+  async function refreshAll() {
+    await Promise.all([refreshInvitations(), loadMembers(adminCards)])
+  }
+
   useEffect(() => {
     requestGeneration.current += 1
-    dismissPendingInvite()
+    dismissPendingShare()
     setPendingAccept(null)
     setIncomingInvitations([])
     setOutgoingInvitations([])
     setMembers({})
+    setAccessOverrides({})
     setMessage(null)
+    setOpenCollectionUid(null)
+    setShareOpen(false)
+    setShareForm(EMPTY_SHARE_FORM)
+    setAddForm(EMPTY_ADD_FORM)
     if (!account) return
     void refreshInvitations()
     // Store functions are stable enough for this client-only settings panel.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account, accountFingerprint])
 
+  // Who has access is loaded for every collection you administer, whenever that set changes.
+  useEffect(() => {
+    if (!account || adminCards.length === 0) return
+    void loadMembers(adminCards)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account, accountFingerprint, adminCardsKey])
+
   useEffect(() => {
     const generationRef = requestGeneration
-    const pendingRef = pendingInviteRef
+    const pendingRef = pendingShareRef
     return () => {
       generationRef.current += 1
-      if (pendingRef.current) discardCollectionInvite(pendingRef.current.pending)
+      pendingRef.current?.items.forEach((item) => discardCollectionInvite(item.pending))
       pendingRef.current = null
     }
   }, [discardCollectionInvite])
 
-  // A pending invite is only valid for the exact collection object and form values it was fetched for.
+  // Pending invites are only valid for the exact collection objects and form values they were fetched for.
   useEffect(() => {
-    if (!pendingInvite) return
-    const { pending, collection } = pendingInvite
-    const currentCollection = collections[pending.type]?.find((candidate) => candidate.uid === pending.collectionUid)
-    const stillCurrent = currentCollection === collection
-      && (inviteUsernames[pending.collectionUid] ?? '').trim() === pending.username
-      && (inviteAccessLevels[pending.collectionUid] ?? 'readOnly') === pending.accessLevel
-    if (!stillCurrent) dismissPendingInvite()
+    if (!pendingShare) return
+    const form = pendingShare.origin === 'share'
+      ? { open: shareOpen, username: shareForm.username, accessLevel: shareForm.accessLevel, uids: shareTargets.map((card) => card.uid) }
+      : { open: openCard !== null, username: addForm.username, accessLevel: addForm.accessLevel, uids: openCard ? [openCard.uid] : [] }
+    const collectionsCurrent = pendingShare.items.every(({ pending, collection }) =>
+      collections[pending.type]?.find((candidate) => candidate.uid === pending.collectionUid) === collection)
+    const stillCurrent = form.open
+      && collectionsCurrent
+      && form.username.trim() === pendingShare.username
+      && form.accessLevel === pendingShare.accessLevel
+      && sameUidSet(form.uids, pendingShare.items.map((item) => item.pending.collectionUid))
+    if (!stillCurrent) dismissPendingShare()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [collections, inviteUsernames, inviteAccessLevels, pendingInvite])
+  }, [collections, shareOpen, shareForm, shareTargetKey, openCard, addForm, pendingShare])
+
+  // A collection that disappears (left, deleted, or now a managed Birthdays calendar) closes its dialog.
+  useEffect(() => {
+    if (openCollectionUid && !openCard) setOpenCollectionUid(null)
+  }, [openCollectionUid, openCard])
+
+  /**
+   * Prepares one invite per collection, all-or-nothing: any failure, a managed Birthdays calendar,
+   * or recipient keys that differ between collections discards every token and sends nothing.
+   */
+  async function startShare(origin: PendingShare['origin'], targets: CollectionCard[], rawUsername: string, accessLevel: CollectionAccessLevel) {
+    if (prepareInFlight.current || pendingShareRef.current || targets.length === 0) return
+    const username = rawUsername.trim()
+    if (!username) {
+      setMessage('Enter the account username or email to invite.')
+      return
+    }
+    if (isSelf(username)) {
+      setMessage('You can’t share with your own account.')
+      return
+    }
+    if (targets.some(isManagedCard)) {
+      setMessage(MANAGED_BIRTHDAYS_MESSAGE)
+      return
+    }
+    const generation = requestGeneration.current
+    const prepared: PendingShareItem[] = []
+    const discardPrepared = () => prepared.forEach((item) => discardCollectionInvite(item.pending))
+    setMessage(null)
+    prepareInFlight.current = true
+    try {
+      for (const card of targets) {
+        const pending = await prepareCollectionInvite(card.type, card.uid, username, accessLevel)
+        if (generation !== requestGeneration.current) {
+          if (pending) discardCollectionInvite(pending)
+          discardPrepared()
+          return
+        }
+        if (!pending) {
+          discardPrepared()
+          setMessage(`Nothing was sent. Could not get the security key for ${username} to share ${card.name}.`)
+          return
+        }
+        const collection = useEtebaseStore.getState().collections[card.type]?.find((candidate) => candidate.uid === card.uid)
+        prepared.push({ pending, card, collection })
+      }
+      if (targets.some(isManagedCard)) {
+        discardPrepared()
+        setMessage(MANAGED_BIRTHDAYS_MESSAGE)
+        return
+      }
+      const fingerprint = prepared[0].pending.fingerprint
+      if (prepared.some((item) => item.pending.fingerprint !== fingerprint)) {
+        discardPrepared()
+        setMessage(`The security key for ${username} changed while preparing. Nothing was sent. Try again.`)
+        return
+      }
+      const next: PendingShare = { origin, username, accessLevel, items: prepared }
+      pendingShareRef.current = next
+      setPendingShare(next)
+    } catch (error) {
+      discardPrepared()
+      throw error
+    } finally {
+      prepareInFlight.current = false
+    }
+  }
+
+  async function handleConfirmShare() {
+    const current = pendingShareRef.current
+    if (!current || submitInFlight.current) return
+    submitInFlight.current = true
+    setSubmitting(true)
+    const generation = requestGeneration.current
+    const sent: string[] = []
+    const failed: string[] = []
+    const managed: string[] = []
+    try {
+      for (const item of current.items) {
+        // On an account change every token was already discarded; nothing more is sent or reported.
+        if (generation !== requestGeneration.current) return
+        // A calendar may have become a managed Birthdays calendar while the dialog was open.
+        if (isManagedCard(item.card)) {
+          discardCollectionInvite(item.pending)
+          managed.push(item.card.name)
+          continue
+        }
+        if (await confirmCollectionInvite(item.pending)) sent.push(item.card.name)
+        else failed.push(item.card.name)
+      }
+      if (generation !== requestGeneration.current) return
+      if (pendingShareRef.current === current) {
+        pendingShareRef.current = null
+        setPendingShare(null)
+      }
+      setMessage(shareResultMessage(current.username, sent, failed, managed))
+      if (current.origin === 'share') {
+        if (failed.length === 0 && managed.length === 0) {
+          setShareOpen(false)
+          setShareForm(EMPTY_SHARE_FORM)
+        }
+      } else if (sent.length > 0) {
+        setAddForm((form) => ({ ...form, username: '' }))
+      }
+      if (sent.length > 0) await refreshAll()
+    } finally {
+      submitInFlight.current = false
+      setSubmitting(false)
+    }
+  }
 
   async function handleReject(invitation: IncomingInvitationView) {
     const generation = requestGeneration.current
@@ -304,95 +384,19 @@ export default function SharingSettingsPage() {
     const ok = await rejectInvitation(invitation)
     if (generation !== requestGeneration.current) return
     if (ok) {
-      setMessage('Invitation rejected.')
+      setMessage(`Declined the invitation from ${invitationTitle(invitation)}.`)
       await refreshInvitations()
     }
   }
 
-  async function handleCancelOutgoing(invitation: any) {
+  async function handleCancelOutgoing(card: CollectionCard, invitation: any) {
     const generation = requestGeneration.current
     setMessage(null)
     const ok = await cancelOutgoingInvitation(invitation)
     if (generation !== requestGeneration.current) return
     if (ok) {
-      setMessage('Outgoing invitation cancelled.')
+      setMessage(`Cancelled the invite for ${outgoingInvitationTitle(invitation)} to ${card.name}.`)
       await refreshInvitations()
-    }
-  }
-
-  async function handleLoadMembers(card: CollectionCard) {
-    const generation = requestGeneration.current
-    const loaded = await listCollectionMembers(card.type, card.uid)
-    if (generation !== requestGeneration.current) return
-    setMembers((current) => ({ ...current, [card.uid]: loaded }))
-    setMemberAccessDrafts((current) => {
-      const next = { ...current }
-      loaded.forEach((member) => {
-        next[`${card.uid}:${member.username}`] = accessLevelValue(member.accessLevel)
-      })
-      return next
-    })
-  }
-
-  async function handleInvite(card: CollectionCard) {
-    if (prepareInFlight.current || pendingInviteRef.current) return
-    if (isManagedCard(card)) return
-    const username = inviteUsernames[card.uid]?.trim()
-    if (!username) {
-      setMessage('Enter the account username or email to invite.')
-      return
-    }
-    const accessLevel = inviteAccessLevels[card.uid] ?? 'readOnly'
-    const collection = collections[card.type].find((candidate) => candidate.uid === card.uid)
-    const generation = requestGeneration.current
-    setMessage(null)
-    prepareInFlight.current = true
-    try {
-      const pending = await prepareCollectionInvite(card.type, card.uid, username, accessLevel)
-      if (!pending) return
-      if (generation !== requestGeneration.current || isManagedCard(card)) {
-        discardCollectionInvite(pending)
-        return
-      }
-      const next: PendingInviteState = { pending, card, collection }
-      pendingInviteRef.current = next
-      setPendingInvite(next)
-    } finally {
-      prepareInFlight.current = false
-    }
-  }
-
-  async function handleConfirmInvite() {
-    const current = pendingInviteRef.current
-    if (!current || submitInFlight.current) return
-    // The calendar may have become a managed Birthdays calendar while the dialog was open.
-    if (isManagedCard(current.card)) {
-      discardCollectionInvite(current.pending)
-      pendingInviteRef.current = null
-      setPendingInvite(null)
-      setMessage(MANAGED_BIRTHDAYS_MESSAGE)
-      return
-    }
-    submitInFlight.current = true
-    setSubmitting(true)
-    const generation = requestGeneration.current
-    try {
-      const ok = await confirmCollectionInvite(current.pending)
-      if (generation !== requestGeneration.current) return
-      pendingInviteRef.current = null
-      setPendingInvite(null)
-      if (!ok) {
-        setMessage('The invitation was not sent. Invite again to fetch and compare a fresh fingerprint.')
-        return
-      }
-      setInviteUsernames((values) => ({ ...values, [current.card.uid]: '' }))
-      setMessage(`Invitation sent to ${current.pending.username}.`)
-      await refreshInvitations()
-      if (generation !== requestGeneration.current) return
-      await handleLoadMembers(current.card)
-    } finally {
-      submitInFlight.current = false
-      setSubmitting(false)
     }
   }
 
@@ -424,31 +428,78 @@ export default function SharingSettingsPage() {
     }
   }
 
-  async function handleRemoveMember(card: CollectionCard, username: string) {
-    const ok = window.confirm(`Remove ${username} from ${card.name}?`)
+  async function handleRemoveMember(card: CollectionCard, member: Member) {
+    const ok = window.confirm(`Remove ${member.username} from ${card.name}? Removing someone does not revoke a key they already received.`)
     if (!ok) return
-    const removed = await removeCollectionMember(card.type, card.uid, username)
+    const generation = requestGeneration.current
+    const removed = await removeCollectionMember(card.type, card.uid, member.username)
+    if (generation !== requestGeneration.current) return
     if (removed) {
-      setMessage(`${username} was removed from ${card.name}.`)
-      await handleLoadMembers(card)
+      setMessage(`Removed ${member.username} from ${card.name}.`)
+      await loadMembers([card])
     }
   }
 
-  async function handleChangeMemberAccess(card: CollectionCard, member: Member) {
+  async function handleChangeMemberAccess(card: CollectionCard, member: Member, accessLevel: CollectionAccessLevel) {
     const key = `${card.uid}:${member.username}`
-    const nextAccess = memberAccessDrafts[key] ?? accessLevelValue(member.accessLevel)
-    const changed = await modifyCollectionMemberAccess(card.type, card.uid, member.username, nextAccess)
-    if (changed) {
-      setMessage(`${member.username} is now ${ACCESS_LEVEL_LABELS[nextAccess].toLowerCase()} on ${card.name}.`)
-      await handleLoadMembers(card)
+    if (accessLevel === 'admin') {
+      const ok = window.confirm(`Make ${member.username} an admin of ${card.name}? Admins can invite and remove people, including you.`)
+      if (!ok) return
+    }
+    const generation = requestGeneration.current
+    setMessage(null)
+    setAccessOverrides((current) => ({ ...current, [key]: accessLevel }))
+    try {
+      const changed = await modifyCollectionMemberAccess(card.type, card.uid, member.username, accessLevel)
+      if (generation !== requestGeneration.current) return
+      if (changed) {
+        setMessage(accessChangeMessage(member.username, card.name, accessLevel))
+        await loadMembers([card])
+      }
+    } finally {
+      if (generation === requestGeneration.current) {
+        setAccessOverrides((current) => {
+          const next = { ...current }
+          delete next[key]
+          return next
+        })
+      }
     }
   }
 
   async function handleLeave(card: CollectionCard) {
     const ok = window.confirm(`Leave shared ${card.name}? This removes it from this account.`)
     if (!ok) return
+    const generation = requestGeneration.current
     const left = await leaveCollection(card.type, card.uid)
-    if (left) setMessage(`Left ${card.name}.`)
+    if (generation !== requestGeneration.current) return
+    if (left) {
+      setOpenCollectionUid(null)
+      setMessage(`Left ${card.name}.`)
+    }
+  }
+
+  function openCollection(card: CollectionCard) {
+    setMessage(null)
+    setAddForm(EMPTY_ADD_FORM)
+    setOpenCollectionUid(card.uid)
+  }
+
+  function closeCollection() {
+    if (pendingShareRef.current?.origin === 'collection') dismissPendingShare()
+    setOpenCollectionUid(null)
+  }
+
+  function openShare() {
+    setMessage(null)
+    setShareForm(EMPTY_SHARE_FORM)
+    setShareOpen(true)
+  }
+
+  function closeShare() {
+    if (pendingShareRef.current?.origin === 'share') dismissPendingShare()
+    setShareOpen(false)
+    setShareForm(EMPTY_SHARE_FORM)
   }
 
   if (!account) {
@@ -462,262 +513,191 @@ export default function SharingSettingsPage() {
     )
   }
 
+  const status = message ? (
+    <div role="status" className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 text-sm text-[rgb(var(--foreground))]">
+      {message}
+    </div>
+  ) : null
+  const sheetOpen = shareOpen || openCard !== null
+
+  const shareButton = (
+    <button type="button" onClick={openShare} className={primaryButton}>
+      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+      Share
+    </button>
+  )
+
+  const renderGroups = (list: typeof rows) => groupCards(list).map((group) => (
+    <div key={group.type} className="space-y-1">
+      <p className={groupLabelClass}>{GROUP_LABELS[group.type]}</p>
+      <ul className="divide-y divide-[rgb(var(--border))] rounded-lg border border-[rgb(var(--border))]">
+        {group.rows.map(({ card, access }) => (
+          <li key={card.uid}>
+            <button
+              type="button"
+              onClick={() => openCollection(card)}
+              className="max-md:min-h-[44px] flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-[rgb(var(--surface))]"
+            >
+              <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-baseline sm:gap-2">
+                <span className="truncate text-sm font-medium text-[rgb(var(--foreground))]">{card.name}</span>
+                {access.state !== 'loading' && (
+                  <span className="truncate text-xs text-[rgb(var(--muted))]">{access.summary}</span>
+                )}
+              </span>
+              <ChevronRight className="h-4 w-4 flex-shrink-0 text-[rgb(var(--muted))]" aria-hidden="true" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  ))
+
+  const nothingShared = sharedRows.length === 0
+
   return (
     <div className="space-y-6">
       <div className="space-y-2">
         <h2 className="text-base font-semibold text-[rgb(var(--foreground))]">Sharing</h2>
         <p className="text-sm text-[rgb(var(--muted))]">
-          Accept encrypted Etebase sharing invitations and invite other SilentSuite accounts to your collections.
+          Share calendars, address books, task lists and notebooks with other SilentSuite accounts. Everything stays
+          end-to-end encrypted.
         </p>
         <p className="text-xs text-[rgb(var(--muted))]">
-          Before sending or accepting an invitation, compare security fingerprints with the other person over a separate
-          channel. Your own fingerprint is under{' '}
+          Your own fingerprint is under{' '}
           <DesktopBrowserLink href={appPageHref('/settings/security')} className="underline text-[rgb(var(--primary-text))]">Settings → Security</DesktopBrowserLink>.
         </p>
       </div>
 
-      {!isAndroidBundle && <ExternalSharingLink />}
+      {!sheetOpen && status}
 
-      {message && (
-        <div className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 text-sm text-[rgb(var(--foreground))]">
-          {message}
-        </div>
-      )}
-
-      <section className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4 space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <MailPlus className="h-5 w-5 text-[rgb(var(--primary-text))]" />
-            <div>
-              <p className="text-sm font-medium text-[rgb(var(--foreground))]">Invitations</p>
-              <p className="text-xs text-[rgb(var(--muted))]">
-                Accepting an invite refreshes collections so the share appears in web and DAV clients.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={refreshInvitations}
-            disabled={loadingInvites}
-            className="max-md:min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))] disabled:opacity-50"
-          >
-            <RefreshCcw className="h-3.5 w-3.5" />
-            Refresh
-          </button>
-        </div>
-
-        <div className="grid gap-3 md:grid-cols-2">
-          <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-[rgb(var(--muted))]">Incoming</p>
-            {incomingInvitations.length === 0 ? (
-              <p className="text-sm text-[rgb(var(--muted))]">No pending incoming invitations.</p>
-            ) : incomingInvitations.map((invitation, index) => (
-              <div key={invitation.uid || `invalid-${index}`} className="rounded-lg border border-[rgb(var(--border))] p-3 space-y-3">
-                <div className="space-y-1">
-                  <p className="text-sm font-medium text-[rgb(var(--foreground))]">From {invitationTitle(invitation)}</p>
-                  <p className="text-xs text-[rgb(var(--muted))]">Access: {accessLevelLabel(invitation.accessLevel)}</p>
-                  {invitation.senderFingerprint ? (
-                    <code className="block break-all font-mono text-xs text-[rgb(var(--foreground))]">{invitation.senderFingerprint}</code>
-                  ) : (
-                    <p className="text-xs text-red-400">Sender key unavailable</p>
-                  )}
+      {incomingInvitations.length > 0 && (
+        <section className="space-y-2">
+          <h3 className="text-sm font-semibold text-[rgb(var(--foreground))]">
+            {incomingInvitations.length === 1 ? 'Invitation for you' : `Invitations for you (${incomingInvitations.length})`}
+          </h3>
+          <ul className="divide-y divide-[rgb(var(--border))] rounded-lg border border-[rgb(var(--border))]">
+            {incomingInvitations.map((invitation, index) => (
+              <li key={invitation.uid || `invalid-${index}`} className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <p className="truncate text-sm text-[rgb(var(--foreground))]">
+                    {invitationTitle(invitation)} · {accessLevelLabel(invitation.accessLevel)}
+                  </p>
+                  {!invitation.senderFingerprint && <p className="text-xs text-red-400">Sender key unavailable</p>}
                 </div>
                 <div className="flex gap-2">
-                  <button type="button" onClick={() => handleReject(invitation)} className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
-                    Reject
+                  <button type="button" onClick={() => handleReject(invitation)} className={secondaryButton}>
+                    Decline
                   </button>
                   <button
                     type="button"
                     onClick={() => handleAccept(invitation)}
                     disabled={!invitation.senderFingerprint}
-                    className="max-md:min-h-[44px] rounded-lg bg-[rgb(var(--primary-strong))] px-3 py-2 text-xs font-medium text-white hover:bg-[rgb(var(--primary-strong-hover))] disabled:opacity-50"
+                    className={primaryButton}
                   >
-                    Accept
+                    Review
                   </button>
                 </div>
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
+        </section>
+      )}
 
-          <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-[rgb(var(--muted))]">Sent</p>
-            {outgoingInvitations.length === 0 ? (
-              <p className="text-sm text-[rgb(var(--muted))]">No pending sent invitations.</p>
-            ) : outgoingInvitations.map((invitation) => (
-              <div key={invitation.uid} className="rounded-lg border border-[rgb(var(--border))] p-3 space-y-3">
-                <div>
-                  <p className="text-sm font-medium text-[rgb(var(--foreground))]">To {outgoingInvitationTitle(invitation)}</p>
-                  <p className="text-xs text-[rgb(var(--muted))]">Access: {accessLevelLabel(invitation.accessLevel)}</p>
-                </div>
-                <button type="button" onClick={() => handleCancelOutgoing(invitation)} className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
-                  Cancel invitation
-                </button>
-              </div>
-            ))}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-[rgb(var(--foreground))]">Shared</h3>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => void refreshAll()} disabled={loadingInvites} className={secondaryButton}>
+              <RefreshCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Refresh
+            </button>
+            {!nothingShared && shareButton}
           </div>
         </div>
+        {renderGroups(sharedRows)}
+        {loadingAccess && (
+          <p className="text-xs text-[rgb(var(--muted))]" aria-busy="true">Checking who has access…</p>
+        )}
+        {nothingShared && !loadingAccess && (
+          <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-[rgb(var(--border))] p-4">
+            <p className="text-sm text-[rgb(var(--muted))]">Nothing shared yet.</p>
+            {shareButton}
+          </div>
+        )}
       </section>
 
-      <section className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4 space-y-4">
-        <div className="flex items-start gap-3">
-          <Users className="h-5 w-5 text-[rgb(var(--primary-text))] mt-0.5" />
-          <div>
-            <p className="text-sm font-medium text-[rgb(var(--foreground))]">Collection members</p>
-            <p className="text-xs text-[rgb(var(--muted))]">
-              Invite accounts by username or email. Shared data is end-to-end encrypted to the keys you confirm.
-            </p>
-          </div>
-        </div>
+      {notSharedRows.length > 0 && (
+        <section className="space-y-3">
+          <button
+            type="button"
+            aria-expanded={notSharedOpen}
+            onClick={() => setNotSharedOpen((open) => !open)}
+            className="max-md:min-h-[44px] inline-flex items-center gap-1.5 text-sm font-semibold text-[rgb(var(--foreground))]"
+          >
+            {notSharedOpen
+              ? <ChevronDown className="h-4 w-4" aria-hidden="true" />
+              : <ChevronRight className="h-4 w-4" aria-hidden="true" />}
+            Not shared ({notSharedRows.length})
+          </button>
+          {notSharedOpen && renderGroups(notSharedRows)}
+        </section>
+      )}
 
-        <div className="grid gap-3">
-          {collectionCards.map((card) => (
-            <div key={card.uid} className="rounded-lg border border-[rgb(var(--border))] p-3 space-y-3">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <p className="text-sm font-medium text-[rgb(var(--foreground))]">{card.name}</p>
-                  <p className="text-xs text-[rgb(var(--muted))]">
-                    {COLLECTION_LABELS[card.type]} · {accessLevelLabel(card.accessLevel)}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {card.accessLevel === 1 && (
-                    <button type="button" onClick={() => handleLoadMembers(card)} className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
-                      Load members
-                    </button>
-                  )}
-                  {card.accessLevel !== 1 && (
-                    <button type="button" onClick={() => handleLeave(card)} className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] px-3 py-2 text-xs font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
-                      Leave collection
-                    </button>
-                  )}
-                </div>
-              </div>
+      {!isAndroidBundle && <ExternalSharingLink />}
 
-              {managedCalendarIds.includes(card.uid) && card.type === 'calendar' ? (
-                <p className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 text-xs text-[rgb(var(--muted))]">
-                  {MANAGED_BIRTHDAYS_MESSAGE}
-                </p>
-              ) : card.accessLevel === 1 ? (
-                <div className="space-y-1">
-                  <label htmlFor={`invite-recipient-${card.uid}`} className="block text-xs font-medium text-[rgb(var(--foreground))]">
-                    Invite by username or email
-                  </label>
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <input
-                      id={`invite-recipient-${card.uid}`}
-                      value={inviteUsernames[card.uid] ?? ''}
-                      onChange={(event) => {
-                        // Read the value now; the updater can run after React has restored the controlled DOM value.
-                        const value = event.target.value
-                        setInviteUsernames((current) => ({ ...current, [card.uid]: value }))
-                      }}
-                      placeholder="e.g. friend@example.com"
-                      className="max-md:min-h-[44px] min-w-0 flex-1 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 text-sm text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))]"
-                    />
-                    <select
-                      value={inviteAccessLevels[card.uid] ?? 'readOnly'}
-                      onChange={(event) => {
-                        const value = event.target.value as CollectionAccessLevel
-                        setInviteAccessLevels((current) => ({ ...current, [card.uid]: value }))
-                      }}
-                      className="max-md:min-h-[44px] rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 text-sm text-[rgb(var(--foreground))]"
-                    >
-                      {Object.entries(ACCESS_LEVEL_LABELS).map(([value, label]) => (
-                        <option key={value} value={value}>{label}</option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleInvite(card)}
-                      disabled={!inviteUsernames[card.uid]?.trim()}
-                      className="max-md:min-h-[44px] rounded-lg bg-[rgb(var(--primary-strong))] px-3 py-2 text-xs font-medium text-white enabled:hover:bg-[rgb(var(--primary-strong-hover))] disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      Invite
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <p className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-3 py-2 text-xs text-[rgb(var(--muted))]">
-                  Shared with {accessLevelLabel(card.accessLevel).toLowerCase()} access. Only admins can invite accounts or manage members.
-                </p>
-              )}
+      {shareOpen && (
+        <ShareDialog
+          cards={adminCards}
+          alreadyShared={alreadyShared}
+          form={shareForm}
+          status={status}
+          canClose={!submitting}
+          canContinue={shareRecipient.length > 0 && shareTargets.length > 0}
+          onChange={setShareForm}
+          onContinue={() => void startShare('share', shareTargets, shareForm.username, shareForm.accessLevel)}
+          onClose={closeShare}
+        />
+      )}
 
-              {members[card.uid] && (
-                <ul className="space-y-2 text-xs text-[rgb(var(--muted))]">
-                  {members[card.uid].map((member) => {
-                    const draftKey = `${card.uid}:${member.username}`
-                    const isCurrentUser = currentUsername === member.username
-                    return (
-                      <li key={member.username} className="flex flex-col gap-2 rounded border border-[rgb(var(--border))] px-2 py-2 sm:flex-row sm:items-center sm:justify-between">
-                        <span className="font-medium text-[rgb(var(--foreground))]">
-                          {member.username}{isCurrentUser ? ' (you)' : ''}
-                        </span>
-                        {isCurrentUser ? (
-                          <span className="text-xs text-[rgb(var(--muted))]">
-                            {accessLevelLabel(member.accessLevel)} · Manage your own access from another admin account.
-                          </span>
-                        ) : (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <select
-                              value={memberAccessDrafts[draftKey] ?? accessLevelValue(member.accessLevel)}
-                              onChange={(event) => {
-                                const value = event.target.value as CollectionAccessLevel
-                                setMemberAccessDrafts((current) => ({ ...current, [draftKey]: value }))
-                              }}
-                              className="max-md:min-h-[44px] rounded border border-[rgb(var(--border))] bg-[rgb(var(--background))] px-2 py-1 text-xs text-[rgb(var(--foreground))]"
-                            >
-                              {Object.entries(ACCESS_LEVEL_LABELS).map(([value, label]) => (
-                                <option key={value} value={value}>{label}</option>
-                              ))}
-                            </select>
-                            <button type="button" onClick={() => handleChangeMemberAccess(card, member)} className="max-md:min-h-[44px] rounded border border-[rgb(var(--border))] px-2 py-1 text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
-                              Save
-                            </button>
-                            <button type="button" onClick={() => handleRemoveMember(card, member.username)} className="max-md:min-h-[44px] rounded border border-[rgb(var(--border))] px-2 py-1 text-xs text-[rgb(var(--foreground))] hover:bg-[rgb(var(--background))]">
-                              Remove
-                            </button>
-                          </div>
-                        )}
-                      </li>
-                    )
-                  })}
-                </ul>
-              )}
-            </div>
-          ))}
-        </div>
-      </section>
+      {openCard && (
+        <CollectionDialog
+          card={openCard}
+          otherMembers={otherMembers(openCard.uid)}
+          pendingInvites={pendingByCollection.get(openCard.uid) ?? []}
+          accessOverrides={accessOverrides}
+          inviteUsername={addForm.username}
+          inviteAccess={addForm.accessLevel}
+          status={status}
+          canClose={!submitting}
+          onClose={closeCollection}
+          onInviteUsernameChange={(username) => setAddForm((form) => ({ ...form, username }))}
+          onInviteAccessChange={(accessLevel) => setAddForm((form) => ({ ...form, accessLevel }))}
+          onInvite={() => void startShare('collection', [openCard], addForm.username, addForm.accessLevel)}
+          onChangeAccess={(member, accessLevel) => void handleChangeMemberAccess(openCard, member, accessLevel)}
+          onRemove={(member) => void handleRemoveMember(openCard, member)}
+          onCancelInvite={(invitation) => void handleCancelOutgoing(openCard, invitation)}
+          onLeave={() => void handleLeave(openCard)}
+        />
+      )}
 
-      <div className="rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4">
-        <div className="flex items-start gap-3">
-          <ShieldCheck className="h-5 w-5 text-[rgb(var(--primary-text))] mt-0.5 flex-shrink-0" />
-          <div className="space-y-1">
-            <p className="text-sm font-medium text-[rgb(var(--foreground))]">End-to-end encrypted sharing</p>
-            <p className="text-xs text-[rgb(var(--muted))]">
-              Shared calendars, contacts, tasks, and notes are encrypted to the public keys you confirm. That protection
-              depends on comparing security fingerprints with the other person over a separate channel; the server
-              supplies usernames and keys and cannot vouch for them. Removing a member does not revoke a key they
-              already received.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {pendingInvite && (
+      {pendingShare && (
         <FingerprintConfirmDialog
           title="Verify security fingerprint"
-          fingerprint={pendingInvite.pending.fingerprint}
-          confirmLabel="Fingerprint matches, send invitation"
+          fingerprint={pendingShare.items[0].pending.fingerprint}
+          confirmLabel={pendingShare.items.length === 1 ? 'Fingerprint matches, send invitation' : 'Fingerprint matches, send invitations'}
           submitting={submitting}
-          onConfirm={handleConfirmInvite}
-          onCancel={dismissPendingInvite}
+          onConfirm={handleConfirmShare}
+          onCancel={dismissPendingShare}
         >
           <p>
-            Sharing {pendingInvite.card.name} ({COLLECTION_LABELS[pendingInvite.card.type]}) with {pendingInvite.pending.username} as{' '}
-            {ACCESS_LEVEL_LABELS[pendingInvite.pending.accessLevel]}.
+            Sharing {pendingShare.items.length === 1 ? pendingShare.items[0].card.name : `${pendingShare.items.length} collections`} with{' '}
+            {pendingShare.username} as {ACCESS_LEVEL_LABELS[pendingShare.accessLevel]}.
           </p>
+          {pendingShare.items.length > 1 && (
+            <p className="text-[rgb(var(--foreground))]">{joinNames(pendingShare.items.map((item) => item.card.name))}</p>
+          )}
           <p>
-            Ask {pendingInvite.pending.username} to open Settings → Security → Account fingerprint and read it to you over a
+            Ask {pendingShare.username} to open Settings → Security → Account fingerprint and read it to you over a
             channel other than SilentSuite, such as in person or on a call. Continue only if every character matches.
           </p>
           <p>
