@@ -43,7 +43,28 @@ async function signIn(page, { email = FIXTURE_EMAIL, remember = true, selfHosted
 
 async function event(page, title) {
   await calendar(page).click()
-  await page.getByRole('textbox', { name: 'Event title' }).fill(title)
+  // The default start follows the wall clock, so a late-evening run creates an event that
+  // crosses midnight or lands in the next week. Use midday today in the app's own zone.
+  const titleField = page.getByRole('textbox', { name: 'Event title' })
+  const startDate = page.getByRole('textbox', { name: 'Start date' })
+  const endDate = page.getByRole('textbox', { name: 'End date' })
+  const today = await page.evaluate(() => {
+    const now = new Date()
+    return { 2026: String(now.getFullYear()), '06': String(now.getMonth() + 1).padStart(2, '0'), '09': String(now.getDate()).padStart(2, '0') }
+  })
+  // The placeholder is 2026-06-09 in the user's date format; swap in today's parts in one pass.
+  const day = (await startDate.getAttribute('placeholder')).replace(/2026|06|09/g, part => today[part])
+  // The dialog moves focus to the title after it opens, which can redirect a fill in progress,
+  // so fill the title last and retry until every field holds its value.
+  await waitFor(async () => {
+    await startDate.fill(day)
+    await endDate.fill(day)
+    await page.getByRole('textbox', { name: 'Start time' }).fill('12:00 PM')
+    await page.getByRole('textbox', { name: 'End time' }).fill('1:00 PM')
+    await titleField.fill(title)
+    return await startDate.inputValue() === day && await endDate.inputValue() === day &&
+      await titleField.inputValue() === title
+  }, 'New event fields did not keep their values')
   await page.getByRole('button', { name: 'Done', exact: true }).click()
   await page.getByRole('dialog', { name: 'New event' }).waitFor({ state: 'hidden' })
 }
