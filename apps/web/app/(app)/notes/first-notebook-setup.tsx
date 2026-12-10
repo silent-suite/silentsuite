@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { ensureFirstNotebook } from '@/app/lib/first-notebook'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
@@ -30,6 +31,7 @@ export function FirstNotebookSetup({ fingerprint }: { fingerprint: string }) {
   return (
     <div>
       <p role="alert">{t('setupFailed')}</p>
+      <ReportFailureLink code="notebook_setup_failed" />
       <button type="button" className="touch-target underline" onClick={() => {
         setFailed(false)
         void ensureFirstNotebook(fingerprint, true).then(result => setFailed(result === 'failed'))

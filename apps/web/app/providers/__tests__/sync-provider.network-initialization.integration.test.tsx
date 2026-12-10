@@ -502,7 +502,7 @@ describe('SyncProvider network initialization with a queued offline change (#748
       expect(usePreferencesSyncStore.getState().status).toBe('failed')
       expect(useCalendarStore.getState().events.map((event) => event.id)).toEqual(['event-1'])
       expect(engine.getStoken('calendar-1')).toBe('calendar-1-cursor')
-      expect(mounted.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=domain&domains=calendar')
+      expect(mounted.getByRole('link', { name: 'Report this problem' })).toHaveAttribute('href', '/settings/report?reason=domain&domains=calendar')
       await waitFor(async () => {
         const owner = activityOwner()
         expect(owner).toBeTruthy()
@@ -513,7 +513,7 @@ describe('SyncProvider network initialization with a queued offline change (#748
           expect.objectContaining({ kind: 'failed', stage: 'download', reason: 'download_failed', service: 'calendar' }),
         )
       })
-      fireEvent.click(mounted.getByRole('link', { name: 'Report this failure' }))
+      fireEvent.click(mounted.getByRole('link', { name: 'Report this problem' }))
       window.history.replaceState(null, '', '/settings/report?reason=domain&domains=calendar')
       const report = renderWithIntl(<ReportProblemPage />)
       const preview = await report.findByLabelText('Activity log that will be included')
@@ -534,7 +534,7 @@ describe('SyncProvider network initialization with a queued offline change (#748
       expect(server.listItems.mock.calls.filter(([uid]) => uid === 'calendar-1')).toEqual([['calendar-1', undefined]])
       expect(server.listItems.mock.calls.filter(([uid]) => uid === 'tasks-1')).toEqual([['tasks-1', 'tasks-1-cursor']])
       expect(server.listItems.mock.calls.filter(([uid]) => uid === 'contacts-1')).toEqual([['contacts-1', 'contacts-1-cursor']])
-      expect(mounted.queryByRole('link', { name: 'Report this failure' })).toBeNull()
+      expect(mounted.queryByRole('link', { name: 'Report this problem' })).toBeNull()
       await waitFor(async () => expect((await accessReportActivity(activityOwner()!)).history).toContainEqual(
         expect.objectContaining({ kind: 'recovered', stage: 'download', service: 'calendar' }),
       ))

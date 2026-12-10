@@ -279,7 +279,7 @@
     }
   },
   "SettingsReport": {
-    "sendReport": "Diesen Fehler melden",
+    "sendReport": "Dieses Problem melden",
     "unsupportedActivity": "Der Dienst hat das Format der Meldung abgelehnt. Wenn du sie ohne Synchronisierungsdetails senden möchtest, entferne das Häkchen beim Aktivitätsprotokoll und klicke auf „Senden“. Du kannst die vollständige Meldung auch kopieren oder per E-Mail senden.",
     "summarySync": "Synchronisierung schlägt wiederholt fehl",
     "summaryDomain": "{domain, select, calendar {Mein Kalender konnte nicht geladen werden} contacts {Meine Kontakte konnten nicht geladen werden} tasks {Meine Aufgaben konnten nicht geladen werden} notes {Meine Notizen konnten nicht geladen werden} other {Einige meiner Daten konnten nicht geladen werden}}",
