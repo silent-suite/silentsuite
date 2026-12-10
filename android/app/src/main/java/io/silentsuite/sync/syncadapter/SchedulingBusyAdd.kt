@@ -214,19 +214,22 @@ internal object SchedulingBusyAdd {
     }
 
     /** Intervals of the events in [ics]; null for a recurring event or one whose time can't be read for certain. */
-    fun intervals(ics: String, zone: ZoneId): List<Pair<Instant, Instant>>? = try {
-        val events = ICalendar.fromReader(StringReader(ics)).getComponents<VEvent>(Component.VEVENT)
+    fun intervals(ics: String, zone: ZoneId): List<Pair<Instant, Instant>>? {
+        val events = try {
+            ICalendar.fromReader(StringReader(ics)).getComponents<VEvent>(Component.VEVENT)
+        } catch (e: Exception) {
+            return null
+        }
         val result = ArrayList<Pair<Instant, Instant>>()
         for (event in events) {
-            when (val interval = interval(event, zone)) {
+            val interval = try { interval(event, zone) } catch (e: Exception) { null }
+            when (interval) {
                 null -> return null
                 Unoccupied -> {}
                 is Occupied -> result += interval.start to interval.end
             }
         }
-        result
-    } catch (e: Exception) {
-        null
+        return result
     }
 
     private sealed interface Timing
