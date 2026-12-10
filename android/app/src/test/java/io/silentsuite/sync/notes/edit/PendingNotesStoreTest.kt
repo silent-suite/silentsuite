@@ -1791,6 +1791,32 @@ class PendingNotesStoreTest {
         assertTrue(store.scan().entries.isEmpty())
     }
 
+    @Test fun `a discard of a held conflict copy also stops an editor opened on the original whose text the copy holds`() {
+        store.saveLocal("orig", "b1", "r1", blob("mine"), isCreate = false)
+        // Every removal of the original fails until the discard itself removes it, after the recovery before it fails once more.
+        var failuresLeft = Int.MAX_VALUE
+        var removals = 0
+        PendingNotesStore.beforeRemoveForTesting = {
+            if (it.name == "orig.note" && failuresLeft-- > 0) throw java.io.IOException("could not remove orig.note")
+            if (it.name == "orig.note") removals++
+        }
+        assertThrows(java.io.IOException::class.java) { store.replaceWithNewNote("orig", entry("orig").version, "srv", newNote()) }
+        // Opened on the original after the copy was made: its text is the text the copy holds. The recovery before the next
+        // store call moves it onto the copy, with the copy's version as its own.
+        val editor = store.editorOpened("orig", entry("orig").version)
+        assertEquals(PendingNotesStore.HoldOutcome.HELD, store.hold("copy1", HeldReason.READ_ONLY, now = 5))
+        val held = entry("copy1")
+        assertEquals("orig", held.origin?.noteUid)
+        failuresLeft = 1
+        assertEquals(PendingNotesStore.NoteDiscard.Done, store.discard("copy1", held.version, PendingNotesStore.digestOf(held.blob)))
+        assertEquals("the discard removed the original itself", 1, removals)
+        assertTrue(store.scan().entries.isEmpty())
+        assertEquals("copy1", editor.noteUid)
+        assertEquals("the save answers discarded and writes nothing back", SaveOutcome.Discarded,
+            store.saveLocal(editor, "copy1", "b1", "r2", blob("typed on"), isCreate = false))
+        assertTrue(store.scan().entries.isEmpty())
+    }
+
     // ---- removing a conflict copy that still carries its origin link ----
 
     @Test fun `discarding a held conflict copy takes the original it replaced with it, or fails`() {

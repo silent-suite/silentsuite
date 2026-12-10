@@ -184,10 +184,13 @@ internal class PendingNotesStore private constructor(
         internal var unsure: Long? = null
 
         /**
-         * A move removed the entry of [target], a note that never reached the server ([moveNote]): its text is in the copy,
-         * and a save through this handle answers [SaveOutcome.MovedAway] instead of writing the note back. Under the store lock.
+         * What a save through this handle answers instead of writing the note back, once the user's delete or move removed
+         * the entry of [target], a note that never reached the server: [SaveOutcome.Deleted] after a delete ([deleteNote]),
+         * and [SaveOutcome.MovedAway] after a move, whose copy has the text ([moveNote]); or once the user discarded the
+         * unsynced text this handle wrote: [SaveOutcome.Discarded] ([discard], [discardNotebook]). Null while none did. Under
+         * the store lock.
          */
-        internal var movedAway = false
+        internal var removal: SaveOutcome? = null
         internal val store get() = this@PendingNotesStore
 
         /** Whether the entry at [version] holds this editor's own text. Under the store lock. */
@@ -314,13 +317,21 @@ internal class PendingNotesStore private constructor(
          * any more, writes as before.
          */
         object RemovalPending : SaveOutcome()
-        /** The user deleted the note ([deleteNote]) and the delete waits to be sent; nothing was written, and the text is still the caller's to keep. */
+        /**
+         * The user deleted the note ([deleteNote]): the delete waits to be sent, or the note never reached the server and is
+         * gone. Nothing was written, and the text is still the caller's to keep.
+         */
         object Deleted : SaveOutcome()
         /**
          * The user moved the note to another notebook on this device ([moveNote]): its text went to a copy there, and the
          * original waits to be deleted. Nothing was written, and the text is still the caller's to keep.
          */
         object MovedAway : SaveOutcome()
+        /**
+         * The user discarded the note's unsynced text on this device ([discard], [discardNotebook]). Nothing was written, and
+         * the text is still the caller's to keep.
+         */
+        object Discarded : SaveOutcome()
     }
 
     sealed class SendOutcome {
@@ -510,7 +521,7 @@ internal class PendingNotesStore private constructor(
         notebookCopy: ByteArray? = null,
     ): SaveOutcome = nativeMutation<SaveOutcome>(SaveOutcome.RemovalPending) locked@{
         movedTo(editor, noteUid)?.let { return@locked SaveOutcome.Moved(it) }
-        if (editor.movedAway) return@locked SaveOutcome.MovedAway
+        editor.removal?.let { return@locked it }
         // Set before the write: a save that throws after its rename leaves that version on disk as the editor's.
         val outcome = saveLocal(noteUid, notebookUid, revision, blob, isCreate, notebookCopy, editor::owns, editor::owns) {
             editor.unsure = it
@@ -524,6 +535,16 @@ internal class PendingNotesStore private constructor(
             editor.unsure = null
         }
         outcome
+    }
+
+    /**
+     * What a save through [editor] answers without writing, because the user removed its note or discarded its text
+     * ([EditorHandle.removal]), or null. For an editor that must answer before it builds a save it may have nothing to
+     * build on, such as a conflict copy gone from the store.
+     */
+    fun removalOf(editor: EditorHandle): SaveOutcome? = locked {
+        require(editor.store === this) { "an editor of another store" }
+        editor.removal
     }
 
     /** Whether a removal hold that is not released stands on this store's folder ([RemovalHold]). */
@@ -998,11 +1019,13 @@ internal class PendingNotesStore private constructor(
                 shownDigest != null && digestOf(now.entry.blob) != shownDigest -> NoteDiscard.Changed(now)
                 !neverSent(now.entry) -> NoteDiscard.MaySync(now)
                 else -> {
-                    removeEntry(noteUid, now.entry)
+                    removeReplacedOriginal(now.entry)
+                    discarded(noteUid, now.entry.version)
                     NoteDiscard.Done
                 }
             }
             is Read.Unreadable -> if (shownVersion == null && now.file == noteFile(noteUid).name && decodedBad(noteUid)) {
+                // Bytes nobody could read, not an editor's text: an editor still open keeps saving its own.
                 removeEntry(noteUid, null)
                 NoteDiscard.Done
             } else {
@@ -1077,8 +1100,9 @@ internal class PendingNotesStore private constructor(
      *   delete is written as a new entry ([fromLanded]), for a run to send.
      * - the entry shown, still there, and the discard confirmed: a note that never reached the server (a create with
      *   no revision recorded as sent and no landed record there, shown by path) is removed with its replaced original,
-     *   as a discard removes it, and nothing is sent ([NoteDelete.Dropped]). Any other is replaced by a pending delete
-     *   that keeps the entry's sent list, so a 409 against an upload of ours is still known as ours.
+     *   as a discard removes it, and nothing is sent ([NoteDelete.Dropped]); a save through an editor still on it answers
+     *   [SaveOutcome.Deleted]. Any other is replaced by a pending delete that keeps the entry's sent list, so a 409 against
+     *   an upload of ours is still known as ours.
      * - anything else writes nothing and says why ([NoteDelete]).
      * A delete that goes ahead first finds the moves still waiting for the note as their copy ([pendingMovesOf]), which
      * then go as ordinary deletes, so a note that never reached the server answers [NoteDelete.Recorded] when there were
@@ -1158,8 +1182,12 @@ internal class PendingNotesStore private constructor(
                                 removeEntry(noteUid, null)
                             } catch (unsynced: RemovalNotSynced) {
                                 tookEffect = true
+                                // Gone in this process, whatever a read says after it: its editors are answered as after a
+                                // removal that went through, so none writes the note back.
+                                removed(noteUid, SaveOutcome.Deleted)
                                 throw unsynced
                             }
+                            removed(noteUid, SaveOutcome.Deleted)
                             NoteDelete.Dropped
                         }
                         else -> {
@@ -1391,7 +1419,7 @@ internal class PendingNotesStore private constructor(
                     throw unsynced
                 }
                 originalDone = true
-                movedAway(noteUid)
+                removed(noteUid, SaveOutcome.MovedAway)
             } else {
                 if (e == null) notebookCopy?.let { putNotebookLocked(notebookUid, it) }
                 val target = PendingEntry.Move(moved.noteUid, moved.notebookUid)
@@ -1420,7 +1448,7 @@ internal class PendingNotesStore private constructor(
             val answer = if (originalDone) {
                 // The original's step went through, though it may not last a power loss. A read that fails now is not taken
                 // for the original still as it was: a never-synced one's editors stop, so no save writes it back.
-                if (neverSent) movedAway(noteUid)
+                if (neverSent) removed(noteUid, SaveOutcome.MovedAway)
                 NoteMove.Unsure(moved.noteUid)
             } else when (val now = readEntry(noteUid)) {
                 // The step did not change the original: its text is still there, so the copy goes again.
@@ -1431,7 +1459,7 @@ internal class PendingNotesStore private constructor(
                 }
                 // Never there, or removed by the step (a note that never synced; the removal may not last a power loss).
                 Read.Missing -> if (e == null) takeBackCopy(moved.noteUid) else {
-                    movedAway(noteUid)
+                    removed(noteUid, SaveOutcome.MovedAway)
                     NoteMove.Unsure(moved.noteUid)
                 }
                 is Read.Unreadable -> NoteMove.MaybeBoth
@@ -1526,9 +1554,32 @@ internal class PendingNotesStore private constructor(
         }
     }
 
-    /** Marks every editor handle on [noteUid], open or closed, whose note a move removed ([EditorHandle.movedAway]). */
-    private fun movedAway(noteUid: String) {
-        for (editor in handles()) if (editor.target == noteUid) editor.movedAway = true
+    /**
+     * Marks every editor handle on [noteUid], open or closed, whose entry the user removed (a delete or move of a note that
+     * never reached the server, or a discard of its unsynced text): a save through it answers [answer] ([EditorHandle.removal]).
+     * With [version], only the handles whose own text that version is ([EditorHandle.owns]).
+     */
+    private fun removed(noteUid: String, answer: SaveOutcome, version: Long? = null) {
+        for (editor in handles()) {
+            if (editor.target == noteUid && (version == null || editor.owns(version))) editor.removal = answer
+        }
+    }
+
+    /**
+     * Removes [noteUid]'s own entry file for the user's discard, its replaced original already gone ([removeReplacedOriginal]),
+     * as [removeEntry] does, and stops the editors whose own text that entry, at [version], was ([removed],
+     * [SaveOutcome.Discarded]): a late save through one would write the discarded text back as a new entry. An editor whose
+     * text is another, such as one opened on the server copy, saves as before. Also when the removal throws
+     * [RemovalNotSynced], since the file is gone in this process then, whatever a read says after it.
+     */
+    private fun discarded(noteUid: String, version: Long) {
+        try {
+            removeEntry(noteUid, null)
+        } catch (unsynced: RemovalNotSynced) {
+            removed(noteUid, SaveOutcome.Discarded, version)
+            throw unsynced
+        }
+        removed(noteUid, SaveOutcome.Discarded, version)
     }
 
     /**
@@ -2822,7 +2873,8 @@ internal class PendingNotesStore private constructor(
                         // Kept, as unreadable drafts are: my chosen default for this discard.
                         is Read.Unreadable -> unreadable += entry
                         is Read.Present -> {
-                            removeEntry(noteUid, read.entry)
+                            removeReplacedOriginal(read.entry)
+                            discarded(noteUid, read.entry.version)
                             deleted++
                         }
                         Read.Missing -> Unit

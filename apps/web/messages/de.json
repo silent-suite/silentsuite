@@ -1110,5 +1110,13 @@
     "contactsHere": "{count, plural, one {# Kontakt} other {# Kontakte}} hier",
     "listLabel": "Kontakte auf der Karte ({count})",
     "attribution": "Kartendaten: Natural Earth (gemeinfrei)."
+  },
+  "FeedbackPrompt": {
+    "title": "Wie gut funktioniert SilentSuite für dich?",
+    "body": "Wenn etwas nicht funktioniert oder dir eine Funktion fehlt, sag es mir. Ich lese jede Meldung.",
+    "reportProblem": "Problem melden",
+    "suggestFeature": "Funktion vorschlagen",
+    "notNow": "Nicht jetzt",
+    "dontAskAgain": "Nicht mehr fragen"
   }
 }
