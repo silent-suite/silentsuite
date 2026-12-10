@@ -219,6 +219,9 @@ export function normalizeSyncedPreferences(input: unknown): SyncedPreferencesV1 
   const feedbackOffField = isRecord(fields.feedbackPromptOff) ? fields.feedbackPromptOff : {};
   const dayStartHourField = isRecord(fields.dayStartHour) ? fields.dayStartHour : {};
   const dayEndHourField = isRecord(fields.dayEndHour) ? fields.dayEndHour : {};
+  // An older client that rewrites the item drops this field, so a browser without a
+  // local copy may show the release notes once more. Accepted on purpose: unknown
+  // fields are not preserved.
   const seen = isRecord(fields.lastSeenReleaseNotes) ? fields.lastSeenReleaseNotes : {};
 
   return createSyncedPreferences(

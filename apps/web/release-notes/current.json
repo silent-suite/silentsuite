@@ -19,7 +19,7 @@
     ],
     "experimental": [
       { "text": "Puoi inserire nelle note collegamenti privati ai contatti.", "href": "/settings/experimental#enable-notes" },
-      { "text": "Contrasto più elevato e sei colori d’accento.", "href": "/settings/experimental#appearance-title" }
+      { "text": "Aumenta il contrasto e scegli tra sei colori principali.", "href": "/settings/experimental#appearance-title" }
     ]
   },
   "de": {

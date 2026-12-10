@@ -1,12 +1,13 @@
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSyncedPreferences, serializePreferences } from '@silentsuite/core'
+import { createSyncedPreferences, listCollections, serializePreferences } from '@silentsuite/core'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { DISPLAY_VERSION } from '@/app/lib/constants'
 import { getAccountEpoch } from '@/app/lib/account-epoch'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
+import { useToastStore } from '@/app/stores/use-toast-store'
 import { ReleaseNotesDialog } from '../release-notes-dialog'
 
 // Keep interaction tests valid for releases with different features or no experiments.
@@ -21,6 +22,11 @@ vi.mock('@/release-notes/current.json', () => ({
     },
   },
 }))
+
+vi.mock('@silentsuite/core', async (original) => {
+  const actual = await original<typeof import('@silentsuite/core')>()
+  return { ...actual, listCollections: vi.fn(actual.listCollections) }
+})
 
 const bundle = vi.hoisted(() => ({ android: false }))
 vi.mock('@/app/lib/android-bundle', async (original) => ({
@@ -45,6 +51,7 @@ beforeEach(() => {
   usePreferencesStore.getState().resetSyncedPreferences()
   usePreferencesSyncStore.setState({ pushNow })
   useEtebaseStore.setState({ account: {} })
+  useToastStore.setState({ toasts: [] })
 })
 
 describe('web release notes', () => {
@@ -84,6 +91,56 @@ describe('web release notes', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('saves the dismissal when a periodic preferences read overlaps it', async () => {
+    const remote: { uid: string; content: string; collectionUid: string; revision: null }[] = []
+    let overlap = false
+    const refreshCollection = vi.fn(async () => {
+      // A sync-cycle read starts while the dismissal is reading.
+      if (overlap) {
+        overlap = false
+        usePreferencesSyncStore.getState().beginRemoteRead()
+      }
+      return remote
+    })
+    const createItem = vi.fn(async (_domain: string, content: string) => {
+      remote.push({ uid: 'preferences', content, collectionUid: 'collection', revision: null })
+      return 'preferences'
+    })
+    useEtebaseStore.setState({
+      collections: { ...useEtebaseStore.getState().collections, preferences: [{ uid: 'collection' }] },
+      refreshCollection,
+      createItem,
+    })
+    usePreferencesSyncStore.setState({ pushNow: usePreferencesSyncStore.getInitialState().pushNow })
+    renderWithIntl(<ReleaseNotesDialog />)
+    await act(() => usePreferencesSyncStore.getState().initialize())
+    overlap = true
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+    await waitFor(() => expect(createItem).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(usePreferencesSyncStore.getState().remoteItemUid).toBe('preferences'))
+    expect(useToastStore.getState().toasts).toEqual([])
+  })
+
+  it('shows one warning when the first dismissal cannot create the preferences collection', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // The account has no Preferences collection yet; creating one fails.
+    vi.mocked(listCollections).mockResolvedValueOnce([])
+    useEtebaseStore.setState({
+      collections: { ...useEtebaseStore.getState().collections, preferences: [] },
+      createCollection: useEtebaseStore.getInitialState().createCollection,
+    })
+    usePreferencesSyncStore.setState({ pushNow: usePreferencesSyncStore.getInitialState().pushNow })
+    renderWithIntl(<ReleaseNotesDialog />)
+    await load()
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }))
+    await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(useToastStore.getState().toasts).toEqual([
+      expect.objectContaining({ variant: 'warning', message: expect.stringContaining('Could not sync your dismissal') }),
+    ])
+    consoleError.mockRestore()
+  })
+
   it('stays closed for a failed read, an earlier account, and a newer release', async () => {
     renderWithIntl(<ReleaseNotesDialog />)
     await act(() => usePreferencesSyncStore.getState().loadFromRemote([{ uid: 'broken', content: '{' }]))
@@ -111,6 +168,7 @@ describe('web release notes', () => {
     const fullNotes = screen.getByRole('link', { name: 'Full release notes' })
     expect(fullNotes).toHaveAttribute('href', `https://github.com/silentsuite-io/silentsuite/releases/tag/v${DISPLAY_VERSION}`)
     const [notes, appearance] = screen.getAllByRole('link', { name: /^Turn on/ })
+    expect(notes).toHaveAccessibleName('Turn on Notes.')
     expect(notes).toHaveAttribute('href', '/settings/experimental#enable-notes')
     expect(appearance).toHaveAttribute('href', '/settings/experimental#appearance-title')
 
