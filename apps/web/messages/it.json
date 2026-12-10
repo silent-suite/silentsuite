@@ -482,7 +482,6 @@
     "search": "Cerca contatti",
     "searchPlaceholder": "Cerca contatti…",
     "view": "Filtro dei contatti",
-    "display": "Visualizzazione dei contatti",
     "all": "Tutti",
     "favorites": "Preferiti",
     "map": "Mappa",
@@ -1092,16 +1091,16 @@
   },
   "ContactsMap": {
     "loadFailed": "Impossibile caricare i dati della mappa. Ricarica la pagina e riprova.",
+    "unavailable": "Questo browser non riesce a mostrare la mappa. Può aiutare attivare l'accelerazione hardware nelle sue impostazioni.",
     "loading": "Caricamento della mappa…",
-    "mapLabel": "Mappa dei tuoi contatti: {contacts, plural, one {# contatto} other {# contatti}} in {countries, plural, one {# paese} other {# paesi}}.",
-    "countedOncePerCountry": "Un contatto con indirizzi in più paesi viene contato una volta in ciascuno, quindi la somma può superare {total, plural, one {# contatto} other {# contatti}}.",
-    "unplaced": "{count, plural, one {# contatto non è} other {# contatti non sono}} sulla mappa: nessun paese oppure uno che non è stato possibile abbinare con esattezza.",
-    "byCountry": "Contatti per paese",
-    "country": "Paese",
-    "contacts": "Contatti",
-    "cityExactOnly": "Una città viene mostrata solo se corrisponde esattamente a un luogo nei dati della mappa.",
-    "byCity": "Contatti per città",
-    "city": "Città",
+    "mapTitle": "Mappa dei tuoi contatti",
+    "zoomIn": "Ingrandisci",
+    "zoomOut": "Riduci",
+    "close": "Chiudi",
+    "toggleAttribution": "Mostra le fonti della mappa",
+    "openContact": "Apri il contatto",
+    "contactsHere": "{count, plural, one {# contatto} other {# contatti}} qui",
+    "listLabel": "Contatti sulla mappa ({count})",
     "attribution": "Dati della mappa: Natural Earth (pubblico dominio)."
   }
 }

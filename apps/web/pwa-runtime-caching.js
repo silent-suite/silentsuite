@@ -58,17 +58,17 @@ const microsoftGraphNetworkOnly = {
 }
 
 /**
- * The experimental contacts map's bundled place data (#50). Not precached, so installs with the
- * map off never download it; cached on first use so the map still opens offline afterwards.
+ * The experimental contacts map's bundled place data, map library and its worker (#50). Not precached,
+ * so installs with the map off never download them; cached on first use so the map still opens offline afterwards.
  */
-const CONTACTS_MAP_DATA_CHUNK = /\/_next\/static\/chunks\/contacts-map-(?:countries|cities)\.[0-9a-f]+\.js$/
+const CONTACTS_MAP_DATA_CHUNK = /\/_next\/static\/chunks\/contacts-map-(?:countries|cities|outlines|engine|library|worker)\.[0-9a-f]+\.js$/
 
 const contactsMapDataCacheFirst = {
   urlPattern: CONTACTS_MAP_DATA_CHUNK,
   handler: 'CacheFirst',
   method: 'GET',
-  // Content-hashed names: a new build gets a new entry, and the two oldest are dropped.
-  options: { cacheName: 'contacts-map-data', expiration: { maxEntries: 4 } },
+  // Content-hashed names: a new build gets new entries, and the oldest are dropped.
+  options: { cacheName: 'contacts-map-data', expiration: { maxEntries: 10 } },
 }
 
 module.exports = {

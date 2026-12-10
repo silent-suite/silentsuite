@@ -71,9 +71,10 @@ function ContactsMapSetting() {
         />
       </div>
       <p id="contacts-map-experiment-description" className="text-sm text-[rgb(var(--muted))]">
-        Adds a map to Contacts showing how many of your contacts have an address in each country. Only the country and
-        city of an address are used, and they are matched in your browser against map data that comes with the app, so
-        nothing is sent anywhere. This choice is saved for this account in this browser, not synced to other devices.
+        Adds a map to Contacts that shows your contacts, with their photo or initials, in the country of their address.
+        Only the country and city of an address are used, and they are matched in your browser against map data that
+        comes with the app, so nothing is sent anywhere. This choice is saved for this account in this browser, not
+        synced to other devices.
       </p>
       {mode !== 'off' && (
         <div className="space-y-1 border-t border-[rgb(var(--border))] pt-3">
@@ -91,7 +92,8 @@ function ContactsMapSetting() {
             />
           </div>
           <p id="contacts-map-cities-description" className="text-sm text-[rgb(var(--muted))]">
-            Also marks each city that matches a place in the map data exactly. Turning the map off turns this off too.
+            Shows contacts at their city instead, when it matches a place in the map data exactly. Turning the map off
+            turns this off too.
           </p>
         </div>
       )}
