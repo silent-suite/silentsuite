@@ -970,8 +970,9 @@ def test_busy_add_clips_intervals_to_coverage(sharing, owner):
     url = f"{BASE}/grants/{grant['id']}/busy-add"
 
     def add(spans):
-        current = state(sharing, grant["id"], headers)["grant"]
+        # Write first: the request echoes the calendar's token after the write it claims.
         changed = [{"sourceUid": source.uid, "nativeUid": native_write(source)["uid"]}]
+        current = state(sharing, grant["id"], headers)["grant"]
         intervals = [{"start": lo, "end": hi} for lo, hi in map(as_wire, spans)]
         body = guard(current) | {"changed": changed, "intervals": intervals}
         response = sharing.post(url, json=body, headers=headers)
