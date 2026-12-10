@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
@@ -47,7 +47,7 @@ import { useSyncStore } from '@/app/stores/use-sync-store'
 import { useSidebarStore } from '@/app/stores/use-sidebar-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { formatDate } from '@/app/lib/date'
+import { formatDate, formatLocaleTime } from '@/app/lib/date'
 import { PullToRefresh } from '@/app/components/PullToRefresh'
 import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { NotesEmptyState } from '@/app/components/empty-state'
@@ -190,7 +190,7 @@ function isValidDate(date: Date): boolean {
 function formatNoteDate(date: Date, dateFormat: DateFormat, timeFormat: TimeFormat, locale: string, now = new Date()): string {
   if (!isValidDate(date)) return ''
   if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', hour12: timeFormat !== '24h' })
+    return formatLocaleTime(date, locale, { hour: 'numeric', minute: '2-digit', hour12: timeFormat !== '24h' })
   }
   const sameYear = date.getFullYear() === now.getFullYear()
   return formatDate(date, dateFormat, sameYear ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' }, locale)
@@ -555,7 +555,11 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
   // typed back to the saved version would look clean and take it; the end of a save that
   // was not accepted checks the row again (cleanGen).
   // A different revision is a different base even when the text is the same.
-  useEffect(() => {
+  // A layout effect: its updates render synchronously, and React runs the editor's effects at
+  // the end of that commit, so the new base, the page's text and the editor's document change in
+  // one browser task and no key lands on the older text in between. As a passive effect the text
+  // followed a task later; a deferred copy of the note between the store and here would do the same.
+  useLayoutEffect(() => {
     if (isDirty() || inFlightRef.current > 0) return
     const base = lineageRef.current.base
     if (base.title === note.title && base.content === note.content && base.revision === note.revision) return

@@ -29,6 +29,9 @@ class PendingNotesStoreDeleteTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private val dir by lazy { tmp.newFolder("store") }
+
+    /** Makes the sync of the store's directory fail, as after a rename or unlink that may not last a power loss. */
+    private var failDirectorySync: (File) -> Boolean = { false }
     private val store by lazy { open(dir) }
 
     private val atomicMove: (File, File) -> Unit = { from, to ->
@@ -36,10 +39,12 @@ class PendingNotesStoreDeleteTest {
             java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 
-    private fun open(d: File) = PendingNotesStore.open(d, rename = atomicMove)
+    private fun open(d: File) = PendingNotesStore.open(d,
+        syncDirectory = { if (failDirectorySync(it)) throw IOException("directory sync failed") }, rename = atomicMove)
 
     @After fun reset() {
         PendingNotesStore.beforeRemoveForTesting = null
+        PendingNotesStore.beforeRenameForTesting = null
         PendingNotesStore.beforeReadForTesting = null
         PendingNotesStore.presenceForTesting = null
         PendingNotesDiscardPermits.onReadForTesting = null
@@ -268,6 +273,177 @@ class PendingNotesStoreDeleteTest {
         assertEquals(NoteDelete.Dropped, store.delete("n1", entry("n1")))
         assertEquals(Read.Missing, store.read("n1"))
         assertTrue("nothing waits", restarted().snapshot { false }.headers.isEmpty())
+    }
+
+    // ---- a second editor still open on a note the user removed ----
+
+    /** What a save through [editor], built on the note it showed, answers, and what is there for [uid] after it. */
+    private fun lateSave(editor: PendingNotesStore.EditorHandle, uid: String): List<Any> {
+        // An editor that loaded the note from its entry is not making the note's first save, so isCreate is false.
+        val late = store.saveLocal(editor, uid, "b1", "r-late", blob("typed in the other editor"), isCreate = false)
+        return listOf(late, store.read(uid))
+    }
+
+    @Test fun `a never-synced note deleted while another editor is open on it stays deleted after that editor saves`() {
+        saved(store.saveLocal("n1", "b1", "r1", blob("typed offline"), isCreate = true))
+        val other = store.editorOpened("n1", entry("n1").version)
+        assertEquals(NoteDelete.Dropped, store.delete("n1", entry("n1")))
+        assertEquals(Read.Missing, store.read("n1"))
+        assertEquals("the save answers deleted, and the note the user deleted stays gone",
+            listOf<Any>(SaveOutcome.Deleted, Read.Missing), lateSave(other, "n1"))
+        val reopened = store.editorOpened("n1")
+        assertTrue("an editor opened since saves as before",
+            store.saveLocal(reopened, "n1", "b1", "r3", blob("new"), isCreate = true) is SaveOutcome.Saved)
+    }
+
+    @Test fun `an editor can ask what its save will answer once the note it was on was deleted`() {
+        saved(store.saveLocal("n1", "b1", "r1", blob("typed offline"), isCreate = true))
+        val other = store.editorOpened("n1", entry("n1").version)
+        assertNull(store.removalOf(other))
+        assertEquals(NoteDelete.Dropped, store.delete("n1", entry("n1")))
+        assertEquals(SaveOutcome.Deleted, store.removalOf(other))
+    }
+
+    @Test fun `a never-synced note whose removal may not last a power loss still answers its other editor's save as deleted`() {
+        saved(store.saveLocal("n1", "b1", "r1", blob("typed offline"), isCreate = true))
+        val other = store.editorOpened("n1", entry("n1").version)
+        val shown = entry("n1")
+        var removing = false
+        PendingNotesStore.beforeRemoveForTesting = { if (it.name == "n1.note") removing = true }
+        failDirectorySync = { removing }
+        assertThrows(PendingNotesStore.RemovalNotSynced::class.java) { store.delete("n1", shown) }
+        failDirectorySync = { false }
+        PendingNotesStore.beforeRemoveForTesting = null
+        assertEquals("removed, though the removal may not last a power loss", Read.Missing, store.read("n1"))
+        assertEquals("the save answers deleted, and the note the user deleted stays gone",
+            listOf<Any>(SaveOutcome.Deleted, Read.Missing), lateSave(other, "n1"))
+    }
+
+    @Test fun `a never-synced note whose removal may not last a power loss and then cannot be read still stops its other editor`() {
+        saved(store.saveLocal("n1", "b1", "r1", blob("typed offline"), isCreate = true))
+        val other = store.editorOpened("n1", entry("n1").version)
+        val shown = entry("n1")
+        var removing = false
+        var unlinked = false
+        PendingNotesStore.beforeRemoveForTesting = { if (it.name == "n1.note") removing = true }
+        // Only the removal's directory sync fails; from then on the note's file cannot be read either.
+        failDirectorySync = { (removing && !unlinked).also { if (it) unlinked = true } }
+        PendingNotesStore.beforeReadForTesting = { if (unlinked && it.name == "n1.note") throw IOException("read failed") }
+        PendingNotesStore.presenceForTesting = { if (unlinked && it.name == "n1.note") PendingNotesStore.Presence.UNKNOWN else null }
+        assertThrows(PendingNotesStore.RemovalNotSynced::class.java) { store.delete("n1", shown) }
+        assertTrue(unlinked)
+        failDirectorySync = { false }
+        PendingNotesStore.beforeRemoveForTesting = null
+        // The other editor saves while the note still cannot be read: the delete's mark answers, not a read.
+        assertTrue("the note cannot be read", store.read("n1") is Read.Unreadable)
+        assertEquals("the unlink went through, so the save answers deleted and writes nothing", SaveOutcome.Deleted,
+            store.saveLocal(other, "n1", "b1", "r-late", blob("typed in the other editor"), isCreate = false))
+        PendingNotesStore.beforeReadForTesting = null
+        PendingNotesStore.presenceForTesting = null
+        assertEquals("and the note the user deleted stays gone", Read.Missing, store.read("n1"))
+    }
+
+    @Test fun `a delete whose write may not last a power loss still lets an open editor save as a new entry once it lands`() {
+        saved(store.saveLocal("n1", "b1", "r1", blob("mine"), isCreate = false))
+        val editor = store.editorOpened("n1", entry("n1").version)
+        val shown = entry("n1")
+        var renamed = false
+        var failed = false
+        PendingNotesStore.beforeRenameForTesting = { if (it.name == "n1.note") renamed = true }
+        failDirectorySync = { (renamed && !failed).also { if (it) failed = true } }
+        assertThrows(IOException::class.java) { store.delete("n1", shown) }
+        failDirectorySync = { false }
+        PendingNotesStore.beforeRenameForTesting = null
+        assertEquals("the delete is written, though it may not last a power loss", PendingEntry.State.DELETE, entry("n1").state)
+        val sent = store.beginSend("n1")!!
+        assertEquals(SendOutcome.Done, store.completeSend("n1", sent.version, "del-n1", blob("server deleted")))
+        // As after a delete that did not throw: the editor's save starts again from the copy it had, as a new entry.
+        assertTrue(store.saveLocal(editor, "n1", "b1", "r2", blob("typed after"), isCreate = false) is SaveOutcome.Saved)
+        assertEquals(PendingEntry.State.UPSERT, entry("n1").state)
+    }
+
+    @Test fun `a never-synced note whose removal fails before the unlink is kept, and its other editor still saves`() {
+        saved(store.saveLocal("n1", "b1", "r1", blob("typed offline"), isCreate = true))
+        val other = store.editorOpened("n1", entry("n1").version)
+        val shown = entry("n1")
+        PendingNotesStore.beforeRemoveForTesting = { if (it.name == "n1.note") throw IOException("could not remove n1.note") }
+        assertThrows(IOException::class.java) { store.delete("n1", shown) }
+        PendingNotesStore.beforeRemoveForTesting = null
+        assertEquals("nothing was removed", shown, entry("n1"))
+        assertTrue(lateSave(other, "n1").first() is SaveOutcome.Saved)
+    }
+
+    @Test fun `a delete of a note with no entry that fails before writing it leaves an open editor saving`() {
+        val editor = store.editorOpened("n1")
+        PendingNotesStore.beforeRenameForTesting = { if (it.name == "b1.notebook") throw IOException("rename failed") }
+        assertThrows(IOException::class.java) { store.delete("n1", shown = null, notebookCopy = blob("notebook")) }
+        PendingNotesStore.beforeRenameForTesting = null
+        assertEquals("no delete was written", Read.Missing, store.read("n1"))
+        assertTrue(store.saveLocal(editor, "n1", "b1", "r2", blob("typed after"), isCreate = false) is SaveOutcome.Saved)
+    }
+
+    // ---- a discard the user confirmed stops the editors whose text it removed ----
+
+    @Test fun `held text the user discards stays gone when an editor that owned it saves again`() {
+        saved(store.saveLocal("n1", "b1", "r1", blob("mine"), isCreate = false))
+        val editor = store.editorOpened("n1", entry("n1").version)
+        assertEquals(HoldOutcome.HELD, store.hold("n1", HeldReason.READ_ONLY, now = 5))
+        val held = entry("n1")
+        assertEquals(PendingNotesStore.NoteDiscard.Done, store.discard("n1", held.version, digest(held)))
+        assertEquals("the save answers discarded, and the text the user discarded stays gone",
+            listOf<Any>(SaveOutcome.Discarded, Read.Missing), lateSave(editor, "n1"))
+        val reopened = store.editorOpened("n1")
+        assertTrue("an editor opened since saves as before",
+            store.saveLocal(reopened, "n1", "b1", "r3", blob("new"), isCreate = false) is SaveOutcome.Saved)
+    }
+
+    @Test fun `a discard stops only the editors whose text it was`() {
+        val other = store.editorOpened("n1") // opened on the server copy, with no entry: its text is its own edit
+        saved(store.saveLocal("n1", "b1", "r1", blob("mine"), isCreate = false))
+        val owner = store.editorOpened("n1", entry("n1").version)
+        assertEquals(HoldOutcome.HELD, store.hold("n1", HeldReason.READ_ONLY, now = 5))
+        val held = entry("n1")
+        assertEquals(PendingNotesStore.NoteDiscard.Done, store.discard("n1", held.version, digest(held)))
+        assertEquals(SaveOutcome.Discarded, lateSave(owner, "n1").first())
+        assertTrue("an editor whose text was not the discarded text saves as before",
+            store.saveLocal(other, "n1", "b1", "r3", blob("its own edit"), isCreate = false) is SaveOutcome.Saved)
+    }
+
+    @Test fun `a discard of a file that cannot be read leaves an open editor saving its text`() {
+        val editor = store.editorOpened("n1")
+        saved(store.saveLocal(editor, "n1", "b1", "r1", blob("mine"), isCreate = false))
+        val file = File(dir, "n1.note")
+        file.writeBytes(file.readBytes().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() })
+        assertTrue(store.read("n1") is Read.Unreadable)
+        // The user discarded bytes nobody could read, not the editor's text, which its next save keeps.
+        assertEquals(PendingNotesStore.NoteDiscard.Done, store.discard("n1", null))
+        assertTrue(store.saveLocal(editor, "n1", "b1", "r2", blob("mine, typed on"), isCreate = false) is SaveOutcome.Saved)
+        assertArrayEquals(blob("mine, typed on"), entry("n1").blob)
+    }
+
+    @Test fun `a discard whose removal may not last a power loss still stops the editor that owned the text`() {
+        saved(store.saveLocal("n1", "b1", "r1", blob("mine"), isCreate = false))
+        val editor = store.editorOpened("n1", entry("n1").version)
+        assertEquals(HoldOutcome.HELD, store.hold("n1", HeldReason.READ_ONLY, now = 5))
+        val held = entry("n1")
+        var removing = false
+        PendingNotesStore.beforeRemoveForTesting = { if (it.name == "n1.note") removing = true }
+        failDirectorySync = { removing }
+        assertThrows(PendingNotesStore.RemovalNotSynced::class.java) { store.discard("n1", held.version, digest(held)) }
+        failDirectorySync = { false }
+        PendingNotesStore.beforeRemoveForTesting = null
+        assertEquals(listOf<Any>(SaveOutcome.Discarded, Read.Missing), lateSave(editor, "n1"))
+    }
+
+    @Test fun `a notebook's unsynced text the user discards stays gone when editors still open on its notes save`() {
+        saved(store.saveLocal("n1", "b1", "r1", blob("one"), isCreate = false))
+        saved(store.saveLocal("n2", "b1", "r1", blob("two"), isCreate = true))
+        val first = store.editorOpened("n1", entry("n1").version)
+        val second = store.editorOpened("n2", entry("n2").version)
+        val shown = store.unsyncedInNotebook("b1")
+        assertEquals(PendingNotesStore.NotebookDiscard.Done(2, 0), store.discardNotebook("b1", shown))
+        assertEquals(listOf<Any>(SaveOutcome.Discarded, Read.Missing, SaveOutcome.Discarded, Read.Missing),
+            lateSave(first, "n1") + lateSave(second, "n2"))
     }
 
     @Test fun `a create that may have reached the server gets a pending delete instead`() {

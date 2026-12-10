@@ -120,7 +120,9 @@ export default function ReportProblemPage() {
   useEffect(() => {
     linkCode.current = reportLinkCode(new URLSearchParams(window.location.search).get('code'))
     setDiagnostics(takeSnapshot())
-    const reason = new URLSearchParams(window.location.search).get('reason')
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('kind') === 'feature') chooseKind('feature')
+    const reason = params.get('reason')
     if (reason === 'sync' || reason === 'domain') {
       guided.current = true
       failureSelection.current ??= takeReportSelection(reason)

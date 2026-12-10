@@ -15,30 +15,19 @@ import io.silentsuite.sync.syncadapter.SystemSyncPolicy
 import io.silentsuite.sync.ui.ExactAccountIdentity
 import io.silentsuite.sync.ui.webapp.WebHome
 
-/** Pauses first setup before any provider configuration until the exact row has a durable choice. */
+/** Before Android is configured, lets an account that already chose web home pick its sync modes. */
 internal class WebHomeSetupChoice(private val activity: PostLoginSetupActivity) {
     private var dialog: AlertDialog? = null
 
     fun ready(row: ExactAccountIdentity, retry: () -> Unit): Boolean {
         if (!WebHome.eligible(row)) return true
-        val choice = WebHome.choice(activity, row)
+        // Web home is opt-in only from Settings > Experimental, so first setup never offers it.
+        // An account that already chose it still picks its sync modes before Android is configured.
+        if (WebHome.choice(activity, row) != true) return true
         val account = Account(row.name, row.type)
-        val policy = SystemSyncPolicy(activity)
-        if (choice == false || (choice == true && policy.hasManagedModes(account))) return true
+        if (SystemSyncPolicy(activity).hasManagedModes(account)) return true
         if (dialog != null) return false
-        if (choice == true) {
-            chooseModes(row, retry)
-        } else {
-            show(MaterialAlertDialogBuilder(activity)
-                .setTitle(R.string.web_home_setup_title)
-                .setMessage(R.string.web_home_setup_message)
-                .setNegativeButton(R.string.web_home_keep_android) { _, _ ->
-                    if (WebHome.setChoice(activity, row, enabled = false)) retry()
-                    else failed(retry)
-                }
-                .setPositiveButton(R.string.web_home_enable) { _, _ -> chooseModes(row, retry) }
-                .setCancelable(false))
-        }
+        chooseModes(row, retry)
         return false
     }
 

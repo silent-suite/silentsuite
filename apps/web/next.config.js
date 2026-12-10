@@ -113,6 +113,27 @@ const nextConfig = {
     }
     // The Notes preview's worker has no `document`; see the file.
     config.plugins.push(plainDecodeEntityPlugin(webpack))
+    // MapLibre's worker file (app/components/contacts-map-engine.ts) is copied as is, under a name the
+    // service worker's contacts map route matches and with a .js extension every app shell serves as JavaScript.
+    config.module = {
+      ...config.module,
+      rules: [...(config.module?.rules ?? []), {
+        test: /maplibre-gl-worker\.mjs$/,
+        type: 'asset/resource',
+        generator: { filename: 'static/chunks/contacts-map-worker.[contenthash].js' },
+      }],
+    }
+    // MapLibre itself would otherwise land in an unnamed shared chunk that every install precaches.
+    const cacheGroups = config.optimization?.splitChunks?.cacheGroups
+    if (!isServer && cacheGroups) {
+      cacheGroups.contactsMapLibrary = {
+        test: /[\\/]node_modules[\\/]maplibre-gl[\\/]/,
+        name: 'contacts-map-library',
+        chunks: 'async',
+        priority: 100,
+        enforce: true,
+      }
+    }
     if (androidBundle && isServer) {
       // Next discovers routes concurrently, then injects client entries in the
       // order it visits the server routes. Fix that order before either graph
@@ -145,7 +166,7 @@ const pwaConfig = withPWA({
     importScripts: ['/sw-cache-cleanup.js', '/notification-worker.js'],
     // next-pwa's own defaults (an explicit list replaces them), plus the contacts map data,
     // which is cached when first used instead of on install.
-    exclude: [/\/_next\/static\/.*(?<!\.p)\.woff2/, /\.map$/, /^manifest.*\.js$/, /contacts-map-(?:countries|cities)\./],
+    exclude: [/\/_next\/static\/.*(?<!\.p)\.woff2/, /\.map$/, /^manifest.*\.js$/, /contacts-map-(?:countries|cities|outlines|engine|library|worker)\./],
     runtimeCaching: runtimeCachingBeforeDefaults,
   },
 })(withNextIntl(nextConfig))

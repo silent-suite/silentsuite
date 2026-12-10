@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest'
 import countryData from '../data/countries.json'
 import cityData from '../data/cities.json'
 import {
-  aggregate,
   buildCityIndex,
   buildCountryIndex,
   countryLabel,
   normalise,
+  outlinePolygons,
+  placeContacts,
   resolveCity,
   resolveCountry,
   type CityRow,
@@ -89,36 +90,35 @@ describe('resolveCity', () => {
   })
 })
 
-describe('aggregate', () => {
+describe('placeContacts', () => {
   const address = (country: string, city = '') => ({ country, city })
+  const places = (contacts: Parameters<typeof placeContacts>[0], cities: Map<string, number> | null = cityIndex) =>
+    placeContacts(contacts, countryIndex, cities).map(({ contact, country, city }) => [contact, country, cityName(city)])
 
-  it('counts a contact once per country and per city, and as unplaced only when no country resolved', () => {
-    const counts = aggregate([
+  it('places a contact once per matched city, and at the country for a country with no matched city', () => {
+    expect(places([
       { addresses: [address('DE', 'München'), address('Narnia'), address('Germany', 'Springfield'), address('Deutschland', 'Munich')] },
-      { addresses: [address('DE', 'Köln'), address('Italia', 'Milano')] },
+      { addresses: [address('DE', 'Köln'), address('Italia', 'Milano'), address('France', '')] },
       { addresses: [address('Narnia', 'München')] },
       { addresses: [] },
-    ], countryIndex, cityIndex)
-    expect(Object.fromEntries(counts.countries)).toEqual({ DE: 2, IT: 1 })
-    expect(Object.fromEntries([...counts.cities].map(([id, n]) => [cityName(id), n]))).toEqual({ Munich: 1, Cologne: 1, Milan: 1 })
-    expect(counts.unplaced).toBe(2)
-    expect(counts.total).toBe(4)
+    ])).toEqual([
+      [0, 'DE', 'Munich'],
+      [1, 'DE', 'Cologne'],
+      [1, 'IT', 'Milan'],
+      [1, 'FR', null],
+    ])
   })
 
   it('keeps the country when the city is missing, unknown or ambiguous', () => {
-    const counts = aggregate([
+    expect(places([
       { addresses: [address('US', '')] },
       { addresses: [address('US', 'Nowhere Town')] },
       { addresses: [address('US', 'Springfield')] },
-    ], countryIndex, cityIndex)
-    expect(counts.countries.get('US')).toBe(3)
-    expect(counts.cities.size).toBe(0)
-    expect(counts.unplaced).toBe(0)
+    ])).toEqual([[0, 'US', null], [1, 'US', null], [2, 'US', null]])
   })
 
-  it('does not count cities without a city index', () => {
-    const counts = aggregate([{ addresses: [address('DE', 'München')] }], countryIndex, null)
-    expect(counts.cities.size).toBe(0)
+  it('places contacts at countries only without a city index', () => {
+    expect(places([{ addresses: [address('DE', 'München'), address('Deutschland', 'Berlin')] }], null)).toEqual([[0, 'DE', null]])
   })
 
   it('never reads any other address field', () => {
@@ -129,7 +129,12 @@ describe('aggregate', () => {
       }
       return value
     }
-    const counts = aggregate([{ addresses: [guarded('DE', 'München')] }], countryIndex, cityIndex)
-    expect(counts.countries.get('DE')).toBe(1)
+    expect(places([{ addresses: [guarded('DE', 'München')] }])).toEqual([[0, 'DE', 'Munich']])
+  })
+})
+
+describe('outlinePolygons', () => {
+  it('adds up the stored differences in hundredths of a degree', () => {
+    expect(outlinePolygons({ polygons: [[[1000, 5000, 100, 0, 0, 100, -100, -100]]] })).toEqual([[[[10, 50], [11, 50], [11, 51], [10, 50]]]])
   })
 })

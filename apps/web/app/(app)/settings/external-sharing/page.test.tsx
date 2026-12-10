@@ -7,7 +7,7 @@ import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import ExternalSharingPage from './page'
 
 const fixture = vi.hoisted(() => ({
-  source: vi.fn(), canWrite: vi.fn(() => true), getContents: vi.fn(),
+  source: vi.fn(), canWrite: vi.fn(() => true), getContents: vi.fn(), reconcile: vi.fn(),
   account: { serverUrl: 'https://native.fixture.invalid/', authToken: 'synthetic-owner-auth', getCollectionManager: vi.fn() },
 }))
 
@@ -33,6 +33,9 @@ vi.mock('@silentsuite/core', async () => {
   const { parseBirthdayMarker } = await import('../../../../../../packages/core/src/birthdays/birthday-calendar')
   return { COLLECTION_TYPE_CALENDAR, parseBirthdayMarker }
 })
+vi.mock('@/app/lib/outbound-caldav/publisher', async (importOriginal) => ({
+  ...await importOriginal<object>(), reconcileCopies: fixture.reconcile,
+}))
 vi.mock('@/app/lib/outbound-caldav/projection', () => ({
   projectBusy: () => ({ available: true, busy: [] }), parseBookingInterval: () => null,
 }))
@@ -50,6 +53,8 @@ function renderSettings() {
 
 beforeEach(() => {
   localStorage.clear()
+  fixture.reconcile.mockReset()
+  useEtebaseStore.setState({ collections: { calendar: [{ uid: 'owned' }, { uid: 'shared' }, { uid: 'birthdays' }, { uid: 'replica' }] } } as never)
   vi.stubGlobal('isSecureContext', true)
   fixture.canWrite.mockReturnValue(true)
   useEtebaseStore.setState({ account: fixture.account, accountFingerprint: 'fingerprint-a', isInitialized: true })
@@ -68,7 +73,9 @@ beforeEach(() => {
 
 afterEach(() => { vi.unstubAllGlobals() })
 
-it('makes no passive request while disabled, then lists and revokes an existing grant explicitly', async () => {
+it('makes no automatic request while disabled in a read-only session, then lists and revokes an existing grant explicitly', async () => {
+  // A session that can write keeps scheduling shares current without the opt-in; a read-only one stays quiet.
+  fixture.canWrite.mockReturnValue(false)
   const send = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => init?.method === 'DELETE'
     ? new Response(null, { status: 204 }) : Response.json({ grants: [grant] }))
   vi.stubGlobal('fetch', send)
@@ -117,7 +124,7 @@ it('uses only verified owned calendars, requires consent, then discards credenti
   fireEvent.change(access, { target: { value: 'scheduler' } })
   const schedulingWarning = screen.getByRole('note')
   expect(schedulingWarning).toHaveTextContent(
-    'Your busy times will no longer be end-to-end encrypted. SilentSuite keeps your busy times and the bookings people make in readable form on its servers. Busy times can reveal your schedule.',
+    'Your busy times will no longer be end-to-end encrypted. SilentSuite keeps the combined busy times from 1 calendar and the bookings people make in readable form on its servers. Busy times can reveal your schedule.',
   )
   const schedulingHint = screen.getByText('Use Busy to check availability and Bookings as the destination.')
   expect(schedulingWarning.nextElementSibling).toBe(schedulingHint)
@@ -154,7 +161,9 @@ it('fences account switches while capability is in flight', async () => {
   })
   expect(send.mock.calls[0]![1]?.signal?.aborted).toBe(true)
   await act(async () => finish(Response.json({ enabled: true })))
-  expect(send.mock.calls.map(([url]) => String(url).split('/outbound-caldav')[1])).toEqual(['/capability'])
+  // The new account is not opted in, so only its passive scheduling-share check runs, on a fresh request.
+  expect(send.mock.calls.map(([url]) => String(url).split('/outbound-caldav')[1])).toEqual(['/capability', '/grants'])
+  expect(send.mock.calls[1]![1]?.signal?.aborted).toBe(false)
   expect(screen.getByRole('switch', { name: toggleName })).not.toBeChecked()
 })
 
@@ -168,4 +177,166 @@ it('keeps the publisher and manual controls closed on an insecure web page', () 
   expect(screen.getByRole('switch', { name: toggleName })).toBeDisabled()
   expect(screen.queryByRole('button', { name: 'List shares' })).not.toBeInTheDocument()
   expect(send).not.toHaveBeenCalled()
+})
+
+function capableFetch(owned: string[]) {
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    if (init?.method === 'POST') return Response.json({
+      grant: { ...grant, mode: 'scheduler', sourceUid: 'cal-b', sources: [{ uid: 'cal-b', token: 'token-b' }, { uid: 'cal-a', token: 'token-a' }] }, username: 'test-user', password: 'synthetic-share-secret', davUrl: 'https://dav.fixture.invalid/caldav/',
+    })
+    if (String(url).endsWith('/capability')) return Response.json({ enabled: true })
+    if (String(url).endsWith('/sources')) return Response.json({ sourceUids: owned })
+    return Response.json({ grants: [] })
+  })
+  vi.stubGlobal('fetch', send)
+  return send
+}
+
+function useCalendars(uids: string[]) {
+  useEtebaseStore.setState({ collections: { calendar: uids.map((uid) => ({ uid })) } } as never)
+  return capableFetch(uids)
+}
+
+it('puts access first and builds a scheduling share from the ticked calendars', async () => {
+  const send = useCalendars(['cal-a', 'cal-b', 'cal-c'])
+  renderSettings()
+  fireEvent.click(screen.getByRole('switch', { name: toggleName }))
+  const access = await screen.findByLabelText('Access', { exact: true })
+  await screen.findByRole('option', { name: 'cal-a' })
+  const form = access.closest('form')!
+  expect(form.querySelector('select, input')).toBe(access)
+  fireEvent.change(access, { target: { value: 'scheduler' } })
+  expect(screen.queryByLabelText('Calendar', { exact: true })).not.toBeInTheDocument()
+  const busy = screen.getByRole('group', { name: 'Calendars that count as busy' })
+  for (const name of ['cal-a', 'cal-b', 'cal-c']) expect(screen.getByRole('checkbox', { name })).toBeChecked()
+  expect(busy).toBeInTheDocument()
+  const bookings = screen.getByLabelText('Bookings go to') as HTMLSelectElement
+  expect(bookings.value).toBe('')
+  expect([...bookings.options].map((option) => option.text)).toEqual(['Choose a calendar', 'cal-a', 'cal-b', 'cal-c'])
+  expect(screen.getByRole('note')).toHaveTextContent('combined busy times from 3 calendars and the bookings')
+
+  fireEvent.change(bookings, { target: { value: 'cal-c' } })
+  fireEvent.change(screen.getByLabelText('Recipient label'), { target: { value: 'Synthetic recipient' } })
+  fireEvent.change(screen.getByLabelText('Timezone for events without a timezone'), { target: { value: 'UTC' } })
+  const consent = screen.getByRole('checkbox', { name: 'I confirm these calendars, recipient, access and timezone.' })
+  fireEvent.click(consent)
+  expect(consent).toBeChecked()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'cal-c' }))
+  expect(consent).not.toBeChecked()
+  expect(bookings.value).toBe('')
+  expect([...bookings.options].map((option) => option.text)).toEqual(['Choose a calendar', 'cal-a', 'cal-b'])
+  expect(screen.getByRole('note')).toHaveTextContent('combined busy times from 2 calendars and the bookings')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'cal-a' }))
+  expect(screen.getByRole('note')).toHaveTextContent('combined busy times from 1 calendar and the bookings')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'cal-a' }))
+
+  fireEvent.change(bookings, { target: { value: 'cal-b' } })
+  fireEvent.click(consent)
+  fireEvent.click(screen.getByRole('button', { name: 'Create share' }))
+  await screen.findByDisplayValue('synthetic-share-secret')
+  const write = send.mock.calls.find(([, init]) => init?.method === 'POST')![1]!
+  expect(JSON.parse(write.body as string)).toEqual({
+    sourceUid: 'cal-b', mode: 'scheduler', zone: 'UTC', label: 'Synthetic recipient', busySourceUids: ['cal-a'],
+  })
+})
+
+it('ticks nothing when more than 8 calendars are eligible and allows at most 8', async () => {
+  const uids = Array.from({ length: 9 }, (_, index) => `cal-${index + 1}`)
+  useCalendars(uids)
+  renderSettings()
+  fireEvent.click(screen.getByRole('switch', { name: toggleName }))
+  await screen.findByRole('option', { name: 'cal-1' })
+  fireEvent.change(screen.getByLabelText('Access', { exact: true }), { target: { value: 'scheduler' } })
+  const boxes = uids.map((name) => screen.getByRole('checkbox', { name }))
+  for (const box of boxes) expect(box).not.toBeChecked()
+  expect([...(screen.getByLabelText('Bookings go to') as HTMLSelectElement).options].map((option) => option.text)).toEqual(['Choose a calendar'])
+  for (const box of boxes.slice(0, 8)) fireEvent.click(box)
+  expect(boxes[8]).toBeDisabled()
+  expect(screen.getByRole('note')).toHaveTextContent('combined busy times from 8 calendars')
+  fireEvent.click(boxes[0]!)
+  expect(boxes[8]).toBeEnabled()
+})
+
+it('lists the calendars of a scheduling share and flags a missing one', async () => {
+  const named = (uid: string, name: string) => ({ uid, getMeta: () => ({ name }) })
+  useEtebaseStore.setState({ collections: { calendar: [named('cal-a', 'Personal'), named('cal-b', 'Work')] } } as never)
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ grants: [{
+    ...grant, label: 'Cal.com', mode: 'scheduler', sourceUid: 'cal-a', pendingCopies: 0,
+    sources: [{ uid: 'cal-a', token: 'token-a' }, { uid: 'cal-b', token: 'token-b' }, { uid: 'cal-gone', token: null }],
+  }] })))
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  await screen.findByText('Cal.com')
+  expect(screen.getByText('Personal, Work')).toBeInTheDocument()
+  expect(screen.getByText('Scheduling access · Published')).toBeInTheDocument()
+  expect(screen.getByText('A calendar in this share is no longer available. Revoke this share and create a new one.')).toBeInTheDocument()
+})
+
+it('copies bookings before revoking a scheduling share and asks when some could not be added', async () => {
+  const send = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => init?.method === 'DELETE'
+    ? new Response(null, { status: 204 }) : Response.json({ grants: [{ ...grant, mode: 'scheduler' }] }))
+  vi.stubGlobal('fetch', send)
+  fixture.reconcile.mockResolvedValueOnce(2).mockResolvedValueOnce(1)
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  await screen.findByText('Synthetic recipient')
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access for Synthetic recipient' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
+  await screen.findByText('2 bookings could not be added to your calendar. Revoke anyway?')
+  expect(fixture.reconcile).toHaveBeenCalledWith(expect.objectContaining({ control: expect.anything() }), 'share-1')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access for Synthetic recipient' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
+  await screen.findByText('1 booking could not be added to your calendar. Revoke anyway?')
+  expect(send.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
+  await screen.findByText('No shares.')
+  expect(fixture.reconcile).toHaveBeenCalledTimes(2)
+  // The passive publisher may also list shares; only one write is sent.
+  expect(send.mock.calls.map(([url, init]) => [String(url).split('/outbound-caldav')[1], init?.method])
+    .filter(([, method]) => method !== 'GET')).toEqual([['/grants/share-1', 'DELETE']])
+})
+
+function revokeAfterFailedCopy(state: () => Response) {
+  const listed = { ...grant, mode: 'scheduler', pendingCopies: 0 }
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 })
+    if (String(url).endsWith('/state')) return state()
+    return Response.json({ grants: [listed] })
+  })
+  vi.stubGlobal('fetch', send)
+  fixture.reconcile.mockRejectedValueOnce(new Error('copy failed'))
+  return { send, listed }
+}
+
+async function startRevoke() {
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  await screen.findByText('Synthetic recipient')
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access for Synthetic recipient' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
+}
+
+async function confirmRevoke(send: ReturnType<typeof vi.fn<typeof fetch>>) {
+  expect(send.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
+  await screen.findByText('No shares.')
+  expect(send.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(1)
+}
+
+it('re-reads the pending count from the server when copying before revoke fails', async () => {
+  // The listed grant reports 0; only the fresh state read knows about the 3 uncopied bookings.
+  const { send, listed } = revokeAfterFailedCopy(() => Response.json({
+    grant: { ...listed, pendingCopies: 3 }, full: [], busy: [], work: [],
+  }))
+  await startRevoke()
+  await screen.findByText('3 bookings could not be added to your calendar. Revoke anyway?')
+  await confirmRevoke(send)
+})
+
+it('asks before revoking when neither the copy nor the pending count can be confirmed', async () => {
+  const { send } = revokeAfterFailedCopy(() => new Response(null, { status: 503 }))
+  await startRevoke()
+  await screen.findByText('Some bookings may not have been added to your calendar. Revoke anyway?')
+  await confirmRevoke(send)
 })

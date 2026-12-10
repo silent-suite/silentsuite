@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import ReportProblemPage from '../page'
 import { NO_DESCRIPTION, formatDiagnostics } from '@/app/lib/problem-report'
@@ -496,5 +496,18 @@ describe('recent activity on the report form', () => {
     fireEvent.click(screen.getByLabelText('Feature request'))
     expect(box).not.toBeChecked()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('preselects the kind from the feedback card link', async () => {
+    window.history.replaceState(null, '', '/settings/report?kind=feature')
+    renderWithIntl(<ReportProblemPage />)
+    await waitFor(() => expect(screen.getByLabelText('Feature request')).toBeChecked())
+    expect(screen.getByLabelText('Include diagnostic info')).not.toBeChecked()
+
+    cleanup()
+    window.history.replaceState(null, '', '/settings/report?kind=problem')
+    renderWithIntl(<ReportProblemPage />)
+    expect(screen.getByLabelText('Problem')).toBeChecked()
+    expect(screen.getByLabelText('Include diagnostic info')).toBeChecked()
   })
 })
