@@ -27,11 +27,21 @@ export interface FeedbackPromptContext {
   sinceStartMs: number
 }
 
+/** A device clock this far ahead is wrong; its time is ignored rather than holding the card off for months. */
+export const FEEDBACK_PROMPT_MAX_CLOCK_AHEAD_MS = 2 * MS_PER_DAY
+
+/** A recorded time, or 0 when unset or too far in the future to trust. */
+export function feedbackPromptTime(value: number, now: number): number {
+  return value > 0 && value <= now + FEEDBACK_PROMPT_MAX_CLOCK_AHEAD_MS ? value : 0
+}
+
 /** Whether the account's synced state asks for the card now. */
 export function feedbackPromptDue(prefs: FeedbackPromptPreferences, now: number): boolean {
-  if (prefs.feedbackPromptOff || prefs.feedbackPromptFirstSeenAt <= 0) return false
-  if (now - prefs.feedbackPromptFirstSeenAt < FEEDBACK_PROMPT_FIRST_AFTER_MS) return false
-  return prefs.feedbackPromptLastShownAt <= 0 || now - prefs.feedbackPromptLastShownAt >= FEEDBACK_PROMPT_INTERVAL_MS
+  const firstSeen = feedbackPromptTime(prefs.feedbackPromptFirstSeenAt, now)
+  const lastShown = feedbackPromptTime(prefs.feedbackPromptLastShownAt, now)
+  if (prefs.feedbackPromptOff || !firstSeen) return false
+  if (now - firstSeen < FEEDBACK_PROMPT_FIRST_AFTER_MS) return false
+  return !lastShown || now - lastShown >= FEEDBACK_PROMPT_INTERVAL_MS
 }
 
 /** Whether nothing on screen or in the sync state rules the card out right now. */

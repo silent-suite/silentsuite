@@ -4,6 +4,7 @@ import {
   FEEDBACK_PROMPT_START_DELAY_MS,
   feedbackPromptAllowed,
   feedbackPromptDue,
+  feedbackPromptTime,
   userIsBusy,
   type FeedbackPromptContext,
 } from '../feedback-prompt'
@@ -32,6 +33,14 @@ describe('feedbackPromptDue', () => {
 
   it('does not ask when another device with a clock ahead showed it', () => {
     expect(feedbackPromptDue(prefs(100, -1), NOW)).toBe(false)
+  })
+
+  it('ignores times more than two days ahead, as from a device with a wrong clock', () => {
+    expect(feedbackPromptDue(prefs(100, -2), NOW)).toBe(false)
+    expect(feedbackPromptDue(prefs(100, -3), NOW)).toBe(true)
+    expect(feedbackPromptDue(prefs(-3), NOW)).toBe(false)
+    expect(feedbackPromptTime(NOW + 2 * MS_PER_DAY, NOW)).toBe(NOW + 2 * MS_PER_DAY)
+    expect(feedbackPromptTime(NOW + 3 * MS_PER_DAY, NOW)).toBe(0)
   })
 
   it("never asks again after Don't ask again", () => {

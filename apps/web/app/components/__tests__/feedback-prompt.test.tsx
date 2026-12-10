@@ -77,15 +77,20 @@ describe('FeedbackPrompt', () => {
 
   it('appears after the start delay once due, records the time and takes the session slot', async () => {
     setFeedbackState(15)
+    document.body.insertAdjacentHTML('beforeend', '<button id="toolbar">toolbar</button>')
+    document.getElementById('toolbar')!.focus()
     renderWithIntl(<FeedbackPrompt />)
     await act(async () => { await vi.advanceTimersByTimeAsync(FEEDBACK_PROMPT_START_DELAY_MS - 1) })
+    expect(screen.getByRole('status')).toHaveTextContent('')
     expect(screen.queryByRole('dialog')).toBeNull()
 
     await act(async () => { await vi.advanceTimersByTimeAsync(FEEDBACK_PROMPT_CHECK_MS) })
     const card = screen.getByRole('dialog', { name: 'How is SilentSuite working for you?' })
     expect(card).toHaveAttribute('aria-modal', 'false')
     expect(card).toHaveAccessibleDescription("If something isn't working or you're missing a feature, tell me. I read every report.")
-    expect(card).toHaveFocus()
+    // Announced politely; focus stays where the user left it.
+    expect(screen.getByRole('status')).toHaveTextContent('How is SilentSuite working for you?')
+    expect(document.getElementById('toolbar')).toHaveFocus()
     expect(usePreferencesStore.getState().feedbackPromptLastShownAt).toBeGreaterThan(NOW)
     expect(usePreferencesStore.getState().syncedPreferenceUpdatedAt.feedbackPromptLastShownAt).toBeGreaterThan(0)
     expect(pushNow).toHaveBeenCalledTimes(1)
@@ -141,17 +146,27 @@ describe('FeedbackPrompt', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('closes on Not now and on Escape, returning focus', async () => {
+  it('closes on Escape from inside the card and returns focus to where it came from', async () => {
     setFeedbackState(15)
     document.body.insertAdjacentHTML('beforeend', '<button id="before">before</button>')
     const before = document.getElementById('before')!
     before.focus()
     renderWithIntl(<FeedbackPrompt />)
     await waitPastStart()
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    expect(before).toHaveFocus()
+    screen.getByRole('button', { name: 'Not now' }).focus()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Not now' }), { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(before).toHaveFocus()
     expect(usePreferencesStore.getState().feedbackPromptOff).toBe(false)
+  })
+
+  it('records a fresh first-seen time over one from a clock far ahead', async () => {
+    usePreferencesStore.setState({ feedbackPromptFirstSeenAt: NOW + 3 * MS_PER_DAY })
+    renderWithIntl(<FeedbackPrompt />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(FEEDBACK_PROMPT_CHECK_MS) })
+    expect(usePreferencesStore.getState().feedbackPromptFirstSeenAt).toBe(NOW + FEEDBACK_PROMPT_CHECK_MS)
+    expect(pushNow).toHaveBeenCalledTimes(1)
   })
 
   it('appears at most once per page load', async () => {

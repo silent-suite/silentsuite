@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useTranslations } from 'next-intl'
@@ -8,7 +8,7 @@ import { buttonVariants } from '@silentsuite/ui'
 import { ACTIVITY_DOMAINS } from '@/app/lib/activity-log'
 import { getAccountEpoch } from '@/app/lib/account-epoch'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
-import { feedbackPromptAllowed, feedbackPromptDue, userIsBusy } from '@/app/lib/feedback-prompt'
+import { feedbackPromptAllowed, feedbackPromptDue, feedbackPromptTime, userIsBusy } from '@/app/lib/feedback-prompt'
 import { markSessionPopupShown, sessionPopupShown } from '@/app/lib/session-popup'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
@@ -54,7 +54,7 @@ export function FeedbackPrompt() {
       const prefs = usePreferencesStore.getState()
       const now = Date.now()
       // The 14 days start the first time this account runs a client with the card.
-      if (preferencesReady && prefs.feedbackPromptFirstSeenAt <= 0) {
+      if (preferencesReady && !feedbackPromptTime(prefs.feedbackPromptFirstSeenAt, now)) {
         prefs.updateFeedbackPrompt({ feedbackPromptFirstSeenAt: now })
         savePreferences()
         return
@@ -73,17 +73,15 @@ export function FeedbackPrompt() {
       // Recorded on appearance, so another device skips this month even if the card is ignored.
       prefs.updateFeedbackPrompt({ feedbackPromptLastShownAt: now })
       savePreferences()
-      returnFocusRef.current = document.activeElement
       setOpen(true)
     }, FEEDBACK_PROMPT_CHECK_MS)
     return () => window.clearInterval(timer)
   }, [])
 
-  useEffect(() => {
-    if (open) cardRef.current?.focus()
-  }, [open])
-
-  if (!open) return null
+  // The card is not modal and never takes focus: a polite status line announces it, and
+  // it is reachable with Tab like the rest of the page.
+  const status = <div role="status" className="sr-only">{open ? t('title') : ''}</div>
+  if (!open) return status
 
   const close = () => {
     const card = cardRef.current
@@ -99,6 +97,11 @@ export function FeedbackPrompt() {
     close()
   }
 
+  // Where focus came from when it entered the card, to hand it back on close.
+  const onFocus = (event: FocusEvent) => {
+    if (!cardRef.current?.contains(event.relatedTarget as Node | null)) returnFocusRef.current = event.relatedTarget
+  }
+
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'Escape') return
     event.stopPropagation()
@@ -108,37 +111,40 @@ export function FeedbackPrompt() {
   const action = 'max-md:min-h-[44px]'
 
   return (
-    <div
-      ref={cardRef}
-      role="dialog"
-      aria-modal="false"
-      aria-labelledby={titleId}
-      aria-describedby={bodyId}
-      tabIndex={-1}
-      onKeyDown={onKeyDown}
-      data-feedback-prompt=""
-      className="fixed inset-x-0 bottom-0 z-[55] rounded-t-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-[rgb(var(--foreground))] shadow-2xl focus:outline-none md:inset-x-auto md:bottom-6 md:right-6 md:w-[360px] md:rounded-xl md:pb-5"
-    >
-      <h2 id={titleId} className="text-base font-semibold">{t('title')}</h2>
-      <p id={bodyId} className="mt-1.5 text-sm text-[rgb(var(--muted))]">{t('body')}</p>
-      <div className="mt-4 flex flex-wrap gap-2">
-        <Link href="/settings/report?kind=problem" onClick={() => setOpen(false)}
-          className={buttonVariants({ className: action })}>
-          {t('reportProblem')}
-        </Link>
-        <Link href="/settings/report?kind=feature" onClick={() => setOpen(false)}
-          className={buttonVariants({ variant: 'outline', className: `${action} border-[rgb(var(--border))] hover:bg-[rgb(var(--background))]` })}>
-          {t('suggestFeature')}
-        </Link>
+    <>
+      {status}
+      <div
+        ref={cardRef}
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby={titleId}
+        aria-describedby={bodyId}
+        onFocus={onFocus}
+        onKeyDown={onKeyDown}
+        data-feedback-prompt=""
+        className="fixed inset-x-0 bottom-0 z-[55] rounded-t-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-[rgb(var(--foreground))] shadow-2xl md:inset-x-auto md:bottom-6 md:right-6 md:w-[360px] md:rounded-xl md:pb-5"
+      >
+        <h2 id={titleId} className="text-base font-semibold">{t('title')}</h2>
+        <p id={bodyId} className="mt-1.5 text-sm text-[rgb(var(--muted))]">{t('body')}</p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Link href="/settings/report?kind=problem" onClick={() => setOpen(false)}
+            className={buttonVariants({ className: action })}>
+            {t('reportProblem')}
+          </Link>
+          <Link href="/settings/report?kind=feature" onClick={() => setOpen(false)}
+            className={buttonVariants({ variant: 'outline', className: `${action} border-[rgb(var(--border))] hover:bg-[rgb(var(--background))]` })}>
+            {t('suggestFeature')}
+          </Link>
+        </div>
+        <div className="mt-3 flex items-center justify-between gap-3">
+          <button type="button" onClick={close} className={`${action} py-1 text-sm font-medium hover:underline`}>
+            {t('notNow')}
+          </button>
+          <button type="button" onClick={turnOff} className={`${action} text-xs text-[rgb(var(--muted))] underline hover:text-[rgb(var(--foreground))]`}>
+            {t('dontAskAgain')}
+          </button>
+        </div>
       </div>
-      <div className="mt-3 flex items-center justify-between gap-3">
-        <button type="button" onClick={close} className={`${action} py-1 text-sm font-medium hover:underline`}>
-          {t('notNow')}
-        </button>
-        <button type="button" onClick={turnOff} className={`${action} text-xs text-[rgb(var(--muted))] underline hover:text-[rgb(var(--foreground))]`}>
-          {t('dontAskAgain')}
-        </button>
-      </div>
-    </div>
+    </>
   )
 }
