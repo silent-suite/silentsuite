@@ -58,6 +58,24 @@ vi.mock('@/app/stores/use-auth-store', () => ({
 }))
 vi.mock('@/app/components/MobileCollectionSheet', () => ({ MobileCollectionSheet: () => null }))
 
+// MapLibre needs WebGL, which jsdom lacks; its part is checked in a browser. This stands in for the map view.
+const engine = vi.hoisted(() => ({
+  noWebGL: false,
+  views: [] as Array<{ pins: Array<{ contactId: string; name: string; place: string }>; destroyed: boolean; onOpen: (id: string) => void }>,
+}))
+vi.mock('@/app/components/contacts-map-engine', () => ({
+  createContactsMap: (_container: HTMLElement, options: { onOpen: (id: string) => void }) => {
+    if (engine.noWebGL) throw new Error('Failed to initialize WebGL')
+    const view = { pins: [] as Array<{ contactId: string; name: string; place: string }>, destroyed: false, onOpen: options.onOpen }
+    engine.views.push(view)
+    return {
+      setPins: (pins: typeof view.pins) => { view.pins = pins },
+      setDark: () => {},
+      destroy: () => { view.destroyed = true },
+    }
+  },
+}))
+
 type Address = Contact['addresses'][number]
 const address = (country: string, city: string, marker = ''): Address => ({
   type: 'home', street: `MARKER-STREET-${marker}`, city, state: `MARKER-STATE-${marker}`,
@@ -87,8 +105,18 @@ function setMode(account: string, mode: ContactsMapMode) {
 }
 const mapButton = () => screen.getByRole('button', { name: 'Map' })
 const listButton = () => screen.getByRole('button', { name: 'List' })
-const countryTable = () => screen.getByRole('table', { name: 'Contacts by country' })
-const rowsOf = (table: HTMLElement) => within(table).getAllByRole('row').slice(1).map((row) => row.textContent)
+// The city data is a large lazily loaded chunk; parsing it can take over the default 1 s wait when other test files run alongside.
+const CITIES_LOAD = { timeout: 10_000 }
+const mapList = () => screen.getByRole('list', { name: /^Contacts on the map/ })
+const mapped = () => within(mapList()).getAllByRole('button').map((button) => button.textContent)
+/** What the map view was last given, as "name, place". */
+const pinned = () => engine.views.at(-1)!.pins.map((pin) => `${pin.name}, ${pin.place}`)
+/** The list display is shown: no map, and the one button offers the map. */
+function expectList() {
+  expect(screen.queryByTestId('contacts-map')).toBeNull()
+  expect(mapButton()).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'List' })).toBeNull()
+}
 
 const RESOURCE_ATTRIBUTES = new Set(['src', 'href', 'xlink:href', 'srcset', 'poster', 'data', 'action', 'formaction', 'background'])
 type Seen = { tag: string; name: string; value: string }
@@ -140,11 +168,14 @@ function watchDom() {
 
 async function openMap() {
   fireEvent.click(mapButton())
-  await screen.findByRole('table', { name: 'Contacts by country' })
+  await screen.findByRole('list', { name: /^Contacts on the map/ })
+  await waitFor(() => expect(engine.views.at(-1)?.destroyed).toBe(false))
 }
 
 beforeEach(() => {
   vi.restoreAllMocks()
+  engine.views.length = 0
+  engine.noWebGL = false
   localStorage.clear()
   useEtebaseStore.setState(useEtebaseStore.getInitialState(), true)
   useEtebaseStore.setState({ accountFingerprint: 'account-a' })
@@ -167,19 +198,43 @@ afterEach(() => vi.unstubAllGlobals())
 describe('contacts map on the Contacts page', () => {
   it('offers no map while the experiment is off', () => {
     renderWithIntl(<ContactsPage />)
-    expect(screen.queryByRole('group', { name: 'Contact display' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Map' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'List' })).toBeNull()
+  })
+
+  it('switches with one button between list and map', async () => {
+    setMode('account-a', 'countries')
+    renderWithIntl(<ContactsPage />)
+    expectList()
+    await openMap()
+    expect(screen.queryByRole('button', { name: 'Map' })).toBeNull()
+    fireEvent.click(listButton())
+    expectList()
+    expect(engine.views.at(-1)!.destroyed).toBe(true)
   })
 
   it('maps exactly the contacts the list shows: visible books, All or Favorites, and search', async () => {
     setMode('account-a', 'countries')
     renderWithIntl(<ContactsPage />)
     await openMap()
-    expect(rowsOf(countryTable())).toEqual(['Germany1', 'Italy1', 'Spain1'])
-    expect(screen.getByTestId('contacts-map-unplaced')).toHaveTextContent('1 contact is not on the map')
+    expect(mapped()).toEqual(['Ada, Germany', 'Bob, Italy', 'Dan, Spain'])
+    expect(pinned()).toEqual(mapped())
 
     fireEvent.click(screen.getByRole('button', { name: 'Favorites' }))
-    await waitFor(() => expect(rowsOf(countryTable())).toEqual(['Germany1', 'Spain1']))
+    await waitFor(() => {
+      expect(mapped()).toEqual(['Ada, Germany', 'Dan, Spain'])
+      expect(pinned()).toEqual(mapped())
+    })
+  })
+
+  it('says so when the browser cannot draw the map, and keeps the page working', async () => {
+    engine.noWebGL = true
+    setMode('account-a', 'countries')
+    renderWithIntl(<ContactsPage />)
+    fireEvent.click(mapButton())
+    expect(await screen.findByRole('alert')).toHaveTextContent("This browser can't show the map.")
+    fireEvent.click(listButton())
+    expect(screen.getByText('Bob')).toBeInTheDocument()
   })
 
   it('applies a search to the map', async () => {
@@ -187,22 +242,46 @@ describe('contacts map on the Contacts page', () => {
     storeMock.contactState.searchQuery = 'bob'
     renderWithIntl(<ContactsPage />)
     await openMap()
-    expect(rowsOf(countryTable())).toEqual(['Italy1'])
-    expect(screen.queryByTestId('contacts-map-unplaced')).toBeNull()
+    expect(mapped()).toEqual(['Bob, Italy'])
   })
 
   it('shows canonical names only, cities only after the second opt-in, and never other address text', async () => {
     setMode('account-a', 'countries')
     renderWithIntl(<ContactsPage />)
     await openMap()
-    expect(screen.queryByRole('table', { name: 'Contacts by city' })).toBeNull()
+    expect(mapped()).toEqual(['Ada, Germany', 'Bob, Italy', 'Dan, Spain'])
 
     setMode('account-a', 'cities')
-    const cityTable = await screen.findByRole('table', { name: 'Contacts by city' })
-    expect(rowsOf(cityTable)).toEqual(['MadridSpain1', 'MilanItaly1', 'MunichGermany1'])
+    // The list renders first; the map gets the same pins from an effect right after.
+    await waitFor(() => {
+      expect(mapped()).toEqual(['Ada, Munich, Germany', 'Bob, Milan, Italy', 'Dan, Madrid, Spain'])
+      expect(pinned()).toEqual(mapped())
+    }, CITIES_LOAD)
     const text = document.body.textContent ?? ''
     for (const raw of ['MARKER', 'Deutschland', 'München', 'Milano', 'Italia']) expect(text).not.toContain(raw)
-    expect(screen.getByRole('img', { name: 'Map of your contacts: 3 contacts in 3 countries.' })).toBeInTheDocument()
+    for (const pin of engine.views.at(-1)!.pins) expect(JSON.stringify(pin)).not.toMatch(/MARKER|Deutschland|München|Milano|Italia/)
+  })
+
+  it('opens a contact from the map, from a marker and from the list of mapped contacts', async () => {
+    setMode('account-a', 'countries')
+    renderWithIntl(<ContactsPage />)
+    await openMap()
+    act(() => engine.views.at(-1)!.onOpen('bob'))
+    expect(screen.getByRole('button', { name: 'Edit contact' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Bob' })).toBeInTheDocument()
+    fireEvent.click(within(mapList()).getByRole('button', { name: 'Dan, Spain' }))
+    expect(screen.getByRole('heading', { name: 'Dan' })).toBeInTheDocument()
+    expect(screen.getByTestId('contacts-map')).toBeInTheDocument()
+  })
+
+  it('shows the list of mapped contacts over the map while a button in it has keyboard focus', async () => {
+    setMode('account-a', 'countries')
+    renderWithIntl(<ContactsPage />)
+    await openMap()
+    // jsdom applies no CSS, so check the classes that undo sr-only on focus and give the button a visible ring.
+    expect(mapList().className).toMatch(/(^| )sr-only( |$)/)
+    expect(mapList().className).toContain('focus-within:not-sr-only')
+    expect(within(mapList()).getByRole('button', { name: 'Dan, Spain' }).className).toContain('focus-visible:ring-2')
   })
 
   it('makes no request and adds no resource while opening the map and turning cities on', async () => {
@@ -219,7 +298,7 @@ describe('contacts map on the Contacts page', () => {
     renderWithIntl(<ContactsPage />)
     await openMap()
     setMode('account-a', 'cities')
-    await screen.findByRole('table', { name: 'Contacts by city' })
+    await waitFor(() => expect(mapped()).toContain('Ada, Munich, Germany'), CITIES_LOAD)
     const seen = await dom.stop()
 
     expect(calls).toEqual([])
@@ -252,13 +331,12 @@ describe('contacts map on the Contacts page', () => {
     setMode('account-b', 'countries')
     renderWithIntl(<ContactsPage />)
     await openMap()
-    await screen.findByRole('table', { name: 'Contacts by city' })
+    await waitFor(() => expect(mapped()).toContain('Ada, Munich, Germany'), CITIES_LOAD)
 
     act(() => { useEtebaseStore.setState({ accountFingerprint: 'account-b' }) })
-    expect(screen.queryByTestId('contacts-map')).toBeNull()
-    expect(listButton()).toHaveAttribute('aria-pressed', 'true')
+    expectList()
     await openMap()
-    expect(screen.queryByRole('table', { name: 'Contacts by city' })).toBeNull()
+    expect(mapped()).toEqual(['Ada, Germany', 'Bob, Italy', 'Dan, Spain'])
 
     fireEvent.click(listButton())
     act(() => { useEtebaseStore.setState({ accountFingerprint: 'account-a' }) })
@@ -274,8 +352,7 @@ describe('contacts map on the Contacts page', () => {
     await openMap()
     act(() => { useEtebaseStore.setState({ accountFingerprint: 'account-b' }) })
     act(() => { useEtebaseStore.setState({ accountFingerprint: 'account-a' }) })
-    expect(screen.queryByTestId('contacts-map')).toBeNull()
-    expect(listButton()).toHaveAttribute('aria-pressed', 'true')
+    expectList()
   })
 
   it('closes the map when the experiment is turned off and stays on the list when it is turned on again', async () => {
@@ -285,9 +362,9 @@ describe('contacts map on the Contacts page', () => {
     setMode('account-a', 'off')
     expect(screen.queryByTestId('contacts-map')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Map' })).toBeNull()
+    expect(engine.views.at(-1)!.destroyed).toBe(true)
     setMode('account-a', 'countries')
-    expect(screen.queryByTestId('contacts-map')).toBeNull()
-    expect(listButton()).toHaveAttribute('aria-pressed', 'true')
+    expectList()
   })
 
   it('keeps an open contact detail mounted while switching between list and map', async () => {
@@ -320,6 +397,6 @@ describe('contacts map on the Contacts page', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New Contact' })).toBeNull())
     expect(screen.getByRole('button', { name: 'Edit contact' })).toBeInTheDocument()
     expect(screen.getByTestId('contacts-map')).toBeInTheDocument()
-    expect(rowsOf(countryTable())).toEqual(['Germany2', 'Italy1', 'Spain1'])
+    await waitFor(() => expect(mapped()).toEqual(['Ada, Germany', 'Bob, Italy', 'Dan, Spain', 'Grace, Germany']))
   })
 })

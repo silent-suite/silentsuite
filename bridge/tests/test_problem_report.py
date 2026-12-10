@@ -716,7 +716,7 @@ def test_actual_dav_reconciliation_failure_from_worker_to_report(
     assert _observe_worker(username)["state"] == "succeeded"
     assert _open_failure(marker)[:2] == (None, None)
     _, _, dashboard = _get("/.web/")
-    assert b"Report recent failure" in dashboard
+    assert re.search(rb'/\.web/report\?failure=[^"]+">Report this problem</a>', dashboard)
     recovered_marker = _dashboard_failure()
     assert recovered_marker != marker
     recent_selection, recent, recent_page = _open_failure(recovered_marker)
@@ -766,7 +766,7 @@ def test_actual_dav_reconciliation_failure_from_worker_to_report(
     assert _post("/.web/api/report/context", {"selection": selection})[0] == 409
     assert _post("/.web/api/report", _guidance_request(recent_selection))[0] == 409
     assert _open_failure(restored_marker)[:2] == (None, None)
-    assert b"Report recent failure" not in _get("/.web/")[2]
+    assert b"/.web/report?failure=" not in _get("/.web/")[2]
     sync_reports.record(username, owner, time.time(), failure | {"hours_ago": 0})
     assert json.loads(path.read_text())["rows"] == []
 
@@ -1069,7 +1069,10 @@ def test_clear_and_logout_revoke_in_flight_sync_evidence(monkeypatch, tmp_path):
         worker.generation_status(generation)
         path = Path(sync_reports._path(Credentials(), owner.generation))
         assert not json.loads(path.read_text())["rows"]
-        assert b'Report this failure' in _get("/.web/")[2]
+        assert re.search(
+            rb'class="fingerprint-help">[^<]*<a href="/\.web/report">Report this problem</a>',
+            _get("/.web/")[2],
+        )
         assert b'/.web/report?failure=' not in _get("/.web/")[2]
 
         # A new attempt after clear may report. Logout during the following

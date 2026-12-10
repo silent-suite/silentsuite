@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
@@ -554,7 +554,11 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
   // typed back to the saved version would look clean and take it; the end of a save that
   // was not accepted checks the row again (cleanGen).
   // A different revision is a different base even when the text is the same.
-  useEffect(() => {
+  // A layout effect: its updates render synchronously, and React runs the editor's effects at
+  // the end of that commit, so the new base, the page's text and the editor's document change in
+  // one browser task and no key lands on the older text in between. As a passive effect the text
+  // followed a task later; a deferred copy of the note between the store and here would do the same.
+  useLayoutEffect(() => {
     if (isDirty() || inFlightRef.current > 0) return
     const base = lineageRef.current.base
     if (base.title === note.title && base.content === note.content && base.revision === note.revision) return
