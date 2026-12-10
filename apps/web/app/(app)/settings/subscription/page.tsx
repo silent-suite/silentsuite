@@ -205,7 +205,8 @@ function CancelDialog({
         {error !== null && (
           <div>
             <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error || tError('description')}</p>
-            <ReportFailureLink code="subscription_failed" />
+            {/* A Billing explanation (detail) is something the person can act on; only an unexplained failure offers a report. */}
+            {error === '' && <ReportFailureLink code="subscription_failed" />}
           </div>
         )}
         <div className="flex gap-3 pt-2">
