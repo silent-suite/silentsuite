@@ -19,7 +19,11 @@ export function loadNextConfig(): LoadedNextConfig {
   const wrappers: Record<string, unknown> = {
     path,
     'next-intl/plugin': () => (config: unknown) => config,
-    '@ducanh2912/next-pwa': { default: (opts: Record<string, unknown>) => { options = opts; return (config: unknown) => config } },
+    '@ducanh2912/next-pwa': {
+      default: (opts: Record<string, unknown>) => { options = opts; return (config: unknown) => config },
+      // next-pwa's own route list; these tests do not read routes (pwa-runtime-caching.test.ts does).
+      runtimeCaching: [],
+    },
     '@sentry/nextjs': { withSentryConfig: (config: unknown) => config },
     './sentry-build-options': { glitchtipSourceMapUpload: () => ({}) },
     './pwa-runtime-caching': requireFromConfig('./pwa-runtime-caching.js'),

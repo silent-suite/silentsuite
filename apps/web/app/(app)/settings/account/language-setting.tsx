@@ -65,6 +65,9 @@ export function LanguageSetting({ pageHeading = false }: { pageHeading?: boolean
       return
     }
     document.cookie = buildLocaleCookie(next, window.location.protocol === 'https:')
+    // The pages the service worker keeps for offline use are in the earlier language;
+    // public/sw-cache-cleanup.js fetches them again.
+    navigator.serviceWorker?.controller?.postMessage({ type: 'REFRESH_APP_SHELL' })
     // Re-render server components with the new messages; client stores, auth,
     // sync and drafts stay mounted.
     startTransition(() => router.refresh())
