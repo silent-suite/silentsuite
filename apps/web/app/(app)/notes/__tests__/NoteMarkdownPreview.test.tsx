@@ -187,7 +187,7 @@ describe('NoteMarkdownPreview', () => {
     expect(region).toHaveClass('overflow-x-auto')
     // The global focus rule draws its outline outside the box, where an
     // ancestor's scroll area can clip it, so the box draws an inset one.
-    expect(region).toHaveClass('focus-visible:outline-[rgb(var(--primary))]', 'focus-visible:-outline-offset-2')
+    expect(region).toHaveClass('focus-visible:outline-[rgb(var(--focus-ring))]', 'focus-visible:-outline-offset-2')
   })
 
   // A table is padded to its header's width on every row, so its cells are columns

@@ -169,15 +169,15 @@ const ANDROID_DESTINATIONS: Readonly<Record<string, DocsOutboundEvent>> = {
     event: 'Android Download Click',
     props: { surface: 'docs_android', channel: 'fdroid' },
   },
-  'obtainium://add/https://github.com/silent-suite/silentsuite': {
+  'obtainium://add/https://github.com/silentsuite-io/silentsuite': {
     event: 'Android Download Click',
     props: { surface: 'docs_android', channel: 'obtainium' },
   },
-  'https://github.com/silent-suite/silentsuite/releases/latest': {
+  'https://github.com/silentsuite-io/silentsuite/releases/latest': {
     event: 'Android Download Click',
     props: { surface: 'docs_android', channel: 'github_release' },
   },
-  'https://github.com/silent-suite/silentsuite/tree/main/android': {
+  'https://github.com/silentsuite-io/silentsuite/tree/main/android': {
     event: 'GitHub Click',
     props: { surface: 'docs_android', channel: 'repository' },
   },

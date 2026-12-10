@@ -26,7 +26,7 @@ cleanup() {
 trap cleanup EXIT
 
 # --- Configuration ---
-REPO="silent-suite/silentsuite"
+REPO="silentsuite-io/silentsuite"
 BINARY_NAME="silentsuite-bridge"
 INSTALL_DIR="${SILENTSUITE_INSTALL_DIR:-$HOME/.local/bin}"
 

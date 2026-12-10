@@ -80,8 +80,9 @@ x86_64:
 
 - `libetebase_android.so` — from the local Etebase 2.3.2 16 KB AAR built by
   `android/scripts/build-etebase-client-16kb.sh`, which rebuilds all four
-  copies from etebase-rs with the chunk-index fix (etebase-rs #52). They
-  retain symbol tables; the symbol ZIP below holds the two 64-bit ones.
+  copies from etebase-rs with the chunk-index fix (etebase-rs #52) and the
+  collection MAC binding the app's collection key pins use. They retain
+  symbol tables; the symbol ZIP below holds the two 64-bit ones.
 - `libconscrypt_jni.so` — from Conscrypt 2.9.0 and its recorded BoringSSL
   revision, rebuilt by `android/scripts/build-conscrypt-android-r28.sh` with
   NDK r28 and the explicit 16 KB max/common-page-size linker flags. All copies

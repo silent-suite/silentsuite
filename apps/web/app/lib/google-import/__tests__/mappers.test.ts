@@ -191,10 +191,10 @@ describe('Google contact mapping', () => {
     ])
     expect(card).toMatchObject({
       fn: 'Dr. Ann B. Lee',
-      n: { given: 'Ann B.', family: 'Lee', prefix: 'Dr.', suffix: '' },
+      n: { given: 'Ann', additional: 'B.', family: 'Lee', prefix: 'Dr.', suffix: '' },
       tel: [{ type: 'cell', value: '+49 170 2' }, { type: 'work', value: '+49 30 1' }],
       email: [{ type: 'home', value: 'ann@example.com' }, { type: 'other', value: 'ann@work.example' }],
-      adr: [{ type: 'home', street: 'Main St 1\nApt 2', city: 'Berlin', state: 'BE', postalCode: '10115', country: 'Germany' }],
+      adr: [{ type: 'home', street: 'Main St 1', extended: 'Apt 2', city: 'Berlin', state: 'BE', postalCode: '10115', country: 'Germany' }],
       bday: '1990-01-31',
       note: 'Met at the conference.',
       org: 'ACME',
@@ -207,6 +207,19 @@ describe('Google contact mapping', () => {
     expect(yearless).toMatchObject({ fn: 'Bo', bday: '--02-09' })
     expect(textual).toMatchObject({ fn: 'Plumber Ltd', bday: 'Spring 1980', bdayIsText: true })
     expect(textual!.favorite).toBeUndefined()
+  })
+
+  it('keeps provider fax types, websites and middle names separate', () => {
+    const [card] = mapGooglePeople('people/1', [{
+      resourceName: 'people/example', names: [{ givenName: 'Ada', middleName: 'L', phoneticFamilyName: 'Li' }],
+      organizations: [{ name: 'Example', department: 'Engineering' }], nicknames: [{ value: 'A' }],
+      phoneNumbers: [{ value: '123', type: 'homeFax' }, { value: '456', type: 'workFax' }],
+      urls: [{ type: 'work', value: 'https://example.org/a;b' }], relations: [{ person: 'Pat', type: 'parent' }],
+    }], [])
+    expect(card).toMatchObject({ n: { given: 'Ada', additional: 'L' }, departments: ['Engineering'],
+      tel: [{ type: 'home,fax', value: '123' }, { type: 'work,fax', value: '456' }] })
+    expect(card!.unknownProperties).toEqual(expect.arrayContaining(['URL;TYPE=work:https://example.org/a;b',
+      'RELATED;VALUE=text;TYPE=parent:Pat', 'X-PHONETIC-LAST-NAME:Li', 'NICKNAME:A']))
   })
 
   it('never merges different people, even with the same name and email', () => {

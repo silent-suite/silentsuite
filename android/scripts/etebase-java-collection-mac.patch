@@ -1,0 +1,37 @@
+Add CollectionCrypto.calculateMac to the etebase-java v2.3.2 bindings.
+build-etebase-client-16kb.sh applies this with `git apply` and checks its SHA-256.
+
+flapigen generates the Rust side into libetebase_android.so and a Java class,
+com.etebase.client.CollectionCrypto. The repacked AAR keeps the upstream classes.jar, so the app
+carries that class itself (android/app/src/main/java/com/etebase/client/CollectionCrypto.java),
+and the build script checks that its native method matches the generated one.
+
+calculateMac(collection, message) returns Collection::calculate_mac from
+etebase-rs-collection-mac.patch: the MAC of message under the collection's key.
+
+diff --git a/src/java_glue.rs.in b/src/java_glue.rs.in
+index cfc5ae5bb9e53f36b84cdfcbd7a7e294609e0a03..974a0259669c2213ce0408c1d65f773908ef0fcd 100644
+--- a/src/java_glue.rs.in
++++ b/src/java_glue.rs.in
+@@ -1,3 +1,6 @@
++// Changed for SilentSuite on 2026-12-09 (android/scripts/etebase-java-collection-mac.patch):
++// CollectionCrypto.calculateMac returns the MAC of a message under a collection's key.
++
+ use std::path::Path;
+ 
+ use etebase::{
+@@ -483,6 +486,14 @@ foreign_class!(class Collection {
+ "#;
+ });
+ 
++pub fn collection_calculate_mac(col: &Collection, message: &[u8]) -> Result<Vec<u8>> {
++    col.calculate_mac(message)
++}
++
++foreign_class!(class CollectionCrypto {
++    fn collection_calculate_mac(col: &Collection, message: &[u8]) -> Result<Vec<u8>>; alias calculateMac;
++});
++
+ pub fn item_verify(item: &Item) -> bool {
+     item.verify().unwrap_or(false)
+ }

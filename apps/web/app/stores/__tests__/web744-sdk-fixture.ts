@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { beforeEach } from 'vitest'
+import { setCollectionKeyPinStore } from '@silentsuite/core'
 import { useEtebaseStore } from '../use-etebase-store'
 import { getAccountEpoch } from '@/app/lib/account-epoch'
 
@@ -12,6 +14,20 @@ export const EtebaseHelpers = requireFromCore('etebase/dist/lib-cjs/Helpers')
 const { msgpackEncode, msgpackDecode } = EtebaseHelpers
 
 export const FINGERPRINT = 'web744-sdk-fixture-account'
+
+// The fixture accounts are synthetic and never seed the local cache meta under
+// their real fingerprint, so their collection key pins are kept in memory.
+export function memoryPinStore() {
+  const accounts = new Map<string, Map<string, string>>()
+  return {
+    async update(account: string, admit: (pins: ReadonlyMap<string, string>) => ReadonlyMap<string, string>) {
+      const pins = accounts.get(account) ?? new Map<string, string>()
+      for (const [collectionUid, fingerprint] of admit(pins)) pins.set(collectionUid, fingerprint)
+      accounts.set(account, pins)
+    },
+  }
+}
+beforeEach(() => setCollectionKeyPinStore(memoryPinStore()))
 
 export function deleteDatabase(name: string): Promise<void> {
   return new Promise((resolve) => {

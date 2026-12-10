@@ -10,7 +10,7 @@ concurrency:
   group: "deploy-web-production"
   cancel-in-progress: false
 env:
-  IMAGE_NAME: "ghcr.io/silent-suite/silentsuite-web"
+  IMAGE_NAME: "ghcr.io/silentsuite-io/silentsuite-web"
 jobs:
   admission:
     runs-on: "ubuntu-latest"
@@ -27,8 +27,8 @@ jobs:
           refused=0
           fail() { echo "::error::$1"; refused=1; }
           if [ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ]; then fail "standalone Web requires manual dispatch"; fi
-          if [ "${GITHUB_REPOSITORY:-}" != silent-suite/silentsuite ] ||
-             [ "${GITHUB_WORKFLOW_REF:-}" != silent-suite/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main ]; then
+          if [ "${GITHUB_REPOSITORY:-}" != silentsuite-io/silentsuite ] ||
+             [ "${GITHUB_WORKFLOW_REF:-}" != silentsuite-io/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main ]; then
             fail "standalone Web requires its exact main workflow"
           fi
           if [ "${GITHUB_REF:-}" != refs/heads/main ]; then fail "standalone Web requires refs/heads/main"; fi
@@ -46,7 +46,7 @@ jobs:
           if [ "$refused" -ne 0 ]; then exit 1; fi
           echo "Standalone Web dispatch admitted; protected jobs must independently verify live main."
   build-and-push:
-    if: "needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silent-suite/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha"
+    if: "needs.admission.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silentsuite-io/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha"
     needs: "admission"
     runs-on: "ubuntu-latest"
     timeout-minutes: 35
@@ -82,8 +82,8 @@ jobs:
           [[ "${#EXPECTED_SHA}" -eq 40 && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$WEB_STANDALONE_DEPLOY_APPROVED_SHA" = "$EXPECTED_SHA" ]]
           [[ "$GITHUB_EVENT_NAME" = workflow_dispatch ]]
-          [[ "$GITHUB_REPOSITORY" = silent-suite/silentsuite ]]
-          [[ "$GITHUB_WORKFLOW_REF" = silent-suite/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main ]]
+          [[ "$GITHUB_REPOSITORY" = silentsuite-io/silentsuite ]]
+          [[ "$GITHUB_WORKFLOW_REF" = silentsuite-io/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main ]]
           [[ "$GITHUB_WORKFLOW_SHA" = "$EXPECTED_SHA" ]]
           [[ -n "${GH_TOKEN:-}" ]]
           export GIT_CONFIG_COUNT=1
@@ -220,8 +220,8 @@ jobs:
           [[ "${#EXPECTED_SHA}" -eq 40 && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$WEB_STANDALONE_DEPLOY_APPROVED_SHA" = "$EXPECTED_SHA" ]]
           [[ "$GITHUB_EVENT_NAME" = workflow_dispatch ]]
-          [[ "$GITHUB_REPOSITORY" = silent-suite/silentsuite ]]
-          [[ "$GITHUB_WORKFLOW_REF" = silent-suite/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main ]]
+          [[ "$GITHUB_REPOSITORY" = silentsuite-io/silentsuite ]]
+          [[ "$GITHUB_WORKFLOW_REF" = silentsuite-io/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main ]]
           [[ "$GITHUB_WORKFLOW_SHA" = "$EXPECTED_SHA" ]]
           [[ -n "${GH_TOKEN:-}" ]]
           export GIT_CONFIG_COUNT=1
@@ -255,7 +255,7 @@ jobs:
             const sha = process.env.EXPECTED_SHA, imageId = process.env.VERIFIED_IMAGE_ID
             assert.ok(/^[a-f0-9]{40}$/.test(sha) && sha.length === 40)
             assert.ok(/^sha256:[a-f0-9]{64}$/.test(imageId) && imageId.length === 71)
-            const imageName = 'ghcr.io/silent-suite/silentsuite-web'
+            const imageName = 'ghcr.io/silentsuite-io/silentsuite-web'
             const imageRef = imageName + ':standalone-' + sha + '-' + process.env.GITHUB_RUN_ID + '-' + process.env.GITHUB_RUN_ATTEMPT
             const docker = args => execFileSync('docker', args, { timeout: 180000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
             const inspect = ref => JSON.parse(docker(['image', 'inspect', ref]).toString('utf8'))[0]
@@ -318,7 +318,7 @@ jobs:
           }
           NODE
   deploy:
-    if: "needs['build-and-push'].result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silent-suite/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha"
+    if: "needs['build-and-push'].result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'silentsuite-io/silentsuite' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha && github.workflow_sha == inputs.expected_sha && vars.WEB_STANDALONE_DEPLOY_APPROVED_SHA == inputs.expected_sha"
     needs: "build-and-push"
     runs-on: "ubuntu-latest"
     timeout-minutes: 20
@@ -371,8 +371,8 @@ jobs:
           [[ "${#EXPECTED_SHA}" -eq 40 && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$WEB_STANDALONE_DEPLOY_APPROVED_SHA" = "$EXPECTED_SHA" ]]
           [[ "$GITHUB_EVENT_NAME" = workflow_dispatch ]]
-          [[ "$GITHUB_REPOSITORY" = silent-suite/silentsuite ]]
-          [[ "$GITHUB_WORKFLOW_REF" = silent-suite/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main ]]
+          [[ "$GITHUB_REPOSITORY" = silentsuite-io/silentsuite ]]
+          [[ "$GITHUB_WORKFLOW_REF" = silentsuite-io/silentsuite/.github/workflows/deploy-web-standalone.yml@refs/heads/main ]]
           [[ "$GITHUB_WORKFLOW_SHA" = "$EXPECTED_SHA" ]]
           [[ -n "${GH_TOKEN:-}" ]]
           export GIT_CONFIG_COUNT=1
@@ -411,7 +411,7 @@ jobs:
             [[ "${IMAGE_DIGEST:-}" =~ ^sha256:[0-9a-f]{64}$ && "${#IMAGE_DIGEST}" -eq 71 ]]
             [[ "${IMAGE_CONFIG_ID:-}" =~ ^sha256:[0-9a-f]{64}$ && "${#IMAGE_CONFIG_ID}" -eq 71 ]]
             [ "$IMAGE_DIGEST" != "$IMAGE_CONFIG_ID" ]
-            [ "$IMAGE_NAME" = ghcr.io/silent-suite/silentsuite-web ]
+            [ "$IMAGE_NAME" = ghcr.io/silentsuite-io/silentsuite-web ]
             cd ~/etebase
             docker() { command timeout 15s docker "$@"; }
             # Docker's local image handle (inspect .Id, container .Image) depends on the image store:

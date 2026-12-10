@@ -33,8 +33,12 @@ function zeroTimestamps(): SyncedPreferenceTimestamps {
     defaultReminder: 0,
     defaultTimezone: 0,
     dateFormat: 0,
+    feedbackPromptFirstSeenAt: 0,
+    feedbackPromptLastShownAt: 0,
+    feedbackPromptOff: 0,
     dayStartHour: 0,
     dayEndHour: 0,
+    lastSeenReleaseNotes: 0,
   }
 }
 
@@ -67,6 +71,8 @@ function migrateStoredPreferences(persisted: unknown): unknown {
   return persisted
 }
 
+type FeedbackPromptKey = 'feedbackPromptFirstSeenAt' | 'feedbackPromptLastShownAt' | 'feedbackPromptOff'
+
 interface PreferencesState {
   timeFormat: TimeFormat
   firstDayOfWeek: FirstDayOfWeek
@@ -74,8 +80,13 @@ interface PreferencesState {
   notificationSound: boolean
   defaultTimezone: string // IANA timezone, e.g. 'Europe/Amsterdam'
   dateFormat: import('@silentsuite/core').DateFormat
+  feedbackPromptFirstSeenAt: number
+  feedbackPromptLastShownAt: number
+  feedbackPromptOff: boolean
   dayStartHour: DayBoundaryHour
   dayEndHour: DayBoundaryHour
+  lastSeenReleaseNotes: string
+  markReleaseNotesSeen: (version: string) => void
   syncedPreferenceUpdatedAt: SyncedPreferenceTimestamps
   setTimeFormat: (format: TimeFormat) => void
   setDateFormat: (format: import('@silentsuite/core').DateFormat) => void
@@ -84,6 +95,7 @@ interface PreferencesState {
   setDefaultReminder: (value: DefaultReminder) => void
   setNotificationSound: (enabled: boolean) => void
   setDefaultTimezone: (tz: string) => void
+  updateFeedbackPrompt: (values: Partial<Pick<SyncedPreferenceValues, FeedbackPromptKey>>) => void
   toSyncedPreferences: () => SyncedPreferencesV1
   applySyncedPreferences: (preferences: SyncedPreferencesV1) => boolean
   resetSyncedPreferences: () => void
@@ -95,6 +107,13 @@ export const usePreferencesStore = create<PreferencesState>()(
       ...defaultSyncedValues(),
       notificationSound: true,
       syncedPreferenceUpdatedAt: zeroTimestamps(),
+      markReleaseNotesSeen: (version) => set((state) => ({
+        lastSeenReleaseNotes: version,
+        syncedPreferenceUpdatedAt: {
+          ...state.syncedPreferenceUpdatedAt,
+          lastSeenReleaseNotes: Math.max(Date.now(), (state.syncedPreferenceUpdatedAt.lastSeenReleaseNotes ?? 0) + 1),
+        },
+      })),
       setDateFormat: (dateFormat) => set((state) => ({
         dateFormat,
         syncedPreferenceUpdatedAt: { ...state.syncedPreferenceUpdatedAt, dateFormat: Date.now() },
@@ -135,6 +154,14 @@ export const usePreferencesStore = create<PreferencesState>()(
           syncedPreferenceUpdatedAt: { ...state.syncedPreferenceUpdatedAt, defaultTimezone: Date.now() },
         }
       }),
+      updateFeedbackPrompt: (values) => set((state) => {
+        const timestamps = { ...state.syncedPreferenceUpdatedAt }
+        for (const key of Object.keys(values) as FeedbackPromptKey[]) {
+          // Strictly newer than the stored write, so a later change always wins the merge.
+          timestamps[key] = Math.max(Date.now(), (timestamps[key] ?? 0) + 1)
+        }
+        return { ...values, syncedPreferenceUpdatedAt: timestamps }
+      }),
       toSyncedPreferences: () => {
         const state = get()
         return createSyncedPreferences(
@@ -144,8 +171,12 @@ export const usePreferencesStore = create<PreferencesState>()(
             defaultReminder: state.defaultReminder,
             defaultTimezone: state.defaultTimezone,
             dateFormat: (state as any).dateFormat,
+            feedbackPromptFirstSeenAt: state.feedbackPromptFirstSeenAt,
+            feedbackPromptLastShownAt: state.feedbackPromptLastShownAt,
+            feedbackPromptOff: state.feedbackPromptOff,
             dayStartHour: state.dayStartHour,
             dayEndHour: state.dayEndHour,
+            lastSeenReleaseNotes: state.lastSeenReleaseNotes,
           },
           state.syncedPreferenceUpdatedAt,
           0,
@@ -161,15 +192,23 @@ export const usePreferencesStore = create<PreferencesState>()(
           || values.defaultReminder !== state.defaultReminder
           || values.defaultTimezone !== state.defaultTimezone
           || values.dateFormat !== (state as any).dateFormat
+          || values.feedbackPromptFirstSeenAt !== state.feedbackPromptFirstSeenAt
+          || values.feedbackPromptLastShownAt !== state.feedbackPromptLastShownAt
+          || values.feedbackPromptOff !== state.feedbackPromptOff
           || values.dayStartHour !== state.dayStartHour
           || values.dayEndHour !== state.dayEndHour
+          || values.lastSeenReleaseNotes !== state.lastSeenReleaseNotes
           || timestamps.timeFormat !== state.syncedPreferenceUpdatedAt.timeFormat
           || timestamps.firstDayOfWeek !== state.syncedPreferenceUpdatedAt.firstDayOfWeek
           || timestamps.defaultReminder !== state.syncedPreferenceUpdatedAt.defaultReminder
           || timestamps.defaultTimezone !== state.syncedPreferenceUpdatedAt.defaultTimezone
           || timestamps.dateFormat !== state.syncedPreferenceUpdatedAt.dateFormat
+          || timestamps.feedbackPromptFirstSeenAt !== state.syncedPreferenceUpdatedAt.feedbackPromptFirstSeenAt
+          || timestamps.feedbackPromptLastShownAt !== state.syncedPreferenceUpdatedAt.feedbackPromptLastShownAt
+          || timestamps.feedbackPromptOff !== state.syncedPreferenceUpdatedAt.feedbackPromptOff
           || timestamps.dayStartHour !== state.syncedPreferenceUpdatedAt.dayStartHour
           || timestamps.dayEndHour !== state.syncedPreferenceUpdatedAt.dayEndHour
+          || timestamps.lastSeenReleaseNotes !== state.syncedPreferenceUpdatedAt.lastSeenReleaseNotes
 
         if (changed) {
           set({ ...values, syncedPreferenceUpdatedAt: timestamps })

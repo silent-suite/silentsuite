@@ -832,6 +832,7 @@
     <string name="notes_stores_others_unknown">Einige Notizdateien auf diesem Gerät haben ein Format, das diese Version nicht lesen kann, und können daher hier nicht angezeigt werden. Sie enthalten möglicherweise nicht synchronisierte Änderungen.</string>
     <string name="notes_stores_none">Gerade nichts anzuzeigen.</string>
     <string name="notes_discard_store_uncounted">Die nicht synchronisierten Notizänderungen von %1$s konnten nicht gezählt werden. Sie werden alle von diesem Gerät gelöscht. Das kann nicht rückgängig gemacht werden.</string>
+    <string name="notes_discard_changes_title">Nicht synchronisierte Änderungen verwerfen?</string>
     <string name="notes_discard">Verwerfen</string>
     <string name="notes_store_acknowledge_text">Die Notizdateien von %1$s können gerade nicht gelesen werden. Wenn du fortfährst, wird nichts gelöscht. Nicht synchronisierter Notiztext kann auf diesem Gerät verbleiben und wird eventuell nicht mehr synchronisiert.</string>
     <string name="notes_discard_done">Nicht synchronisierte Notizänderungen von diesem Gerät gelöscht.</string>

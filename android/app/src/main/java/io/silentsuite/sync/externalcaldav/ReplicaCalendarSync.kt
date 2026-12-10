@@ -56,6 +56,7 @@ internal class ReplicaCalendarSync(private val calendar: LocalCalendar, private 
     fun run(): ProviderOutcome {
         guard.write(cache) { access(false); journal.mark("state", "paused") }
         collection = collections.fetch(requireNotNull(calendar.name))
+        synchronized(cache) { cache.admitCollections(collections, listOf(collection)) }
         header = ExternalCalDavWire.readReplicaHeader(collection) ?: return ProviderOutcome.SKIPPED
         if (!ownMemberOnly()) return ProviderOutcome.SKIPPED
         controlItem = items.fetch(header.controlUid)

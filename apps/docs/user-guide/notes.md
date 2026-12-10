@@ -51,7 +51,7 @@ New notes go to the notebook the list is narrowed to. With **All** selected, the
 
 Select a note in the list to open it. The list shows the most recently edited notes first, and each row shows when its note was last edited.
 
-The editor highlights Markdown as you type and continues lists and quotes when you press Enter. Tab and Shift+Tab indent and outdent the current line or the selected lines. The undo history survives switching to the preview and back. Press Ctrl+F (Cmd+F on macOS) to find or replace text inside the note.
+The editor highlights Markdown as you type and continues lists and quotes when you press Enter. Tab and Shift+Tab indent and outdent the current line or the selected lines. The undo history survives switching to the preview and back. It starts again when the editor takes in a newer version of the note's text saved somewhere else, so undo cannot bring back the text that version replaced. Press Ctrl+F (Cmd+F on macOS) to find or replace text inside the note.
 
 Ctrl+B and Ctrl+I (Cmd+B and Cmd+I on macOS) put `**` or `*` around the selected text to make it bold or italic. With nothing selected, they insert the pair and place the cursor between them. Press the same key again to take the markup off: from the selected text, from the bold or italic text the cursor is in, or from an empty pair at the cursor. Ctrl+K (Cmd+K on macOS) turns the selected text into a link, `[text](url)`, and selects `url` so you can type the address over it. Square brackets in the text, outside code and images, get a backslash so the link stays intact. If the selected text is a web address starting with `http://` or `https://`, or a `mailto:` link, it becomes the link's address instead, and the cursor goes between the brackets for the link text. With nothing selected, Ctrl+K inserts `[](url)` with the cursor between the brackets. Spaces at either end of the selection, list, task, quote and heading markers at the start of the line, and a heading's closing `#` marks stay outside the markup. In a table, the markup stays inside one cell, so the `|` between cells stays outside. These keys change nothing when the selected text spans more than one line or more than one table cell, on the row of dashes under a table's header or outside a row's outer `|`, on a heading with no text, a heading underline or a code fence line, or where a backslash would escape the markup and make it show as plain characters. Ctrl+Z (Cmd+Z on macOS) undoes. Ctrl+Shift+Z and Ctrl+Y both redo, also with Caps Lock on; on macOS, Cmd+Shift+Z redoes.
 
@@ -65,7 +65,7 @@ Notes in a read-only notebook open read-only and have no **Delete** button. On t
 
 ## Move a Note
 
-In the web app, the notebook menu below the note's title shows which notebook the note is in. Choose another notebook there to move the note. The menu lists the notebooks you can write to that are not hidden, and it is turned off for a read-only note or when there is no other such notebook. The note keeps its text and its last-edited time. Moving needs a connection.
+In the web app, the notebook menu below the note's title shows which notebook the note is in. Choose another notebook there, then select **Move** to move the note. Choosing a notebook alone moves nothing, so you can go through the menu with the arrow keys first; Escape puts the menu back to the note's notebook. The menu lists the notebooks you can write to that are not hidden, and it is turned off for a read-only note or when there is no other such notebook. The note keeps its text and its last-edited time. Moving needs a connection.
 
 In the Android app, open the note, open the menu in the top bar, and choose **Move to notebook**. A move there works offline and is sent at the next sync. [Notes on Android](./apps/android.md#move-a-note) says what happens when something gets in the way, such as a change on another device.
 
@@ -137,11 +137,13 @@ Some notes are shown as plain text, with a line saying so, instead of formatted:
 
 Open **Preview** again to try again. When a note is plain text only because formatting it took too long or would produce too many parts, or because web workers are not allowed, a **Format anyway** button under the line formats that note on the page; the browser tab may stop responding while it does. A note nested too deeply or with too many table cells stays plain text. If **Format anyway** cannot format a note, Preview remembers it (the last such note only) and shows it as plain text without trying again until the note is edited, the page is reloaded, or you sign out.
 
-The [Notes Markdown profile](https://github.com/silent-suite/silentsuite/blob/main/docs/contributing/notes-markdown.md) gives the exact rules.
+The [Notes Markdown profile](https://github.com/silentsuite-io/silentsuite/blob/main/docs/contributing/notes-markdown.md) gives the exact rules.
 
 ## Search
 
 The search box above the list matches note titles and text, within the notebook the list is narrowed to. It runs on your device over notes that are already decrypted, so nothing about your search or your notes is sent to the server. Hidden notebooks are not searched.
+
+Search ignores case and accents: "cafe" finds "Café", and "strasse" finds "Straße". It also matches "ø", "ł", "đ", "æ" and "œ" to "o", "l", "d", "ae" and "oe".
 
 ## Delete a Note
 
@@ -210,6 +212,18 @@ Each file starts with a YAML header (frontmatter) holding the note's `title` and
 - Names that would be the same get a number, such as `Ideas (2).md`.
 
 The export lists your notebooks and notes from the server again, so it needs a connection, and decrypts every note in your browser: no note title, text, or notebook name is sent anywhere. A note that cannot be decrypted is left out, and a message says how many were left out. Changes to notes that are still waiting to sync on that device are not included until they sync. The `.zip` itself is not encrypted, so anyone who gets the file can read your notes. Links to contacts are not exported (see [Linked Contacts](#linked-contacts)).
+
+## Keyboard and Screen Readers
+
+In the web app:
+
+- The note list is one Tab stop. Up Arrow and Down Arrow move between notes, Home and End go to the first and last note, and Enter or Space opens the note that has focus. With NVDA, the arrow keys read the list in browse mode; to move between notes with them, switch to focus mode with NVDA+Space.
+- On a narrow screen, where the open note takes the place of the list, opening a note with the keyboard moves focus to its title. **Back** returns focus to that note in the list.
+- Tab indents in the editor. To leave it with the keyboard, see [Edit a Note](#edit-a-note); while the editor has focus, a line below it says how. With NVDA, press Escape twice before Tab, or use Ctrl+M: NVDA takes the first Escape.
+- To move a note, choose the notebook in the notebook menu, press Tab to reach **Move**, and press Enter. Focus then sits on the notebook menu of the moved note.
+- After you delete a note, focus goes to the next note in the list, or to the one before it when the deleted note was last. If you moved focus somewhere else while the delete ran, it stays there.
+- After Enter adds a notebook in the sidebar, or Escape closes the new notebook's name field, focus returns to the **Add notebook** button.
+- Screen readers announce **Not saved**, **Could not move note** and **Saved as a copy**, and **Saved** only when it follows **Not saved**. **Unsaved changes**, **Saving…** and any other **Saved** are shown but not announced, so typing is not interrupted. Going offline is announced once.
 
 ## Not Available Yet
 

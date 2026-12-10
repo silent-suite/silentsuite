@@ -193,7 +193,7 @@ test('refuses incomplete or oversized listings', () => {
 
 const env = {
   GH_TOKEN: 'test-token',
-  REPO: 'silent-suite/silentsuite',
+  REPO: 'silentsuite-io/silentsuite',
   PR_NUMBER: '1115',
   COMMENT_USER_ID: String(CONTRIBUTOR_ID),
   COMMENT_BODY: '/retry-ci',
@@ -263,17 +263,17 @@ const sleep = async () => {
 const comment = (github, extra = {}) => retryCi({ env: { ...env, ...extra }, fetchImpl: github.fetchImpl, sleep })
 
 const DECIDE = [
-  'GET /repos/silent-suite/silentsuite/pulls/1115',
-  'GET /repos/silent-suite/silentsuite/pulls?state=all&head=intigenesis%3Afeat%2Fandroid-note-delete&per_page=100',
-  `GET /repos/silent-suite/silentsuite/actions/runs?head_sha=${HEAD}&event=pull_request&per_page=100`,
-  'GET /repos/silent-suite/silentsuite/issues/1115/timeline?per_page=100&page=1',
-  'GET /repos/silent-suite/silentsuite/issues/1115/events?per_page=100&page=1',
+  'GET /repos/silentsuite-io/silentsuite/pulls/1115',
+  'GET /repos/silentsuite-io/silentsuite/pulls?state=all&head=intigenesis%3Afeat%2Fandroid-note-delete&per_page=100',
+  `GET /repos/silentsuite-io/silentsuite/actions/runs?head_sha=${HEAD}&event=pull_request&per_page=100`,
+  'GET /repos/silentsuite-io/silentsuite/issues/1115/timeline?per_page=100&page=1',
+  'GET /repos/silentsuite-io/silentsuite/issues/1115/events?per_page=100&page=1',
 ]
 const LIVE = id => [
-  'GET /repos/silent-suite/silentsuite/pulls/1115',
-  'GET /repos/silent-suite/silentsuite/issues/1115/timeline?per_page=100&page=1',
-  'GET /repos/silent-suite/silentsuite/issues/1115/events?per_page=100&page=1',
-  `GET /repos/silent-suite/silentsuite/actions/runs/${id}`,
+  'GET /repos/silentsuite-io/silentsuite/pulls/1115',
+  'GET /repos/silentsuite-io/silentsuite/issues/1115/timeline?per_page=100&page=1',
+  'GET /repos/silentsuite-io/silentsuite/issues/1115/events?per_page=100&page=1',
+  `GET /repos/silentsuite-io/silentsuite/actions/runs/${id}`,
 ]
 
 test('reruns each failed run after re-reading the pull request and its history', async () => {
@@ -287,11 +287,11 @@ test('reruns each failed run after re-reading the pull request and its history',
   assert.deepEqual(github.calls, [
     ...DECIDE,
     ...LIVE(11),
-    'POST /repos/silent-suite/silentsuite/actions/runs/11/rerun-failed-jobs',
-    'GET /repos/silent-suite/silentsuite/actions/runs/11',
+    'POST /repos/silentsuite-io/silentsuite/actions/runs/11/rerun-failed-jobs',
+    'GET /repos/silentsuite-io/silentsuite/actions/runs/11',
     ...LIVE(12),
-    'POST /repos/silent-suite/silentsuite/actions/runs/12/rerun-failed-jobs',
-    'GET /repos/silent-suite/silentsuite/actions/runs/12',
+    'POST /repos/silentsuite-io/silentsuite/actions/runs/12/rerun-failed-jobs',
+    'GET /repos/silentsuite-io/silentsuite/actions/runs/12',
   ])
 })
 
@@ -358,7 +358,7 @@ test('re-reads each target run right before its rerun', async () => {
     const result = await comment(github)
     assert.equal(result.ok, false, label)
     assert.deepEqual(result.retried, [81], label)
-    assert.deepEqual(posts(github), ['POST /repos/silent-suite/silentsuite/actions/runs/81/rerun-failed-jobs'], label)
+    assert.deepEqual(posts(github), ['POST /repos/silentsuite-io/silentsuite/actions/runs/81/rerun-failed-jobs'], label)
   }
 })
 
@@ -381,7 +381,7 @@ test('every later comment retries again once the previous rerun has finished', a
 
 test('holds the lock until GitHub shows the rerun, so a later comment cannot repeat it', async () => {
   const runs = () => [run('ci', { id: 71, conclusion: 'failure' }), run('build-android', { id: 72, conclusion: 'failure' })]
-  const runGets = (github, id) => github.calls.filter(call => call === `GET /repos/silent-suite/silentsuite/actions/runs/${id}`).length
+  const runGets = (github, id) => github.calls.filter(call => call === `GET /repos/silentsuite-io/silentsuite/actions/runs/${id}`).length
 
   // Accepted but not shown in time: stop, report it as unconfirmed, and say to check.
   slept = 0
@@ -439,7 +439,7 @@ test('re-checks the live pull request and its history before every rerun', async
     const result = await comment(github)
     assert.equal(result.ok, false, label)
     assert.deepEqual(result.retried, [51], label)
-    assert.deepEqual(posts(github), ['POST /repos/silent-suite/silentsuite/actions/runs/51/rerun-failed-jobs'], label)
+    assert.deepEqual(posts(github), ['POST /repos/silentsuite-io/silentsuite/actions/runs/51/rerun-failed-jobs'], label)
   }
 })
 

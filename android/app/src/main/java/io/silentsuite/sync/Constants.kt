@@ -38,7 +38,7 @@ object Constants {
     val etebaseDashboardPrefix: Uri = Uri.parse("https://dashboard.silentsuite.io/user/partner/")
     val contactUri: Uri = webUri.buildUpon().appendEncodedPath("about/#contact").build()
     val registrationUrl: Uri = webUri.buildUpon().appendEncodedPath("accounts/signup/").build()
-    val reportIssueUri: Uri = Uri.parse("https://github.com/silent-suite/silentsuite/issues")
+    val reportIssueUri: Uri = Uri.parse("https://github.com/silentsuite-io/silentsuite/issues")
     val feedbackUri: Uri = reportIssueUri
     val pricing: Uri = webUri.buildUpon().appendEncodedPath("pricing/").build()
     val dashboard: Uri = webUri.buildUpon().appendEncodedPath("dashboard/").build()

@@ -225,6 +225,52 @@ describe('#744 the rendered contact detail saves only through its captured recor
     return contacts
   }
 
+  it('creates an organization-only contact and saves its organization as FN', async () => {
+    const { account, collection } = await seedContacts()
+    renderContactsPage()
+    fireEvent.click(ui().getByRole('button', { name: 'New Contact' }))
+    const form = within(ui().getByRole('dialog', { name: 'New Contact' }))
+    const given = form.getByRole('textbox', { name: 'Given name' })
+    const save = form.getByRole('button', { name: 'Save Contact' })
+    expect(given).not.toBeRequired()
+    fireEvent.blur(given)
+    expect(given).toHaveAttribute('aria-invalid', 'true')
+
+    fireEvent.change(form.getByPlaceholderText('Organization'), { target: { value: 'Example Studio' } })
+    expect(given).not.toHaveAttribute('aria-invalid')
+    expect(save).toBeEnabled()
+    fireEvent.click(save)
+    await waitFor(() => expect(ui().queryByRole('dialog', { name: 'New Contact' })).toBeNull())
+
+    const contact = useContactStore.getState().contacts.find((entry) => entry.displayName === 'Example Studio')
+    expect(contact).toMatchObject({ organization: 'Example Studio', name: { given: '', family: '' } })
+    const saved = await account.getCollectionManager().getItemManager(collection).fetch(contact!.id)
+    const wire = new TextDecoder().decode(await saved.getContent())
+    expect(wire.split('\r\n')).toEqual(expect.arrayContaining(['FN:Example Studio', 'ORG:Example Studio']))
+  })
+
+  it('uses the organization as the display name when the last personal name is cleared', async () => {
+    const source = contactVcard('vcard-base-744', BASE_GIVEN).replace('END:VCARD', 'ORG:Example Studio\r\nEND:VCARD')
+    const { account, collection, item } = await seedContacts(source)
+    renderContactsPage()
+    openContact(BASE_GIVEN)
+    fireEvent.click(ui().getByRole('button', { name: 'Edit contact' }))
+    const given = ui().getByPlaceholderText('Given name')
+    fireEvent.change(given, { target: { value: '' } })
+    fireEvent.blur(given)
+    await settle()
+    expect(useContactStore.getState().contacts.find((contact) => contact.id === item.uid)?.displayName).toBe('Example Studio')
+
+    const organization = ui().getByPlaceholderText('Organization')
+    fireEvent.change(organization, { target: { value: 'Renamed Studio' } })
+    fireEvent.blur(organization)
+    await settle()
+
+    const saved = await account.getCollectionManager().getItemManager(collection).fetch(item.uid)
+    const wire = new TextDecoder().decode(await saved.getContent())
+    expect(wire.split('\r\n')).toEqual(expect.arrayContaining(['FN:Renamed Studio', 'ORG:Renamed Studio']))
+  })
+
   it('keeps the New Contact draft visible across a rejected save and the next sync', async () => {
     await seedContacts()
     const original = useContactStore.getState().contacts

@@ -1,4 +1,5 @@
 import * as Etebase from 'etebase';
+import { admitCollections } from './collection-key-pins.js';
 import type { CollectionType } from './constants.js';
 import type { SyncStatus, SyncChangeEvent, SyncEngineOptions, ChangeType } from './types.js';
 
@@ -467,6 +468,8 @@ export class SyncEngine {
       }
       throw err;
     }
+    // A collection whose key fails its pin is never reported live and its items stay as they were.
+    await admitCollections(account, [collection]);
     reportRead(collection.isDeleted);
 
     const itemManager = collectionManager.getItemManager(collection);

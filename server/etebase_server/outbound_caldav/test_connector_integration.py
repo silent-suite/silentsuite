@@ -106,9 +106,10 @@ def test_pinned_caldiy_scheduler(transactional_db, settings):
     # Record only methods, collection kinds, conditional header presence and statuses.
     # An adapter return value can conceal failed or entirely absent writes.
     assert writes == {
-        ("PUT", "bookings", "none-match", 201): 1,
-        ("PUT", "bookings", "match", 204): 1,
-        ("DELETE", "bookings", "match", 204): 1,
+        ("PUT", "bookings", "none-match", 201): 4,
+        ("PUT", "bookings", "match", 204): 2,
+        ("DELETE", "bookings", "match", 204): 3,
         ("PUT", "busy", "none-match", 403): 2,
-        ("PUT", "bookings", "none-match", 503): 2,
+        ("PUT", "bookings", "none-match", 409): 2,
+        ("PUT", "bookings", "none-match", 503): 1,
     }

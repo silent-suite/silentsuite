@@ -309,7 +309,7 @@ def test_last_address_book_removed_deletes_only_generated_events():
     garbage.delete.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["incomplete-inventory", "incomplete-book", "unreadable-contact"])
+@pytest.mark.parametrize("failure", ["incomplete-inventory", "incomplete-book", "unreadable-contact", "unverified-book"])
 def test_partial_or_failed_source_reads_write_and_delete_nothing(failure):
     """CONTROL (passes on the neutral scaffold; must stay green): a partial or failed read is
     never treated as an absence, so the existing generated event survives."""
@@ -319,6 +319,8 @@ def test_partial_or_failed_source_reads_write_and_delete_nothing(failure):
         account.inventory_done = False
     elif failure == "incomplete-book":
         account.incomplete.add(BOOK)
+    elif failure == "unverified-book":
+        account.collections[1].verify.return_value = False
     else:
         type(account.items[BOOK][0]).content = PropertyMock(side_effect=RuntimeError("decrypt"))
 

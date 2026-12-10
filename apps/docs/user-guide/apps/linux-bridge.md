@@ -24,7 +24,7 @@ If your current shell cannot find the command immediately, open a new terminal o
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-If you prefer to download the binary yourself, use the current files on [GitHub Releases](https://github.com/silent-suite/silentsuite/releases):
+If you prefer to download the binary yourself, use the current files on [GitHub Releases](https://github.com/silentsuite-io/silentsuite/releases):
 
 - `silentsuite-bridge-linux-x86_64` and its `.sha256` file for most Intel and AMD computers
 - `silentsuite-bridge-linux-arm64` and its `.sha256` file for 64-bit ARM computers

@@ -4,10 +4,10 @@ import type { NativeItem, NativeItemManager } from './wire'
 
 export interface BookingInterval { start: string; end: string }
 interface Bounds extends BookingInterval { zone: string }
+export type SourceRows = readonly { uid: string; ics: string }[]
 export interface Projection {
-  projectBusy: (source: readonly { uid: string; ics: string }[], options: Bounds & { previous: readonly BusyInterval[] }) =>
+  projectBusy: (sources: readonly SourceRows[], options: Bounds & { previous: readonly BusyInterval[] }) =>
     { available: true; busy: BusyInterval[] } | { available: false }
-  parseBookingInterval: (ics: string, zone: string) => BookingInterval | null
 }
 
 export class IntentError extends Error {
@@ -21,18 +21,22 @@ function requireIntent(condition: unknown, reason: Rejection = 'conflict'): asse
 export function coverageBounds(now: number): BookingInterval {
   const day = 86_400_000
   const midnight = Math.floor(now / day) * day
-  return { start: new Date(midnight - 30 * day).toISOString(), end: new Date(midnight + 180 * day).toISOString() }
+  // Calendar day -1 to +365: the 366-day projection window. The server serves past time and time beyond coverage as busy.
+  return { start: new Date(midnight - day).toISOString(), end: new Date(midnight + 365 * day).toISOString() }
 }
 
-export function makeSnapshot(state: GrantState, rows: SourceItem[], projection: Projection, now: number): Snapshot | null {
+/** `calendars` holds the rows of every calendar in `grant.sources` order; full access has exactly one. */
+export function makeSnapshot(state: GrantState, calendars: SourceItem[][], projection: Projection, now: number): Snapshot | null {
   const { grant } = state
+  if (calendars.length !== grant.sources.length) return null
   if (grant.mode === 'scheduler') {
     const { start, end } = coverageBounds(now)
-    const source = rows.map(({ uid, ics }) => ({ uid, ics }))
-    const busy = projection.projectBusy(source, { start, end, zone: grant.zone, previous: state.busy })
+    const sources = calendars.map((rows) => rows.map(({ uid, ics }) => ({ uid, ics })))
+    const busy = projection.projectBusy(sources, { start, end, zone: grant.zone, previous: state.busy })
     if (!busy.available) return null
     return { coverageStart: start, coverageEnd: end, busy: busy.busy.map(({ id, start, end }) => ({ id, start, end })) }
   }
+  const rows = calendars[0]!
   const previous = new Map(state.full.map((value) => [value.nativeUid, value.href]))
   const hrefs = new Set(state.full.map((value) => value.href))
   if (previous.size !== state.full.length || hrefs.size !== state.full.length) return null
@@ -80,34 +84,11 @@ async function checkBooking(state: GrantState, intent: Intent, existing: SourceI
   requireIntent(marker.contentDigest === digest)
 }
 
-function checkedTimes(interval: BookingInterval): [number, number] {
-  const start = Date.parse(interval.start)
-  const end = Date.parse(interval.end)
-  requireIntent(Number.isFinite(start) && Number.isFinite(end) && start < end, 'unsupported')
-  return [start, end]
-}
-
-function checkBookingAvailability(state: GrantState, intent: Intent, rows: SourceItem[], ics: string, projection: Projection) {
-  const { grant } = state
-  const booking = projection.parseBookingInterval(ics, grant.zone)
-  requireIntent(booking, 'unsupported')
-  const [start, end] = checkedTimes(booking)
-  requireIntent((grant.phase === 'fresh' || grant.phase === 'conflict') && grant.coverageStart && grant.coverageEnd, 'unavailable')
-  const [coveredFrom, coveredTo] = checkedTimes({ start: grant.coverageStart, end: grant.coverageEnd })
-  requireIntent(start >= coveredFrom && end <= coveredTo, 'unavailable')
-  // Only a replacement with an authenticated, unchanged binding reaches this branch
-  // with a native UID. Rebuild the union so other events within the old slot still count.
-  const source = rows.filter((item) => item.uid !== intent.nativeUid).map(({ uid, ics }) => ({ uid, ics }))
-  // Limit this calculation to the requested slot. There are no IDs to retain for this local check.
-  const busy = projection.projectBusy(source, { start: booking.start, end: booking.end, zone: grant.zone, previous: [] })
-  requireIntent(busy.available, 'unavailable')
-  requireIntent(busy.busy.length === 0)
-}
-
-/** Prepare exactly one conditional SDK revision, with preserving metadata on existing objects. */
+/** Prepare exactly one conditional SDK revision, with preserving metadata on existing objects.
+ * `rows` are the destination calendar only. A scheduler copy runs no availability check:
+ * the server accepted the booking against the served busy union before storing it. */
 export async function prepareIntent(
-  state: GrantState, intent: Intent, rows: SourceItem[], manager: NativeItemManager,
-  projection: Projection, assertCurrent: AssertCurrent,
+  state: GrantState, intent: Intent, rows: SourceItem[], manager: NativeItemManager, assertCurrent: AssertCurrent,
 ): Promise<NativeItem> {
   assertCurrent()
   const { grant } = state
@@ -145,7 +126,6 @@ export async function prepareIntent(
   }
   if (scheduler) {
     requireIntent(!uid.toLowerCase().startsWith('busy-') && !intent.href.toLowerCase().startsWith('busy-'), 'unsupported')
-    checkBookingAvailability(state, intent, rows, ics, projection)
   }
 
   const mtime = Date.now()

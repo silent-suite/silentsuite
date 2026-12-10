@@ -8,6 +8,7 @@ import {
   getMeta,
   putMeta,
   clearAll,
+  collectionKeyPinStore,
   ensureFingerprint,
   ensureEncryptedEnvelope,
   CACHE_SCHEMA_VERSION,
@@ -17,6 +18,8 @@ import {
   type CachedItem,
 } from '../data-cache'
 import { AccountBoundaryChangedError, bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { logger } from '@/app/lib/logger'
+import { CollectionKeyPinError } from '@silentsuite/core'
 
 beforeEach(async () => {
   await _resetForTests()
@@ -122,6 +125,26 @@ async function rawCollections(): Promise<unknown[]> {
   } finally {
     db.close()
   }
+}
+
+/** Pins through the store core uses; returns the pins it saw. */
+async function pin(account: string, collectionUid: string, fingerprint: string): Promise<Map<string, string>> {
+  let seen = new Map<string, string>()
+  await collectionKeyPinStore.update(account, (pins) => {
+    seen = new Map(pins)
+    return new Map([[collectionUid, fingerprint]])
+  })
+  return seen
+}
+
+/** Admits one pin the way core does: refuses a changed key or a key another UID holds. */
+function strictPin(account: string, collectionUid: string, fingerprint: string): Promise<void> {
+  return collectionKeyPinStore.update(account, (pins) => {
+    const pinned = pins.get(collectionUid)
+    if (pinned !== undefined && pinned !== fingerprint) throw new CollectionKeyPinError()
+    for (const [uid, value] of pins) if (value === fingerprint && uid !== collectionUid) throw new CollectionKeyPinError()
+    return pinned === undefined ? new Map([[collectionUid, fingerprint]]) : new Map()
+  })
 }
 
 async function corruptRawItem(itemUid: string): Promise<void> {
@@ -286,8 +309,8 @@ describe('data-cache', () => {
       expect(db.version).toBe(5)
       expect(Array.from(db.objectStoreNames).sort()).toEqual(['collections', 'crypto', 'items', 'meta'])
       db.close()
-      // Never read again; the row stays until logout or an account change empties the store.
-      expect(await rawCollections()).toHaveLength(1)
+      // Not a collection key pin: the next fingerprint check drops it.
+      expect(await rawCollections()).toEqual([])
     })
 
     it('empties leftover sync cursors on an account change', async () => {
@@ -410,22 +433,22 @@ describe('data-cache', () => {
   })
 
   describe('clearAll', () => {
-    it('wipes items, collections, meta, and crypto', async () => {
+    it('wipes items, meta, and crypto but keeps collection key pins', async () => {
       await putItem(makeItem('x', 'tasks'))
-      await seedLeftoverStoken('col-tasks', 'stk')
       await ensureEncryptedEnvelope()
       await putMeta({
         accountFingerprint: 'a',
         cacheSchemaVersion: CACHE_SCHEMA_VERSION,
         lastInvalidatedAt: null,
       })
+      await pin('a', 'col-tasks', 'key-1')
 
       await clearAll()
 
       expect(await getItemsByType('tasks')).toEqual([])
-      expect(await rawCollections()).toEqual([])
       expect(await getMeta()).toBeNull()
       expect(await rawCryptoKeys()).toEqual([])
+      expect(await rawCollections()).toEqual([{ collectionUid: 'col-tasks', account: 'a', fingerprint: 'key-1' }])
     })
 
     it('is safe to call repeatedly', async () => {
@@ -433,6 +456,111 @@ describe('data-cache', () => {
       await clearAll()
       expect(await getItemsByType('tasks')).toEqual([])
     })
+  })
+})
+
+describe('collection key pins', () => {
+  it('survive logout and a schema change for the same account', async () => {
+    await ensureFingerprint('alice@example.com')
+    await pin('alice@example.com', 'col-1', 'key-1')
+
+    await clearAll()
+    expect(await ensureFingerprint('alice@example.com')).toBe(true)
+    await putMeta({ accountFingerprint: 'alice@example.com', cacheSchemaVersion: CACHE_SCHEMA_VERSION - 1, lastInvalidatedAt: null })
+    expect(await ensureFingerprint('alice@example.com')).toBe(false)
+
+    expect(await pin('alice@example.com', 'col-2', 'key-2')).toEqual(new Map([['col-1', 'key-1']]))
+  })
+
+  it('are removed when another account takes over, even after a logout cleared the meta', async () => {
+    await ensureFingerprint('alice@example.com')
+    await pin('alice@example.com', 'col-1', 'key-1')
+    await clearAll()
+
+    await ensureFingerprint('bob@example.com')
+
+    expect(await rawCollections()).toEqual([])
+    expect(await pin('bob@example.com', 'col-2', 'key-2')).toEqual(new Map())
+  })
+
+  it('are removed on a direct account switch', async () => {
+    await ensureFingerprint('alice@example.com')
+    await pin('alice@example.com', 'col-1', 'key-1')
+
+    expect(await ensureFingerprint('bob@example.com')).toBe(false)
+
+    expect(await rawCollections()).toEqual([])
+  })
+
+  it('are kept for this page only when the cache meta is not this account\'s, and still refuse a changed or shared key', async () => {
+    await ensureFingerprint('bob@example.com')
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    try {
+      await strictPin('alice@example.com', 'col-1', 'key-1')
+      await expect(strictPin('alice@example.com', 'col-1', 'key-2')).rejects.toBeInstanceOf(CollectionKeyPinError)
+      await expect(strictPin('alice@example.com', 'col-2', 'key-1')).rejects.toBeInstanceOf(CollectionKeyPinError)
+      expect(await pin('alice@example.com', 'col-2', 'key-2')).toEqual(new Map([['col-1', 'key-1']]))
+
+      expect(await rawCollections()).toEqual([])
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/col-|key-|alice/)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('are kept for this page only when IndexedDB cannot be opened', async () => {
+    await _resetForTests()
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('indexedDB', undefined)
+    try {
+      await strictPin('alice@example.com', 'col-1', 'key-1')
+      await strictPin('alice@example.com', 'col-2', 'key-2')
+      await expect(strictPin('alice@example.com', 'col-2', 'key-3')).rejects.toBeInstanceOf(CollectionKeyPinError)
+      await expect(strictPin('alice@example.com', 'col-3', 'key-1')).rejects.toBeInstanceOf(CollectionKeyPinError)
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+      warn.mockRestore()
+    }
+  })
+
+  it('carry pins stored in IndexedDB into the page copy when IndexedDB later fails', async () => {
+    await ensureFingerprint('alice@example.com')
+    await strictPin('alice@example.com', 'col-1', 'key-1')
+    await putMeta({ accountFingerprint: 'bob@example.com', cacheSchemaVersion: CACHE_SCHEMA_VERSION, lastInvalidatedAt: null })
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    try {
+      await expect(strictPin('alice@example.com', 'col-2', 'key-1')).rejects.toBeInstanceOf(CollectionKeyPinError)
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('propagate a refusal from the admission without falling back to the page copy', async () => {
+    await ensureFingerprint('alice@example.com')
+    await strictPin('alice@example.com', 'col-1', 'key-1')
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    try {
+      await expect(strictPin('alice@example.com', 'col-1', 'key-2')).rejects.toBeInstanceOf(CollectionKeyPinError)
+      await strictPin('alice@example.com', 'col-2', 'key-2')
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+    expect((await rawCollections()).map((row: any) => row.collectionUid)).toEqual(['col-1', 'col-2'])
+  })
+
+  it('writes nothing when the admission refuses, and never replaces a pin', async () => {
+    await ensureFingerprint('alice@example.com')
+    await pin('alice@example.com', 'col-1', 'key-1')
+    const refused = new Error('refused')
+
+    await expect(collectionKeyPinStore.update('alice@example.com', () => { throw refused })).rejects.toBe(refused)
+    await collectionKeyPinStore.update('alice@example.com', () => new Map([['col-1', 'key-other']]))
+
+    expect(await rawCollections()).toEqual([{ collectionUid: 'col-1', account: 'alice@example.com', fingerprint: 'key-1' }])
   })
 })
 

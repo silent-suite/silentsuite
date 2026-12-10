@@ -121,20 +121,25 @@ object BirthdayReconciler {
      * handed to the SDK is not called back, and the answer can change right after it is read: these
      * checks bound what a run sends after it is told to stop; they are no cancellation or atomicity
      * guarantee.
+     *
+     * [admit] checks collection keys against this device's pins (EtebaseLocalCache.admitCollections). Every
+     * collection a run lists or fetches goes through it before the run uses it, and a refusal ends the run like
+     * any other error, before anything more is written. [enable], [disable] and [state] take it the same way.
      */
-    fun reconcile(etebase: com.etebase.client.Account, username: String, mayContinue: () -> Boolean = { true }): RunResult =
-        reconcileRun(etebase, username, mayContinue, passive = true)
+    fun reconcile(etebase: com.etebase.client.Account, username: String, admit: (List<Collection>) -> Unit,
+        mayContinue: () -> Boolean = { true }): RunResult =
+        reconcileRun(etebase, username, admit, mayContinue, passive = true)
 
     /**
      * [reconcile]'s run. A [passive] run writes nothing without a qualifying active calendar; the turn-on's own
      * fill ([enable]) keeps its existing rule, under which a pass with only writable retired calendars still
      * removes their generated items.
      */
-    private fun reconcileRun(etebase: com.etebase.client.Account, username: String, mayContinue: () -> Boolean,
-        passive: Boolean): RunResult {
+    private fun reconcileRun(etebase: com.etebase.client.Account, username: String, admit: (List<Collection>) -> Unit,
+        mayContinue: () -> Boolean, passive: Boolean): RunResult {
         val written = LinkedHashSet<String>()
         return try {
-            passes(etebase.collectionManager, username, written, mayContinue, passive)
+            passes(etebase.collectionManager, admit, username, written, mayContinue, passive)
         } catch (e: Stopped) {
             Logger.log.info("Birthdays reconcile stopped at a request boundary")
             RunResult(RunStatus.PENDING, written.sorted(), "stopped")
@@ -158,15 +163,18 @@ object BirthdayReconciler {
      * "create-outcome-unknown", recorded in [RunResult.written], and is not sent again in this run.
      * [mayContinue] is asked as in [reconcile], and before the create. Never throws.
      */
-    fun enable(etebase: com.etebase.client.Account, username: String, mayContinue: () -> Boolean = { true }): RunResult {
+    fun enable(etebase: com.etebase.client.Account, username: String, admit: (List<Collection>) -> Unit,
+        mayContinue: () -> Boolean = { true }): RunResult {
         val written = LinkedHashSet<String>()
         val colMgr = etebase.collectionManager
         val prepared = endSwitch("turn-on", written) {
             if (!mayContinue()) throw Stopped()
-            val inventory = readInventory(colMgr, mayContinue)
+            val inventory = readInventory(colMgr, admit, mayContinue)
             if (destinations(colMgr, inventory.calendars, username, mayContinue).first.isEmpty()) {
                 if (!mayContinue()) throw Stopped()
                 val calendar = colMgr.create(Constants.ETEBASE_TYPE_CALENDAR, ItemMetadata().apply { name = CALENDAR_NAME }, ACTIVE_MARKER)
+                // Pinned before upload, so a later listing has to present the key created here.
+                admit(listOf(calendar))
                 // Recorded before the upload: an uncertain create may still have landed.
                 written += calendar.uid
                 try {
@@ -182,7 +190,7 @@ object BirthdayReconciler {
             RunResult(RunStatus.DONE, written.sorted())
         }
         if (prepared.status != RunStatus.DONE) return prepared
-        val filled = reconcileRun(etebase, username, mayContinue, passive = false)
+        val filled = reconcileRun(etebase, username, admit, mayContinue, passive = false)
         return RunResult(filled.status, (written + filled.written).sorted(), filled.reason)
     }
 
@@ -199,12 +207,13 @@ object BirthdayReconciler {
      * conflict or an unknown outcome ends the run [RunStatus.PENDING] and nothing is resent. [mayContinue]
      * is asked as in [reconcile]. Never throws.
      */
-    fun disable(etebase: com.etebase.client.Account, username: String, mayContinue: () -> Boolean = { true }): RunResult {
+    fun disable(etebase: com.etebase.client.Account, username: String, admit: (List<Collection>) -> Unit,
+        mayContinue: () -> Boolean = { true }): RunResult {
         val written = LinkedHashSet<String>()
         val colMgr = etebase.collectionManager
         return endSwitch("turn-off", written) {
             if (!mayContinue()) throw Stopped()
-            val inventory = readInventory(colMgr, mayContinue)
+            val inventory = readInventory(colMgr, admit, mayContinue)
             val (active, retired) = destinations(colMgr, inventory.calendars, username, mayContinue)
             val qualifying = active.sortedBy { it.uid }
             val repairs = retired.sortedBy { it.uid }
@@ -212,7 +221,7 @@ object BirthdayReconciler {
             // Every calendar this run may write, read completely before anything is written.
             val deletes = qualifying.map { calendar -> calendar to deleteAll(generatedItems(colMgr.getItemManager(calendar), mayContinue)) }
             val leftovers = repairs.map { calendar -> calendar to deleteAll(generatedItems(colMgr.getItemManager(calendar), mayContinue)) }
-            for ((calendar, items) in deletes) retire(colMgr, calendar, items, written, mayContinue)
+            for ((calendar, items) in deletes) retire(colMgr, admit, calendar, items, written, mayContinue)
             // F3: generated leftovers in retired calendars, fenced on each calendar's root as read; never retired again.
             for ((calendar, items) in leftovers) commitFenced(colMgr.getItemManager(calendar), calendar, items, written, mayContinue)
             RunResult(RunStatus.DONE, written.sorted())
@@ -227,10 +236,11 @@ object BirthdayReconciler {
      * finish, a calendar cannot be read, [mayContinue] answers false before a request, or anything fails. Sends
      * no write. Never throws.
      */
-    fun state(etebase: com.etebase.client.Account, username: String, mayContinue: () -> Boolean = { true }): Boolean? = try {
+    fun state(etebase: com.etebase.client.Account, username: String, admit: (List<Collection>) -> Unit,
+        mayContinue: () -> Boolean = { true }): Boolean? = try {
         if (!mayContinue()) throw Stopped()
         val colMgr = etebase.collectionManager
-        val inventory = readInventory(colMgr, mayContinue)
+        val inventory = readInventory(colMgr, admit, mayContinue)
         destinations(colMgr, inventory.calendars, username, mayContinue).first.isNotEmpty()
     } catch (e: Exception) {
         Logger.log.info("Birthdays state not known (${e.javaClass.simpleName})")
@@ -299,12 +309,12 @@ object BirthdayReconciler {
      * times, and a check that cannot finish is never taken as "unchanged". No cross-collection
      * atomicity is claimed: a later change is left to the next trigger.
      */
-    private fun passes(colMgr: CollectionManager, username: String, written: MutableSet<String>,
-        mayContinue: () -> Boolean, passive: Boolean): RunResult {
+    private fun passes(colMgr: CollectionManager, admit: (List<Collection>) -> Unit, username: String,
+        written: MutableSet<String>, mayContinue: () -> Boolean, passive: Boolean): RunResult {
         var reruns = 0
         while (true) {
             val (result, source) = try {
-                pass(colMgr, username, written, mayContinue, passive)
+                pass(colMgr, admit, username, written, mayContinue, passive)
             } catch (e: Conflict) {
                 // The server rejected a fenced write: a calendar changed after this pass read it.
                 // Nothing of the old pass is reused or resent; a fresh full pass reads and plans again
@@ -315,7 +325,7 @@ object BirthdayReconciler {
                 continue
             }
             if (result.status != RunStatus.DONE) return result
-            when (postCheck(colMgr, source, mayContinue)) {
+            when (postCheck(colMgr, admit, source, mayContinue)) {
                 SourceCheck.STABLE -> return result
                 SourceCheck.INCOMPLETE -> return RunResult(RunStatus.PENDING, written.sorted(), "post-check")
                 SourceCheck.CHANGED -> {
@@ -327,11 +337,11 @@ object BirthdayReconciler {
         }
     }
 
-    private fun pass(colMgr: CollectionManager, username: String, written: MutableSet<String>,
-        mayContinue: () -> Boolean, passive: Boolean): Pair<RunResult, SourceRead> {
+    private fun pass(colMgr: CollectionManager, admit: (List<Collection>) -> Unit, username: String,
+        written: MutableSet<String>, mayContinue: () -> Boolean, passive: Boolean): Pair<RunResult, SourceRead> {
         // C1: before the pass sends anything, reruns included.
         if (!mayContinue()) throw Stopped()
-        val inventory = readInventory(colMgr, mayContinue)
+        val inventory = readInventory(colMgr, admit, mayContinue)
         val calendars = inventory.calendars
         val books = inventory.books
 
@@ -416,7 +426,7 @@ object BirthdayReconciler {
 
         // F2: each extra active calendar is retired with a conditional calendar update first, then
         // loses its generated items, fenced on the new root read back from the server.
-        for ((calendar, deletes) in duplicateDeletes) retire(colMgr, calendar, deletes, written, mayContinue)
+        for ((calendar, deletes) in duplicateDeletes) retire(colMgr, admit, calendar, deletes, written, mayContinue)
         // F3: generated leftovers in retired calendars, fenced on each calendar's root as read.
         for ((calendar, deletes) in retiredDeletes) {
             commitFenced(colMgr.getItemManager(calendar), calendar, deletes, written, mayContinue)
@@ -438,15 +448,17 @@ object BirthdayReconciler {
      * [SourceCheck.INCOMPLETE], never "unchanged". A [Stopped] gate answer is not such an error: it is
      * rethrown, so a run told to stop during the check ends "stopped", not "post-check".
      */
-    private fun postCheck(colMgr: CollectionManager, source: SourceRead, mayContinue: () -> Boolean): SourceCheck = try {
-        if (sourceChanged(colMgr, source, mayContinue)) SourceCheck.CHANGED else SourceCheck.STABLE
+    private fun postCheck(colMgr: CollectionManager, admit: (List<Collection>) -> Unit, source: SourceRead,
+        mayContinue: () -> Boolean): SourceCheck = try {
+        if (sourceChanged(colMgr, admit, source, mayContinue)) SourceCheck.CHANGED else SourceCheck.STABLE
     } catch (e: Stopped) {
         throw e
     } catch (e: Exception) {
         SourceCheck.INCOMPLETE
     }
 
-    private fun sourceChanged(colMgr: CollectionManager, source: SourceRead, mayContinue: () -> Boolean): Boolean {
+    private fun sourceChanged(colMgr: CollectionManager, admit: (List<Collection>) -> Unit, source: SourceRead,
+        mayContinue: () -> Boolean): Boolean {
         val removed = ArrayList<String>()
         val changes = pagedListing("incomplete-post-check", PagedListingGuard.MAX_COLLECTION_PAGES, source.inventoryCursor, mayContinue) { cursor ->
             colMgr.list(INVENTORY_TYPES, FetchOptions().stoken(cursor)).let { page ->
@@ -454,6 +466,7 @@ object BirthdayReconciler {
                 Page(page.data.toList(), page.stoken, page.isDone)
             }
         }.entries
+        admit(changes)
         if (removed.any { it in source.books }) return true
         val listedBooks = HashSet<String>()
         for (collection in changes) {
@@ -492,10 +505,12 @@ object BirthdayReconciler {
     private class Inventory(val cursor: String?, val calendars: List<Collection>, val books: List<Collection>)
 
     /** The calendars and address books listed now (deleted ones left out), every page read (C2 asked before each). */
-    private fun readInventory(colMgr: CollectionManager, mayContinue: () -> Boolean): Inventory {
+    private fun readInventory(colMgr: CollectionManager, admit: (List<Collection>) -> Unit, mayContinue: () -> Boolean): Inventory {
         val listing = pagedListing("incomplete-inventory", PagedListingGuard.MAX_COLLECTION_PAGES, null, mayContinue) { cursor ->
             colMgr.list(INVENTORY_TYPES, FetchOptions().stoken(cursor)).let { Page(it.data.toList(), it.stoken, it.isDone) }
         }
+        // Events are written into listed calendars: every listed key, deleted collections' too, must pass its pin.
+        admit(listing.entries)
         val calendars = ArrayList<Collection>()
         val books = ArrayList<Collection>()
         for (collection in listing.entries) {
@@ -541,8 +556,8 @@ object BirthdayReconciler {
      * read back from the server, and only then are [deletes], its generated items, removed, fenced on that
      * new root. [mayContinue] is asked before the update and again after it returned, before the read-back.
      */
-    private fun retire(colMgr: CollectionManager, calendar: Collection, deletes: List<Item>, written: MutableSet<String>,
-        mayContinue: () -> Boolean) {
+    private fun retire(colMgr: CollectionManager, admit: (List<Collection>) -> Unit, calendar: Collection, deletes: List<Item>,
+        written: MutableSet<String>, mayContinue: () -> Boolean) {
         val previousRoot = calendar.etag
         // Before the update is handed to the SDK: a refused calendar is neither recorded nor changed.
         if (!mayContinue()) throw Stopped()
@@ -564,6 +579,7 @@ object BirthdayReconciler {
         // recorded and its generated leftovers for a later repair.
         if (!mayContinue()) throw Stopped()
         val fresh = colMgr.fetch(calendar.uid)
+        admit(listOf(fresh))
         val freshContent = readBytes { fresh.content }
         if (freshContent == null || BirthdayCalendar.markerState(freshContent) != BirthdayCalendar.MarkerState.RETIRED ||
             fresh.etag == previousRoot) {

@@ -81,7 +81,9 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         // The Birthdays marker is the collection's own content, which the cached collection need not
         // hold. It is read afresh before any local change is pushed; a read that fails ends the sync
         // before anything is uploaded, so an unreadable marker never makes the calendar writable.
-        val content = colMgr.fetch(cachedCollection.col.uid).content
+        val fresh = colMgr.fetch(cachedCollection.col.uid)
+        synchronized(etebaseLocalCache) { etebaseLocalCache.admitCollections(colMgr, listOf(fresh)) }
+        val content = fresh.content
         val marker = BirthdayCalendar.markerState(content)
         if (marker == BirthdayCalendar.MarkerState.RETIRED) {
             // A retired Birthdays calendar is never synced; the calendar list skips it, and this catches a

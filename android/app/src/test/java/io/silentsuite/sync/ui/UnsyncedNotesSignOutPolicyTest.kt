@@ -248,6 +248,13 @@ class UnsyncedNotesSignOutPolicyTest {
             "plurals.notes_sign_out_unsynced", "plurals.notes_discard_text")) {
             assertEquals(name, 1, Regex("R\\.${name.replace(".", "\\.")}\\b").findAll(fragment).count())
         }
+        // The title that says sign out is only on the dialog that signs out; a discard that does not uses its own.
+        val signOutTitle = Regex("R\\.string\\.notes_discard_title\\b")
+        val titled = File("src/main/java").walkTopDown().filter { it.isFile && it.extension == "kt" }
+            .filter { signOutTitle.containsMatchIn(it.readText()) }.map { it.name }.toList()
+        assertEquals(listOf("UnsyncedNotesDialogFragment.kt"), titled)
+        val other = stringText("notes_discard_changes_title")
+        assertFalse(other, other.contains("sign", ignoreCase = true))
     }
 
     @Test fun `the words for a store that could not be listed say that nothing will be deleted, never discard`() {

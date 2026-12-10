@@ -8,13 +8,12 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PINS = {
-  'ne_110m_admin_0_countries.geojson': '6866c877d39cba9c357620878839b336d569f8c662d3cfab4cb1dbe2d39c977f',
+  'ne_50m_admin_0_countries.geojson': '3e458fc036ad0a66411f2c1e6cac49c5d7bfb81cb1123bc513b22511a2b7fdeb',
   'ne_10m_admin_0_countries.geojson': '239eec57ac17f100a11e2536cffc56752c318b50ae765b0918ff7aab4ce8f255',
   'ne_10m_populated_places.geojson': '9b8e3de09048ef00dfc70357dbb9fa324493f214b5e0ae4daf1aa79a8d10116b',
 }
-// Must match MAP_NORTH / MAP_SOUTH in app/lib/contacts-map/resolve.ts.
-const NORTH = 84
-const SOUTH = -58
+// Web Mercator stops short of the poles; outlines are clamped to the latitudes MapLibre draws.
+const MERCATOR_LIMIT = 85
 // ISO 3166-1 alpha-3 for the codes that have places but no admin-0 unit (Natural Earth codes them under FRA/NOR).
 const PLACE_ONLY_ALPHA3 = { GF: 'GUF', GP: 'GLP', MQ: 'MTQ', RE: 'REU', SJ: 'SJM', YT: 'MYT' }
 const CITY_NAME_FIELDS = ['NAME', 'NAMEASCII', 'NAME_EN', 'NAME_DE', 'NAME_FR', 'NAME_ES', 'NAME_IT']
@@ -36,32 +35,39 @@ function load(name) {
 const validCode = (code) => typeof code === 'string' && /^[A-Z]{2}$/.test(code)
 const round1 = (n) => Math.round(n * 10) / 10
 
-// Tenths of a degree from the top-left corner: equirectangular, integers only.
-function point([lon, lat]) {
-  const clamped = Math.min(NORTH, Math.max(SOUTH, lat))
-  return `${Math.round((lon + 180) * 10)} ${Math.round((NORTH - clamped) * 10)}`
-}
-
-function ringPath(ring) {
-  const out = []
+// Hundredths of a degree, each point stored as the difference from the one before it so the numbers stay short.
+function ring(coordinates) {
+  const points = []
   let last = ''
-  for (const coordinate of ring) {
-    const p = point(coordinate)
-    if (p !== last) out.push(p)
-    last = p
+  for (const [lon, lat] of coordinates) {
+    const point = [Math.round(lon * 100), Math.round(Math.min(MERCATOR_LIMIT, Math.max(-MERCATOR_LIMIT, lat)) * 100)]
+    const key = point.join()
+    if (key !== last) points.push(point)
+    last = key
   }
-  return out.length >= 3 ? `M${out.join('L')}Z` : ''
+  if (points.length < 4) return null
+  const flat = []
+  let x = 0
+  let y = 0
+  for (const [px, py] of points) {
+    flat.push(px - x, py - y)
+    x = px
+    y = py
+  }
+  return flat
 }
 
-function land(features) {
-  const parts = []
+function outlines(features) {
+  const polygons = []
   for (const feature of features) {
-    if (feature.properties.ISO_A2_EH === 'AQ') continue // Antarctica lies outside the drawn latitudes.
+    if (feature.properties.ISO_A2_EH === 'AQ') continue // Antarctica would fill the bottom of a Mercator map.
     const { type, coordinates } = feature.geometry
-    const polygons = type === 'Polygon' ? [coordinates] : coordinates
-    for (const polygon of polygons) for (const ring of polygon) parts.push(ringPath(ring))
+    for (const polygon of type === 'Polygon' ? [coordinates] : coordinates) {
+      const rings = polygon.map(ring).filter(Boolean)
+      if (rings.length > 0) polygons.push(rings)
+    }
   }
-  return parts.filter(Boolean).join('')
+  return polygons
 }
 
 function countries(adminFeatures, places) {
@@ -108,16 +114,11 @@ function cities(places) {
 }
 
 const places = load('ne_10m_populated_places.geojson')
-const countryData = {
-  width: 3600,
-  height: (NORTH - SOUTH) * 10,
-  land: land(load('ne_110m_admin_0_countries.geojson')),
-  countries: countries(load('ne_10m_admin_0_countries.geojson'), places),
-}
 const lines = (items) => items.map((item) => JSON.stringify(item)).join(',\n')
 writeFileSync(
   path.join(outDir, 'countries.json'),
-  `{"width":${countryData.width},"height":${countryData.height},\n"land":${JSON.stringify(countryData.land)},\n"countries":[\n${lines(countryData.countries)}\n]}\n`,
+  `{"countries":[\n${lines(countries(load('ne_10m_admin_0_countries.geojson'), places))}\n]}\n`,
 )
+writeFileSync(path.join(outDir, 'outlines.json'), `{"polygons":[\n${lines(outlines(load('ne_50m_admin_0_countries.geojson')))}\n]}\n`)
 writeFileSync(path.join(outDir, 'cities.json'), `{"cities":[\n${lines(cities(places))}\n]}\n`)
-console.log('wrote countries.json and cities.json')
+console.log('wrote countries.json, outlines.json and cities.json')

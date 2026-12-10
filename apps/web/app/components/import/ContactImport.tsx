@@ -296,6 +296,7 @@ export default function ContactImport({ onImportComplete, heading }: ContactImpo
           country: a.country,
         })),
         organization: contact.org ?? '',
+        departments: contact.departments,
         title: contact.title ?? '',
         notes: contact.note ?? '',
         birthday: contact.bday ?? null,

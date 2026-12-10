@@ -114,7 +114,9 @@ export default function ReportProblemPage() {
   // Collected after mount because the stores and storage exist only in the browser.
   useEffect(() => {
     setDiagnostics(takeSnapshot())
-    const reason = new URLSearchParams(window.location.search).get('reason')
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('kind') === 'feature') chooseKind('feature')
+    const reason = params.get('reason')
     if (reason === 'sync' || reason === 'domain') {
       guided.current = true
       failureSelection.current ??= takeReportSelection(reason)

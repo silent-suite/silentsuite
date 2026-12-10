@@ -958,6 +958,7 @@
     <string name="notes_stores_others_unknown">Some Notes files on this device are of a kind this version can’t read, so they can’t be shown here. They may hold unsynced changes.</string>
     <string name="notes_stores_none">Nothing to show right now.</string>
     <string name="notes_discard_store_uncounted">The unsynced Notes changes from %1$s could not be counted. All of them will be deleted from this device. This cannot be undone.</string>
+    <string name="notes_discard_changes_title">Discard unsynced changes?</string>
     <string name="notes_discard">Discard</string>
     <string name="notes_store_acknowledge_text">The Notes files from %1$s can’t be read right now. If you go on, nothing is deleted. Unsynced Notes text may remain on this device and may no longer sync.</string>
     <string name="notes_discard_done">Unsynced Notes changes deleted from this device.</string>

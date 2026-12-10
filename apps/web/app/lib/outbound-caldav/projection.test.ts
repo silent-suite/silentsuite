@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { parseBookingInterval, projectBusy } from './projection'
+import { parseBookingInterval, projectBusy as projectCalendars } from './projection'
 
 const priorId = 'cdeb9071-ac46-4c85-9e07-e5c081448c82'
 const window = { start: '2026-03-01T00:00:00Z', end: '2026-04-01T00:00:00Z', zone: 'UTC', previous: [] }
 const event = (uid: string, ...lines: string[]) => ['BEGIN:VEVENT', `UID:${uid}`, ...lines, 'END:VEVENT'].join('\r\n')
 const calendar = (...parts: string[]) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Synthetic tests//EN', ...parts, 'END:VCALENDAR', ''].join('\r\n')
 const source = (...items: string[]) => items.map((ics, i) => ({ uid: `native-private-${i}`, ics }))
+type Items = Parameters<typeof projectCalendars>[0][number]
+// Most cases cover one calendar.
+const projectBusy = (items: Items, options: Parameters<typeof projectCalendars>[1]) => projectCalendars([items], options)
 
 function slots(result: ReturnType<typeof projectBusy>) {
   expect(result.available).toBe(true)
@@ -293,10 +296,40 @@ describe('projectBusy', () => {
     expect(projectBusy([], { ...window, end: '2026-04-01T00:00:00.001Z' })).toEqual({ available: false })
     const heavy = source(event('heavy', 'DTSTART:20260304T100000Z', `SUMMARY:${'界'.repeat(48 * 1024)}`))
     expect(projectBusy(heavy, window)).toEqual({ available: false })
-    const tooMany = Array.from({ length: 11 }, (_, i) => event(`dense-${i}`, `DTSTART:20260101T${String(i).padStart(2, '0')}0000Z`,
-      'DURATION:PT5M', 'RRULE:FREQ=DAILY;COUNT=190'))
+    const tooMany = Array.from({ length: 28 }, (_, i) => event(`dense-${i}`,
+      `DTSTART:20260101T${String(i >> 1).padStart(2, '0')}${i % 2 ? '30' : '00'}00Z`, 'DURATION:PT5M', 'RRULE:FREQ=DAILY;COUNT=190'))
     expect(projectBusy(source(...tooMany), { ...window, start: '2026-01-01T00:00:00Z',
       end: '2026-08-01T00:00:00Z' })).toEqual({ available: false })
+  })
+
+  it('groups series per calendar, so the same event in two calendars stays valid, and merges all calendars', () => {
+    const weekly = event('shared-uid', 'DTSTART:20260302T090000Z', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=2')
+    const single = event('shared-uid', 'DTSTART:20260302T093000Z', 'DURATION:PT1H')
+    expect(projectBusy(source(weekly, single), window)).toEqual({ available: false })
+    expect(slots(projectCalendars([source(weekly), source(single)], window))).toEqual([
+      ['2026-03-02T09:00:00Z', '2026-03-02T10:30:00Z'],
+      ['2026-03-09T09:00:00Z', '2026-03-09T10:00:00Z'],
+    ])
+    expect(projectCalendars([], window)).toEqual({ available: false })
+    expect(projectCalendars(Array.from({ length: 9 }, () => []), window)).toEqual({ available: false })
+    expect(projectCalendars(Array.from({ length: 8 }, () => []), window)).toEqual({ available: true, busy: [] })
+  })
+
+  it('shares the object cap across calendars', () => {
+    const many = (prefix: string, count: number) => source(...Array.from({ length: count }, (_, i) =>
+      event(`${prefix}-${i}`, 'DTSTART:20260304T100000Z', 'DURATION:PT1H')))
+    expect(projectCalendars([many('a', 1000), many('b', 1000)], window).available).toBe(true)
+    expect(projectCalendars([many('a', 1000), many('b', 1001)], window)).toEqual({ available: false })
+  })
+
+  it('projects daily series over 12 months in eight calendars within the work and interval caps', () => {
+    const year = { ...window, end: '2027-03-02T00:00:00Z' }
+    const calendars = Array.from({ length: 8 }, (_, c) => source(
+      event(`morning-${c}`, `DTSTART:20260301T0${c}0000Z`, 'DURATION:PT30M', 'RRULE:FREQ=DAILY'),
+      event(`overlap-${c}`, `DTSTART:20260301T0${c}1500Z`, 'DURATION:PT30M', 'RRULE:FREQ=DAILY'),
+    ))
+    const result = projectCalendars(calendars, year)
+    expect(result.available && result.busy.length).toBe(8 * 366)
   })
 })
 

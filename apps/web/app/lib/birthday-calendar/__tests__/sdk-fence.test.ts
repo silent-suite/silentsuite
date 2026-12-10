@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { birthdayMarkerContent } from '@silentsuite/core'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { birthdayMarkerContent, setCollectionKeyPinStore } from '@silentsuite/core'
 import { createEtebaseBirthdayTransport } from '../etebase-transport'
 
 // Pinned etebase@0.43.1 as resolved by @silentsuite/core, not a shape mock.
@@ -13,6 +13,16 @@ const { msgpackDecode, msgpackEncode } = requireFromCore('etebase/dist/lib-cjs/H
 const etebasePackage = requireFromCore('etebase/package.json')
 
 const originalRequest = EtebaseRequest.default
+
+// Collection key pins for the synthetic accounts, in memory and fresh for each test.
+beforeEach(() => {
+  const pins = new Map<string, string>()
+  setCollectionKeyPinStore({
+    async update(_account, admit) {
+      for (const [collectionUid, fingerprint] of admit(pins)) pins.set(collectionUid, fingerprint)
+    },
+  })
+})
 
 function respond(status: number, body: unknown) {
   return { type: 'default', status, statusText: '', ok: status >= 200 && status < 300, body: msgpackEncode(body) }

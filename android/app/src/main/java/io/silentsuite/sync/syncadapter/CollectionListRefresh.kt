@@ -127,6 +127,9 @@ internal object CollectionListRefresh {
                     synchronized(etebaseLocalCache) {
                         guard.write(etebaseLocalCache) {
                             if (etebaseLocalCache.collectionWrites() != writesBefore) return@write
+                            // The whole page passes its key pins before any of it is written, or the
+                            // refresh fails with nothing of it cached and the cursor still before it.
+                            etebaseLocalCache.admitCollections(colMgr, colList.data.toList())
                             written = true
                             ReplicaMembership(directory).use { links ->
                                 for (col in colList.data) {

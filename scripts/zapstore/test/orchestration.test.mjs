@@ -18,7 +18,7 @@ import { eventId } from '../lib/nostr.mjs'
 const here = resolve(new URL('.', import.meta.url).pathname)
 const cli = join(here, '..', 'cli.mjs')
 const SHA = '3111352dbccfaaeee3b83ad325906e591343cfa3'
-const WORKFLOW_REF = 'silent-suite/silentsuite/.github/workflows/zapstore-publish.yml@refs/heads/main'
+const WORKFLOW_REF = 'silentsuite-io/silentsuite/.github/workflows/zapstore-publish.yml@refs/heads/main'
 
 function run(command, extraArgs = [], env = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'zapstore-cli-'))
@@ -55,7 +55,7 @@ function tempRepo() {
 
 test('cli admit: the three-hour fallback requires protected main with workflow_sha == sha; release and dispatch events are refused', () => {
   const { dir, head } = tempRepo()
-  const base = { GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'silent-suite/silentsuite', GITHUB_WORKFLOW_REF: WORKFLOW_REF, GITHUB_SHA: head, GITHUB_WORKFLOW_SHA: head }
+  const base = { GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'silentsuite-io/silentsuite', GITHUB_WORKFLOW_REF: WORKFLOW_REF, GITHUB_SHA: head, GITHUB_WORKFLOW_SHA: head }
   const disabled = run('admit', ['--workspace', dir], base)
   assert.equal(disabled.status, 0, disabled.stderr)
   assert.match(disabled.outputs, /active=false/)
@@ -80,7 +80,7 @@ test('cli admit: the three-hour fallback requires protected main with workflow_s
 
 test('a completed release signal wakes both main publishers without selecting a tag or revision', () => {
   const { dir, head } = tempRepo()
-  const repository = { id: 123, full_name: 'silent-suite/silentsuite' }
+  const repository = { id: 123, full_name: 'silentsuite-io/silentsuite' }
   const workflow = { id: 456, name: 'Store Release Signal', path: '.github/workflows/store-release-signal.yml' }
   const payload = {
     action: 'completed', workflow, repository,
@@ -134,8 +134,8 @@ test('a completed release signal wakes both main publishers without selecting a 
 
 test('cli admit-rehearsal: only a main workflow_dispatch of the rehearsal file bound to its checkout; no activation state; the scheduled admit refuses it', () => {
   const { dir, head } = tempRepo()
-  const REHEARSAL_REF = 'silent-suite/silentsuite/.github/workflows/zapstore-rehearsal.yml@refs/heads/main'
-  const base = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'silent-suite/silentsuite', GITHUB_WORKFLOW_REF: REHEARSAL_REF, GITHUB_SHA: head, GITHUB_WORKFLOW_SHA: head }
+  const REHEARSAL_REF = 'silentsuite-io/silentsuite/.github/workflows/zapstore-rehearsal.yml@refs/heads/main'
+  const base = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'silentsuite-io/silentsuite', GITHUB_WORKFLOW_REF: REHEARSAL_REF, GITHUB_SHA: head, GITHUB_WORKFLOW_SHA: head }
   const ok = run('admit-rehearsal', ['--workspace', dir], { ...base, ZAPSTORE_AUTOMATION_ENABLED: 'enabled' })
   assert.equal(ok.status, 0, ok.stderr)
   assert.equal(ok.outputs, `revision=${head}\n`, 'only the revision; never active or rehearsal, even with the activation variable set')
@@ -420,13 +420,13 @@ function fakeGitHub() {
     request.on('end', () => {
       requests.push({ method: request.method, url: request.url, body })
       const reply = (status, json) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(json)) }
-      if (request.method === 'GET' && request.url.startsWith('/repos/silent-suite/silentsuite/issues?')) return reply(200, issues.filter((i) => i.state === 'open'))
-      if (request.method === 'POST' && request.url === '/repos/silent-suite/silentsuite/issues') {
-        const issue = { ...JSON.parse(body), number: issues.length + 1, state: 'open', html_url: `https://github.com/silent-suite/silentsuite/issues/${issues.length + 1}` }
+      if (request.method === 'GET' && request.url.startsWith('/repos/silentsuite-io/silentsuite/issues?')) return reply(200, issues.filter((i) => i.state === 'open'))
+      if (request.method === 'POST' && request.url === '/repos/silentsuite-io/silentsuite/issues') {
+        const issue = { ...JSON.parse(body), number: issues.length + 1, state: 'open', html_url: `https://github.com/silentsuite-io/silentsuite/issues/${issues.length + 1}` }
         issues.push(issue)
         return reply(201, { number: issue.number })
       }
-      const match = /^\/repos\/silent-suite\/silentsuite\/issues\/(\d+)$/.exec(request.url)
+      const match = /^\/repos\/silentsuite-io\/silentsuite\/issues\/(\d+)$/.exec(request.url)
       if (request.method === 'GET' && match) return reply(200, issues[Number(match[1]) - 1] ?? {})
       reply(404, {})
     })
@@ -445,7 +445,7 @@ function evidenceDir({ assessments = [], results = [], plan = null, candidateLis
 }
 
 const notifyArgs = (dir) => ['--candidates', join(dir, 'zapstore-candidates', 'candidates.json'), '--plan', join(dir, 'zapstore-plan', 'plan.json'), '--assessments-dir', dir, '--results-dir', dir]
-const runUrl = 'https://github.com/silent-suite/silentsuite/actions/runs/1/attempts/1'
+const runUrl = 'https://github.com/silentsuite-io/silentsuite/actions/runs/1/attempts/1'
 
 test('cli plan and notify: successful siblings are silent; CDN failure on an already-complete candidate, missing evidence and dedupe are wired end to end', async () => {
   const gh = await fakeGitHub()

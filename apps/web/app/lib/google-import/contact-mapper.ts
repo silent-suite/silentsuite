@@ -1,4 +1,4 @@
-import type { VCard, VCardAddress } from '@silentsuite/core/utils/vcard-parser'
+import { escapeVCardText, editVCardProperty, type VCard, type VCardAddress } from '@silentsuite/core/utils/vcard-parser'
 import { importSourceKey, importSourceLine } from './source-key'
 
 /*
@@ -18,13 +18,17 @@ interface WithMetadata {
 
 export interface GooglePerson {
   resourceName: string
-  names?: (WithMetadata & { displayName?: string; givenName?: string; familyName?: string; middleName?: string; honorificPrefix?: string; honorificSuffix?: string })[]
+  names?: (WithMetadata & { displayName?: string; givenName?: string; familyName?: string; middleName?: string; honorificPrefix?: string; honorificSuffix?: string; phoneticGivenName?: string; phoneticMiddleName?: string; phoneticFamilyName?: string })[]
   emailAddresses?: (WithMetadata & { value?: string; type?: string })[]
   phoneNumbers?: (WithMetadata & { value?: string; type?: string })[]
   addresses?: (WithMetadata & { type?: string; streetAddress?: string; extendedAddress?: string; poBox?: string; city?: string; region?: string; postalCode?: string; country?: string; formattedValue?: string })[]
   birthdays?: (WithMetadata & { date?: { year?: number; month?: number; day?: number }; text?: string })[]
   biographies?: (WithMetadata & { value?: string })[]
-  organizations?: (WithMetadata & { name?: string; title?: string })[]
+  organizations?: (WithMetadata & { name?: string; title?: string; department?: string })[]
+  urls?: (WithMetadata & { value?: string; type?: string })[]
+  nicknames?: (WithMetadata & { value?: string })[]
+  relations?: (WithMetadata & { person?: string; type?: string })[]
+  imClients?: (WithMetadata & { username?: string; protocol?: string })[]
   memberships?: { contactGroupMembership?: { contactGroupResourceName?: string } }[]
 }
 
@@ -51,7 +55,7 @@ function clean(value: string | undefined): string {
 
 const PHONE_TYPES: Record<string, string> = {
   mobile: 'cell', home: 'home', work: 'work', main: 'main', pager: 'pager', workpager: 'pager',
-  homefax: 'fax', workfax: 'fax', otherfax: 'fax', workmobile: 'cell', googlevoice: 'voice', other: 'other',
+  homefax: 'home,fax', workfax: 'work,fax', callback: 'callback', car: 'car', ttytdd: 'textphone', otherfax: 'fax', workmobile: 'cell', googlevoice: 'voice', other: 'other',
 }
 
 function phoneType(type: string | undefined): string {
@@ -99,13 +103,15 @@ export function mapGooglePeople(
     const addresses: VCardAddress[] = primaryFirst(person.addresses)
       .map((a) => ({
         type: homeWorkOther(a.type),
-        street: [a.poBox, a.streetAddress, a.extendedAddress].map(clean).filter(Boolean).join('\n'),
+        street: clean(a.streetAddress),
+        ...(clean(a.poBox) ? { poBox: escapeVCardText(clean(a.poBox)) } : {}),
+        ...(clean(a.extendedAddress) ? { extended: escapeVCardText(clean(a.extendedAddress)) } : {}),
         city: clean(a.city),
         state: clean(a.region),
         postalCode: clean(a.postalCode),
         country: clean(a.country),
       }))
-      .filter((a) => a.street || a.city || a.state || a.postalCode || a.country)
+      .filter((a) => a.street || a.poBox || a.extended || a.city || a.state || a.postalCode || a.country)
     const organization = primaryFirst(person.organizations)[0]
     const note = primaryFirst(person.biographies).map((b) => clean(b.value)).find(Boolean)
     const memberships = (person.memberships ?? [])
@@ -125,7 +131,7 @@ export function mapGooglePeople(
     cards.push({
       uid: '',
       fn,
-      ...(name ? { n: { given: [given, middle].filter(Boolean).join(' '), family, prefix: clean(name.honorificPrefix), suffix: clean(name.honorificSuffix) } } : {}),
+      ...(name ? { n: { given, ...(middle ? { additional: escapeVCardText(middle) } : {}), family, prefix: clean(name.honorificPrefix), suffix: clean(name.honorificSuffix) } } : {}),
       ...(phones.length > 0 ? { tel: phones } : {}),
       ...(emails.length > 0 ? { email: emails } : {}),
       ...(addresses.length > 0 ? { adr: addresses } : {}),
@@ -135,7 +141,19 @@ export function mapGooglePeople(
       ...(birthday ? { bday: birthday.bday, ...(birthday.bdayIsText ? { bdayIsText: true } : {}) } : {}),
       ...(categories.length > 0 ? { categories } : {}),
       ...(memberships.includes(STARRED_GROUP) ? { favorite: true } : {}),
-      unknownProperties: [importSourceLine(sourceKey)],
+      ...(clean(organization?.department) ? { departments: [clean(organization?.department)] } : {}),
+      unknownProperties: [
+        importSourceLine(sourceKey),
+        ...primaryFirst(person.urls).filter(row => clean(row.value)).map(row =>
+          editVCardProperty('URL:', { value: clean(row.value), parameter: ['TYPE', clean(row.type)] }, false)),
+        ...primaryFirst(person.relations).filter(row => clean(row.person)).map(row =>
+          editVCardProperty('RELATED;VALUE=text:', { value: clean(row.person), parameter: ['TYPE', clean(row.type)] }, true)),
+        ...primaryFirst(person.nicknames).filter(row => clean(row.value)).map(row => 'NICKNAME:' + escapeVCardText(clean(row.value))),
+        ...primaryFirst(person.imClients).filter(row => clean(row.username)).map(row =>
+          editVCardProperty('IMPP:', { value: clean(row.username), parameter: ['X-SERVICE-TYPE', clean(row.protocol)] }, false)),
+        ...([['FIRST', name?.phoneticGivenName], ['MIDDLE', name?.phoneticMiddleName], ['LAST', name?.phoneticFamilyName]] as const)
+          .filter(([, value]) => clean(value)).map(([part, value]) => 'X-PHONETIC-' + part + '-NAME:' + escapeVCardText(clean(value))),
+      ],
       sourceKey,
     })
   }
