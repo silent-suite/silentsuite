@@ -296,3 +296,47 @@ it('copies bookings before revoking a scheduling share and asks when some could 
   expect(send.mock.calls.map(([url, init]) => [String(url).split('/outbound-caldav')[1], init?.method])
     .filter(([, method]) => method !== 'GET')).toEqual([['/grants/share-1', 'DELETE']])
 })
+
+function revokeAfterFailedCopy(state: () => Response) {
+  const listed = { ...grant, mode: 'scheduler', pendingCopies: 0 }
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 })
+    if (String(url).endsWith('/state')) return state()
+    return Response.json({ grants: [listed] })
+  })
+  vi.stubGlobal('fetch', send)
+  fixture.reconcile.mockRejectedValueOnce(new Error('copy failed'))
+  return { send, listed }
+}
+
+async function startRevoke() {
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  await screen.findByText('Synthetic recipient')
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access for Synthetic recipient' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
+}
+
+async function confirmRevoke(send: ReturnType<typeof vi.fn<typeof fetch>>) {
+  expect(send.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
+  await screen.findByText('No shares.')
+  expect(send.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(1)
+}
+
+it('re-reads the pending count from the server when copying before revoke fails', async () => {
+  // The listed grant reports 0; only the fresh state read knows about the 3 uncopied bookings.
+  const { send, listed } = revokeAfterFailedCopy(() => Response.json({
+    grant: { ...listed, pendingCopies: 3 }, full: [], busy: [], work: [],
+  }))
+  await startRevoke()
+  await screen.findByText('3 bookings could not be added to your calendar. Revoke anyway?')
+  await confirmRevoke(send)
+})
+
+it('asks before revoking when neither the copy nor the pending count can be confirmed', async () => {
+  const { send } = revokeAfterFailedCopy(() => new Response(null, { status: 503 }))
+  await startRevoke()
+  await screen.findByText('Some bookings may not have been added to your calendar. Revoke anyway?')
+  await confirmRevoke(send)
+})

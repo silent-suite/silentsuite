@@ -253,7 +253,8 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
   const [manual, setManual] = useState<Grant[] | undefined>()
   const [revoked, setRevoked] = useState<string[]>([])
   const [confirm, setConfirm] = useState<Grant | null>(null)
-  const [pendingCopies, setPendingCopies] = useState(0)
+  // Bookings that may not be in the calendar yet, once a revoke has checked; 'unknown' when the server could not say.
+  const [uncopied, setUncopied] = useState<number | 'unknown' | null>(null)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
   const active = useRef<Scope | null>(null)
@@ -310,29 +311,31 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
               {grant.phase === 'conflict' && <p>Check the event in your calendar before the recipient retries.</p>}
               {sources?.some((source) => source.token === null) && <p>A calendar in this share is no longer available. Revoke this share and create a new one.</p>}
             </div>
-            <button type="button" className={OUTLINE} aria-label={`Revoke access for ${grant.label}`} disabled={working} onClick={() => { setConfirm(grant); setPendingCopies(0) }}>Revoke</button>
+            <button type="button" className={OUTLINE} aria-label={`Revoke access for ${grant.label}`} disabled={working} onClick={() => { setConfirm(grant); setUncopied(null) }}>Revoke</button>
           </li>
         })}
       </ul>}
       {confirm && <div className="space-y-2 rounded-md border border-[rgb(var(--border))] p-3 text-sm">
-        <p>{pendingCopies > 0
-          ? `${pendingCopies} ${pendingCopies === 1 ? 'booking' : 'bookings'} could not be added to your calendar. Revoke anyway?`
-          : `Revoke access for ${confirm.label}? Events already added to your calendar stay there.`}</p>
+        <p>{uncopied === 'unknown'
+          ? 'Some bookings may not have been added to your calendar. Revoke anyway?'
+          : uncopied
+            ? `${uncopied} ${uncopied === 1 ? 'booking' : 'bookings'} could not be added to your calendar. Revoke anyway?`
+            : `Revoke access for ${confirm.label}? Events already added to your calendar stay there.`}</p>
         <div className="flex gap-2">
           <button type="button" className={OUTLINE} disabled={working} onClick={() => { void run(async (scope) => {
             // Copy bookings into the calendar first; the server deletes uncopied bookings with the share.
-            if (confirm.mode === 'scheduler' && pendingCopies === 0) {
-              const remaining = await reconcile(session, confirm)
+            if (confirm.mode === 'scheduler' && uncopied === null) {
+              const remaining = await reconcile(session, scope, confirm.id)
               scope.assertCurrent()
-              if (remaining > 0) { setPendingCopies(remaining); return }
+              if (remaining !== 0) { setUncopied(remaining); return }
             }
             await scope.control.revoke(confirm.id)
             scope.assertCurrent()
             setRevoked((ids) => [...ids, confirm.id])
             setConfirm(null)
-            setPendingCopies(0)
+            setUncopied(null)
           }) }}>Revoke access</button>
-          <button type="button" className={OUTLINE} disabled={working} onClick={() => { setConfirm(null); setPendingCopies(0) }}>Cancel</button>
+          <button type="button" className={OUTLINE} disabled={working} onClick={() => { setConfirm(null); setUncopied(null) }}>Cancel</button>
         </div>
       </div>}
       {error && <p role="alert" className="text-sm">{error}</p>}
@@ -342,17 +345,24 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
 
 // Copying writes to the calendar, so it runs in its own write-capable scope. 'passive' is the scope every
 // signed-in session that can write uses to keep scheduling shares current, with or without the opt-in.
-async function reconcile(session: Session, grant: Grant): Promise<number> {
-  const scope = openOwnerScope(session, 'passive')
+// Resolves to the bookings still not copied, or 'unknown' so the owner is asked rather than revoking silently.
+async function reconcile(session: Session, scope: Scope, grantId: string): Promise<number | 'unknown'> {
+  const copier = openOwnerScope(session, 'passive')
   try {
     const { reconcileCopies } = await import('@/app/lib/outbound-caldav/publisher')
-    scope.assertCurrent()
-    return await reconcileCopies(scope, grant.id)
+    copier.assertCurrent()
+    return await reconcileCopies(copier, grantId)
   } catch {
-    // A read-only or interrupted session reports the last count the server gave; the caller's scope
-    // still fences account switches.
-    return grant.pendingCopies
+    // A read-only or interrupted copier: ask the server for the current count instead of a cached one.
+    scope.assertCurrent()
   } finally {
-    scope.close()
+    copier.close()
+  }
+  try {
+    return (await scope.control.state(grantId)).grant.pendingCopies
+  } catch (error) {
+    scope.assertCurrent()
+    if (error instanceof ControlError && error.status === 404) throw error
+    return 'unknown'
   }
 }
