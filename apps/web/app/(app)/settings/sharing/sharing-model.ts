@@ -85,18 +85,23 @@ export type AccessSummary =
   | { state: 'loading' }
   | { state: 'shared' | 'unshared'; summary: string }
 
+export const MEMBERS_UNKNOWN_SUMMARY = 'Couldn’t check who has access'
+
 /**
  * Who can see a collection, as one row summary. A collection counts as shared when it has
  * members other than you, a pending sent invitation, or you are not its admin.
+ * `otherMembers` is undefined while loading and null when the member list could not be read;
+ * an unknown list is never reported as "Only you".
  */
 export function accessSummary(
   card: CollectionCard,
-  otherMembers: readonly Member[] | undefined,
+  otherMembers: readonly Member[] | null | undefined,
   pendingNames: readonly string[],
 ): AccessSummary {
   if (card.accessLevel !== 1) {
     return { state: 'shared', summary: `Shared with you · ${accessLevelLabel(card.accessLevel)}` }
   }
+  if (otherMembers === null) return { state: 'shared', summary: MEMBERS_UNKNOWN_SUMMARY }
   const members = otherMembers?.map((member) => member.username) ?? []
   if (members.length > 0 && pendingNames.length > 0) {
     const invites = pendingNames.length === 1 ? '1 invite pending' : `${pendingNames.length} invites pending`

@@ -33,7 +33,7 @@ Notes are grouped into notebooks. Each notebook is its own encrypted collection,
 Deleting a notebook removes it and every note in it from your apps. The server keeps them, encrypted; see [What the Server Sees in Notes](./notes-server-sees.md#deleting). The confirmation says how many notes this browser shows in it.
 
 - You cannot delete your last notebook. Create another one first.
-- Only an admin of a shared notebook can delete it. For other members, **Delete notebook** is turned off; they can leave the notebook instead, with **Leave collection** in **Settings → Sharing**. A self-hosted SilentSuite server enforces this only from v0.5.22-beta. An older server also accepts the delete from members who can write to the notebook, for example from an earlier version of the web app, so on such a server, share a notebook read-only with anyone who should not be able to delete it.
+- Only an admin of a shared notebook can delete it. For other members, **Delete notebook** is turned off; they can leave the notebook instead: select it in **Settings → Sharing**, then **Leave**. A self-hosted SilentSuite server enforces this only from v0.5.22-beta. An older server also accepts the delete from members who can write to the notebook, for example from an earlier version of the web app, so on such a server, share a notebook read-only with anyone who should not be able to delete it.
 - The web app does not delete a notebook while a note in it has changes that are not on the server yet, such as a note marked **Not saved**. It also refuses while this browser cannot confirm that it shows everything in the notebook, for example after a change on another device or for a note just moved there. Nor does it delete a notebook that holds a note this browser cannot read, because a delete cannot be undone and the web app cannot show you that note. In each case a message says why, and nothing is deleted.
 - Deleting a notebook needs a connection.
 
@@ -195,7 +195,7 @@ Reloading the web app while offline cannot show your note list.
 
 ## Sharing
 
-Share a notebook from **Settings → Sharing**. Members see the same notebook, end-to-end encrypted to the public keys you confirm. Before you share or accept, compare security fingerprints with each person over a separate channel, such as in person or on a call. The server supplies usernames and keys, so an unverified fingerprint gives no assurance about who receives access.
+Share a notebook from **Settings → Sharing**: select **+ Share**, enter the other person's username or email address, choose an access level, tick the notebooks to share, and compare fingerprints before the invitations are sent. Select a shared notebook there to change someone's access, remove them, or cancel a pending invitation. An invitation sent to you appears at the top of the page; select **Review** to compare the sender's fingerprint before you accept. Members see the same notebook, end-to-end encrypted to the public keys you confirm. Before you share or accept, compare security fingerprints with each person over a separate channel, such as in person or on a call. The server supplies usernames and keys, so an unverified fingerprint gives no assurance about who receives access.
 
 Read-only members can read notes but cannot change them. Only an admin can delete a shared notebook; a self-hosted SilentSuite server enforces this from v0.5.22-beta (see [Delete a Notebook](#delete-a-notebook)). See also [what happens when you remove a member](./collections.md#removing-a-member).
 

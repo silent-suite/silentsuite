@@ -151,7 +151,17 @@ export default function SharingSettingsPage() {
     return map
   }, [outgoingInvitations])
 
-  const otherMembers = (uid: string): Member[] | undefined => members[uid]?.filter((member) => !isSelf(member.username))
+  /**
+   * Members other than you: undefined while loading, null when unknown. A successful member list
+   * of a collection you administer always includes you, and the store answers a failed load with
+   * an empty list, so an empty list means the load failed, never "only you".
+   */
+  const otherMembers = (uid: string): Member[] | null | undefined => {
+    const list = members[uid]
+    if (!list) return undefined
+    if (list.length === 0) return null
+    return list.filter((member) => !isSelf(member.username))
+  }
 
   const rows = collectionCards.map((card) => ({
     card,
@@ -164,14 +174,17 @@ export default function SharingSettingsPage() {
   const shareRecipient = shareForm.username.trim()
   const alreadyShared = useMemo(() => {
     const uids = new Set<string>()
-    if (!shareRecipient) return uids
+    // You are a member of everything you administer; Continue then explains that you can't share with yourself.
+    if (!shareRecipient || isSelf(shareRecipient)) return uids
     for (const card of adminCards) {
+      // A failed member load is an empty list, so it never marks a collection as already shared.
       const hasMember = members[card.uid]?.some((member) => sameName(member.username, shareRecipient))
       const hasInvite = pendingByCollection.get(card.uid)?.some((invitation) => sameName(outgoingInvitationTitle(invitation), shareRecipient))
       if (hasMember || hasInvite) uids.add(card.uid)
     }
     return uids
-  }, [adminCards, members, pendingByCollection, shareRecipient])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminCards, members, pendingByCollection, shareRecipient, currentUsername, currentEmail])
   const shareTargets = adminCards.filter((card) => shareForm.selected.includes(card.uid) && !alreadyShared.has(card.uid))
   const shareTargetKey = shareTargets.map((card) => card.uid).join('|')
 
@@ -663,6 +676,7 @@ export default function SharingSettingsPage() {
         <CollectionDialog
           card={openCard}
           otherMembers={otherMembers(openCard.uid)}
+          onRetryMembers={() => void loadMembers([openCard])}
           pendingInvites={pendingByCollection.get(openCard.uid) ?? []}
           accessOverrides={accessOverrides}
           inviteUsername={addForm.username}

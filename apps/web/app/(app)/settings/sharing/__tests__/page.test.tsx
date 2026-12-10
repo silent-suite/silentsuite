@@ -81,7 +81,8 @@ function createSdkAccount(id: string, incoming: unknown[] = [], outgoing: unknow
     disinvite: vi.fn(async () => undefined),
   }
   const memberManager = {
-    list: vi.fn(async (_options?: unknown, _collection?: any) => page([] as unknown[])),
+    // A real member list of a collection you administer always includes you.
+    list: vi.fn(async (_options?: unknown, _collection?: any) => page([{ username: 'me', accessLevel: 1 }] as unknown[])),
     remove: vi.fn(async (..._args: unknown[]) => undefined),
     leave: vi.fn(async () => undefined),
     modifyAccessLevel: vi.fn(async (..._args: unknown[]) => undefined),
@@ -621,6 +622,32 @@ describe('SharingSettingsPage overview', () => {
     expect(screen.getByText('Task lists')).toBeInTheDocument()
   })
 
+  it('shows a collection whose members could not be read under Shared, never as "Only you", and retries from its dialog', async () => {
+    const { memberManager } = setupCollections({ calendar: [adminCollection('calendar', 'cal-a', 'Work')] })
+    // The store answers a failed member load with an empty list.
+    memberManager.list.mockResolvedValueOnce(page([]))
+
+    const row = await screen.findByRole('button', { name: /^Work/ })
+    expect(row).toHaveTextContent('Couldn’t check who has access')
+    expect(screen.queryByRole('button', { name: /^Not shared/ })).toBeNull()
+    expect(screen.queryByText('Only you')).toBeNull()
+    expect(screen.queryByText('Nothing shared yet.')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }))
+    const share = await screen.findByRole('dialog', { name: 'Share' })
+    fireEvent.change(within(share).getByLabelText('Share with'), { target: { value: 'anna' } })
+    expect(within(share).getByRole('checkbox', { name: 'Work' })).toBeEnabled()
+    expect(within(share).queryByText('already shared')).toBeNull()
+    fireEvent.click(within(share).getByRole('button', { name: 'Cancel' }))
+
+    const dialog = await openCollection('Work')
+    expect(within(dialog).getByText('Couldn’t check who else has access.')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('button', { name: 'Not shared (1)' })).toBeInTheDocument()
+    expect(screen.queryByText('Couldn’t check who has access')).toBeNull()
+  })
+
   it('shows the empty state with a Share button when nothing is shared', async () => {
     setupPage()
     expect(await screen.findByText('Nothing shared yet.')).toBeInTheDocument()
@@ -757,7 +784,10 @@ describe('SharingSettingsPage share several collections', () => {
 
   it('marks collections the recipient already has as shared and leaves them out', async () => {
     setupCollections({ calendar: [work()], contacts: [family()] }, {
-      members: { 'cal-a': [{ username: 'me', accessLevel: 1 }, { username: 'anna', accessLevel: 0 }] },
+      members: {
+        'cal-a': [{ username: 'me', accessLevel: 1 }, { username: 'anna', accessLevel: 0 }],
+        'con-a': [{ username: 'me', accessLevel: 1 }],
+      },
       outgoing: [{ uid: 'out-1', collection: 'con-a', username: 'Anna', accessLevel: 0 }],
     })
     await screen.findByText('Anna (invite pending)')

@@ -34,9 +34,11 @@ export function CollectionDialog({
   onRemove,
   onCancelInvite,
   onLeave,
+  onRetryMembers,
 }: {
   card: CollectionCard
-  otherMembers: Member[] | undefined
+  /** Undefined while loading, null when the member list could not be read. */
+  otherMembers: Member[] | null | undefined
   pendingInvites: any[]
   accessOverrides: Record<string, CollectionAccessLevel>
   inviteUsername: string
@@ -51,6 +53,7 @@ export function CollectionDialog({
   onRemove: (member: Member) => void
   onCancelInvite: (invitation: any) => void
   onLeave: () => void
+  onRetryMembers: () => void
 }) {
   const title = `${card.name} · ${COLLECTION_LABELS[card.type]}`
 
@@ -78,6 +81,12 @@ export function CollectionDialog({
           </li>
           {otherMembers === undefined && (
             <li className="px-3 py-2 text-xs text-[rgb(var(--muted))]" aria-busy="true">Loading…</li>
+          )}
+          {otherMembers === null && (
+            <li className="flex items-center justify-between gap-3 px-3 py-2">
+              <span className="text-xs text-[rgb(var(--muted))]">Couldn’t check who else has access.</span>
+              <button type="button" onClick={onRetryMembers} className={smallButton}>Retry</button>
+            </li>
           )}
           {otherMembers?.map((member) => {
             const key = `${card.uid}:${member.username}`
