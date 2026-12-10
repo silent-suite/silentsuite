@@ -117,9 +117,36 @@ def list_grants(owner_id):
     return {"grants": results}
 
 
+def stale_covering(grant, *, include_self=False):
+    """Make the owner's fresh scheduler shares covering this grant's destination stale.
+
+    Used when a copied booking's held row stops covering time that the owner's
+    calendar still holds. Those shares serve all-busy until an owner app
+    republishes from the calendar. Caller holds the stoken lock.
+    """
+    destination = grant.source.uid
+    for other in covering_grants(grant, destination)[0 if include_self else 1 :]:
+        if other.published_token:
+            other.published_token = ""
+            other.published_stokens = {}
+            other.generation += 1
+            supersede_work(other, timezone.now())
+            other.save(update_fields=["published_token", "published_stokens", "generation"])
+
+
 def revoke(owner_id, grant_id):
-    with transaction.atomic():
+    # The stoken lock orders this after any copy commit that carries shares forward.
+    with native.stoken_write_transaction():
         _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        if (
+            grant.mode == "scheduler"
+            and Resource.objects.filter(
+                grant=grant, native_uid__isnull=False, booking_end__gt=timezone.now()
+            ).exists()
+        ):
+            # Its copied bookings stay in the calendar but their held rows go with
+            # the grant, so covering shares must not keep serving that time free.
+            stale_covering(grant)
         grant.delete()
 
 
@@ -358,7 +385,7 @@ def unavailable(owner_id, grant_id, request):
 
 
 def reject(owner_id, grant_id, intent_id, request):
-    with transaction.atomic():
+    with native.stoken_write_transaction():
         _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
         if grant.mode == "scheduler":
             return reject_copy(grant, intent_id, request)
@@ -388,6 +415,10 @@ def reject_copy(grant, work_id, request):
         resource.save(update_fields=["detached"])
         grant.conflicted = True
         grant.save(update_fields=["conflicted"])
+        if resource.native_uid:
+            # The held row now carries the refused new time, while the calendar
+            # keeps the copied time: republish every covering share from it.
+            stale_covering(grant, include_self=True)
     return {"rejected": True}
 
 
@@ -581,19 +612,16 @@ def commit_copy(source, grant, work_id, request, item, fingerprint):
         finished_at=now,
         retain_until=now + config.REPLAY_WINDOW,
     )
-    # Carry every covering publication forward, adding the copied booking to its
-    # stored busy time: from now on the calendar holds the booking, and the held
-    # row can disappear (share revoked, copy refused) while that publication stays
-    # current. A copied cancellation only leaves extra busy time until the next
-    # full publication. Stale shares stay stale, as does one that would overflow.
-    added = [] if kind == "delete" else [(resource.booking_start, resource.booking_end)]
+    # Carry every covering publication forward: the copied booking is in each
+    # one's served busy time through its held row, so a recipient reschedule or
+    # cancellation still moves Busy at once. Whatever removes a copied row while
+    # the calendar keeps the event (revoke, a refused copy) makes these shares
+    # stale instead (stale_covering). Stale shares stay stale.
     for other, was_fresh in covering:
-        busy = merge_busy(other, other.busy, added, now) if was_fresh else []
-        if was_fresh and len(busy) <= config.MAX_BUSY_INTERVALS:
+        if was_fresh:
             other_tokens, other.published_token = grant_tokens(other)
             other.published_stokens = dict(other_tokens)
-            other.busy = busy
-            other.save(update_fields=["busy", "published_token", "published_stokens"])
+            other.save(update_fields=["published_token", "published_stokens"])
     grant.generation += 1
     grant.save(update_fields=["generation"])
     outgoing = CollectionItemOut.model_validate(item.model_dump(exclude={"etag"}))

@@ -748,7 +748,7 @@ def test_copy_reconcile_is_idempotent_and_carries_publications_forward(sharing, 
     assert not source.items.filter(uid=late["item"]["uid"]).exists()
 
 
-def test_copied_bookings_stay_busy_in_covering_shares_after_refusal_or_revoke(sharing, owner):
+def test_copied_booking_changes_move_busy_at_once_on_every_covering_share(sharing, owner):
     user, source, headers = owner
     other = _add_collection(user)
     now = timezone.now().replace(microsecond=0)
@@ -759,6 +759,33 @@ def test_copied_bookings_stay_busy_in_covering_shares_after_refusal_or_revoke(sh
     created = book(first, span)
     response, _, _, _ = copy_once(sharing, first["id"], headers)
     assert response.json() == {"committed": True}
+    assert served(first["id"]) == [as_wire(span)] == served(second["id"])
+    # No owner app runs from here on.
+    rescheduled = book(first, moved, etag=created["etag"])
+    assert rescheduled["status"] == 204
+    assert served(first["id"]) == [as_wire(moved)] == served(second["id"])
+    assert book(first, None, etag=rescheduled["etag"], method="DELETE") == {"status": 204}
+    assert served(first["id"]) == [] == served(second["id"])
+    assert [dav_store.snapshot(entry["id"])["fresh"] for entry in (first, second)] == [True, True]
+
+
+def test_copied_bookings_never_look_free_after_refusal_or_revoke(sharing, owner):
+    user, source, headers = owner
+    other = _add_collection(user)
+    now = timezone.now().replace(microsecond=0)
+    first = publish(sharing, add_scheduler(sharing, owner), headers, busy=[], **year_window(now))
+    second = add_scheduler(sharing, owner, destination=other, extras=[source], label="Second")
+    second = publish(sharing, second, headers, busy=[], **year_window(now))
+    span, moved = slot(now, 3), slot(now, 4)
+    in_calendar = {"id": str(uuid4()), "start": utc_string(span[0]), "end": utc_string(span[1])}
+
+    def republish(grant):
+        # What an owner app projects from the calendar, which holds the copied booking.
+        current = state(sharing, grant["id"], headers)["grant"]
+        return publish(sharing, current, headers, busy=[in_calendar], **year_window(now))
+
+    created = book(first, span)
+    assert copy_once(sharing, first["id"], headers)[0].json() == {"committed": True}
     assert book(first, moved, etag=created["etag"])["status"] == 204
     current = state(sharing, first["id"], headers)
     [work] = current["work"]
@@ -766,16 +793,27 @@ def test_copied_bookings_stay_busy_in_covering_shares_after_refusal_or_revoke(sh
     rejection = {"generation": current["grant"]["generation"], "reason": "conflict"}
     reject_url = f"{BASE}/grants/{first['id']}/work/{work['id']}/reject"
     assert sharing.post(reject_url, json=rejection, headers=headers).json() == {"rejected": True}
-    # The calendar still holds the copied time and the refused new time was accepted: both stay busy.
-    assert served(second["id"]) == [as_wire(span), as_wire(moved)]
+    # The calendar keeps the copied time but the held row now carries the refused new
+    # time, so every covering share is stale (all busy) until republished.
+    assert [dav_store.snapshot(entry["id"])["fresh"] for entry in (first, second)] == [False, False]
     assert state(sharing, first["id"], headers)["grant"]["pendingCopies"] == 1
+    second = republish(second)
+    # The refused new time was accepted, so it stays busy beside the calendar's copy.
+    assert served(second["id"]) == [as_wire(span), as_wire(moved)]
 
-    # Revoking the booking's own share must not free the copied time in a covering share.
+    # Revoking the booking's own share drops its copied rows: covering shares go stale.
     assert sharing.delete(f"{BASE}/grants/{first['id']}", headers=headers).status_code == 204
-    assert dav_store.snapshot(second["id"])["fresh"] is True
+    assert dav_store.snapshot(second["id"])["fresh"] is False
+    assert book(second, span, uid="synthetic-double") == {"status": 503}
+    second = republish(second)
     assert served(second["id"]) == [as_wire(span)]
     assert book(second, span, uid="synthetic-double") == {"status": 409}
     assert book(second, moved, uid="synthetic-moved")["status"] == 201
+
+    # A share with no copied bookings left revokes without touching its siblings.
+    third = publish(sharing, add_scheduler(sharing, owner, label="Third"), headers, busy=[], **year_window(now))
+    assert sharing.delete(f"{BASE}/grants/{third['id']}", headers=headers).status_code == 204
+    assert dav_store.snapshot(second["id"])["fresh"] is True
 
 
 def test_served_busy_ids_use_a_server_secret_for_every_interval(sharing, owner):
