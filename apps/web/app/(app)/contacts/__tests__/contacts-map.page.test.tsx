@@ -105,8 +105,9 @@ function setMode(account: string, mode: ContactsMapMode) {
 }
 const mapButton = () => screen.getByRole('button', { name: 'Map' })
 const listButton = () => screen.getByRole('button', { name: 'List' })
-// The city data is a large lazily loaded chunk; parsing it can take over the default 1 s wait when other test files run alongside.
-const CITIES_LOAD = { timeout: 10_000 }
+// The city data is a large lazily loaded chunk; parsing it can take over the default 1 s wait when other test files
+// run alongside. Kept under the 5 s test timeout so a slow load fails here, with the waitFor message.
+const CITIES_LOAD = { timeout: 4_000 }
 const mapList = () => screen.getByRole('list', { name: /^Contacts on the map/ })
 const mapped = () => within(mapList()).getAllByRole('button').map((button) => button.textContent)
 /** What the map view was last given, as "name, place". */

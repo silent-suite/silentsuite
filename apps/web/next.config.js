@@ -133,6 +133,14 @@ const nextConfig = {
         priority: 100,
         enforce: true,
       }
+      // Its stylesheet goes in that chunk too; name it the same way so the service worker skips it on install.
+      const cssExtract = config.plugins.find((plugin) => plugin?.constructor?.name === 'NextMiniCssExtractPlugin' || plugin?.constructor?.name === 'MiniCssExtractPlugin')
+      const cssChunkFilename = cssExtract?.options?.chunkFilename
+      if (typeof cssChunkFilename === 'string') {
+        cssExtract.options.chunkFilename = (pathData) => (pathData.chunk?.name === 'contacts-map-library'
+          ? 'static/css/contacts-map-library.[contenthash].css'
+          : cssChunkFilename)
+      }
     }
     if (androidBundle && isServer) {
       // Next discovers routes concurrently, then injects client entries in the

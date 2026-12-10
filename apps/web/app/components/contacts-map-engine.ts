@@ -61,6 +61,14 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
   return node
 }
 
+function samePins(a: readonly MapPin[], b: readonly MapPin[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((pin, index) => {
+    const other = b[index]!
+    return (Object.keys(pin) as (keyof MapPin)[]).every((key) => pin[key] === other[key])
+  })
+}
+
 function avatar(pin: MapPin, size: string): HTMLElement {
   if (pin.photo) {
     const img = element('img', `${size} rounded-full object-cover`)
@@ -74,9 +82,16 @@ function avatar(pin: MapPin, size: string): HTMLElement {
 
 export function createContactsMap(
   container: HTMLElement,
-  options: { outlines: number[][][][]; dark: boolean; text: MapText; onOpen: (contactId: string) => void },
+  options: {
+    outlines: number[][][][]
+    dark: boolean
+    text: MapText
+    onOpen: (contactId: string) => void
+    /** Called when the map fails before it first draws, e.g. its worker cannot start. */
+    onFail: () => void
+  },
 ): ContactsMapView {
-  const { text, onOpen } = options
+  const { text, onOpen, onFail } = options
   const palette = (isDark: boolean) => (isDark ? COLORS.dark : COLORS.light)
   let dark = options.dark
   const colors = palette(dark)
@@ -131,7 +146,7 @@ export function createContactsMap(
     const body = element('div', 'max-h-64 space-y-2 overflow-y-auto pr-4 text-sm text-slate-900')
     if (items.length > 1) body.append(element('p', 'text-xs font-medium text-slate-600', text.contactsHere(items.length)))
     for (const pin of items) {
-      const row = element('button', 'flex w-full items-center gap-2 rounded-md p-1 text-left hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500')
+      const row = element('button', 'flex w-full items-center gap-2 rounded-md p-1 text-left hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-700')
       row.type = 'button'
       row.setAttribute('aria-label', `${text.openContact}: ${pin.name}, ${pin.place}`)
       const label = element('span', 'min-w-0')
@@ -146,8 +161,9 @@ export function createContactsMap(
     popup.setLngLat(at).setDOMContent(body).addTo(map)
   }
 
+  // Markers repeat rounded-full under focus-visible: the app's global *:focus-visible rule otherwise squares them to 4px.
   const contactMarker = (pin: MapPin) => {
-    const button = element('button', 'rounded-full border-2 border-white shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-slate-900')
+    const button = element('button', 'rounded-full border-2 border-white shadow-md focus:outline-none focus-visible:ring-2 focus-visible:rounded-full focus-visible:ring-[rgb(var(--focus-ring))] dark:border-slate-900')
     button.type = 'button'
     button.setAttribute('aria-label', `${pin.name}, ${pin.place}`)
     button.append(avatar(pin, 'h-9 w-9'))
@@ -159,7 +175,7 @@ export function createContactsMap(
   }
 
   const clusterMarker = (id: number, count: number, at: [number, number]) => {
-    const button = element('button', 'flex h-10 min-w-10 items-center justify-center rounded-full border-2 border-white bg-emerald-700 px-2 text-sm font-semibold text-white shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 dark:border-slate-900', String(count))
+    const button = element('button', 'flex h-10 min-w-10 items-center justify-center rounded-full border-2 border-white bg-emerald-700 px-2 text-sm font-semibold text-white shadow-md focus:outline-none focus-visible:ring-2 focus-visible:rounded-full focus-visible:ring-[rgb(var(--focus-ring))] dark:border-slate-900', String(count))
     button.type = 'button'
     button.setAttribute('aria-label', text.contactsHere(count))
     button.addEventListener('click', async (event) => {
@@ -169,7 +185,11 @@ export function createContactsMap(
       try {
         const zoom = await source.getClusterExpansionZoom(id)
         // Contacts at one place never separate; list them instead.
-        if (zoom <= MAX_ZOOM) map.easeTo({ center: at, zoom })
+        if (zoom <= MAX_ZOOM) {
+          // The cluster's marker is replaced as the map zooms; keep keyboard focus on the map instead of losing it.
+          if (document.activeElement === button) map.getCanvas().focus({ preventScroll: true })
+          map.easeTo({ center: at, zoom })
+        }
         else {
           const leaves = await source.getClusterLeaves(id, count, 0)
           showPopup(at, leaves.map((leaf) => pins[leaf.properties!.pin as number]!).filter(Boolean))
@@ -233,6 +253,11 @@ export function createContactsMap(
     map.setPaintProperty('borders', 'line-color', border)
   }
   let loaded = false
+  let destroyed = false
+  // Without this, a map that fails to start stays blank; later errors leave the drawn map as it is.
+  map.on('error', () => {
+    if (!loaded) onFail()
+  })
   map.on('load', () => {
     loaded = true
     paint()
@@ -241,6 +266,8 @@ export function createContactsMap(
 
   return {
     setPins(next) {
+      // A sync that changed nothing on the map keeps an open popup and the markers as they are.
+      if (samePins(pins, next)) return
       pins = next
       if (loaded) apply()
     },
@@ -249,6 +276,8 @@ export function createContactsMap(
       if (loaded) paint()
     },
     destroy() {
+      if (destroyed) return
+      destroyed = true
       for (const marker of markers.values()) marker.remove()
       popup.remove()
       map.remove()

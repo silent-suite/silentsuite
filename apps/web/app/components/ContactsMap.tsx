@@ -118,6 +118,10 @@ export function ContactsMap({
           contactsHere: (count) => t('contactsHere', { count }),
         },
         onOpen: (id) => latest.current.onOpenContact(id),
+        onFail: () => {
+          view.current?.destroy()
+          setUnavailable(true)
+        },
       })
     } catch {
       setUnavailable(true)
@@ -162,7 +166,7 @@ export function ContactsMap({
               <button
                 type="button"
                 onClick={() => onOpenContact(pin.contactId)}
-                className="w-full rounded-md px-2 py-1 text-left text-sm text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500"
+                className="w-full rounded-md px-2 py-1 text-left text-sm text-[rgb(var(--foreground))] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[rgb(var(--focus-ring))]"
               >{`${pin.name}, ${pin.place}`}</button>
             </li>
           ))}
