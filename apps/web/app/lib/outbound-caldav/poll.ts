@@ -1,25 +1,42 @@
 import { ControlError, type Grant } from './control'
-import { hasLiveWork, processWork, refreshSnapshot, type PublisherContext } from './publisher'
+import { hasLiveWork, nextWork, processWork, refreshSnapshot, type PublisherContext } from './publisher'
 
 const POLL_INTERVAL_MS = 1_500
 const RENEW_AFTER_MS = 45_000
 const REFRESH_RETRY_MS = 15_000
 const MAX_SNAPSHOT_READS = 2
+// A passive session wakes after calendar writes and settles within this time even if a share cannot be renewed.
+const PASSIVE_WAKE_MS = 60_000
 
 export interface PublisherStatus {
   availability: 'ready' | 'unavailable' | 'disabled'
   grants?: Grant[]
 }
 
-/** Poll intents independently of slower snapshot builds, with one active state read per grant. */
-export function startPolling(context: PublisherContext, signal: AbortSignal, update: (status: PublisherStatus) => void): () => void {
+export interface Poller {
+  stop: () => void
+  /** Republish the shares covering these calendars now, bypassing the retry delay. */
+  wake: (calendarUids?: readonly string[]) => void
+}
+
+/**
+ * Poll intents independently of slower snapshot builds, with one active state read per grant.
+ * `passive` sessions (no per-browser opt-in) keep only scheduler shares current: they run at
+ * start and after `wake`, and stop polling once every share is fresh with no copies pending.
+ */
+export function startPolling(
+  context: PublisherContext, signal: AbortSignal, update: (status: PublisherStatus) => void, passive = false,
+): Poller {
   const { control, assertCurrent } = context
   const inspecting = new Set<string>()
   const refreshing = new Set<string>()
   const latestAttempt = new Map<string, number>()
+  const latestCopy = new Map<string, { attempt: string; at: number }>()
+  const forceRefresh = new Set<string>()
   let listing = false
-  let enabled = false
+  let enabled = passive
   let stopped = false
+  let awakeUntil = Date.now() + PASSIVE_WAKE_MS
   let grants: Grant[] | undefined
 
   async function inspect(g: Grant) {
@@ -30,16 +47,32 @@ export function startPolling(context: PublisherContext, signal: AbortSignal, upd
       if (state.grant.sourceUid !== g.sourceUid || state.grant.mode !== g.mode || state.grant.zone !== g.zone) return
       if (!state.grant.sourceToken) return
       const now = Date.now()
+      const scheduler = state.grant.mode === 'scheduler'
       if (hasLiveWork(state, now)) {
         if (await processWork(context, state)) latestAttempt.delete(g.id)
         return
       }
+      const work = scheduler ? nextWork(state, now) : undefined
+      const attempt = work && `${work.id}:${work.version}`
+      const prior = latestCopy.get(g.id)
+      if (work && (!prior || prior.attempt !== attempt || now - prior.at >= REFRESH_RETRY_MS)) {
+        // One copy per poll; the same item that did not commit is retried after the refresh delay.
+        latestCopy.set(g.id, { attempt: attempt!, at: now })
+        await processWork(context, state)
+        assertCurrent()
+        // A moved or cancelled booking frees time only after a full republish.
+        if (work.kind !== 'create') forceRefresh.add(g.id)
+        return
+      }
       const published = Date.parse(state.grant.lastPublishedAt ?? '')
       const currentCopy = state.grant.phase === 'fresh' || state.grant.phase === 'conflict'
-      const due = !currentCopy || !Number.isFinite(published) || published > now || now - published >= RENEW_AFTER_MS
+      // Scheduler shares have no lease: a publication stays valid until a covered calendar changes.
+      const due = forceRefresh.has(g.id) || !currentCopy
+        || (!scheduler && (!Number.isFinite(published) || published > now || now - published >= RENEW_AFTER_MS))
       if (!due || refreshing.has(g.id) || refreshing.size >= MAX_SNAPSHOT_READS
         || now - (latestAttempt.get(g.id) ?? -Infinity) < REFRESH_RETRY_MS) return
       latestAttempt.set(g.id, now)
+      forceRefresh.delete(g.id)
       refreshing.add(g.id)
       void refreshSnapshot(context, state).catch(() => undefined).finally(() => refreshing.delete(g.id))
     } catch {
@@ -49,18 +82,31 @@ export function startPolling(context: PublisherContext, signal: AbortSignal, upd
     }
   }
 
+  function settled(current: Grant[]) {
+    return refreshing.size === 0 && inspecting.size === 0 && forceRefresh.size === 0
+      && current.every((g) => g.pendingCopies === 0 && (g.phase === 'fresh' || g.phase === 'conflict'))
+  }
+
   async function tick() {
-    if (stopped || signal.aborted || listing) return
+    if (stopped || signal.aborted || listing || (passive && Date.now() > awakeUntil)) return
     listing = true
     try {
       assertCurrent()
       if (!enabled) enabled = await control.capability()
-      grants = await control.list()
+      const listed = await control.list()
       assertCurrent()
+      grants = listed
       update({ availability: 'ready', grants })
       const current = new Set(grants.map((grant) => grant.id))
       for (const id of latestAttempt.keys()) if (!current.has(id)) latestAttempt.delete(id)
-      for (const grant of grants) if (grant.sourceToken && !inspecting.has(grant.id)) void inspect(grant)
+      const kept = passive ? grants.filter((grant) => grant.mode === 'scheduler') : grants
+      // An account without scheduling shares never needs a passive session again.
+      if (passive && kept.length === 0) return stop()
+      if (passive && settled(kept)) {
+        awakeUntil = 0
+        return
+      }
+      for (const grant of kept) if (grant.sourceToken && !inspecting.has(grant.id)) void inspect(grant)
     } catch (error) {
       if (signal.aborted || stopped) return
       if (error instanceof ControlError && error.status === 404) {
@@ -79,7 +125,19 @@ export function startPolling(context: PublisherContext, signal: AbortSignal, upd
     clearInterval(timer)
   }
 
+  function wake(calendarUids?: readonly string[]) {
+    if (stopped) return
+    for (const grant of grants ?? []) {
+      if (!calendarUids || grant.sources.some(({ uid }) => calendarUids.includes(uid))) {
+        latestAttempt.delete(grant.id)
+        latestCopy.delete(grant.id)
+      }
+    }
+    awakeUntil = Date.now() + PASSIVE_WAKE_MS
+    void tick()
+  }
+
   const timer = setInterval(() => { void tick() }, POLL_INTERVAL_MS)
   void tick()
-  return stop
+  return { stop, wake }
 }

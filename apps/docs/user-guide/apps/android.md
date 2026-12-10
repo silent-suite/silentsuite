@@ -22,7 +22,7 @@ APK downloads keep independent distribution paths available.
     <span class="android-channel-logo"><img src="/channel-icons/google-play.svg" alt="" aria-hidden="true"></span>
     <span class="android-channel-copy"><strong>Google Play</strong><small>Play-managed install and updates</small></span>
   </a>
-  <a class="android-channel-button" href="obtainium://add/https://github.com/silent-suite/silentsuite">
+  <a class="android-channel-button" href="obtainium://add/https://github.com/silentsuite-io/silentsuite">
     <span class="android-channel-logo"><img src="/channel-icons/obtainium.svg" alt="" aria-hidden="true"></span>
     <span class="android-channel-copy"><strong>Add to Obtainium</strong><small>Track signed GitHub releases</small></span>
   </a>
@@ -42,7 +42,7 @@ APK downloads keep independent distribution paths available.
 
 <div class="android-channel-secondary">
   <span>Prefer a signed APK?</span>
-  <a class="android-channel-secondary-link" href="https://github.com/silent-suite/silentsuite/releases/latest" target="_blank" rel="noopener noreferrer">
+  <a class="android-channel-secondary-link" href="https://github.com/silentsuite-io/silentsuite/releases/latest" target="_blank" rel="noopener noreferrer">
     <span class="android-channel-logo"><img src="/channel-icons/github.svg" alt="" aria-hidden="true"></span>
     <strong>Direct signed APK</strong>
   </a>
@@ -57,9 +57,9 @@ APK downloads keep independent distribution paths available.
 [Obtainium](https://github.com/ImranR98/Obtainium) is an open-source Android app that installs and auto-updates apps directly from GitHub releases -- no Google Play, no tracking, no account needed.
 
 1. Install Obtainium from [GitHub Releases](https://github.com/ImranR98/Obtainium/releases) or [F-Droid](https://f-droid.org/packages/dev.imranr.obtainium.fdroid/).
-2. Tap [Add SilentSuite to Obtainium](obtainium://add/https://github.com/silent-suite/silentsuite), or open Obtainium, tap **Add App**, and paste this URL:
+2. Tap [Add SilentSuite to Obtainium](obtainium://add/https://github.com/silentsuite-io/silentsuite), or open Obtainium, tap **Add App**, and paste this URL:
    ```
-   https://github.com/silent-suite/silentsuite
+   https://github.com/silentsuite-io/silentsuite
    ```
 3. Obtainium will detect the latest SilentSuite release and install the APK. It will notify you whenever a new release is published.
 
@@ -71,7 +71,7 @@ APK downloads keep independent distribution paths available.
 
 Grab the latest APK directly from GitHub Releases:
 
-- [github.com/silent-suite/silentsuite/releases/latest](https://github.com/silent-suite/silentsuite/releases/latest)
+- [github.com/silentsuite-io/silentsuite/releases/latest](https://github.com/silentsuite-io/silentsuite/releases/latest)
 
 Look for the asset named `silentsuite-android-vX.Y.Z-beta.apk` and install it. You'll need to allow installation from unknown sources the first time.
 
@@ -254,7 +254,7 @@ With the default settings, an edit you save on mobile data waits for Wi-Fi unles
 
 The SilentSuite Android app is open source. The source lives in the `android/` directory of the main monorepo:
 
-- [github.com/silent-suite/silentsuite/tree/main/android](https://github.com/silent-suite/silentsuite/tree/main/android)
+- [github.com/silentsuite-io/silentsuite/tree/main/android](https://github.com/silentsuite-io/silentsuite/tree/main/android)
 
 ## What to include in a beta test report
 

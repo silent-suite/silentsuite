@@ -26,6 +26,15 @@ const EMBEDDED_NOTICES = {
     sha256: 'acc7e41455a80765b5fd9c7ee1b8078a6d160bbbca455aeae854de65c947d59e',
     notice: 'jszip-pako.txt',
   },
+  // MapLibre's dist files bundle its runtime dependencies (see below).
+  'maplibre-gl/dist/maplibre-gl.mjs': {
+    sha256: '3e7652abcc851c11130c2cf8420466a6406fa21005b7dead60c3cbd822daf5f9',
+    notice: 'maplibre-murmurhash-js.txt',
+  },
+  'maplibre-gl/dist/maplibre-gl-worker.mjs': {
+    sha256: '03106a5a6e0cff7d459d36f6ca0c3fdea15cfcacec85b5ad19370a49512de598',
+    notice: 'maplibre-murmurhash-js.txt',
+  },
 }
 
 function readAttribution(root, bundledIn = null) {
@@ -119,6 +128,18 @@ export function thirdPartyNotices(webRoot, files) {
     const immediate = createRequire(lie).resolve('immediate/package.json')
     for (const dependency of [lie, immediate, fromZip.resolve('setimmediate/package.json')]) {
       packageRoots.set(path.dirname(dependency), 'JSZip')
+    }
+  }
+
+  // MapLibre's runtime dependencies carry their own licence files, except murmurhash-js, whose notice is in
+  // notices/maplibre-murmurhash-js.txt. Type-only packages add no code.
+  const maplibre = embeddedNotices.get('maplibre-murmurhash-js.txt')
+  if (maplibre) {
+    const { dependencies } = JSON.parse(readFileSync(path.join(maplibre, 'package.json'), 'utf8'))
+    for (const name of Object.keys(dependencies).sort(byName)) {
+      if (name.startsWith('@types/') || name === 'murmurhash-js') continue
+      const root = realpathSync(path.join(path.dirname(maplibre), name))
+      if (!packageRoots.has(root)) packageRoots.set(root, 'MapLibre GL JS')
     }
   }
 

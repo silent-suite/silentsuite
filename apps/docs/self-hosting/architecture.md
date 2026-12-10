@@ -42,7 +42,7 @@ cannot change what your instance runs.
 - Both services run on an internal Docker bridge network (`silentsuite`).
 - PostgreSQL is not exposed to the host -- only the server container can reach it.
 - The SilentSuite server binds to `127.0.0.1:3735` -- not directly accessible from the network.
-- You bring your own reverse proxy (Caddy, nginx, Traefik, Cloudflare Tunnel) for TLS termination, security headers and certificates. Examples for each proxy, with the recommended security headers, are in [SELF-HOSTING.md](https://github.com/silent-suite/silentsuite/blob/main/self-host/SELF-HOSTING.md#reverse-proxy-examples).
+- You bring your own reverse proxy (Caddy, nginx, Traefik, Cloudflare Tunnel) for TLS termination, security headers and certificates. Examples for each proxy, with the recommended security headers, are in [SELF-HOSTING.md](https://github.com/silentsuite-io/silentsuite/blob/main/self-host/SELF-HOSTING.md#reverse-proxy-examples).
 - All sync data is end-to-end encrypted. The server stores only ciphertext.
 
 ## Why No Web App Container?

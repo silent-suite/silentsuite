@@ -33,7 +33,7 @@ vi.mock('@/app/stores/use-auth-store', async () => {
       return fixture.subscription.promise
     },
     retryBillingConnection: async () => {},
-    isDegraded: () => false, isReadOnly: () => false,
+    isDegraded: () => false, isReadOnly: () => false, canWrite: () => true,
   }))
   fixture.setAuth = useAuthStore.setState
   return { useAuthStore, watchSignedOutElsewhere: () => () => {} }

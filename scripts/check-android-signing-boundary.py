@@ -553,8 +553,8 @@ EXPECTED_KEYSTORE_HELPER_SHA256 = "b9b0c8046a85209754c5e206b9cc1778036d2366d0709
 EXPECTED_READINESS_HELPER_SHA256 = "066b64d487cc9fd23d2c947c801cb663c6b40f4fb42b22dffc8d0cc49c87e763"
 EXPECTED_BRIDGE_STAGING_HELPER_SHA256 = "b9dd8980fa763c485caa5ac999b2ba9f9d187a9545e02e3cc580425fc223e0b6"
 EXPECTED_UMBREL_INPUT_SHA256 = {
-    "scripts/umbrel_release_contract.py": "b0e214f08f2a91d369dbcdd4fae8eff6aeef149eef3df012af35db9997535181",
-    "contracts/umbrel-images.schema.json": "c29c8405fde8491cdcda799649e5f9b106dfcb2af4280da62e446e650a5be627",
+    "scripts/umbrel_release_contract.py": "a9ff5d4f7c6a4af9ef16ba1f8f8de0569795c5539ffb147fc9c514435fd0712f",
+    "contracts/umbrel-images.schema.json": "94f8e87f3c94cbbc57d92cfd034a08cc7a2d9f07156a95711ebb9fb22d9215ef",
     "scripts/umbrella_release_contract.py": "7d16d249ccaeed8cff512110ae7c15ec8ec03810872a588ed6f8aac5f5a1759f",
 }
 # The Conscrypt producer exists twice: unprivileged CI builds it from the

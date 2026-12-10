@@ -7,20 +7,32 @@ const opaque = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const href = z.string().regex(/^[A-Za-z0-9._~-]{1,124}\.ics$/)
 const timestamp = z.iso.datetime({ offset: true })
 const mode = z.enum(['full', 'scheduler'])
+export const MAX_SCHEDULER_SOURCES = 8
+const source = z.object({ uid: opaque, token: opaque.nullable() })
 const grant = z.object({
   id: opaque, sourceUid: opaque, sourceToken: opaque.nullable(), mode,
   generation: z.number().int().nonnegative(), label: z.string().min(1).max(100), zone: z.string().min(1).max(100),
   phase: z.enum(['unpublished', 'fresh', 'stale', 'conflict']),
   lastPublishedAt: timestamp.nullable(), coverageStart: timestamp.nullable(), coverageEnd: timestamp.nullable(),
-})
+  sources: z.array(source).min(1).max(MAX_SCHEDULER_SOURCES).optional(),
+  pendingCopies: z.number().int().nonnegative().optional(),
+}).refine((g) => !g.sources || (g.sources[0]!.uid === g.sourceUid && new Set(g.sources.map((s) => s.uid)).size === g.sources.length
+  && (g.mode === 'scheduler' || g.sources.length === 1) && (g.sources.length > 1 || g.sources[0]!.token === g.sourceToken)))
+  // A server without multi-calendar support reports only the destination.
+  .transform((g) => ({ ...g, sources: g.sources ?? [{ uid: g.sourceUid, token: g.sourceToken }], pendingCopies: g.pendingCopies ?? 0 }))
 const binding = z.object({ href, nativeUid: opaque, nativeEtag: opaque })
 const interval = z.object({ id: opaque, start: timestamp, end: timestamp })
 const intent = z.object({
   id: opaque, kind: z.enum(['create', 'replace', 'delete']), href,
   ics: z.string().max(128 * 1024).nullable(), nativeUid: opaque.nullable(), nativeEtag: opaque.nullable(),
-  expiresAt: timestamp,
+  // Full-access intents expire; scheduler copy work is durable and carries the booking version instead.
+  expiresAt: timestamp.optional(), version: z.number().int().positive().optional(),
 })
-const grantState = z.object({ grant, full: z.array(binding).max(2000), busy: z.array(interval).max(2000), work: z.array(intent).max(8) })
+export const MAX_BUSY_INTERVALS = 5000
+const grantState = z.object({ grant, full: z.array(binding).max(2000), busy: z.array(interval).max(MAX_BUSY_INTERVALS), work: z.array(intent).max(8) })
+  .refine((s) => s.work.every((w) => s.grant.mode === 'scheduler'
+    ? w.expiresAt === undefined && w.version !== undefined
+    : w.expiresAt !== undefined && w.version === undefined))
 const createResult = z.object({ grant, username: opaque, password: z.string().min(1).max(512), davUrl: z.url() })
 
 export type Grant = z.infer<typeof grant>
@@ -28,7 +40,9 @@ export type GrantState = z.infer<typeof grantState>
 export type Intent = z.infer<typeof intent>
 export type FullBinding = z.infer<typeof binding>
 export type BusyInterval = z.infer<typeof interval>
-export type CreateGrant = Pick<Grant, 'sourceUid' | 'mode' | 'label' | 'zone'>
+export type GrantSource = Grant['sources'][number]
+/** `busySourceUids` adds busy-only calendars to a scheduler share; the destination is `sourceUid`. */
+export type CreateGrant = Pick<Grant, 'sourceUid' | 'mode' | 'label' | 'zone'> & { busySourceUids?: string[] }
 export type GrantCredentials = z.infer<typeof createResult>
 export type Rejection = 'conflict' | 'unsupported' | 'unavailable'
 
@@ -152,10 +166,16 @@ export function createOwnerControl(scope: ControlScope, send: typeof fetch = (..
       return state
     },
     async create(input: CreateGrant): Promise<GrantCredentials> {
-      const data = await request('/grants', 'POST', createResult, input)
+      const extra = input.busySourceUids ?? []
+      if (extra.length && (input.mode !== 'scheduler' || extra.length >= MAX_SCHEDULER_SOURCES
+        || new Set([input.sourceUid, ...extra]).size !== extra.length + 1)) throw new ControlError(0)
+      const body = extra.length ? { ...input, busySourceUids: [...extra].sort() } : { sourceUid: input.sourceUid, mode: input.mode, zone: input.zone, label: input.label }
+      const data = await request('/grants', 'POST', createResult, body)
       const url = new URL(data.davUrl)
+      const covered = data.grant.sources.map((s) => s.uid)
       if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash
-        || data.grant.sourceUid !== input.sourceUid || data.grant.mode !== input.mode || data.grant.zone !== input.zone) throw new ControlError(0)
+        || data.grant.sourceUid !== input.sourceUid || data.grant.mode !== input.mode || data.grant.zone !== input.zone
+        || covered.length !== extra.length + 1 || !extra.every((uid) => covered.includes(uid))) throw new ControlError(0)
       return data
     },
     async revoke(id: string) {

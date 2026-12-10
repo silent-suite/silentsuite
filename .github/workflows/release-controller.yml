@@ -12,7 +12,7 @@ name: Release Controller
 # Trigger it with an authenticated dispatch naming the immutable tag and the
 # exact commit it must resolve to:
 #
-#   gh api repos/silent-suite/silentsuite/dispatches -f event_type=silentsuite_release \
+#   gh api repos/silentsuite-io/silentsuite/dispatches -f event_type=silentsuite_release \
 #     -F 'client_payload[release_tag]=v0.5.4-beta' \
 #     -F 'client_payload[source_sha]=<40-hex>'
 #

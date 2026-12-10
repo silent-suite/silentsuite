@@ -44,7 +44,10 @@
       ],
       "properties": {
         "imageRepository": {
-          "const": "ghcr.io/silent-suite/silentsuite-web-selfhost"
+          "enum": [
+            "ghcr.io/silent-suite/silentsuite-web-selfhost",
+            "ghcr.io/silentsuite-io/silentsuite-web-selfhost"
+          ]
         },
         "expectedRevision": {
           "type": "string",
@@ -76,7 +79,10 @@
       ],
       "properties": {
         "imageRepository": {
-          "const": "ghcr.io/silent-suite/silentsuite-server"
+          "enum": [
+            "ghcr.io/silent-suite/silentsuite-server",
+            "ghcr.io/silentsuite-io/silentsuite-server"
+          ]
         },
         "expectedRevision": {
           "type": "string",

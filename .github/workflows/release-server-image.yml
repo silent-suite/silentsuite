@@ -32,8 +32,8 @@ on:
 permissions: {}
 
 env:
-  IMAGE_NAME: ghcr.io/silent-suite/silentsuite-server
-  WEB_IMAGE_NAME: ghcr.io/silent-suite/silentsuite-web-selfhost
+  IMAGE_NAME: ghcr.io/silentsuite-io/silentsuite-server
+  WEB_IMAGE_NAME: ghcr.io/silentsuite-io/silentsuite-web-selfhost
 
 jobs:
   build:
