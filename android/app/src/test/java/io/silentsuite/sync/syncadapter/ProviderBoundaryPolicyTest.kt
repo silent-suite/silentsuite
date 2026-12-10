@@ -341,4 +341,28 @@ class ProviderBoundaryPolicyTest {
 
     private fun target(store: SyncStatusStore, main: Account, attemptId: String, child: Account) =
         requireNotNull(contactsChildTarget(store.identity(main), attemptId, store.childIdentity(child)))
+
+    @Test fun `contacts parent keeps explainable causes and collapses the rest`() {
+        SyncStatusStore.FailureCategory.values().forEach { category ->
+            val expected = when (category) {
+                SyncStatusStore.FailureCategory.PERMISSION,
+                SyncStatusStore.FailureCategory.NETWORK,
+                SyncStatusStore.FailureCategory.AUTHENTICATION,
+                SyncStatusStore.FailureCategory.STORAGE -> category
+                else -> SyncStatusStore.FailureCategory.PARENT_REFRESH
+            }
+            assertEquals(category.name, expected, contactsParentFailureCategory(category, parentIncomplete = false))
+        }
+    }
+
+    @Test fun `incomplete contacts parent retries without reading as a connection failure`() {
+        val before = SyncCompletionSnapshot(0, 0, 0, 0, false, false)
+        // The incomplete parent asks for its retry through the I/O count.
+        assertEquals(CompletedOutcome.NETWORK_FAILURE,
+            classifyCompletedOutcome(before, before.copy(io = 1), forceFailure = true))
+        SyncStatusStore.FailureCategory.values().forEach { category ->
+            assertEquals(category.name, SyncStatusStore.FailureCategory.PARENT_REFRESH,
+                contactsParentFailureCategory(category, parentIncomplete = true))
+        }
+    }
 }
