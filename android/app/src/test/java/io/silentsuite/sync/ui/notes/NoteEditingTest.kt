@@ -80,7 +80,8 @@ class NoteEditingTest {
             assertNotNull("$result: the next autosave tries again", editor.beginSave())
             assertEquals(NoteEditorCore.Mode.EDITING, editor.mode)
         }
-        for (result in listOf(SaveResult.HeldChanged, SaveResult.Cleared, SaveResult.Deleted, SaveResult.MovedAway)) {
+        for (result in listOf(SaveResult.HeldChanged, SaveResult.Cleared, SaveResult.Deleted, SaveResult.MovedAway,
+            SaveResult.Discarded)) {
             val editor = NoteEditorCore { 0 }
             editor.opened("T", "B")
             editor.edited(Field.BODY, 1, "", "x", "Bx")
@@ -169,6 +170,7 @@ class NoteEditingTest {
         assertEquals(SaveResult.RemovalPending, one(SaveOutcome.RemovalPending))
         assertEquals(SaveResult.Deleted, one(SaveOutcome.Deleted))
         assertEquals("a move is told apart from a delete", SaveResult.MovedAway, one(SaveOutcome.MovedAway))
+        assertEquals("so is a discard of the note's unsynced text", SaveResult.Discarded, one(SaveOutcome.Discarded))
         assertEquals(SaveResult.Cleared, SaveRun.run { throw PendingNotesStore.Cleared() })
     }
 
@@ -360,7 +362,8 @@ class NoteEditingTest {
     }
 
     @Test fun `after a save that stops the editor, leaving asks without Try again`() {
-        for (stop in listOf(SaveResult.HeldChanged, SaveResult.Cleared, SaveResult.Deleted, SaveResult.MovedAway)) {
+        for (stop in listOf(SaveResult.HeldChanged, SaveResult.Cleared, SaveResult.Deleted, SaveResult.MovedAway,
+            SaveResult.Discarded)) {
             core.opened("Plan", "First")
             type(Field.BODY, " typed")
             saveWith(stop)

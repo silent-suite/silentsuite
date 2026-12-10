@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect } from 'react'
 import Link from 'next/link'
 import { useLocale, useTranslations } from 'next-intl'
 import { X } from 'lucide-react'
@@ -9,6 +10,7 @@ import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { DISPLAY_VERSION } from '@/app/lib/constants'
+import { markSessionPopupShown } from '@/app/lib/session-popup'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import { showWarningToast } from '@/app/stores/use-toast-store'
@@ -38,6 +40,8 @@ export function ReleaseNotesDialog() {
 function ReleaseNotesContent({ epoch }: { epoch: number }) {
   const t = useTranslations('ReleaseNotes')
   const notes = releaseNotes[resolveLocale(useLocale())]
+  // Take this page load's popup slot, so the feedback card does not follow these notes.
+  useEffect(() => { markSessionPopupShown() }, [])
 
   function dismiss() {
     if (!isCurrentAccountEpoch(epoch) || hasSeenRelease(usePreferencesStore.getState().lastSeenReleaseNotes)) return

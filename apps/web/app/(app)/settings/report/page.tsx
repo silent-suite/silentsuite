@@ -24,8 +24,10 @@ import {
   codePoints,
   formatDiagnostics,
   formatReportText,
+  reportLinkCode,
   reportMailtoHref,
   type ReportKind,
+  type ReportLinkCode,
   type WebDiagnostics,
 } from '@/app/lib/problem-report'
 
@@ -50,7 +52,7 @@ function loadSettled(): boolean {
 }
 
 /** Reads the current store values once; the result is frozen for the preview and the send. */
-function collectDiagnostics(): WebDiagnostics {
+function collectDiagnostics(linkCode: ReportLinkCode | undefined): WebDiagnostics {
   const sync = useSyncStore.getState()
   return buildWebDiagnostics({
     appVersion: DISPLAY_VERSION,
@@ -66,6 +68,7 @@ function collectDiagnostics(): WebDiagnostics {
     syncRunning: !!useEtebaseStore.getState().syncEngine,
     restoreSnapshot: readRestoreDiagnostics(),
     nowMs: Date.now(),
+    linkCode,
   })
 }
 
@@ -101,9 +104,11 @@ export default function ReportProblemPage() {
   // True while the shown snapshot was taken before loading settled: it then follows the stores until
   // loading settles, and stays frozen from then on.
   const [snapshotLoading, setSnapshotLoading] = useState(false)
+  // The code an error screen's or failed action's link named; read once from the URL.
+  const linkCode = useRef<ReportLinkCode | undefined>(undefined)
   const takeSnapshot = () => {
     setSnapshotLoading(!loadSettled())
-    return collectDiagnostics()
+    return collectDiagnostics(linkCode.current)
   }
   const restoreBlocked = useEtebaseStore(s => s.restoreBlocked)
   const domainLoadState = useEtebaseStore(s => s.domainLoadState)
@@ -113,8 +118,11 @@ export default function ReportProblemPage() {
   // Built from local state only (no network). Frozen when the preview is shown; Send uses it unchanged.
   // Collected after mount because the stores and storage exist only in the browser.
   useEffect(() => {
+    linkCode.current = reportLinkCode(new URLSearchParams(window.location.search).get('code'))
     setDiagnostics(takeSnapshot())
-    const reason = new URLSearchParams(window.location.search).get('reason')
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('kind') === 'feature') chooseKind('feature')
+    const reason = params.get('reason')
     if (reason === 'sync' || reason === 'domain') {
       guided.current = true
       failureSelection.current ??= takeReportSelection(reason)

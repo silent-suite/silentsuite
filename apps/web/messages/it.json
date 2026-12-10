@@ -279,7 +279,7 @@
       }
   },
   "SettingsReport": {
-    "sendReport": "Segnala questo errore",
+    "sendReport": "Segnala questo problema",
     "unsupportedActivity": "Il servizio ha rifiutato il formato della segnalazione. Per inviarla senza i dettagli di sincronizzazione, deseleziona il registro attività e premi Invia. Puoi anche copiare o inviare via email la segnalazione completa.",
     "summarySync": "La sincronizzazione continua a non riuscire",
     "summaryDomain": "{domain, select, calendar {Impossibile caricare il mio calendario} contacts {Impossibile caricare i miei contatti} tasks {Impossibile caricare le mie attività} notes {Impossibile caricare le mie note} other {Impossibile caricare alcuni dei miei dati}}",
@@ -1110,5 +1110,13 @@
     "contactsHere": "{count, plural, one {# contatto} other {# contatti}} qui",
     "listLabel": "Contatti sulla mappa ({count})",
     "attribution": "Dati della mappa: Natural Earth (pubblico dominio)."
+  },
+  "FeedbackPrompt": {
+    "title": "Come ti trovi con SilentSuite?",
+    "body": "Se qualcosa non funziona o ti manca una funzione, dimmelo. Leggo ogni segnalazione.",
+    "reportProblem": "Segnala un problema",
+    "suggestFeature": "Suggerisci una funzione",
+    "notNow": "Non ora",
+    "dontAskAgain": "Non chiedermelo più"
   }
 }
