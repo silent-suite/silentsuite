@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import * as Etebase from 'etebase';
 import ICAL from 'ical.js';
@@ -9,7 +8,7 @@ import buildCalendarService from 'fixture:adapter';
 import { symmetricEncrypt } from 'fixture:crypto';
 import { createOwnerControl } from 'fixture:control';
 import { parseBookingInterval, projectBusy } from 'fixture:projection';
-import { processWork, refreshSnapshot } from 'fixture:publisher';
+import { reconcileCopies, refreshSnapshot } from 'fixture:publisher';
 
 const day = 86_400_000;
 const hour = 3_600_000;
@@ -41,7 +40,7 @@ function eventComponent(ics) {
   return events[0];
 }
 
-function privateEvent(time, label) {
+function privateEvent(time, label, startHour = 9) {
   const uid = `${privateMarker}-${label}@fixture.invalid`;
   return serializeCalendarEvent({
     id: uid,
@@ -49,8 +48,8 @@ function privateEvent(time, label) {
     title: `${privateMarker}-title-${label}`,
     description: `${privateMarker}-notes`,
     location: `${privateMarker}-location`,
-    startDate: new Date(time(9)),
-    endDate: new Date(time(10)),
+    startDate: new Date(time(startHour)),
+    endDate: new Date(time(startHour + 1)),
     allDay: false,
     recurrenceRule: null,
     exceptions: [],
@@ -100,17 +99,28 @@ function covers(interval, start, end) {
   return Date.parse(interval.start) <= Date.parse(start) && Date.parse(interval.end) >= Date.parse(end);
 }
 
+/** Adapter Busy intervals as sorted [start, end] millisecond pairs. */
+function spans(intervals) {
+  return intervals.map(({ start, end }) => [Date.parse(start), Date.parse(end)])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+}
+
 export async function run(origin, key) {
   const midnight = Math.floor(Date.now() / day) * day + 2 * day;
   const time = (hours) => new Date(midnight + hours * hour).toISOString();
   const accountName = `dav-interop-${randomUUID()}@fixture.invalid`;
   const password = randomUUID();
+  // Source holds an event at 09:00, Other at 15:00. Bookings only ever go to Source.
+  const sourceEvent = privateEvent(time, 'source');
+  const otherEvent = privateEvent(time, 'other', 15);
+  const at = (...pairs) => pairs.map(([start, end]) => [Date.parse(time(start)), Date.parse(time(end))]);
+  const sameSpans = (intervals, expected) => JSON.stringify(spans(intervals)) === JSON.stringify(expected);
   await Etebase.ready;
 
   const { owner, selected, other, reader } = await caseRun('native signup and two independent SDK sessions', async () => {
     const owner = await Etebase.Account.signup({ username: accountName, email: accountName }, password, origin);
-    const selected = await createCalendar(owner, 'Source', privateEvent(time, 'source'));
-    const other = await createCalendar(owner, 'Other calendar', privateEvent(time, 'other'));
+    const selected = await createCalendar(owner, 'Source', sourceEvent);
+    const other = await createCalendar(owner, 'Other calendar', otherEvent);
     const reader = await Etebase.Account.login(accountName, password, origin);
     check(owner.authToken && reader.authToken, 'Both SDK sessions need an auth token');
     check(reader.authToken !== owner.authToken, 'Read-back uses its own authenticated SDK session');
@@ -119,19 +129,28 @@ export async function run(origin, key) {
 
   // The isolated account has one publisher, no reactive account switch and no
   // local UI edits in flight. The production functions still do their state/CAS checks.
+  // `attach` stands for an owner app starting with a signed-in session.
   const assertCurrent = () => {};
-  const control = createOwnerControl({ account: owner, signal: AbortSignal.timeout(90_000), assertCurrent });
-  const context = {
-    account: owner, control, assertCurrent,
-    assertSourceIdle: async () => {},
-    projection: { projectBusy, parseBookingInterval },
+  let control;
+  let context;
+  const attach = (account) => {
+    control = createOwnerControl({ account, signal: AbortSignal.timeout(90_000), assertCurrent });
+    context = {
+      account, control, assertCurrent,
+      assertSourcesIdle: async () => {},
+      projection: { projectBusy, parseBookingInterval },
+    };
   };
+  attach(owner);
   const makeGrant = (label) => control.create({
     sourceUid: selected.uid, mode: 'scheduler', label, zone: 'UTC',
   });
   const publish = async ({ grant }) => {
     await refreshSnapshot(context, await control.state(grant.id));
     check((await control.state(grant.id)).grant.phase === 'fresh', 'Expected a fresh source publication');
+  };
+  const copyAll = async ({ grant }) => {
+    check(await reconcileCopies(context, grant.id) === 0, 'Copy reconcile left bookings uncopied');
   };
   const connect = ({ username, password, davUrl }) => {
     const url = new URL(davUrl);
@@ -152,6 +171,18 @@ export async function run(origin, key) {
       check(new URL(externalId).origin === origin, 'Discovered calendar origin changed');
     }
     return { busy, bookings };
+  };
+  const maskedBusy = async (service, share, calendar) => {
+    const objects = await service.fetchObjectsWithOptionalExpand({
+      selectedCalendars: [calendar], startISOString: time(0), dateTo: time(24),
+      headers: getBasicAuthHeaders({ username: share.username, password: share.password }),
+    });
+    check(objects.length > 0, 'Expected DAV Busy objects');
+    for (const { data } of objects) {
+      check(typeof data === 'string' && !data.includes(privateMarker) && !data.includes(selected.itemUid) &&
+        !data.includes(other.itemUid), 'Expected masked Busy content');
+    }
+    return objects;
   };
 
   await caseRun('full share serves the native web event and preserves its source', async () => {
@@ -174,10 +205,9 @@ export async function run(origin, key) {
       });
       check(reply.status === 200, 'Full DAV resource did not load');
       const served = eventComponent(await reply.text());
-      const original = privateEvent(time, 'source');
       const native = (await readCalendar(reader, selected.uid)).rows;
-      check(native.length === 1 && native[0].ics === original, 'Full publication changed the native bytes');
-      const source = eventComponent(original);
+      check(native.length === 1 && native[0].ics === sourceEvent, 'Full publication changed the native bytes');
+      const source = eventComponent(sourceEvent);
       for (const property of ['uid', 'summary', 'description', 'location', 'organizer', 'x-test-canary']) {
         const expected = source.getFirstPropertyValue(property);
         check(expected && served.getFirstPropertyValue(property) === expected, 'Full DAV event lost a native field');
@@ -202,18 +232,12 @@ export async function run(origin, key) {
   });
 
   const dayQuery = { dateFrom: time(0), dateTo: time(24), selectedCalendars: [busy] };
+  const secondQuery = { ...dayQuery, selectedCalendars: [otherBusy] };
   await caseRun('adapter Busy interval and masked object content', async () => {
     const intervals = await adapter.getAvailability(dayQuery);
     check(intervals.length === 1 && intervals[0].start === time(9) && intervals[0].end === time(10),
       'Expected exactly the seeded Busy interval');
-    const objects = await adapter.fetchObjectsWithOptionalExpand({
-      selectedCalendars: [busy], startISOString: time(0), dateTo: time(24),
-      headers: getBasicAuthHeaders({ username: grant.username, password: grant.password }),
-    });
-    check(objects.length === 1, 'Expected one DAV Busy object');
-    const ics = objects[0].data;
-    check(typeof ics === 'string' && !ics.includes(privateMarker) && !ics.includes(selected.itemUid),
-      'Expected masked Busy content');
+    check((await maskedBusy(adapter, grant, busy)).length === 1, 'Expected one DAV Busy object');
   });
 
   const event = (uid, start, destination) => ({
@@ -231,33 +255,35 @@ export async function run(origin, key) {
   const uid = bookingUid();
   const grantId = grant.grant.id;
 
-  async function waitForWork(operation, kind) {
-    const deadline = Date.now() + 5_000;
-    do {
-      check(!operation.settled, 'DAV returned before the publisher processed the write');
-      const state = await control.state(grantId);
-      if (state.work.length) {
-        check(state.work.length === 1 && state.work[0].kind === kind, 'Unexpected pending intent');
-        check(!operation.settled, 'DAV acknowledged a pending native write');
-        return state;
-      }
-      await delay(50);
-    } while (Date.now() < deadline);
-    throw new FixtureError('No owner intent appeared');
+  async function pendingCopy(share, kind) {
+    const state = await control.state(share.grant.id);
+    check(state.grant.phase === 'fresh', 'A server-held booking made the share stale');
+    check(state.grant.pendingCopies === 1 && state.work.length === 1 && state.work[0].kind === kind,
+      'Expected exactly one pending copy');
+    return state.work[0];
+  }
+
+  async function copied(...shares) {
+    for (const share of shares) {
+      const { grant: current, work } = await control.state(share.grant.id);
+      // Copy commits carry every covering share's publication forward.
+      check(current.phase === 'fresh' && current.pendingCopies === 0 && work.length === 0,
+        'Copy left a share stale or with pending copies');
+    }
   }
 
   async function readBack(expected = []) {
     const native = await readCalendar(reader, selected.uid);
     const original = native.rows.find((row) => row.uid === selected.itemUid);
-    check(original?.ics === privateEvent(time, 'source'), 'Original source event changed');
+    check(original?.ics === sourceEvent, 'Original source event changed');
     const otherRows = (await readCalendar(reader, other.uid)).rows;
     check(otherRows.length === 1 && otherRows[0].uid === other.itemUid &&
-      otherRows[0].ics === privateEvent(time, 'other'), 'Other calendar changed');
+      otherRows[0].ics === otherEvent, 'Other calendar changed');
     const bookings = native.rows.filter((row) => row.uid !== selected.itemUid);
     check(bookings.length === expected.length, 'Unexpected number of live source bookings');
     for (const { uid, ics } of expected) {
-      const match = bookings.find((row) => eventComponent(row.ics).getFirstPropertyValue('uid') === uid);
-      check(match?.ics === ics, 'Independent SDK must read the exact submitted booking');
+      const matches = bookings.filter((row) => eventComponent(row.ics).getFirstPropertyValue('uid') === uid);
+      check(matches.length === 1 && matches[0].ics === ics, 'Independent SDK must read the exact submitted booking once');
     }
     return { ...native, bookings };
   }
@@ -272,48 +298,44 @@ export async function run(origin, key) {
       Date.parse(interval.end) === Date.parse(time(start + 0.5)), 'Unexpected booking time');
   }
 
-  async function commit(state) {
-    const processed = await processWork(context, state);
-    check(processed === true, 'Production publisher did not process pending work');
-  }
-
-  const created = await caseRun('pending create then exact native read-back', async () => {
-    const operation = outcome(adapter.createEvent(event(uid, 11, bookings), credentialId));
-    const state = await waitForWork(operation, 'create');
-    await readBack();
-    check(!operation.settled, 'Create resolved before native commit');
-    const { ics } = state.work[0];
-    assertBooking(ics, uid, 11);
-    await commit(state);
-    const result = await operation.result;
+  const created = await caseRun('booking is accepted at once, busy on every covering share, then copied', async () => {
+    const result = await outcome(adapter.createEvent(event(uid, 11, bookings), credentialId)).result;
     check(result.ok && result.value.uid === uid, 'Cal.diy create failed');
+    await readBack();
+    const { ics } = await pendingCopy(grant, 'create');
+    assertBooking(ics, uid, 11);
+    check((await adapter.getAvailability(dayQuery)).some((interval) => covers(interval, time(11), time(11.5))),
+      'Server-held booking absent from Busy');
+    check((await otherAdapter.getAvailability(secondQuery)).some((interval) => covers(interval, time(11), time(11.5))),
+      'The second scheduler should see the server-held booking in Busy');
+    await copyAll(grant);
     const native = await readBack([{ uid, ics }]);
-    await publish(grant);
-    const intervals = await adapter.getAvailability(dayQuery);
-    check(intervals.some((interval) => covers(interval, time(11), time(11.5))), 'Booking absent from Busy');
+    await copied(grant, second);
+    check((await adapter.getAvailability(dayQuery)).some((interval) => covers(interval, time(11), time(11.5))),
+      'Copied booking absent from Busy');
     return { ics, nativeUid: native.bookings[0].uid };
   });
 
-  const updated = await caseRun('conditional reschedule updates the same native item', async () => {
-    const operation = outcome(adapter.updateEvent(uid, event(uid, 12, bookings)));
-    const state = await waitForWork(operation, 'replace');
+  const updated = await caseRun('conditional reschedule moves Busy at once and updates the same native item', async () => {
+    check((await outcome(adapter.updateEvent(uid, event(uid, 12, bookings))).result).ok, 'Cal.diy reschedule failed');
     await readBack([{ uid, ics: created.ics }]);
-    const { ics, nativeUid } = state.work[0];
-    check(nativeUid === created.nativeUid, 'Replace targeted another native item');
-    assertBooking(ics, uid, 12);
-    await commit(state);
-    check((await operation.result).ok, 'Cal.diy reschedule did not resolve');
-    const native = await readBack([{ uid, ics }]);
+    const work = await pendingCopy(grant, 'replace');
+    check(work.nativeUid === created.nativeUid, 'Replace targeted another native item');
+    assertBooking(work.ics, uid, 12);
+    const moved = await adapter.getAvailability(dayQuery);
+    check(moved.some((interval) => covers(interval, time(12), time(12.5))) &&
+      !moved.some((interval) => covers(interval, time(11), time(11.5))), 'Busy did not move with reschedule');
+    await copyAll(grant);
+    const native = await readBack([{ uid, ics: work.ics }]);
     check(native.bookings[0].uid === created.nativeUid, 'Reschedule duplicated the native item');
+    await copied(grant, second);
     await publish(grant);
-    await publish(second);
     const intervals = await adapter.getAvailability(dayQuery);
     check(intervals.some((interval) => covers(interval, time(12), time(12.5))) &&
-      !intervals.some((interval) => covers(interval, time(11), time(11.5))), 'Busy did not move with reschedule');
+      !intervals.some((interval) => covers(interval, time(11), time(11.5))), 'Republication did not keep the move');
     const otherIntervals = await otherAdapter.getAvailability({ ...dayQuery, selectedCalendars: [otherBookings] });
     check(otherIntervals.length === 0, 'Another scheduler saw the first scheduler’s booking');
-    const secondBusy = await otherAdapter.getAvailability({ ...dayQuery, selectedCalendars: [otherBusy] });
-    check(secondBusy.some((interval) => covers(interval, time(12), time(12.5))),
+    check((await otherAdapter.getAvailability(secondQuery)).some((interval) => covers(interval, time(12), time(12.5))),
       'The second scheduler should see the occupied time in Busy');
     const foreignObject = new URL(`${uid}.ics`, bookings.externalId);
     const denied = await fetch(foreignObject, {
@@ -322,20 +344,20 @@ export async function run(origin, key) {
       headers: getBasicAuthHeaders({ username: second.username, password: second.password }),
     });
     check(denied.status === 404, 'Another scheduler could read the first scheduler’s object');
-    return ics;
+    return work.ics;
   });
 
   await caseRun('conditional cancellation removes the native booking', async () => {
-    const operation = outcome(adapter.deleteEvent(uid));
-    const state = await waitForWork(operation, 'delete');
+    check((await outcome(adapter.deleteEvent(uid)).result).ok, 'Cal.diy cancel failed');
     await readBack([{ uid, ics: updated }]);
-    check(state.work[0].nativeUid === created.nativeUid, 'Cancellation targeted another item');
-    await commit(state);
-    check((await operation.result).ok, 'Cal.diy cancel did not resolve');
+    const work = await pendingCopy(grant, 'delete');
+    check(work.nativeUid === created.nativeUid, 'Cancellation targeted another item');
+    await copyAll(grant);
     await readBack();
     const native = await readCalendar(reader, selected.uid);
     const tombstone = await native.items.fetch(created.nativeUid);
     check(tombstone.isDeleted, 'Independent SDK did not see the booking tombstone');
+    await copied(grant, second);
     await publish(grant);
     const intervals = await adapter.getAvailability(dayQuery);
     check(intervals.length === 1 && covers(intervals[0], time(9), time(10)), 'Cancelled booking still blocks time');
@@ -347,21 +369,117 @@ export async function run(origin, key) {
     const absent = bookingUid();
     const foreign = await outcome(adapter.createEvent(event(absent, 13, otherBookings), credentialId)).result;
     check(foreign.ok && foreign.value.uid === absent, 'Expected adapter success for the absent destination');
-    check((await control.state(grantId)).work.length === 0, 'Wrong destination staged a write');
+    for (const share of [grant, second]) {
+      check((await control.state(share.grant.id)).work.length === 0, 'Wrong destination staged a write');
+    }
     await readBack();
   });
 
-  await caseRun('missing destination and disconnected publisher never commit a pending booking', async () => {
-    const operation = outcome(adapter.createEvent(event(bookingUid(), 14), credentialId));
-    await waitForWork(operation, 'create');
+  await caseRun('missing destination: Busy refuses, Bookings holds it and the recipient withdraws it', async () => {
+    const withdrawn = bookingUid();
+    const result = await outcome(adapter.createEvent(event(withdrawn, 14), credentialId)).result;
+    check(!result.ok, 'Cal.diy reported success although Busy refused the write');
+    const work = await pendingCopy(grant, 'create');
+    assertBooking(work.ics, withdrawn, 14);
+    check((await outcome(adapter.deleteEvent(withdrawn)).result).ok, 'Cal.diy could not withdraw the booking');
+    const { grant: current, work: left } = await control.state(grantId);
+    check(current.pendingCopies === 0 && left.length === 0, 'A withdrawn booking that was never copied left work');
     await readBack();
-    check(!(await operation.result).ok, 'Cal.diy acknowledged the expired write');
-    check((await control.state(grantId)).work.length === 0, 'Expired write remained runnable');
+  });
+
+  const multi = await caseRun('two-calendar scheduler share published once', async () => {
+    const share = await control.create({
+      sourceUid: selected.uid, busySourceUids: [other.uid], mode: 'scheduler',
+      label: 'Two-calendar synthetic scheduler', zone: 'UTC',
+    });
+    check(share.grant.sources.map(({ uid }) => uid).join('\n') === [selected.uid, other.uid].join('\n'),
+      'The share must cover Source then Other');
+    await publish(share);
+    // The single-calendar shares stayed fresh through every copy without a republish.
+    await copied(grant, second);
+    const service = connect(share);
+    const calendars = await findCalendars(service);
+    check(![bookings, otherBookings].some(({ externalId }) => externalId === calendars.bookings.externalId),
+      'Scheduler calendar paths must be scoped');
+    return { share, service, ...calendars };
+  });
+
+  await caseRun('owner app stops: its session is signed out', async () => {
+    // SDK 0.43.1 does not await its logout request, so sign the session out directly.
+    const token = owner.authToken;
+    const signedOut = await fetch(`${origin}/api/v1/authentication/logout/`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { Authorization: `Token ${token}` },
+    });
+    check(signedOut.status === 204, 'Owner session sign-out failed');
+    const reply = await fetch(`${origin}/api/v1/outbound-caldav/grants`, {
+      redirect: 'error',
+      headers: { Authorization: `Token ${token}`, Accept: 'application/json' },
+    });
+    check(reply.status === 401, 'The stopped owner session can still reach the owner API');
+  });
+
+  const kept = bookingUid();
+  await caseRun('with no owner app online the adapter books against both calendars', async () => {
+    const multiQuery = { ...dayQuery, selectedCalendars: [multi.busy] };
+    const seeded = at([9, 10], [15, 16]);
+    check(sameSpans(await multi.service.getAvailability(multiQuery), seeded),
+      'Expected Busy to be the union of both calendars');
+    await maskedBusy(multi.service, multi.share, multi.busy);
+
+    const booked = await outcome(multi.service.createEvent(event(kept, 11, multi.bookings), credentialId)).result;
+    check(booked.ok && booked.value.uid === kept, 'Booking with no owner app online failed');
+    const withKept = at([9, 10], [11, 11.5], [15, 16]);
+    check(sameSpans(await multi.service.getAvailability(multiQuery), withKept), 'Booking absent from Busy');
+
+    const moved = bookingUid();
+    check((await outcome(multi.service.createEvent(event(moved, 12, multi.bookings), credentialId)).result).ok,
+      'Second booking failed');
+    check((await outcome(multi.service.updateEvent(moved, event(moved, 13, multi.bookings))).result).ok,
+      'Reschedule with no owner app online failed');
+    check(sameSpans(await multi.service.getAvailability(multiQuery), at([9, 10], [11, 11.5], [13, 13.5], [15, 16])),
+      'Busy did not move with the reschedule');
+    check((await outcome(multi.service.deleteEvent(moved)).result).ok, 'Cancellation with no owner app online failed');
+    check(sameSpans(await multi.service.getAvailability(multiQuery), withKept), 'Cancelled booking still blocks time');
+
+    const overlap = await outcome(multi.service.createEvent(event(bookingUid(), 15, multi.bookings), credentialId)).result;
+    check(!overlap.ok, 'A booking over the other calendar’s event was accepted');
+
+    // The Source-only share sees the two-calendar share's booking but nothing from Other.
+    check(sameSpans(await otherAdapter.getAvailability(secondQuery), at([9, 10], [11, 11.5])),
+      'The Source-only share must see the other share’s booking and nothing from Other');
+    const taken = await outcome(otherAdapter.createEvent(event(bookingUid(), 11, otherBookings), credentialId)).result;
+    check(!taken.ok, 'Another share booked a slot already taken');
+    check((await otherAdapter.getAvailability({ ...dayQuery, selectedCalendars: [otherBookings] })).length === 0,
+      'Another scheduler saw the two-calendar share’s booking');
     await readBack();
-    await publish(grant);
+  });
+
+  const keptCopy = await caseRun('owner app starts and copies the booking into Source exactly once', async () => {
+    attach(await Etebase.Account.login(accountName, password, origin));
+    const work = await pendingCopy(multi.share, 'create');
+    assertBooking(work.ics, kept, 11);
+    await copyAll(multi.share);
+    const native = await readBack([{ uid: kept, ics: work.ics }]);
+    await copied(multi.share, grant, second);
+    const { grant: after } = await control.state(multi.share.grant.id);
+
+    check(await reconcileCopies(context, multi.share.grant.id) === 0, 'Second reconcile reported pending copies');
+    check((await control.state(multi.share.grant.id)).grant.generation === after.generation,
+      'A second reconcile run wrote again');
+    const again = await readBack([{ uid: kept, ics: work.ics }]);
+    check(again.bookings.length === 1 && again.bookings[0].uid === native.bookings[0].uid,
+      'A second reconcile run created another native item');
+
+    await publish(multi.share);
+    check(sameSpans(await multi.service.getAvailability({ ...dayQuery, selectedCalendars: [multi.busy] }),
+      at([9, 10], [11, 11.5], [15, 16])), 'Republication lost the copied booking or an event');
+    return { uid: kept, ics: work.ics };
   });
 
   await caseRun('independent source edit makes availability stale and refuses booking', async () => {
+    await publish(grant);
     const native = await readCalendar(reader, selected.uid);
     const item = await native.items.fetch(selected.itemUid);
     item.setMeta({ ...item.getMeta(), mtime: Date.now() });
@@ -372,6 +490,6 @@ export async function run(origin, key) {
     const result = await outcome(adapter.createEvent(event(bookingUid(), 15, bookings), credentialId)).result;
     check(!result.ok, 'Stale publication accepted a booking');
     check((await control.state(grantId)).work.length === 0, 'Stale write reached the publisher');
-    await readBack();
+    await readBack([keptCopy]);
   });
 }

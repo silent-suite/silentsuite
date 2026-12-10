@@ -24,6 +24,12 @@ class Grant(models.Model):
     coverage_end = models.DateTimeField(null=True)
     busy = models.JSONField(default=list)
     conflicted = models.BooleanField(default=False)
+    # Scheduler only: extra busy calendars by uid, sorted, never the destination.
+    # Uids rather than foreign keys, so a removed calendar makes the share stale
+    # instead of silently shrinking the busy time it covers.
+    busy_source_uids = models.JSONField(default=list)
+    # {calendar uid: stoken uid} at the last publication, busy-add or copy.
+    published_stokens = models.JSONField(default=dict)
 
 
 class Resource(models.Model):
@@ -31,13 +37,20 @@ class Resource(models.Model):
     grant = models.ForeignKey(Grant, on_delete=models.CASCADE)
     href = models.CharField(max_length=128)
     uid = models.CharField(max_length=1024)
-    native_uid = models.CharField(max_length=43)
-    native_etag = models.CharField(max_length=43)
+    # Null for a scheduler booking that no owner app has copied yet.
+    native_uid = models.CharField(max_length=43, null=True)
+    native_etag = models.CharField(max_length=43, null=True)
     ics = models.TextField()
     size = models.PositiveIntegerField()
     etag = models.CharField(max_length=64)
     booking_start = models.DateTimeField(null=True)
     booking_end = models.DateTimeField(null=True)
+    # Scheduler bookings: version bumps on every recipient write; copied_version
+    # is the last version an owner app wrote into the encrypted calendar.
+    version = models.PositiveIntegerField(default=1)
+    copied_version = models.PositiveIntegerField(default=0)
+    cancelled = models.BooleanField(default=False)
+    detached = models.BooleanField(default=False)
 
     class Meta:
         constraints = [

@@ -14,6 +14,14 @@ MAX_PENDING_PER_GRANT = 8
 MAX_PENDING_PER_OWNER = 16
 MAX_PENDING_BYTES_PER_GRANT = 768 * 1024
 MAX_RECEIPTS_PER_GRANT = 512
+MAX_SCHEDULER_SOURCES = 8
+MAX_BUSY_INTERVALS = 5_000
+MAX_BUSY_ADD_CHANGED = 32
+MAX_BUSY_ADD_INTERVALS = 2_000
+# Bookings accepted with no owner app online stay readable until an owner app
+# copies them into the encrypted calendar. These caps bound that storage.
+MAX_UNCOPIED_PER_GRANT = 64
+MAX_UNCOPIED_BYTES_PER_GRANT = 768 * 1024
 LEASE = timedelta(seconds=90)
 WAIT = timedelta(seconds=10)
 REPLAY_WINDOW = timedelta(hours=48)
