@@ -61,12 +61,12 @@ vi.mock('@/app/components/MobileCollectionSheet', () => ({ MobileCollectionSheet
 // MapLibre needs WebGL, which jsdom lacks; its part is checked in a browser. This stands in for the map view.
 const engine = vi.hoisted(() => ({
   noWebGL: false,
-  views: [] as Array<{ pins: Array<{ contactId: string; name: string; place: string }>; destroyed: boolean; onOpen: (id: string) => void }>,
+  views: [] as Array<{ pins: Array<{ contactId: string; name: string; place: string }>; destroyed: boolean; onOpen: (id: string) => void; onFail: () => void }>,
 }))
 vi.mock('@/app/components/contacts-map-engine', () => ({
-  createContactsMap: (_container: HTMLElement, options: { onOpen: (id: string) => void }) => {
+  createContactsMap: (_container: HTMLElement, options: { onOpen: (id: string) => void; onFail: () => void }) => {
     if (engine.noWebGL) throw new Error('Failed to initialize WebGL')
-    const view = { pins: [] as Array<{ contactId: string; name: string; place: string }>, destroyed: false, onOpen: options.onOpen }
+    const view = { pins: [] as Array<{ contactId: string; name: string; place: string }>, destroyed: false, onOpen: options.onOpen, onFail: options.onFail }
     engine.views.push(view)
     return {
       setPins: (pins: typeof view.pins) => { view.pins = pins },
@@ -236,6 +236,17 @@ describe('contacts map on the Contacts page', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent("This browser can't show the map.")
     fireEvent.click(listButton())
     expect(screen.getByText('Bob')).toBeInTheDocument()
+  })
+
+  it('says so and closes the map when it fails before it first draws', async () => {
+    setMode('account-a', 'countries')
+    renderWithIntl(<ContactsPage />)
+    await openMap()
+    const view = engine.views.at(-1)!
+    act(() => view.onFail())
+    expect(await screen.findByRole('alert')).toHaveTextContent("This browser can't show the map.")
+    expect(view.destroyed).toBe(true)
+    expect(screen.queryByTestId('contacts-map')).not.toBeInTheDocument()
   })
 
   it('applies a search to the map', async () => {

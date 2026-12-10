@@ -146,7 +146,9 @@ export function createContactsMap(
     const body = element('div', 'max-h-64 space-y-2 overflow-y-auto pr-4 text-sm text-slate-900')
     if (items.length > 1) body.append(element('p', 'text-xs font-medium text-slate-600', text.contactsHere(items.length)))
     for (const pin of items) {
-      const row = element('button', 'flex w-full items-center gap-2 rounded-md p-1 text-left hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-700')
+      // The popup is white in every theme, so its ring is a fixed dark green: emerald-* and --focus-ring follow the
+      // chosen accent and theme and can fall under 3:1 on white.
+      const row = element('button', 'flex w-full items-center gap-2 rounded-md p-1 text-left hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#047857]')
       row.type = 'button'
       row.setAttribute('aria-label', `${text.openContact}: ${pin.name}, ${pin.place}`)
       const label = element('span', 'min-w-0')
@@ -254,9 +256,10 @@ export function createContactsMap(
   }
   let loaded = false
   let destroyed = false
-  // Without this, a map that fails to start stays blank; later errors leave the drawn map as it is.
+  // Without this, a map that fails to start stays blank; later errors leave the drawn map as it is. Any error before
+  // the first draw counts as fatal because the style loads nothing over the network; revisit if a remote source is added.
   map.on('error', () => {
-    if (!loaded) onFail()
+    if (!loaded && !destroyed) onFail()
   })
   map.on('load', () => {
     loaded = true

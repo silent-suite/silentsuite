@@ -183,6 +183,11 @@ describe('contacts map engine', () => {
     second.map.emit('load')
     second.map.emit('error', { error: new Error('later') })
     expect(second.onFail).not.toHaveBeenCalled()
+
+    const third = open()
+    third.view.destroy()
+    third.map.emit('error', { error: new Error('late, after the map closed') })
+    expect(third.onFail).not.toHaveBeenCalled()
   })
 
   it('can be destroyed twice', () => {
