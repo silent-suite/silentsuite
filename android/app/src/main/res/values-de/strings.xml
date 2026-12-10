@@ -599,10 +599,7 @@
     <string name="web_settings_disable_verbose_logging">Ausführliche Protokollierung ausschalten?</string>
     <string name="web_settings_disable_widgets">Die Kalender dieses Kontos in den Android-Startbildschirm-Widgets ausblenden?</string>
     <string name="web_home_dashboard">Android-Synchronisierungsübersicht</string>
-    <string name="web_home_enable">Web-Startansicht verwenden</string>
     <string name="web_home_keep_android">Android-Startansicht beibehalten</string>
-    <string name="web_home_setup_title">Wähle deine Startansicht</string>
-    <string name="web_home_setup_message">In der experimentellen Web-Startansicht öffnest du Kalender, Aufgaben, Kontakte und Einstellungen direkt in SilentSuite. Dafür meldest du dich separat an. Du kannst jederzeit zur Android-Synchronisierungsübersicht zurückkehren.</string>
     <string name="web_home_setup_modes_title">Wähle, was mit Android synchronisiert wird</string>
     <string name="web_home_setup_modes_message">Du kannst jeden Datentyp in der App anzeigen, mit Android synchronisieren oder beides. Für neue Kalendererinnerungen und Daten in Widgets muss der Kalender mit Android synchronisiert werden.</string>
     <string name="web_home_mode_both">In dieser App anzeigen und mit Android synchronisieren</string>
