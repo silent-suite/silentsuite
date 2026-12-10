@@ -581,14 +581,19 @@ def commit_copy(source, grant, work_id, request, item, fingerprint):
         finished_at=now,
         retain_until=now + config.REPLAY_WINDOW,
     )
-    # Carry every covering publication forward: the copied booking is already in
-    # each one's served busy time, and a copied cancellation only leaves extra
-    # busy time until the next full publication. Stale shares stay stale.
+    # Carry every covering publication forward, adding the copied booking to its
+    # stored busy time: from now on the calendar holds the booking, and the held
+    # row can disappear (share revoked, copy refused) while that publication stays
+    # current. A copied cancellation only leaves extra busy time until the next
+    # full publication. Stale shares stay stale, as does one that would overflow.
+    added = [] if kind == "delete" else [(resource.booking_start, resource.booking_end)]
     for other, was_fresh in covering:
-        if was_fresh:
+        busy = merge_busy(other, other.busy, added, now) if was_fresh else []
+        if was_fresh and len(busy) <= config.MAX_BUSY_INTERVALS:
             other_tokens, other.published_token = grant_tokens(other)
             other.published_stokens = dict(other_tokens)
-            other.save(update_fields=["published_token", "published_stokens"])
+            other.busy = busy
+            other.save(update_fields=["busy", "published_token", "published_stokens"])
     grant.generation += 1
     grant.save(update_fields=["generation"])
     outgoing = CollectionItemOut.model_validate(item.model_dump(exclude={"etag"}))

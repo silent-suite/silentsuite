@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import json
 from datetime import timedelta
 from uuid import UUID, uuid4
@@ -361,7 +362,10 @@ def test_strict_busy_scope_expiry_and_private_validation(sharing, owner, caplog)
 
     grant = publish(sharing, grant, headers, busy=[busy], **coverage)
     other = publish(sharing, other, headers, busy=[busy | {"id": str(uuid4())}], **coverage)
-    assert dav_store.snapshot(grant["id"])["busy"] == [busy]
+    record = Grant.objects.get(pk=grant["id"])
+    assert dav_store.snapshot(grant["id"])["busy"] == [
+        busy | {"id": service.interval_id(record, busy["start"], busy["end"])}
+    ]
     assert dav_store.snapshot(grant["id"])["fallbackId"] != dav_store.snapshot(other["id"])["fallbackId"]
     assert state(sharing, grant["id"], headers)["full"] == []
     date = "%Y%m%dT%H%M%SZ"
@@ -386,7 +390,9 @@ def test_strict_busy_scope_expiry_and_private_validation(sharing, owner, caplog)
     rejection = {"generation": state(sharing, grant["id"], headers)["grant"]["generation"], "reason": "conflict"}
     assert sharing.post(reject_url, headers=headers, json=rejection).json() == {"rejected": True}
     assert sharing.post(reject_url, headers=headers, json=rejection).status_code == 409
-    assert state(sharing, grant["id"], headers)["work"] == []
+    refused = state(sharing, grant["id"], headers)
+    # Not offered again, but still counted for the revoke prompt.
+    assert refused["work"] == [] and refused["grant"]["pendingCopies"] == 1
     # A refused copy of a booking that never reached the calendar keeps its time busy.
     assert booked["end"] in [row["end"] for row in dav_store.snapshot(grant["id"])["busy"]]
     original = Grant.objects.get(pk=grant["id"])
@@ -740,6 +746,57 @@ def test_copy_reconcile_is_idempotent_and_carries_publications_forward(sharing, 
     assert sharing.delete(f"{BASE}/grants/{grant['id']}", headers=headers).status_code == 204
     assert sharing.post(revoked_path, json=late, headers=headers).status_code == 404
     assert not source.items.filter(uid=late["item"]["uid"]).exists()
+
+
+def test_copied_bookings_stay_busy_in_covering_shares_after_refusal_or_revoke(sharing, owner):
+    user, source, headers = owner
+    other = _add_collection(user)
+    now = timezone.now().replace(microsecond=0)
+    first = publish(sharing, add_scheduler(sharing, owner), headers, busy=[], **year_window(now))
+    second = add_scheduler(sharing, owner, destination=other, extras=[source], label="Second")
+    second = publish(sharing, second, headers, busy=[], **year_window(now))
+    span, moved = slot(now, 3), slot(now, 4)
+    created = book(first, span)
+    response, _, _, _ = copy_once(sharing, first["id"], headers)
+    assert response.json() == {"committed": True}
+    assert book(first, moved, etag=created["etag"])["status"] == 204
+    current = state(sharing, first["id"], headers)
+    [work] = current["work"]
+    assert work["kind"] == "replace"
+    rejection = {"generation": current["grant"]["generation"], "reason": "conflict"}
+    reject_url = f"{BASE}/grants/{first['id']}/work/{work['id']}/reject"
+    assert sharing.post(reject_url, json=rejection, headers=headers).json() == {"rejected": True}
+    # The calendar still holds the copied time and the refused new time was accepted: both stay busy.
+    assert served(second["id"]) == [as_wire(span), as_wire(moved)]
+    assert state(sharing, first["id"], headers)["grant"]["pendingCopies"] == 1
+
+    # Revoking the booking's own share must not free the copied time in a covering share.
+    assert sharing.delete(f"{BASE}/grants/{first['id']}", headers=headers).status_code == 204
+    assert dav_store.snapshot(second["id"])["fresh"] is True
+    assert served(second["id"]) == [as_wire(span)]
+    assert book(second, span, uid="synthetic-double") == {"status": 409}
+    assert book(second, moved, uid="synthetic-moved")["status"] == 201
+
+
+def test_served_busy_ids_use_a_server_secret_for_every_interval(sharing, owner):
+    now = timezone.now().replace(microsecond=0)
+    owned = slot(now, 3)
+    published = {"id": str(uuid4()), "start": utc_string(owned[0]), "end": utc_string(owned[1])}
+    grant = add_scheduler(sharing, owner)
+    grant = publish(sharing, grant, owner[2], busy=[published], **year_window(now))
+    assert book(grant, slot(now, 5))["status"] == 201
+    record = Grant.objects.get(pk=grant["id"])
+    rows = dav_store.snapshot(grant["id"])["busy"]
+    assert len(rows) == 2
+    for row in rows:
+        # The owner's block and the booking get ids from the same secret derivation.
+        assert row["id"] == service.interval_id(record, row["start"], row["end"])
+        visible = hmac.new(record.fallback_id.bytes, f"{row['start']}|{row['end']}".encode(), hashlib.sha256).digest()
+        assert row["id"] != str(UUID(bytes=visible[:16], version=4))
+    assert published["id"] not in [row["id"] for row in rows]
+    # Nothing a recipient sees (the fallback id in hrefs) feeds the ids.
+    Grant.objects.filter(pk=grant["id"]).update(fallback_id=uuid4())
+    assert [row["id"] for row in dav_store.snapshot(grant["id"])["busy"]] == [row["id"] for row in rows]
 
 
 def test_owner_edit_or_delete_of_a_copy_and_purge(sharing, owner, monkeypatch):

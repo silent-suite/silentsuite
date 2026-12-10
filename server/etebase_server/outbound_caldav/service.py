@@ -1,6 +1,5 @@
 import base64
 import hashlib
-import hmac
 import json
 import secrets
 from contextlib import contextmanager
@@ -12,6 +11,7 @@ from django.db import connections, transaction
 from django.db.models import Exists, F, Max, OuterRef, Q, Subquery, Value
 from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 
 from etebase_server.django import models as native
 from etebase_server.fastapi.db_hack import django_db_cleanup
@@ -220,6 +220,12 @@ def uncopied(grant):
     return Resource.objects.filter(grant=grant, detached=False).exclude(version=F("copied_version"))
 
 
+def pending_copies(grant):
+    # Every accepted recipient change not in the calendar yet, including one whose
+    # copy was refused, so the owner is asked before revoking would drop it.
+    return Resource.objects.filter(grant=grant).exclude(version=F("copied_version")).count()
+
+
 def grant_json(grant, tokens, now):
     token = composite_token(tokens)
     if grant.published_at is None:
@@ -237,7 +243,7 @@ def grant_json(grant, tokens, now):
         "generation": grant.generation,
         "sourceToken": token,
         "sources": [{"uid": source_uid, "token": source_token} for source_uid, source_token in tokens],
-        "pendingCopies": uncopied(grant).count() if grant.mode == "scheduler" else 0,
+        "pendingCopies": pending_copies(grant) if grant.mode == "scheduler" else 0,
         "phase": phase,
         "lastPublishedAt": utc_string(grant.published_at) if grant.published_at else None,
         "coverageStart": utc_string(grant.coverage_start) if grant.coverage_start else None,
@@ -298,14 +304,15 @@ def copy_work_id(resource) -> str:
 
 
 def interval_id(grant, start: str, end: str) -> str:
-    # Opaque and stable, never derived from booking, calendar or share ids.
-    mac = hmac.new(grant.fallback_id.bytes, f"{start}|{end}".encode("ascii"), hashlib.sha256).digest()
-    return str(UUID(bytes=mac[:16], version=4))
+    # Keyed by a server-only secret and assigned to every served interval, so a
+    # recipient cannot tell bookings or merged blocks from owner events by id.
+    # Never key it with anything served (the fallback id appears in hrefs).
+    mac = salted_hmac("silentsuite.outbound-caldav.busy-id", f"{grant.pk}|{start}|{end}", algorithm="sha256")
+    return str(UUID(bytes=mac.digest()[:16], version=4))
 
 
 def merge_busy(grant, published, extra, now):
     """Canonical merged busy set from published rows and extra (start, end) pairs, past dropped."""
-    ids = {(row["start"], row["end"]): row["id"] for row in published}
     spans = sorted([(utc_instant(row["start"]), utc_instant(row["end"])) for row in published] + list(extra))
     merged = []
     for start, end in spans:
@@ -318,7 +325,7 @@ def merge_busy(grant, published, extra, now):
     result = []
     for start, end in merged:
         lo, hi = utc_string(start), utc_string(end)
-        result.append({"id": ids.get((lo, hi)) or interval_id(grant, lo, hi), "start": lo, "end": hi})
+        result.append({"id": interval_id(grant, lo, hi), "start": lo, "end": hi})
     return result
 
 
@@ -362,15 +369,11 @@ def held_bookings(owner_id, source_uids, now, exclude=None):
         .exclude(pk=exclude)
         .values_list("pk", "grant__source_id", "native_uid", "native_etag", "detached", "booking_start", "booking_end")
     )
-    changed = copy_changes([row[:4] for row in rows if not row[4]])
+    changed = copy_changes([row[:4] for row in rows])
     # A copy the owner edited or deleted leaves the union: the owner's calendar is
-    # then the source of busy time. A booking that was never copied stays busy even
-    # if its copy was refused, so a refused copy cannot reopen an accepted slot.
-    return [
-        (start, end)
-        for pk, _, native_uid, _, detached, start, end in rows
-        if native_uid is None or not (detached or pk in changed)
-    ]
+    # then the source of busy time. Any other booking stays busy, even if its copy
+    # was refused, so a refused copy cannot reopen an accepted slot.
+    return [(start, end) for pk, _, _, _, _, start, end in rows if pk not in changed]
 
 
 def served_busy(grant, source_uids, now):
