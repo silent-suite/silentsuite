@@ -1090,7 +1090,7 @@ def test_gate_compares_two_independent_builds_and_blocks_signing():
     assert "--reference" in comparison and "--candidate" in comparison
     assert '--aab "$GITHUB_WORKSPACE/release-lane/app-release.aab"' in comparison
     assert '--web-bundle "$GITHUB_WORKSPACE/fdroid-rebuild/webapp"' in comparison
-    assert '--check-web-home-disabled "$ANDROID_HOME/build-tools/36.0.0/dexdump"' in comparison
+    assert '--check-web-home-enabled "$ANDROID_HOME/build-tools/36.0.0/dexdump"' in comparison
     assert (
         gate_steps["Check out the trusted controller revision"]["with"]["ref"] == "${{ github.sha }}"
     )
@@ -1328,7 +1328,7 @@ def test_drill_comparison_runs_the_trusted_verifier_on_both_builds():
     assert '"$GITHUB_WORKSPACE/scripts/verify-android-build-reproducibility.py"' in run
     assert "ubuntu-build/app-release-unsigned.apk" in run
     assert "fdroid-rebuild/app-release-unsigned.apk" in run
-    assert '--check-web-home-disabled "$ANDROID_HOME/build-tools/36.0.0/dexdump"' in run
+    assert '--check-web-home-enabled "$ANDROID_HOME/build-tools/36.0.0/dexdump"' in run
 
 
 @pytest.mark.parametrize(
@@ -1360,7 +1360,7 @@ def test_android_ci_checks_the_release_apk_and_aab_gate():
     ci = workflow(CI_WORKFLOW)
     command = steps(ci["jobs"]["build-pr"])["Verify the web bundle in the APKs and AAB"]["run"]
     # The version in the preceding SDK-level step's env is out of scope here.
-    assert '--check-web-home-disabled "$ANDROID_HOME/build-tools/36.0.0/dexdump"' in command
+    assert '--check-web-home-enabled "$ANDROID_HOME/build-tools/36.0.0/dexdump"' in command
     assert "--check-web-assets app/build/outputs/apk/release/*.apk app/build/outputs/bundle/release/*.aab" in command
 
 

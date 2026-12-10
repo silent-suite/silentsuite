@@ -12,7 +12,8 @@ from silentsuite_bridge.external_replica import ReplicaUnavailable
 
 
 @pytest.mark.parametrize(("fields", "reason"), [
-    (["https://calendar.invalid/export?token=example"], "The CalDAV calendar URL can’t contain a query string."),
+    (["https://calendar.invalid/export?token=example"],
+     "The CalDAV calendar URL can’t contain a query string. For an iCal feed link, choose the ical type."),
     (["/work/"], "Enter a valid HTTPS URL for the CalDAV calendar."),
     (["https://calendar.invalid/work/", ""], "Enter the provider username."),
     (["https://calendar.invalid/work/", "bad:name"], "The provider username can’t contain a colon."),
@@ -23,14 +24,34 @@ def test_connect_stops_at_invalid_field(monkeypatch, capsys, fields, reason):
     monkeypatch.setattr(host, "Credentials", Mock(return_value=Mock(list_users=lambda: ["owner"])))
     monkeypatch.setattr(host, "_session", Mock(return_value=(None, "server", None, None)))
     monkeypatch.setattr(host, "HostStore", Mock())
-    prompts = Mock(side_effect=["1", "connect", *fields])
+    prompts = Mock(side_effect=["1", "connect", "", *fields])  # Enter keeps the caldav type
     monkeypatch.setattr("builtins.input", prompts)
     monkeypatch.setattr(host, "getpass", Mock())
 
     assert host.cli() == 1
     assert capsys.readouterr().out.splitlines() == ["1. 'owner'", reason]
-    assert prompts.call_count == 2 + len(fields)
+    assert prompts.call_count == 3 + len(fields)
     host.getpass.assert_not_called()
+
+
+@pytest.mark.parametrize(("kind", "feed", "reason"), [
+    ("ics", None, "Enter caldav or ical."),
+    ("ical", "http://indico.invalid/category/1/events.ics?user_token=secret",
+     "Enter a valid HTTPS or webcal URL for the iCal feed."),
+])
+def test_feed_connect_stops_at_invalid_field(monkeypatch, capsys, kind, feed, reason):
+    monkeypatch.setattr(host.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(host.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(host, "Credentials", Mock(return_value=Mock(list_users=lambda: ["owner"])))
+    monkeypatch.setattr(host, "_session", Mock(return_value=(None, "server", None, None)))
+    monkeypatch.setattr(host, "HostStore", Mock())
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["1", "connect", kind]))
+    monkeypatch.setattr(host, "getpass", Mock(return_value=feed))
+
+    assert host.cli() == 1
+    out = capsys.readouterr().out
+    assert out.splitlines() == ["1. 'owner'", reason] and "secret" not in out
+    assert host.getpass.call_count == (feed is not None)
 
 
 def test_locked_native_store_precedes_authenticated_discovery():

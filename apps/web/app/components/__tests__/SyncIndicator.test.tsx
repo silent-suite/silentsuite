@@ -59,22 +59,22 @@ describe('SyncIndicator', () => {
     useAuthStore.setState({ isAuthenticated: true })
     recordSyncOutcome(epoch, 'sync_init_failed')
     const { rerender } = renderWithIntl(<SyncIndicator />)
-    expect(screen.queryByRole('link', { name: 'Report this failure' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Report this problem' })).toBeNull()
     act(() => recordSyncOutcome(epoch, 'sync_failed'))
-    expect(screen.getByRole('link', { name: 'Report this failure' })).toHaveAttribute('href', '/settings/report?reason=sync')
+    expect(screen.getByRole('link', { name: 'Report this problem' })).toHaveAttribute('href', '/settings/report?reason=sync')
     mockSyncState.isOnline = false
     rerender(<SyncIndicator />)
-    expect(screen.queryByRole('link', { name: 'Report this failure' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Report this problem' })).toBeNull()
     mockSyncState.isOnline = true
     mockSyncState.syncStatus = 'offline'
     rerender(<SyncIndicator />)
-    expect(screen.queryByRole('link', { name: 'Report this failure' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Report this problem' })).toBeNull()
     mockSyncState.syncStatus = 'synced'
     act(() => recordSyncOutcome(epoch, 'success'))
-    expect(screen.queryByRole('link', { name: 'Report this failure' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Report this problem' })).toBeNull()
     bumpAccountEpoch()
     act(() => recordSyncOutcome(epoch, 'sync_failed'))
-    expect(screen.queryByRole('link', { name: 'Report this failure' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Report this problem' })).toBeNull()
     useAuthStore.setState({ isAuthenticated: false })
   })
 

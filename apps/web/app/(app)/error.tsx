@@ -3,6 +3,7 @@
 import { useEffect } from 'react'
 import * as Sentry from '@sentry/nextjs'
 import { useTranslations } from 'next-intl'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { createSafeOperationalError, getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 
 export default function AppError({
@@ -52,6 +53,7 @@ export default function AppError({
             {t('goToCalendar')}
           </a>
         </div>
+        <ReportFailureLink code="app_crashed" />
         <p className="text-xs text-[rgb(var(--muted))]">
           {t('contactPrefix')}{' '}
           <a href="mailto:info@silentsuite.io" className="text-emerald-500 hover:underline">
