@@ -45,6 +45,8 @@ _MAX_RESPONSE = 4 * 1024 * 1024
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _TOKEN = re.compile(r"[A-Za-z0-9]{40}")
 _RECURRENCE = ("rrule", "rdate", "exdate", "exrule", "recurrence-id")
+# Offsets in force this close to a wall time are all tried (see _instants).
+_PROBE = timedelta(hours=3)
 
 
 class _Skip(Exception):
@@ -174,15 +176,27 @@ def _scheduler_grants(endpoint, collection_uid):
 
 
 def calendar_events(content):
-    """The VEVENTs of one stored item; refuses recurring or unreadable items."""
+    """(VEVENTs, {TZID: zone of the item's own VTIMEZONE}) of one stored item.
+
+    Refuses recurring or unreadable items.
+    """
     try:
         calendar = vobject.readOne(content.decode("utf-8"))
+        zones = {}
+        for component in calendar.contents.get("vtimezone", []):
+            tzid = str(component.tzid.value)
+            if tzid in zones:
+                raise _Skip()
+            # Built from this item's own definition. vobject's process-wide table keeps
+            # the first definition it saw for a TZID, and other items may define the
+            # same name differently (Exchange's "Customized Time Zone", outdated rules).
+            zones[tzid] = component.gettzinfo()
     except Exception:  # noqa: BLE001 - any parse failure means "cannot report"
         raise _Skip() from None
     events = calendar.contents.get("vevent", [])
     if not events or any(name in event.contents for event in events for name in _RECURRENCE):
         raise _Skip()
-    return events
+    return events, zones
 
 
 def _text(event, name):
@@ -200,24 +214,50 @@ def _single(event, name):
 
 
 def _instants(wall, zone):
-    """Every instant a wall time can denote (two in a repeated hour)."""
-    if hasattr(zone, "localize"):
-        return [zone.localize(wall, is_dst=flag) for flag in (True, False)]
-    return [wall.replace(tzinfo=zone, fold=fold) for fold in (0, 1)]
+    """UTC readings of a wall time under every offset in force within _PROBE of it.
 
-
-def _wall(line, owner_zone):
-    """(naive wall time, zone) of a DATE-TIME; floating times use the share's zone."""
-    value = line.value
-    if value.tzinfo is not None:
-        return value.replace(tzinfo=None), value.tzinfo
-    if "TZID" in line.params or "X-VOBJ-ORIGINAL-TZID" in line.params:
-        # A time zone that could not be resolved.
+    This covers both readings of a repeated hour and both sides of a skipped one for
+    any tzinfo (dateutil zones ignore ``fold``). Near a change it may over-cover by
+    the size of the change, never under-cover.
+    """
+    offsets = set()
+    for probe in (wall - _PROBE, wall, wall + _PROBE):
+        if hasattr(zone, "localize"):
+            offsets.update(zone.localize(probe, is_dst=flag).utcoffset() for flag in (True, False))
+        else:
+            offsets.update(probe.replace(tzinfo=zone, fold=fold).utcoffset() for fold in (0, 1))
+    if None in offsets:
         raise _Skip()
+    return [(wall - offset).replace(tzinfo=timezone.utc) for offset in offsets]
+
+
+def _wall(line, own_zones, owner_zone):
+    """(naive wall time, zone) of a DATE-TIME.
+
+    A TZID uses the item's own VTIMEZONE, else the IANA zone of that name, never
+    vobject's shared table. Floating times use the share's zone.
+    """
+    value = line.value
+    names = line.params.get("X-VOBJ-ORIGINAL-TZID") or line.params.get("TZID")
+    if names:
+        if len(names) != 1:
+            raise _Skip()
+        zone = own_zones.get(names[0])
+        if zone is None:
+            try:
+                zone = pytz.timezone(names[0])
+            except Exception:  # noqa: BLE001 - an unknown zone cannot be reported
+                raise _Skip() from None
+        return value.replace(tzinfo=None), zone
+    if value.tzinfo is not None:
+        # Without a TZID only UTC ("Z") times carry a zone.
+        if value.utcoffset() != timedelta(0):
+            raise _Skip()
+        return value.replace(tzinfo=None), timezone.utc
     return value, owner_zone
 
 
-def event_interval(event, owner_zone):
+def event_interval(event, own_zones, owner_zone):
     """The (start, end) UTC instants an event occupies, or None when it is free time.
 
     All-day dates are whole local days in the share's zone. The earliest possible
@@ -233,12 +273,12 @@ def event_interval(event, owner_zone):
     if length is not None and (not isinstance(length, timedelta) or length <= timedelta(0)):
         raise _Skip()
     if isinstance(start, datetime):
-        wall, zone = _wall(start_line, owner_zone)
+        wall, zone = _wall(start_line, own_zones, owner_zone)
         starts = _instants(wall, zone)
         if end_line is not None:
             if not isinstance(end_line.value, datetime):
                 raise _Skip()
-            ends = _instants(*_wall(end_line, owner_zone))
+            ends = _instants(*_wall(end_line, own_zones, owner_zone))
         elif length is not None:
             # Days are nominal and hours exact; covering both readings never under-reports.
             ends = [*_instants(wall + length, zone), max(starts) + length]
@@ -259,8 +299,8 @@ def event_interval(event, owner_zone):
         ends = _instants(datetime(end.year, end.month, end.day), owner_zone)
     else:
         raise _Skip()
-    lo = min(starts).astimezone(timezone.utc)
-    hi = max(ends).astimezone(timezone.utc)
+    lo = min(starts)
+    hi = max(ends)
     if hi <= lo:
         raise _Skip()
     return lo, hi
@@ -276,15 +316,15 @@ def _wire(instant, *, up=False):
 
 
 def busy_intervals(versions, zone_name):
-    """Wire intervals of every event in ``versions`` (lists of VEVENTs) in the share's zone."""
+    """Wire intervals of every event in ``versions`` (calendar_events results) in the share's zone."""
     try:
         zone = pytz.timezone(zone_name)
     except pytz.UnknownTimeZoneError:
         raise _Skip() from None
     intervals = []
-    for events in versions:
+    for events, own_zones in versions:
         for event in events:
-            span = event_interval(event, zone)
+            span = event_interval(event, own_zones, zone)
             if span is not None:
                 intervals.append({"start": _wire(span[0]), "end": _wire(span[1], up=True)})
     if len(intervals) > MAX_INTERVALS:
@@ -304,7 +344,7 @@ def _previous_revision(item_mgr, item):
 
 
 def _written_versions(item_mgr, items):
-    """VEVENT lists of the new and replaced versions of every written item."""
+    """calendar_events of the new and replaced versions of every written item."""
     versions = []
     for item in items:
         if item.deleted:

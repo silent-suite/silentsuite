@@ -28,6 +28,31 @@ def ics(*lines):
     ).encode()
 
 
+def zoned(vtimezone, *lines):
+    body = "\r\n".join(["UID:synthetic-event", "DTSTAMP:20260101T000000Z", *lines])
+    return (
+        f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic//EN\r\n{vtimezone}BEGIN:VEVENT\r\n"
+        f"{body}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    ).encode()
+
+
+def fixed_zone(tzid, offset):
+    return (
+        f"BEGIN:VTIMEZONE\r\nTZID:{tzid}\r\nBEGIN:STANDARD\r\nDTSTART:16010101T000000\r\n"
+        f"TZOFFSETFROM:{offset}\r\nTZOFFSETTO:{offset}\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"
+    )
+
+
+# Central European rules under a name no IANA lookup can resolve.
+CENTRAL = (
+    "BEGIN:VTIMEZONE\r\nTZID:Synthetic Central\r\n"
+    "BEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\n"
+    "TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\n"
+    "BEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\n"
+    "TZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n"
+)
+
+
 def intervals(content, zone="Europe/Berlin"):
     return [
         (span["start"], span["end"])
@@ -58,6 +83,38 @@ def test_floating_times_use_the_share_zone_and_cover_a_repeated_hour():
     assert intervals(ics("DTSTART:20271031T023000", "DTEND:20271031T030000")) == [
         ("2027-10-31T00:30:00Z", "2027-10-31T02:00:00Z")
     ]
+
+
+def test_an_items_own_vtimezone_wins_over_one_seen_in_another_item():
+    def item(offset):
+        return zoned(
+            fixed_zone("Customized Time Zone", offset),
+            "DTSTART;TZID=Customized Time Zone:20270110T100000",
+            "DTEND;TZID=Customized Time Zone:20270110T110000",
+        )
+
+    # The same TZID with different definitions: each item keeps its own.
+    assert intervals(item("+0530")) == [("2027-01-10T04:30:00Z", "2027-01-10T05:30:00Z")]
+    assert intervals(item("-0500")) == [("2027-01-10T15:00:00Z", "2027-01-10T16:00:00Z")]
+    assert intervals(item("+0530")) == [("2027-01-10T04:30:00Z", "2027-01-10T05:30:00Z")]
+    # An embedded definition also wins over the IANA zone of the same name.
+    stale = zoned(
+        fixed_zone("Europe/Berlin", "+0300"),
+        "DTSTART;TZID=Europe/Berlin:20270110T100000",
+        "DTEND;TZID=Europe/Berlin:20270110T110000",
+    )
+    assert intervals(stale) == [("2027-01-10T07:00:00Z", "2027-01-10T08:00:00Z")]
+
+
+@pytest.mark.parametrize("zone", [CENTRAL, ""])
+def test_skipped_and_repeated_hours_are_covered_with_either_zone_source(zone):
+    tzid = "Synthetic Central" if zone else "Europe/Berlin"
+    # 02:30 does not exist on 28 March 2027: the end may mean 00:30Z or 01:30Z.
+    gap = zoned(zone, f"DTSTART;TZID={tzid}:20270328T010000", f"DTEND;TZID={tzid}:20270328T023000")
+    assert intervals(gap) == [("2027-03-27T23:00:00Z", "2027-03-28T01:30:00Z")]
+    # 02:30 happens twice on 31 October 2027: both readings are covered.
+    fold = zoned(zone, f"DTSTART;TZID={tzid}:20271031T023000", f"DTEND;TZID={tzid}:20271031T030000")
+    assert intervals(fold) == [("2027-10-31T00:30:00Z", "2027-10-31T02:00:00Z")]
 
 
 def test_all_day_events_are_whole_days_in_the_share_zone():
