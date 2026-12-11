@@ -124,20 +124,29 @@ export function accessSummary(
 /**
  * Labels that tell collections apart in one message: the name alone when it is unique, the
  * type when names collide across types, and a number when they collide within one type.
+ * Every label is unique, even against a collection literally named like a generated label.
  */
 export function distinctLabels(cards: readonly CollectionCard[]): Map<string, string> {
   const labels = new Map<string, string>()
+  const used = new Set<string>()
+  const duplicates: CollectionCard[] = []
+  // Unique names keep their text and are reserved first.
   for (const card of cards) {
-    const sameName = cards.filter((other) => other.name === card.name)
-    if (sameName.length === 1) {
+    if (cards.filter((other) => other.name === card.name).length === 1) {
       labels.set(card.uid, card.name)
-      continue
+      used.add(card.name)
+    } else {
+      duplicates.push(card)
     }
+  }
+  for (const card of duplicates) {
     const type = COLLECTION_LABELS[card.type].toLowerCase()
-    const sameType = sameName.filter((other) => other.type === card.type)
-    labels.set(card.uid, sameType.length === 1
-      ? `${card.name} (${type})`
-      : `${card.name} (${type} ${sameType.indexOf(card) + 1})`)
+    const sameType = duplicates.filter((other) => other.name === card.name && other.type === card.type)
+    const candidate = (n: number) => (n === 0 ? `${card.name} (${type})` : `${card.name} (${type} ${n})`)
+    let n = sameType.length === 1 ? 0 : sameType.indexOf(card) + 1
+    while (used.has(candidate(n))) n = n === 0 ? 2 : n + 1
+    labels.set(card.uid, candidate(n))
+    used.add(candidate(n))
   }
   return labels
 }

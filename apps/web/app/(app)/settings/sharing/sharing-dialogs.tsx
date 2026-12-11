@@ -90,6 +90,12 @@ export function FingerprintConfirmDialog({
     return () => restoreFocus(previouslyFocused, dialog)
   }, [])
 
+  // Both buttons are disabled while sending; hold focus on the dialog itself in the same commit,
+  // before a browser can drop focus from a disabled button to the page behind.
+  useLayoutEffect(() => {
+    if (submitting) dialogRef.current?.focus()
+  }, [submitting])
+
   return (
     <div
       data-testid="sharing-dialog-backdrop"

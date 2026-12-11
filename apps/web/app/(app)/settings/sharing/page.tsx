@@ -321,9 +321,12 @@ export default function SharingSettingsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collections, shareOpen, shareForm, shareTargetKey, openCard, addForm, pendingShare])
 
-  // A collection that disappears (left, deleted, or now a managed Birthdays calendar) closes its dialog.
+  // A collection that disappears (left or deleted) closes its dialog and ends any invite started there.
   useEffect(() => {
-    if (openCollectionUid && !openCard) setOpenCollectionUid(null)
+    if (!openCollectionUid || openCard) return
+    if (attemptRef.current?.origin === 'collection') dismissPendingShare()
+    setOpenCollectionUid(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openCollectionUid, openCard])
 
   /**
@@ -353,7 +356,8 @@ export default function SharingSettingsPage() {
     setMessage(null)
     try {
       for (const card of targets) {
-        const pending = await prepareCollectionInvite(card.type, card.uid, username, accessLevel)
+        // Silent: a failure is reported below only while this attempt is still live.
+        const pending = await prepareCollectionInvite(card.type, card.uid, username, accessLevel, { silent: true })
         if (!isLive()) {
           // Cancelled, edited, or a different account: this lookup must never surface.
           if (pending) discardCollectionInvite(pending)
@@ -361,7 +365,7 @@ export default function SharingSettingsPage() {
         }
         if (!pending) {
           dismissPendingShare()
-          setMessage(`Nothing was sent. Could not get the security key for ${username} to share ${card.name}.`)
+          setMessage(`Nothing was sent. Could not get the security key for ${username} to share ${card.name}. Check the username and try again.`)
           return
         }
         attempt.tokens.push(pending)

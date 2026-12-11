@@ -326,6 +326,9 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
     fireEvent.click(confirm)
     fireEvent.click(confirm)
     await waitFor(() => expect(invitationManager.invite).toHaveBeenCalledTimes(1))
+    // While the send is pending both buttons are disabled; focus stays on the dialog itself.
+    expect(confirm).toBeDisabled()
+    expect(document.activeElement).toBe(dialog)
     await act(async () => { release() })
 
     await screen.findByText('Shared Team calendar with friend@example.com.')
@@ -486,6 +489,33 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
     })
   })
 
+  it('ends the invite and shows no error when its collection disappears during the lookup', async () => {
+    let reject!: (error: Error) => void
+    const { invitationManager } = setupPage()
+    invitationManager.fetchUserProfile.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+    await openCollection()
+    startInvite()
+    await waitFor(() => expect(invitationManager.fetchUserProfile).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      useEtebaseStore.setState({ collections: emptyCollections() as any })
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // A new collection can be invited to straight away: the old attempt no longer blocks it.
+    act(() => {
+      useEtebaseStore.setState({ collections: { ...emptyCollections(), calendar: [adminCollection('calendar', 'calendar-2', 'Other')] } as any })
+    })
+    await act(async () => { reject(new Error('lookup failed')) })
+
+    expect(toastStoreMock.showErrorToast).not.toHaveBeenCalled()
+    expect(screen.queryByText(/Could not get the security key|Nothing was sent/)).toBeNull()
+    invitationManager.fetchUserProfile.mockResolvedValueOnce({ pubkey: sharingKey(19) })
+    await openCollection('Other')
+    startInvite()
+    expect(await inviteDialog()).toBeInTheDocument()
+    expect(invitationManager.invite).not.toHaveBeenCalled()
+  })
+
   it('shows no dialog when the account switches before the profile fetch resolves', async () => {
     let release!: (value: unknown) => void
     const { invitationManager } = setupPage()
@@ -511,7 +541,9 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
 
     await openCollection()
     startInvite()
-    await waitFor(() => expect(toastStoreMock.showErrorToast).toHaveBeenCalledTimes(1))
+    // The page reports the failure itself; the store's global toast stays quiet.
+    await screen.findByText('Nothing was sent. Could not get the security key for friend@example.com to share Team calendar. Check the username and try again.')
+    expect(toastStoreMock.showErrorToast).not.toHaveBeenCalled()
     expect(queryInviteDialog()).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Invite' }))
@@ -960,7 +992,7 @@ describe('SharingSettingsPage share several collections', () => {
     const { cont } = await chooseThree()
     fireEvent.click(cont)
 
-    await screen.findByText('Nothing was sent. Could not get the security key for anna to share Family.')
+    await screen.findByText('Nothing was sent. Could not get the security key for anna to share Family. Check the username and try again.')
     expect(queryInviteDialog()).toBeNull()
     expect(sdk.invitationManager.fetchUserProfile).toHaveBeenCalledTimes(2)
     expect(sdk.prepared).toHaveLength(1)
@@ -1026,6 +1058,27 @@ describe('SharingSettingsPage share several collections', () => {
       expect(await realConfirm(token)).toBe(false)
     }
     expect(screen.queryByText(/Nothing was sent|changed while preparing/)).toBeNull()
+    expect(sdk.invitationManager.invite).not.toHaveBeenCalled()
+  })
+
+  it('shows no error from a lookup that fails after its share was cancelled', async () => {
+    const sdk = setupThree()
+    let reject!: (error: Error) => void
+    sdk.invitationManager.fetchUserProfile
+      .mockResolvedValueOnce({ pubkey: sharingKey(52) })
+      .mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+    const { share, cont } = await chooseThree()
+    fireEvent.click(cont)
+    await waitFor(() => expect(sdk.invitationManager.fetchUserProfile).toHaveBeenCalledTimes(2))
+    fireEvent.click(within(share).getByRole('button', { name: 'Cancel' }))
+    await chooseThree('ben')
+
+    await act(async () => { reject(new Error('lookup failed')) })
+
+    expect(toastStoreMock.showErrorToast).not.toHaveBeenCalled()
+    expect(screen.queryByText(/Could not get the security key|Nothing was sent/)).toBeNull()
+    expect(queryInviteDialog()).toBeNull()
+    expect(await realConfirm(sdk.prepared[0])).toBe(false)
     expect(sdk.invitationManager.invite).not.toHaveBeenCalled()
   })
 
@@ -1161,6 +1214,26 @@ describe('SharingSettingsPage incoming invitation confirmation', () => {
     expect(bytes(snapshot.signedEncryptionKey)).toEqual([5, 6, 7, 8])
   })
 
+  it('keeps focus on the accept dialog while the accept is pending', async () => {
+    let release!: () => void
+    const { invitationManager } = setupPage('calendar', [incomingInvitation()])
+    invitationManager.accept.mockImplementationOnce(() => new Promise<undefined>((resolve) => { release = () => resolve(undefined) }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Review' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Verify sender fingerprint' })
+    const confirm = within(dialog).getByRole('button', { name: 'Fingerprint matches, accept' })
+    confirm.focus()
+
+    fireEvent.click(confirm)
+    await waitFor(() => expect(invitationManager.accept).toHaveBeenCalledTimes(1))
+
+    expect(confirm).toBeDisabled()
+    expect(document.activeElement).toBe(dialog)
+    fireEvent.keyDown(dialog, { key: 'Tab' })
+    expect(document.activeElement).toBe(dialog)
+    await act(async () => { release() })
+    await screen.findByText('Invitation accepted. Shared collections are refreshing now.')
+  })
+
   it('cancelling the accept dialog accepts nothing', async () => {
     const { invitationManager } = setupPage('calendar', [incomingInvitation()])
     fireEvent.click(await screen.findByRole('button', { name: 'Review' }))
@@ -1237,6 +1310,18 @@ describe('distinctLabels', () => {
       { type: 'tasks' as const, uid: 'c', name: 'Work' },
       { type: 'notes' as const, uid: 'd', name: 'Journal' },
     ]
-    expect(Array.from(distinctLabels(cards).values())).toEqual(['Work (calendar 1)', 'Work (calendar 2)', 'Work (task list)', 'Journal'])
+    const labels = distinctLabels(cards)
+    expect(cards.map((card) => labels.get(card.uid))).toEqual(['Work (calendar 1)', 'Work (calendar 2)', 'Work (task list)', 'Journal'])
+  })
+
+  it('never reuses a label that another collection literally has as its name', () => {
+    const cards = [
+      { type: 'calendar' as const, uid: 'a', name: 'Work' },
+      { type: 'calendar' as const, uid: 'b', name: 'Work (calendar)' },
+      { type: 'tasks' as const, uid: 'c', name: 'Work' },
+    ]
+    const labels = distinctLabels(cards)
+    expect(cards.map((card) => labels.get(card.uid))).toEqual(['Work (calendar 2)', 'Work (calendar)', 'Work (task list)'])
+    expect(new Set(labels.values()).size).toBe(cards.length)
   })
 })
