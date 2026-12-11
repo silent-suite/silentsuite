@@ -1,6 +1,5 @@
 from . import rate_limit
 from .test_dav import BASE, request
-from .test_dav import wire  # noqa: F401
 
 
 def test_recipient_rate_limit_is_per_grant_and_refills(wire, monkeypatch):

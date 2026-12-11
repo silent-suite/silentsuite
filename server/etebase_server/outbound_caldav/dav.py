@@ -24,13 +24,7 @@ from starlette.responses import Response
 from etebase_server.fastapi.request_limits import bounded_request, json_invalid_length, json_too_large
 
 from . import dav_store, rate_limit
-from .dav_ical import (
-    UnsupportedTimeFilter,
-    expand_booking,
-    ical_utc,
-    matches_time,
-    overlaps,
-)
+from .dav_ical import UnsupportedTimeFilter, expand_booking, ical_utc, matches_time, overlaps
 from .dav_xml import (
     A,
     ADDRESS_REPORTS,

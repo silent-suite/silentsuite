@@ -245,7 +245,7 @@ origin for the native API and external DAV routes. Install the locked server req
 the runtime has IANA timezone data for the owner's selected timezone. Use a
 fixed worker count. Each worker can hold eight DAV writes open, and the
 database admits up to 32 live full-detail intents across all workers. The DAV
-rate limit is 10 requests per second per login with a burst of 30. A configured
+rate limit is 10 requests per second per login with a burst of 100. A configured
 Redis instance shares the bucket across workers. Without Redis each worker
 keeps its own bucket. Set proxy timeouts to allow the ten-second write deadline
 and its response. Limit request body and header sizes at ingress.

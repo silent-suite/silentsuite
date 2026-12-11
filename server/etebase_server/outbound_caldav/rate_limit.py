@@ -10,7 +10,8 @@ from redis.exceptions import RedisError
 from etebase_server.fastapi.redis import redisw
 
 INTERVAL_MS = 100
-BURST = 30
+# Some CalDAV clients repeat discovery before every booking operation.
+BURST = 100
 REFILL_MS = INTERVAL_MS * BURST
 MAX_LOCAL_BUCKETS = 4096
 

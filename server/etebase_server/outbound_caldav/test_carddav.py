@@ -1,6 +1,5 @@
 from .dav_xml import A, D
 from .test_dav import BASE, FULL_ID, property_values, propfind, request, rows
-from .test_dav import mixed_wire, wire  # noqa: F401
 
 HOME = f"{BASE}addressbooks/{FULL_ID}/"
 BOOK = HOME + "contacts-3/"

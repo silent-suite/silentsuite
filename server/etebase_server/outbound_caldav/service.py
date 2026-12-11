@@ -10,7 +10,6 @@ from uuid import UUID
 from django.db import connections, transaction
 from django.db.models import Exists, F, Max, OuterRef, Q, Subquery, Value
 from django.db.models.functions import Coalesce, Greatest
-from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
 from etebase_server.django import models as native

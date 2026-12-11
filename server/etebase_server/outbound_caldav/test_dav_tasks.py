@@ -1,6 +1,5 @@
 from .dav_xml import C, D
 from .test_dav import BASE, FULL_ID, HOME, NS, ical, multiget, property_values, propfind, request, rows
-from .test_dav import mixed_wire, wire  # noqa: F401
 
 TASKS = f"{HOME}{FULL_ID}/tasks-2/"
 EVENTS = f"{HOME}{FULL_ID}/events-1/"

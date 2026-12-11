@@ -2,7 +2,6 @@ import pytest
 
 from .dav_xml import D
 from .test_dav import BASE, FULL_ID, property_values, propfind, request, rows
-from .test_dav import mixed_wire, wire  # noqa: F401
 
 HOME = f"{BASE}notes/{FULL_ID}/"
 NOTES = HOME + "notes-4/"
@@ -33,7 +32,9 @@ def test_notes_webdav_discovery_reads_and_conditional_writes(mixed_wire):
     etag = response.headers["etag"]
     assert property_values(rows(propfind(client, NOTE, props, account="full"))[NOTE])[D + "getetag"].text == etag
     assert request(client, "GET", NOTE, account="full", headers={"If-None-Match": etag}).status_code == 304
-    assert put(client, MARKDOWN, **{"If-None-Match": "*"}).status_code == 412
+    replayed = put(client, MARKDOWN, **{"If-None-Match": "*"})
+    assert replayed.status_code == 201 and replayed.headers["etag"] == etag
+    assert put(client, "Changed body", **{"If-None-Match": "*"}).status_code == 412
     assert put(client, "Changed body").status_code == 428
     assert put(client, "Changed body", **{"If-Match": '"wrong"'}).status_code == 412
     changed = put(client, "", **{"If-Match": etag})

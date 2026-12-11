@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from . import dav, rate_limit
-from .dav_ical import booking_interval, serve_full_calendar, validate_calendar
+from .dav_ical import MAX_ICAL_BYTES, booking_interval, serve_full_calendar, validate_calendar
 from .dav_xml import C, D
 
 FULL_ID = "bf18609f-7a13-4c54-880b-d108acefecc1"
@@ -607,7 +607,7 @@ def test_invalid_and_oversized_inputs_stay_out_of_store(wire, monkeypatch):
         ical()[:-1] + "unexpected",
     ):
         assert write(client, "PUT", FULL + "invalid.ics", body=body).status_code == 403
-    assert write(client, "PUT", FULL + "large.ics", body="x" * (dav.MAX_ICAL_BYTES + 1)).status_code == 413
+    assert write(client, "PUT", FULL + "large.ics", body="x" * (MAX_ICAL_BYTES + 1)).status_code == 413
     assert store.calls == []
     monkeypatch.setattr(dav, "MAX_XML_BYTES", 32)
     assert propfind(client, BUSY, "<d:getetag/>").status_code == 413
