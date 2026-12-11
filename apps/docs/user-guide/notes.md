@@ -81,7 +81,11 @@ A label next to the editor shows **Unsaved changes**, **Saving…**, **Saved**, 
 
 Text that was not saved stays in this browser when you switch notes or leave Notes, and comes back when you open the note again. Text whose save was refused or failed is also kept, encrypted, in this browser's offline storage for your account, so it comes back after you reload the tab. It also comes back after you close the tab if you chose "Keep me signed in on this device" or use a self-hosted server. On the hosted service with that setting off (the default), opening SilentSuite in a new tab while you are online and no other tab is signed in to the same account signs you out and deletes the text. A tab the browser restores, or a duplicated tab, can keep the sign-in and the text (see [What a Signed-In Browser Keeps](./encryption-explained.md#what-a-signed-in-browser-keeps)). Refused text comes back with **Save as a copy**; text whose save failed is saved again when you open the note. Reopened this way, the text counts as unsaved until it is saved or copied.
 
-The key that encrypts this text is stored with it in this browser's profile, so while you are signed in, anyone who can use this browser profile, or who has a copy of its files, can read it. Logging out deletes it. Being signed out because your session ended deletes it too, once the app notices, which can be the next time you open SilentSuite in this browser.
+The key that encrypts this text is stored with it in this browser's profile, so while you are signed in, anyone who can use this browser profile, or who has a copy of its files, can read it. Logging out deletes it.
+
+When your session ends without **Log out**, the browser deletes this key too, once the app notices, which can be the next time you open SilentSuite in this browser. Before that, the app keeps the text under your account's own key when it can (see [When Your Session Ends](#when-your-session-ends)).
+
+When it cannot and the sync server no longer accepted the session, you stay signed in, and the text and this key stay, as that section describes.
 
 Text the browser has not stored yet, such as typing in the last moments before the tab closes, is lost when the tab closes or reloads. The page asks the browser to confirm first, but not every browser shows that question.
 
@@ -89,7 +93,75 @@ A note whose last save is still running opens read-only until that save ends.
 
 ### Log Out
 
-Logging out deletes this browser's offline storage, and the account key and notebook names the browser keeps while you are signed in ([What a Signed-In Browser Keeps](./encryption-explained.md#what-a-signed-in-browser-keeps) explains where they are kept). Before deleting anything, the app counts the changes that are only on this device: edits waiting to sync, changes that failed or are held, and note text that was not saved in that tab. It does this for **Log out** in the menu at the top right, and for **Sign out of this device** in Security settings on a self-hosted server. If there are any, or if they cannot be counted, the app says how many and offers **Sync now**, **Cancel**, and **Log out and delete**, which asks once more before deleting them. Being signed out because your session ended still deletes them without asking.
+Logging out deletes this browser's offline storage, and the account key and notebook names the browser keeps while you are signed in ([What a Signed-In Browser Keeps](./encryption-explained.md#what-a-signed-in-browser-keeps) explains where they are kept).
+
+Before deleting anything, the app counts the changes that are only on this device: edits waiting to sync, changes that failed or are held, and note text that was not saved in that tab. It does this for **Log out** in the menu at the top right, and for **Sign out of this device** in Security settings on a self-hosted server.
+
+If there are any, or if they cannot be counted, the app says how many and offers **Sync now**, **Cancel**, and **Log out and delete**, which asks once more before deleting them. The count includes changes still kept from an earlier session end, for any account, which **Log out** deletes too.
+
+### When Your Session Ends
+
+Your session can end without **Log out**: it expires, it is ended on another device (changing your password does that), or the server no longer accepts it. The app then signs you out in this browser.
+
+Before it deletes your account's data from the browser, the tab that notices keeps the changes that are only on this device: edits waiting to sync, changes that failed or are held, and note text not yet saved in that tab.
+
+It encrypts them with your account's own encryption key, together with this browser's copy of each item a change needs to be sent, an item waiting to be deleted included.
+
+The browser then deletes its copy of that key with the rest, so once every tab signed in to that account has signed out (a closed tab the browser can restore has not), nothing left in this browser can decrypt them until you sign in again as the same account. None of this is sent to the server.
+
+- The exception: if the browser could not read its saved session as the session ended, or could not delete it when only that tab signed out, it leaves that session in place, and with it the key to those changes, until a later session end or Log out in this browser deletes it.
+  - If it cannot delete that session while clearing the rest, it deletes this account's kept changes, and any the session could open, instead.
+
+If the browser cannot keep them, for example because its storage is full or it does not support Web Locks (Safari before 15.4), those it could not keep are deleted with the rest, and the sign-in page says so. When the sync server no longer accepted the session, nothing is deleted (see the end of this section).
+
+Note text not yet saved is the exception. When the sync server no longer accepts the session and the browser cannot store that text, you stay signed in, with the text in its editor, and a message asks you to copy it before you log out; until then, each save shows an error.
+
+When the session ends for another reason, that text is not kept: the sign-in page says so, and does not count it.
+
+In a second tab of the same account that notices after another tab already ended the session, the browser cannot store that text either: that end recorded that the session ended, which stops this browser from storing more changes for the account, and usually also deleted the key the text would be encrypted with. The second tab does as described above.
+
+The sign-in page then says how many changes are kept and until when they can be sent, and offers **Delete now**.
+
+- **Signing in to the same account** puts them back with the changes waiting to sync, and they are sent from there. Kept note text whose save failed is sent once you open that note in this browser; text the server refused comes back with **Save as a copy**. If the browser cannot check its local data for that account then, they wait for a later start.
+  - If you changed an item again in this browser since its changes were kept, that newer change replaces a kept deletion, move, or edit of a calendar event or task, which is never sent.
+  - Until that newer change is sent or you discard it, the kept one it replaces stays kept. It is deleted at the next start after that.
+  - A kept note edit or contact change is put back and sent before the newer change.
+  - A kept new item is put back with the edits made to it since. If it was deleted since, neither is sent.
+  - A kept change this browser cannot decrypt stays listed at the top of the page, and is never sent, until you discard it or it expires.
+  - Before it puts back an edit, move or deletion of an item the page had loaded, the app asks the server for that item's current version.
+  - If that version differs from the version the page last read from the server, or the item was deleted, the change stays listed at the top of the page and is never sent, so it does not replace that newer version, until you discard it or it expires.
+  - A change saved after that check, in another tab or on another device, can still be lost to a kept edit, move or deletion of a calendar event or task, which carries no version. The kept change is sent when this browser syncs, which can be much later if it goes offline or its sync keeps failing.
+  - An edit that carries the version it was made on, as contact and note edits do, is not asked about: it is checked against that version when it syncs.
+  - If the server cannot be asked, or does not answer within 10 seconds (one limit for all of these changes), the change waits for a later start.
+  - Until those answers arrive, the sign-in holds this browser's offline queue. A save in another tab that has to wait for that queue shows an error after 10 seconds and is not saved; save it again.
+  - While a change waits or stays listed, the other kept changes of its item stay kept with it.
+  - A change to an item the page had not loaded when the session ended is put back without this check.
+- **Signing in to another account**, or signing up, deletes them when that account opens in this browser, as does reloading a tab still signed in to another account. A sign-up left unfinished keeps them.
+- **A failed sign-in** keeps them.
+- **Delete now** deletes the changes it counted, after one confirmation, then says they were deleted. **Log out** deletes them too.
+  - Changes kept after it counted, for example when a session ends in another tab, stay kept, and the notice then shows them.
+  - If a sign-in in another tab put them back first, to be sent, nothing is deleted, and the page says so.
+- They are deleted **30 days** after the session ended, the next time SilentSuite opens in this browser. Safari on iPhone and iPad can delete them sooner: it deletes a website's storage after seven days of use without a visit to that website, unless the website was added to the Home Screen.
+
+A note save refused because the session ended takes you to the sign-in page, which says what was kept, unless the browser could not store the note's text or keep the changes, as described in this section.
+
+On the hosted service with "Keep me signed in on this device" off, closing the last SilentSuite tab ends the session on purpose. The next tab has no key to keep the changes with, so it deletes them, as [Text That Was Not Saved](#text-that-was-not-saved) describes.
+
+When the sync server no longer accepts the session, the page keeps the changes before it signs you out. While it does, notes are read-only and a save in any tab shows an error.
+
+If the browser could not keep every change, you stay signed in, with every change still in this browser, this browser's key for them included, and a message says they could not be kept for your next sign-in. Each save then shows an error.
+
+Any it kept before it stopped are handled like other kept changes, as described above. **Log out** counts them and deletes them after its confirmation. If the session later ends another way, the app tries again to keep them.
+
+If you signed in again in another tab since, a tab still using the refused session does one of these:
+
+- **Same account**, and this browser keeps you signed in (on a self-hosted server, or with "Keep me signed in on this device" on): that tab keeps nothing and stays signed in, and each save in it shows an error. Your new session and its changes stay as they are.
+- **Same account**, with "Keep me signed in on this device" off: that tab cannot see your new session. It keeps the changes and signs out as described above, those made in your new tab included.
+  - Its sign-out also ends the session your new tab uses, which the two tabs share. Saves there show an error; sign in again, and those changes come back.
+- **Another account**: that tab signs out, in that tab only, and the other account's session and changes stay as they are. Changes it had already kept stay kept for your next sign-in, unless another account opens in this browser first, in a new tab, a sign-in or a reload, which deletes them.
+  - Note text only in its open editor is not kept, and the sign-in page says so.
+
+If the browser cannot read which account its local data belongs to, the tab signs out, in that tab only, and keeps its changes for your next sign-in, unless another account opens in this browser first. It deletes its own saved session, but leaves in place this browser's local copy of your calendar, contacts, tasks and notes, and any other account's changes.
 
 ## When a Note Changes in Two Places
 

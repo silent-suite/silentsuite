@@ -58,6 +58,11 @@ Some things to know:
 
 - **Logging out** removes the key and your calendar, address book, task list and notebook names from this browser. It can't make a copy that someone took earlier useless.
 - **Changing your password** is meant to sign out your other sessions. If the app shows a warning afterwards, they may still be signed in. Your account's encryption key doesn't change, so data someone already copied stays readable to them.
+- **When a session ends without logging out**, the browser deletes the key, but first keeps your changes that have not synced, encrypted with your account's key, so they can be sent once you sign in again as the same account. They are deleted 30 days later, the next time SilentSuite opens ([When Your Session Ends](./notes.md#when-your-session-ends)).
+  - Once every tab signed in to that account has signed out (a closed tab the browser can restore has not), nothing left in the browser can decrypt them; someone who copied your account's key earlier still can.
+  - The exception: when the sync server no longer accepted the session and the browser could not keep them all, you stay signed in, and the key stays with them, as while the session lasted.
+  - If the browser could not read its saved session as the session ended, or could not delete it when only that tab signed out, it leaves that session in place, and with it the key to those changes, until a later session end or Log out in this browser deletes it.
+  - If it cannot delete that session while clearing the rest, it deletes this account's kept changes, and any the session could open, instead.
 - On a shared or untrusted computer, leave "Keep me signed in" off and log out when you're done.
 
 ## The Etebase Protocol
