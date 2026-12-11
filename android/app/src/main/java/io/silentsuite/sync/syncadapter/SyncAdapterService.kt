@@ -239,7 +239,7 @@ abstract class SyncAdapterService : Service() {
                 val syncPhase = R.string.sync_phase_journals
                 val title = context.getString(syncErrorTitle, account.name)
 
-                notificationManager.setThrowable(e)
+                notificationManager.setThrowable(e, authority)
 
                 val detailsIntent = notificationManager.detailsIntent
                 notificationManager.setAccount(account, accountCreationId)
@@ -256,7 +256,7 @@ abstract class SyncAdapterService : Service() {
                 }
                 val syncPhase = R.string.sync_phase_journals
                 val title = context.getString(syncErrorTitle, account.name)
-                notificationManager.setThrowable(e)
+                notificationManager.setThrowable(e, authority)
                 notificationManager.setAccount(account, accountCreationId)
                 notificationManager.notify(title, context.getString(syncPhase))
                 persistStatus(syncResult) { recordFailure(account, extras, SyncStatusStore.FailureCategory.UNKNOWN) }

@@ -38,7 +38,7 @@ class SyncNotification(internal val context: Context, internal val notificationT
         this.notificationManager = NotificationManagerCompat.from(context)
     }
 
-    fun setThrowable(e: Throwable) {
+    fun setThrowable(e: Throwable, authority: String) {
         throwable = e
         if (e is UnauthorizedException) {
             Logger.log.log(Level.SEVERE, "Not authorized anymore", e)
@@ -62,6 +62,7 @@ class SyncNotification(internal val context: Context, internal val notificationT
 
         detailsIntent = Intent(context, NotificationHandlerActivity::class.java)
         detailsIntent.putExtra(DebugInfoActivity.KEY_THROWABLE, e)
+        detailsIntent.putExtra(DebugInfoActivity.KEY_SYNC_AUTHORITY, authority)
         detailsIntent.data = Uri.parse("uri://" + javaClass.name + "/" + notificationTag)
     }
 

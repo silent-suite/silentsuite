@@ -255,12 +255,12 @@ constructor(protected val context: Context, protected val account: Account, prot
         } catch (e: SSLHandshakeException) {
             syncResult.stats.numIoExceptions++
 
-            notificationManager.setThrowable(e)
+            notificationManager.setThrowable(e, authority)
             notificationManager.setAccount(account, accountCreationId)
             notificationManager.notify(syncErrorTitle, context.getString(syncPhase))
             return ProviderOutcome.FAILURE
         } catch (e: FileNotFoundException) {
-            notificationManager.setThrowable(e)
+            notificationManager.setThrowable(e, authority)
             notificationManager.setAccount(account, accountCreationId)
             notificationManager.notify(syncErrorTitle, context.getString(syncPhase))
             return ProviderOutcome.FAILURE
@@ -293,7 +293,7 @@ constructor(protected val context: Context, protected val account: Account, prot
                 syncResult.stats.numParseExceptions++
             }
 
-            notificationManager.setThrowable(e)
+            notificationManager.setThrowable(e, authority)
 
             val detailsIntent = notificationManager.detailsIntent
             notificationManager.setAccount(account, accountCreationId)
@@ -305,7 +305,7 @@ constructor(protected val context: Context, protected val account: Account, prot
             return ProviderOutcome.FAILURE
         } catch (e: OutOfMemoryError) {
             syncResult.stats.numParseExceptions++
-            notificationManager.setThrowable(e)
+            notificationManager.setThrowable(e, authority)
             notificationManager.setAccount(account, accountCreationId)
             notificationManager.notify(syncErrorTitle, context.getString(syncPhase))
             return ProviderOutcome.FAILURE
