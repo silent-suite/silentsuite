@@ -1,13 +1,18 @@
 // @vitest-environment node
 import { createRequire } from 'node:module'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { COLLECTION_TYPE_CALENDAR } from '@silentsuite/core'
-import { calendarUID, readSource, type SourceItem } from '../calendar'
-import { createOwnerControl, type GrantState, type Intent } from '../control'
+import {
+  COLLECTION_TYPE_CALENDAR, COLLECTION_TYPE_CONTACTS, COLLECTION_TYPE_NOTES, COLLECTION_TYPE_TASKS,
+  deserializeContact, deserializeTask,
+} from '@silentsuite/core'
+import { readSource, type SourceItem } from '../native'
+import { calendarUID } from '../resource'
+import { SOURCE_FORMAT, type SourceKind } from '../kinds'
+import { createOwnerControl, type Grant, type GrantState, type Intent } from '../control'
 import { startPolling } from '../poll'
 import { processWork, reconcileCopies, refreshSnapshot, type PublisherContext } from '../publisher'
 import { makeSnapshot, prepareIntent, type Projection } from '../transactions'
-import { serializeNativeItem, type NativeAccount, type NativeItem } from '../wire'
+import { serializeNativeItem, type NativeAccount, type NativeCollection, type NativeItem, type NativeItemManager } from '../wire'
 
 const requireSDK = createRequire(new URL('../../../../../../packages/core/package.json', import.meta.url))
 const sdk = requireSDK('etebase')
@@ -26,7 +31,7 @@ function event(uid: string, title: string) {
 }
 
 function offered(kind: Intent['kind'], ics: string | null, existing?: NativeItem): Intent {
-  return { kind, id: 'synthetic-intent', href: 'recipient-booking.ics', ics, nativeUid: existing?.uid ?? null,
+  return { kind, id: 'synthetic-intent', href: 'recipient-booking.ics', content: ics, sourceUid: native.collection.uid, sourceKind: 'events', nativeUid: existing?.uid ?? null,
     nativeEtag: existing?.etag ?? null, expiresAt }
 }
 
@@ -48,18 +53,22 @@ async function syntheticSDK() {
   }
   const account: NativeAccount = await sdk.Account.restore(await raw.save())
   const collections = account.getCollectionManager()
-  const collection = await collections.create(COLLECTION_TYPE_CALENDAR, { name: 'Synthetic calendar' }, '')
-  Object.assign(collection.encryptedCollection, { stoken: sourceToken, accessLevel: 1 })
-  collection.item.encryptedItem.__markSaved()
-  const items = collections.getItemManager(collection)
-  const other = await collections.create(COLLECTION_TYPE_CALENDAR, { name: 'Synthetic busy calendar' }, '')
-  Object.assign(other.encryptedCollection, { stoken: 'synthetic-other-token', accessLevel: 1 })
-  other.item.encryptedItem.__markSaved()
-  const otherItems = collections.getItemManager(other)
+  const sources = new Map<string, { collection: NativeCollection; items: NativeItemManager }>()
+  const getItemManager = collections.getItemManager.bind(collections)
+  const addSource = async (type: string, name: string, token: string) => {
+    const collection = await collections.create(type, { name }, '')
+    Object.assign(collection.encryptedCollection, { stoken: token, accessLevel: 1 })
+    collection.item.encryptedItem.__markSaved()
+    const source = { collection, items: getItemManager(collection) }
+    sources.set(collection.uid, source)
+    return source
+  }
+  const { collection, items } = await addSource(COLLECTION_TYPE_CALENDAR, 'Synthetic calendar', sourceToken)
+  const { collection: other, items: otherItems } = await addSource(COLLECTION_TYPE_CALENDAR, 'Synthetic busy calendar', 'synthetic-other-token')
   vi.spyOn(account, 'getCollectionManager').mockReturnValue(collections)
-  vi.spyOn(collections, 'fetch').mockImplementation(async (uid: string) => uid === other.uid ? other : collection)
-  vi.spyOn(collections, 'getItemManager').mockImplementation((c: { uid: string }) => c.uid === other.uid ? otherItems : items)
-  return { account, collection, items, other, otherItems }
+  vi.spyOn(collections, 'fetch').mockImplementation(async (uid) => sources.get(uid)!.collection)
+  vi.spyOn(collections, 'getItemManager').mockImplementation((c) => sources.get(c.uid)!.items)
+  return { account, collection, items, other, otherItems, addSource }
 }
 
 function saved(item: NativeItem) {
@@ -67,17 +76,29 @@ function saved(item: NativeItem) {
   return item
 }
 
-function row(item: NativeItem, ics: string): SourceItem {
-  return { item, uid: item.uid, etag: item.etag, ics }
+function row(item: NativeItem, content: string | null): SourceItem {
+  return { item, uid: item.uid, etag: item.etag, content }
 }
 
 function view(sourceUid: string, mode: 'full' | 'scheduler', work: Intent[] = []): GrantState {
   return {
     grant: { id: 'owner-grant', sourceUid, sourceToken, label: 'Synthetic recipient', zone: 'UTC', generation: 1,
       mode, phase: 'fresh', lastPublishedAt: '2026-12-01T09:59:59Z', coverageStart: '2026-11-01T00:00:00Z', coverageEnd: '2027-05-30T00:00:00Z',
-      sources: [{ uid: sourceUid, token: sourceToken }], pendingCopies: 0 },
+      sources: [{ uid: sourceUid, token: sourceToken, kind: 'events' }], pendingCopies: 0, accessLevel: 'read_write', publishFailure: null },
     full: [], busy: [], work,
   }
+}
+
+const path = (url: RequestInfo | URL) => new URL(String(url)).pathname.split('/outbound-caldav')[1]!
+
+function legacyGrant({ accessLevel: _access, publishFailure: _failure, sources, ...grant }: Grant) {
+  return { ...grant, sources: sources.map(({ uid, token }) => ({ uid, token })) }
+}
+
+function legacyState(state: GrantState) {
+  return { ...state, grant: legacyGrant(state.grant),
+    full: state.full.map(({ href, nativeUid, nativeEtag }) => ({ href, nativeUid, nativeEtag })),
+    work: state.work.map(({ sourceUid: _uid, sourceKind: _kind, content: ics, ...work }) => ({ ...work, ics })) }
 }
 
 const projection: Projection = { projectBusy: () => ({ available: true, busy: [] }) }
@@ -118,14 +139,14 @@ describe('real Etebase SDK wire and conditional revisions', () => {
     expect(serializeNativeItem(fresh).etag).toBeNull()
     fresh.setMeta({ mtime: 1, preserved: 'metadata canary' })
     saved(fresh)
-    state.full = [{ nativeUid: fresh.uid, nativeEtag: fresh.etag, href: create.href }]
+    state.full = [{ nativeUid: fresh.uid, nativeEtag: fresh.etag, href: create.href, sourceUid: collection.uid, sourceKind: 'events' }]
     const source = [row(fresh, oldICS)]
     const replace = offered('replace', newICS, fresh)
     const updated = await prepareIntent(state, replace, source, items, release)
     expect(updated.getMeta()).toMatchObject({ preserved: 'metadata canary' })
     expect(serializeNativeItem(updated).etag).toBe(fresh.etag)
     expect(await fresh.getContent(1)).toBe(oldICS)
-    await expect(prepareIntent(state, { ...replace, ics: event('different-uid', 'Mismatch') }, source, items, release)).rejects.toMatchObject({ reason: 'conflict' })
+    await expect(prepareIntent(state, { ...replace, content: event('different-uid', 'Mismatch') }, source, items, release)).rejects.toMatchObject({ reason: 'conflict' })
     await expect(prepareIntent(state, { ...replace, href: 'other.ics' }, source, items, release)).rejects.toMatchObject({ reason: 'conflict' })
     await expect(prepareIntent(state, create, source, items, release)).rejects.toMatchObject({ reason: 'conflict' })
     const deleted = await prepareIntent(state, offered('delete', null, fresh), source, items, release)
@@ -163,14 +184,14 @@ it('requires a complete raw native listing before publication and rejects unsupp
   const list = vi.spyOn(items, 'list')
   list.mockResolvedValueOnce({ data: [collection.item], done: false, stoken: 'item-page-token' })
   list.mockResolvedValueOnce({ data: [item], done: true, stoken: 'last-item-page-token' })
-  expect(await readSource(items, collection, release)).toMatchObject([{ uid: item.uid, ics }])
+  expect(await readSource(items, collection, 'events', release)).toMatchObject([{ uid: item.uid, content: ics }])
   expect(list.mock.calls[1]![0]).toMatchObject({ stoken: 'item-page-token', withCollection: true })
   list.mockResolvedValue({ data: [item], done: true, stoken: 'last-item-page-token' })
-  await expect(readSource(items, collection, release)).rejects.toThrow('did not finish')
+  await expect(readSource(items, collection, 'events', release)).rejects.toMatchObject({ reason: 'source_unavailable' })
   expect(calendarUID(ics.replace('END:VCALENDAR', 'BEGIN:VTODO\r\nEND:VTODO\r\nEND:VCALENDAR'))).toBeNull()
   const state = view(collection.uid, 'full')
-  state.full = [{ href: 'stable.ics', nativeUid: item.uid, nativeEtag: 'old-revision' }]
-  expect(makeSnapshot(state, [[row(item, ics)]], projection, now())).toEqual({ full: [{ href: 'stable.ics', nativeUid: item.uid, nativeEtag: item.etag, ics }] })
+  state.full = [{ href: 'stable.ics', nativeUid: item.uid, nativeEtag: 'old-revision', sourceUid: collection.uid, sourceKind: 'events' }]
+  expect(makeSnapshot(state, [[row(item, ics)]], projection, now())).toEqual({ full: [{ href: 'stable.ics', nativeUid: item.uid, nativeEtag: item.etag, sourceUid: collection.uid, content: ics }] })
 })
 
 it('sends one same-origin encrypted commit and cancels dispatch when the owner boundary closes during preparation', async () => {
@@ -185,7 +206,7 @@ it('sends one same-origin encrypted commit and cancels dispatch when the owner b
   await expect(processWork(context, state)).resolves.toBe(true)
   expect(send).toHaveBeenCalledTimes(1)
   const [url, init] = send.mock.calls[0]!
-  expect(url).toBe(`${origin}api/v1/outbound-caldav/grants/owner-grant/work/synthetic-intent/commit`)
+  expect(url).toBe(`${origin}api/v1/outbound-caldav/grants/owner-grant/work/synthetic-intent/commit?kinds=1`)
   expect(init).toMatchObject({ redirect: 'error', cache: 'no-store', credentials: 'omit', headers: { Authorization: 'Token synthetic-native-session' } })
   expect(JSON.parse(init?.body as string)).toMatchObject({ generation: 1, sourceToken, item: { etag: null, encryptionKey: null, content: { deleted: false } } })
   expect(init?.body).not.toContain('Synthetic original')
@@ -202,17 +223,17 @@ it('sends interval-only publication and invalidates incomplete reads without ext
   const item = saved(await items.create({ mtime: 1 }, event('private-uid', 'private metadata canary')))
   const state = view(collection.uid, 'scheduler')
   const list = vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item, item], done: true, stoken: 'independent-cursor' })
-  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(String(url).endsWith('/state') ? state : { grant: state.grant }))
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? legacyState(state) : { grant: legacyGrant(state.grant) }))
   const context: PublisherContext = { account, assertCurrent: release, projection, now, assertSourcesIdle: async () => undefined,
     control: createOwnerControl({ account, signal: new AbortController().signal, assertCurrent: release }, send) }
   await refreshSnapshot(context, state)
-  const published = send.mock.calls.find(([url]) => String(url).endsWith('/publish'))?.[1]?.body as string
+  const published = send.mock.calls.find(([url]) => path(url).endsWith('/publish'))?.[1]?.body as string
   expect(JSON.parse(published)).toEqual({ generation: 1, sourceToken, coverageStart: '2026-11-30T00:00:00.000Z', coverageEnd: '2027-12-01T00:00:00.000Z', busy: [] })
   expect(published).not.toMatch(/private-uid|private metadata canary|independent-cursor/)
   send.mockClear()
   list.mockResolvedValue({ data: [item], done: false, stoken: 'repeated-cursor' })
   await refreshSnapshot(context, state)
-  expect(send.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
   expect(JSON.parse(send.mock.calls[1]![1]?.body as string)).toEqual({ generation: 1, sourceToken })
 })
 
@@ -221,14 +242,14 @@ it('leaves a late-arriving write for the interactive worker and does not commit 
   const pending = offered('create', oldICS)
   const state = view(collection.uid, 'full')
   vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item], done: true, stoken: 'item-cursor' })
-  const send = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ ...state, work: [pending] }))
+  const send = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(legacyState({ ...state, work: [pending] })))
   let time = now()
   let advanceOnNextCheck = false
   const context: PublisherContext = { account, projection, assertCurrent: release, now: () => time,
     assertSourcesIdle: async () => { if (advanceOnNextCheck) time = Date.parse(expiresAt) },
     control: createOwnerControl({ account, signal: new AbortController().signal, assertCurrent: release }, send) }
   await refreshSnapshot(context, state)
-  expect(send.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual(['state'])
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state'])
   advanceOnNextCheck = true
   await expect(processWork(context, { ...state, work: [pending] })).resolves.toBe(true)
   expect(send).toHaveBeenCalledTimes(1)
@@ -236,7 +257,7 @@ it('leaves a late-arriving write for the interactive worker and does not commit 
 
 function twoCalendars(state: GrantState, otherUid: string, otherToken: string | null = 'synthetic-other-token') {
   state.grant = { ...state.grant, sourceToken: 'synthetic-composite-token',
-    sources: [{ uid: state.grant.sourceUid, token: sourceToken }, { uid: otherUid, token: otherToken }] }
+    sources: [{ uid: state.grant.sourceUid, token: sourceToken, kind: 'events' }, { uid: otherUid, token: otherToken, kind: 'events' }] }
   return state
 }
 
@@ -249,18 +270,18 @@ it('projects every ticked calendar separately and invalidates the share when one
   const state = twoCalendars(view(collection.uid, 'scheduler'), other.uid)
   const projectBusy = vi.fn<Projection['projectBusy']>().mockReturnValue({ available: true, busy: [] })
   const idle = vi.fn(async () => undefined)
-  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(String(url).endsWith('/state') ? state : { grant: state.grant }))
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? legacyState(state) : { grant: legacyGrant(state.grant) }))
   const context: PublisherContext = { account, assertCurrent: release, projection: { projectBusy }, now, assertSourcesIdle: idle,
     control: createOwnerControl({ account, signal: new AbortController().signal, assertCurrent: release }, send) }
   await refreshSnapshot(context, state)
   expect(projectBusy.mock.calls[0]![0].map((rows) => rows.map(({ uid }) => uid))).toEqual([[mine.uid], [theirs.uid]])
-  expect(idle).toHaveBeenCalledWith([collection.uid, other.uid])
-  expect(JSON.parse(send.mock.calls.find(([url]) => String(url).endsWith('/publish'))![1]!.body as string))
+  expect(idle).toHaveBeenCalledWith(state.grant.sources)
+  expect(JSON.parse(send.mock.calls.find(([url]) => path(url).endsWith('/publish'))![1]!.body as string))
     .toMatchObject({ sourceToken: 'synthetic-composite-token', busy: [] })
   send.mockClear()
   Object.assign(other.encryptedCollection, { stoken: 'written-since-publication' })
   await refreshSnapshot(context, state)
-  expect(send.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
 })
 
 it('copies durable scheduler work, retries transient reads without rejecting, and reports what stays pending', async () => {
@@ -269,13 +290,13 @@ it('copies durable scheduler work, retries transient reads without rejecting, an
   const work = copy('create', oldICS)
   const state = { ...twoCalendars(view(collection.uid, 'scheduler'), other.uid), work: [work] }
   state.grant.pendingCopies = 1
-  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => String(url).endsWith('/state')
-    ? Response.json(state) : Response.json({ committed: true }))
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => path(url).endsWith('/state')
+    ? Response.json(legacyState(state)) : Response.json({ committed: true }))
   const context = { account, assertCurrent: release, now: () => Date.parse('2027-06-01T00:00:00Z'), assertSourcesIdle: async () => undefined,
     control: createOwnerControl({ account, signal: new AbortController().signal, assertCurrent: release }, send) }
   await expect(processWork(context, state)).resolves.toBe(true)
   const [url, init] = send.mock.calls[0]!
-  expect(String(url)).toMatch(/\/work\/copy-1\/commit$/)
+  expect(path(url)).toMatch(/\/work\/copy-1\/commit$/)
   expect(JSON.parse(init!.body as string)).toMatchObject({ generation: 1, sourceToken: 'synthetic-composite-token', item: { etag: null } })
   expect(init!.body).not.toContain('Synthetic original')
   send.mockClear()
@@ -285,7 +306,7 @@ it('copies durable scheduler work, retries transient reads without rejecting, an
   expect(send).not.toHaveBeenCalled()
   // The same pending item is attempted once per reconcile run.
   await expect(reconcileCopies(context, state.grant.id)).resolves.toBe(1)
-  expect(send.mock.calls.map(([u]) => String(u).split('/').at(-1))).toEqual(['state', 'state'])
+  expect(send.mock.calls.map(([u]) => path(u).split('/').at(-1))).toEqual(['state', 'state'])
   Object.assign(collection.encryptedCollection, { stoken: sourceToken })
   const clash = copy('create', event('synthetic-booking', 'Clash'), undefined, 2)
   const existing = saved(await items.create({ mtime: 1 }, oldICS))
@@ -305,18 +326,18 @@ it('republishes scheduling shares in a session without the opt-in only at start 
     state.grant.phase = 'stale'
     const full = view('other-source', 'full').grant
     const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
-      const path = String(url).split('/outbound-caldav')[1]!
-      if (path === '/grants') return Response.json({ grants: [state.grant, { ...full, id: 'full-grant' }] })
-      if (path.endsWith('/state')) return Response.json(state)
+      const endpoint = path(url)
+      if (endpoint === '/grants') return Response.json({ grants: [legacyGrant(state.grant), { ...legacyGrant(full), id: 'full-grant' }] })
+      if (endpoint.endsWith('/state')) return Response.json(legacyState(state))
       state.grant = { ...state.grant, phase: 'fresh' }
-      return Response.json({ grant: state.grant })
+      return Response.json({ grant: legacyGrant(state.grant) })
     })
     const signal = new AbortController().signal
     const context: PublisherContext = { account, assertCurrent: release, projection, assertSourcesIdle: async () => undefined,
       control: createOwnerControl({ account, signal, assertCurrent: release }, send) }
     const poller = startPolling(context, signal, () => undefined, true)
     await vi.advanceTimersByTimeAsync(5_000)
-    const paths = () => send.mock.calls.map(([url]) => String(url).split('/outbound-caldav')[1])
+    const paths = () => send.mock.calls.map(([url]) => path(url))
     expect(paths()).toEqual(['/grants', '/grants/owner-grant/state', '/grants/owner-grant/state', '/grants/owner-grant/publish', '/grants'])
     send.mockClear()
     await vi.advanceTimersByTimeAsync(120_000)
@@ -329,4 +350,257 @@ it('republishes scheduling shares in a session without the opt-in only at start 
   } finally {
     vi.useRealTimers()
   }
+})
+
+const todo = ['BEGIN:VTODO', 'UID:same-uid', 'SUMMARY:Synthetic task', 'DTSTAMP:20261201T100000Z',
+  'DUE;VALUE=DATE:20261202', 'X-SYNTHETIC:retained', 'END:VTODO'].join('\r\n')
+const taskCalendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//SilentSuite//EN', todo, 'END:VCALENDAR', ''].join('\r\n')
+const card = ['BEGIN:VCARD', 'VERSION:3.0', 'UID:same-uid', 'FN:Synthetic contact',
+  'item1.EMAIL;TYPE=INTERNET,WORK:synthetic@fixture.invalid', 'NOTE:Folded', '  text', 'END:VCARD', ''].join('\r\n')
+const androidCard = ['BEGIN:VCARD', 'VERSION:4.0', 'UID:same-uid', 'FN:Synthetic contact',
+  'TEL;VALUE=uri;TYPE=cell:tel:+1-202-555-0100', 'X-SYNTHETIC:retained', 'END:VCARD', ''].join('\r\n')
+
+type FixtureSource = { collection: NativeCollection; items: NativeItemManager }
+
+function kindsState(sources: [SourceKind, FixtureSource][], work: Intent[] = []): GrantState {
+  const grant = view(sources[0]![1].collection.uid, 'full', work).grant
+  grant.sources = sources.map(([kind, { collection }], index) => {
+    const name = kind === 'events' && sources.length === 1 ? 'full' : `${kind}-${index + 1}`
+    return { uid: collection.uid, token: collection.stoken, kind, davPath: `/outbound-caldav/${SOURCE_FORMAT[kind].home}/${grant.id}/${name}/` }
+  })
+  grant.sourceToken = sources.length === 1 ? grant.sources[0]!.token : 'synthetic-composite-token'
+  return { grant, full: [], busy: [], work }
+}
+
+function listSource({ collection, items }: FixtureSource, ...rows: NativeItem[]) {
+  return vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item, ...rows], done: true, stoken: 'item-page-cursor' })
+}
+
+function publisherContext(send: typeof fetch): PublisherContext {
+  const { account } = native
+  return { account, now, projection, assertCurrent: release, assertSourcesIdle: async () => undefined,
+    control: createOwnerControl({ account, signal: new AbortController().signal, assertCurrent: release }, send) }
+}
+
+it('publishes the selected event, task, contact and note sources as one snapshot', async () => {
+  const tasks = await native.addSource(COLLECTION_TYPE_TASKS, 'Tasks', 'task-token')
+  const contacts = await native.addSource(COLLECTION_TYPE_CONTACTS, 'Contacts', 'contact-token')
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'note-token')
+  const empty = { collection: native.other, items: native.otherItems }
+  const state = kindsState([['events', native], ['tasks', tasks], ['contacts', contacts], ['notes', notes], ['events', empty]])
+  state.grant.accessLevel = 'read_only'
+  const ics = event('same-uid', 'Event')
+  const body = '\n\ufeff# Heading\r\nbody  '
+  const date = '2026-12-01T10:00:00.000Z'
+  const fullEvent = saved(await native.items.create({ mtime: 1 }, ics))
+  const fullTask = saved(await tasks.items.create({ mtime: 1 }, todo))
+  const fullCard = saved(await contacts.items.create({ mtime: 1 }, androidCard))
+  const fullNote = saved(await notes.items.create({ mtime: Date.parse(date), name: 'Café / 東京 ¡Meeting!' }, body))
+  const attachment = saved(await notes.items.create({ type: 'attachment' }, new Uint8Array(SOURCE_FORMAT.notes.maxBytes + 1)))
+  const readAttachment = vi.spyOn(attachment, 'getContent').mockRejectedValue(new Error('attachment content must stay encrypted'))
+  listSource(native, fullEvent)
+  listSource(tasks, fullTask)
+  listSource(contacts, fullCard)
+  listSource(notes, fullNote, attachment)
+  listSource(empty)
+  // Events and tasks can have the same object UID and href in their own directories.
+  state.full = [
+    { sourceUid: native.collection.uid, sourceKind: 'events', href: 'same.ics', nativeUid: fullEvent.uid, nativeEtag: fullEvent.etag },
+    { sourceUid: tasks.collection.uid, sourceKind: 'tasks', href: 'same.ics', nativeUid: fullTask.uid, nativeEtag: fullTask.etag },
+  ]
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? state : { grant: state.grant }))
+  const context = publisherContext(send)
+  await refreshSnapshot(context, state)
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'publish'])
+  const [url, init] = send.mock.calls[1]!
+  expect(new URL(String(url)).search).toBe('?kinds=1')
+  const first = JSON.parse(init!.body as string)
+  expect(first).toEqual({ generation: 1, sourceToken: 'synthetic-composite-token', full: [
+    { sourceUid: native.collection.uid, nativeUid: fullEvent.uid, nativeEtag: fullEvent.etag, href: 'same.ics', content: ics },
+    { sourceUid: tasks.collection.uid, nativeUid: fullTask.uid, nativeEtag: fullTask.etag, href: 'same.ics', content: taskCalendar },
+    { sourceUid: contacts.collection.uid, nativeUid: fullCard.uid, nativeEtag: fullCard.etag, href: expect.stringMatching(/^[\w-]+\.vcf$/), content: androidCard },
+    { sourceUid: notes.collection.uid, nativeUid: fullNote.uid, nativeEtag: fullNote.etag, href: expect.stringMatching(/^cafe-meeting-[a-f0-9]{6}\.md$/),
+      content: `---\ntitle: "Café / 東京 ¡Meeting!"\nmodified: ${date}\n---\n${body}` },
+  ], skipped: [{ sourceUid: notes.collection.uid, nativeUid: attachment.uid, nativeEtag: attachment.etag }] })
+  expect(readAttachment).not.toHaveBeenCalled()
+
+  state.full.push({ sourceUid: notes.collection.uid, sourceKind: 'notes', href: first.full[3].href, nativeUid: fullNote.uid, nativeEtag: fullNote.etag })
+  fullNote.setMeta({ name: 'Renamed note' })
+  saved(fullNote)
+  send.mockClear()
+  await refreshSnapshot(context, state)
+  expect(JSON.parse(send.mock.calls[1]![1]!.body as string).full[3]).toMatchObject({
+    href: first.full[3].href, nativeEtag: fullNote.etag, content: `---\ntitle: "Renamed note"\n---\n${body}`,
+  })
+})
+
+it.each([
+  { kind: 'tasks', type: COLLECTION_TYPE_TASKS, content: taskCalendar, href: 'task.ics', parse: deserializeTask },
+  { kind: 'contacts', type: COLLECTION_TYPE_CONTACTS, content: card, href: 'contact-v3.vcf', parse: deserializeContact },
+  { kind: 'contacts', type: COLLECTION_TYPE_CONTACTS, content: androidCard, href: 'contact-v4.vcf', parse: deserializeContact },
+] as const)('creates a native $kind revision and rejects an object UID change', async ({ kind, type, content, href, parse }) => {
+  const source = await native.addSource(type, kind, 'separate-token')
+  const sourceUid = source.collection.uid
+  const state = kindsState([['events', native], [kind, source]])
+  const create = { ...offered('create', content), href, sourceUid, sourceKind: kind }
+  const item = saved(await prepareIntent(state, create, [], source.items, release))
+  expect(item.collectionUid).toBe(sourceUid)
+  expect(await item.getContent(1)).toBe(content)
+  expect(parse(await item.getContent(1)).uid).toBe('same-uid')
+  const existing = row(item, content)
+  state.full = [{ sourceUid, sourceKind: kind, href, nativeUid: item.uid, nativeEtag: item.etag }]
+  const replace = { ...create, kind: 'replace' as const, nativeUid: item.uid, nativeEtag: item.etag }
+  const edited = content.replace(/Synthetic (task|contact)/, 'Edited $1')
+  expect(await (await prepareIntent(state, { ...replace, content: edited }, [existing], source.items, release)).getContent(1)).toBe(edited)
+  await expect(prepareIntent(state, { ...replace, content: edited.replace('UID:same-uid', 'UID:new-uid') }, [existing], source.items, release))
+    .rejects.toMatchObject({ reason: 'conflict' })
+})
+
+it('round trips a note body and changes only its title and mtime in encrypted metadata', async () => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const sourceUid = notes.collection.uid
+  const state = kindsState([['events', native], ['notes', notes]])
+  const body = '\ufeff# Body\r\n\r\nTrailing spaces  \r\n---\n'
+  const title = 'Quoted "title"\nCafé'
+  const note = saved(await notes.items.create({ name: title, mtime: now(), preserved: { unknown: true } }, body))
+  const href = 'original-4f2ac9.md'
+  const create = { ...offered('create', 'plain Markdown'), sourceUid, sourceKind: 'notes' as const, href }
+  const existing = row(note, body)
+  const fresh = await prepareIntent(state, create, [], notes.items, release)
+  expect(fresh.getMeta()).toMatchObject({ name: 'original-4f2ac9' })
+  expect(await fresh.getContent(1)).toBe('plain Markdown')
+
+  state.full = [{ sourceUid, sourceKind: 'notes', href, nativeUid: note.uid, nativeEtag: note.etag }]
+  const snapshot = makeSnapshot(state, [[], [existing]], projection, now())
+  if (!('full' in snapshot)) throw new Error('Expected a full snapshot')
+  const replace = { ...create, kind: 'replace' as const, nativeUid: note.uid, nativeEtag: note.etag, content: snapshot.full[0]!.content }
+  const roundTrip = await prepareIntent(state, replace, [existing], notes.items, release)
+  expect(roundTrip.getMeta()).toMatchObject({ name: title, preserved: { unknown: true } })
+  expect(await roundTrip.getContent()).toEqual(new TextEncoder().encode(body))
+
+  const edited = await prepareIntent(state, { ...replace, content: `---\r\ntitle: 'New title'\r\n---\r\n${body}` }, [existing], notes.items, release)
+  expect(edited.getMeta()).toMatchObject({ name: 'New title', preserved: { unknown: true } })
+  expect(serializeNativeItem(edited).etag).toBe(note.etag)
+  expect(await edited.getContent()).toEqual(new TextEncoder().encode(body))
+  expect(note.getMeta()).toMatchObject({ name: title, mtime: now() })
+})
+
+it('polls and commits work for the bound secondary source, and rejects unsupported work with that source UID', async () => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const sourceUid = notes.collection.uid
+  const create = { ...offered('create', '---\ntitle: "Recipient title"\n---\nRecipient body'), href: 'new-note.md', sourceUid, sourceKind: 'notes' as const }
+  const state = kindsState([['events', native], ['notes', notes]], [create])
+  listSource(notes)
+  const eventsListed = vi.spyOn(native.items, 'list').mockRejectedValue(new Error('destination is notes'))
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+    if (path(url).endsWith('/state')) return Response.json(state)
+    return Response.json(path(url).endsWith('/commit') ? { committed: true } : { rejected: true })
+  })
+  const context = publisherContext(send)
+  const read = await context.control.state(state.grant.id)
+  await expect(processWork(context, read)).resolves.toBe(true)
+  expect(eventsListed).not.toHaveBeenCalled()
+  const [url, init] = send.mock.calls[1]!
+  expect(String(url)).toMatch(/\/work\/synthetic-intent\/commit\?kinds=1$/)
+  expect(JSON.parse(init!.body as string)).toMatchObject({
+    generation: 1, sourceToken: 'synthetic-composite-token', sourceUid, item: { etag: null, content: { deleted: false } },
+  })
+  expect(init!.body).not.toMatch(/Recipient (title|body)/)
+  await processWork(context, { ...read, work: [{ ...create, content: '---\ntitle: [wrong, type]\n---\ntext' }] })
+  expect(path(send.mock.calls[2]![0])).toMatch(/\/reject$/)
+  expect(JSON.parse(send.mock.calls[2]![1]!.body as string)).toEqual({ generation: 1, sourceUid, reason: 'unsupported' })
+
+  state.work = [{ ...create, sourceKind: 'tasks' }]
+  await expect(context.control.state(state.grant.id)).rejects.toMatchObject({ status: 0 })
+})
+
+it('sends advanced creation with ordered sources and read-only access', async () => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const { grant } = kindsState([['notes', notes], ['events', native]])
+  grant.accessLevel = 'read_only'
+  const input = {
+    mode: 'full', zone: grant.zone, label: grant.label, accessLevel: 'read_only',
+    sources: grant.sources.map(({ uid, kind }) => ({ uid, kind })),
+  } as const
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => path(url) === '/capability'
+    ? Response.json({ enabled: true, kinds: ['events', 'tasks', 'contacts', 'notes'] })
+    : Response.json({ grant, username: 'recipient', password: 'synthetic-secret', davUrl: `${origin}outbound-caldav/` }))
+  const { control } = publisherContext(send)
+  await expect(control.capability()).resolves.toEqual({ enabled: true, kinds: ['events', 'tasks', 'contacts', 'notes'] })
+  await expect(control.create(input)).resolves.toMatchObject({ grant, davUrl: `${origin}outbound-caldav/` })
+  expect(String(send.mock.calls[1]![0])).toMatch(/\/grants\?kinds=1$/)
+  expect(JSON.parse(send.mock.calls[1]![1]!.body as string)).toEqual(input)
+})
+
+it.each([
+  ['events', COLLECTION_TYPE_CALENDAR],
+  ['tasks', COLLECTION_TYPE_TASKS],
+  ['contacts', COLLECTION_TYPE_CONTACTS],
+  ['notes', COLLECTION_TYPE_NOTES],
+] as const)('reports item_too_large for an oversized %s item before sending data', async (kind, type) => {
+  const source = await native.addSource(type, kind, 'separate-token')
+  const item = saved(await source.items.create({ mtime: 1 }, new Uint8Array(SOURCE_FORMAT[kind].maxBytes + 1)))
+  listSource(source, item)
+  const state = kindsState([[kind, source]])
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? state : { grant: state.grant }))
+  await refreshSnapshot(publisherContext(send), state)
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
+  expect(JSON.parse(send.mock.calls[1]![1]!.body as string)).toEqual({ generation: 1, sourceToken: 'separate-token', reason: 'item_too_large' })
+})
+
+it('counts skipped revisions toward the object budget shared across sources', async () => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const eventItem = saved(await native.items.create({ mtime: 1 }, oldICS))
+  const attachment = saved(await notes.items.create({ type: 'attachment' }, 'metadata only'))
+  listSource(native, eventItem)
+  listSource(notes, attachment)
+  const budget = { items: 1, bytes: 1024 * 1024 }
+  expect(await readSource(native.items, native.collection, 'events', release, budget)).toHaveLength(1)
+  await expect(readSource(notes.items, notes.collection, 'notes', release, budget)).rejects.toMatchObject({ reason: 'share_too_large' })
+})
+
+it('reports share_too_large when JSON escaping takes a mixed snapshot over the request cap', async () => {
+  const first = await native.addSource(COLLECTION_TYPE_NOTES, 'First', 'first-token')
+  const second = await native.addSource(COLLECTION_TYPE_NOTES, 'Second', 'second-token')
+  const body = '"'.repeat(270 * 1024)
+  for (const source of [first, second]) {
+    const notes = await Promise.all(['One', 'Two'].map((name) => source.items.create({ name }, body)))
+    listSource(source, ...notes.map(saved))
+  }
+  const state = kindsState([['notes', first], ['notes', second]])
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? state : { grant: state.grant }))
+  await refreshSnapshot(publisherContext(send), state)
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
+  expect(JSON.parse(send.mock.calls[1]![1]!.body as string)).toEqual({
+    generation: 1, sourceToken: 'synthetic-composite-token', reason: 'share_too_large',
+  })
+})
+
+it('reports invalid_item for a malformed contact without disclosing its contents', async () => {
+  const contacts = await native.addSource(COLLECTION_TYPE_CONTACTS, 'Contacts', 'contacts-token')
+  const malformed = saved(await contacts.items.create({ mtime: 1 }, card.replace('UID:same-uid', 'UID:same-uid\r\nUID:other-id')))
+  listSource(contacts, malformed)
+  const state = kindsState([['contacts', contacts]])
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? state : { grant: state.grant }))
+  await refreshSnapshot(publisherContext(send), state)
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
+  expect(JSON.parse(send.mock.calls[1]![1]!.body as string)).toEqual({
+    generation: 1, sourceToken: 'contacts-token', reason: 'invalid_item',
+  })
+})
+
+it('abandons the entire snapshot if one source token changes during the scan', async () => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const state = kindsState([['events', native], ['notes', notes]])
+  listSource(native, saved(await native.items.create({ mtime: 1 }, oldICS)))
+  listSource(notes)
+  const latest = {
+    ...state, grant: {
+      ...state.grant, sourceToken: 'new-composite-token',
+      sources: [state.grant.sources[0], { ...state.grant.sources[1], token: 'new-note-token' }],
+    },
+  }
+  const send = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(latest))
+  await refreshSnapshot(publisherContext(send), state)
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state'])
 })

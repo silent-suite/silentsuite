@@ -1,5 +1,8 @@
-import { byteLength, calendarUID, MAX_SNAPSHOT_BYTES, type AssertCurrent, type SourceItem } from './calendar'
-import type { BusyInterval, GrantState, Intent, Rejection, Snapshot } from './control'
+import { byteLength, PublicationError, SOURCE_FORMAT, validHref } from './kinds'
+import type { AssertCurrent, SourceItem } from './native'
+import { noteHref, projectNote, readNote } from './notes'
+import { projectCalendar, resourceUID } from './resource'
+import type { BusyInterval, FullSnapshot, GrantState, Intent, Rejection, Snapshot } from './control'
 import type { NativeItem, NativeItemManager } from './wire'
 
 export interface BookingInterval { start: string; end: string }
@@ -25,38 +28,53 @@ export function coverageBounds(now: number): BookingInterval {
   return { start: new Date(midnight - day).toISOString(), end: new Date(midnight + 365 * day).toISOString() }
 }
 
-/** `calendars` holds the rows of every calendar in `grant.sources` order; full access has exactly one. */
-export function makeSnapshot(state: GrantState, calendars: SourceItem[][], projection: Projection, now: number): Snapshot | null {
+/** The rows follow grant.sources order and were read at each source's native token. */
+export function makeSnapshot(state: GrantState, sourceRows: SourceItem[][], projection: Projection, now: number): Snapshot {
   const { grant } = state
-  if (calendars.length !== grant.sources.length) return null
+  if (sourceRows.length !== grant.sources.length) throw new PublicationError('source_unavailable')
   if (grant.mode === 'scheduler') {
     const { start, end } = coverageBounds(now)
-    const sources = calendars.map((rows) => rows.map(({ uid, ics }) => ({ uid, ics })))
+    const sources = sourceRows.map((rows) => rows.map(({ uid, content }) => ({ uid, ics: content! })))
     const busy = projection.projectBusy(sources, { start, end, zone: grant.zone, previous: state.busy })
-    if (!busy.available) return null
+    if (!busy.available) throw new PublicationError('invalid_item')
     return { coverageStart: start, coverageEnd: end, busy: busy.busy.map(({ id, start, end }) => ({ id, start, end })) }
   }
-  const rows = calendars[0]!
-  const previous = new Map(state.full.map((value) => [value.nativeUid, value.href]))
-  const hrefs = new Set(state.full.map((value) => value.href))
-  if (previous.size !== state.full.length || hrefs.size !== state.full.length) return null
-  const uids = new Set<string>()
-  const full = []
-  for (const { uid, etag, ics } of rows) {
-    const icalUid = calendarUID(ics)
-    if (!icalUid || uids.has(icalUid)) return null
-    uids.add(icalUid)
-    let href = previous.get(uid)
-    if (!href) {
-      href = `${crypto.randomUUID()}.ics`
-      if (hrefs.has(href)) return null
-      hrefs.add(href)
+
+  const full: FullSnapshot['full'] = []
+  const skipped: NonNullable<FullSnapshot['skipped']> = []
+  for (const [index, { uid: sourceUid, kind }] of grant.sources.entries()) {
+    const bindings = state.full.filter((binding) => binding.sourceUid === sourceUid)
+    const previous = new Map(bindings.map(({ nativeUid, href }) => [nativeUid, href]))
+    const hrefs = new Set(bindings.map(({ href }) => href))
+    if (previous.size !== bindings.length || hrefs.size !== bindings.length) throw new PublicationError('invalid_item')
+    const uids = new Set<string>()
+    for (const row of sourceRows[index]!) {
+      const binding = { sourceUid, nativeUid: row.uid, nativeEtag: row.etag }
+      if (row.content === null) {
+        skipped.push(binding)
+        continue
+      }
+      const note = kind === 'notes' ? projectNote(row, row.content) : null
+      const content = kind === 'events' || kind === 'tasks' ? projectCalendar(kind, row.content) : note?.content ?? row.content
+      if (byteLength(content) > SOURCE_FORMAT[kind].maxBytes) throw new PublicationError('item_too_large')
+      let href = previous.get(row.uid)
+      if (!href) {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const candidate = note ? noteHref(note.title) : `${crypto.randomUUID()}${SOURCE_FORMAT[kind].extension}`
+          if (hrefs.has(candidate)) continue
+          href = candidate
+          hrefs.add(href)
+          break
+        }
+      }
+      if (!href) throw new PublicationError('source_unavailable')
+      const uid = resourceUID(kind, href, content)
+      if (!uid || uids.has(uid)) throw new PublicationError('invalid_item')
+      uids.add(uid)
+      full.push({ ...binding, href, content })
     }
-    full.push({ nativeUid: uid, nativeEtag: etag, href, ics })
   }
-  const snapshot = { full }
-  const payload = { ...snapshot, generation: grant.generation, sourceToken: grant.sourceToken }
-  return byteLength(JSON.stringify(payload)) <= MAX_SNAPSHOT_BYTES ? snapshot : null
+  return skipped.length ? { full, skipped } : { full }
 }
 
 const MARKER = 'silentsuiteOutboundCalDAVBooking'
@@ -76,77 +94,92 @@ async function checkBooking(state: GrantState, intent: Intent, existing: SourceI
   // The host's binding still has to match the current saved revision exactly.
   const meta = existing.item.getMeta<Record<string, unknown>>()
   const marker = meta[MARKER] as Partial<BookingMarker> | undefined
-  requireIntent(marker?.v === 1 && marker.grantId === state.grant.id && marker.sourceUid === state.grant.sourceUid
+  requireIntent(marker?.v === 1 && marker.grantId === state.grant.id && marker.sourceUid === intent.sourceUid
     && marker.href === intent.href && marker.icalUid === uid && marker.mtime === meta.mtime
     && typeof marker.mtime === 'number' && (marker.previousEtag === null || typeof marker.previousEtag === 'string'))
-  const digest = await contentDigest(existing.ics)
+  const digest = await contentDigest(existing.content!)
   assertCurrent()
   requireIntent(marker.contentDigest === digest)
 }
 
-/** Prepare exactly one conditional SDK revision, with preserving metadata on existing objects.
- * `rows` are the destination calendar only. A scheduler copy runs no availability check:
- * the server accepted the booking against the served busy union before storing it. */
+/** Prepare one conditional revision in the destination source, preserving existing metadata. */
 export async function prepareIntent(
   state: GrantState, intent: Intent, rows: SourceItem[], manager: NativeItemManager, assertCurrent: AssertCurrent,
 ): Promise<NativeItem> {
   assertCurrent()
   const { grant } = state
+  const { sourceUid, sourceKind, href } = intent
   const scheduler = grant.mode === 'scheduler'
+  requireIntent(grant.accessLevel === 'read_write' && grant.sources.some((source) => source.uid === sourceUid && source.kind === sourceKind)
+    && (!scheduler || sourceUid === grant.sourceUid) && validHref(href, sourceKind))
+  const bindings = state.full.filter((binding) => binding.sourceUid === sourceUid && binding.sourceKind === sourceKind)
   const existing = rows.find((row) => row.uid === intent.nativeUid)
   let originalUID: string | null = null
   if (intent.kind === 'create') {
-    requireIntent(intent.nativeUid === null && intent.nativeEtag === null && !state.full.some((row) => row.href === intent.href))
+    requireIntent(intent.nativeUid === null && intent.nativeEtag === null && !bindings.some((row) => row.href === href))
   } else {
-    requireIntent(existing && existing.uid !== grant.sourceUid && existing.etag === intent.nativeEtag
-      && existing.item.collectionUid === grant.sourceUid && !existing.item.isDeleted)
-    originalUID = calendarUID(existing.ics)
+    requireIntent(existing && existing.uid !== sourceUid && existing.etag === intent.nativeEtag
+      && existing.item.collectionUid === sourceUid && !existing.item.isDeleted)
+    requireIntent(existing.content !== null, 'unsupported')
+    const raw = sourceKind === 'tasks' ? projectCalendar(sourceKind, existing.content) : existing.content
+    originalUID = resourceUID(sourceKind, href, raw)
     requireIntent(originalUID, 'unsupported')
     if (scheduler) await checkBooking(state, intent, existing, originalUID, assertCurrent)
-    else requireIntent(state.full.some((binding) => binding.href === intent.href
+    else requireIntent(bindings.some((binding) => binding.href === href
       && binding.nativeUid === existing.uid && binding.nativeEtag === existing.etag))
   }
   assertCurrent()
   if (intent.kind === 'delete') {
-    requireIntent(existing && intent.ics === null)
+    requireIntent(existing && intent.content === null)
     const item = existing.item._clone()
     item.delete()
     return item
   }
 
-  const ics = intent.ics
-  const uid = ics && calendarUID(ics)
-  requireIntent(ics && uid, 'unsupported')
+  const content = intent.content
+  requireIntent(content !== null, 'unsupported')
+  const uid = resourceUID(sourceKind, href, content)
+  requireIntent(uid, 'unsupported')
   requireIntent(!originalUID || uid === originalUID)
-  for (const row of rows) {
-    if (row.uid === intent.nativeUid) continue
-    const otherUID = calendarUID(row.ics)
-    requireIntent(otherUID, 'unavailable')
-    requireIntent(otherUID !== uid)
-  }
-  if (scheduler) {
-    requireIntent(!uid.toLowerCase().startsWith('busy-') && !intent.href.toLowerCase().startsWith('busy-'), 'unsupported')
+  if (sourceKind !== 'notes') {
+    for (const row of rows) {
+      if (row.uid === intent.nativeUid) continue
+      requireIntent(row.content !== null, 'unavailable')
+      const raw = sourceKind === 'tasks' ? projectCalendar(sourceKind, row.content) : row.content
+      const otherUID = resourceUID(sourceKind, href, raw)
+      requireIntent(otherUID, 'unavailable')
+      requireIntent(otherUID !== uid)
+    }
   }
 
   const mtime = Date.now()
   const meta: Record<string, unknown> & { mtime: number } = { ...existing?.item.getMeta<Record<string, unknown>>(), mtime }
+  let body = content
+  if (sourceKind === 'notes') {
+    const note = readNote(content)
+    requireIntent(note, 'unsupported')
+    if (note.title !== undefined) meta.name = note.title
+    else if (!existing) meta.name = href.slice(0, -SOURCE_FORMAT.notes.extension.length)
+    body = note.body
+  }
   if (scheduler) {
-    const digest = await contentDigest(ics)
+    requireIntent(!uid.toLowerCase().startsWith('busy-') && !href.toLowerCase().startsWith('busy-'), 'unsupported')
+    const digest = await contentDigest(content)
     assertCurrent()
     const marker: BookingMarker = {
-      v: 1, grantId: grant.id, sourceUid: grant.sourceUid, href: intent.href, icalUid: uid,
+      v: 1, grantId: grant.id, sourceUid, href, icalUid: uid,
       previousEtag: intent.nativeEtag, contentDigest: digest, mtime,
     }
     meta[MARKER] = marker
   }
   assertCurrent()
   if (!existing) {
-    const item = await manager.create(meta, ics)
+    const item = await manager.create(meta, body)
     assertCurrent()
     return item
   }
   const item = existing.item._clone()
-  await item.setContent(ics)
+  await item.setContent(body)
   assertCurrent()
   item.setMeta(meta)
   return item

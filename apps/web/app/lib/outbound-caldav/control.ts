@@ -1,14 +1,20 @@
 import { z } from 'zod'
+import {
+  byteLength, MAX_SNAPSHOT_BYTES, PublicationError, PUBLISH_FAILURES, SOURCE_FORMAT, SOURCE_KINDS, validHref,
+  type PublishFailure, type SourceKind,
+} from './kinds'
 import type { EncryptedItemWire } from './wire'
 
 const API = '/api/v1/outbound-caldav'
 const MAX_CONTROL_BYTES = 4 * 1024 * 1024
 const opaque = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
-const href = z.string().regex(/^[A-Za-z0-9._~-]{1,124}\.ics$/)
 const timestamp = z.iso.datetime({ offset: true })
 const mode = z.enum(['full', 'scheduler'])
+const kind = z.enum(SOURCE_KINDS)
+const accessLevel = z.enum(['read_only', 'read_write'])
+const publishFailure = z.enum(PUBLISH_FAILURES)
 export const MAX_SCHEDULER_SOURCES = 8
-const source = z.object({ uid: opaque, token: opaque.nullable() })
+const source = z.object({ uid: opaque, token: opaque.nullable(), kind: kind.optional(), davPath: z.string().optional() })
 const grant = z.object({
   id: opaque, sourceUid: opaque, sourceToken: opaque.nullable(), mode,
   generation: z.number().int().nonnegative(), label: z.string().min(1).max(100), zone: z.string().min(1).max(100),
@@ -16,38 +22,100 @@ const grant = z.object({
   lastPublishedAt: timestamp.nullable(), coverageStart: timestamp.nullable(), coverageEnd: timestamp.nullable(),
   sources: z.array(source).min(1).max(MAX_SCHEDULER_SOURCES).optional(),
   pendingCopies: z.number().int().nonnegative().optional(),
-}).refine((g) => !g.sources || (g.sources[0]!.uid === g.sourceUid && new Set(g.sources.map((s) => s.uid)).size === g.sources.length
-  && (g.mode === 'scheduler' || g.sources.length === 1) && (g.sources.length > 1 || g.sources[0]!.token === g.sourceToken)))
-  // A server without multi-calendar support reports only the destination.
-  .transform((g) => ({ ...g, sources: g.sources ?? [{ uid: g.sourceUid, token: g.sourceToken }], pendingCopies: g.pendingCopies ?? 0 }))
-const binding = z.object({ href, nativeUid: opaque, nativeEtag: opaque })
+  accessLevel: accessLevel.optional(), publishFailure: publishFailure.nullable().optional(),
+}).refine((g) => {
+  const sources = g.sources ?? [{ uid: g.sourceUid, token: g.sourceToken }]
+  if (sources[0]!.uid !== g.sourceUid || new Set(sources.map((s) => s.uid)).size !== sources.length
+    || (sources.length === 1 && sources[0]!.token !== g.sourceToken)
+    || sources.some((s) => s.token === null) !== (g.sourceToken === null)) return false
+  if (g.accessLevel === undefined) {
+    return (g.mode === 'scheduler' || sources.length === 1) && sources.every((s) => s.kind === undefined && s.davPath === undefined)
+  }
+  if (g.mode === 'scheduler') {
+    return g.accessLevel === 'read_write' && sources.every((s) => s.kind === 'events' && s.davPath === undefined)
+  }
+  return sources.every((s, index) => {
+    if (!s.kind) return false
+    const name = s.kind === 'events' && sources.length === 1 ? 'full' : `${s.kind}-${index + 1}`
+    return s.davPath === `/outbound-caldav/${SOURCE_FORMAT[s.kind].home}/${g.id}/${name}/`
+  })
+}).transform((g) => ({
+  ...g,
+  sources: (g.sources ?? [{ uid: g.sourceUid, token: g.sourceToken }]).map((s) => ({ ...s, kind: s.kind ?? 'events' as const })),
+  pendingCopies: g.pendingCopies ?? 0,
+  accessLevel: g.accessLevel ?? 'read_write' as const,
+  publishFailure: g.publishFailure ?? null,
+}))
+
+// A legacy server ignores the capability query and omits the per-source DAV paths.
+const usesSourceBindings = (g: Grant) => g.mode === 'full' && g.sources[0]?.davPath !== undefined
+const binding = z.object({
+  href: z.string().max(128), nativeUid: opaque, nativeEtag: opaque, sourceUid: opaque.optional(), sourceKind: kind.optional(),
+})
 const interval = z.object({ id: opaque, start: timestamp, end: timestamp })
-const intent = z.object({
-  id: opaque, kind: z.enum(['create', 'replace', 'delete']), href,
-  ics: z.string().max(128 * 1024).nullable(), nativeUid: opaque.nullable(), nativeEtag: opaque.nullable(),
-  // Full-access intents expire; scheduler copy work is durable and carries the booking version instead.
+const intent = binding.extend({
+  id: opaque, kind: z.enum(['create', 'replace', 'delete']),
+  ics: z.string().max(SOURCE_FORMAT.events.maxBytes).nullable().optional(),
+  content: z.string().max(SOURCE_FORMAT.notes.maxBytes).nullable().optional(),
+  nativeUid: opaque.nullable(), nativeEtag: opaque.nullable(),
+  // Full intents expire. Scheduler copy work carries the booking version instead.
   expiresAt: timestamp.optional(), version: z.number().int().positive().optional(),
 })
 export const MAX_BUSY_INTERVALS = 5000
 const grantState = z.object({ grant, full: z.array(binding).max(2000), busy: z.array(interval).max(MAX_BUSY_INTERVALS), work: z.array(intent).max(8) })
-  .refine((s) => s.work.every((w) => s.grant.mode === 'scheduler'
-    ? w.expiresAt === undefined && w.version !== undefined
-    : w.expiresAt !== undefined && w.version === undefined))
+  .transform((state, ctx) => {
+    const { grant: g } = state
+    const scoped = usesSourceBindings(g)
+    const scheduler = g.mode === 'scheduler'
+    const sources = new Map(g.sources.map((s) => [s.uid, s]))
+    function scope(row: Pick<z.infer<typeof binding>, 'href' | 'sourceUid' | 'sourceKind'>) {
+      const match = scoped && row.sourceUid ? sources.get(row.sourceUid) : g.sources[0]
+      if (!match || !validHref(row.href, match.kind)) return null
+      if (scoped ? row.sourceUid !== match.uid || row.sourceKind !== match.kind
+        : row.sourceUid !== undefined || row.sourceKind !== undefined) return null
+      return { sourceUid: match.uid, sourceKind: match.kind }
+    }
+    const invalid = () => {
+      ctx.addIssue({ code: 'custom', message: 'Invalid share state' })
+      return z.NEVER
+    }
+    const full: FullBinding[] = []
+    for (const row of state.full) {
+      const source = scope(row)
+      if (!source || scheduler) return invalid()
+      full.push({ ...row, ...source })
+    }
+    const work: Intent[] = []
+    for (const { ics, content, ...row } of state.work) {
+      const source = scope(row)
+      const validVersion = scheduler ? row.expiresAt === undefined && row.version !== undefined
+        : row.expiresAt !== undefined && row.version === undefined
+      if (!source || !validVersion || (scoped ? content === undefined || ics !== undefined : ics === undefined || content !== undefined)) {
+        return invalid()
+      }
+      work.push({ ...row, ...source, content: scoped ? content! : ics! })
+    }
+    return { ...state, full, work }
+  })
 const createResult = z.object({ grant, username: opaque, password: z.string().min(1).max(512), davUrl: z.url() })
 
 export type Grant = z.infer<typeof grant>
 export type GrantState = z.infer<typeof grantState>
-export type Intent = z.infer<typeof intent>
-export type FullBinding = z.infer<typeof binding>
+type SourceBinding = { sourceUid: string; sourceKind: SourceKind }
+export type FullBinding = Pick<z.infer<typeof binding>, 'href' | 'nativeUid' | 'nativeEtag'> & SourceBinding
+export type Intent = Omit<z.infer<typeof intent>, 'ics' | 'content' | 'sourceUid' | 'sourceKind'> & SourceBinding & { content: string | null }
 export type BusyInterval = z.infer<typeof interval>
 export type GrantSource = Grant['sources'][number]
-/** `busySourceUids` adds busy-only calendars to a scheduler share; the destination is `sourceUid`. */
-export type CreateGrant = Pick<Grant, 'sourceUid' | 'mode' | 'label' | 'zone'> & { busySourceUids?: string[] }
+export type CreateGrant = Pick<Grant, 'label' | 'zone'> & (
+  | { mode: 'full' | 'scheduler'; sourceUid: string; busySourceUids?: string[] }
+  | { mode: 'full'; sources: Pick<GrantSource, 'uid' | 'kind'>[]; accessLevel?: Grant['accessLevel'] }
+)
 export type GrantCredentials = z.infer<typeof createResult>
 export type Rejection = 'conflict' | 'unsupported' | 'unavailable'
 
-export type Snapshot = { full: (FullBinding & { ics: string })[] }
-  | { coverageStart: string; coverageEnd: string; busy: BusyInterval[] }
+type NativeBinding = Pick<FullBinding, 'sourceUid' | 'nativeUid' | 'nativeEtag'>
+export type FullSnapshot = { full: (NativeBinding & { href: string; content: string })[]; skipped?: NativeBinding[] }
+export type Snapshot = FullSnapshot | { coverageStart: string; coverageEnd: string; busy: BusyInterval[] }
 
 interface AccountSession { serverUrl: string; authToken: string | null }
 export interface ControlScope {
@@ -57,7 +125,7 @@ export interface ControlScope {
 }
 
 export class ControlError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly code?: PublishFailure) {
     super('External calendar sharing request failed')
   }
 }
@@ -78,7 +146,7 @@ function grantPath(id: string) {
   return `/grants/${opaque.parse(id)}`
 }
 
-async function boundedJSON(response: Response) {
+async function boundedJSON(response: Response, maxBytes = MAX_CONTROL_BYTES) {
   const reader = response.body?.getReader()
   if (!reader) throw new ControlError(0)
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -89,7 +157,7 @@ async function boundedJSON(response: Response) {
       const { done, value } = await reader.read()
       if (done) return JSON.parse(result + decoder.decode()) as unknown
       length += value.byteLength
-      if (length > MAX_CONTROL_BYTES) throw new ControlError(0)
+      if (length > maxBytes) throw new ControlError(0)
       result += decoder.decode(value, { stream: true })
     }
   } catch {
@@ -115,7 +183,7 @@ export function createOwnerControl(scope: ControlScope, send: typeof fetch = (..
     scope.signal.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(abort, 8_000)
     try {
-      const response = await send(`${origin}${API}${path}`, {
+      const response = await send(`${origin}${API}${path}?kinds=1`, {
         method, signal: request.signal,
         cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
         headers: { Authorization: `Token ${token}`, Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
@@ -124,6 +192,11 @@ export function createOwnerControl(scope: ControlScope, send: typeof fetch = (..
       scope.assertCurrent()
       request.signal.throwIfAborted()
       if (!response.ok || (!schema && response.status !== 204)) {
+        if (method === 'POST' && path.endsWith('/publish') && [400, 413, 422].includes(response.status)) {
+          const data = await boundedJSON(response, 1024).catch(() => undefined)
+          const parsed = z.object({ code: publishFailure }).safeParse(data)
+          throw new ControlError(response.status, parsed.success ? parsed.data.code : undefined)
+        }
         void response.body?.cancel().catch(() => undefined)
         throw new ControlError(response.status)
       }
@@ -151,8 +224,7 @@ export function createOwnerControl(scope: ControlScope, send: typeof fetch = (..
 
   return {
     async capability() {
-      await request('/capability', 'GET', z.object({ enabled: z.literal(true) }))
-      return true
+      return request('/capability', 'GET', z.object({ enabled: z.literal(true), kinds: z.array(kind).max(SOURCE_KINDS.length).optional() }))
     },
     async sources() {
       return (await request('/sources', 'GET', z.object({ sourceUids: z.array(opaque).max(5000) }))).sourceUids
@@ -166,32 +238,53 @@ export function createOwnerControl(scope: ControlScope, send: typeof fetch = (..
       return state
     },
     async create(input: CreateGrant): Promise<GrantCredentials> {
-      const extra = input.busySourceUids ?? []
-      if (extra.length && (input.mode !== 'scheduler' || extra.length >= MAX_SCHEDULER_SOURCES
-        || new Set([input.sourceUid, ...extra]).size !== extra.length + 1)) throw new ControlError(0)
-      const body = extra.length ? { ...input, busySourceUids: [...extra].sort() } : { sourceUid: input.sourceUid, mode: input.mode, zone: input.zone, label: input.label }
+      const advanced = 'sources' in input
+      const extra = advanced ? [] : input.busySourceUids ?? []
+      const expected = advanced ? input.sources : [
+        { uid: input.sourceUid, kind: 'events' }, ...[...extra].sort().map((uid) => ({ uid, kind: 'events' })),
+      ]
+      if (!expected.length || expected.length > MAX_SCHEDULER_SOURCES || new Set(expected.map((s) => s.uid)).size !== expected.length
+        || (extra.length && input.mode !== 'scheduler')) throw new ControlError(0)
+      const body = advanced ? input : {
+        sourceUid: input.sourceUid, mode: input.mode, zone: input.zone, label: input.label,
+        ...(extra.length ? { busySourceUids: [...extra].sort() } : {}),
+      }
       const data = await request('/grants', 'POST', createResult, body)
       const url = new URL(data.davUrl)
-      const covered = data.grant.sources.map((s) => s.uid)
+      const covered = data.grant.sources
       if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash
-        || data.grant.sourceUid !== input.sourceUid || data.grant.mode !== input.mode || data.grant.zone !== input.zone
-        || covered.length !== extra.length + 1 || !extra.every((uid) => covered.includes(uid))) throw new ControlError(0)
+        || data.grant.mode !== input.mode || data.grant.zone !== input.zone
+        || (advanced && (!usesSourceBindings(data.grant) || data.grant.accessLevel !== (input.accessLevel ?? 'read_write')))
+        || covered.length !== expected.length || !expected.every((s, index) => s.uid === covered[index]!.uid && s.kind === covered[index]!.kind)) {
+        throw new ControlError(0)
+      }
       return data
     },
     async revoke(id: string) {
       await request(grantPath(id), 'DELETE')
     },
     async publish(g: Grant, snapshot: Snapshot) {
-      await request(`${grantPath(g.id)}/publish`, 'POST', z.object({ grant }), { ...version(g), ...snapshot })
+      const wire = 'full' in snapshot && !usesSourceBindings(g)
+        ? { full: snapshot.full.map(({ nativeUid, nativeEtag, href, content }) => ({ nativeUid, nativeEtag, href, ics: content })) }
+        : snapshot
+      const body = { ...version(g), ...wire }
+      if ('full' in wire && byteLength(JSON.stringify(body)) > MAX_SNAPSHOT_BYTES) throw new PublicationError('share_too_large')
+      await request(`${grantPath(g.id)}/publish`, 'POST', z.object({ grant }), body)
     },
-    async unavailable(g: Grant) {
-      await request(`${grantPath(g.id)}/unavailable`, 'POST', z.object({ grant }), version(g))
+    async unavailable(g: Grant, reason: PublishFailure) {
+      await request(`${grantPath(g.id)}/unavailable`, 'POST', z.object({ grant }), {
+        ...version(g), ...(usesSourceBindings(g) ? { reason } : {}),
+      })
     },
     async commit(g: Grant, work: Intent, item: EncryptedItemWire) {
-      await request(`${workPath(g, work)}/commit`, 'POST', z.object({ committed: z.literal(true) }), { ...version(g), item })
+      await request(`${workPath(g, work)}/commit`, 'POST', z.object({ committed: z.literal(true) }), {
+        ...version(g), item, ...(usesSourceBindings(g) ? { sourceUid: work.sourceUid } : {}),
+      })
     },
     async reject(g: Grant, work: Intent, reason: Rejection) {
-      await request(`${workPath(g, work)}/reject`, 'POST', rejectResult, { generation: g.generation, reason })
+      await request(`${workPath(g, work)}/reject`, 'POST', rejectResult, {
+        generation: g.generation, reason, ...(usesSourceBindings(g) ? { sourceUid: work.sourceUid } : {}),
+      })
     },
   }
 }

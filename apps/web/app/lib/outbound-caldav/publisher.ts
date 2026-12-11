@@ -1,5 +1,6 @@
-import { byteLength, nativeCalendar, readSource, MAX_SNAPSHOT_BYTES, type AssertCurrent, type SourceItem } from './calendar'
-import { ControlError, type Grant, type GrantState, type Intent, type OwnerControl } from './control'
+import { byteLength, MAX_ITEMS, MAX_SNAPSHOT_BYTES, PublicationError, type PublishFailure } from './kinds'
+import { nativeSource, readSource, type AssertCurrent, type SourceItem } from './native'
+import { ControlError, type GrantSource, type GrantState, type Intent, type OwnerControl } from './control'
 import { IntentError, makeSnapshot, prepareIntent, type Projection } from './transactions'
 import { serializeNativeItem, type NativeAccount, type NativeItemManager } from './wire'
 
@@ -7,7 +8,7 @@ export interface PublisherContext {
   account: NativeAccount
   control: OwnerControl
   assertCurrent: AssertCurrent
-  assertSourcesIdle: (sourceUids: readonly string[]) => Promise<void>
+  assertSourcesIdle: (sources: readonly GrantSource[]) => Promise<void>
   projection: Projection
   now?: () => number
 }
@@ -16,29 +17,30 @@ export interface PublisherContext {
 export type CopyContext = Omit<PublisherContext, 'projection'>
 
 const clock = ({ now }: CopyContext) => (now ?? Date.now)()
-const sourceUids = (grant: Grant) => grant.sources.map(({ uid }) => uid)
 // Scheduler copy work is durable and never blocks publication: the server already serves its bookings as busy.
 const expiry = (work: Intent) => work.expiresAt === undefined ? Infinity : Date.parse(work.expiresAt)
 export const nextWork = (state: GrantState, now: number) => state.work.find((work) => expiry(work) > now)
 export const hasLiveWork = (state: GrantState, now: number) => state.grant.mode === 'full' && !!nextWork(state, now)
 
-/** Read calendars from scratch; each must still be at the revision the grant reports. */
-async function scan(context: CopyContext, grant: Grant, count = grant.sources.length) {
+/** Read each source from scratch at the native token reported for that collection. */
+async function scan(context: CopyContext, sources: readonly GrantSource[], shareWideLimit = false) {
   const { assertCurrent, account } = context
   assertCurrent()
-  await context.assertSourcesIdle(sourceUids(grant).slice(0, count))
+  await context.assertSourcesIdle(sources)
   assertCurrent()
   const manager = account.getCollectionManager()
-  const calendars: { items: NativeItemManager; rows: SourceItem[] }[] = []
-  for (const { uid, token } of grant.sources.slice(0, count)) {
-    const collection = await nativeCalendar(manager, uid, assertCurrent)
+  const budget = shareWideLimit ? { items: MAX_ITEMS, bytes: MAX_SNAPSHOT_BYTES } : undefined
+  const scanned: { items: NativeItemManager; rows: SourceItem[] }[] = []
+  for (const { uid, token, kind } of sources) {
+    if (!token) throw new IntentError('conflict')
+    const collection = await nativeSource(manager, uid, kind, assertCurrent)
     assertCurrent()
-    if (!collection || !token || collection.stoken !== token) throw new IntentError('conflict')
+    if (!collection || collection.stoken !== token) throw new IntentError('conflict')
     const items = manager.getItemManager(collection)
-    calendars.push({ items, rows: await readSource(items, collection, assertCurrent) })
+    scanned.push({ items, rows: await readSource(items, collection, kind, assertCurrent, budget) })
     assertCurrent()
   }
-  return calendars
+  return scanned
 }
 
 /** An in-flight commit may have succeeded despite a lost response. Re-read state on the next poll. */
@@ -46,14 +48,15 @@ export async function processWork(context: CopyContext, state: GrantState): Prom
   const { assertCurrent, control } = context
   const { grant } = state
   const work = nextWork(state, clock(context))
-  if (!work || !grant.sourceToken) return false
+  if (!work || !grant.sourceToken || grant.accessLevel === 'read_only') return false
   const expires = expiry(work)
   const copy = grant.mode === 'scheduler'
   let wire
   try {
-    // Copies and full-access writes touch only the destination calendar.
+    const source = grant.sources.find(({ uid, kind }) => uid === work.sourceUid && kind === work.sourceKind)
+    if (!source || (copy && source.uid !== grant.sourceUid)) throw new IntentError('conflict')
     let destination
-    try { [destination] = await scan(context, grant, 1) }
+    try { [destination] = await scan(context, [source]) }
     catch (error) {
       // A copy rejection detaches the booking for good, so a transient read failure only retries later.
       if (copy) { assertCurrent(); return true }
@@ -64,12 +67,12 @@ export async function processWork(context: CopyContext, state: GrantState): Prom
     const item = await prepareIntent(state, work, rows, items, assertCurrent)
     assertCurrent()
     wire = serializeNativeItem(item)
-    if (item.collectionUid !== grant.sourceUid || wire.uid === grant.sourceUid || wire.etag !== work.nativeEtag
+    if (item.collectionUid !== source.uid || wire.uid === source.uid || wire.etag !== work.nativeEtag
       || wire.content.deleted !== (work.kind === 'delete') || (work.nativeUid !== null && wire.uid !== work.nativeUid)) {
       throw new IntentError('conflict')
     }
     if (byteLength(JSON.stringify(wire)) > MAX_SNAPSHOT_BYTES) throw new IntentError('unavailable')
-    await context.assertSourcesIdle([grant.sourceUid])
+    await context.assertSourcesIdle([source])
   } catch (error) {
     assertCurrent()
     if (copy && !(error instanceof IntentError && error.reason !== 'unavailable')) return true
@@ -88,24 +91,30 @@ export async function refreshSnapshot(context: PublisherContext, state: GrantSta
   const { assertCurrent, control, projection } = context
   const { grant } = state
   if (!grant.sourceToken || hasLiveWork(state, clock(context))) return
-  let snapshot = null
+  let snapshot
+  let reason: PublishFailure = 'source_unavailable'
   try {
-    const calendars = await scan(context, grant)
+    const scanned = await scan(context, grant.sources, grant.mode === 'full')
     assertCurrent()
-    snapshot = makeSnapshot(state, calendars.map(({ rows }) => rows), projection, clock(context))
-  } catch {
+    snapshot = makeSnapshot(state, scanned.map(({ rows }) => rows), projection, clock(context))
+  } catch (error) {
     assertCurrent()
-    snapshot = null
+    if (error instanceof PublicationError) reason = error.reason
   }
+
+  const latestState = await control.state(grant.id)
+  const { grant: latest } = latestState
   assertCurrent()
-  const latest = await control.state(grant.id)
-  assertCurrent()
-  if (latest.grant.generation !== grant.generation || latest.grant.sourceToken !== grant.sourceToken
-    || latest.grant.sourceUid !== grant.sourceUid || latest.grant.mode !== grant.mode || latest.grant.zone !== grant.zone
-    || sourceUids(latest.grant).join('\n') !== sourceUids(grant).join('\n') || hasLiveWork(latest, clock(context))) return
+  if (latest.generation !== grant.generation || latest.sourceToken !== grant.sourceToken
+    || latest.mode !== grant.mode || latest.zone !== grant.zone || latest.accessLevel !== grant.accessLevel
+    || latest.sources.length !== grant.sources.length || !latest.sources.every((source, index) => {
+      const prior = grant.sources[index]!
+      return source.uid === prior.uid && source.kind === prior.kind && source.token === prior.token
+    }) || hasLiveWork(latestState, clock(context))) return
+
   if (snapshot) {
-    try { await context.assertSourcesIdle(sourceUids(grant)) }
-    catch { snapshot = null }
+    try { await context.assertSourcesIdle(grant.sources) }
+    catch { snapshot = undefined }
     assertCurrent()
   }
   if (snapshot) {
@@ -114,10 +123,15 @@ export async function refreshSnapshot(context: PublisherContext, state: GrantSta
       return
     } catch (error) {
       assertCurrent()
-      if (!(error instanceof ControlError) || ![400, 413, 422].includes(error.status)) throw error
+      if (error instanceof PublicationError) reason = error.reason
+      else if (error instanceof ControlError && [400, 413, 422].includes(error.status)) {
+        // The server already recorded fixed validation failures in the same revision guard.
+        if (error.code) return
+        reason = error.status === 413 ? 'share_too_large' : 'invalid_item'
+      } else throw error
     }
   }
-  await control.unavailable(grant)
+  await control.unavailable(grant, reason)
 }
 
 const MAX_RECONCILE_ROUNDS = 32

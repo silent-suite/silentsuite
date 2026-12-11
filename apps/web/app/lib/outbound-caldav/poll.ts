@@ -15,8 +15,8 @@ export interface PublisherStatus {
 
 export interface Poller {
   stop: () => void
-  /** Republish the shares covering these calendars now, bypassing the retry delay. */
-  wake: (calendarUids?: readonly string[]) => void
+  /** Republish the shares covering these sources now, bypassing the retry delay. */
+  wake: (sourceUids?: readonly string[]) => void
 }
 
 /**
@@ -92,7 +92,10 @@ export function startPolling(
     listing = true
     try {
       assertCurrent()
-      if (!enabled) enabled = await control.capability()
+      if (!enabled) {
+        await control.capability()
+        enabled = true
+      }
       const listed = await control.list()
       assertCurrent()
       grants = listed
@@ -125,10 +128,10 @@ export function startPolling(
     clearInterval(timer)
   }
 
-  function wake(calendarUids?: readonly string[]) {
+  function wake(sourceUids?: readonly string[]) {
     if (stopped) return
     for (const grant of grants ?? []) {
-      if (!calendarUids || grant.sources.some(({ uid }) => calendarUids.includes(uid))) {
+      if (!sourceUids || grant.sources.some(({ uid }) => sourceUids.includes(uid))) {
         latestAttempt.delete(grant.id)
         latestCopy.delete(grant.id)
       }
