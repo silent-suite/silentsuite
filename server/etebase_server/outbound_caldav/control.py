@@ -14,6 +14,7 @@ from etebase_server.fastapi.routers.collection import CollectionItemOut, item_cr
 from etebase_server.myauth.models import get_typed_user_model
 
 from . import config
+from .kinds import resource_kind
 from .models import Grant, Intent, Resource
 from .schema import BusyPublication, FullPublication, utc_instant, utc_string
 from .service import (
@@ -41,6 +42,9 @@ from .service import (
     native_revision,
     password_verifier,
     purge_bookings,
+    require_kinds,
+    needs_kinds,
+    source_specs,
     stale,
     supersede_work,
     uncopied,
@@ -58,19 +62,29 @@ def sources(owner_id):
     return {"sourceUids": values}
 
 
-def create(owner_id, request):
+def create(owner_id, request, *, kinds=False):
     password = issue_secret()
     salt = secrets.token_bytes(32)
     origin = config.enabled_origin()
     if origin is None:
         raise missing()
     extras = sorted(request.busySourceUids or [])
+    if request.sources is not None:
+        if not kinds or request.mode != "full" or request.sourceUid is not None or request.busySourceUids is not None:
+            raise invalid()
+        selected = [(entry.uid, entry.kind) for entry in request.sources]
+    elif request.sourceUid is not None:
+        selected = [(request.sourceUid, "events"), *((source_uid, "events") for source_uid in extras)]
+    else:
+        raise invalid()
+    if request.accessLevel != "read_write" and (not kinds or request.mode == "scheduler"):
+        raise invalid()
+    source_uid, source_kind = selected[0]
+    source_uids = [value for value, _ in selected]
     if extras and (
         request.mode != "scheduler"
-        or len(set(extras)) != len(extras)
-        or request.sourceUid in extras
         or len(extras) + 1 > config.MAX_SCHEDULER_SOURCES
-    ):
+    ) or len(set(source_uids)) != len(source_uids):
         raise invalid()
     with native.stoken_write_transaction():
         if not User.objects.select_for_update().filter(pk=owner_id, is_active=True).exists():
@@ -79,13 +93,13 @@ def create(owner_id, request):
             row.uid: row
             for row in live_sources(owner_id)
             .select_for_update(of=("self",))
-            .filter(uid__in=[request.sourceUid, *extras])
+            .filter(uid__in=source_uids)
             .order_by("pk")
         }
-        if len(rows) != len(extras) + 1:
+        if len(rows) != len(selected):
             raise missing()
-        source = rows[request.sourceUid]
-        tokens = [(source_uid, current_token(rows[source_uid])) for source_uid in (request.sourceUid, *extras)]
+        source = rows[source_uid]
+        tokens = [(value, current_token(rows[value])) for value in source_uids]
         if not composite_token(tokens):
             raise missing()
         if Grant.objects.filter(owner_id=owner_id).count() >= config.MAX_GRANTS:
@@ -94,6 +108,9 @@ def create(owner_id, request):
             owner_id=owner_id,
             source=source,
             busy_source_uids=extras,
+            source_kind=source_kind,
+            extra_sources=[{"uid": value, "kind": kind} for value, kind in selected[1:]] if not extras else [],
+            access_level=request.accessLevel,
             mode=request.mode,
             label=request.label,
             zone=request.zone,
@@ -102,18 +119,19 @@ def create(owner_id, request):
             verifier=password_verifier(salt, password),
         )
         return {
-            "grant": grant_json(grant, tokens, timezone.now()),
+            "grant": grant_json(grant, tokens, timezone.now(), kinds=kinds),
             "username": grant.username,
             "password": password,
             "davUrl": origin + config.DAV_BASE,
         }
 
 
-def list_grants(owner_id):
+def list_grants(owner_id, *, kinds=False):
     results = []
     grants = Grant.objects.filter(owner_id=owner_id).select_related("source").defer("busy").order_by("id")
     for grant in grants[: config.MAX_GRANTS]:
-        results.append(grant_json(grant, grant_tokens(grant)[0], timezone.now()))
+        if kinds or not needs_kinds(grant):
+            results.append(grant_json(grant, grant_tokens(grant)[0], timezone.now(), kinds=kinds))
     return {"grants": results}
 
 
@@ -134,10 +152,11 @@ def stale_covering(grant, *, include_self=False):
             other.save(update_fields=["published_token", "published_stokens", "generation"])
 
 
-def revoke(owner_id, grant_id):
+def revoke(owner_id, grant_id, *, kinds=False):
     # The stoken lock orders this after any copy commit that carries shares forward.
     with native.stoken_write_transaction():
         _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        require_kinds(grant, kinds)
         if (
             grant.mode == "scheduler"
             and Resource.objects.filter(
@@ -160,29 +179,36 @@ def pending(grant, token, now):
     )
 
 
-def state(owner_id, grant_id):
+def state(owner_id, grant_id, *, kinds=False):
     with transaction.atomic():
         grant = Grant.objects.select_for_update().filter(pk=grant_id, owner_id=owner_id).first()
         if grant is None:
             raise missing()
+        require_kinds(grant, kinds)
         now = timezone.now()
         purge_bookings(grant, now)
         tokens, token = grant_tokens(grant)
         full = []
         if grant.mode == "full":
-            full = [
-                {"href": href, "nativeUid": native_uid, "nativeEtag": native_etag}
-                for href, native_uid, native_etag in Resource.objects.filter(grant=grant)
-                .order_by("href")
-                .values_list("href", "native_uid", "native_etag")
-            ]
+            specs = source_specs(grant)
+            for index, href, native_uid, native_etag in Resource.objects.filter(grant=grant).order_by(
+                "source_index", "href"
+            ).values_list("source_index", "href", "native_uid", "native_etag"):
+                binding = {"href": href, "nativeUid": native_uid, "nativeEtag": native_etag}
+                if kinds:
+                    binding["sourceUid"], binding["sourceKind"] = specs[index]
+                full.append(binding)
         work = []
         if grant.mode == "scheduler":
             # Copy work is derived from booking state and stays until copied,
             # whether or not the share is currently fresh.
             work = copy_work(grant)
         elif fresh(grant, token, now):
-            work = [intent_json(intent) for intent in pending(grant, token, now).order_by("expires_at", "pk")]
+            specs = source_specs(grant)
+            work = [
+                intent_json(intent, specs[intent.source_index] if kinds else None)
+                for intent in pending(grant, token, now).order_by("expires_at", "pk")
+            ]
         retired = Intent.objects.filter(grant=grant, retain_until__lte=now)
         if retired.exists():
             retired.delete()
@@ -190,7 +216,7 @@ def state(owner_id, grant_id):
         if expired.exists():
             finish(expired, 503, now)
         return {
-            "grant": grant_json(grant, tokens, now),
+            "grant": grant_json(grant, tokens, now, kinds=kinds),
             "full": full,
             "busy": grant.busy if grant.mode == "scheduler" else [],
             "work": work,
@@ -220,37 +246,57 @@ def find_copy(grant, work_id):
     return None
 
 
-def prepare_full(request):
-    from .dav import valid_resource_name
-    from .dav_ical import serve_full_calendar, validate_calendar
-
-    entries = {}
+def prepare_full(request, specs):
+    if len(request.full) + len(request.skipped) > config.MAX_OBJECTS:
+        raise ShareError(413, "share_too_large")
+    destinations = {source_uid: index for index, (source_uid, _) in enumerate(specs)}
+    entries = [{} for _ in specs]
+    skipped = [{} for _ in specs]
     uids = set()
     hrefs = set()
     size = 0
     for incoming in request.full:
-        body = incoming.ics.encode("utf-8")
-        uid = validate_calendar(incoming.ics, native_source=True)
+        legacy = incoming.sourceUid is None and len(specs) == 1 and specs[0][1] == "events"
+        index = 0 if legacy else destinations.get(incoming.sourceUid)
+        if index is None or (incoming.ics is not None) != legacy:
+            raise invalid()
+        kind = resource_kind(specs[index][1])
+        body = incoming.ics if legacy else incoming.content
+        if len(body.encode("utf-8")) > kind.max_bytes:
+            raise ShareError(413, "item_too_large")
+        if not kind.valid_name(incoming.href):
+            raise ShareError(400, "invalid_item")
+        uid = kind.uid(incoming.href, body, native_source=True)
         if (
             not uid
             or len(uid) > 1024
             or "\x00" in uid
-            or "\x00" in incoming.ics
-            or not valid_resource_name(incoming.href)
-            or uid in uids
-            or incoming.href in hrefs
-            or incoming.nativeUid in entries
+            or (index, uid) in uids
+            or (index, incoming.href) in hrefs
+            or incoming.nativeUid in entries[index]
         ):
-            raise invalid()
-        served = serve_full_calendar(incoming.ics)
+            raise ShareError(400, "invalid_item")
+        served = kind.served(body)
         served_size = len(served.encode("utf-8"))
         size += served_size
-        if max(len(body), served_size) > config.MAX_OBJECT or size > config.MAX_BODY:
-            raise ShareError(413, CAPACITY)
-        uids.add(uid)
-        hrefs.add(incoming.href)
-        entries[incoming.nativeUid] = (incoming, uid, served)
-    return entries
+        if served_size > kind.max_bytes:
+            raise ShareError(413, "item_too_large")
+        if size > config.MAX_BODY:
+            raise ShareError(413, "share_too_large")
+        uids.add((index, uid))
+        hrefs.add((index, incoming.href))
+        entries[index][incoming.nativeUid] = (incoming, uid, body, served)
+    for binding in request.skipped:
+        index = destinations.get(binding.sourceUid)
+        if (
+            index is None
+            or specs[index][1] != "notes"
+            or binding.nativeUid in entries[index]
+            or binding.nativeUid in skipped[index]
+        ):
+            raise invalid()
+        skipped[index][binding.nativeUid] = binding.nativeEtag
+    return entries, skipped
 
 
 def prepare_busy(request):
@@ -283,25 +329,25 @@ def prepare_busy(request):
     return start, end, busy
 
 
-def replace_full(source, grant, entries, now):
+def replace_full(source, grant, index, entries, skipped, now):
     revisions = native.CollectionItemRevision.objects.filter(
         item__collection=source, current=True, deleted=False
     ).exclude(item_id=source.main_item_id)
     current = dict(revisions.values_list("item__uid", "uid")[: config.MAX_OBJECTS + 1])
     if len(current) > config.MAX_OBJECTS:
         raise ShareError(409, CAPACITY)
-    if current != {native_uid: incoming.nativeEtag for native_uid, (incoming, _, _) in entries.items()}:
+    if current != ({native_uid: row[0].nativeEtag for native_uid, row in entries.items()} | skipped):
         raise stale()
 
-    resources = Resource.objects.filter(grant=grant)
+    resources = Resource.objects.filter(grant=grant, source_index=index)
     existing = {resource.native_uid: resource for resource in resources.defer("ics")}
     old_hrefs = {resource.href: native_uid for native_uid, resource in existing.items()}
     protected = set(
-        Intent.objects.filter(grant=grant, status__in=COMMITTED, retain_until__gt=now)
+        Intent.objects.filter(grant=grant, source_index=index, status__in=COMMITTED, retain_until__gt=now)
         .values_list("href_digest", flat=True)
     )
     replacements = []
-    for native_uid, (incoming, uid, served) in entries.items():
+    for native_uid, (incoming, uid, body, served) in entries.items():
         previous = existing.get(native_uid)
         if previous:
             if incoming.href != previous.href:
@@ -316,11 +362,12 @@ def replace_full(source, grant, entries, now):
             Resource(
                 id=resource_id,
                 grant=grant,
+                source_index=index,
                 uid=uid,
                 href=incoming.href,
                 native_uid=native_uid,
                 native_etag=incoming.nativeEtag,
-                ics=incoming.ics,
+                ics=body,
                 size=size,
                 etag=etag,
             )
@@ -329,24 +376,40 @@ def replace_full(source, grant, entries, now):
     Resource.objects.bulk_create(replacements, batch_size=100)
 
 
-def publish(owner_id, grant_id, request):
-    if isinstance(request, FullPublication):
-        prepared = prepare_full(request)
-    else:
+def publish(owner_id, grant_id, request, *, kinds=False):
+    candidate = Grant.objects.filter(pk=grant_id, owner_id=owner_id).select_related("source").first()
+    if candidate is None:
+        raise missing()
+    require_kinds(candidate, kinds)
+    if candidate.mode == "full" and isinstance(request, FullPublication):
+        if not kinds and (request.skipped or any(entry.sourceUid is not None for entry in request.full)):
+            raise invalid()
+        try:
+            entries, skipped = prepare_full(request, source_specs(candidate))
+        except ShareError as error:
+            if error.code in ("invalid_item", "item_too_large", "share_too_large"):
+                unavailable(owner_id, grant_id, request, kinds=kinds, reason=error.code)
+                if not kinds:
+                    raise ShareError(error.status, CAPACITY if error.status == 413 else "invalid_request") from None
+            raise
+    elif candidate.mode == "scheduler" and isinstance(request, BusyPublication):
         prepared = prepare_busy(request)
+    else:
+        raise invalid()
     with native.stoken_write_transaction():
-        source, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
-        tokens, token = grant_tokens(grant)
+        _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        sources = grant_sources(grant)
+        tokens = [(source_uid, current_token(source)) for source_uid, source in sources]
+        token = composite_token(tokens)
         check_guard(grant, token, request)
         now = timezone.now()
         if pending(grant, token, now).exists():
             raise ShareError(409, "work_pending")
-        if grant.mode == "full" and isinstance(request, FullPublication):
-            replace_full(source, grant, prepared, now)
-        elif grant.mode == "scheduler" and isinstance(request, BusyPublication):
-            grant.coverage_start, grant.coverage_end, grant.busy = prepared
+        if grant.mode == "full":
+            for index, (_, source) in enumerate(sources):
+                replace_full(source, grant, index, entries[index], skipped[index], now)
         else:
-            raise invalid()
+            grant.coverage_start, grant.coverage_end, grant.busy = prepared
         supersede_work(grant, now)
         grant.generation += 1
         grant.published_token = token
@@ -354,16 +417,22 @@ def publish(owner_id, grant_id, request):
         grant.published_at = now
         grant.valid_until = now + config.LEASE
         grant.conflicted = False
+        grant.publish_failure = ""
         grant.save(update_fields=[
             "coverage_start", "coverage_end", "busy", "generation", "published_token", "published_stokens",
-            "published_at", "valid_until", "conflicted",
+            "published_at", "valid_until", "conflicted", "publish_failure",
         ])
-        return {"grant": grant_json(grant, tokens, now)}
+        return {"grant": grant_json(grant, tokens, now, kinds=kinds)}
 
 
-def unavailable(owner_id, grant_id, request):
+def unavailable(owner_id, grant_id, request, *, kinds=False, reason=None):
     with native.stoken_write_transaction():
-        source, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        require_kinds(grant, kinds)
+        if reason is None:
+            reason = getattr(request, "reason", None)
+            if reason is not None and (not kinds or grant.mode != "full"):
+                raise invalid()
         tokens, token = grant_tokens(grant)
         check_guard(grant, token, request)
         now = timezone.now()
@@ -381,17 +450,33 @@ def unavailable(owner_id, grant_id, request):
             grant.generation += 1
             supersede_work(grant, now)
             grant.save(update_fields=["valid_until", "generation"])
-        return {"grant": grant_json(grant, tokens, now)}
+        if reason is not None and grant.publish_failure != reason:
+            grant.publish_failure = reason
+            grant.save(update_fields=["publish_failure"])
+        return {"grant": grant_json(grant, tokens, now, kinds=kinds)}
 
 
-def reject(owner_id, grant_id, intent_id, request):
+def check_work_source(grant, intent, request, kinds):
+    source_uid, _ = source_specs(grant)[intent.source_index]
+    if request.sourceUid is None and not needs_kinds(grant):
+        return
+    if not kinds or request.sourceUid != source_uid:
+        raise invalid()
+
+
+def reject(owner_id, grant_id, intent_id, request, *, kinds=False):
     with native.stoken_write_transaction():
         _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        require_kinds(grant, kinds)
         if grant.mode == "scheduler":
+            if request.sourceUid is not None:
+                raise invalid()
             return reject_copy(grant, intent_id, request)
         query = Intent.objects.filter(pk=intent_id, grant=grant)
-        if not query.exists():
+        intent = query.only("source_index").first()
+        if intent is None:
             raise missing()
+        check_work_source(grant, intent, request, kinds)
         now = timezone.now()
         if grant.generation != request.generation:
             raise stale()
@@ -444,35 +529,45 @@ def check_commit_target(source, intent, resource, item):
         raise invalid()
 
 
-def check_replacement(grant, resources, resource, intent):
+def check_replacement(resources, resource, intent):
     size = len(intent.ics.encode("utf-8"))
     others = resources.exclude(pk=resource.pk) if resource else resources
-    if others.filter(uid=intent.uid).exists():
+    if others.filter(source_index=intent.source_index, uid=intent.uid).exists():
         raise stale()
     usage = others.aggregate(count=Count("pk"), size=Sum("size"))
     if usage["count"] >= config.MAX_OBJECTS or (usage["size"] or 0) + size > config.MAX_BODY:
         raise ShareError(409, CAPACITY)
-    return None, None
 
 
-def commit(owner_id, grant_id, intent_id, request):
+def commit(owner_id, grant_id, intent_id, request, *, kinds=False):
     item = request.item.decoded()
-    fingerprint = digest(request.model_dump())
+    # Keep commit receipts made by older publishers replayable.
+    fingerprint = digest(request.model_dump(exclude={"sourceUid"} if request.sourceUid is None else None))
     notification = None
     with native.stoken_write_transaction():
         source, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        require_kinds(grant, kinds)
         if grant.mode == "scheduler":
+            if request.sourceUid is not None:
+                raise invalid()
             return commit_copy(source, grant, intent_id, request, item, fingerprint)
+        if grant.access_level == "read_only":
+            raise ShareError(403, "forbidden")
         query = Intent.objects.select_for_update().filter(pk=intent_id, grant=grant)
         intent = query.first()
-        if source is None or intent is None:
+        if intent is None:
+            raise missing()
+        check_work_source(grant, intent, request, kinds)
+        sources = grant_sources(grant)
+        _, source = sources[intent.source_index]
+        if source is None:
             raise missing()
         now = timezone.now()
         if intent.status in COMMITTED and intent.retain_until > now:
             if hmac.compare_digest(intent.commit_fingerprint, fingerprint):
                 return {"committed": True}, None
             raise stale()
-        token = current_token(source)
+        token = composite_token([(source_uid, current_token(row)) for source_uid, row in sources])
         check_guard(grant, token, request)
         if (
             intent.status != PENDING
@@ -483,10 +578,10 @@ def commit(owner_id, grant_id, intent_id, request):
         ):
             raise stale()
         resources = Resource.objects.select_for_update().filter(grant=grant)
-        resource = resources.filter(href=intent.href).first()
+        resource = resources.filter(source_index=intent.source_index, href=intent.href).first()
         check_commit_target(source, intent, resource, item)
         if intent.kind != "delete":
-            booking_start, booking_end = check_replacement(grant, resources, resource, intent)
+            check_replacement(resources, resource, intent)
 
         item_create(item, source, validate_etag=True)
         changed = native_revision(source, item.uid)
@@ -499,14 +594,12 @@ def commit(owner_id, grant_id, intent_id, request):
             status = 204
         else:
             if resource is None:
-                resource = Resource(id=uuid4(), grant=grant, href=intent.href)
+                resource = Resource(id=uuid4(), grant=grant, source_index=intent.source_index, href=intent.href)
             resource_id = resource.pk
             resource.uid = intent.uid
             resource.native_uid = item.uid
             resource.native_etag = changed.uid
             resource.ics = intent.ics
-            resource.booking_start = booking_start
-            resource.booking_end = booking_end
             resource.size, etag = bytes_and_etag(resource_id, changed.uid, intent.ics)
             resource.etag = etag
             resource.save()
@@ -628,13 +721,14 @@ def commit_copy(source, grant, work_id, request, item, fingerprint):
     return {"committed": True}, (source.uid, changed.stoken.uid, [outgoing])
 
 
-def busy_add(owner_id, grant_id, request):
+def busy_add(owner_id, grant_id, request, *, kinds=False):
     added = sorted((utc_instant(span.start), utc_instant(span.end)) for span in request.intervals)
     if any(start >= end for start, end in added):
         raise invalid()
     claimed = {(change.sourceUid, change.nativeUid) for change in request.changed}
     with native.stoken_write_transaction():
         _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        require_kinds(grant, kinds)
         if grant.mode != "scheduler":
             raise invalid()
         sources = grant_sources(grant)
@@ -676,4 +770,4 @@ def busy_add(owner_id, grant_id, request):
         grant.published_stokens = dict(tokens)
         grant.generation += 1
         grant.save(update_fields=["busy", "published_token", "published_stokens", "generation"])
-        return {"grant": grant_json(grant, tokens, now)}
+        return {"grant": grant_json(grant, tokens, now, kinds=kinds)}

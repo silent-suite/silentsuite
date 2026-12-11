@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -15,7 +16,7 @@ from etebase_server.fastapi.request_limits import bounded_request
 from etebase_server.fastapi.utils import PERMISSIONS_READ, PERMISSIONS_READWRITE
 
 from . import config, control
-from .schema import BusyAdd, BusyPublication, Commit, CreateGrant, FullPublication, Reject, RevisionGuard
+from .schema import BusyAdd, BusyPublication, Commit, CreateGrant, FullPublication, Reject, Unavailable
 from .service import ShareError, clean_database, invalid, missing, uid
 
 TOKEN = re.compile(r"Token [A-Za-z0-9]{40}")
@@ -102,16 +103,16 @@ def load_body(raw):
 
 
 @clean_database
-def dispatch(operation, *args):
-    return operation(*args)
+def dispatch(operation, *args, **kwargs):
+    return operation(*args, **kwargs)
 
 
 @clean_database
-def dispatch_body(operation, schema, raw, owner_id, *ids):
+def dispatch_body(operation, schema, raw, owner_id, *ids, kinds=False):
     value = load_body(raw)
     if schema is None:
         schema = FullPublication if isinstance(value, dict) and "full" in value else BusyPublication
-    return operation(owner_id, *ids, schema.model_validate(value))
+    return operation(owner_id, *ids, schema.model_validate(value), kinds=kinds)
 
 
 def response(data, status=200):
@@ -121,9 +122,13 @@ def response(data, status=200):
     return result
 
 
+def has_kinds(kinds: Literal["1"] | None = None):
+    return kinds == "1"
+
+
 @router.get("/capability", dependencies=READ)
-def capability():
-    return response({"enabled": True})
+def capability(kinds=Depends(has_kinds)):
+    return response({"enabled": True, **({"kinds": list(config.ITEM_BYTES)} if kinds else {})})
 
 
 @router.get("/sources", dependencies=READ)
@@ -132,60 +137,71 @@ def sources(owner=Depends(owner_user)):
 
 
 @router.get("/grants", dependencies=READ)
-def list_grants(owner=Depends(owner_user)):
-    return response(dispatch(control.list_grants, owner.pk))
+def list_grants(owner=Depends(owner_user), kinds=Depends(has_kinds)):
+    return response(dispatch(control.list_grants, owner.pk, kinds=kinds))
 
 
 @router.post("/grants", dependencies=WRITE)
-async def create_grant(request: Request, owner=Depends(owner_user)):
+async def create_grant(request: Request, owner=Depends(owner_user), kinds=Depends(has_kinds)):
     raw = await read_body(request, 4096)
-    return response(await run_in_threadpool(dispatch_body, control.create, CreateGrant, raw, owner.pk), status=201)
+    return response(
+        await run_in_threadpool(dispatch_body, control.create, CreateGrant, raw, owner.pk, kinds=kinds), status=201
+    )
 
 
 @router.delete("/grants/{grant_id}", dependencies=READ)
-def revoke_grant(grant_id: str, owner=Depends(owner_user)):
-    dispatch(control.revoke, owner.pk, uid(grant_id))
+def revoke_grant(grant_id: str, owner=Depends(owner_user), kinds=Depends(has_kinds)):
+    dispatch(control.revoke, owner.pk, uid(grant_id), kinds=kinds)
     return Response(status_code=204, headers=NO_STORE)
 
 
 @router.get("/grants/{grant_id}/state", dependencies=READ)
-def state(grant_id: str, owner=Depends(owner_user)):
-    return response(dispatch(control.state, owner.pk, uid(grant_id)))
+def state(grant_id: str, owner=Depends(owner_user), kinds=Depends(has_kinds)):
+    return response(dispatch(control.state, owner.pk, uid(grant_id), kinds=kinds))
 
 
 @router.post("/grants/{grant_id}/publish", dependencies=WRITE)
-async def publish(request: Request, grant_id: str, owner=Depends(owner_user)):
+async def publish(request: Request, grant_id: str, owner=Depends(owner_user), kinds=Depends(has_kinds)):
     raw = await read_body(request)
-    return response(await run_in_threadpool(dispatch_body, control.publish, None, raw, owner.pk, uid(grant_id)))
+    return response(
+        await run_in_threadpool(dispatch_body, control.publish, None, raw, owner.pk, uid(grant_id), kinds=kinds)
+    )
 
 
 @router.post("/grants/{grant_id}/busy-add", dependencies=WRITE)
-async def busy_add(request: Request, grant_id: str, owner=Depends(owner_user)):
+async def busy_add(request: Request, grant_id: str, owner=Depends(owner_user), kinds=Depends(has_kinds)):
     raw = await read_body(request)
-    return response(await run_in_threadpool(dispatch_body, control.busy_add, BusyAdd, raw, owner.pk, uid(grant_id)))
+    return response(
+        await run_in_threadpool(dispatch_body, control.busy_add, BusyAdd, raw, owner.pk, uid(grant_id), kinds=kinds)
+    )
 
 
 @router.post("/grants/{grant_id}/unavailable", dependencies=READ)
-async def unavailable(request: Request, grant_id: str, owner=Depends(owner_user)):
+async def unavailable(request: Request, grant_id: str, owner=Depends(owner_user), kinds=Depends(has_kinds)):
     raw = await read_body(request, 4096)
     return response(
-        await run_in_threadpool(dispatch_body, control.unavailable, RevisionGuard, raw, owner.pk, uid(grant_id))
+        await run_in_threadpool(dispatch_body, control.unavailable, Unavailable, raw, owner.pk, uid(grant_id), kinds=kinds)
     )
 
 
 @router.post("/grants/{grant_id}/work/{intent_id}/reject", dependencies=READ)
-async def reject(request: Request, grant_id: str, intent_id: str, owner=Depends(owner_user)):
+async def reject(request: Request, grant_id: str, intent_id: str, owner=Depends(owner_user), kinds=Depends(has_kinds)):
     raw = await read_body(request, 4096)
     return response(
-        await run_in_threadpool(dispatch_body, control.reject, Reject, raw, owner.pk, uid(grant_id), uid(intent_id))
+        await run_in_threadpool(
+            dispatch_body, control.reject, Reject, raw, owner.pk, uid(grant_id), uid(intent_id), kinds=kinds
+        )
     )
 
 
 @router.post("/grants/{grant_id}/work/{intent_id}/commit", dependencies=WRITE)
-async def commit(request: Request, grant_id: str, intent_id: str, tasks: BackgroundTasks, owner=Depends(owner_user)):
+async def commit(
+    request: Request, grant_id: str, intent_id: str, tasks: BackgroundTasks,
+    owner=Depends(owner_user), kinds=Depends(has_kinds),
+):
     raw = await read_body(request)
     result, notification = await run_in_threadpool(
-        dispatch_body, control.commit, Commit, raw, owner.pk, uid(grant_id), uid(intent_id)
+        dispatch_body, control.commit, Commit, raw, owner.pk, uid(grant_id), uid(intent_id), kinds=kinds
     )
     if notification:
         tasks.add_task(control.notify, notification)

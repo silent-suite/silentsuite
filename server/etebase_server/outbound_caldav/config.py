@@ -7,8 +7,10 @@ from django.conf import settings
 DAV_BASE = "/outbound-caldav/"
 MAX_BODY = 2 * 1024 * 1024
 MAX_OBJECT = 128 * 1024
+ITEM_BYTES = {"events": MAX_OBJECT, "tasks": MAX_OBJECT, "contacts": 256 * 1024, "notes": 512 * 1024}
 MAX_OBJECTS = 2_000
 MAX_GRANTS = 16
+MAX_FULL_SOURCES = 8
 MAX_PENDING = 32
 MAX_PENDING_PER_GRANT = 8
 MAX_PENDING_PER_OWNER = 16
