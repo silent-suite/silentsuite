@@ -3,8 +3,10 @@
 import logging
 import re
 import sqlite3
+from contextvars import ContextVar
 from functools import wraps
 from http import HTTPStatus
+from time import monotonic
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 
@@ -22,6 +24,9 @@ from .storage import CollectionDeleteNotAllowed
 _MAX_DIAGNOSTIC_LENGTH = 320
 _BUSY_MESSAGE = "Local cache is busy; retry the request.\n"
 _request_logger = logging.getLogger("silentsuite-bridge.dav")
+_request_diagnostics: ContextVar[dict[str, str] | None] = ContextVar(
+    "bridge_dav_request_diagnostics", default=None
+)
 _HIDDEN_DISCOVERY_PROPERTIES = frozenset({
     "{http://radicale.org/ns/}version",
     "{urn:ietf:params:xml:ns:caldav}max-resource-size",
@@ -167,6 +172,73 @@ def _method_category(method):
     if type(method) is str and method in _DAV_METHODS:
         return method
     return "OTHER"
+
+
+# Request diagnostics retain only fixed categories, never path segments, header
+# values, XML content, exact counts, or timings.
+_PROPFIND_BODY_CATEGORIES = {
+    "{DAV:}prop": "prop",
+    "{DAV:}allprop": "allprop",
+    "{DAV:}propname": "propname",
+}
+_REPORT_CATEGORIES = {
+    "{DAV:}sync-collection": "sync_collection",
+    "{urn:ietf:params:xml:ns:carddav}addressbook-multiget": "addressbook_multiget",
+    "{urn:ietf:params:xml:ns:carddav}addressbook-query": "addressbook_query",
+    "{urn:ietf:params:xml:ns:caldav}calendar-multiget": "calendar_multiget",
+    "{urn:ietf:params:xml:ns:caldav}calendar-query": "calendar_query",
+}
+_RESOURCE_TYPE_PROPERTY = "{DAV:}propstat/{DAV:}prop/{DAV:}resourcetype"
+_ADDRESSBOOK_TYPE = "{urn:ietf:params:xml:ns:carddav}addressbook"
+
+
+def _request_target(unsafe_path):
+    path = pathutils.sanitize_path(unsafe_path).rstrip("/")
+    if not path:
+        return "root"
+    if path.endswith(("/.well-known/carddav", "/.well-known/caldav")):
+        return "well_known"
+    parts = path[1:].split("/")
+    if parts[0] == "principals":
+        return {1: "principal_collection", 2: "principal_alias"}.get(len(parts), "other")
+    if parts[0] == ".web" or ".well-known" in parts:
+        return "other"
+    return {1: "home", 2: "collection", 3: "item"}.get(len(parts), "other")
+
+
+def _depth_category(environ):
+    return {None: "none", "0": "0", "1": "1", "infinity": "all"}.get(
+        environ.get("HTTP_DEPTH"), "other"
+    )
+
+
+def _client_category(environ):
+    agent = environ.get("HTTP_USER_AGENT", "")
+    if "AddressBookCore" in agent:
+        return "apple_contacts"
+    if "accountsd" in agent:
+        return "apple_accounts"
+    if "CalendarAgent" in agent:
+        return "apple_calendar"
+    if "dataaccessd" in agent:
+        return "apple_sync"
+    return "other"
+
+
+def _duration_bucket(seconds):
+    if seconds < 1:
+        return "under_1s"
+    if seconds < 10:
+        return "under_10s"
+    if seconds < 30:
+        return "under_30s"
+    return "over_30s"
+
+
+def _count_bucket(count):
+    if count <= 1:
+        return "0" if count == 0 else "1"
+    return "2_to_10" if count <= 10 else "over_10"
 
 
 def _status_category(status_text):
@@ -455,23 +527,26 @@ def _content_length(environ) -> int:
         return 0
 
 
-def _drain_unread_body(environ, body: _TrackedRequestBody) -> None:
+def _drain_unread_body(environ, body: _TrackedRequestBody) -> str:
     """Read the rest of a small request body; never past Content-Length."""
     if "100-continue" in str(environ.get("HTTP_EXPECT", "")).lower():
         # The client waits for "100 Continue" before sending the body.
-        return
+        return "skipped_continue"
     remaining = _content_length(environ) - body.consumed
-    if remaining <= 0 or remaining > _UNAUTHORIZED_BODY_DRAIN_LIMIT:
-        return
+    if remaining <= 0:
+        return "none"
+    if remaining > _UNAUTHORIZED_BODY_DRAIN_LIMIT:
+        return "skipped_large"
     try:
         while remaining > 0:
             chunk = body.read(min(remaining, _BODY_DRAIN_CHUNK))
             if not chunk:
-                return
+                return "none"
             remaining -= len(chunk)
     except (OSError, ValueError):
         # A slow or vanished client only loses the clean close.
-        return
+        return "none"
+    return "drained"
 
 
 def _collection_delete_denied(user, path):
@@ -517,28 +592,46 @@ class Application(RadicaleApplication):
 
     def _handle_request(self, environ):
         method = _method_category(environ.get("REQUEST_METHOD"))
-        kind = _request_kind(method, environ.get("PATH_INFO", ""))
-        _request_logger.info(f"{kind} request received (method={method})")
+        unsafe_path = environ.get("PATH_INFO", "")
+        kind = _request_kind(method, unsafe_path)
+        details = {
+            "method": method,
+            "target": _request_target(unsafe_path),
+            "level": _depth_category(environ),
+            "client": _client_category(environ),
+        }
+        fields = " ".join(f"{key}={value}" for key, value in details.items())
+        _request_logger.info(f"{kind} request received ({fields})")
         body = None
         if environ.get("wsgi.input") is not None:
             body = _TrackedRequestBody(environ["wsgi.input"])
             environ["wsgi.input"] = body
+        token = _request_diagnostics.set(details)
         try:
+            started = monotonic()
             response = super()._handle_request(environ)
         except external_dav.DavResult as result:
             status = HTTPStatus(result.status)
-            return f"{status.value} {status.phrase}", [("Content-Length", "0")], []
+            response = f"{status.value} {status.phrase}", [("Content-Length", "0")], []
+            # This synthesized response does not use Radicale's challenge drain.
+            body = None
         except (pw.OperationalError, sqlite3.OperationalError) as exc:
             if not _sqlite_busy(exc):
                 raise
             response = _busy_response(environ)
-        if body is not None and response[0].startswith("401 "):
-            _drain_unread_body(environ, body)
+        finally:
+            _request_diagnostics.reset(token)
+        details["duration"] = _duration_bucket(monotonic() - started)
+        if response[0].startswith("401 "):
+            details["drain"] = _drain_unread_body(environ, body) if body is not None else "none"
         status = _status_category(response[0])
+        if status != "500":
+            details["status"] = status
+        fields = " ".join(f"{key}={value}" for key, value in details.items())
         if status == "500":
-            _request_logger.error(f"{kind} request failed (method={method})")
+            _request_logger.error(f"{kind} request failed ({fields})")
         else:
-            _request_logger.info(f"{kind} request completed (method={method} status={status})")
+            _request_logger.info(f"{kind} request completed ({fields})")
         return response
 
     def __getattribute__(self, name):
@@ -549,6 +642,19 @@ class Application(RadicaleApplication):
 
     def _read_xml_request_body(self, environ, request_info):
         document = super()._read_xml_request_body(environ, request_info)
+        details = _request_diagnostics.get()
+        if details is not None:
+            if details["method"] == "PROPFIND":
+                if document is None:
+                    details["body"] = "empty"
+                elif document.tag == "{DAV:}propfind" and len(document):
+                    details["body"] = _PROPFIND_BODY_CATEGORIES.get(document[0].tag, "other")
+                else:
+                    details["body"] = "other"
+            elif details["method"] == "REPORT":
+                details["report"] = _REPORT_CATEGORIES.get(
+                    document.tag if document is not None else None, "other"
+                )
         if (
             request_info.get("method") == "PROPFIND"
             and request_info.get("path", "").rstrip("/") == "/principals"
@@ -560,6 +666,27 @@ class Application(RadicaleApplication):
         return document
 
     def _xml_response(self, document, request_info):
+        details = _request_diagnostics.get()
+        if details is not None and document.tag == "{DAV:}multistatus":
+            count_addressbooks = (
+                details["method"] == "PROPFIND" and details["target"] in {"home", "root"}
+            )
+            returned_resource_types = False
+            response_count = addressbook_count = 0
+            for response in document.iterfind("{DAV:}response"):
+                response_count += 1
+                if count_addressbooks:
+                    resource_type = response.find(_RESOURCE_TYPE_PROPERTY)
+                    # A propname response can list resourcetype without a value.
+                    if resource_type is not None and len(resource_type):
+                        returned_resource_types = True
+                        if resource_type.find(_ADDRESSBOOK_TYPE) is not None:
+                            addressbook_count += 1
+                if response_count > 10 and (not count_addressbooks or addressbook_count > 10):
+                    break
+            details["responses"] = _count_bucket(response_count)
+            if returned_resource_types:
+                details["addressbooks"] = _count_bucket(addressbook_count)
         if request_info.get("bridge_principal_propfind"):
             # Keep the static principal-discovery contract when Radicale
             # adds server metadata to PROPFIND responses.
