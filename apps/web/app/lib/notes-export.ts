@@ -1,6 +1,9 @@
 import { isMarkdownNoteItem } from '@silentsuite/core'
 import { AccountBoundaryChangedError } from '@/app/lib/account-epoch'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
+import { noteFrontmatter } from './outbound-caldav/note-frontmatter'
+
+export { noteFrontmatter, yamlQuote } from './outbound-caldav/note-frontmatter'
 
 /**
  * Notes export: one folder per notebook and one Markdown file per note, with
@@ -149,39 +152,6 @@ export function uniqueNames(
   return names
 }
 
-/**
- * A YAML double-quoted scalar. Quotes, backslashes, control characters, line
- * separators and other characters YAML does not allow unescaped are escaped,
- * so any title reads back exactly (a lone surrogate, which no synced title can
- * hold, becomes U+FFFD).
- */
-export function yamlQuote(value: string): string {
-  let out = '"'
-  for (const char of value) {
-    const codePoint = char.codePointAt(0)!
-    if (char === '"') out += '\\"'
-    else if (char === '\\') out += '\\\\'
-    else if (char === '\n') out += '\\n'
-    else if (char === '\r') out += '\\r'
-    else if (char === '\t') out += '\\t'
-    else if (isSurrogate(codePoint)) out += '\\ufffd'
-    else if (
-      codePoint < 0x20
-      || (codePoint >= 0x7f && codePoint <= 0x9f)
-      || codePoint === 0x2028
-      || codePoint === 0x2029
-      || codePoint === 0xfeff
-      || codePoint === 0xfffe
-      || codePoint === 0xffff
-    ) {
-      out += `\\u${codePoint.toString(16).padStart(4, '0')}`
-    } else {
-      out += char
-    }
-  }
-  return `${out}"`
-}
-
 /** 0000-01-01T00:00:00.000Z and 9999-12-31T23:59:59.999Z: the range a plain ISO 8601 timestamp covers. */
 const MIN_ISO_MS = -62_167_219_200_000
 const MAX_ISO_MS = 253_402_300_799_999
@@ -195,20 +165,6 @@ export interface ExportedNote {
   mtime: number | null
   /** The decrypted body exactly as stored. */
   content: Uint8Array
-}
-
-/**
- * The frontmatter block written before the body: the title and modification
- * time, from the two metadata fields SilentSuite writes (`name`, `mtime`).
- * Other fields other clients keep in the metadata are not exported. A missing
- * or unusable value is left out rather than guessed.
- */
-export function noteFrontmatter(note: Pick<ExportedNote, 'title' | 'mtime'>): string {
-  const lines = ['---']
-  if (note.title !== null) lines.push(`title: ${yamlQuote(note.title)}`)
-  if (note.mtime !== null) lines.push(`modified: ${new Date(note.mtime).toISOString()}`)
-  lines.push('---', '')
-  return lines.join('\n')
 }
 
 /** The bytes of one note's file: UTF-8 frontmatter, then the body unchanged. */

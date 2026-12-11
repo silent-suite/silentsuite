@@ -1,4 +1,4 @@
-import { noteFrontmatter } from '@/app/lib/notes-export'
+import { noteFrontmatter } from './note-frontmatter'
 import type { SourceItem } from './native'
 
 export function projectNote(row: SourceItem, body: string) {
