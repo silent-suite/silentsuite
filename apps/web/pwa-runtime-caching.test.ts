@@ -151,7 +151,11 @@ describe('same-origin outbound CalDAV requests bypass runtime caches', () => {
     '/outbound-caldav/',
     '/outbound-caldav/calendars/synthetic-grant/full/event.ics',
     '/outbound-caldav/calendars/synthetic-grant/bookings/event.ics',
+    '/outbound-caldav/addressbooks/synthetic-grant/contacts-1/person.vcf',
+    '/outbound-caldav/notes/synthetic-grant/notes-2/meeting-4f2ac9.md',
     '/.well-known/caldav',
+    '/.well-known/carddav',
+    '/.well-known/%63arddav',
   ])('uses NetworkOnly for %s', (pathname) => {
     const href = `https://app.silentsuite.io${pathname}`
     expect(firstMatch(nextPwaDefaults as Rule[], href)?.handler).toBe('NetworkFirst')
@@ -163,6 +167,7 @@ describe('same-origin outbound CalDAV requests bypass runtime caches', () => {
   it.each([
     '/outbound-caldav-help',
     '/.well-known/caldav-other',
+    '/.well-known/carddav-other',
   ])('keeps the existing route for %s', (pathname) => {
     const href = `https://app.silentsuite.io${pathname}`
     expect(firstMatch(routes, href)).toBe(firstMatch(nextPwaDefaults as Rule[], href))
