@@ -29,9 +29,9 @@ vi.mock('@/app/stores/use-sync-store', async () => {
 // The fake native account does not start the SDK. Keep using the real source
 // eligibility helpers without sending a WASM load through the owner API stub.
 vi.mock('@silentsuite/core', async () => {
-  const { COLLECTION_TYPE_CALENDAR } = await import('../../../../../../packages/core/src/etebase/constants')
+  const constants = await import('../../../../../../packages/core/src/etebase/constants')
   const { parseBirthdayMarker } = await import('../../../../../../packages/core/src/birthdays/birthday-calendar')
-  return { COLLECTION_TYPE_CALENDAR, parseBirthdayMarker }
+  return { ...constants, parseBirthdayMarker }
 })
 vi.mock('@/app/lib/outbound-caldav/publisher', async (importOriginal) => ({
   ...await importOriginal<object>(), reconcileCopies: fixture.reconcile,
@@ -94,7 +94,7 @@ it('makes no automatic request while disabled in a read-only session, then lists
   fireEvent.click(screen.getByRole('button', { name: 'Revoke access', exact: true }))
   await screen.findByText('No shares.')
   expect(send.mock.calls.map(([url, init]) => [String(url).split('/outbound-caldav')[1], init?.method])).toEqual([
-    ['/grants', 'GET'], ['/grants/share-1', 'DELETE'],
+    ['/grants?kinds=1', 'GET'], ['/grants/share-1?kinds=1', 'DELETE'],
   ])
 })
 
@@ -103,8 +103,8 @@ it('uses only verified owned calendars, requires consent, then discards credenti
   const pending = new Promise<Response>((resolve) => { finishCreate = resolve })
   const send = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
     if (init?.method === 'POST') return pending
-    if (String(url).endsWith('/capability')) return Response.json({ enabled: true })
-    if (String(url).endsWith('/sources')) return Response.json({ sourceUids: ['owned', 'birthdays', 'replica'] })
+    if (new URL(String(url)).pathname.endsWith('/capability')) return Response.json({ enabled: true })
+    if (new URL(String(url)).pathname.endsWith('/sources')) return Response.json({ sourceUids: ['owned', 'birthdays', 'replica'] })
     return Response.json({ grants: [] })
   })
   vi.stubGlobal('fetch', send)
@@ -162,7 +162,7 @@ it('fences account switches while capability is in flight', async () => {
   expect(send.mock.calls[0]![1]?.signal?.aborted).toBe(true)
   await act(async () => finish(Response.json({ enabled: true })))
   // The new account is not opted in, so only its passive scheduling-share check runs, on a fresh request.
-  expect(send.mock.calls.map(([url]) => String(url).split('/outbound-caldav')[1])).toEqual(['/capability', '/grants'])
+  expect(send.mock.calls.map(([url]) => String(url).split('/outbound-caldav')[1])).toEqual(['/capability?kinds=1', '/grants?kinds=1'])
   expect(send.mock.calls[1]![1]?.signal?.aborted).toBe(false)
   expect(screen.getByRole('switch', { name: toggleName })).not.toBeChecked()
 })
@@ -184,8 +184,8 @@ function capableFetch(owned: string[]) {
     if (init?.method === 'POST') return Response.json({
       grant: { ...grant, mode: 'scheduler', sourceUid: 'cal-b', sources: [{ uid: 'cal-b', token: 'token-b' }, { uid: 'cal-a', token: 'token-a' }] }, username: 'test-user', password: 'synthetic-share-secret', davUrl: 'https://dav.fixture.invalid/caldav/',
     })
-    if (String(url).endsWith('/capability')) return Response.json({ enabled: true })
-    if (String(url).endsWith('/sources')) return Response.json({ sourceUids: owned })
+    if (new URL(String(url)).pathname.endsWith('/capability')) return Response.json({ enabled: true })
+    if (new URL(String(url)).pathname.endsWith('/sources')) return Response.json({ sourceUids: owned })
     return Response.json({ grants: [] })
   })
   vi.stubGlobal('fetch', send)
@@ -261,14 +261,14 @@ it('lists the calendars of a scheduling share and flags a missing one', async ()
   const named = (uid: string, name: string) => ({ uid, getMeta: () => ({ name }) })
   useEtebaseStore.setState({ collections: { calendar: [named('cal-a', 'Personal'), named('cal-b', 'Work')] } } as never)
   vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ grants: [{
-    ...grant, label: 'Cal.com', mode: 'scheduler', sourceUid: 'cal-a', pendingCopies: 0,
+    ...grant, label: 'Cal.com', mode: 'scheduler', sourceUid: 'cal-a', sourceToken: null, phase: 'stale', pendingCopies: 0,
     sources: [{ uid: 'cal-a', token: 'token-a' }, { uid: 'cal-b', token: 'token-b' }, { uid: 'cal-gone', token: null }],
   }] })))
   renderSettings()
   fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
   await screen.findByText('Cal.com')
   expect(screen.getByText('Personal, Work')).toBeInTheDocument()
-  expect(screen.getByText('Scheduling access · Published')).toBeInTheDocument()
+  expect(screen.getByText('Scheduling access · Out of date')).toBeInTheDocument()
   expect(screen.getByText('A calendar in this share is no longer available. Revoke this share and create a new one.')).toBeInTheDocument()
 })
 
@@ -294,14 +294,14 @@ it('copies bookings before revoking a scheduling share and asks when some could 
   expect(fixture.reconcile).toHaveBeenCalledTimes(2)
   // The passive publisher may also list shares; only one write is sent.
   expect(send.mock.calls.map(([url, init]) => [String(url).split('/outbound-caldav')[1], init?.method])
-    .filter(([, method]) => method !== 'GET')).toEqual([['/grants/share-1', 'DELETE']])
+    .filter(([, method]) => method !== 'GET')).toEqual([['/grants/share-1?kinds=1', 'DELETE']])
 })
 
 function revokeAfterFailedCopy(state: () => Response) {
   const listed = { ...grant, mode: 'scheduler', pendingCopies: 0 }
   const send = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
     if (init?.method === 'DELETE') return new Response(null, { status: 204 })
-    if (String(url).endsWith('/state')) return state()
+    if (new URL(String(url)).pathname.endsWith('/state')) return state()
     return Response.json({ grants: [listed] })
   })
   vi.stubGlobal('fetch', send)
