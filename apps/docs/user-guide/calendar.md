@@ -80,11 +80,12 @@ A calendar you created yourself and named "Birthdays" is an ordinary calendar. T
 
 You can share a calendar with another SilentSuite account from **Settings → Sharing** in the web app. The same page shares task lists, address books, and notebooks.
 
-1. Under **Collection members**, find the calendar and enter the other person's username or email address.
+1. Select **+ Share** and enter the other person's username or email address.
 2. Pick an access level: **Read-only**, **Read/write**, or **Admin**. Read-only members can see events but cannot change them. Only admins can invite accounts or manage members.
-3. Select **Invite**. A **Verify security fingerprint** dialog asks you to compare the fingerprint before you send the invitation.
+3. Tick the calendars to share. You can tick task lists, address books, and notebooks in the same step.
+4. Select **Continue**. A **Verify security fingerprint** dialog asks you to compare the fingerprint before the invitations are sent.
 
-The other person opens **Settings → Sharing**, finds your invitation under **Incoming**, and selects **Accept** after comparing your fingerprint. The calendar is then added to their account. A member who is not an admin can use **Leave collection** to leave. Admins can use **Load members** to see who has access, change a member's access, or remove them; see [what happens when you remove a member](./collections.md#removing-a-member).
+The other person opens **Settings → Sharing**, finds your invitation under **Invitation for you**, and selects **Review**, then accepts after comparing your fingerprint. The calendar is then added to their account. Select a shared calendar on the Sharing page to see who has access. Admins can change a member's access, remove them, or cancel an invitation that has not been accepted yet; see [what happens when you remove a member](./collections.md#removing-a-member). A member who is not an admin can select **Leave** there instead.
 
 Members see the same calendar, end-to-end encrypted to the public keys you confirm. Before you share or accept, compare security fingerprints with each person over a separate channel, such as in person or on a call. The server supplies usernames and keys, so an unverified fingerprint gives no assurance about who receives access. Your own fingerprint is under **Settings → Security**.
 

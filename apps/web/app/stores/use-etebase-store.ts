@@ -2998,8 +2998,9 @@ interface EtebaseActions {
 
   /**
    * List pending outgoing sharing invitations for the current account.
+   * Resolves to null when the list could not be read, so "none" is never confused with "unknown".
    */
-  listOutgoingInvitations: () => Promise<any[]>
+  listOutgoingInvitations: () => Promise<any[] | null>
 
   /**
    * Cancel an outgoing sharing invitation before it is accepted.
@@ -3019,9 +3020,16 @@ interface EtebaseActions {
 
   /**
    * Fetch the recipient's public key once and return a frozen token carrying its fingerprint for comparison.
-   * Nothing is sent until confirmCollectionInvite.
+   * Nothing is sent until confirmCollectionInvite. With `silent`, a failed lookup shows no toast;
+   * the caller reports it, and only if the user is still waiting for it.
    */
-  prepareCollectionInvite: (type: CollectionTypeKey, collectionUid: string, username: string, accessLevel: CollectionAccessLevel) => Promise<PendingCollectionInvite | null>
+  prepareCollectionInvite: (
+    type: CollectionTypeKey,
+    collectionUid: string,
+    username: string,
+    accessLevel: CollectionAccessLevel,
+    options?: { silent?: boolean },
+  ) => Promise<PendingCollectionInvite | null>
 
   /**
    * Send a prepared invite with the exact key captured at prepare time. Single-use.
@@ -3965,7 +3973,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return []
       console.error('[etebase-store] Failed to list outgoing invitations', getSafeErrorDetails(err))
       showErrorToast('Failed to load sent sharing invitations. Please try again.')
-      return []
+      return null
     }
   },
 
@@ -4046,7 +4054,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
   },
 
-  prepareCollectionInvite: async (type: CollectionTypeKey, collectionUid: string, username: string, accessLevel: CollectionAccessLevel) => {
+  prepareCollectionInvite: async (type: CollectionTypeKey, collectionUid: string, username: string, accessLevel: CollectionAccessLevel, options?: { silent?: boolean }) => {
     const accountEpoch = getAccountEpoch()
     const notesAccess = captureAndroidNotesAccess(type)
     const { account, collections, accountFingerprint } = get()
@@ -4074,7 +4082,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return null
       console.error('[etebase-store] Failed to fetch sharing profile', getSafeErrorDetails(err))
-      showErrorToast('Could not fetch the security fingerprint for that account. Please verify the username and try again.')
+      if (!options?.silent) showErrorToast('Could not fetch the security fingerprint for that account. Please verify the username and try again.')
       return null
     }
   },
