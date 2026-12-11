@@ -18,6 +18,14 @@ const DELETE_REFUSAL_KEY = {
   unreadable: 'deleteNotebookUnreadable',
 } as const satisfies Record<CollectionDeleteRefusal, string>
 
+// Creates can overlap across mounts (the mobile sheet remounts the panel while a request is
+// still running), so which one stars its notebook has to be settled without blocking any of
+// them: a stalled request must never stop later creates. The create that started last wins, and
+// a star made by a create is never read as the user's own pick.
+let createSeq = 0
+let lastStarredSeq = 0
+let starringByCreate = false
+
 export function NotebookListPanel() {
   const t = useTranslations('Notes')
   const { lists, activeListId, toggleVisibility, setActiveList, getNextColor } = useNotebookStore()
@@ -47,16 +55,45 @@ export function NotebookListPanel() {
     if (name) {
       isCreatingRef.current = true
       setNewName('')
-      const uid = await createCollection('notes', name, getNextColor())
+      const seq = ++createSeq
+      // Watch the store, not this component: the panel can unmount while the create runs (the
+      // mobile sheet closes), and a pick made then, or a pick and its undo, must still count.
+      let defaultChanged = false
+      const stopWatching = useNotebookStore.subscribe((state, previous) => {
+        if (!starringByCreate && state.activeListId !== previous.activeListId) defaultChanged = true
+      })
+      let uid: string | null | undefined
+      try {
+        uid = await createCollection('notes', name, getNextColor())
+      } catch {
+        // Like a refused create: nothing is starred, the name stays in the field and it says so.
+        showErrorToast('Failed to create notebook. Please try again.')
+        uid = null
+      } finally {
+        stopWatching()
+        isCreatingRef.current = false
+      }
       if (uid) {
+        // The notebook the user just made is where they mean to write next: it becomes the
+        // default, which is where New note goes. The create has already put it in the list.
+        // A default changed while the create ran is the user's choice and stays, and so does the
+        // star of a create that started after this one and has already returned.
+        if (!defaultChanged && lastStarredSeq < seq) {
+          starringByCreate = true
+          try {
+            setActiveList(uid)
+          } finally {
+            starringByCreate = false
+          }
+          lastStarredSeq = seq
+        }
         if (fromKeyboard && document.activeElement === nameInputRef.current) focusAddRef.current = true
         setIsAdding(false)
       } else {
         setNewName(name)
       }
-      isCreatingRef.current = false
     }
-  }, [createCollection, getNextColor, newName])
+  }, [createCollection, getNextColor, newName, setActiveList])
 
   const handleDelete = useCallback((id: string) => {
     if (lists.length <= 1) return

@@ -70,4 +70,22 @@ describe('useNotebookStore', () => {
     expect(newNoteNotebook([lists[3]!], 'all')).toBeUndefined()
   })
 
+  it('sends the next note to a notebook that was just created once it is starred, and keeps it through the next listing', () => {
+    // A shared notebook that sorts first is where New note goes until the user's own is starred.
+    const shared = { id: 'shared', name: 'Archive Team', color: '#1', visible: true, accessLevel: 2 }
+    const own = { id: 'own', name: 'Personal Notes', color: '#2', visible: true, accessLevel: 1 }
+    useNotebookStore.setState({ lists: [shared, own], activeListId: 'all' })
+    expect(newNoteNotebook(useNotebookStore.getState().lists, useNotebookStore.getState().activeListId)?.id).toBe('shared')
+
+    // What a create does: the account's notebooks come back with the new one, then the panel stars it.
+    const created = { id: 'created', name: 'Ideas', color: '#3', visible: true, accessLevel: 1 }
+    useNotebookStore.getState().replaceListsFromRemote([shared, own, created])
+    useNotebookStore.getState().setActiveList('created')
+    expect(newNoteNotebook(useNotebookStore.getState().lists, useNotebookStore.getState().activeListId)?.id).toBe('created')
+
+    // The next listing from the server keeps the star while the notebook is still there.
+    useNotebookStore.getState().replaceListsFromRemote([shared, own, created])
+    expect(useNotebookStore.getState().activeListId).toBe('created')
+  })
+
 })

@@ -1147,6 +1147,11 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   // The offline queue refuses a new note, so New note is off until there is a connection.
   const canCreateNote = canWrite && isOnline && !isLoading && newNoteTarget !== undefined && !creating
   const offlineNoticeId = useId()
+  // Visible words for where New note puts a note, read out as the button's description.
+  // A note cannot be created without a subscription, so no target is promised then.
+  const newNoteTargetId = useId()
+  const newNoteTargetText = canWrite && newNoteTarget ? t('newNoteTarget', { name: newNoteTarget.name }) : null
+  const newNoteDescribedBy = [newNoteTargetText ? newNoteTargetId : null, canWrite && !isOnline ? offlineNoticeId : null].filter(Boolean).join(' ') || undefined
   // Offline is all that keeps New note off: the empty states then say so instead of inviting a note.
   const createNeedsConnection = !isOnline && canWrite && newNoteTarget !== undefined
   // The picker offers every shown writable notebook, plus the note's own so it always shows.
@@ -1334,7 +1339,8 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
         )}
       </div>
 
-      <div className="flex items-center justify-between">
+      {/* Wraps when a long notebook name under New note leaves no room beside the title. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <div className="flex items-center gap-3">
           {selectedNote && (
             <button
@@ -1364,7 +1370,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
             </span>
           </h2>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex max-w-full items-center gap-2">
           <button
             type="button"
             onClick={() => setCollectionSheetOpen(true)}
@@ -1387,18 +1393,33 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
               <Folder className="h-5 w-5" />
             </button>
           )}
-          <button
-            type="button"
-            ref={newNoteRef}
-            onClick={() => void handleCreate()}
-            disabled={!canCreateNote}
-            aria-describedby={canWrite && !isOnline ? offlineNoticeId : undefined}
-            title={!canWrite ? t('subscriptionRequired') : !isOnline ? t('newNoteOffline') : newNoteTarget ? t('newNoteIn', { name: newNoteTarget.name }) : !isLoading ? t('noWritableNotebook') : undefined}
-            className={`flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2 ${!canCreateNote ? 'cursor-not-allowed opacity-50' : 'hover:bg-emerald-800'}`}
-          >
-            <Plus className="h-4 w-4" />
-            {t('newNote')}
-          </button>
+          {/* The target sits under the button, not in its name: the name stays "New note", and the
+              button's description reads the notebook (and the offline notice) out. The long name is cut
+              visually; the title and the description keep all of it. */}
+          <div className="flex min-w-0 flex-col items-end gap-0.5">
+            <button
+              type="button"
+              ref={newNoteRef}
+              onClick={() => void handleCreate()}
+              disabled={!canCreateNote}
+              aria-describedby={newNoteDescribedBy}
+              title={!canWrite ? t('subscriptionRequired') : !isOnline ? t('newNoteOffline') : !newNoteTarget && !isLoading ? t('noWritableNotebook') : undefined}
+              className={`flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2 ${!canCreateNote ? 'cursor-not-allowed opacity-50' : 'hover:bg-emerald-800'}`}
+            >
+              <Plus className="h-4 w-4" />
+              {t('newNote')}
+            </button>
+            {newNoteTargetText && (
+              <span
+                id={newNoteTargetId}
+                data-testid="new-note-target"
+                title={newNoteTargetText}
+                className="max-w-[min(14rem,60vw)] truncate text-xs text-[rgb(var(--muted))]"
+              >
+                {newNoteTargetText}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 

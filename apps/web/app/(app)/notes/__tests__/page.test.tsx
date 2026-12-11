@@ -221,7 +221,7 @@ describe('NotesPage loading skeleton (#747)', () => {
     // Painted cached notes enable creation in a writable notebook, as the old
     // cache paint did by clearing the store flag.
     expect(screen.getByRole('button', { name: 'New note' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'New note' })).toHaveAttribute('title', 'New note in Personal Notes')
+    expect(screen.getByRole('button', { name: 'New note' })).toHaveAccessibleDescription('in Personal Notes')
   })
 
   it('drops the skeleton when initialization ends after the first render', () => {
@@ -819,30 +819,86 @@ describe('NotesPage', () => {
     expect(screen.getByText('No notes in Empty')).toBeInTheDocument()
   })
 
-  it('creates the note where the reader expects and says so in the New note tooltip', async () => {
+  it('creates the note where the reader expects and says so next to New note', async () => {
     const ZULU: Notebook = { id: 'z', name: 'Zulu', color: '#111', visible: true, accessLevel: 2 }
     const ALPHA: Notebook = { id: 'a', name: 'Alpha', color: '#222', visible: true, accessLevel: 2 }
     loaded([note('n', { title: 'In Zulu', notebookId: 'z' })], [ZULU, ALPHA])
     const view = renderWithIntl(<NotesPage />)
     const newNote = () => screen.getByRole('button', { name: 'New note' })
+    const target = () => screen.getByTestId('new-note-target')
 
     // Nothing starred and nothing open: the first notebook by name, not server order.
-    expect(newNote()).toHaveAttribute('title', 'New note in Alpha')
+    expect(target()).toHaveTextContent('in Alpha')
+    expect(newNote()).toHaveAccessibleDescription('in Alpha')
+    // The words are not also a tooltip on the button.
+    expect(newNote()).not.toHaveAttribute('title')
 
     // The open note's notebook beats the alphabetical fallback.
     fireEvent.click(screen.getByRole('button', { name: /In Zulu/ }))
-    expect(newNote()).toHaveAttribute('title', 'New note in Zulu')
+    expect(target()).toHaveTextContent('in Zulu')
 
     // A starred default beats the open note.
     storeMock.notebookState.activeListId = 'a'
     view.rerender(<NotesPage />)
-    expect(newNote()).toHaveAttribute('title', 'New note in Alpha')
+    expect(target()).toHaveTextContent('in Alpha')
 
     // The notebook the list is filtered to beats everything.
     fireEvent.click(within(screen.getByRole('group', { name: 'Show notes from' })).getByRole('button', { name: 'Zulu' }))
-    expect(newNote()).toHaveAttribute('title', 'New note in Zulu')
+    expect(target()).toHaveTextContent('in Zulu')
+    expect(newNote()).toHaveAccessibleDescription('in Zulu')
     fireEvent.click(newNote())
     await vi.waitFor(() => expect(storeMock.noteState.createNote).toHaveBeenCalledWith({ notebookId: 'z' }))
+  })
+
+  it('names a notebook created just now once it is the starred default', () => {
+    const OLD: Notebook = { id: 'a', name: 'Archive Team', color: '#222', visible: true, accessLevel: 2 }
+    const FRESH: Notebook = { id: 'f', name: 'Ideas', color: '#333', visible: true, accessLevel: 1 }
+    loaded([], [OLD])
+    const view = renderWithIntl(<NotesPage />)
+    expect(screen.getByTestId('new-note-target')).toHaveTextContent('in Archive Team')
+
+    // What the notebook panel leaves behind after a create: the list has it and it is starred.
+    storeMock.notebookState.lists = [OLD, FRESH]
+    storeMock.notebookState.activeListId = 'f'
+    view.rerender(<NotesPage />)
+    expect(screen.getByTestId('new-note-target')).toHaveTextContent('in Ideas')
+  })
+
+  it('keeps the whole notebook name for a screen reader and a tooltip when the visible text is cut short', () => {
+    const LONG = 'Quarterly planning for the regional offices, shared with the finance and legal teams'
+    loaded([], [{ id: 'l', name: LONG, color: '#222', visible: true, accessLevel: 2 }])
+    renderWithIntl(<NotesPage />)
+    const target = screen.getByTestId('new-note-target')
+    expect(target).toHaveClass('truncate')
+    expect(target).toHaveAttribute('title', `in ${LONG}`)
+    expect(screen.getAllByRole('button', { name: 'New note' })[0]).toHaveAccessibleDescription(`in ${LONG}`)
+  })
+
+  it('shows no target while no notebook can take a note, or while a subscription is needed', () => {
+    loaded([], [{ id: 'r', name: 'Read only', color: '#222', visible: true, accessLevel: 0 }])
+    const view = renderWithIntl(<NotesPage />)
+    expect(screen.queryByTestId('new-note-target')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New note' })).toHaveAttribute('title', 'No writable notebook is shown')
+
+    // Its own precondition: a writable notebook with a subscription does show the target.
+    loaded([])
+    view.rerender(<NotesPage />)
+    expect(screen.getByTestId('new-note-target')).toHaveTextContent('in Personal Notes')
+    storeMock.authState.canWrite.mockReturnValue(false)
+    view.rerender(<NotesPage />)
+    expect(screen.queryByTestId('new-note-target')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New note' })).toHaveAttribute('title', 'Subscription required')
+  })
+
+  it('writes the target in Italian', () => {
+    loaded([])
+    render(
+      <NextIntlClientProvider locale="it" messages={itMessages}>
+        <NotesPage />
+      </NextIntlClientProvider>,
+    )
+    expect(screen.getByTestId('new-note-target')).toHaveTextContent('in Personal Notes')
+    expect(screen.getAllByRole('button', { name: 'Nuova nota' })[0]).toHaveAccessibleDescription('in Personal Notes')
   })
 
   it('moves the open note to another notebook after saving its draft, and keeps it open under its new id', async () => {
@@ -1010,7 +1066,8 @@ describe('NotesPage', () => {
       const button = screen.getByRole('button', { name: 'New note' })
       expect(button).toBeDisabled()
       expect(button).toHaveAttribute('title', 'New note is turned off while you are offline. A new note needs a connection.')
-      expect(button).toHaveAccessibleDescription(notice.textContent!)
+      // The target is read first, then the reason the button is off.
+      expect(button).toHaveAccessibleDescription(`in Personal Notes ${notice.textContent!}`)
 
       fireEvent.click(button)
       expect(storeMock.noteState.createNote).not.toHaveBeenCalled()
@@ -1078,8 +1135,8 @@ describe('NotesPage', () => {
       expect(screen.queryByText(/You are offline/)).not.toBeInTheDocument()
       const button = screen.getAllByRole('button', { name: 'New note' })[0]!
       expect(button).toBeEnabled()
-      expect(button).toHaveAttribute('title', 'New note in Personal Notes')
-      expect(button).not.toHaveAttribute('aria-describedby')
+      expect(button).not.toHaveAttribute('title')
+      expect(button).toHaveAccessibleDescription('in Personal Notes')
       fireEvent.click(button)
       await vi.waitFor(() => expect(storeMock.noteState.createNote).toHaveBeenCalledTimes(1))
     })

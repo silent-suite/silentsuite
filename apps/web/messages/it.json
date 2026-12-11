@@ -205,7 +205,7 @@
     "allNotebooks": "Tutti",
     "notebookFilterLabel": "Mostra le note da",
     "notebookLabel": "Blocco appunti",
-    "newNoteIn": "Nuova nota in {name}",
+    "newNoteTarget": "in {name}",
     "newNoteOffline": "Il pulsante Nuova nota è disattivato mentre sei offline. Una nuova nota richiede una connessione.",
     "moveOffline": "Lo spostamento delle note è disattivato mentre sei offline. Uno spostamento richiede una connessione.",
     "emptyOfflineDescription": "Le nuove note richiedono una connessione, quindi il pulsante Nuova nota è disattivato mentre sei offline.",
