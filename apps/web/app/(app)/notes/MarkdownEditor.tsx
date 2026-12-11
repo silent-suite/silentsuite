@@ -43,7 +43,16 @@ interface MarkdownEditorProps {
   className?: string
   /** Id of the element that describes the editor, such as how to leave it with the keyboard. */
   ariaDescribedBy?: string
+  /** A paste brought no text, or a dropped image or file did not go in; the note and the selection stayed as they were. */
+  onRefusedInput?: (refused: RefusedInput) => void
 }
+
+/**
+ * What a refused paste or drop held: an image or another file that is not
+ * text ('file'), or, for a paste, no file and no plain text, such as HTML
+ * alone ('noText').
+ */
+export type RefusedInput = 'file' | 'noText'
 
 /** Marks document replacements that come from props, so they are not reported as edits. */
 const externalChange = Annotation.define<boolean>()
@@ -579,6 +588,113 @@ const capsLockShift = Prec.high(
   }),
 )
 
+/** Whether a paste or a drop carries what CodeMirror inserts as text: plain text, or else a list of links. */
+function carriesText(data: DataTransfer): boolean {
+  return data.getData('text/plain') !== '' || data.getData('text/uri-list') !== ''
+}
+
+function isImage(type: string): boolean {
+  return type.startsWith('image/')
+}
+
+/**
+ * An image dragged from a web page as Chromium carries it: its address and
+ * HTML, with no plain text and no file. CodeMirror drops only plain text and
+ * Chromium's own drop added nothing, so the drop did nothing and said nothing.
+ */
+function draggedPageImage(data: DataTransfer): boolean {
+  return data.getData('text/plain') === '' && data.getData('text/uri-list') !== '' && /<img[\s/>]/i.test(data.getData('text/html'))
+}
+
+/** What a paste without text held, for the notice. */
+function refusedKind(data: DataTransfer): RefusedInput {
+  const types = Array.from(data.types)
+  return data.files.length > 0 || types.includes('Files') || types.some(isImage) ? 'file' : 'noText'
+}
+
+/** CodeMirror's test for a dropped file that is not text: two control characters in a row in its text. */
+const notText = /[\x00-\x08\x0e-\x1f]{2}/
+
+/** A dropped file's text, read as CodeMirror reads it; null when it is not text or cannot be read. */
+function readDroppedText(file: File): Promise<string | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader()
+    reader.onerror = () => resolve(null)
+    reader.onload = () => {
+      const text = reader.result
+      resolve(typeof text === 'string' && !notText.test(text) ? text : null)
+    }
+    reader.readAsText(file)
+  })
+}
+
+/** Inserts dropped text at the drop point and selects it, as CodeMirror does for a file drop. */
+function insertDropped(view: EditorView, at: { x: number; y: number }, dropped: string) {
+  let text = dropped
+  for (const filter of view.state.facet(EditorView.clipboardInputFilter)) text = filter(text, view.state)
+  if (!text) return
+  const pos = view.posAtCoords(at, false)
+  const changes = view.state.changes({ from: pos, insert: text })
+  view.focus()
+  view.dispatch({
+    changes,
+    selection: { anchor: changes.mapPos(pos, -1), head: changes.mapPos(pos, 1) },
+    userEvent: 'input.drop',
+  })
+}
+
+/**
+ * Keeps a paste that brings no text from changing the note, and reports a
+ * dropped image or file that does not go in.
+ * CodeMirror pastes the clipboard's plain text, or else its list of links,
+ * over the selection, so an image, or content copied only as HTML, replaced
+ * the selected text with nothing, and autosave kept that. Such a paste now
+ * leaves the note and the selection as they are and is reported. Pastes
+ * that carry text go on to CodeMirror.
+ * A drop never replaced the selection. Dropped files are taken first, as
+ * CodeMirror takes them: they go in at the drop point only when every one
+ * is text. With an image or another file that is not text among them,
+ * nothing goes in and the drop is reported; CodeMirror skipped those files
+ * without a word, and put an SVG's markup in. An image dragged from a web
+ * page with no plain text is reported too. Every other drop goes on to
+ * CodeMirror and the browser as before (Firefox adds the text of a drop
+ * that brings only HTML).
+ */
+function refuseInputWithoutText(report: (refused: RefusedInput) => void): Extension {
+  return Prec.high(
+    EditorView.domEventHandlers({
+      paste(event, view) {
+        const data = event.clipboardData
+        if (!data || view.state.readOnly || carriesText(data)) return false
+        report(refusedKind(data))
+        return true
+      },
+      drop(event, view) {
+        const data = event.dataTransfer
+        if (!data || view.state.readOnly) return false
+        const files = Array.from(data.files)
+        if (files.length === 0) {
+          if (!draggedPageImage(data)) return false
+          report('file')
+          return true
+        }
+        if (files.some((file) => isImage(file.type))) {
+          report('file')
+          return true
+        }
+        const at = { x: event.clientX, y: event.clientY }
+        void Promise.all(files.map(readDroppedText)).then((texts) => {
+          // The note closed, or stopped taking edits, while the files were read.
+          if (!view.dom.isConnected || view.state.readOnly) return
+          if (texts.some((text) => text === null)) report('file')
+          else insertDropped(view, at, texts.join(view.state.lineBreak))
+        })
+        return true
+      },
+    }),
+  )
+}
+
 /**
  * Plain-text Markdown editor built on CodeMirror 6: syntax highlighting, list
  * and quote continuation on Enter, Tab/Shift-Tab indentation, undo history
@@ -590,6 +706,8 @@ const capsLockShift = Prec.high(
  * mode: Escape then Tab, or Ctrl-m to toggle it.
  * Text is set in the app font and wraps to the editor width; code spans stay monospace.
  * The document is never transformed; what the user types is what gets encrypted.
+ * A paste that brings no text, such as an image, changes nothing, and a dropped
+ * image or file that is not text adds nothing; both are passed to onRefusedInput.
  */
 export function MarkdownEditor({
   value,
@@ -599,10 +717,12 @@ export function MarkdownEditor({
   placeholder = '',
   className,
   ariaDescribedBy,
+  onRefusedInput,
 }: MarkdownEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const onChangeRef = useRef(onChange)
+  const onRefusedInputRef = useRef(onRefusedInput)
   const initialRef = useRef({ value, ariaLabel, readOnly, placeholder })
   // Compartments let individual extensions be swapped later without rebuilding the editor.
   const [compartments] = useState(() => ({
@@ -616,6 +736,10 @@ export function MarkdownEditor({
   useEffect(() => {
     onChangeRef.current = onChange
   }, [onChange])
+
+  useEffect(() => {
+    onRefusedInputRef.current = onRefusedInput
+  }, [onRefusedInput])
 
   useEffect(() => {
     const host = hostRef.current
@@ -634,6 +758,7 @@ export function MarkdownEditor({
           search({ top: true }),
           highlightSelectionMatches(),
           capsLockShift,
+          refuseInputWithoutText((refused) => onRefusedInputRef.current?.(refused)),
           keymap.of([...notesKeymap, ...baseKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
           EditorView.lineWrapping,
           syntaxHighlighting(markdownHighlight),

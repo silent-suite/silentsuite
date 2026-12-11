@@ -103,13 +103,14 @@ vi.mock('react-markdown', () => ({
 }))
 
 vi.mock('../MarkdownEditor', () => ({
-  MarkdownEditor: ({ value, onChange, ariaLabel, readOnly, placeholder, className }: {
+  MarkdownEditor: ({ value, onChange, ariaLabel, readOnly, placeholder, className, onRefusedInput }: {
     value: string
     onChange: (value: string) => void
     ariaLabel: string
     readOnly?: boolean
     placeholder?: string
     className?: string
+    onRefusedInput?: (refused: 'file' | 'noText') => void
   }) => (
     <textarea
       aria-label={ariaLabel}
@@ -118,6 +119,12 @@ vi.mock('../MarkdownEditor', () => ({
       className={className}
       value={value}
       onChange={(event) => onChange(event.target.value)}
+      // Stands in for the editor's own guard (MarkdownEditor.test.tsx): a paste with no plain text is refused.
+      onPaste={(event) => {
+        if (event.clipboardData.getData('text/plain')) return
+        event.preventDefault()
+        onRefusedInput?.(event.clipboardData.files.length > 0 ? 'file' : 'noText')
+      }}
     />
   ),
 }))
@@ -616,6 +623,34 @@ describe('NotesPage', () => {
     })
     expect(storeMock.noteState.updateNote).toHaveBeenCalledTimes(1)
     expect(storeMock.noteState.updateNote).toHaveBeenCalledWith('note-1', { title: 'Renamed', content: 'local draft' }, typedOn('Original', 'server body'))
+  })
+
+  it('says under the editor that a paste with no text changed nothing, again on a repeat, until the next edit', async () => {
+    // The stand-in editor refuses the paste itself; MarkdownEditor's own tests show the note and the selection stay.
+    vi.useFakeTimers()
+    loaded([note('note-1', { title: 'Plan', content: 'Weekend plan' })])
+    renderWithIntl(<NotesPage />)
+    fireEvent.click(screen.getByRole('button', { name: /Plan/ }))
+    const body = await noteBody()
+    const notice = screen.getByTestId('note-input-notice')
+    // Rendered empty before any refusal, so a screen reader announces the text when it appears.
+    expect(notice).toHaveAttribute('aria-live', 'polite')
+    expect(notice).toBeEmptyDOMElement()
+
+    const image = { getData: () => '', files: [new File(['x'], 'photo.png', { type: 'image/png' })] }
+    fireEvent.paste(body, { clipboardData: image })
+    expect(notice).toHaveTextContent('Images and other files cannot be added to notes yet. Your note was not changed.')
+    const first = notice.firstElementChild
+    fireEvent.paste(body, { clipboardData: image })
+    // A new line, so the same words are read out again.
+    expect(notice.firstElementChild).not.toBe(first)
+    expect(notice).toHaveTextContent('Images and other files cannot be added to notes yet. Your note was not changed.')
+
+    fireEvent.paste(body, { clipboardData: { getData: () => '', files: [] } })
+    expect(notice).toHaveTextContent('There was no plain text to add. Your note was not changed.')
+
+    fireEvent.change(body, { target: { value: 'Weekend plan, Saturday' } })
+    expect(notice).toBeEmptyDOMElement()
   })
 
   it('adopts a server refresh once the draft is saved', async () => {

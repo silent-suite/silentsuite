@@ -61,6 +61,14 @@ Because Tab indents, moving keyboard focus out of the editor takes an extra step
 
 The editor stores your text as you typed it and does not reformat it. The one exception is pasting an address that starts with `http://`, `https://`, `www.`, `mailto:` or `xmpp:` while plain text is selected: the selection becomes a Markdown link to that address, and a `www.` address gets `https://` in front.
 
+Images and other files cannot be added to a note yet. In these cases the note does not change, any text you had selected stays, and a notice under the editor says so:
+
+- You paste an image or a file, or content copied only as HTML.
+- You drop an image, or a file that is not text.
+- You drop text files together with an image or a file that is not text.
+
+Text files dropped on their own go in where you drop them. When you paste an image or a file that comes with text, such as its name or web address, the text goes in, as with any paste of text. Dragging an image from a web page works the same way in browsers that send its address as text, such as Firefox.
+
 Browser spellcheck is turned off in the title and the body, and autocorrect and writing suggestions are turned off in the body, because those features can send your text to third-party services. For the same reason, the note list, the body, and the preview ask the browser not to translate them. Notebook names in the sidebar, the notebook chips and the notebook menu are not marked this way.
 
 Notes in a read-only notebook open read-only and have no **Delete** button. On the hosted service, notes also open read-only, and **New note** is turned off, while your account has no active subscription.
