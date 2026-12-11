@@ -8,7 +8,6 @@ from xml.etree import ElementTree as ET
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from . import dav, rate_limit
 from .dav_ical import MAX_ICAL_BYTES, booking_interval, serve_full_calendar, validate_calendar
@@ -134,6 +133,9 @@ class Store:
 
 @pytest.fixture
 def wire(monkeypatch, settings):
+    # The pinned TLS fixture runs without TestClient dependencies.
+    from fastapi.testclient import TestClient
+
     store = Store()
     settings.ETEBASE_OUTBOUND_CALDAV_ORIGIN = ORIGIN
     monkeypatch.setattr(dav, "dav_store", store)
