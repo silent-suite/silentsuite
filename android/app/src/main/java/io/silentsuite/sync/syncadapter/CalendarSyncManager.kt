@@ -109,6 +109,22 @@ constructor(context: Context, account: Account, settings: AccountSettings, extra
         return true
     }
 
+    /**
+     * Keeps the owner's scheduling shares that cover this calendar current after this upload
+     * ([SchedulingBusyAdd]). Hooked here, right after the upload, because the calendar's revision
+     * is then still the one the upload produced unless another device wrote meanwhile, which the
+     * checks there detect. Never fails or delays the sync beyond the requests' short timeouts.
+     */
+    override fun afterUpload(uploaded: List<Pair<Item, UploadedChange>>) {
+        val origin = SchedulingControlHttp.origin(remote) ?: return
+        val token = sessionToken.tokenFor(origin) ?: return
+        val calendar = cachedCollection.col.uid
+        SchedulingBusyAdd.afterUpload(calendar, uploaded.map { it.second },
+            SchedulingControlHttp(httpClient.okHttpClient, origin, token),
+            currentToken = { colMgr.fetch(calendar).stoken },
+            overwritten = { itemMgr.fetchUpdates(uploaded.map { it.first }.toTypedArray(), null).data.isNotEmpty() })
+    }
+
     /** The active Birthdays calendar's local edits and deletions are restored, never uploaded. */
     override fun discardsLocalChanges(): Boolean = birthdaysActive || super.discardsLocalChanges()
 

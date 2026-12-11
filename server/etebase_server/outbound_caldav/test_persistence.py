@@ -24,7 +24,7 @@ from etebase_server.outbound_caldav import config, control, dav_store, service
 from etebase_server.outbound_caldav.boundary import ShareBoundary
 from etebase_server.outbound_caldav.models import Grant, Intent, Resource
 from etebase_server.outbound_caldav.owner import router
-from etebase_server.outbound_caldav.schema import NativeItem, utc_string
+from etebase_server.outbound_caldav.schema import NativeItem, utc_instant, utc_string
 
 pytestmark = pytest.mark.django_db(transaction=True)
 BASE = "/api/v1/outbound-caldav"
@@ -932,7 +932,7 @@ def test_busy_add_is_monotonic_and_needs_every_change_claimed(sharing, owner):
     written = native_write(other)["uid"]
     current = state(sharing, grant["id"], headers)["grant"]
     assert current["phase"] == "stale"
-    assert add(current, [(other, written)], [slot(now, 400)]).status_code == 400
+    assert add(current, [(other, written)], [(first[1], first[0])]).status_code == 400
     assert add(current, [(_add_collection(user), written)], [first]).status_code == 400
     added = add(current, [(other, written)], [first])
     assert added.status_code == 200, added.json()
@@ -960,6 +960,34 @@ def test_busy_add_is_monotonic_and_needs_every_change_claimed(sharing, owner):
     assert sharing.post(
         f"{BASE}/grants/{full['id']}/busy-add", json=guard(full) | {"changed": [], "intervals": []}, headers=headers
     ).status_code == 400
+
+
+def test_busy_add_clips_intervals_to_coverage(sharing, owner):
+    _, source, headers = owner
+    now = timezone.now().replace(microsecond=0)
+    grant = publish(sharing, add_scheduler(sharing, owner), headers, busy=[], **year_window(now))
+    start, end = utc_instant(grant["coverageStart"]), utc_instant(grant["coverageEnd"])
+    url = f"{BASE}/grants/{grant['id']}/busy-add"
+
+    def add(spans):
+        # Write first: the request echoes the calendar's token after the write it claims.
+        changed = [{"sourceUid": source.uid, "nativeUid": native_write(source)["uid"]}]
+        current = state(sharing, grant["id"], headers)["grant"]
+        intervals = [{"start": lo, "end": hi} for lo, hi in map(as_wire, spans)]
+        body = guard(current) | {"changed": changed, "intervals": intervals}
+        response = sharing.post(url, json=body, headers=headers)
+        assert response.status_code == 200, response.json()
+        assert response.json()["grant"]["phase"] == "fresh"
+
+    # Wholly outside coverage: accepted, nothing added (that time is served as busy anyway).
+    add([slot(now, 400), (start - timedelta(days=3), start - timedelta(days=2))])
+    assert served(grant["id"]) == []
+    # Partly outside: only the part inside coverage is stored.
+    add([(start - timedelta(days=2), now + timedelta(hours=1)), (end - timedelta(hours=1), end + timedelta(days=1))])
+    assert served(grant["id"]) == [
+        as_wire((start, now + timedelta(hours=1))),
+        as_wire((end - timedelta(hours=1), end)),
+    ]
 
 
 def test_uncopied_booking_caps(sharing, owner, monkeypatch):

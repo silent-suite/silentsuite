@@ -26,7 +26,7 @@ import vobject
 from etebase import Account, Client, CollectionAccessLevel, FetchOptions
 from etebase import etebase_python as _etebase_sdk
 
-from .. import birthdays, config, etebase_transport
+from .. import birthdays, config, etebase_transport, scheduler_busy
 from ..privacy_logging import BoundedDiagnosticError, bounded_exception_class
 from ..sync_reports import SERVICE_FOR_TYPE
 from . import db, models
@@ -2412,6 +2412,9 @@ class Etebase:
             item_mgr.transaction([local for _original, local in upload], None, None)
             logger.info("PUSH collection: batch upload succeeded")
             self._acknowledge_push(cache_col, item_mgr, upload)
+            if col.collection_type == scheduler_busy.CALENDAR_TYPE:
+                # Never raises: a share it cannot update stays all-busy.
+                scheduler_busy.report_upload(self.etebase, item_mgr, col.uid, [local for _original, local in upload])
         if conflicts or acknowledged:
             logger.info(
                 "PUSH collection: %d conflicts (%d kept as copies), "

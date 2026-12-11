@@ -11,7 +11,7 @@ import { logger } from '@/app/lib/logger'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 
 const COLLECTION_TYPE_PREFERENCES = 'silentsuite.preferences'
 const PREFERENCES_COLLECTION_NAME = 'Preferences'
@@ -46,12 +46,17 @@ interface PreferencesSyncState {
   lastSyncedAt: Date | null
 }
 
+interface PushOptions {
+  /** For a caller that shows its own failure message instead of the generic save toasts. */
+  suppressErrorToast?: boolean
+}
+
 interface PreferencesSyncActions {
   initialize: (force?: boolean) => Promise<void>
   beginRemoteRead: (accountEpoch?: number, operationGeneration?: number) => number | null
   loadFromRemote: (items?: { uid: string; content: string }[], accountEpoch?: number, generation?: number, readGeneration?: number) => Promise<void>
   recordRemoteReadFailure: (accountEpoch?: number, generation?: number, readGeneration?: number) => void
-  pushNow: () => Promise<boolean>
+  pushNow: (options?: PushOptions) => Promise<boolean>
   setRemoteItemUid: (uid: string) => void
   destroy: () => void
 }
@@ -148,6 +153,90 @@ async function readRemotePreferenceItems(accountEpoch: number, generation: numbe
     throw new Error('Remote preferences could not be read')
   }
   return items
+}
+
+// One read-merge-write attempt for the account captured as `epoch`. Throws
+// StalePreferenceReadError when a newer preferences read started meanwhile.
+async function pushPreferencesOnce(epoch: number, toastOptions: PushOptions | undefined): Promise<boolean> {
+  const get = usePreferencesSyncStore.getState
+  const set = usePreferencesSyncStore.setState
+  if (get().isApplyingRemote) return false
+  const desktopAuth = isDesktopBundle ? (await import('@/app/stores/use-auth-store')).useAuthStore : null
+  if (desktopAuth && !desktopAuth.getState().canWrite()) return false
+
+  const etebase = useEtebaseStore.getState()
+  if (!etebase.account) return false
+  if (get().status === 'unavailable') return false
+  if (get().status === 'failed') await get().initialize(true)
+  const generation = get().operationGeneration
+  if (get().status !== 'ready' || get().integrity !== 'valid' || get().operationEpoch !== epoch) return false
+
+  const remoteReadGeneration = get().beginRemoteRead(epoch, generation)
+  if (remoteReadGeneration === null) return false
+
+  let rawRemoteItems: { uid: string; content: string }[]
+  try {
+    rawRemoteItems = await readRemotePreferenceItems(epoch, generation)
+    assertCurrentRead(epoch, generation, remoteReadGeneration)
+  } catch (err) {
+    if (err instanceof StalePreferenceReadError) throw err
+    if (!(err instanceof AccountBoundaryChangedError)) {
+      get().recordRemoteReadFailure(epoch, generation, remoteReadGeneration)
+    }
+    return false
+  }
+  const remoteItems = parseRemoteItems(rawRemoteItems)
+  if (rawRemoteItems.length > 0 && remoteItems.length === 0) {
+    get().recordRemoteReadFailure(epoch, generation, remoteReadGeneration)
+    return false
+  }
+  const mergedRemote = mergeRemoteItems(remoteItems)
+  const merged = mergedRemote
+    ? mergeSyncedPreferences([mergedRemote, usePreferencesStore.getState().toSyncedPreferences()])
+    : usePreferencesStore.getState().toSyncedPreferences()
+  const content = serializePreferences(merged)
+  const canonical = chooseCanonical(remoteItems)
+
+  if (canonical) {
+    const canonicalContent = serializePreferences(canonical.preferences)
+    if (content === canonicalContent) {
+      assertCurrentRead(epoch, generation, remoteReadGeneration)
+      usePreferencesStore.getState().applySyncedPreferences(merged)
+      set({ remoteItemUid: canonical.uid, lastSyncedAt: new Date() })
+      return true
+    }
+    const beforeUpdateItem = useEtebaseStore.getState().itemCache.get(canonical.uid)
+    if (desktopAuth && !desktopAuth.getState().canWrite()) return false
+    await etebase.updateItem('preferences', canonical.uid, content, toastOptions)
+    assertCurrentRead(epoch, generation, remoteReadGeneration)
+    const afterUpdateItem = useEtebaseStore.getState().itemCache.get(canonical.uid)
+    if (!afterUpdateItem || afterUpdateItem === beforeUpdateItem) {
+      return false
+    }
+    set({ remoteItemUid: canonical.uid, lastSyncedAt: new Date() })
+    return true
+  }
+
+  if (desktopAuth && !desktopAuth.getState().canWrite()) return false
+  let collectionUid = useEtebaseStore.getState().collections.preferences[0]?.uid ?? null
+  if (!collectionUid) {
+    try {
+      collectionUid = await useEtebaseStore.getState().createCollection('preferences', PREFERENCES_COLLECTION_NAME, undefined, toastOptions)
+      assertCurrentRead(epoch, generation, remoteReadGeneration)
+    } catch (err) {
+      if (err instanceof StalePreferenceReadError) throw err
+      return false
+    }
+  }
+  if (!collectionUid || (desktopAuth && !desktopAuth.getState().canWrite())) return false
+
+  const itemUid = await etebase.createItem('preferences', content, PREFERENCES_TEMP_ID, collectionUid, undefined, undefined, toastOptions)
+  assertCurrentRead(epoch, generation, remoteReadGeneration)
+  if (itemUid) {
+    set({ remoteItemUid: itemUid, lastSyncedAt: new Date() })
+    return true
+  }
+  return false
 }
 
 export const usePreferencesSyncStore = create<PreferencesSyncState & PreferencesSyncActions>((set, get) => ({
@@ -263,83 +352,23 @@ export const usePreferencesSyncStore = create<PreferencesSyncState & Preferences
     set({ status: 'failed', integrity: 'failed' })
   },
 
-  pushNow: async () => {
+  pushNow: async (options) => {
     const epoch = getAccountEpoch()
-    if (get().isApplyingRemote) return false
-    const desktopAuth = isDesktopBundle ? (await import('@/app/stores/use-auth-store')).useAuthStore : null
-    if (desktopAuth && !desktopAuth.getState().canWrite()) return false
-
-    const etebase = useEtebaseStore.getState()
-    if (!etebase.account) return false
-    if (get().status === 'unavailable') return false
-    if (get().status === 'failed') await get().initialize(true)
-    const generation = get().operationGeneration
-    if (get().status !== 'ready' || get().integrity !== 'valid' || get().operationEpoch !== epoch) return false
-
-    const remoteReadGeneration = get().beginRemoteRead(epoch, generation)
-    if (remoteReadGeneration === null) return false
-
-    let rawRemoteItems: { uid: string; content: string }[]
     try {
-      rawRemoteItems = await readRemotePreferenceItems(epoch, generation)
-      assertCurrentRead(epoch, generation, remoteReadGeneration)
+      return await pushPreferencesOnce(epoch, options)
     } catch (err) {
-      if (!(err instanceof AccountBoundaryChangedError || err instanceof StalePreferenceReadError)) {
-        get().recordRemoteReadFailure(epoch, generation, remoteReadGeneration)
-      }
-      return false
+      if (!(err instanceof StalePreferenceReadError)) throw err
     }
-    const remoteItems = parseRemoteItems(rawRemoteItems)
-    if (rawRemoteItems.length > 0 && remoteItems.length === 0) {
-      get().recordRemoteReadFailure(epoch, generation, remoteReadGeneration)
-      return false
+    // A periodic read started while this push was reading or writing. Retry once
+    // for the same account: the new read supersedes it, and a write that already
+    // landed is found again, so nothing is written twice.
+    if (!isCurrentAccountEpoch(epoch)) return false
+    try {
+      return await pushPreferencesOnce(epoch, options)
+    } catch (err) {
+      if (err instanceof StalePreferenceReadError) return false
+      throw err
     }
-    const mergedRemote = mergeRemoteItems(remoteItems)
-    const merged = mergedRemote
-      ? mergeSyncedPreferences([mergedRemote, usePreferencesStore.getState().toSyncedPreferences()])
-      : usePreferencesStore.getState().toSyncedPreferences()
-    const content = serializePreferences(merged)
-    const canonical = chooseCanonical(remoteItems)
-
-    if (canonical) {
-      const canonicalContent = serializePreferences(canonical.preferences)
-      if (content === canonicalContent) {
-        assertCurrentRead(epoch, generation, remoteReadGeneration)
-        usePreferencesStore.getState().applySyncedPreferences(merged)
-        set({ remoteItemUid: canonical.uid, lastSyncedAt: new Date() })
-        return true
-      }
-      const beforeUpdateItem = useEtebaseStore.getState().itemCache.get(canonical.uid)
-      if (desktopAuth && !desktopAuth.getState().canWrite()) return false
-      await etebase.updateItem('preferences', canonical.uid, content)
-      assertCurrentRead(epoch, generation, remoteReadGeneration)
-      const afterUpdateItem = useEtebaseStore.getState().itemCache.get(canonical.uid)
-      if (!afterUpdateItem || afterUpdateItem === beforeUpdateItem) {
-        return false
-      }
-      set({ remoteItemUid: canonical.uid, lastSyncedAt: new Date() })
-      return true
-    }
-
-    if (desktopAuth && !desktopAuth.getState().canWrite()) return false
-    let collectionUid = useEtebaseStore.getState().collections.preferences[0]?.uid ?? null
-    if (!collectionUid) {
-      try {
-        collectionUid = await useEtebaseStore.getState().createCollection('preferences', PREFERENCES_COLLECTION_NAME)
-        assertCurrentRead(epoch, generation, remoteReadGeneration)
-      } catch {
-        return false
-      }
-    }
-    if (!collectionUid || (desktopAuth && !desktopAuth.getState().canWrite())) return false
-
-    const itemUid = await etebase.createItem('preferences', content, PREFERENCES_TEMP_ID, collectionUid)
-    assertCurrentRead(epoch, generation, remoteReadGeneration)
-    if (itemUid) {
-      set({ remoteItemUid: itemUid, lastSyncedAt: new Date() })
-      return true
-    }
-    return false
   },
 
   setRemoteItemUid: (uid) => set({ remoteItemUid: uid }),

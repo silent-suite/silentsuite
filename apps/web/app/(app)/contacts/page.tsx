@@ -1635,7 +1635,7 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
           <button
             type="button"
             onClick={() => setMapOpen(!showMap)}
-            className="flex min-h-11 items-center gap-1.5 rounded-lg border border-[rgb(var(--border))] px-3 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            className="flex min-h-11 items-center gap-1.5 rounded-lg border border-[rgb(var(--border))] px-3 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))]"
           >
             {showMap ? <List className="h-4 w-4" aria-hidden="true" /> : <MapIcon className="h-4 w-4" aria-hidden="true" />}
             {contactsText(showMap ? 'list' : 'map')}
