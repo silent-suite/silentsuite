@@ -54,9 +54,10 @@ class _Skip(Exception):
 
 
 class _Refused(Exception):
-    def __init__(self, status):
+    def __init__(self, status, code=None):
         super().__init__("request refused")
         self.status = status
+        self.code = code
 
 
 # --- The SDK session's API endpoint and token --------------------------------
@@ -136,7 +137,7 @@ def _request(endpoint, method, path, body=None):
     headers = {"Authorization": f"Token {token}", "Accept": "application/json"}
     payload = None
     if body is not None:
-        payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        payload = body if isinstance(body, bytes) else json.dumps(body, separators=(",", ":")).encode("utf-8")
         headers["Content-Type"] = "application/json"
     try:
         conn.request(method, url.path.rstrip("/") + API + path, body=payload, headers=headers)
@@ -146,7 +147,15 @@ def _request(endpoint, method, path, body=None):
     finally:
         conn.close()
     if status != 200:
-        raise _Refused(status)
+        code = None
+        if path.endswith("?kinds=1") and len(data) <= 128:
+            try:
+                body = json.loads(data)
+                if isinstance(body, dict) and body.get("code") in ("capacity", "invalid_request"):
+                    code = body["code"]
+            except ValueError:
+                pass
+        raise _Refused(status, code)
     if len(data) > _MAX_RESPONSE:
         raise _Skip()
     return json.loads(data.decode("utf-8"))

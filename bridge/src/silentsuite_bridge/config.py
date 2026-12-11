@@ -338,6 +338,7 @@ DAV_CHANGE_RETENTION = 10_000
 
 # Display a lock in DAV clients; only an explicit JSON false disables it.
 E2EE_LOCK_PREFIX = True
+OUTBOUND_SHARING_SETTING = "outboundSharingEnabled"
 
 # --- Settings file ---
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
@@ -1074,6 +1075,13 @@ def get_settings():
             return json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
         return {}
+
+
+def outbound_sharing_enabled():
+    try:
+        return read_settings_strict().get(OUTBOUND_SHARING_SETTING) is True
+    except (SettingsFileError, OSError):
+        return False
 
 
 def get_platform() -> str:

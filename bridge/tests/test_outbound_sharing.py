@@ -1,0 +1,303 @@
+"""Contract coverage for the Bridge's full-detail publisher."""
+
+import json
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import msgpack
+import pytest
+from etebase import CollectionAccessLevel
+
+from silentsuite_bridge import config, outbound_sharing, scheduler_busy
+from tests.test_scheduler_busy import TOKEN, stored_session
+
+CORPUS = Path(__file__).resolve().parents[2] / "packages" / "core" / "fixtures" / "item-format"
+FLOATING = (
+    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:floating\r\n"
+    "DTSTART:20260313T090000\r\nDURATION:PT30M\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+)
+
+
+def _native_item(uid, raw, meta=None):
+    return SimpleNamespace(
+        uid=uid, etag=uid + "-revision", content=raw, meta=meta or {},
+        deleted=False, missing_content=False, verify=lambda: True,
+    )
+
+
+@pytest.fixture
+def owner(monkeypatch):
+    monkeypatch.setattr(scheduler_busy, "session_endpoint", lambda _: ("https://sync.example.invalid/", TOKEN))
+    monkeypatch.setattr(outbound_sharing, "_require_idle", lambda *_: None)
+    sources, managers = [], {}
+    for kind, resource in (
+        ("events", FLOATING.encode()),
+        ("tasks", (CORPUS / "ics/todo-categories.ics").read_bytes()),
+        ("contacts", (CORPUS / "vcf/contact-categories-escaping.vcf").read_bytes()),
+        ("notes", b"Body\r\n"),
+    ):
+        source_uid = kind + "-source"
+        root = _native_item(source_uid, b"")
+        member = _native_item(kind + "-item", resource, {"name": "Renamed", "mtime": 0})
+        typed_note = _native_item("structured-note", b"internal bytes", {"type": "structured"})
+        members = [root, member, typed_note] if kind == "notes" else [root, member]
+        collection = SimpleNamespace(
+            uid=source_uid, etag=root.etag, stoken=kind + "-token", item=root,
+            deleted=False, access_level=CollectionAccessLevel.Admin, verify=lambda: True,
+            collection_type=outbound_sharing.COLLECTION_TYPES[kind],
+        )
+        items = Mock()
+        items.list.return_value = SimpleNamespace(done=True, stoken="paging-cursor", data=members)
+        items.fetch.return_value = member
+        managers[source_uid] = collection, items
+        sources.append({"uid": source_uid, "kind": kind, "token": collection.stoken})
+    grant = {
+        "id": "sample-grant", "mode": "full", "sourceUid": "events-source", "sourceToken": "composite-token",
+        "generation": 4, "sources": sources, "phase": "unpublished", "accessLevel": "read_write",
+    }
+    state = {"grant": grant, "work": [], "full": [{
+        "sourceUid": "notes-source", "sourceKind": "notes", "nativeUid": "notes-item",
+        "nativeEtag": "prior-revision", "href": "initial-title-123abc.md",
+    }]}
+    collection_manager = SimpleNamespace(
+        fetch=lambda uid: managers[uid][0], get_item_manager=lambda collection: managers[collection.uid][1],
+    )
+    session = SimpleNamespace(
+        etebase=SimpleNamespace(get_collection_manager=lambda: collection_manager),
+        _assert_session_current=Mock(),
+    )
+    calls = []
+
+    def request(endpoint, method, path, body):
+        assert endpoint == ("https://sync.example.invalid/", TOKEN)
+        assert path.endswith("?kinds=1")
+        path = path.removesuffix("?kinds=1")
+        calls.append((method, path, json.loads(body) if isinstance(body, bytes) else body))
+        if path == "/capability":
+            return {"enabled": True, "kinds": list(outbound_sharing.COLLECTION_TYPES)}
+        if path == "/grants":
+            return {"grants": [grant, {"mode": "scheduler", "id": "scheduler-grant"}]}
+        if path == "/grants/sample-grant/state":
+            return state
+        if path.endswith("/commit"):
+            return {"committed": True}
+        return {}
+
+    return SimpleNamespace(session=session, request=request, state=state, calls=calls, managers=managers)
+
+
+def test_publisher_sends_atomic_snapshot_and_reuses_note_href(owner):
+    publisher = outbound_sharing.Publisher()
+    publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert publisher.status[0] == 1
+    assert publisher.status[1] is not None
+
+    method, path, payload = owner.calls[-1]
+    assert (method, path) == ("POST", "/grants/sample-grant/publish")
+    assert payload["sourceToken"] == "composite-token"
+    assert payload["generation"] == 4
+    assert [row["sourceUid"] for row in payload["full"]] == [
+        "events-source", "tasks-source", "contacts-source", "notes-source",
+    ]
+    assert payload["full"][0]["content"] == FLOATING
+    assert payload["full"][-1] == {
+        "sourceUid": "notes-source", "nativeUid": "notes-item", "nativeEtag": "notes-item-revision",
+        "href": "initial-title-123abc.md",
+        "content": '---\ntitle: "Renamed"\nmodified: 1970-01-01T00:00:00.000Z\n---\nBody\r\n',
+    }
+    assert payload["skipped"] == [
+        {"sourceUid": "notes-source", "nativeUid": "structured-note", "nativeEtag": "structured-note-revision"},
+    ]
+    assert "internal bytes" not in repr(owner.calls)
+    assert not any("scheduler-grant" in call[1] for call in owner.calls)
+
+
+def test_invalid_item_reports_only_fixed_reason(owner):
+    owner.managers["events-source"][1].fetch.return_value.content = b"private malformed event"
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert owner.calls[-1] == (
+        "POST", "/grants/sample-grant/unavailable",
+        {"generation": 4, "sourceToken": "composite-token", "reason": "invalid_item"},
+    )
+    assert "private malformed event" not in repr(owner.calls)
+
+
+def test_json_capacity_is_checked_before_posting_snapshot(owner, monkeypatch):
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    snapshot = owner.calls[-1][2]
+    raw_bytes = sum(len(row["content"].encode()) for row in snapshot["full"])
+    owner.calls.clear()
+    monkeypatch.setattr(outbound_sharing, "MAX_BYTES", raw_bytes)
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert [path for method, path, _ in owner.calls if method == "POST"] == ["/grants/sample-grant/unavailable"]
+    assert owner.calls[-1][2]["reason"] == "share_too_large"
+
+
+@pytest.mark.parametrize("code", ["stale", "work_pending"])
+def test_snapshot_conflict_is_repolled_with_backoff(owner, monkeypatch, code):
+    clock = [100]
+    monkeypatch.setattr(outbound_sharing.time, "monotonic", lambda: clock[0])
+    publisher = outbound_sharing.Publisher()
+
+    def request(*args):
+        reply = owner.request(*args)
+        if args[2].endswith("/publish?kinds=1"):
+            raise scheduler_busy._Refused(409, code)
+        return reply
+
+    for now in (100, 102, 116):
+        clock[0] = now
+        publisher.poll(owner.session, lambda: None, Mock(), request=request)
+    paths = [call[1] for call in owner.calls]
+    assert paths.count("/grants/sample-grant/state") == 3
+    assert paths.count("/grants/sample-grant/publish") == 2
+    assert not any(path.endswith("/unavailable") for path in paths)
+
+
+def test_source_token_race_skips_publication_and_failure(owner):
+    owner.managers["tasks-source"][0].stoken = "moved-ahead"
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert all(method == "GET" for method, *_ in owner.calls)
+
+
+def _work(source_kind, **overrides):
+    return {
+        "id": "live-intent", "kind": "create", "sourceUid": source_kind + "-source", "sourceKind": source_kind,
+        "href": "incoming" + outbound_sharing.EXTENSIONS[source_kind], "nativeUid": None, "nativeEtag": None,
+        "expiresAt": datetime.fromtimestamp(time.time() + 30, timezone.utc).isoformat(),
+        **overrides,
+    }
+
+
+def _pack_item(item, base, deleted=False):
+    revision = [item.etag, b"encrypted-meta", deleted, [["chunk-id", b"encrypted-chunk"]]]
+    packed = msgpack.packb([item.uid, 1, None, revision, base], use_bin_type=True)
+    return msgpack.packb([1, packed], use_bin_type=True)
+
+
+def test_create_note_commits_encrypted_bytes_to_destination(owner):
+    owner.state["work"] = [_work("notes", content='---\r\ntitle: "Recipient"\r\n---\r\nExact\r\n')]
+    manager = owner.managers["notes-source"][1]
+    created = _native_item("new-item", b"")
+    manager.create.return_value = created
+    manager.cache_save.return_value = _pack_item(created, None)
+    on_commit = Mock()
+
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, on_commit, request=owner.request)
+
+    meta, raw = manager.create.call_args.args
+    assert set(meta) == {"name", "mtime"}
+    assert meta["name"] == "Recipient"
+    assert raw == b"Exact\r\n"
+    method, path, payload = owner.calls[-1]
+    assert (method, path) == ("POST", "/grants/sample-grant/work/live-intent/commit")
+    assert payload["sourceUid"] == "notes-source"
+    assert payload["item"]["etag"] is None
+    assert payload["item"]["content"]["chunks"] == [["chunk-id", "ZW5jcnlwdGVkLWNodW5r"]]
+    assert "Recipient" not in repr(payload) and "Exact" not in repr(payload)
+    on_commit.assert_called_once_with()
+
+
+def test_replacement_refuses_stale_binding(owner):
+    owner.state["work"] = [_work(
+        "notes", kind="replace", href="initial-title-123abc.md", nativeUid="notes-item",
+        nativeEtag="unbound-revision", content="changed",
+    )]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert owner.calls[-1] == (
+        "POST", "/grants/sample-grant/work/live-intent/reject",
+        {"generation": 4, "sourceUid": "notes-source", "reason": "conflict"},
+    )
+
+
+def test_disabling_mid_poll_prevents_followup_requests(owner):
+    running = True
+
+    def check():
+        if not running:
+            raise outbound_sharing._PausedError()
+
+    def request(*args):
+        nonlocal running
+        reply = owner.request(*args)
+        if args[2].endswith("/state?kinds=1"):
+            running = False
+        return reply
+
+    with pytest.raises(outbound_sharing._PausedError):
+        outbound_sharing.Publisher().poll(owner.session, check, Mock(), request=request)
+    assert [method for method, *_ in owner.calls] == ["GET", "GET", "GET"]
+
+
+def test_disabled_poll_never_restores_a_session(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "SETTINGS_FILE", str(tmp_path / "settings.json"))
+    session = Mock()
+    monkeypatch.setattr(outbound_sharing, "etesync_for_user", session)
+    stopped = Event()
+    monkeypatch.setattr(stopped, "wait", lambda _: stopped.set())
+    outbound_sharing.run_publisher("test-owner@example.invalid", stopped, Mock())
+    session.assert_not_called()
+
+
+def test_status_is_aggregate_and_ignores_stopped_publishers(monkeypatch):
+    alive = Event()
+    stopped = Event()
+    stopped.set()
+    monkeypatch.setattr(outbound_sharing, "_publishers", {
+        "first": (alive, SimpleNamespace(status=(2, 0))),
+        "second": (alive, SimpleNamespace(status=(1, 120))),
+        "signed-out": (stopped, SimpleNamespace(status=(5, 180))),
+    })
+    assert outbound_sharing.sharing_status(True) == {
+        "shareCount": 3, "lastSuccessfulUpdateAt": "1970-01-01T00:02:00+00:00",
+    }
+    assert outbound_sharing.sharing_status(False) == {"shareCount": 0, "lastSuccessfulUpdateAt": None}
+
+
+def test_encrypted_wire_matches_pinned_native_sdk():
+    # The pytest fixture mocks Etebase. Exercise the real SDK offline in a subprocess.
+    code = """
+import base64
+import msgpack
+import sys
+from etebase import Account, Client
+from silentsuite_bridge.outbound_sharing import _encrypted_wire
+
+account = Account.restore(Client("synthetic", "https://sync.example.invalid/"), sys.argv[1], None)
+collections = account.get_collection_manager()
+notes = collections.create("etebase.md.note", {"name": "Fixture notebook"}, b"")
+items = collections.get_item_manager(notes)
+item = items.create({"name": "Fixture", "field": 3}, b"First")
+new_wire = _encrypted_wire(items, item, None, False)
+assert new_wire["etag"] is None
+version, body = msgpack.unpackb(items.cache_save(item))
+fields = msgpack.unpackb(bytes(body))
+fields[-1] = base = item.etag
+packed = msgpack.packb(fields, use_bin_type=True)
+item = items.cache_load(msgpack.packb([version, list(packed)], use_bin_type=True))
+item.content = b"Replacement"
+item.meta = {**item.meta, "mtime": 1}
+wire = _encrypted_wire(items, item, base, False)
+assert wire["uid"] == new_wire["uid"]
+assert wire["etag"] == base != wire["content"]["uid"]
+assert wire["content"]["chunks"]
+for _, chunk in wire["content"]["chunks"]:
+    assert b"Replacement" not in base64.b64decode(chunk)
+restored = items.cache_load(items.cache_save(item))
+assert restored.content == b"Replacement"
+assert restored.meta == {"name": "Fixture", "field": 3, "mtime": 1}
+item.delete()
+deleted = _encrypted_wire(items, item, base, True)
+assert deleted["etag"] == base and deleted["content"]["deleted"]
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, stored_session("https://sync.example.invalid/", TOKEN)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
