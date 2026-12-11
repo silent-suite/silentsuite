@@ -10,12 +10,14 @@ import hashlib
 import io
 import logging
 import sys
+import time
+from collections import OrderedDict
 from unittest.mock import MagicMock
 
 import pytest
 
 from silentsuite_bridge import __main__ as bridge_main
-from silentsuite_bridge import config
+from silentsuite_bridge import activity, config
 from silentsuite_bridge.radicale import application as bridge_application
 from silentsuite_bridge.radicale import storage as bridge_storage
 from silentsuite_bridge.radicale.application import Application
@@ -92,6 +94,8 @@ def sink():
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
+    monkeypatch.setattr(activity, "_rows", OrderedDict())
+    monkeypatch.setattr(activity, "_dropped_hour", None)
     credentials_file = str(tmp_path / "credentials.json")
     monkeypatch.setattr(config, "CREDS_FILE", credentials_file)
     monkeypatch.setattr(config, "DATABASE_FILE", str(tmp_path / "bridge.sqlite"))
@@ -239,6 +243,63 @@ def test_same_process_auth_journey_reports_one_bounded_result_per_request(app, s
     _assert_private_values_absent(sink, errors)
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_dav_activity_from_a_request_cannot_follow_a_replaced_account(app, sink, monkeypatch, legacy):
+    creds = Credentials()
+    if legacy:
+        creds.content["users"][USER].pop("reportGeneration")
+        creds.save()
+    before = creds.report_generation(USER)
+    original = Application.do_PROPFIND
+
+    def replace_before_reply(self, *args, **kwargs):
+        evidence = activity.dav_request.get()
+        assert evidence.owner == before
+        assert evidence.legacy_owner is legacy
+        replacement = Credentials()
+        replacement.set_etebase(USER, "fake-session", "https://server.test")
+        replacement.save()
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Application, "do_PROPFIND", replace_before_reply)
+    status, errors = _request(app, authorization=_basic_auth(PASSWORD))
+    assert status == "207 Multi-Status"
+    assert activity.snapshot(time.time(), "test") is None
+    if before:
+        assert before not in "\n".join(sink.lines) + errors
+    _assert_private_values_absent(sink, errors)
+
+
+def test_activity_dav_sign_in_uses_credentials_and_ignores_challenges(app):
+    assert _request(app)[0] == "401 Unauthorized"
+    assert activity.snapshot(time.time(), "test") is None
+    empty = "Basic " + base64.b64encode(f"{USER}:".encode()).decode()
+    assert _request(app, authorization=empty)[0] == "401 Unauthorized"
+    assert activity.snapshot(time.time(), "test") is None
+    assert _request(app, authorization=_basic_auth(WRONG_PASSWORD))[0] == "401 Unauthorized"
+    assert _request(app, authorization=_basic_auth(PASSWORD))[0] == "207 Multi-Status"
+    frozen = activity.snapshot(time.time(), "test")
+    assert {row["code"] for row in frozen.payload["entries"]} == {
+        "dav_sign_in_succeeded", "dav_sign_in_failed", "dav_other_discovery_responded",
+    }
+
+
+def test_dav_activity_tracks_an_encoded_principals_account(app):
+    username = "private/team@example.test"
+    creds = Credentials()
+    creds.set_etebase(username, "fake-session", "https://server.test")
+    creds.set_password_hash(username, hashlib.sha256(PASSWORD.encode()).hexdigest())
+    creds.save()
+    authorization = "Basic " + base64.b64encode(f"{username}:{PASSWORD}".encode()).decode()
+    path = f"/principals/{config.dav_principal(username)}/"
+    assert _request(app, authorization=authorization, path=path)[0] == "207 Multi-Status"
+    frozen = activity.snapshot(time.time(), "test")
+    assert frozen.owners == {creds.report_generation(username)}
+    assert {row["code"] for row in frozen.payload["entries"]} == {
+        "dav_sign_in_succeeded", "dav_other_discovery_responded",
+    }
+
+
 def test_dashboard_page_load_is_reported_as_a_dashboard_request(app, sink):
     status, errors = _request(app, method="GET", path="/.web/")
 
@@ -252,6 +313,8 @@ def test_dashboard_page_load_is_reported_as_a_dashboard_request(app, sink):
         ],
     )
     assert not [line for line in sink.lines if "DAV request" in line]
+    _request(app, method="GET", path="/")
+    assert activity.snapshot(time.time(), "test") is None
     _assert_private_values_absent(sink, errors)
 
 
@@ -297,6 +360,10 @@ def test_request_failure_reports_method_without_exception_text(
     _assert_private_values_absent(sink, errors)
     assert FAILURE_TEXT not in caplog.text
     assert "Traceback" not in caplog.text
+    frozen = activity.snapshot(time.time(), "test")
+    assert {row["code"] for row in frozen.payload["entries"]} == {
+        "dav_other_discovery_failed", "dav_sign_in_succeeded",
+    }
 
 
 @pytest.mark.parametrize(

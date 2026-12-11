@@ -15,7 +15,7 @@ import peewee as pw
 from radicale.app import Application as RadicaleApplication
 from radicale import httputils, pathutils
 
-from .. import config, external_dav
+from .. import activity, config, external_dav
 from ..local_cache import DoesNotExist, resolve_dav_collection_uid
 from ..privacy_logging import bounded_exception_class, bounded_identifier
 from .etesync_cache import etesync_for_user
@@ -607,6 +607,15 @@ class Application(RadicaleApplication):
             body = _TrackedRequestBody(environ["wsgi.input"])
             environ["wsgi.input"] = body
         token = _request_diagnostics.set(details)
+        evidence = None
+        if kind == "DAV":
+            target = None
+            if details["target"] in {"collection", "item"}:
+                # Only the requested collection counts, including the source of a MOVE.
+                path = pathutils.sanitize_path(unsafe_path).strip("/")
+                target = "/".join(path.split("/")[:2])
+            evidence = activity.DavActivity(target_collection=target)
+        activity_token = activity.dav_request.set(evidence)
         try:
             started = monotonic()
             response = super()._handle_request(environ)
@@ -617,14 +626,23 @@ class Application(RadicaleApplication):
             body = None
         except (pw.OperationalError, sqlite3.OperationalError) as exc:
             if not _sqlite_busy(exc):
+                if evidence is not None:
+                    activity.dav_outcome(evidence, method, "500")
                 raise
             response = _busy_response(environ)
+        except Exception:
+            if evidence is not None:
+                activity.dav_outcome(evidence, method, "500")
+            raise
         finally:
+            activity.dav_request.reset(activity_token)
             _request_diagnostics.reset(token)
         details["duration"] = _duration_bucket(monotonic() - started)
         if response[0].startswith("401 "):
             details["drain"] = _drain_unread_body(environ, body) if body is not None else "none"
         status = _status_category(response[0])
+        if evidence is not None:
+            activity.dav_outcome(evidence, method, status)
         if status != "500":
             details["status"] = status
         fields = " ".join(f"{key}={value}" for key, value in details.items())
@@ -746,6 +764,7 @@ class Application(RadicaleApplication):
                         collection = service.get(resolve_dav_collection_uid(account, parts[1]))
                     except DoesNotExist:
                         continue
+                    activity.note_dav_collection("/".join(parts[:2]), collection.col_type)
                     if collection.col_type == config.EXTERNAL_CALENDAR_TYPE:
                         return httputils.METHOD_NOT_ALLOWED
         return super().do_MOVE(environ, base_prefix, path, user, *context)
