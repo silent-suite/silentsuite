@@ -1312,6 +1312,8 @@ describe('distinctLabels', () => {
     ]
     const labels = distinctLabels(cards)
     expect(cards.map((card) => labels.get(card.uid))).toEqual(['Work (calendar 1)', 'Work (calendar 2)', 'Work (task list)', 'Journal'])
+    // The confirmation dialog lists labels in map order, which must match the picker order.
+    expect([...labels.values()]).toEqual(['Work (calendar 1)', 'Work (calendar 2)', 'Work (task list)', 'Journal'])
   })
 
   it('never reuses a label that another collection literally has as its name', () => {

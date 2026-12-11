@@ -148,7 +148,8 @@ export function distinctLabels(cards: readonly CollectionCard[]): Map<string, st
     labels.set(card.uid, candidate(n))
     used.add(candidate(n))
   }
-  return labels
+  // Callers list labels in map order, so return them in the original card order.
+  return new Map(cards.map((card) => [card.uid, labels.get(card.uid) ?? card.name]))
 }
 
 /** Honest outcome of a share: names exactly what was sent and what was not. */
