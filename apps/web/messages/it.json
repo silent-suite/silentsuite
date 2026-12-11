@@ -3,7 +3,7 @@
     "title": "Novità della versione {version}",
     "description": "Novità della versione web.",
     "experimental": "Da provare (funzioni sperimentali, disattivate per impostazione predefinita)",
-    "turnOn": "Attiva →",
+    "turnOn": "Attiva",
     "fullNotes": "Note di rilascio complete",
     "close": "Chiudi",
     "ok": "OK",
@@ -219,7 +219,7 @@
     "allNotebooks": "Tutti",
     "notebookFilterLabel": "Mostra le note da",
     "notebookLabel": "Blocco appunti",
-    "newNoteIn": "Nuova nota in {name}",
+    "newNoteTarget": "in {name}",
     "newNoteOffline": "Il pulsante Nuova nota è disattivato mentre sei offline. Una nuova nota richiede una connessione.",
     "moveOffline": "Lo spostamento delle note è disattivato mentre sei offline. Uno spostamento richiede una connessione.",
     "emptyOfflineDescription": "Le nuove note richiedono una connessione, quindi il pulsante Nuova nota è disattivato mentre sei offline.",
@@ -235,6 +235,8 @@
     "moveNote": "Sposta",
     "editorKeyboardHint": "Tab aggiunge un rientro. Per uscire dall'editor, premi Esc e poi Tab entro due secondi, oppure premi Ctrl+M (Maiusc+Opzione+M su macOS) in modo che Tab sposti il focus.",
     "editorKeyboardHintNvda": "Con NVDA premi Esc due volte prima di Tab, oppure usa Ctrl+M: NVDA intercetta il primo Esc.",
+    "inputRefusedFile": "Non è ancora possibile aggiungere immagini e altri file alle note. La nota non è stata modificata.",
+    "inputRefusedNoText": "Non c'era testo semplice da aggiungere. La nota non è stata modificata.",
     "deleteNotebookTitle": "Eliminare il blocco appunti?",
     "deleteNotebookMessage": "{count, plural, =0 {\"{name}\" non mostra note e verrà eliminato.} one {\"{name}\" e la nota contenuta al suo interno verranno eliminati.} other {\"{name}\" e le # note contenute al suo interno verranno eliminati.}} Questa azione non può essere annullata. {count, plural, =0 {Il server conserva il blocco appunti, crittografato.} other {Il server conserva il blocco appunti e le sue note, crittografati.}}",
     "deleteNotebookUnsaved": "Blocco appunti non eliminato: una nota al suo interno ha modifiche non ancora presenti sul server, ad esempio una nota segnata come Non salvata. Non è stato eliminato nulla.",
@@ -293,7 +295,7 @@
       }
   },
   "SettingsReport": {
-    "sendReport": "Segnala questo errore",
+    "sendReport": "Segnala questo problema",
     "unsupportedActivity": "Il servizio ha rifiutato il formato della segnalazione. Per inviarla senza i dettagli di sincronizzazione, deseleziona il registro attività e premi Invia. Puoi anche copiare o inviare via email la segnalazione completa.",
     "summarySync": "La sincronizzazione continua a non riuscire",
     "summaryDomain": "{domain, select, calendar {Impossibile caricare il mio calendario} contacts {Impossibile caricare i miei contatti} tasks {Impossibile caricare le mie attività} notes {Impossibile caricare le mie note} other {Impossibile caricare alcuni dei miei dati}}",
@@ -496,7 +498,6 @@
     "search": "Cerca contatti",
     "searchPlaceholder": "Cerca contatti…",
     "view": "Filtro dei contatti",
-    "display": "Visualizzazione dei contatti",
     "all": "Tutti",
     "favorites": "Preferiti",
     "map": "Mappa",
@@ -817,7 +818,15 @@
     "syncFailedCheckConnection": "Sincronizzazione non riuscita. Controlla la connessione.",
     "syncFailedRetrying": "Sincronizzazione non riuscita. Nuovo tentativo in corso…",
     "eventSaveFailed": "Impossibile salvare l’evento. Riprova.",
-    "eventDeleteFailed": "Impossibile eliminare l’evento. Riprova."
+    "eventDeleteFailed": "Impossibile eliminare l’evento. Riprova.",
+    "dataNotLoaded": "Questi dati non sono ancora stati caricati del tutto. Ripeti la sincronizzazione, poi riprova.",
+    "birthdaysCalendarManaged": "Il calendario dei compleanni si gestisce nelle Impostazioni e non può essere svuotato o eliminato qui.",
+    "collectionCreateFailed": "{kind, select, calendar {Impossibile creare il calendario.} tasks {Impossibile creare l’elenco attività.} contacts {Impossibile creare la rubrica.} notes {Impossibile creare il blocco appunti.} other {Impossibile creare la raccolta.}} Riprova.",
+    "collectionDeleteFailed": "{kind, select, calendar {Impossibile eliminare il calendario.} tasks {Impossibile eliminare l’elenco attività.} contacts {Impossibile eliminare la rubrica.} notes {Impossibile eliminare il blocco appunti.} other {Impossibile eliminare la raccolta.}} Riprova.",
+    "collectionDeleteLastRefused": "{kind, select, calendar {Prima di eliminarlo, crea un altro calendario.} tasks {Prima di eliminarlo, crea un altro elenco attività.} contacts {Prima di eliminarla, crea un’altra rubrica.} notes {Prima di eliminarlo, crea un altro blocco appunti.} other {Prima di eliminarla, crea un’altra raccolta.}}",
+    "collectionDeleteAdminOnly": "{kind, select, calendar {Solo un amministratore di questo calendario condiviso può eliminarlo.} tasks {Solo un amministratore di questo elenco attività condiviso può eliminarlo.} contacts {Solo un amministratore di questa rubrica condivisa può eliminarla.} notes {Solo un amministratore di questo blocco appunti condiviso può eliminarlo.} other {Solo un amministratore di questa raccolta condivisa può eliminarla.}}",
+    "collectionItemsPartlyDeleted": "{kind, select, calendar {{deleted, plural, one {Eliminato # evento} other {Eliminati # eventi}}} tasks {{deleted, plural, one {Eliminata # attività} other {Eliminate # attività}}} contacts {{deleted, plural, one {Eliminato # contatto} other {Eliminati # contatti}}} notes {{deleted, plural, one {Eliminata # nota} other {Eliminate # note}}} other {{deleted, plural, one {Eliminato # elemento} other {Eliminati # elementi}}}} su {total}. Riprova per eliminare il resto.",
+    "collectionItemsDeleteFailed": "{kind, select, calendar {Impossibile eliminare gli eventi.} tasks {Impossibile eliminare le attività.} contacts {Impossibile eliminare i contatti.} notes {Impossibile eliminare le note.} other {Impossibile eliminare gli elementi.}} Riprova."
   },
   "SharedLabels": {
     "suggestions": "Suggerimenti di etichette"
@@ -1108,16 +1117,24 @@
   },
   "ContactsMap": {
     "loadFailed": "Impossibile caricare i dati della mappa. Ricarica la pagina e riprova.",
+    "unavailable": "Questo browser non riesce a mostrare la mappa. Può aiutare attivare l'accelerazione hardware nelle sue impostazioni.",
     "loading": "Caricamento della mappa…",
-    "mapLabel": "Mappa dei tuoi contatti: {contacts, plural, one {# contatto} other {# contatti}} in {countries, plural, one {# paese} other {# paesi}}.",
-    "countedOncePerCountry": "Un contatto con indirizzi in più paesi viene contato una volta in ciascuno, quindi la somma può superare {total, plural, one {# contatto} other {# contatti}}.",
-    "unplaced": "{count, plural, one {# contatto non è} other {# contatti non sono}} sulla mappa: nessun paese oppure uno che non è stato possibile abbinare con esattezza.",
-    "byCountry": "Contatti per paese",
-    "country": "Paese",
-    "contacts": "Contatti",
-    "cityExactOnly": "Una città viene mostrata solo se corrisponde esattamente a un luogo nei dati della mappa.",
-    "byCity": "Contatti per città",
-    "city": "Città",
+    "mapTitle": "Mappa dei tuoi contatti",
+    "zoomIn": "Ingrandisci",
+    "zoomOut": "Riduci",
+    "close": "Chiudi",
+    "toggleAttribution": "Mostra le fonti della mappa",
+    "openContact": "Apri il contatto",
+    "contactsHere": "{count, plural, one {# contatto} other {# contatti}} qui",
+    "listLabel": "Contatti sulla mappa ({count})",
     "attribution": "Dati della mappa: Natural Earth (pubblico dominio)."
+  },
+  "FeedbackPrompt": {
+    "title": "Come ti trovi con SilentSuite?",
+    "body": "Se qualcosa non funziona o ti manca una funzione, dimmelo. Leggo ogni segnalazione.",
+    "reportProblem": "Segnala un problema",
+    "suggestFeature": "Suggerisci una funzione",
+    "notNow": "Non ora",
+    "dontAskAgain": "Non chiedermelo più"
   }
 }

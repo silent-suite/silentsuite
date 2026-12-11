@@ -117,7 +117,7 @@ def test_manifest_renders_in_the_exact_shape_the_installer_parses():
     assert lines[1] == '  "schemaVersion": 1,'
     assert lines[2] == f'  "tag": "{TAG}",'
     assert lines[3] == f'  "sourceCommit": "{COMMIT}",'
-    assert lines[4] == '  "imageRepository": "ghcr.io/silent-suite/silentsuite-server",'
+    assert lines[4] == '  "imageRepository": "ghcr.io/silentsuite-io/silentsuite-server",'
     assert lines[5] == f'  "indexDigest": "{INDEX_DIGEST}",'
     assert lines[6] == f'  "amd64Digest": "{AMD64_DIGEST}",'
     assert lines[7] == f'  "arm64Digest": "{ARM64_DIGEST}",'

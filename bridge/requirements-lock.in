@@ -28,6 +28,7 @@ pyobjc-framework-quartz==12.2.2 ; sys_platform == 'darwin'
 # compiled-from project: peewee>=3.14.0,<4.0.0
 # compiled-from project: msgpack>=1.0.0
 # compiled-from project: vobject>=0.9.6,<0.9.11
+# compiled-from project: pytz>=2024.1
 # compiled-from project: appdirs>=1.4.3
 # compiled-from project: cryptography>=46
 # compiled-from project: defusedxml>=0.7.1

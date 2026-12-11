@@ -23,7 +23,7 @@ Turning Notes off hides it again. It does not delete notes or stop them from syn
 Notes are grouped into notebooks. Each notebook is its own encrypted collection, and you can share one the same way you share a calendar or task list.
 
 - With more than one visible notebook, a row of notebook chips above the list narrows it. **All** shows every visible notebook, and each row then names its notebook.
-- The sidebar lists your notebooks. To create one, select the **+** button (**Add notebook**) next to the **Notebooks** heading. Select a notebook's name or color square to show or hide it. Its actions menu has **Rename**, **Set as default**, **Change color**, and **Delete notebook**. The default notebook is marked with a star.
+- The sidebar lists your notebooks. To create one, select the **+** button (**Add notebook**) next to the **Notebooks** heading. Select a notebook's name or color square to show or hide it. Its actions menu has **Rename**, **Set as default**, **Change color**, and **Delete notebook**. The default notebook is marked with a star. A notebook you create becomes the default at once, so your next new note goes there, unless the list is narrowed to another notebook (see [Create a Note](#create-a-note)). Choose **Set as default** on another notebook to change it.
 - When the sidebar is collapsed, the folder button next to **New note** opens it. On a phone, that button opens the notebooks sheet.
 - A notebook's name and color sync to your other devices. Which notebooks are hidden, and which one is the default, is kept in this browser only: until you log out if you chose "Keep me signed in on this device" or use a self-hosted server, and otherwise only in the current tab.
 - A note whose title and details this browser cannot decrypt is left out of the list, and the other notes still load, also when another device changes it later. The list does not say that a note was left out; an export does count it. A notebook that holds such a note cannot be deleted from the web app; see [Delete a Notebook](#delete-a-notebook).
@@ -45,7 +45,9 @@ Deleting a notebook removes it and every note in it from your apps. The server k
 
 The note saves automatically (see [Saving](#saving)). Creating a note needs a connection.
 
-New notes go to the notebook the list is narrowed to. With **All** selected, they go to the default notebook, or, if there is none, to the notebook of the note you are reading, or else to the first notebook by name. Hidden and read-only notebooks are skipped. The **New note** button's tooltip names the notebook.
+New notes go to the notebook the list is narrowed to. With **All** selected, they go to the default notebook, or, if there is none, to the notebook of the note you are reading, or else to the first notebook by name. Hidden and read-only notebooks are skipped.
+
+The words under the **New note** button, for example "in Personal Notes", name the notebook the next note goes to. They change when you narrow the list or set another default, and, while there is no default that is shown and can be written to, when you open a note. A long name is cut short there; pointing at it shows the whole name, and a screen reader reads the whole name as the button's description. Nothing is shown there while the button is turned off for lack of a subscription, or when no notebook you can write to is shown. If that notebook is shared, other members can read the new note.
 
 ## Edit a Note
 
@@ -58,6 +60,14 @@ Ctrl+B and Ctrl+I (Cmd+B and Cmd+I on macOS) put `**` or `*` around the selected
 Because Tab indents, moving keyboard focus out of the editor takes an extra step: press Escape and then Tab within two seconds, or press Ctrl+M (Shift+Alt+M on macOS) to make Tab move focus until you press it again.
 
 The editor stores your text as you typed it and does not reformat it. The one exception is pasting an address that starts with `http://`, `https://`, `www.`, `mailto:` or `xmpp:` while plain text is selected: the selection becomes a Markdown link to that address, and a `www.` address gets `https://` in front.
+
+Images and other files cannot be added to a note yet. In these cases the note does not change, any text you had selected stays, and a notice under the editor says so:
+
+- You paste an image or a file, or content copied only as HTML.
+- You drop an image, or a file that is not text.
+- You drop text files together with an image or a file that is not text.
+
+Text files dropped on their own go in where you drop them. When you paste an image or a file that comes with text, such as its name or web address, the text goes in, as with any paste of text. Dragging an image from a web page works the same way in browsers that send its address as text, such as Firefox.
 
 Browser spellcheck is turned off in the title and the body, and autocorrect and writing suggestions are turned off in the body, because those features can send your text to third-party services. For the same reason, the note list, the body, and the preview ask the browser not to translate them. Notebook names in the sidebar, the notebook chips and the notebook menu are not marked this way.
 
@@ -209,7 +219,7 @@ Some notes are shown as plain text, with a line saying so, instead of formatted:
 
 Open **Preview** again to try again. When a note is plain text only because formatting it took too long or would produce too many parts, or because web workers are not allowed, a **Format anyway** button under the line formats that note on the page; the browser tab may stop responding while it does. A note nested too deeply or with too many table cells stays plain text. If **Format anyway** cannot format a note, Preview remembers it (the last such note only) and shows it as plain text without trying again until the note is edited, the page is reloaded, or you sign out.
 
-The [Notes Markdown profile](https://github.com/silent-suite/silentsuite/blob/main/docs/contributing/notes-markdown.md) gives the exact rules.
+The [Notes Markdown profile](https://github.com/silentsuite-io/silentsuite/blob/main/docs/contributing/notes-markdown.md) gives the exact rules.
 
 ## Search
 

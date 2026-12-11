@@ -220,6 +220,24 @@ def test_successful_account_does_not_clear_another_account_failure():
     assert _bridge_status["error"] == "One or more configured accounts failed to sync"
 
 
+def test_error_banner_links_to_problem_report(tmp_path, monkeypatch):
+    _reset_status()
+    monkeypatch.setitem(_bridge_status, "account_states", {})
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    monkeypatch.setattr(web_module, "_account_fingerprint", lambda _creds, _username: None)
+    creds = Credentials()
+    creds.set_etebase("failed@example.com", "failed-session", "https://server.test")
+    creds.save()
+    update_status("error", error="SyncFailure", account="failed@example.com")
+
+    html = _render_dashboard()
+
+    assert (
+        '<div class="error-banner">One or more configured accounts failed to sync '
+        '<a href="/.web/report">Report this problem</a></div>'
+    ) in html
+
+
 def _account_card(page, username):
     start = page.index(f"<h4>{username}</h4>")
     return page[start:page.index('<div class="account-actions">', start)]
@@ -1340,7 +1358,12 @@ const cases = [
         let reloaded = 0;
         global.location = {reload: () => { reloaded += 1; }};
         global.document = {
-            getElementById: () => ({replaceChildren: (link) => assert.equal(link.textContent, 'See account sync errors')}),
+            getElementById: () => ({replaceChildren: (errors, separator, report) => {
+                assert.equal(errors.textContent, 'See account sync errors');
+                assert.equal(separator, ' \u00b7 ');
+                assert.equal(report.textContent, 'Report this problem');
+                assert.equal(report.href, '/.web/report');
+            }}),
             createElement: () => ({addEventListener: () => {}}),
         };
         global.setTimeout = (fn) => { fn(); };

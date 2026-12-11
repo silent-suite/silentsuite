@@ -505,6 +505,9 @@ internal class NoteEditorViewModel(
     private fun attempt(draft: NoteEditorCore.Draft): Pair<SaveOutcome, Boolean> {
         val store = checkNotNull(session.store)
         val handle = checkNotNull(session.handle)
+        // The user removed the note or discarded this editor's text: answered as the store answers it, before anything is
+        // built, since a conflict copy gone from the store leaves nothing to build on.
+        store.removalOf(handle)?.let { return it to false }
         val target = handle.noteUid
         val read = store.read(target)
         val base = when (read) {

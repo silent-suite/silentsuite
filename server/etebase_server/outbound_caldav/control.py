@@ -2,6 +2,7 @@ import hmac
 import logging
 import secrets
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 from django.db import transaction
@@ -19,24 +20,30 @@ from .service import (
     COMMITTED,
     PENDING,
     ShareError,
-    booking_allowed,
     bytes_and_etag,
     check_guard,
+    composite_token,
+    copy_work_id,
     current_token,
     digest,
     finish,
     fresh,
     grant_json,
+    grant_sources,
+    grant_tokens,
     intent_json,
     invalid,
     issue_secret,
     live_sources,
     lock_source_and_grant,
+    merge_busy,
     missing,
     native_revision,
     password_verifier,
+    purge_bookings,
     stale,
     supersede_work,
+    uncopied,
 )
 
 User = get_typed_user_model()
@@ -57,17 +64,36 @@ def create(owner_id, request):
     origin = config.enabled_origin()
     if origin is None:
         raise missing()
+    extras = sorted(request.busySourceUids or [])
+    if extras and (
+        request.mode != "scheduler"
+        or len(set(extras)) != len(extras)
+        or request.sourceUid in extras
+        or len(extras) + 1 > config.MAX_SCHEDULER_SOURCES
+    ):
+        raise invalid()
     with native.stoken_write_transaction():
         if not User.objects.select_for_update().filter(pk=owner_id, is_active=True).exists():
             raise missing()
-        source = live_sources(owner_id).select_for_update(of=("self",)).filter(uid=request.sourceUid).first()
-        if source is None or not (token := current_token(source)):
+        rows = {
+            row.uid: row
+            for row in live_sources(owner_id)
+            .select_for_update(of=("self",))
+            .filter(uid__in=[request.sourceUid, *extras])
+            .order_by("pk")
+        }
+        if len(rows) != len(extras) + 1:
+            raise missing()
+        source = rows[request.sourceUid]
+        tokens = [(source_uid, current_token(rows[source_uid])) for source_uid in (request.sourceUid, *extras)]
+        if not composite_token(tokens):
             raise missing()
         if Grant.objects.filter(owner_id=owner_id).count() >= config.MAX_GRANTS:
             raise ShareError(409, CAPACITY)
         grant = Grant.objects.create(
             owner_id=owner_id,
             source=source,
+            busy_source_uids=extras,
             mode=request.mode,
             label=request.label,
             zone=request.zone,
@@ -76,7 +102,7 @@ def create(owner_id, request):
             verifier=password_verifier(salt, password),
         )
         return {
-            "grant": grant_json(grant, source.uid, token, timezone.now()),
+            "grant": grant_json(grant, tokens, timezone.now()),
             "username": grant.username,
             "password": password,
             "davUrl": origin + config.DAV_BASE,
@@ -87,14 +113,40 @@ def list_grants(owner_id):
     results = []
     grants = Grant.objects.filter(owner_id=owner_id).select_related("source").defer("busy").order_by("id")
     for grant in grants[: config.MAX_GRANTS]:
-        source = live_sources(owner_id).filter(pk=grant.source_id).first()
-        results.append(grant_json(grant, grant.source.uid, current_token(source), timezone.now()))
+        results.append(grant_json(grant, grant_tokens(grant)[0], timezone.now()))
     return {"grants": results}
 
 
+def stale_covering(grant, *, include_self=False):
+    """Make the owner's fresh scheduler shares covering this grant's destination stale.
+
+    Used when a copied booking's held row stops covering time that the owner's
+    calendar still holds. Those shares serve all-busy until an owner app
+    republishes from the calendar. Caller holds the stoken lock.
+    """
+    destination = grant.source.uid
+    for other in covering_grants(grant, destination)[0 if include_self else 1 :]:
+        if other.published_token:
+            other.published_token = ""
+            other.published_stokens = {}
+            other.generation += 1
+            supersede_work(other, timezone.now())
+            other.save(update_fields=["published_token", "published_stokens", "generation"])
+
+
 def revoke(owner_id, grant_id):
-    with transaction.atomic():
+    # The stoken lock orders this after any copy commit that carries shares forward.
+    with native.stoken_write_transaction():
         _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        if (
+            grant.mode == "scheduler"
+            and Resource.objects.filter(
+                grant=grant, native_uid__isnull=False, booking_end__gt=timezone.now()
+            ).exists()
+        ):
+            # Its copied bookings stay in the calendar but their held rows go with
+            # the grant, so covering shares must not keep serving that time free.
+            stale_covering(grant)
         grant.delete()
 
 
@@ -113,9 +165,9 @@ def state(owner_id, grant_id):
         grant = Grant.objects.select_for_update().filter(pk=grant_id, owner_id=owner_id).first()
         if grant is None:
             raise missing()
-        source = live_sources(owner_id).filter(pk=grant.source_id).first()
         now = timezone.now()
-        token = current_token(source)
+        purge_bookings(grant, now)
+        tokens, token = grant_tokens(grant)
         full = []
         if grant.mode == "full":
             full = [
@@ -125,7 +177,11 @@ def state(owner_id, grant_id):
                 .values_list("href", "native_uid", "native_etag")
             ]
         work = []
-        if fresh(grant, token, now):
+        if grant.mode == "scheduler":
+            # Copy work is derived from booking state and stays until copied,
+            # whether or not the share is currently fresh.
+            work = copy_work(grant)
+        elif fresh(grant, token, now):
             work = [intent_json(intent) for intent in pending(grant, token, now).order_by("expires_at", "pk")]
         retired = Intent.objects.filter(grant=grant, retain_until__lte=now)
         if retired.exists():
@@ -134,11 +190,34 @@ def state(owner_id, grant_id):
         if expired.exists():
             finish(expired, 503, now)
         return {
-            "grant": grant_json(grant, grant.source.uid, token, now),
+            "grant": grant_json(grant, tokens, now),
             "full": full,
             "busy": grant.busy if grant.mode == "scheduler" else [],
             "work": work,
         }
+
+
+def copy_work(grant):
+    work = []
+    for resource in uncopied(grant).order_by("booking_start", "pk")[: config.MAX_PENDING_PER_GRANT]:
+        kind = "delete" if resource.cancelled else "replace" if resource.native_uid else "create"
+        work.append({
+            "id": copy_work_id(resource),
+            "kind": kind,
+            "href": resource.href,
+            "ics": None if kind == "delete" else resource.ics,
+            "nativeUid": resource.native_uid,
+            "nativeEtag": resource.native_etag,
+            "version": resource.version,
+        })
+    return work
+
+
+def find_copy(grant, work_id):
+    for resource in uncopied(grant).select_for_update():
+        if copy_work_id(resource) == str(work_id):
+            return resource
+    return None
 
 
 def prepare_full(request):
@@ -177,11 +256,15 @@ def prepare_full(request):
 def prepare_busy(request):
     start, end = utc_instant(request.coverageStart), utc_instant(request.coverageEnd)
     now = timezone.now()
-    if (
-        not now - timedelta(days=32) <= start <= now - timedelta(days=28)
-        or not now + timedelta(days=178) <= end <= now + timedelta(days=182)
-        or end - start > timedelta(days=212)
-    ):
+    # Calendar day -1 to +365 in the share's zone, with slack for zone offsets.
+    current = now - timedelta(days=3) <= start <= now and now + timedelta(days=363) <= end <= now + timedelta(days=367)
+    # The previous 30/180-day window, still accepted from older owner apps for one release.
+    legacy = (
+        now - timedelta(days=32) <= start <= now - timedelta(days=28)
+        and now + timedelta(days=178) <= end <= now + timedelta(days=182)
+        and end - start <= timedelta(days=212)
+    )
+    if not current and not legacy:
         raise invalid()
     busy = []
     seen = set()
@@ -253,7 +336,7 @@ def publish(owner_id, grant_id, request):
         prepared = prepare_busy(request)
     with native.stoken_write_transaction():
         source, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
-        token = current_token(source)
+        tokens, token = grant_tokens(grant)
         check_guard(grant, token, request)
         now = timezone.now()
         if pending(grant, token, now).exists():
@@ -267,35 +350,45 @@ def publish(owner_id, grant_id, request):
         supersede_work(grant, now)
         grant.generation += 1
         grant.published_token = token
+        grant.published_stokens = dict(tokens) if grant.mode == "scheduler" else {}
         grant.published_at = now
         grant.valid_until = now + config.LEASE
         grant.conflicted = False
         grant.save(update_fields=[
-            "coverage_start", "coverage_end", "busy", "generation", "published_token",
+            "coverage_start", "coverage_end", "busy", "generation", "published_token", "published_stokens",
             "published_at", "valid_until", "conflicted",
         ])
-        return {"grant": grant_json(grant, source.uid, token, now)}
+        return {"grant": grant_json(grant, tokens, now)}
 
 
 def unavailable(owner_id, grant_id, request):
     with native.stoken_write_transaction():
         source, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
-        token = current_token(source)
+        tokens, token = grant_tokens(grant)
         check_guard(grant, token, request)
         now = timezone.now()
         if pending(grant, token, now).exists():
             raise ShareError(409, "work_pending")
-        if grant.valid_until is not None:
+        if grant.mode == "scheduler" and grant.published_token:
+            # Scheduler freshness has no lease; clearing the token is what makes it stale.
+            grant.published_token = ""
+            grant.published_stokens = {}
+            grant.generation += 1
+            supersede_work(grant, now)
+            grant.save(update_fields=["published_token", "published_stokens", "generation"])
+        elif grant.mode == "full" and grant.valid_until is not None:
             grant.valid_until = None
             grant.generation += 1
             supersede_work(grant, now)
             grant.save(update_fields=["valid_until", "generation"])
-        return {"grant": grant_json(grant, source.uid, token, now)}
+        return {"grant": grant_json(grant, tokens, now)}
 
 
 def reject(owner_id, grant_id, intent_id, request):
-    with transaction.atomic():
+    with native.stoken_write_transaction():
         _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        if grant.mode == "scheduler":
+            return reject_copy(grant, intent_id, request)
         query = Intent.objects.filter(pk=intent_id, grant=grant)
         if not query.exists():
             raise missing()
@@ -307,6 +400,25 @@ def reject(owner_id, grant_id, intent_id, request):
             raise stale()
         grant.conflicted = True
         grant.save(update_fields=["conflicted"])
+    return {"rejected": True}
+
+
+def reject_copy(grant, work_id, request):
+    if grant.generation != request.generation:
+        raise stale()
+    resource = find_copy(grant, work_id)
+    if resource is None:
+        raise stale()
+    if request.reason == "conflict":
+        # The owner edited or deleted the copy, or its iCal UID clashes: stop copying.
+        resource.detached = True
+        resource.save(update_fields=["detached"])
+        grant.conflicted = True
+        grant.save(update_fields=["conflicted"])
+        if resource.native_uid:
+            # The held row now carries the refused new time, while the calendar
+            # keeps the copied time: republish every covering share from it.
+            stale_covering(grant, include_self=True)
     return {"rejected": True}
 
 
@@ -333,8 +445,6 @@ def check_commit_target(source, intent, resource, item):
 
 
 def check_replacement(grant, resources, resource, intent):
-    from .dav_ical import booking_interval
-
     size = len(intent.ics.encode("utf-8"))
     others = resources.exclude(pk=resource.pk) if resource else resources
     if others.filter(uid=intent.uid).exists():
@@ -342,11 +452,6 @@ def check_replacement(grant, resources, resource, intent):
     usage = others.aggregate(count=Count("pk"), size=Sum("size"))
     if usage["count"] >= config.MAX_OBJECTS or (usage["size"] or 0) + size > config.MAX_BODY:
         raise ShareError(409, CAPACITY)
-    if grant.mode == "scheduler":
-        interval = booking_interval(intent.ics, grant.zone)
-        if interval is None or not booking_allowed(grant, interval, resource):
-            raise stale()
-        return interval
     return None, None
 
 
@@ -356,6 +461,8 @@ def commit(owner_id, grant_id, intent_id, request):
     notification = None
     with native.stoken_write_transaction():
         source, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        if grant.mode == "scheduler":
+            return commit_copy(source, grant, intent_id, request, item, fingerprint)
         query = Intent.objects.select_for_update().filter(pk=intent_id, grant=grant)
         intent = query.first()
         if source is None or intent is None:
@@ -436,3 +543,137 @@ async def notify(notification):
         # The committed cursor is discoverable by native polling. Never
         # report the encrypted payload or turn a committed write into an error.
         logger.warning("outbound CalDAV native notification failed")
+
+
+def covering_grants(grant, destination_uid):
+    """The owner's scheduler grants whose calendars include the destination, locked in key order."""
+    others = (
+        Grant.objects.select_for_update()
+        .filter(owner_id=grant.owner_id, mode="scheduler")
+        .exclude(pk=grant.pk)
+        .order_by("pk")
+    )
+    return [grant] + [
+        other for other in others if destination_uid == other.source.uid or destination_uid in other.busy_source_uids
+    ]
+
+
+def commit_copy(source, grant, work_id, request, item, fingerprint):
+    """Copy a server-held booking into the encrypted destination. Caller holds the stoken lock."""
+    if source is None:
+        raise missing()
+    now = timezone.now()
+    receipt = Intent.objects.filter(pk=work_id, grant=grant, status__in=COMMITTED, retain_until__gt=now).first()
+    if receipt is not None:
+        if hmac.compare_digest(receipt.commit_fingerprint, fingerprint):
+            return {"committed": True}, None
+        raise stale()
+    tokens, token = grant_tokens(grant)
+    check_guard(grant, token, request)
+    resource = find_copy(grant, work_id)
+    if resource is None:
+        raise stale()
+    kind = "delete" if resource.cancelled else "replace" if resource.native_uid else "create"
+    target = SimpleNamespace(
+        kind=kind, native_uid=resource.native_uid, native_etag=resource.native_etag, resource_id=resource.pk
+    )
+    check_commit_target(source, target, None if kind == "create" else resource, item)
+    covering = [(other, fresh(other, grant_tokens(other)[1], now)) for other in covering_grants(grant, source.uid)]
+
+    item_create(item, source, validate_etag=True)
+    changed = native_revision(source, item.uid)
+    if changed is None or changed.uid != item.content.uid:
+        raise stale()
+    resource_id = resource.pk
+    if kind == "delete":
+        resource.delete()
+        status = 204
+    else:
+        resource.native_uid = item.uid
+        resource.native_etag = changed.uid
+        resource.copied_version = resource.version
+        resource.save(update_fields=["native_uid", "native_etag", "copied_version"])
+        status = 201 if kind == "create" else 204
+    now = timezone.now()
+    Intent.objects.create(
+        id=work_id,
+        grant=grant,
+        kind=kind,
+        generation=grant.generation,
+        source_token=token,
+        href_digest="",
+        fingerprint="",
+        status=status,
+        resource_id=resource_id,
+        native_uid=item.uid,
+        result_revision=changed.uid,
+        commit_fingerprint=fingerprint,
+        expires_at=now,
+        finished_at=now,
+        retain_until=now + config.REPLAY_WINDOW,
+    )
+    # Carry every covering publication forward: the copied booking is in each
+    # one's served busy time through its held row, so a recipient reschedule or
+    # cancellation still moves Busy at once. Whatever removes a copied row while
+    # the calendar keeps the event (revoke, a refused copy) makes these shares
+    # stale instead (stale_covering). Stale shares stay stale.
+    for other, was_fresh in covering:
+        if was_fresh:
+            other_tokens, other.published_token = grant_tokens(other)
+            other.published_stokens = dict(other_tokens)
+            other.save(update_fields=["published_token", "published_stokens"])
+    grant.generation += 1
+    grant.save(update_fields=["generation"])
+    outgoing = CollectionItemOut.model_validate(item.model_dump(exclude={"etag"}))
+    return {"committed": True}, (source.uid, changed.stoken.uid, [outgoing])
+
+
+def busy_add(owner_id, grant_id, request):
+    added = sorted((utc_instant(span.start), utc_instant(span.end)) for span in request.intervals)
+    if any(start >= end for start, end in added):
+        raise invalid()
+    claimed = {(change.sourceUid, change.nativeUid) for change in request.changed}
+    with native.stoken_write_transaction():
+        _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
+        if grant.mode != "scheduler":
+            raise invalid()
+        sources = grant_sources(grant)
+        tokens = [(source_uid, current_token(source)) for source_uid, source in sources]
+        token = composite_token(tokens)
+        check_guard(grant, token, request)
+        published = grant.published_stokens
+        if not grant.published_token or set(published) != {source_uid for source_uid, _ in sources}:
+            raise stale()
+        if any(source_uid not in published for source_uid, _ in claimed):
+            raise invalid()
+        for source_uid, source in sources:
+            since = native.Stoken.objects.filter(uid=published[source_uid]).values_list("id", flat=True).first()
+            if since is None:
+                raise stale()
+            # Only item changes count; the calendar's own root item and its
+            # membership never carry events.
+            changed = (
+                native.CollectionItemRevision.objects.filter(item__collection=source, current=True, stoken_id__gt=since)
+                .exclude(item_id=source.main_item_id)
+                .values_list("item__uid", flat=True)
+            )
+            if any((source_uid, item_uid) not in claimed for item_uid in changed[: config.MAX_BUSY_ADD_CHANGED + 1]):
+                raise stale()
+        # Time outside the coverage window is already served as busy, so clipping
+        # loses nothing. Owner apps send the true intervals of the events they wrote.
+        added = [
+            (max(start, grant.coverage_start), min(end, grant.coverage_end))
+            for start, end in added
+            if start < grant.coverage_end and end > grant.coverage_start
+        ]
+        now = timezone.now()
+        # Add-only: a wrong or partial request can over-report busy time, never free it.
+        busy = merge_busy(grant, grant.busy, added, now)
+        if len(busy) > config.MAX_BUSY_INTERVALS:
+            raise ShareError(409, CAPACITY)
+        grant.busy = busy
+        grant.published_token = token
+        grant.published_stokens = dict(tokens)
+        grant.generation += 1
+        grant.save(update_fields=["busy", "published_token", "published_stokens", "generation"])
+        return {"grant": grant_json(grant, tokens, now)}

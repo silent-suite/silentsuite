@@ -1536,6 +1536,71 @@ class SiblingRoutesRuntimeTest {
         try { ActivityScenario.launchActivityForResult<CollectionActivity>(CollectionActivity.newCreateCollectionIntent(context,account,"ac41-create-generation",Constants.ETEBASE_TYPE_CALENDAR)).use { s -> waitUntil("editor") { var ok=false;s.onActivity { ok=it.supportFragmentManager.findFragmentById(R.id.fragment_container) is EditCollectionFragment };ok };s.onActivity { it.findViewById<android.widget.EditText>(R.id.display_name).setText("created");it.findViewById<android.widget.EditText>(R.id.description).setText("created description");assertFalse(it.findViewById<android.widget.EditText>(R.id.display_name).isSaveEnabled);assertFalse(it.findViewById<android.widget.EditText>(R.id.description).isSaveEnabled);it.recreate() };s.onActivity { assertEquals("created description",it.findViewById<android.widget.EditText>(R.id.description).text.toString());val f=it.supportFragmentManager.findFragmentById(R.id.fragment_container) as EditCollectionFragment;f.onOptionsItemSelected(MenuBuilder(it).add(0, R.id.on_save, 0, "Save")) };waitUntil("created view") { var ok=false;s.onActivity { ok=it.supportFragmentManager.findFragmentById(R.id.fragment_container) is ViewCollectionFragment };ok };assertEquals(1,calls.get());s.onActivity { val f=it.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment;assertEquals("created-uid",f.arguments!!.getString("collection.identity.uid"));assertEquals(Constants.ETEBASE_TYPE_CALENDAR,f.arguments!!.getString("collection.identity.type"));it.onBackPressedDispatcher.onBackPressed() };assertEquals(android.app.Activity.RESULT_CANCELED,s.result.resultCode) }} finally { collectionMutationOverride=null;runtimeFixtureOverride=null;removeAccountAndWait(manager,account) }
     }
 
+    /**
+     * The fixture twin of a Create whose Save returns after the app was left: the screen is stopped and its state is
+     * saved while the Save is held, so opening the created collection at once would throw from the fragment manager.
+     * It opens when the screen is shown again.
+     */
+    @Test
+    fun aFixtureCreateThatFinishesWhileTheScreenIsStoppedOpensTheCreatedCollectionWhenItIsShownAgain() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = AccountManager.get(context)
+        val creationId = "ac41-stopped-create-generation"
+        val account = addAccount(manager, "ac41-stopped-create", creationId)
+        val state = AtomicReference(fixture("created-uid", ""))
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        runtimeFixtureOverride = exactFixture(account, creationId, null, Constants.ETEBASE_TYPE_CALENDAR) { state.get() }
+        collectionMutationOverride = { _, _, mutation ->
+            state.set(state.get().copy(name = mutation.name, description = mutation.description))
+            held.countDown()
+            check(release.await(60, TimeUnit.SECONDS)) { "the held Save was never released" }
+            "created-uid"
+        }
+        try {
+            ActivityScenario.launchActivityForResult<CollectionActivity>(
+                CollectionActivity.newCreateCollectionIntent(context, account, creationId, Constants.ETEBASE_TYPE_CALENDAR)).use { scenario ->
+                waitUntil("the editor") {
+                    var shown = false
+                    scenario.onActivity { shown = it.supportFragmentManager.findFragmentById(R.id.fragment_container) is EditCollectionFragment }
+                    shown
+                }
+                scenario.onActivity { activity ->
+                    activity.findViewById<android.widget.EditText>(R.id.display_name).setText("created while stopped")
+                    val editor = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as EditCollectionFragment
+                    editor.onOptionsItemSelected(MenuBuilder(activity).add(0, R.id.on_save, 0, "Save"))
+                }
+                assertTrue("the Save reached the held mutation", held.await(30, TimeUnit.SECONDS))
+                scenario.moveToState(Lifecycle.State.CREATED)
+                var saved = false
+                scenario.onActivity { saved = it.supportFragmentManager.isStateSaved }
+                assertTrue("PREREQUISITE: the screen is stopped and its state is saved while the Save is held", saved)
+
+                release.countDown()
+                // The Save returns on the main thread while the state is still saved; give it time to run.
+                SystemClock.sleep(1_000)
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                scenario.onActivity { activity ->
+                    assertTrue("the state is still saved", activity.supportFragmentManager.isStateSaved)
+                    assertTrue("the editor waits while the screen is stopped",
+                        activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is EditCollectionFragment)
+                }
+
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                waitUntil("the created collection to open once the screen is shown again") {
+                    var opened = false
+                    scenario.onActivity { opened = it.supportFragmentManager.findFragmentById(R.id.fragment_container) is ViewCollectionFragment }
+                    opened
+                }
+            }
+        } finally {
+            release.countDown()
+            collectionMutationOverride = null
+            runtimeFixtureOverride = null
+            removeAccountAndWait(manager, account)
+        }
+    }
+
     @Test
     fun collectionEditCompletionReturnsToUpdatedCollection() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext;val manager=AccountManager.get(context);val account=addAccount(manager,"ac41-edit","ac41-edit-generation");val initialState=fixture();val state=AtomicReference(initialState);val calls=AtomicInteger()

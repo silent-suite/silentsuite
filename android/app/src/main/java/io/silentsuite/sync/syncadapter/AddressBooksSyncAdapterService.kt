@@ -18,6 +18,25 @@ import io.silentsuite.sync.model.CollectionInfo
 import io.silentsuite.sync.resource.LocalAddressBook
 import java.util.*
 
+private const val EXTRA_CONTACTS_PARENT_INCOMPLETE = "io.silentsuite.sync.CONTACTS_PARENT_INCOMPLETE"
+
+/**
+ * Contacts parent failures keep the causes the dashboard can explain (connection, sign-in,
+ * local storage, permission); anything else reads as a Contacts refresh problem. An incomplete
+ * parent (missing attempt or child identity) retries through an I/O count, which must not read
+ * as a connection failure.
+ */
+internal fun contactsParentFailureCategory(category: SyncStatusStore.FailureCategory, parentIncomplete: Boolean) = when {
+    parentIncomplete -> SyncStatusStore.FailureCategory.PARENT_REFRESH
+    else -> when (category) {
+        SyncStatusStore.FailureCategory.PERMISSION,
+        SyncStatusStore.FailureCategory.NETWORK,
+        SyncStatusStore.FailureCategory.AUTHENTICATION,
+        SyncStatusStore.FailureCategory.STORAGE -> category
+        else -> SyncStatusStore.FailureCategory.PARENT_REFRESH
+    }
+}
+
 class AddressBooksSyncAdapterService : SyncAdapterService() {
 
     override fun syncAdapter(): AbstractThreadedSyncAdapter {
@@ -67,6 +86,8 @@ class AddressBooksSyncAdapterService : SyncAdapterService() {
                 statusStore.childIdentity(child)?.let { child to it }
             }.toMap()
             if (attemptId == null || mainIdentity == null || childTargets.size != childAccounts.size) {
+                // The I/O count only asks Android to retry; the flag keeps this out of the connection category.
+                extras.putBoolean(EXTRA_CONTACTS_PARENT_INCOMPLETE, true)
                 syncResult.stats.numIoExceptions++
                 syncResult.delayUntil = maxOf(syncResult.delayUntil, Constants.DEFAULT_RETRY_DELAY)
                 return Completion.FAILURE
@@ -97,7 +118,7 @@ class AddressBooksSyncAdapterService : SyncAdapterService() {
         }
 
         override fun recordFailure(account: Account, extras: Bundle, category: SyncStatusStore.FailureCategory): SyncStatusStore.MutationResult {
-            val safeCategory = if (category == SyncStatusStore.FailureCategory.PERMISSION) category else SyncStatusStore.FailureCategory.PARENT_REFRESH
+            val safeCategory = contactsParentFailureCategory(category, extras.getBoolean(EXTRA_CONTACTS_PARENT_INCOMPLETE))
             val attemptId = syncAttempt(extras) ?: return SyncStatusStore.MutationResult.REJECTED
             val mainIdentity = contactsMainIdentity(extras) ?: return SyncStatusStore.MutationResult.REJECTED
             return SyncStatusStore(context).failContactsParentResult(mainIdentity, attemptId, syncRequestId(extras), safeCategory)

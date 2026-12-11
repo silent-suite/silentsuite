@@ -48,9 +48,9 @@ If you open the form from a sync or loading warning and the log has entries, the
 
 ## Report a sync failure
 
-Where available, open **Report this failure** from a sync or loading error. The report can show which step failed, the service involved when known, and recent recovery. On the web, sync details can also show which step failed, the error code the server returned, and whether a file import finished, partly finished or could not be confirmed. They never include event details, file names or server addresses. It can also show what the app observed before sync stopped, such as whether Android began the scheduled attempt. The form shows what it will include. Untick the sync details to leave them out.
+Where available, open **Report this problem** from a sync or loading error. On Android, the link is **Report this failure**. The web app also shows **Report this problem** on error pages and next to a save or import that failed unexpectedly. The report then includes a fixed code for the page or action that failed, never the error text. The report can show which step failed, the service involved when known, and recent recovery. On the web, sync details can also show which step failed, the error code the server returned, and whether a file import finished, partly finished or could not be confirmed. They never include event details, file names or server addresses. It can also show what the app observed before sync stopped, such as whether Android began the scheduled attempt. The form shows what it will include. Untick the sync details to leave them out.
 
-On Android and Bridge, **Report recent failure** is available while the failure is still in the local history after a successful retry. The report can show both the failure and the recovery.
+On Android, **Report recent failure** is available while the failure is still in the local history after a successful retry. On Bridge, the account card's **Report this problem** link stays available for that time. The report can show both the failure and the recovery.
 
 The app keeps up to 32 sync observations per account on your device. It can include observations from the last seven days and removes expired entries during use.
 

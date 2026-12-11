@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
@@ -42,15 +42,17 @@ import { canWriteNotebook, newNoteNotebook, useNotebookStore, type Notebook } fr
 import { NoteNotCreatedError, type NoteNotCreatedReason } from '@/app/lib/note-not-created'
 import { foldForSearch, noteMatchesFoldedQuery } from '@/app/lib/note-search-fold'
 import { showErrorToast, showWarningToast } from '@/app/stores/use-toast-store'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { useSidebarStore } from '@/app/stores/use-sidebar-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { formatDate } from '@/app/lib/date'
+import { formatDate, formatLocaleTime } from '@/app/lib/date'
 import { PullToRefresh } from '@/app/components/PullToRefresh'
 import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { NotesEmptyState } from '@/app/components/empty-state'
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
+import type { RefusedInput } from './MarkdownEditor'
 
 // The editor runs in the browser only. CodeMirror reads document.documentElement at load,
 // and on the server Etebase's React Native shim sets global.document = {}, so loading it
@@ -189,7 +191,7 @@ function isValidDate(date: Date): boolean {
 function formatNoteDate(date: Date, dateFormat: DateFormat, timeFormat: TimeFormat, locale: string, now = new Date()): string {
   if (!isValidDate(date)) return ''
   if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', hour12: timeFormat !== '24h' })
+    return formatLocaleTime(date, locale, { hour: 'numeric', minute: '2-digit', hour12: timeFormat !== '24h' })
   }
   const sameYear = date.getFullYear() === now.getFullYear()
   return formatDate(date, dateFormat, sameYear ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' }, locale)
@@ -347,6 +349,8 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
   const [title, setTitle] = useState(held?.draft.title ?? note.title)
   const [content, setContent] = useState(held?.draft.content ?? note.content)
   const [preview, setPreview] = useState(false)
+  // A paste or drop the editor refused because it brought no text; the count makes a repeat read out again.
+  const [refusedInput, setRefusedInput] = useState<{ kind: RefusedInput; count: number } | null>(null)
   const [saveState, setSaveState] = useState<SaveState>(
     held ? (held.failed || held.copy ? 'failed' : 'pending') : copied ? 'copied' : 'clean',
   )
@@ -554,7 +558,11 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
   // typed back to the saved version would look clean and take it; the end of a save that
   // was not accepted checks the row again (cleanGen).
   // A different revision is a different base even when the text is the same.
-  useEffect(() => {
+  // A layout effect: its updates render synchronously, and React runs the editor's effects at
+  // the end of that commit, so the new base, the page's text and the editor's document change in
+  // one browser task and no key lands on the older text in between. As a passive effect the text
+  // followed a task later; a deferred copy of the note between the store and here would do the same.
+  useLayoutEffect(() => {
     if (isDirty() || inFlightRef.current > 0) return
     const base = lineageRef.current.base
     if (base.title === note.title && base.content === note.content && base.revision === note.revision) return
@@ -871,6 +879,10 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
           >
             {moveFailed ? t('moveFailed') : saveState === 'clean' ? '' : t(SAVE_STATE_KEY[saveState])}
           </span>
+          {/* A refused save (changed elsewhere, or its notebook is gone) has its own notice. */}
+          {saveState === 'failed' && !moveFailed && refusal === null && !notebookGone && (
+            <ReportFailureLink code="note_save_failed" newTab />
+          )}
           <span className="sr-only" aria-live="polite" aria-atomic="true" data-testid="note-save-announcement">
             {saveAnnouncement}
           </span>
@@ -990,9 +1002,11 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
         <MarkdownEditor
           value={content}
           onChange={(next) => {
+            setRefusedInput(null)
             setContent(next)
             schedule({ content: next })
           }}
+          onRefusedInput={(kind) => setRefusedInput((last) => ({ kind, count: (last?.count ?? 0) + 1 }))}
           placeholder={t('bodyPlaceholder')}
           ariaLabel={t('bodyLabel')}
           readOnly={editorReadOnly}
@@ -1001,6 +1015,14 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
             : `min-h-0 flex-1 overflow-hidden rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] focus-within:ring-2 focus-within:ring-[rgb(var(--focus-ring))] ${!canWrite ? 'opacity-60' : ''}`}
           ariaDescribedBy={editorReadOnly ? undefined : editorHintId}
         />
+        {/* Always rendered, so screen readers announce the notice when it appears; empty, it takes back the gap. */}
+        <div aria-live="polite" data-testid="note-input-notice" className="empty:-mt-1">
+          {refusedInput && (
+            <p key={refusedInput.count} className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-[rgb(var(--foreground))]">
+              {t(refusedInput.kind === 'file' ? 'inputRefusedFile' : 'inputRefusedNoText')}
+            </p>
+          )}
+        </div>
         {!editorReadOnly && (
           <p id={editorHintId} className="hidden text-xs text-[rgb(var(--muted))] group-focus-within:block">
             {t('editorKeyboardHint')}{' '}
@@ -1140,6 +1162,11 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   // The offline queue refuses a new note, so New note is off until there is a connection.
   const canCreateNote = canWrite && isOnline && !isLoading && newNoteTarget !== undefined && !creating
   const offlineNoticeId = useId()
+  // Visible words for where New note puts a note, read out as the button's description.
+  // A note cannot be created without a subscription, so no target is promised then.
+  const newNoteTargetId = useId()
+  const newNoteTargetText = canWrite && newNoteTarget ? t('newNoteTarget', { name: newNoteTarget.name }) : null
+  const newNoteDescribedBy = [newNoteTargetText ? newNoteTargetId : null, canWrite && !isOnline ? offlineNoticeId : null].filter(Boolean).join(' ') || undefined
   // Offline is all that keeps New note off: the empty states then say so instead of inviting a note.
   const createNeedsConnection = !isOnline && canWrite && newNoteTarget !== undefined
   // The picker offers every shown writable notebook, plus the note's own so it always shows.
@@ -1327,7 +1354,8 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
         )}
       </div>
 
-      <div className="flex items-center justify-between">
+      {/* Wraps when a long notebook name under New note leaves no room beside the title. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <div className="flex items-center gap-3">
           {selectedNote && (
             <button
@@ -1357,7 +1385,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
             </span>
           </h2>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex max-w-full items-center gap-2">
           <button
             type="button"
             onClick={() => setCollectionSheetOpen(true)}
@@ -1380,18 +1408,33 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
               <Folder className="h-5 w-5" />
             </button>
           )}
-          <button
-            type="button"
-            ref={newNoteRef}
-            onClick={() => void handleCreate()}
-            disabled={!canCreateNote}
-            aria-describedby={canWrite && !isOnline ? offlineNoticeId : undefined}
-            title={!canWrite ? t('subscriptionRequired') : !isOnline ? t('newNoteOffline') : newNoteTarget ? t('newNoteIn', { name: newNoteTarget.name }) : !isLoading ? t('noWritableNotebook') : undefined}
-            className={`flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2 ${!canCreateNote ? 'cursor-not-allowed opacity-50' : 'hover:bg-emerald-800'}`}
-          >
-            <Plus className="h-4 w-4" />
-            {t('newNote')}
-          </button>
+          {/* The target sits under the button, not in its name: the name stays "New note", and the
+              button's description reads the notebook (and the offline notice) out. The long name is cut
+              visually; the title and the description keep all of it. */}
+          <div className="flex min-w-0 flex-col items-end gap-0.5">
+            <button
+              type="button"
+              ref={newNoteRef}
+              onClick={() => void handleCreate()}
+              disabled={!canCreateNote}
+              aria-describedby={newNoteDescribedBy}
+              title={!canWrite ? t('subscriptionRequired') : !isOnline ? t('newNoteOffline') : !newNoteTarget && !isLoading ? t('noWritableNotebook') : undefined}
+              className={`flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2 ${!canCreateNote ? 'cursor-not-allowed opacity-50' : 'hover:bg-emerald-800'}`}
+            >
+              <Plus className="h-4 w-4" />
+              {t('newNote')}
+            </button>
+            {newNoteTargetText && (
+              <span
+                id={newNoteTargetId}
+                data-testid="new-note-target"
+                title={newNoteTargetText}
+                className="max-w-[min(14rem,60vw)] truncate text-xs text-[rgb(var(--muted))]"
+              >
+                {newNoteTargetText}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 

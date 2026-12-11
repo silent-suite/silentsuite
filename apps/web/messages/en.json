@@ -3,7 +3,7 @@
     "title": "What's new in {version}",
     "description": "Changes in this web release.",
     "experimental": "Try it out (Experimental, off by default)",
-    "turnOn": "Turn on →",
+    "turnOn": "Turn on",
     "fullNotes": "Full release notes",
     "close": "Close",
     "ok": "OK",
@@ -219,7 +219,7 @@
     "allNotebooks": "All",
     "notebookFilterLabel": "Show notes from",
     "notebookLabel": "Notebook",
-    "newNoteIn": "New note in {name}",
+    "newNoteTarget": "in {name}",
     "newNoteOffline": "New note is turned off while you are offline. A new note needs a connection.",
     "moveOffline": "Moving a note is turned off while you are offline. A move needs a connection.",
     "emptyOfflineDescription": "New notes need a connection, so New note is turned off while you are offline.",
@@ -235,6 +235,8 @@
     "moveNote": "Move",
     "editorKeyboardHint": "Tab indents. To leave the editor, press Escape and then Tab within two seconds, or press Ctrl+M (Shift+Alt+M on macOS) so that Tab moves focus.",
     "editorKeyboardHintNvda": "With NVDA, press Escape twice before Tab, or use Ctrl+M: NVDA takes the first Escape.",
+    "inputRefusedFile": "Images and other files cannot be added to notes yet. Your note was not changed.",
+    "inputRefusedNoText": "There was no plain text to add. Your note was not changed.",
     "deleteNotebookTitle": "Delete notebook?",
     "deleteNotebookMessage": "{count, plural, =0 {\"{name}\" shows no notes and will be deleted.} one {\"{name}\" and the # note in it will be deleted.} other {\"{name}\" and the # notes in it will be deleted.}} This cannot be undone. {count, plural, =0 {The server keeps the notebook, encrypted.} other {The server keeps the notebook and its notes, encrypted.}}",
     "deleteNotebookUnsaved": "Notebook not deleted: a note in it has changes that are not on the server yet, such as a note marked Not saved. Nothing was deleted.",
@@ -293,7 +295,7 @@
       }
   },
   "SettingsReport": {
-    "sendReport": "Report this failure",
+    "sendReport": "Report this problem",
     "unsupportedActivity": "This service rejected the report format. To send without sync details, untick the activity log and press Send. You can also copy or email the full report.",
     "summarySync": "Sync keeps failing",
     "summaryDomain": "{domain, select, calendar {My calendar could not be loaded} contacts {My contacts could not be loaded} tasks {My tasks could not be loaded} notes {My notes could not be loaded} other {Some of my data could not be loaded}}",
@@ -496,7 +498,6 @@
     "search": "Search contacts",
     "searchPlaceholder": "Search contacts...",
     "view": "Contact view",
-    "display": "Contact display",
     "all": "All",
     "favorites": "Favorites",
     "map": "Map",
@@ -817,7 +818,15 @@
     "syncFailedCheckConnection": "Sync failed. Check your connection.",
     "syncFailedRetrying": "Sync failed. Retrying...",
     "eventSaveFailed": "Failed to save event. Please try again.",
-    "eventDeleteFailed": "Failed to delete event. Please try again."
+    "eventDeleteFailed": "Failed to delete event. Please try again.",
+    "dataNotLoaded": "This data hasn't finished loading yet. Retry sync, then try again.",
+    "birthdaysCalendarManaged": "The Birthdays calendar is managed in Settings and can’t be cleared or deleted here.",
+    "collectionCreateFailed": "Failed to create {kind, select, calendar {calendar} tasks {task list} contacts {address book} notes {notebook} other {collection}}. Please try again.",
+    "collectionDeleteFailed": "Failed to delete {kind, select, calendar {calendar} tasks {task list} contacts {address book} notes {notebook} other {collection}}. Please try again.",
+    "collectionDeleteLastRefused": "Create another {kind, select, calendar {calendar} tasks {task list} contacts {address book} notes {notebook} other {collection}} before deleting this one.",
+    "collectionDeleteAdminOnly": "Only an admin of this shared {kind, select, calendar {calendar} tasks {task list} contacts {address book} notes {notebook} other {collection}} can delete it.",
+    "collectionItemsPartlyDeleted": "Deleted {deleted} of {total} {kind, select, calendar {events} tasks {tasks} contacts {contacts} notes {notes} other {items}}. Please try again to delete the rest.",
+    "collectionItemsDeleteFailed": "Failed to delete {kind, select, calendar {events} tasks {tasks} contacts {contacts} notes {notes} other {items}}. Please try again."
   },
   "SharedLabels": {
     "suggestions": "Label suggestions"
@@ -1108,16 +1117,24 @@
   },
   "ContactsMap": {
     "loadFailed": "Could not load the map data. Reload the page and try again.",
+    "unavailable": "This browser can't show the map. Turning on hardware acceleration in its settings may help.",
     "loading": "Loading map…",
-    "mapLabel": "Map of your contacts: {contacts, plural, one {# contact} other {# contacts}} in {countries, plural, one {# country} other {# countries}}.",
-    "countedOncePerCountry": "A contact with addresses in more than one country is counted once in each, so these numbers can add up to more than {total, plural, one {# contact} other {# contacts}}.",
-    "unplaced": "{count, plural, one {# contact is} other {# contacts are}} not on the map: no country, or one that could not be matched exactly.",
-    "byCountry": "Contacts by country",
-    "country": "Country",
-    "contacts": "Contacts",
-    "cityExactOnly": "A city is shown only when it matches one place in the map data exactly.",
-    "byCity": "Contacts by city",
-    "city": "City",
+    "mapTitle": "Map of your contacts",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "close": "Close",
+    "toggleAttribution": "Show map credits",
+    "openContact": "Open contact",
+    "contactsHere": "{count, plural, one {# contact} other {# contacts}} here",
+    "listLabel": "Contacts on the map ({count})",
     "attribution": "Map data: Natural Earth (public domain)."
+  },
+  "FeedbackPrompt": {
+    "title": "How is SilentSuite working for you?",
+    "body": "If something isn't working or you're missing a feature, tell me. I read every report.",
+    "reportProblem": "Report a problem",
+    "suggestFeature": "Suggest a feature",
+    "notNow": "Not now",
+    "dontAskAgain": "Don't ask again"
   }
 }

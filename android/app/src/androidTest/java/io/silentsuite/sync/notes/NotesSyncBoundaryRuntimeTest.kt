@@ -76,6 +76,7 @@ import io.silentsuite.sync.ui.notes.HeldTextFragment
 import io.silentsuite.sync.ui.notes.HeldTextRow
 import io.silentsuite.sync.ui.notes.NoteContent
 import io.silentsuite.sync.ui.notes.NoteDeleteConfirmation
+import io.silentsuite.sync.ui.notes.NoteEditorCore
 import io.silentsuite.sync.ui.notes.NoteEditorViewModel
 import io.silentsuite.sync.ui.notes.NoteMoveConfirmation
 import io.silentsuite.sync.ui.notes.PendingUnavailable
@@ -1931,6 +1932,8 @@ class NotesSyncBoundaryRuntimeTest {
     /**
      * A note with unsynced text asks, after the delete, separately whether to discard that text, and Cancel there deletes
      * nothing. A new note that never synced is dropped from this device after both answers, and no run sends anything for it.
+     * One deleted in another window while this editor is open on it stays deleted: this editor's next save writes nothing
+     * and says why, with its text still on screen.
      */
     @Test fun deletingUnsyncedTextAsksForItsDiscardSeparatelyAndANoteThatNeverSyncedSendsNothing() {
         val account = newAccount("gen-delete-text")
@@ -1944,6 +1947,7 @@ class NotesSyncBoundaryRuntimeTest {
         val edited = (store.read(note.uid) as PendingNotesStore.Read.Present).entry
         val discardText = context.getString(R.string.notes_delete_discard_title) to context.getString(R.string.notes_delete_discard_text)
         var created = ""
+        var openTwice = ""
         ActivityScenario.launch<NotesActivity>(NotesActivity.newIntent(context, account, "gen-delete-text")).use { scenario ->
             awaitSettled(identity)
             openEditor(scenario, "Work", note.uid)
@@ -1979,7 +1983,32 @@ class NotesSyncBoundaryRuntimeTest {
             answerDelete(scenario)
             waitUntil("the note list again") { noteList(scenario) != null }
             assertEquals("dropped from this device", PendingNotesStore.Read.Missing, store.read(created))
+
+            // Another new note, open here while another window deletes it, through the store call that window's confirmed
+            // delete and discard make. A note that never synced is only removed, so the deleted item it carries is not used.
+            waitUntil("New note to show again") { noteList(scenario)?.offersNewNote == true }
+            scenario.onActivity { it.findViewById<View>(R.id.notes_new_note).performClick() }
+            waitUntil("the editor of the second new note") { onEditor(scenario) { it.editing } == true }
+            scenario.onActivity { it.findViewById<EditText>(R.id.note_body_edit).append("Open in two windows") }
+            assertTrue(awaitSave(scenario, "the second new note to be saved") is SaveResult.Saved)
+            openTwice = checkNotNull(onEditor(scenario) { it.editorModel.noteUid })
+            val shown = (store.read(openTwice) as PendingNotesStore.Read.Present).entry
+            assertEquals("the other window's delete", PendingNotesStore.NoteDelete.Dropped, store.deleteNote(openTwice, notebook,
+                shown.version, PendingNotesStore.digestOf(shown.blob), discardConfirmed = true, revision = shown.revision,
+                deleted = shown.blob))
+            assertEquals("gone from this device before this editor saves", PendingNotesStore.Read.Missing, store.read(openTwice))
+            scenario.onActivity { it.findViewById<EditText>(R.id.note_body_edit).append(", typed on here") }
+            waitUntil("this editor's save to answer that the note was deleted") {
+                onEditor(scenario) { it.editorModel.core.takeIf { c -> c.mode == NoteEditorCore.Mode.STOPPED }?.lastResult } ==
+                    SaveResult.Deleted
+            }
+            assertEquals(context.getString(R.string.notes_editor_deleted), statusLine(scenario))
+            assertEquals("its text stays on screen", "Open in two windows, typed on here",
+                onEditor(scenario) { it.editorModel.core.body })
+            assertEquals("the note stays deleted", PendingNotesStore.Read.Missing, store.read(openTwice))
         }
+        assertEquals("nothing wrote it back when the editor closed", PendingNotesStore.Read.Missing,
+            pending(account, "gen-delete-text").read(openTwice))
         val since = fake.requests.size
         syncNow(account, "gen-delete-text")
         assertEquals("one upload: the delete of the synced note", 1, uploads(since).size)
@@ -1987,6 +2016,7 @@ class NotesSyncBoundaryRuntimeTest {
         assertTrue(onServer.isDeleted)
         assertEquals("the discarded text never reached the server", "", onServer.contentString)
         assertFalse("the new note never reached the server", created in fake.itemUids(notebook))
+        assertFalse("nor did the one deleted in another window", openTwice in fake.itemUids(notebook))
         assertTrue(pendingHeaders(account, "gen-delete-text").isEmpty())
         assertSucceeded(status(account, "gen-delete-text"))
     }

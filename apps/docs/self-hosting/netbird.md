@@ -160,7 +160,7 @@ NetBird also has a "Direct Upstream" option and a Proxy Cluster target type, whe
 
 ## Path B: your own proxy, NetBird as the network
 
-Here NetBird is just the private network. Your usual Caddy, nginx or Traefik terminates HTTPS, using the examples in [SELF-HOSTING.md](https://github.com/silent-suite/silentsuite/blob/main/self-host/SELF-HOSTING.md#reverse-proxy-examples) or the [Quick Start](./quick-start.md). What changes:
+Here NetBird is just the private network. Your usual Caddy, nginx or Traefik terminates HTTPS, using the examples in [SELF-HOSTING.md](https://github.com/silentsuite-io/silentsuite/blob/main/self-host/SELF-HOSTING.md#reverse-proxy-examples) or the [Quick Start](./quick-start.md). What changes:
 
 ### B1. Private: proxy on the SilentSuite machine, peers only
 

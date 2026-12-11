@@ -13,7 +13,7 @@ Get a local SilentSuite development environment running. You should be able to g
 ## 1. Clone the Repository
 
 ```bash
-git clone https://github.com/silent-suite/silentsuite.git
+git clone https://github.com/silentsuite-io/silentsuite.git
 cd silentsuite
 ```
 

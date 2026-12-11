@@ -59,7 +59,7 @@ export function buildIssue({ releaseId, tag, sourceSha, runUrl, phase, outcome, 
   const safeTag = typeof tag === 'string' && TAG_GRAMMAR.test(tag) ? tag : '[tag failed validation]'
   const safeId = /^[1-9][0-9]{0,15}$/.test(String(releaseId)) ? String(releaseId) : '[unknown]'
   const safeSha = typeof sourceSha === 'string' && /^[0-9a-f]{40}$/.test(sourceSha) ? sourceSha : '[source sha unknown]'
-  const safeRun = typeof runUrl === 'string' && /^https:\/\/github\.com\/silent-suite\/silentsuite\/actions\/runs\/[0-9]+(\/attempts\/[0-9]+)?$/.test(runUrl) ? runUrl : '[run url failed validation]'
+  const safeRun = typeof runUrl === 'string' && /^https:\/\/github\.com\/silentsuite-io\/silentsuite\/actions\/runs\/[0-9]+(\/attempts\/[0-9]+)?$/.test(runUrl) ? runUrl : '[run url failed validation]'
   const safePhase = cleanText(phase, 60).replace(/[^a-z0-9 _-]/gi, '')
   const safeOutcome = cleanText(outcome, 40).replace(/[^a-z0-9-]/gi, '')
   const claim = publication || 'unknown'
@@ -119,14 +119,14 @@ async function githubJson(fetchImpl, url, { method = 'GET', token, body } = {}) 
   return { status: response.status, json: await response.json().catch(() => ({})) }
 }
 
-export async function findOpenIssueWithTitle({ fetchImpl = globalThis.fetch, token, repository = 'silent-suite/silentsuite', apiBase = 'https://api.github.com', title }) {
+export async function findOpenIssueWithTitle({ fetchImpl = globalThis.fetch, token, repository = 'silentsuite-io/silentsuite', apiBase = 'https://api.github.com', title }) {
   const url = `${apiBase}/repos/${repository}/issues?labels=${encodeURIComponent(ISSUE_LABEL)}&state=open&per_page=100`
   const { status, json } = await githubJson(fetchImpl, url, { token })
   if (status !== 200 || !Array.isArray(json)) throw new Error(`open-issue listing returned ${status}`)
   return json.find((issue) => issue.title === title) ?? null
 }
 
-export async function createIssueWithReadback({ fetchImpl = globalThis.fetch, token, repository = 'silent-suite/silentsuite', apiBase = 'https://api.github.com', issue }) {
+export async function createIssueWithReadback({ fetchImpl = globalThis.fetch, token, repository = 'silentsuite-io/silentsuite', apiBase = 'https://api.github.com', issue }) {
   const existing = await findOpenIssueWithTitle({ fetchImpl, token, repository, apiBase, title: issue.title })
   if (existing) return { number: existing.number, url: existing.html_url, deduped: true }
   const headers = { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'silentsuite-zapstore-lane', 'Content-Type': 'application/json' }

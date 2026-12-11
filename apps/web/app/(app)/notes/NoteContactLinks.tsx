@@ -9,6 +9,7 @@ import { ModalDialog } from '@/app/components/modal-dialog'
 import { NoteContactLinkRow, UnavailableNoteContactLinkRow } from '@/app/components/NoteContactLinkRow'
 import { useDomainInitializing } from '@/app/hooks/use-domain-initializing'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { getFilteredContacts } from '@/app/stores/use-contact-store'
 import { useContactListStore } from '@/app/stores/use-contact-list-store'
 import { useCanLinkNoteContact, useLinkableContacts, useLinkedContacts, useNoteContactLinkStore } from '@/app/stores/use-note-contact-link-store'
@@ -139,6 +140,7 @@ function ContactPicker({ noteId, linkedIds, restoreFocusTo, onClose }: {
         )}
       </div>
       {failed && <p role="alert" className="mt-2 text-sm text-[rgb(var(--foreground))]">{t('linkFailed')}</p>}
+      {failed && <ReportFailureLink code="note_save_failed" newTab />}
       {isError && (
         <button type="button" className={`${BUTTON_CLASS} mt-2 self-start`} disabled={saving} onClick={() => void refresh()}>
           {t('reloadLinks')}

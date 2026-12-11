@@ -23,8 +23,8 @@ android {
         minSdkVersion 29
         targetSdkVersion 36
 
-        versionCode 41
-        versionName "0.5.24-beta"
+        versionCode 42
+        versionName "0.5.25-beta"
 
         buildConfigField "boolean", "customCerts", "true"
     }
@@ -52,8 +52,8 @@ android {
             }
         }
         release {
-            buildConfigField 'boolean', 'ALLOW_BUNDLED_WEB_HOME',
-                    (providers.gradleProperty('silentsuiteWebHome').orNull == 'true').toString()
+            // Web home ships in release builds; users opt in under Settings > Experimental (off by default).
+            buildConfigField 'boolean', 'ALLOW_BUNDLED_WEB_HOME', 'true'
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
             testProguardFile 'proguard-rules.txt'

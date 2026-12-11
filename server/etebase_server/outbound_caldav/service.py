@@ -1,14 +1,17 @@
+import base64
 import hashlib
 import json
 import secrets
 from contextlib import contextmanager
+from datetime import timedelta
 from functools import wraps
 from uuid import UUID
 
 from django.db import connections, transaction
-from django.db.models import Exists, F, Max, OuterRef, Subquery, Value
+from django.db.models import Exists, F, Max, OuterRef, Q, Subquery, Value
 from django.db.models.functions import Coalesce, Greatest
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 
 from etebase_server.django import models as native
 from etebase_server.fastapi.db_hack import django_db_cleanup
@@ -116,7 +119,7 @@ def grant_reference(grant_id, *, owner_id=None):
     query = Grant.objects.filter(pk=grant_id)
     if owner_id is not None:
         query = query.filter(owner_id=owner_id)
-    return query.values("source_id", "owner_id").first()
+    return query.values("source_id", "owner_id", "busy_source_uids").first()
 
 
 def lock_source_and_grant(grant_id, *, owner_id=None):
@@ -125,13 +128,20 @@ def lock_source_and_grant(grant_id, *, owner_id=None):
         raise missing()
     # Caller holds the native stoken lock when writing native or publication
     # state. A DAV stage takes only its admission lock before locking the source.
-    source = (
+    # Native writes lock their collection row, so locking every covered calendar
+    # (in key order, before the grant) settles them for a booking decision.
+    rows = list(
         live_sources(reference["owner_id"])
         .select_for_update(of=("self",))
-        .filter(pk=reference["source_id"])
+        .filter(Q(pk=reference["source_id"]) | Q(uid__in=reference["busy_source_uids"]))
+        .order_by("pk")
+    )
+    source = next((row for row in rows if row.pk == reference["source_id"]), None)
+    grant = (
+        Grant.objects.select_for_update()
+        .filter(pk=grant_id, source_id=reference["source_id"], owner_id=reference["owner_id"])
         .first()
     )
-    grant = Grant.objects.select_for_update().filter(pk=grant_id, **reference).first()
     if grant is None:
         raise missing()
     return source, grant
@@ -173,11 +183,51 @@ def native_revision(source, native_uid):
     )
 
 
+def grant_sources(grant):
+    """The grant's calendars, destination first, each live calendar or None."""
+    uids = [grant.source.uid, *grant.busy_source_uids]
+    live = {source.uid: source for source in live_sources(grant.owner_id).filter(uid__in=uids)}
+    return [(source_uid, live.get(source_uid)) for source_uid in uids]
+
+
+def composite_token(tokens):
+    """One revision token over [(uid, token)], destination first; None if any calendar is gone."""
+    if not tokens or any(token is None for _, token in tokens):
+        return None
+    if len(tokens) == 1:
+        # Single-calendar shares keep the raw stoken, so older owner apps still match it.
+        return tokens[0][1]
+    payload = json.dumps([[source_uid, token] for source_uid, token in tokens], separators=(",", ":"))
+    hashed = hashlib.sha256(b"silentsuite-outbound-sources-v1\0" + payload.encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(hashed).decode("ascii").rstrip("=")[:43]
+
+
+def grant_tokens(grant):
+    tokens = [(source_uid, current_token(source)) for source_uid, source in grant_sources(grant)]
+    return tokens, composite_token(tokens)
+
+
 def fresh(grant, token, now):
+    if grant.mode == "scheduler":
+        # No lease: the publication holds until a covered calendar changes. Served
+        # busy time also includes every server-held booking (served_busy), so no
+        # owner app needs to be online to keep it correct.
+        return bool(token and grant.published_at and grant.published_token == token)
     return bool(token and grant.published_token == token and grant.valid_until and grant.valid_until > now)
 
 
-def grant_json(grant, source_uid, token, now):
+def uncopied(grant):
+    return Resource.objects.filter(grant=grant, detached=False).exclude(version=F("copied_version"))
+
+
+def pending_copies(grant):
+    # Every accepted recipient change not in the calendar yet, including one whose
+    # copy was refused, so the owner is asked before revoking would drop it.
+    return Resource.objects.filter(grant=grant).exclude(version=F("copied_version")).count()
+
+
+def grant_json(grant, tokens, now):
+    token = composite_token(tokens)
     if grant.published_at is None:
         phase = "unpublished"
     elif not fresh(grant, token, now):
@@ -186,12 +236,14 @@ def grant_json(grant, source_uid, token, now):
         phase = "conflict" if grant.conflicted else "fresh"
     return {
         "id": str(grant.pk),
-        "sourceUid": source_uid,
+        "sourceUid": tokens[0][0],
         "mode": grant.mode,
         "label": grant.label,
         "zone": grant.zone,
         "generation": grant.generation,
         "sourceToken": token,
+        "sources": [{"uid": source_uid, "token": source_token} for source_uid, source_token in tokens],
+        "pendingCopies": pending_copies(grant) if grant.mode == "scheduler" else 0,
         "phase": phase,
         "lastPublishedAt": utc_string(grant.published_at) if grant.published_at else None,
         "coverageStart": utc_string(grant.coverage_start) if grant.coverage_start else None,
@@ -240,7 +292,120 @@ def bytes_and_etag(resource_id, native_etag, body):
     return len(body.encode("utf-8")), digest(str(resource_id), native_etag, body)
 
 
-def booking_allowed(grant, proposed, previous: Resource | None):
+def booking_etag(resource_id, version, body):
+    # A server-side version instead of the native revision: copying the booking
+    # into the owner's calendar must not change the recipient's ETag.
+    return len(body.encode("utf-8")), digest(str(resource_id), version, body)
+
+
+def copy_work_id(resource) -> str:
+    # One id per booking version, so a commit for an older version finds no work.
+    return str(UUID(hex=digest("copy", str(resource.pk), resource.version)[:32], version=4))
+
+
+def interval_id(grant, start: str, end: str) -> str:
+    # Keyed by a server-only secret and assigned to every served interval, so a
+    # recipient cannot tell bookings or merged blocks from owner events by id.
+    # Never key it with anything served (the fallback id appears in hrefs).
+    mac = salted_hmac("silentsuite.outbound-caldav.busy-id", f"{grant.pk}|{start}|{end}", algorithm="sha256")
+    return str(UUID(bytes=mac.digest()[:16], version=4))
+
+
+def merge_busy(grant, published, extra, now):
+    """Canonical merged busy set from published rows and extra (start, end) pairs, past dropped."""
+    spans = sorted([(utc_instant(row["start"]), utc_instant(row["end"])) for row in published] + list(extra))
+    merged = []
+    for start, end in spans:
+        if end <= now:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    result = []
+    for start, end in merged:
+        lo, hi = utc_string(start), utc_string(end)
+        result.append({"id": interval_id(grant, lo, hi), "start": lo, "end": hi})
+    return result
+
+
+def copy_changes(rows):
+    """{resource pk: "edited" | "deleted"} for copied bookings changed in the owner's calendar.
+
+    rows: (pk, source collection pk, native_uid, native_etag) of copied bookings.
+    """
+    rows = [row for row in rows if row[2] is not None]
+    if not rows:
+        return {}
+    current = {
+        (collection_id, item_uid): (revision, deleted)
+        for collection_id, item_uid, revision, deleted in native.CollectionItemRevision.objects.filter(
+            current=True,
+            item__collection_id__in={row[1] for row in rows},
+            item__uid__in={row[2] for row in rows},
+        ).values_list("item__collection_id", "item__uid", "uid", "deleted")
+    }
+    changes = {}
+    for pk, collection_id, native_uid, native_etag in rows:
+        revision, deleted = current.get((collection_id, native_uid), (None, True))
+        if deleted:
+            changes[pk] = "deleted"
+        elif revision != native_etag:
+            changes[pk] = "edited"
+    return changes
+
+
+def held_bookings(owner_id, source_uids, now, exclude=None):
+    """Live server-held bookings of any of the owner's scheduler shares landing in these calendars."""
+    rows = list(
+        Resource.objects.filter(
+            grant__owner_id=owner_id,
+            grant__mode="scheduler",
+            grant__source__uid__in=source_uids,
+            cancelled=False,
+            booking_start__isnull=False,
+            booking_end__gt=now,
+        )
+        .exclude(pk=exclude)
+        .values_list("pk", "grant__source_id", "native_uid", "native_etag", "detached", "booking_start", "booking_end")
+    )
+    changed = copy_changes([row[:4] for row in rows])
+    # A copy the owner edited or deleted leaves the union: the owner's calendar is
+    # then the source of busy time. Any other booking stays busy, even if its copy
+    # was refused, so a refused copy cannot reopen an accepted slot.
+    return [(start, end) for pk, _, _, _, _, start, end in rows if pk not in changed]
+
+
+def served_busy(grant, source_uids, now):
+    return merge_busy(grant, grant.busy, held_bookings(grant.owner_id, source_uids, now), now)
+
+
+def purge_bookings(grant, now):
+    """Lazily drop readable booking copies that are no longer needed. Caller holds the grant lock."""
+    if grant.mode != "scheduler":
+        return
+    rows = Resource.objects.filter(grant=grant)
+    ended = Q(version=F("copied_version"), booking_end__lt=now - timedelta(days=1)) | Q(
+        Q(booking_end__lte=now) | Q(cancelled=True), detached=True
+    )
+    gone = list(rows.filter(ended).values_list("pk", flat=True))
+    changed = copy_changes(
+        rows.filter(detached=False, native_uid__isnull=False).values_list(
+            "pk", "grant__source_id", "native_uid", "native_etag"
+        )
+    )
+    gone += [pk for pk, change in changed.items() if change == "deleted"]
+    edited = [pk for pk, change in changed.items() if change == "edited"]
+    # Write only when there is something to change: DAV reads call this, and on
+    # SQLite even a DELETE that matches nothing takes the database write lock,
+    # which would refuse a recipient's concurrent booking write.
+    if gone:
+        rows.filter(pk__in=gone).delete()
+    if edited:
+        rows.filter(pk__in=edited).update(detached=True)
+
+
+def booking_allowed(grant, proposed, previous: Resource | None, occupied):
     start, end = proposed
     if not grant.coverage_start or not grant.coverage_end:
         return False
@@ -256,9 +421,7 @@ def booking_allowed(grant, proposed, previous: Resource | None):
             (start, min(end, previous.booking_start)),
             (max(start, previous.booking_end), end),
         ]
-    for interval in grant.busy:
-        busy_start = utc_instant(interval["start"])
-        busy_end = utc_instant(interval["end"])
+    for busy_start, busy_end in occupied:
         if any(lo < hi and lo < busy_end and hi > busy_start for lo, hi in additions):
             return False
     return True

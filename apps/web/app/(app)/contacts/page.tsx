@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import { useLocale, useTranslations } from 'next-intl'
 import {
   Search, ArrowLeft, Phone, Mail, MapPin, Building2, Cake,
-  StickyNote, User, WifiOff, Plus, Trash2, X, Pencil, Camera, BookUser, List, Folder, Tag, Star,
+  StickyNote, User, WifiOff, Plus, Trash2, X, Pencil, Camera, BookUser, List, Folder, Tag, Star, Map as MapIcon,
 } from 'lucide-react'
 import { NoteContactLinkRow, UnavailableNoteContactLinkRow } from '@/app/components/NoteContactLinkRow'
 import { LabelEditor, LabelChips } from '@/app/components/LabelEditor'
@@ -43,7 +43,9 @@ import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { canWriteCollection, defaultWritableListId } from '@/app/lib/collection-access'
 import { ContactsMap } from '@/app/components/ContactsMap'
+import { getInitials, isEmbeddedPhoto, nameColor } from '@/app/lib/contact-avatar'
 import { useContactsMapMode } from '@/app/hooks/use-contacts-map-mode'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { MoreContactFields } from './MoreContactFields'
 import { extendedRows } from './contact-fields'
 import type { Contact } from '@silentsuite/core'
@@ -54,29 +56,6 @@ const UNNAMED_CONTACT = 'Unnamed Contact'
 
 function personalDisplayName(given: string, family: string): string {
   return [given.trim(), family.trim()].filter(Boolean).join(' ')
-}
-
-function getInitials(contact: Contact): string {
-  const { given, family } = contact.name
-  if (given && family) return `${given[0]}${family[0]}`.toUpperCase()
-  if (given) return given[0]!.toUpperCase()
-  if (family) return family[0]!.toUpperCase()
-  const parts = contact.displayName.trim().split(/\s+/)
-  if (parts.length >= 2) return `${parts[0]![0]}${parts[parts.length - 1]![0]}`.toUpperCase()
-  if (parts[0]) return parts[0][0]!.toUpperCase()
-  return '?'
-}
-
-function nameColor(name: string): string {
-  let hash = 0
-  for (let i = 0; i < name.length; i++) {
-    hash = name.charCodeAt(i) + ((hash << 5) - hash)
-  }
-  const colors = [
-    'bg-[#059669]', 'bg-blue-600', 'bg-purple-600', 'bg-pink-600',
-    'bg-amber-600', 'bg-cyan-600', 'bg-rose-600', 'bg-indigo-600',
-  ]
-  return colors[Math.abs(hash) % colors.length]!
 }
 
 // Family name, then given name, then display name, so "Dr. Ada Lovelace" files under L.
@@ -135,10 +114,6 @@ async function processContactPhoto(file: File): Promise<string> {
 
 // ── ContactAvatar ──
 
-function isEmbeddedPhoto(photoUrl: Contact['photoUrl']): photoUrl is string {
-  return !!photoUrl && /^(data:image\/|blob:)/i.test(photoUrl)
-}
-
 function ContactAvatar({
   contact,
   size = 'md',
@@ -165,16 +140,7 @@ function ContactAvatar({
     )
   }
 
-  const initials = (() => {
-    const { given, family } = contact.name
-    if (given && family) return `${given[0]}${family[0]}`.toUpperCase()
-    if (given) return given[0]!.toUpperCase()
-    if (family) return family[0]!.toUpperCase()
-    const parts = contact.displayName.trim().split(/\s+/)
-    if (parts.length >= 2) return `${parts[0]![0]}${parts[parts.length - 1]![0]}`.toUpperCase()
-    if (parts[0]) return parts[0][0]!.toUpperCase()
-    return '?'
-  })()
+  const initials = getInitials(contact)
 
   return (
     <div
@@ -697,6 +663,7 @@ function ContactForm({
                 : ct('saveRejected')}
             </p>
           )}
+          {saveProblem && <ReportFailureLink code="contact_save_failed" newTab />}
           <div className="flex gap-3 pt-4">
             <button type="button" onClick={close} disabled={saving} className="flex-1 rounded-lg border border-[rgb(var(--border))] px-4 py-2.5 text-sm font-medium text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] transition-colors md:flex-initial">
               {ct('cancel')}
@@ -1649,34 +1616,32 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
       {/* Search */}
       <SearchBar />
 
-      <div className="inline-flex w-fit rounded-lg bg-[rgb(var(--surface))] p-1" role="group" aria-label={contactsText('view')}>
-        {(['all', 'favorites'] as const).map((view) => (
-          <button
-            key={view}
-            type="button"
-            aria-pressed={contactView === view}
-            onClick={() => setContactView(view)}
-            className={`min-h-11 rounded-md px-3 text-sm ${contactView === view ? 'bg-emerald-700 text-white' : 'text-[rgb(var(--muted))]'}`}
-          >
-            {contactsText(view)}
-          </button>
-        ))}
-      </div>
-      {mapMode !== 'off' && (
-        <div className="inline-flex w-fit rounded-lg bg-[rgb(var(--surface))] p-1" role="group" aria-label={contactsText('display')}>
-          {([false, true] as const).map((map) => (
+      <div className="flex items-center justify-between gap-2">
+        <div className="inline-flex w-fit rounded-lg bg-[rgb(var(--surface))] p-1" role="group" aria-label={contactsText('view')}>
+          {(['all', 'favorites'] as const).map((view) => (
             <button
-              key={map ? 'map' : 'list'}
+              key={view}
               type="button"
-              aria-pressed={showMap === map}
-              onClick={() => setMapOpen(map)}
-              className={`min-h-11 rounded-md px-3 text-sm ${showMap === map ? 'bg-emerald-700 text-white' : 'text-[rgb(var(--muted))]'}`}
+              aria-pressed={contactView === view}
+              onClick={() => setContactView(view)}
+              className={`min-h-11 rounded-md px-3 text-sm ${contactView === view ? 'bg-emerald-700 text-white' : 'text-[rgb(var(--muted))]'}`}
             >
-              {contactsText(map ? 'map' : 'list')}
+              {contactsText(view)}
             </button>
           ))}
         </div>
-      )}
+        {mapMode !== 'off' && (
+          // One button that switches to the other display: "Map" on the list, "List" on the map.
+          <button
+            type="button"
+            onClick={() => setMapOpen(!showMap)}
+            className="flex min-h-11 items-center gap-1.5 rounded-lg border border-[rgb(var(--border))] px-3 text-sm text-[rgb(var(--foreground))] hover:bg-[rgb(var(--surface))] focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))]"
+          >
+            {showMap ? <List className="h-4 w-4" aria-hidden="true" /> : <MapIcon className="h-4 w-4" aria-hidden="true" />}
+            {contactsText(showMap ? 'list' : 'map')}
+          </button>
+        )}
+      </div>
 
       {/* New Contact Form */}
       {newFormEpoch === getAccountEpoch() && (
@@ -1708,13 +1673,14 @@ function ContactsPageBody({ fingerprint }: { fingerprint: string | null }) {
         <div className="flex flex-1 gap-4 overflow-hidden">
           {showMap ? (
             // The map takes the list's place only; an open contact detail beside it stays mounted.
-            <div
-              key="map"
-              className={selectedContact
-                ? 'hidden flex-1 overflow-y-auto md:block md:max-w-xs md:flex-none md:border-r md:border-[rgb(var(--border))] md:pr-4 xl:max-w-sm'
-                : 'flex-1 overflow-y-auto'}
-            >
-              <ContactsMap key={`${fingerprint ?? ''}:${mapMode}`} contacts={filtered} showCities={mapMode === 'cities'} />
+            // On narrow screens an open contact covers the map; on wider ones they share the width.
+            <div key="map" className={`min-h-0 flex-1 ${selectedContact ? 'hidden md:block' : ''}`}>
+              <ContactsMap
+                key={`${fingerprint ?? ''}:${mapMode}`}
+                contacts={filtered}
+                showCities={mapMode === 'cities'}
+                onOpenContact={setSelectedId}
+              />
             </div>
           ) : (
           /* Contact list */

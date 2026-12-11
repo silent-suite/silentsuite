@@ -76,6 +76,9 @@ class Inventory:
     members: dict[str, str | None]
     deleted: frozenset[str]
     token: str | None
+    # A full listing that is the whole source: every member it omits is gone.
+    # A CalDAV view can shrink with permissions, so CalDAV listings are not.
+    authoritative: bool = False
 
 
 def _url(value):

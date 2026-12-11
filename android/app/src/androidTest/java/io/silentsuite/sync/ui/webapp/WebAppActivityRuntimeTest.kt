@@ -652,8 +652,8 @@ class WebAppActivityRuntimeTest {
         }
 
     @Test
-    fun firstSetupSavesWebHomeAndThreeModesBeforeConfiguringAndroid() {
-        val account = addHostedAccount("web-home-setup", optIn = false)
+    fun firstSetupDoesNotOfferWebHomeAndConfiguresAndroid() {
+        val account = addHostedAccount("web-home-no-offer", optIn = false)
         val row = identity(account)
         if (!onMain { WebHome.eligible(row) }) {
             assertFalse(WebHome.canOpen(context, row))
@@ -668,7 +668,36 @@ class WebAppActivityRuntimeTest {
         }
         try {
             ActivityScenario.launch<PostLoginSetupActivity>(PostLoginSetupActivity.newIntent(context, account, row.creationId)).use {
-                onView(withText(R.string.web_home_enable)).inRoot(isDialog()).perform(click())
+                // Web home is opt-in from Settings > Experimental only: setup reaches Android without a prompt.
+                await("the provider configurator to run without a web home prompt") { configured.get() }
+                assertNull(WebHome.choice(context, row))
+                assertFalse(WebHome.canOpen(context, row))
+            }
+        } finally {
+            PostLoginSyncConfigurator.configureOverride = previous
+            check(AccountSettings.writeSetupState(manager, account, PostLoginSetupState.COMPLETE))
+        }
+    }
+
+    @Test
+    fun setupAfterAnEarlierWebHomeChoiceSavesThreeModesBeforeConfiguringAndroid() {
+        val account = addHostedAccount("web-home-setup", optIn = false)
+        val row = identity(account)
+        if (!onMain { WebHome.eligible(row) }) {
+            assertFalse(WebHome.canOpen(context, row))
+            return
+        }
+        assertTrue(onMain { WebHome.setChoice(context, row, enabled = true) })
+        assertTrue(AccountSettings.writeSetupState(manager, account, PostLoginSetupState.ACCOUNT_CREATED))
+        val configured = AtomicReference<SystemSyncPolicy.Snapshot?>()
+        val previous = PostLoginSyncConfigurator.configureOverride
+        PostLoginSyncConfigurator.configureOverride = { configContext, exact ->
+            if (exact == account) configured.set(SystemSyncPolicy(configContext).read(exact, row.creationId))
+            false
+        }
+        try {
+            ActivityScenario.launch<PostLoginSetupActivity>(PostLoginSetupActivity.newIntent(context, account, row.creationId)).use {
+                onView(withText(R.string.web_home_setup_modes_title)).inRoot(isDialog()).check(matches(isDisplayed()))
                 assertNull(configured.get())
                 fun select(label: Int, choice: Int) {
                     onView(withContentDescription(context.getString(label))).inRoot(isDialog()).perform(click())

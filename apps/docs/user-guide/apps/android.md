@@ -22,7 +22,7 @@ APK downloads keep independent distribution paths available.
     <span class="android-channel-logo"><img src="/channel-icons/google-play.svg" alt="" aria-hidden="true"></span>
     <span class="android-channel-copy"><strong>Google Play</strong><small>Play-managed install and updates</small></span>
   </a>
-  <a class="android-channel-button" href="obtainium://add/https://github.com/silent-suite/silentsuite">
+  <a class="android-channel-button" href="obtainium://add/https://github.com/silentsuite-io/silentsuite">
     <span class="android-channel-logo"><img src="/channel-icons/obtainium.svg" alt="" aria-hidden="true"></span>
     <span class="android-channel-copy"><strong>Add to Obtainium</strong><small>Track signed GitHub releases</small></span>
   </a>
@@ -42,7 +42,7 @@ APK downloads keep independent distribution paths available.
 
 <div class="android-channel-secondary">
   <span>Prefer a signed APK?</span>
-  <a class="android-channel-secondary-link" href="https://github.com/silent-suite/silentsuite/releases/latest" target="_blank" rel="noopener noreferrer">
+  <a class="android-channel-secondary-link" href="https://github.com/silentsuite-io/silentsuite/releases/latest" target="_blank" rel="noopener noreferrer">
     <span class="android-channel-logo"><img src="/channel-icons/github.svg" alt="" aria-hidden="true"></span>
     <strong>Direct signed APK</strong>
   </a>
@@ -57,9 +57,9 @@ APK downloads keep independent distribution paths available.
 [Obtainium](https://github.com/ImranR98/Obtainium) is an open-source Android app that installs and auto-updates apps directly from GitHub releases -- no Google Play, no tracking, no account needed.
 
 1. Install Obtainium from [GitHub Releases](https://github.com/ImranR98/Obtainium/releases) or [F-Droid](https://f-droid.org/packages/dev.imranr.obtainium.fdroid/).
-2. Tap [Add SilentSuite to Obtainium](obtainium://add/https://github.com/silent-suite/silentsuite), or open Obtainium, tap **Add App**, and paste this URL:
+2. Tap [Add SilentSuite to Obtainium](obtainium://add/https://github.com/silentsuite-io/silentsuite), or open Obtainium, tap **Add App**, and paste this URL:
    ```
-   https://github.com/silent-suite/silentsuite
+   https://github.com/silentsuite-io/silentsuite
    ```
 3. Obtainium will detect the latest SilentSuite release and install the APK. It will notify you whenever a new release is published.
 
@@ -71,7 +71,7 @@ APK downloads keep independent distribution paths available.
 
 Grab the latest APK directly from GitHub Releases:
 
-- [github.com/silent-suite/silentsuite/releases/latest](https://github.com/silent-suite/silentsuite/releases/latest)
+- [github.com/silentsuite-io/silentsuite/releases/latest](https://github.com/silentsuite-io/silentsuite/releases/latest)
 
 Look for the asset named `silentsuite-android-vX.Y.Z-beta.apk` and install it. You'll need to allow installation from unknown sources the first time.
 
@@ -112,9 +112,9 @@ The app will sync your collections. Your calendars, contacts, and tasks now appe
 
 ## Calendar, Tasks & Contacts (experimental)
 
-On builds with the switch, open **Settings → Experimental** for your account
-and turn on **Calendar, Tasks & Contacts in the app**. Open
+Open **Settings → Experimental** for your account and turn on **Calendar, Tasks & Contacts in the app**. Open
 **Calendar, Tasks & Contacts** from the drawer and sign in once for all three.
+The setting is off by default.
 These screens require a hosted SilentSuite account.
 
 Opening the web app offline shows no items until you reconnect. Creating and
@@ -125,11 +125,10 @@ web app in your browser.
 
 ### Web home
 
-On experimental builds that offer it, turn on **Web home** under
-**Settings → Experimental** to open your account’s web home from the
-launcher. New eligible accounts can choose it during setup. It requires a
+Turn on **Web home** under **Settings → Experimental** to open your
+account’s web home from the launcher. It is off by default. It requires a
 hosted SilentSuite account and a separate web sign-in, which the app can
-remember on this device. The setting is off in release builds.
+remember on this device.
 
 Choose how each of Calendar, Tasks, and Contacts works in **Android settings**
 under **System sync**.
@@ -223,12 +222,15 @@ One case gets no message: if another device deletes the note or its new notebook
 
 Open the note, open the menu in the top bar, and choose **Delete note**, then confirm. If the note has text on this device that has not synced, a second confirmation asks before that text is discarded. If the note changed after the screen showed it, for example in another window of the same note, nothing is deleted: a message says so, the note reloads to show the change, and you can delete it again. When all of this device's changes to the note have synced, the app reads its record of the note's last synced change, if it has one. If it cannot read that record, nothing is deleted, and a message says to close the note everywhere it is open, then open it again and delete it.
 
+If the note is also open in another window on this device, that window stops saving it: it says the note was deleted, and its text stays on screen so you can copy it. The exception is a window that saves nothing until the delete has synced: its next save keeps its text as a new note.
+
 The note leaves the list at once and is deleted on the server at the next Notes sync that is allowed to run, like a saved edit. A note that never synced is only removed from this device; if it is the copy of a synced note you moved there, and the move has not synced yet, the original in its old notebook is deleted on the server at the next sync. If the delete cannot be done, for example because another device changed the note first or the notebook became read-only for you, the note is not deleted: it shows again, with any change made on the other device, and the notebook list says why until you tap **Dismiss**.
 
 ### Conflicts and unsynced text
 
 - If a note changed on another device since you started editing it, the other version stays, and your text is saved as a separate note whose title ends in "(conflicted copy)". Both sync. This can also happen when the change was made, and synced, in another window of the same note on this device. If the note was deleted on another device, your text becomes a new note with your title.
 - Text that cannot sync from its notebook, for example after you lose access to a shared notebook or when a conflicted copy conflicts again, is kept under **Unsynced text** in the notebook list. There, depending on why the text is kept, you can copy it, send it again with **Try again**, or discard it. Text that cannot be read can only be discarded together with all of the account's unsynced Notes text, in **Settings**, **Unsynced Notes**.
+- If you discard text, under **Unsynced text** or by deleting or leaving its notebook, while an editor still showing that text has changes not yet saved, that editor does not save them: it says the text was discarded, and what it shows stays on screen so you can copy it. An editor showing other text, such as one opened on the synced version of the note, keeps saving, and so does one open on text that could not be read.
 - If a discard of all unsynced Notes text in **Settings**, **Unsynced Notes** did not finish, no note can be edited until you finish it there.
 - Before you sign out with **Sign out** in the app, it counts the Notes changes that have not synced and offers **Sync now**. Signing out without syncing deletes them from this device, after a separate confirmation. If the changes cannot be read at all, going on deletes nothing, and the account stays signed in.
 - Android sign-out stops sync and removes the selected account from this device. The corresponding session on the server remains valid until it expires or is revoked separately.
@@ -255,7 +257,7 @@ With the default settings, an edit you save on mobile data waits for Wi-Fi unles
 
 The SilentSuite Android app is open source. The source lives in the `android/` directory of the main monorepo:
 
-- [github.com/silent-suite/silentsuite/tree/main/android](https://github.com/silent-suite/silentsuite/tree/main/android)
+- [github.com/silentsuite-io/silentsuite/tree/main/android](https://github.com/silentsuite-io/silentsuite/tree/main/android)
 
 ## What to include in a beta test report
 

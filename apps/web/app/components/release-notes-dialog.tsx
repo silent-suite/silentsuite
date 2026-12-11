@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect } from 'react'
 import Link from 'next/link'
 import { useLocale, useTranslations } from 'next-intl'
 import { X } from 'lucide-react'
@@ -9,6 +10,7 @@ import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { DISPLAY_VERSION } from '@/app/lib/constants'
+import { markSessionPopupShown } from '@/app/lib/session-popup'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import { showWarningToast } from '@/app/stores/use-toast-store'
@@ -38,6 +40,8 @@ export function ReleaseNotesDialog() {
 function ReleaseNotesContent({ epoch }: { epoch: number }) {
   const t = useTranslations('ReleaseNotes')
   const notes = releaseNotes[resolveLocale(useLocale())]
+  // Take this page load's popup slot, so the feedback card does not follow these notes.
+  useEffect(() => { markSessionPopupShown() }, [])
 
   function dismiss() {
     if (!isCurrentAccountEpoch(epoch) || hasSeenRelease(usePreferencesStore.getState().lastSeenReleaseNotes)) return
@@ -45,7 +49,8 @@ function ReleaseNotesContent({ epoch }: { epoch: number }) {
     const warn = () => {
       if (isCurrentAccountEpoch(epoch)) showWarningToast(t('syncFailed'))
     }
-    void usePreferencesSyncStore.getState().pushNow().then((saved) => {
+    // This warning replaces the generic save toasts, so a failure shows one message.
+    void usePreferencesSyncStore.getState().pushNow({ suppressErrorToast: true }).then((saved) => {
       if (!saved) warn()
     }, warn)
   }
@@ -85,7 +90,7 @@ function ReleaseNotesContent({ epoch }: { epoch: number }) {
                     aria-label={`${t('turnOn')} ${text}`}
                     className="shrink-0 text-[rgb(var(--primary-text))] underline"
                   >
-                    {t('turnOn')}
+                    {t('turnOn')} <span aria-hidden="true">→</span>
                   </Link>
                 </div>
               </li>
@@ -95,7 +100,7 @@ function ReleaseNotesContent({ epoch }: { epoch: number }) {
       )}
       <div className="mt-6 flex flex-wrap items-center justify-end gap-4 text-sm">
         <a
-          href={`https://github.com/silent-suite/silentsuite/releases/tag/v${DISPLAY_VERSION}`}
+          href={`https://github.com/silentsuite-io/silentsuite/releases/tag/v${DISPLAY_VERSION}`}
           target="_blank"
           rel="noopener noreferrer"
           onClick={dismiss}
