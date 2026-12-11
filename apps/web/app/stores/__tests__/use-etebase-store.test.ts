@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { describe, it, expect, afterEach, beforeEach, onTestFinished, vi } from 'vitest'
-import { useEtebaseStore } from '../use-etebase-store'
+import { openHeldNoteRecords, useEtebaseStore } from '../use-etebase-store'
 import { useCalendarStore } from '../use-calendar-store'
 import { useCalendarListStore } from '../use-calendar-list-store'
 import { useTaskListStore } from '../use-task-list-store'
@@ -12,6 +12,7 @@ import { publishAndroidPresentation } from '@/app/lib/android-presentation'
 
 const offlineQueueMock = vi.hoisted(() => ({
   enqueue: vi.fn(async () => {}),
+  reopenAfterSessionEnd: vi.fn(async () => {}),
   getAll: vi.fn(async () => []),
   remove: vi.fn(async () => {}),
   removeItemMutations: vi.fn(async () => 0),
@@ -31,6 +32,7 @@ const coreMock = vi.hoisted(() => ({
   createCollection: vi.fn(),
   listItems: vi.fn(),
   getCollection: vi.fn(),
+  fetchItemFresh: vi.fn(),
   prepareItem: vi.fn(),
   isMarkdownNoteItem: vi.fn(() => true),
   // The real core contract: a revision only for an SDK object saved at that etag.
@@ -97,6 +99,15 @@ vi.mock('@/app/lib/secure-storage', () => ({
 vi.mock('@/app/stores/use-toast-store', () => toastStoreMock)
 
 vi.mock('@/app/lib/data-cache', () => dataCacheMock)
+// Changes kept at a session end return at the start (#1267); a refused session ends it.
+const keptMock = vi.hoisted(() => ({
+  restoreKeptChanges: vi.fn(async () => ({ restored: 0, unreadable: 0, unreadableIds: [] as string[], changedIds: [] as string[] })),
+  reportUnreadableKeptChanges: vi.fn(async () => {}),
+  deleteOtherKeptChanges: vi.fn(async () => {}),
+}))
+vi.mock('@/app/lib/kept-changes', async (importOriginal) => ({ ...await importOriginal<object>(), ...keptMock }))
+const refusalMock = vi.hoisted(() => ({ endSessionOnSyncRefusal: vi.fn(async () => true) }))
+vi.mock('@/app/lib/sync-session-refusal', async (importOriginal) => ({ ...await importOriginal<object>(), ...refusalMock }))
 
 beforeEach(() => {
   offlineQueueMock.enqueue.mockClear()
@@ -777,6 +788,143 @@ describe('useEtebaseStore.initialize incremental domain loading', () => {
 
     expect(coreMock.createCollection).not.toHaveBeenCalled()
     expect(coreMock.listCollections).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns kept changes to the queue before it lists collections (#1267)', async () => {
+    await primeSuccessfulRestore()
+    coreMock.listItems.mockResolvedValue({ items: [], stoken: null, done: true })
+    keptMock.restoreKeptChanges.mockClear()
+    keptMock.reportUnreadableKeptChanges.mockClear()
+    coreMock.listCollections.mockClear()
+
+    await useEtebaseStore.getState().initialize()
+
+    expect(keptMock.restoreKeptChanges).toHaveBeenCalledTimes(1)
+    expect(keptMock.restoreKeptChanges).toHaveBeenCalledWith({ account: { id: 'account' }, accountFingerprint: 'fingerprint', accountEpoch: expect.any(Number), itemRevision: expect.any(Function) })
+    // The queue takes this account's writes again, even after its last session ended here.
+    expect(offlineQueueMock.reopenAfterSessionEnd).toHaveBeenCalledWith('fingerprint')
+    expect(offlineQueueMock.reopenAfterSessionEnd.mock.invocationCallOrder[0]).toBeLessThan(keptMock.restoreKeptChanges.mock.invocationCallOrder[0]!)
+    expect(keptMock.restoreKeptChanges.mock.invocationCallOrder[0]).toBeLessThan(coreMock.listCollections.mock.invocationCallOrder[0]!)
+    expect(keptMock.reportUnreadableKeptChanges).toHaveBeenCalledWith(null, [], [])
+  })
+
+  it('leaves kept changes kept while the cache may still be another account\'s, and starts anyway (#1267)', async () => {
+    await primeSuccessfulRestore()
+    coreMock.listItems.mockResolvedValue({ items: [], stoken: null, done: true })
+    keptMock.restoreKeptChanges.mockClear()
+    keptMock.deleteOtherKeptChanges.mockClear()
+    coreMock.listCollections.mockClear()
+    dataCacheMock.ensureFingerprint.mockRejectedValueOnce(new Error('synthetic storage failure'))
+
+    await useEtebaseStore.getState().initialize()
+
+    expect(dataCacheMock.ensureFingerprint).toHaveBeenCalledWith('fingerprint', expect.any(Number))
+    expect(keptMock.restoreKeptChanges).not.toHaveBeenCalled()
+    // Another account's kept changes still go: that needs no cache.
+    expect(keptMock.deleteOtherKeptChanges).toHaveBeenCalledWith('fingerprint', expect.any(Number))
+    expect(coreMock.listCollections).toHaveBeenCalled()
+  })
+
+  it('reopens held note text only once kept changes are back in the queue (#1267)', async () => {
+    await primeSuccessfulRestore()
+    coreMock.listItems.mockResolvedValue({ items: [], stoken: null, done: true })
+    let returnKept!: () => void
+    keptMock.restoreKeptChanges.mockClear()
+    keptMock.restoreKeptChanges.mockImplementationOnce(() => new Promise((resolve) => {
+      returnKept = () => resolve({ restored: 1, unreadable: 0, unreadableIds: [], changedIds: [] })
+    }))
+
+    const starting = useEtebaseStore.getState().initialize()
+    await vi.waitFor(() => expect(keptMock.restoreKeptChanges).toHaveBeenCalledTimes(1))
+    // The account is published, so the notes page reopens held text while the kept changes return.
+    expect(useEtebaseStore.getState().account).toEqual({ id: 'account' })
+    let opened = false
+    const opening = openHeldNoteRecords().then((records) => { opened = true; return records })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(opened).toBe(false)
+
+    returnKept()
+    expect(await Promise.race([opening, new Promise((resolve) => setTimeout(() => resolve('still waiting'), 1000))])).toEqual([])
+    await starting
+  })
+
+  it('reports kept changes of this account that did not open (#1267)', async () => {
+    await primeSuccessfulRestore()
+    coreMock.listItems.mockResolvedValue({ items: [], stoken: null, done: true })
+    keptMock.restoreKeptChanges.mockResolvedValueOnce({ restored: 1, unreadable: 2, unreadableIds: ['kept-1', 'kept-2'], changedIds: [] })
+    keptMock.reportUnreadableKeptChanges.mockClear()
+
+    await useEtebaseStore.getState().initialize()
+
+    expect(keptMock.reportUnreadableKeptChanges).toHaveBeenCalledWith('fingerprint', ['kept-1', 'kept-2'], [])
+  })
+
+  it('reads the server revision of each kept change\'s item, each collection once, and reports those that changed (#1267)', async () => {
+    await primeSuccessfulRestore()
+    coreMock.listItems.mockResolvedValue({ items: [], stoken: null, done: true })
+    const record = (itemUid: string, collectionUid = 'list-1') => ({ id: itemUid, type: 'update', collectionType: 'tasks', collectionUid, itemUid, createdAt: 1, retryCount: 0, status: 'pending' })
+    let revisions: unknown[] = []
+    keptMock.restoreKeptChanges.mockImplementationOnce((async (input: { itemRevision: (entry: unknown) => Promise<string | null> }) => {
+      revisions = []
+      for (const entry of [record('task-1'), record('task-2'), record('task-3', 'gone-list'), record('task-4', 'deleted-list'), record('task-5')]) {
+        revisions.push(await input.itemRevision(entry).catch((err: Error) => err.message))
+      }
+      return { restored: 0, unreadable: 0, unreadableIds: [], changedIds: ['kept-3'] }
+    }) as never)
+    coreMock.getCollection.mockImplementation(async (_account: unknown, uid: string) => {
+      if (uid === 'gone-list') throw Object.assign(new Error('synthetic'), { name: 'NotFoundError' })
+      return { uid, isDeleted: uid === 'deleted-list' }
+    })
+    // A deleted item, and an item in a deleted collection, may still answer with a revision.
+    const items: Record<string, unknown> = {
+      'task-1': { uid: 'task-1', etag: 'rev-1', isDeleted: false },
+      'task-2': { uid: 'task-2', etag: 'rev-2', isDeleted: true },
+      'task-4': { uid: 'task-4', etag: 'rev-4', isDeleted: false },
+    }
+    coreMock.fetchItemFresh.mockImplementation(async (_account: unknown, _collection: unknown, uid: string) => items[uid] ?? null)
+    keptMock.reportUnreadableKeptChanges.mockClear()
+    try {
+      await useEtebaseStore.getState().initialize()
+
+      // Its revision, or null when the item or its collection is gone or deleted.
+      expect(revisions).toEqual(['rev-1', null, null, null, null])
+      expect(coreMock.getCollection.mock.calls.filter(([, uid]) => uid === 'list-1')).toHaveLength(1)
+      expect(keptMock.reportUnreadableKeptChanges).toHaveBeenCalledWith('fingerprint', [], ['kept-3'])
+    } finally {
+      coreMock.getCollection.mockReset()
+      coreMock.fetchItemFresh.mockReset()
+    }
+  })
+
+  it('lets a failed read of a kept change\'s item revision throw, so that change stays kept (#1267)', async () => {
+    await primeSuccessfulRestore()
+    coreMock.listItems.mockResolvedValue({ items: [], stoken: null, done: true })
+    let outcome: unknown = null
+    keptMock.restoreKeptChanges.mockImplementationOnce((async (input: { itemRevision: (entry: unknown) => Promise<string | null> }) => {
+      outcome = await input.itemRevision({ id: 'a', type: 'delete', collectionType: 'tasks', collectionUid: 'list-1', itemUid: 'task-1', createdAt: 1, retryCount: 0, status: 'pending' })
+        .then(() => 'read', (err: Error) => err.message)
+      return { restored: 0, unreadable: 0, unreadableIds: [], changedIds: [] }
+    }) as never)
+    coreMock.getCollection.mockRejectedValue(new Error('synthetic network failure'))
+    try {
+      await useEtebaseStore.getState().initialize()
+      expect(outcome).toBe('synthetic network failure')
+    } finally {
+      coreMock.getCollection.mockReset()
+    }
+  })
+
+  it('ends the session when the sync server refuses it during the start (#1267)', async () => {
+    await primeSuccessfulRestore()
+    const unauthorized = Object.assign(new Error('synthetic refusal'), { name: 'UnauthorizedError' })
+    coreMock.listCollections.mockRejectedValue(unauthorized)
+    refusalMock.endSessionOnSyncRefusal.mockClear()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await useEtebaseStore.getState().initialize()
+
+    expect(refusalMock.endSessionOnSyncRefusal).toHaveBeenCalledWith(unauthorized)
+    errorSpy.mockRestore()
   })
 
   it('remains backwards-compatible when called with no options', async () => {

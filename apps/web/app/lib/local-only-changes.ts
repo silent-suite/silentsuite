@@ -1,4 +1,5 @@
 import { getAll as getQueuedMutations } from '@/app/lib/offline-queue'
+import { readKeptChangeIds } from '@/app/lib/kept-changes'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { noteIdsWithTextOnlyInPage } from '@/app/stores/use-note-store'
@@ -23,16 +24,23 @@ export function isSignOutAccountCurrent(account: SignOutAccount): boolean {
 /** Changes only on this device for the account, as a sign-out would delete them (#1113 D1). */
 export interface LocalOnlyChanges {
   count: number
-  /** One key per change: a queue record, or a note whose text is only in this page and has no record. */
+  /**
+   * One key per change: a queue record, a change kept from an earlier session
+   * end that has not returned to the queue (#1267), or a note whose text is only
+   * in this page and has no record.
+   */
   keys: ReadonlySet<string>
 }
 
 /**
  * Changes only on this device for the account (#1113 D1), which a sign-out
  * deletes: every offline queue record of the account (pending, failed, held,
- * legacy), plus each note with text only in this page and no queue record (a
- * note with both counts once). Null when the queue cannot be read for this
- * account, which the caller treats as having changes.
+ * legacy), each change kept at an earlier session end and not back in the
+ * queue (one that did not open, #1267), of any account, as Log out deletes
+ * every account's, plus each note with text
+ * only in this page and no queue record (a note with both counts once). Null
+ * when the queue cannot be read for this account, which the caller treats as
+ * having changes.
  */
 export async function readLocalOnlyChanges(account: SignOutAccount): Promise<LocalOnlyChanges | null> {
   if (!account.accountFingerprint || !isSignOutAccountCurrent(account)) return null
@@ -40,18 +48,24 @@ export async function readLocalOnlyChanges(account: SignOutAccount): Promise<Loc
   try {
     // A queue that does not answer (a blocked database) counts as having changes, so Log out still has a way out.
     const timedOut = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), COUNT_TIMEOUT_MS) })
-    const records = await Promise.race([
-      getQueuedMutations({ accountEpoch: account.accountEpoch, accountFingerprint: account.accountFingerprint }),
+    const fingerprint = account.accountFingerprint
+    const read = await Promise.race([
+      Promise.all([
+        getQueuedMutations({ accountEpoch: account.accountEpoch, accountFingerprint: fingerprint }),
+        readKeptChangeIds(),
+      ]),
       timedOut,
     ])
-    if (records === null) return null
+    if (read === null) return null
     if (!isSignOutAccountCurrent(account)) return null
+    const [records, keptIds] = read
     const keys = new Set<string>()
     const queuedItems = new Set<string>()
     for (const record of records) {
       keys.add(`record:${record.id}`)
       if (record.itemUid) queuedItems.add(record.itemUid)
     }
+    for (const id of keptIds) keys.add(`kept:${id}`)
     for (const id of noteIdsWithTextOnlyInPage()) {
       if (!queuedItems.has(id)) keys.add(`note:${id}`)
     }

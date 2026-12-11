@@ -31,6 +31,7 @@ import {
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { AccountBoundaryChangedError, getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
+import { endSessionOnSyncRefusal, isSyncSessionRefusal } from '@/app/lib/sync-session-refusal'
 import { NoteNotCreatedError, type NoteNotCreatedReason } from '@/app/lib/note-not-created'
 import { androidDomainCanWrite, androidDomainVisible, captureAndroidNotesAccess, runAndroidDomainWrite } from '@/app/lib/android-presentation'
 import { clearNotePreviewVerdict } from '@/app/lib/note-preview-verdict'
@@ -1056,6 +1057,108 @@ export async function settleNoteTextForCount(): Promise<void> {
   await Promise.all([...heldRecordWrites.values()])
 }
 
+/** A note's text that existed only in this page when a session end began (#1267). */
+export interface PageNoteText {
+  id: string
+  held: HeldNoteDraft
+}
+
+/** How long a session end waits for closing saves and record writes before holding what it read. */
+const SESSION_END_WAIT_MS = 5000
+
+/** The text to hold for a note: an open editor's unsaved typing, else its held text. */
+function pageTextOf(id: string): HeldNoteDraft | undefined {
+  const held = getHeldNoteDraft(id)
+  const editor = getMountedNoteEditor(id)
+  const typed = editor && !editor.isClean() ? editor.draft?.() : undefined
+  if (!editor || !typed) return held
+  return {
+    draft: typed,
+    base: editor.base(),
+    // A refusal stays with text typed on after it; anything else is held as not confirmed.
+    failed: held?.failed ?? 'error',
+    copy: held?.copy === 'running' ? undefined : held?.copy,
+  }
+}
+
+/**
+ * Reads, synchronously and before a session end closes any editor (#1267), each
+ * note whose text exists only in this page: an open editor's unsaved typing, or
+ * held text its record does not hold. A closing save carries its own text; its
+ * end holds it when it fails.
+ */
+/** A session end keeps changes while still signed in (#1267): editors are read-only until it ends or stays. */
+export function pauseNoteEditing(paused: boolean): void {
+  useNoteStore.setState({ editingPaused: paused })
+}
+
+export function readNoteTextOnlyInPage(): PageNoteText[] {
+  const read: PageNoteText[] = []
+  for (const id of noteTextOnlyInPage()) {
+    const held = pageTextOf(id)
+    if (held) read.push({ id, held })
+  }
+  return read
+}
+
+/**
+ * Saves, on this device, open editors' typing on notes with queued work: such text
+ * goes into that work, as the editor's own save does, and a held record of it would
+ * be refused. Waits for those saves until `deadline` at most.
+ */
+async function saveTypingOverQueuedWork(deadline: number): Promise<void> {
+  const saves: Promise<unknown>[] = []
+  for (const id of [...mountedEditors.keys()]) {
+    const editor = getMountedNoteEditor(id)
+    if (!editor || editor.isClean() || !await hasOutstandingNoteCustody(id)) continue
+    saves.push(editor.flushAndWait().catch(() => undefined))
+  }
+  if (saves.length === 0) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    Promise.all(saves),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())) }),
+  ])
+  clearTimeout(timer)
+}
+
+/**
+ * Before a session end clears this page (#1267): saves typing on notes with queued
+ * work into that work, waits, at most `timeoutMs` in all, for closing saves and held
+ * record writes to end, then writes each note's text that is still only in this
+ * page to its held record (the text as it is now, else as `read` found it), so the
+ * session end can keep it with the other changes. Resolves false when storage did
+ * not take any of that text (a write that failed, such as a full disk, or a record
+ * that could not be updated), a closing save was still running, or the account changed.
+ */
+export async function holdNoteTextOnlyInPage(read: readonly PageNoteText[], timeoutMs = SESSION_END_WAIT_MS): Promise<boolean> {
+  const accountEpoch = getAccountEpoch()
+  const deadline = Date.now() + timeoutMs
+  await saveTypingOverQueuedWork(deadline)
+  if (!isCurrentAccountEpoch(accountEpoch)) return false
+  while ((closingNoteSaves.size > 0 || heldRecordWrites.size > 0) && Date.now() < deadline) {
+    // Each round ends on a timer turn: a closing save needs the event loop to finish, and a
+    // race won by writes that already ended (or by none) would spin here until the deadline.
+    await Promise.race([
+      Promise.all([...heldRecordWrites.values()]).then(() => new Promise<void>((resolve) => setTimeout(resolve, 0))),
+      new Promise<void>((resolve) => setTimeout(resolve, 50)),
+    ])
+    if (!isCurrentAccountEpoch(accountEpoch)) return false
+  }
+  const remaining = noteTextOnlyInPage()
+  const ids = new Set([...read.map((entry) => entry.id), ...remaining])
+  // A closing save still running carries text no record holds: that text is not stored.
+  let stored = closingNoteSaves.size === 0
+  for (const id of ids) {
+    if (!remaining.has(id) || !isCurrentAccountEpoch(accountEpoch)) continue
+    const held = pageTextOf(id) ?? read.find((entry) => entry.id === id)?.held
+    if (!held || recordHolds(id, held.draft)) continue
+    if (await holdNoteText(id, held) !== 'stored') stored = false
+  }
+  await Promise.all([...heldRecordWrites.values()])
+  return stored && isCurrentAccountEpoch(accountEpoch)
+}
+
 /**
  * Whether the note's open editor holds typing begun after a destructive action was
  * authorized against `authorized` in `period` (#744 §9): an unsaved draft, or the same
@@ -1141,6 +1244,8 @@ interface NoteState {
   heldTextReopen: 'idle' | 'running' | 'done'
   /** Moves on when reopened held text was taken in, so an editor opened earlier starts again from it. */
   heldTextReopenGen: number
+  /** A session end keeps this account's changes while still signed in (#1267): editors are read-only. */
+  editingPaused: boolean
 }
 
 /**
@@ -1202,6 +1307,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
     closingNoteIds: [],
     heldTextReopen: 'idle',
     heldTextReopenGen: 0,
+    editingPaused: false,
 
     createNote: async (newNote: NewNote = {}) => {
       if (!androidDomainCanWrite('notes')) throw new NoteNotCreatedError('unavailable')
@@ -1329,7 +1435,8 @@ export const useNoteStore = create<NoteState & NoteActions>()(
         } catch (err) {
           if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return false
           console.error('[note-store] Failed to sync note update to Etebase', getSafeErrorDetails(err))
-          showErrorToast('Failed to save note. Please try again.')
+          // A refused session token (401) ends the session and keeps this text (#1267): no try-again toast.
+          if (!isSyncSessionRefusal(err) || !await endSessionOnSyncRefusal(err)) showErrorToast('Failed to save note. Please try again.')
           rollback()
           return false
         }
@@ -1363,7 +1470,7 @@ export const useNoteStore = create<NoteState & NoteActions>()(
       } catch (err) {
         if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return false
         console.error('[note-store] Failed to sync note update to Etebase', getSafeErrorDetails(err))
-        showErrorToast('Failed to save note. Please try again.')
+        if (!isSyncSessionRefusal(err) || !await endSessionOnSyncRefusal(err)) showErrorToast('Failed to save note. Please try again.')
         return false
       }
     },

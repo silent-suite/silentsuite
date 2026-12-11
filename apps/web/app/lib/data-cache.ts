@@ -458,7 +458,7 @@ export async function getItemsByType(type: CollectionTypeKey): Promise<CachedIte
   }
 }
 
-async function commitItemPut(item: StoredItem, accountEpoch: number | undefined): Promise<void> {
+async function commitItemPut(item: StoredItem, accountEpoch: number | undefined, rethrow = false): Promise<void> {
   try {
     if (accountEpoch === undefined) {
       const db = await openDB()
@@ -517,8 +517,66 @@ async function commitItemPut(item: StoredItem, accountEpoch: number | undefined)
       tx.onabort = () => fail(tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
     })
   } catch (err) {
-    if (err instanceof AccountBoundaryChangedError) throw err
+    if (err instanceof AccountBoundaryChangedError || rethrow) throw err
     logger.warn('[data-cache] putItem failed', err)
+  }
+}
+
+/**
+ * The display copies of `itemUids`, opened with the stored envelope key (or the
+ * in-memory one when none is stored), for keeping at a session end (#1267).
+ * Never generates a key; a copy that does not open is left out, and so is every
+ * copy while the cache belongs to another account. Null when the cache's
+ * account could not be read, or the stored key could not be read, even a
+ * second time, and none is in memory.
+ */
+export async function readItemsForKeeping(itemUids: ReadonlySet<string>, accountFingerprint: string): Promise<CachedItem[] | null> {
+  if (itemUids.size === 0 || !hasWebCrypto()) return []
+  // A copy cached for another account, even of an item both can open, is never kept for this one.
+  const readOwner = () => withStore(STORE_META, 'readonly', (store) => store.get(META_KEY)).then((meta) => ({ meta: meta as CacheMeta | undefined }), () => null)
+  const owner = await readOwner()
+  if (!owner) return null
+  if (owner.meta?.accountFingerprint !== accountFingerprint) return []
+  const readStoredKey = () => getStoredEnvelopeKey().then((stored) => ({ stored }), () => null)
+  const read = await readStoredKey() ?? await readStoredKey()
+  const key = read?.stored ?? envelopeKey
+  if (!key) return read ? [] : null
+  const records = await withStore<StoredItem[]>(STORE_ITEMS, 'readonly', (store) => store.getAll())
+  const items: CachedItem[] = []
+  for (const record of records ?? []) {
+    if (!itemUids.has(record.itemUid) || !Array.isArray(record.iv) || !Array.isArray(record.ct)) continue
+    try {
+      const plain = await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv: Uint8Array.from(record.iv) }, key, Uint8Array.from(record.ct))
+      items.push({
+        itemUid: record.itemUid,
+        collectionType: record.collectionType,
+        collectionUid: record.collectionUid,
+        content: decoder.decode(plain),
+        lastModified: record.lastModified,
+      })
+    } catch {
+      // Not readable with this key: nothing of it can be kept.
+    }
+  }
+  return items
+}
+
+/**
+ * Stores display copies returned from changes kept at a session end (#1267)
+ * under this account's envelope. Unlike putItem, it throws when a copy could
+ * not be stored, so the caller keeps the change it came from, and while the
+ * cache belongs to another account, whose copies readItemsForKeeping leaves out.
+ */
+export async function putKeptItems(items: readonly CachedItem[], accountEpoch: number, accountFingerprint: string): Promise<void> {
+  if (items.length === 0) return
+  const meta = await withStore<CacheMeta | undefined>(STORE_META, 'readonly', (store) => store.get(META_KEY))
+  assertCurrentAccountEpoch(accountEpoch)
+  if (meta?.accountFingerprint !== accountFingerprint) throw new Error('The local cache belongs to another account')
+  if (!await ensureEncryptedEnvelope(accountEpoch)) throw new Error('Encrypted cache envelope is unavailable')
+  for (const item of items) {
+    const stored = await toStoredItem(item)
+    assertCurrentAccountEpoch(accountEpoch)
+    await commitItemPut(stored, accountEpoch, true)
   }
 }
 
@@ -540,10 +598,15 @@ export async function putItem(item: CachedItem, accountEpoch?: number): Promise<
 
 // ── Meta ──
 
+/** The meta, or null when there is none; throws when it cannot be read, which getMeta reads as none. */
+export async function readMeta(): Promise<CacheMeta | null> {
+  const value = await withStore(STORE_META, 'readonly', (store) => store.get(META_KEY))
+  return (value as CacheMeta | undefined) ?? null
+}
+
 export async function getMeta(): Promise<CacheMeta | null> {
   try {
-    const value = await withStore(STORE_META, 'readonly', (store) => store.get(META_KEY))
-    return (value as CacheMeta | undefined) ?? null
+    return await readMeta()
   } catch (err) {
     logger.warn('[data-cache] getMeta failed', err)
     return null

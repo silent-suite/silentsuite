@@ -218,6 +218,10 @@ covering that calendar, and keeps a readable copy until an owner app has added
 it to the encrypted calendar and the booking has ended. Readable copies not yet
 added are capped at 64 per share. A change to a covered calendar by an app that
 does not republish makes the share show every slot as busy until one does.
+An owner app that cannot republish reports the events it just wrote instead
+(busy-add). Busy-add only ever adds busy time, clips each interval to the
+share's coverage window, and trusts the owner's own app for the intervals of
+the items it claims.
 Rolling back the `0002` migration refuses while any booking is still waiting to
 be added; roll forward instead. An older server image without that rollback must
 not run against this schema.

@@ -4,16 +4,17 @@ import { recordActivity, recordSyncOutcome } from '@/app/lib/sync-activity'
 import { ACTIVITY_DOMAINS, DOMAIN_FAILURES } from '@/app/lib/activity-log'
 import { create } from 'zustand'
 import type { SyncStatus } from '@silentsuite/core'
-import { replay, getHeldCount, getPendingCount, getFailedCount, onCountChange, type ConfirmedRemoteMutation, type QueueEntry, type OfflineQueueAccountGuard, type ReplayCheckpoint } from '@/app/lib/offline-queue'
+import { replay, getHeldCount, getPendingCount, getFailedCount, onCountChange, ReplayNotConfirmedError, type ConfirmedRemoteMutation, type QueueEntry, type OfflineQueueAccountGuard, type ReplayCheckpoint } from '@/app/lib/offline-queue'
 import { getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
 import { showErrorToast } from '@/app/stores/use-toast-store'
 import { logger } from '@/app/lib/logger'
 import { parseRemoteItems } from '@/app/lib/parse-remote-items'
 import { requestNoteContactLinkRefresh } from '@/app/lib/note-contact-links/trigger'
-import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
+import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { allowsAndroidQueueReplay, isAndroidBundle } from '@/app/lib/android-bundle'
 import { androidDomainVisible, captureAndroidNotesAccess, runAndroidDomainWrite } from '@/app/lib/android-presentation'
+import { endSessionOnSyncRefusal } from '@/app/lib/sync-session-refusal'
 
 async function captureQueueGuard(): Promise<OfflineQueueAccountGuard> {
   const accountEpoch = getAccountEpoch()
@@ -30,6 +31,15 @@ async function readQueueCounts(guard: OfflineQueueAccountGuard) {
   ])
   assertCurrentAccountEpoch(guard.accountEpoch)
   return { pendingQueueCount, failedQueueCount, heldQueueCount }
+}
+
+/** Deletes the kept copy of a returned change; when that fails, the change is not sent this time. */
+async function dropKeptCopy(keptId: string): Promise<void> {
+  try {
+    await (await import('@/app/lib/kept-changes')).dropReturnedKeptChange(keptId)
+  } catch {
+    throw new ReplayNotConfirmedError('The kept copy of a returned change could not be deleted')
+  }
 }
 
 let activeManualSyncEpoch: number | null = null
@@ -211,7 +221,16 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
         const etebase = useEtebaseStore.getState()
         if (!etebase.account || etebase.accountFingerprint !== guard.accountFingerprint
           || (desktopAuth && !desktopAuth.getState().canWrite())) throw new AccountBoundaryChangedError()
-        return etebase.replayQueuedMutation(entry, guard, checkpoint)
+        // A change returned from being kept is sent only once its kept copy is gone (#1267).
+        if (entry.keptId) await dropKeptCopy(entry.keptId)
+        try {
+          return await etebase.replayQueuedMutation(entry, guard, checkpoint)
+        } catch (err) {
+          // A refused session token (401) ends the session, keeping the queue (#1267), while it is
+          // still the session this request was sent for.
+          if (isCurrentAccountEpoch(guard.accountEpoch)) void endSessionOnSyncRefusal(err)
+          throw err
+        }
       })
     }
 
@@ -316,6 +335,7 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
         } catch (err) {
           assertCurrentAccountEpoch(accountEpoch)
           logger.error('SyncStore', 'SyncEngine.syncNow() failed', err)
+          void endSessionOnSyncRefusal(err)
           pollStatus = 'rejected'
         }
         assertCurrentAccountEpoch(accountEpoch)
@@ -441,6 +461,8 @@ export const useSyncStore = create<SyncState & SyncActions>((set, get) => ({
       try { assertCurrentAccountEpoch(accountEpoch) } catch { return }
       recordSyncOutcome(accountEpoch, 'sync_failed')
       console.error('[sync-store] Manual sync failed', getSafeErrorDetails(err))
+      // A refused session token (401) ends the session, keeping local changes (#1267).
+      void endSessionOnSyncRefusal(err)
       set({ syncStatus: 'error', error: 'Sync failed' })
       const isOnline = get().isOnline
       if (source !== 'background-recovery') {

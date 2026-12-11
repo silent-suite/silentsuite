@@ -1,36 +1,42 @@
 {
-  "version": "0.5.24-beta",
+  "version": "0.5.25-beta",
   "en": {
     "changes": [
-      "Turn on the Birthdays calendar in account settings to see your contacts' birthdays.",
-      "Contacts sort faster and keep an unsaved new contact if saving fails.",
-      "You can open a problem report straight from a sync error."
+      "Choose your language in account settings. Calendar, Tasks and Contacts are now in German and Italian too.",
+      "Tasks group under due-date headings, and quick add can set a due date.",
+      "Contacts can hold more vCard fields, and a contact can be just an organization.",
+      "Error screens and failed saves have a \"Report this problem\" link."
     ],
     "experimental": [
-      { "text": "Notes can link privately to contacts.", "href": "/settings/experimental#enable-notes" },
-      { "text": "Higher contrast and six accent colours.", "href": "/settings/experimental#appearance-title" }
+      { "text": "Notes have keys for bold, italic, links and redo, and search ignores accents.", "href": "/settings/experimental#enable-notes" },
+      { "text": "The contacts map zooms and shows your contacts as markers.", "href": "/settings/experimental#enable-contacts-map" },
+      { "text": "Planning shows where a placed task went.", "href": "/settings/experimental#enable-planning" }
     ]
   },
   "it": {
     "changes": [
-      "Attiva il calendario Compleanni nelle impostazioni dell’account per vedere i compleanni dei tuoi contatti.",
-      "I contatti si ordinano più velocemente. Se il salvataggio di un nuovo contatto non riesce, i dati inseriti restano disponibili.",
-      "Puoi segnalare un problema direttamente dal messaggio di errore di sincronizzazione."
+      "Scegli la lingua nelle impostazioni dell’account. Calendario, Attività e Contatti sono ora disponibili anche in tedesco e in italiano.",
+      "Le attività sono raggruppate per data di scadenza e l’aggiunta rapida può impostare una scadenza.",
+      "I contatti possono contenere più campi vCard e un contatto può essere solo un’organizzazione.",
+      "Le schermate di errore e i salvataggi non riusciti hanno il link «Segnala questo problema»."
     ],
     "experimental": [
-      { "text": "Puoi inserire nelle note collegamenti privati ai contatti.", "href": "/settings/experimental#enable-notes" },
-      { "text": "Contrasto più elevato e sei colori d’accento.", "href": "/settings/experimental#appearance-title" }
+      { "text": "Le note hanno scorciatoie per grassetto, corsivo, link e ripeti, e la ricerca ignora gli accenti.", "href": "/settings/experimental#enable-notes" },
+      { "text": "La mappa dei contatti si può ingrandire e mostra i tuoi contatti come segnaposto.", "href": "/settings/experimental#enable-contacts-map" },
+      { "text": "La pianificazione mostra dove è finita un’attività pianificata.", "href": "/settings/experimental#enable-planning" }
     ]
   },
   "de": {
     "changes": [
-      "Aktiviere den Geburtstagskalender in den Kontoeinstellungen, um die Geburtstage deiner Kontakte zu sehen.",
-      "Kontakte werden schneller sortiert. Schlägt das Speichern eines neuen Kontakts fehl, bleiben deine Eingaben erhalten.",
-      "Du kannst ein Problem direkt aus der Fehlermeldung zur Synchronisierung melden."
+      "Wähle deine Sprache in den Kontoeinstellungen. Kalender, Aufgaben und Kontakte gibt es jetzt auch auf Deutsch und Italienisch.",
+      "Aufgaben werden nach Fälligkeitsdatum gruppiert, und die Schnelleingabe kann ein Fälligkeitsdatum setzen.",
+      "Kontakte können mehr vCard-Felder enthalten, und ein Kontakt kann nur eine Organisation sein.",
+      "Fehlerseiten und fehlgeschlagene Speicherungen haben den Link „Dieses Problem melden“."
     ],
     "experimental": [
-      { "text": "Du kannst in Notizen private Links zu Kontakten einfügen.", "href": "/settings/experimental#enable-notes" },
-      { "text": "Höherer Kontrast und sechs Akzentfarben.", "href": "/settings/experimental#appearance-title" }
+      { "text": "Notizen haben Tastenkürzel für Fett, Kursiv, Links und Wiederholen, und die Suche ignoriert Akzente.", "href": "/settings/experimental#enable-notes" },
+      { "text": "Die Kontaktkarte lässt sich zoomen und zeigt deine Kontakte als Markierungen.", "href": "/settings/experimental#enable-contacts-map" },
+      { "text": "Die Planung zeigt, wohin eine eingeplante Aufgabe verschoben wurde.", "href": "/settings/experimental#enable-planning" }
     ]
   }
 }
