@@ -259,7 +259,7 @@ def _read_yaml_title(value):
     ):
         raise ProjectionError()
     if value.lower() in {"null", "true", "false", "~", ".inf", "+.inf", "-.inf", ".nan"} or re.fullmatch(
-        r"[+-]?(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)", value,
+        r"[+-]?(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)", value,
     ):
         raise ProjectionError()
     return value
