@@ -53,7 +53,7 @@ export default function GlobalError({
             Return to login
           </a>
         </div>
-        {signedIn && <ReportFailureLink code="page_crashed" />}
+        {signedIn && <ReportFailureLink code="page_crashed" fullLoad />}
         <p className="text-xs text-[rgb(var(--muted))]">
           If this keeps happening, contact us at{' '}
           <a href="mailto:info@silentsuite.io" className="text-emerald-500 hover:underline">

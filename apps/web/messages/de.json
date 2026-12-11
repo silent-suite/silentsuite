@@ -3,7 +3,7 @@
     "title": "Neu in {version}",
     "description": "Änderungen in dieser Webversion.",
     "experimental": "Zum Ausprobieren (experimentell, standardmäßig ausgeschaltet)",
-    "turnOn": "Aktivieren →",
+    "turnOn": "Aktivieren",
     "fullNotes": "Vollständige Versionshinweise",
     "close": "Schließen",
     "ok": "OK",

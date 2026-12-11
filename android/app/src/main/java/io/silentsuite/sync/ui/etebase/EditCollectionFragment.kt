@@ -37,6 +37,7 @@ import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDeletePolicy.Start
 import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDeletePolicy.Step
 import org.apache.commons.lang3.StringUtils
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withStarted
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -656,17 +657,19 @@ class EditCollectionFragment : Fragment() {
                 if (isCreating) {
                     // Load the items since we just created it
                     itemsModel.loadItems(applicationContext, identity.account, identity.creationId, colUid, model.value!!, cachedCollection)
-                    parentFragmentManager.commit {
-                        val nextIdentity = CollectionLifecycleIdentity.existing(
-                            model.value!!.account,
-                            identity.creationId,
-                            colUid,
-                            cachedCollection.collectionType
-                        )
-                        replace(R.id.fragment_container, ViewCollectionFragment.newInstance(nextIdentity))
+                    val nextIdentity = CollectionLifecycleIdentity.existing(
+                        model.value!!.account,
+                        identity.creationId,
+                        colUid,
+                        cachedCollection.collectionType
+                    )
+                    navigateWhenStarted {
+                        parentFragmentManager.commit {
+                            replace(R.id.fragment_container, ViewCollectionFragment.newInstance(nextIdentity))
+                        }
                     }
                 } else {
-                    parentFragmentManager.popBackStack()
+                    navigateWhenStarted { parentFragmentManager.popBackStack() }
                 }
             } catch (e: EtebaseException) {
                 Logger.log.warning("Collection edit failed: ${e.javaClass.name}")
@@ -678,6 +681,18 @@ class EditCollectionFragment : Fragment() {
                 loadingModel.setLoading(false)
             }
         }
+    }
+
+    /**
+     * Runs [navigate] while this screen is started. A Save that the server answers after the app was left resumes here
+     * with the fragment manager's state saved, where a pop or a replace throws and ends the app after the server took
+     * the Save. The navigation then waits for the screen to be shown again, so the user ends on the screen the Save was
+     * meant to reach. Starting clears the saved state before the fragments start (the minimum SDK stops before it
+     * saves), so the block runs with the state not saved. If the screen is destroyed first the wait is canceled with the
+     * coroutine, as it was before.
+     */
+    private suspend fun navigateWhenStarted(navigate: () -> Unit) {
+        lifecycle.withStarted(navigate)
     }
 
     private fun showCollectionSaveError(message: String) {
@@ -714,9 +729,11 @@ class EditCollectionFragment : Fragment() {
                 }
                 if (uid == null || !identity.validate(applicationContext)) { activity?.finish(); return@launch }
                 val destination = CollectionLifecycleIdentity.existing(identity.account, identity.creationId, uid, identity.collectionType)
-                if (isCreating) parentFragmentManager.commit {
-                    replace(R.id.fragment_container, ViewCollectionFragment.newInstance(destination))
-                } else parentFragmentManager.popBackStack()
+                navigateWhenStarted {
+                    if (isCreating) parentFragmentManager.commit {
+                        replace(R.id.fragment_container, ViewCollectionFragment.newInstance(destination))
+                    } else parentFragmentManager.popBackStack()
+                }
             } finally {
                 loadingModel.setLoading(false)
             }

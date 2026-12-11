@@ -112,10 +112,13 @@ class LocalTask : AndroidTask, LocalResource<Task> {
 
     override fun captureUpload(itemUid: String): UploadSnapshot? {
         val rowId = requireNotNull(id)
+        // The guard selects the row by _id on the task-list URI, not on taskSyncURI(): the task
+        // provider bundled with Tasks.org joins a task-id URI and a selection without a space
+        // ("_id=8AND (...)"), so any update with both fails there with an SQLiteException.
         val guard = markerUpload(
-            taskList.provider.client, taskSyncURI(),
-            "${Tasks.LIST_ID}=? AND ${Tasks._DELETED}=0 AND ${Tasks._SYNC_ID}=?",
-            arrayOf(taskList.id.toString(), itemUid),
+            taskList.provider.client, taskList.tasksSyncUri(),
+            "${Tasks._ID}=? AND ${Tasks.LIST_ID}=? AND ${Tasks._DELETED}=0 AND ${Tasks._SYNC_ID}=?",
+            arrayOf(rowId.toString(), taskList.id.toString(), itemUid),
             COLUMN_UPLOAD, Tasks._DIRTY, COLUMN_ETAG,
         ) { CalendarStorageException("The task provider rejected the upload guard") }
         val marker = guard.claim() ?: return null

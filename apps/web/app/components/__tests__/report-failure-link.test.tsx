@@ -14,6 +14,10 @@ vi.mock('@/app/lib/desktop-bundle', async (importOriginal) => ({
   get isDesktopBundle() { return env.desktop },
 }))
 vi.mock('@/app/lib/session-scope', () => ({ getSessionScope: () => env.scope }))
+// Marks in-app links, so a test can tell them from plain anchors that the browser loads itself.
+vi.mock('next/link', () => ({
+  default: ({ prefetch: _prefetch, ...props }: { prefetch?: boolean } & Record<string, unknown>) => <a data-in-app-link="" {...props} />,
+}))
 vi.mock('@/app/lib/sync-activity', () => ({ establishReportSelection: env.establish }))
 
 describe('ReportFailureLink', () => {
@@ -66,6 +70,16 @@ describe('ReportFailureLink', () => {
     expect(domain).toHaveAttribute('href', '/settings/report?reason=domain&domains=calendar,tasks')
     fireEvent.click(domain!)
     expect(env.establish).toHaveBeenCalledWith('domain', ['calendar', 'tasks'])
+  })
+
+  it('opens the root crash screen\'s form with a full page load', () => {
+    renderWithIntl(<><ReportFailureLink code="page_crashed" fullLoad /><ReportFailureLink code="app_crashed" /></>)
+    const [root, app] = screen.getAllByRole('link', { name: 'Report this problem' })
+    expect(root).toHaveAttribute('href', '/settings/report?code=page_crashed')
+    expect(root).not.toHaveAttribute('target')
+    // A plain anchor: the browser loads the page instead of the in-app router changing route.
+    expect(root).not.toHaveAttribute('data-in-app-link')
+    expect(app).toHaveAttribute('data-in-app-link')
   })
 
   it('is not shown in the Android app', () => {

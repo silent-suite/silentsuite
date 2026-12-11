@@ -1,0 +1,1 @@
+Android refuses a shared collection whose encryption key changed or matches another collection. New and edited tasks sync with Tasks.org again. Settings add an app language choice (English or German) and an optional web home under Experimental. Notes keep both versions when two edits meet.
