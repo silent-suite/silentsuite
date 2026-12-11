@@ -2933,7 +2933,7 @@ interface EtebaseActions {
   /**
    * Create a new Etebase collection for the given type.
    */
-  createCollection: (type: CollectionTypeKey, name: string, color?: string) => Promise<string | null>
+  createCollection: (type: CollectionTypeKey, name: string, color?: string, options?: { suppressErrorToast?: boolean }) => Promise<string | null>
 
   /**
    * Delete an Etebase collection and remove its cached items locally.
@@ -3504,7 +3504,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     }
   },
 
-  createCollection: async (type: CollectionTypeKey, name: string, color?: string) => {
+  createCollection: async (type: CollectionTypeKey, name: string, color?: string, options?: { suppressErrorToast?: boolean }) => {
     const accountEpoch = getAccountEpoch()
     const notesAccess = captureAndroidNotesAccess(type)
     const { account, syncEngine } = get()
@@ -3534,7 +3534,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
     } catch (err) {
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return null
       console.error(`[etebase-store] Failed to create ${type} collection`, getSafeErrorDetails(err))
-      showErrorToast(`Failed to create ${collectionDisplayName(type)}. Please try again.`)
+      if (!options?.suppressErrorToast) showErrorToast(`Failed to create ${collectionDisplayName(type)}. Please try again.`)
       return null
     }
   },

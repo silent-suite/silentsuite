@@ -3,7 +3,7 @@
     "title": "What's new in {version}",
     "description": "Changes in this web release.",
     "experimental": "Try it out (Experimental, off by default)",
-    "turnOn": "Turn on →",
+    "turnOn": "Turn on",
     "fullNotes": "Full release notes",
     "close": "Close",
     "ok": "OK",

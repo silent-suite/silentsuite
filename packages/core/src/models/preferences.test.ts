@@ -47,7 +47,7 @@ describe('synced preferences', () => {
     expect(restored.updatedAt).toBe(99);
   });
 
-  it('keeps a dismissal when an older client rewrites another field', () => {
+  it('reads a missing dismissal as unset, and a merge with a separate item that has one keeps it', () => {
     const seen = createSyncedPreferences({ lastSeenReleaseNotes: '0.5.24-beta' }, {}, 10);
     const legacy = deserializePreferences(JSON.stringify({
       schemaVersion: 1,
