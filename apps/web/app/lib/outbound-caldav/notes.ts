@@ -1,4 +1,3 @@
-import { isMap, parseDocument } from 'yaml'
 import { noteFrontmatter } from '@/app/lib/notes-export'
 import type { SourceItem } from './native'
 
@@ -16,23 +15,42 @@ export function noteHref(title: string | null): string {
   return `${slug}-${crypto.randomUUID().slice(0, 6)}.md`
 }
 
+const escapes = { '"': '"', '\\': '\\', n: '\n', r: '\r', t: '\t' } as const
+
+function readTitle(raw: string): string | null {
+  const value = raw.trim()
+  if (value.startsWith('"')) {
+    if (!/^"(?:[^"\\]|\\(?:["\\nrt]|u[0-9A-Fa-f]{4}))*"$/.test(value)) return null
+    return value.slice(1, -1).replace(/\\(?:(["\\nrt])|u([0-9A-Fa-f]{4}))/g,
+      (_, escape: keyof typeof escapes, hex?: string) => hex ? String.fromCharCode(Number.parseInt(hex, 16)) : escapes[escape])
+  }
+  if (value.startsWith("'")) {
+    return /^'(?:[^']|'')*'$/.test(value) ? value.slice(1, -1).replace(/''/g, "'") : null
+  }
+  if (!value || /^[\[{|>!&*%`#]/.test(value) || /[ \t]#|:(?:[ \t]|$)/.test(value)) return null
+  const keyword = /^(?:null|true|false|~|[+-]?\.inf|\.nan)$/i
+  const number = /^[+-]?(?:0[xX][0-9A-Fa-f]+|0[oO][0-7]+|(?:\p{Nd}+(?:\.\p{Nd}*)?|\.\p{Nd}+)(?:[eE][+-]?\p{Nd}+)?)$/u
+  if (keyword.test(value) || number.test(value)) return null
+  return value
+}
+
 export function readNote(content: string): { body: string; title?: string } | null {
   const opening = /^---\r?\n/.exec(content)
   if (!opening) return { body: content }
   // Slice by offset so line endings and blank lines in the Markdown survive a round trip.
-  const closing = /^---(?:\r?\n|$)/gm
-  closing.lastIndex = opening[0].length
-  const end = closing.exec(content)
-  if (!end) return { body: content }
-  try {
-    const doc = parseDocument(content.slice(opening[0].length, end.index))
-    if (doc.errors.length) return null
-    if (doc.contents && !isMap(doc.contents)) return { body: content }
-    // Read one scalar without resolving aliases or materializing other YAML values.
-    const title = doc.get('title')
-    if (title !== undefined && typeof title !== 'string') return null
-    return { body: content.slice(closing.lastIndex), title }
-  } catch {
-    return null
+  const rest = content.slice(opening[0].length)
+  const closing = /(?:^|\r?\n)---(?:\r?\n|$)/.exec(rest)
+  if (!closing) return { body: content }
+  let title: string | undefined
+  // Both publishers accept the export syntax and single-line string scalars for title.
+  for (const line of rest.slice(0, closing.index).split(/\r?\n/)) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    const field = /^([A-Za-z0-9_-]+)[ \t]*:[ \t]*([^\n]*)$/.exec(line)
+    if (!field) return null
+    if (field[1] !== 'title') continue
+    const parsed = readTitle(field[2]!)
+    if (title !== undefined || parsed === null) return null
+    title = parsed
   }
+  return { body: rest.slice(closing.index + closing[0].length), title }
 }

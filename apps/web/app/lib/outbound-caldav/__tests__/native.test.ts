@@ -482,6 +482,8 @@ it('round trips a note body and changes only its title and mtime in encrypted me
   expect(edited.getMeta()).toMatchObject({ name: 'New title', preserved: { unknown: true } })
   expect(serializeNativeItem(edited).etag).toBe(note.etag)
   expect(await edited.getContent()).toEqual(new TextEncoder().encode(body))
+  const plainTitle = await prepareIntent(state, { ...replace, content: `---\ntitle: Plain title\n---\n${body}` }, [existing], notes.items, release)
+  expect(plainTitle.getMeta()).toMatchObject({ name: 'Plain title' })
   expect(note.getMeta()).toMatchObject({ name: title, mtime: now() })
 })
 
@@ -506,9 +508,12 @@ it('polls and commits work for the bound secondary source, and rejects unsupport
     generation: 1, sourceToken: 'synthetic-composite-token', sourceUid, item: { etag: null, content: { deleted: false } },
   })
   expect(init!.body).not.toMatch(/Recipient (title|body)/)
-  await processWork(context, { ...read, work: [{ ...create, content: '---\ntitle: [wrong, type]\n---\ntext' }] })
-  expect(path(send.mock.calls[2]![0])).toMatch(/\/reject$/)
-  expect(JSON.parse(send.mock.calls[2]![1]!.body as string)).toEqual({ generation: 1, sourceUid, reason: 'unsupported' })
+  for (const title of ['[wrong, type]', '|\n  block title', '>\n  folded title', 'first\n  second']) {
+    send.mockClear()
+    await processWork(context, { ...read, work: [{ ...create, content: `---\ntitle: ${title}\n---\ntext` }] })
+    expect(path(send.mock.calls[0]![0])).toMatch(/\/reject$/)
+    expect(JSON.parse(send.mock.calls[0]![1]!.body as string)).toEqual({ generation: 1, sourceUid, reason: 'unsupported' })
+  }
 
   state.work = [{ ...create, sourceKind: 'tasks' }]
   await expect(context.control.state(state.grant.id)).rejects.toMatchObject({ status: 0 })
