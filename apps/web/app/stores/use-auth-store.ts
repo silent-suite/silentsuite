@@ -10,8 +10,11 @@ import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
 import { COOKIE_MAX_AGE_SELF_HOSTED, COOKIE_MAX_AGE_HOSTED } from '@/app/lib/constants'
 import { secureGet, secureSet, secureRemove, secureRemoveIfEqual, secureClear, isStoredSessionRemoved, migrateFromLocalStorage, SESSION_OWNER_KEY } from '@/app/lib/secure-storage'
 import { bindTabSession, NAME_STORE_KEYS, TAB_SESSION_KEY, readTabSessionOwner, removePersistentNames, removeTabMaterial, setSessionScope, getSessionScope, readTabSession } from '@/app/lib/session-scope'
-import { clearAll as clearLocalDataCache, ensureFingerprint } from '@/app/lib/data-cache'
-import { clearAccount as clearAccountOfflineQueue, clearAll as clearOfflineQueue, clearOtherAccounts as clearOtherAccountsOfflineQueue } from '@/app/lib/offline-queue'
+import { clearAll as clearLocalDataCache, ensureFingerprint, readMeta as readLocalDataCacheMeta } from '@/app/lib/data-cache'
+import { clearAccount as clearAccountOfflineQueue, clearAll as clearOfflineQueue, clearExpiredSessionEnded, clearOtherAccounts as clearOtherAccountsOfflineQueue, getAll as getQueuedRecords, holdQueueForSessionEnd, REPLAY_LOCK_WAIT_MS, type SessionEndHold } from '@/app/lib/offline-queue'
+import { deleteExpiredKeptChanges, deleteKeptChanges, KEPT_CHANGES_MS, keepChanges, refreshKeptChanges, reportNotKept, type KeepingAccount } from '@/app/lib/kept-changes'
+import type { PageNoteText } from '@/app/stores/use-note-store'
+import { showErrorToast } from '@/app/stores/use-toast-store'
 import { androidBoundAccount, checkAndroidSession, isAndroidBundle, rememberAndroidLoginFingerprint } from '@/app/lib/android-bundle'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import {
@@ -37,6 +40,7 @@ import {
   getAccountEpoch,
   hasLostLogoutGeneration,
   isCurrentAccountEpoch,
+  AccountBoundaryChangedError,
   onLogoutElsewhere,
   releaseLogoutGeneration,
   type PendingSignOut,
@@ -1116,6 +1120,8 @@ async function resetInMemoryAccountState(
 ): Promise<boolean> {
   // Invalidate every account-scoped async publisher before clearing snapshots.
   owner.epoch = bumpAccountEpoch()
+  // What a session end could not keep is told on the sign-in page until the next sign-in or Log out.
+  if (reason !== 'invalid-hosted-auth') reportNotKept(null)
   resetNoteContactLinks()
   owner.etebaseDestroyed = false
   try {
@@ -1247,23 +1253,325 @@ function clearPersistedAccountState(current: () => boolean, strict: boolean): bo
   return complete && current()
 }
 
+/**
+ * The revision of an item the server last gave or confirmed to this page, while it holds the account's
+ * items (#1267). Not the item's etag: an edit or delete this page made, saved or not, gives the item a
+ * new revision of its own, which the server has only once that save succeeds.
+ */
+function itemRevisionInPage(accountFingerprint: string, itemUid: string): string | undefined {
+  const { accountFingerprint: open, itemCache } = useEtebaseStore.getState()
+  if (open !== accountFingerprint) return undefined
+  const saved = (itemCache.get(itemUid) as { encryptedItem?: { lastEtag?: unknown } } | undefined)?.encryptedItem?.lastEtag
+  return typeof saved === 'string' && saved.length > 0 ? saved : undefined
+}
+
+/** The account to seal kept changes with: the open one, else one restored from the stored session. */
+async function keepingAccount(current: () => boolean): Promise<{ account: KeepingAccount; accountFingerprint: string } | null> {
+  const { account, accountFingerprint } = useEtebaseStore.getState()
+  if (account && accountFingerprint) return { account: account as KeepingAccount, accountFingerprint }
+  // Signed out here, so only existence matters: this tab's copy, else the stored one.
+  const saved = await secureGet('etebase_session') ?? await secureGet('etebase_session', { storedOnly: true })
+  if (!saved || !current()) return null
+  // Account.restore only decodes the saved session; it makes no request.
+  const core = await import('@silentsuite/core')
+  const restored = await core.restoreSession('', saved)
+  if (!current()) return null
+  return { account: restored as unknown as KeepingAccount, accountFingerprint: core.getAccountFingerprint(restored) }
+}
+
+/**
+ * The account whose kept changes a session still stored here would open: its
+ * fingerprint, null when no session is stored, undefined when that cannot be
+ * told (then every kept change counts as opened by it).
+ */
+async function accountOfStoredSession(): Promise<string | null | undefined> {
+  try {
+    const saved = await secureGet('etebase_session') ?? await secureGet('etebase_session', { storedOnly: true })
+    if (!saved) return null
+    const core = await import('@silentsuite/core')
+    return core.getAccountFingerprint(await core.restoreSession('', saved))
+  } catch {
+    return undefined
+  }
+}
+
+/** What a session end's keep left: every queued change kept, some not, or the account boundary moved on. */
+type KeepOutcome = 'kept' | 'not-kept' | 'stale'
+
+let keepingAtSessionEnd: { epoch: number; kept: Promise<KeepOutcome> } | null = null
+
+/**
+ * What a sign-in in another tab changes on this device: the stored session, then the local data
+ * cache's owner, which its page binds next (#1267). The session as a digest only, to see that it
+ * changed. The owner is undefined when the cache cannot be read; null when the stored session cannot.
+ */
+type SignInState = { owner: string | null | undefined; stored: string | null } | null
+
+async function readSignInState(): Promise<SignInState> {
+  let owner: string | null | undefined
+  try {
+    owner = (await readLocalDataCacheMeta())?.accountFingerprint ?? null
+  } catch {
+    owner = undefined
+  }
+  try {
+    let stored = await secureGet('etebase_session', { storedOnly: true })
+    // That read gives null for a read that failed too, and for a copy that cannot be unwrapped. This
+    // check throws on a failed read; when it finds a copy, the first read may have failed: read again.
+    if (!stored && !(await isStoredSessionRemoved(() => true))) stored = await secureGet('etebase_session', { storedOnly: true })
+    return { owner, stored: stored ? digestOf(stored) : null }
+  } catch {
+    return null
+  }
+}
+
+/** A short digest of `text` (FNV-1a), to compare without keeping a copy. Not for secrecy. */
+function digestOf(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i += 1) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0
+  return `${text.length}:${hash.toString(16)}`
+}
+
+/** The device's sign-in state as the session end keeping for `epoch` began, before it held the queue. */
+type SignInAtKeep = { epoch: number; departing: string | null; state: Promise<SignInState> }
+let signInAtKeep: SignInAtKeep | null = null
+
+/** Reads the device's sign-in state as the session end of `epoch` begins, with the account it ends. */
+function readSignInAtKeep(epoch: number): SignInAtKeep {
+  const departing = useEtebaseStore.getState().accountFingerprint ?? null
+  signInAtKeep = { epoch, departing, state: isDesktopBundle ? Promise.resolve(null) : readSignInState() }
+  return signInAtKeep
+}
+
+/**
+ * The snapshot each keep began with: an end compares with the one of the keep it waited for, even
+ * after a 401 that stayed let a later keep read the device again.
+ */
+const signInOfKeep = new WeakMap<Promise<KeepOutcome>, SignInAtKeep>()
+
+/** Each session end's hold on the queue, by the account boundary it keeps for (#1267). */
+const sessionEndHolds = new Map<number, SessionEndHold>()
+
+/** Lets go of the queue a session end held from keeping its changes until it cleared them (#1267). */
+function releaseSessionEndHold(epoch: number): void {
+  sessionEndHolds.get(epoch)?.release()
+  sessionEndHolds.delete(epoch)
+}
+
+/** How many steps of a session end run for each account boundary (#1267). */
+const sessionEndSteps = new Map<number, number>()
+
+/**
+ * Runs one step of a session end of the boundary `epoch`. Two ends of one session can run at once
+ * (a 401 and a Billing rejection) and join one keep: its hold on the queue goes only once the last
+ * step that could still clear the queue has finished.
+ */
+async function asSessionEndStep<T>(epoch: number, step: () => Promise<T>): Promise<T> {
+  sessionEndSteps.set(epoch, (sessionEndSteps.get(epoch) ?? 0) + 1)
+  try {
+    return await step()
+  } finally {
+    const left = (sessionEndSteps.get(epoch) ?? 1) - 1
+    if (left > 0) sessionEndSteps.set(epoch, left)
+    else {
+      sessionEndSteps.delete(epoch)
+      releaseSessionEndHold(epoch)
+    }
+  }
+}
+
+/** The session stays after all (#1267): writes may add to the queue again. */
+async function reopenSessionEndHold(epoch: number): Promise<void> {
+  const hold = sessionEndHolds.get(epoch)
+  if (!hold) return
+  try {
+    await hold.reopen()
+  } catch (err) {
+    logger.warn('[auth-store] The queue could not reopen after a session end that did not end', getSafeErrorDetails(err))
+  } finally {
+    releaseSessionEndHold(epoch)
+  }
+}
+
+/** Shown when a refused session stays because note text only in the page could not be stored (#1267). */
+export const NOTE_TEXT_NOT_STORED_MESSAGE = 'The server refused this session, and this device could not store unsaved note text. You are still signed in: copy that text before you log out.'
+
+/** Shown when a refused session stays because its changes could not be kept for the next sign-in (#1267). */
+export const CHANGES_NOT_KEPT_MESSAGE = 'The server refused this session, and this device could not keep unsynced changes for your next sign-in, so you are still signed in. Logging out deletes them.'
+
+/**
+ * How long a session end that must end (Billing refused it, or a cleanup ends it) waits for a
+ * replay in another tab to let go of the queue before it gives up keeping (#1267): past this, its
+ * changes are deleted with the rest. A sync-server 401 stays signed in when it cannot keep, so it
+ * waits REPLAY_LOCK_WAIT_MS.
+ */
+export const SESSION_END_LOCK_WAIT_MS = 60_000
+
+/**
+ * Keeps this account's local changes before a session end without Log out
+ * clears them (#1267): note text only in the page goes to held records, then
+ * every queue record is sealed with the account's own Etebase key
+ * (kept-changes.ts). Runs once per account boundary; a later caller in the same
+ * boundary joins it, with the wait for the queue the first caller chose.
+ * Resolves 'not-kept' when a queued change could not be kept (no key on this
+ * device, the queue not held within `lockWaitMs`, or an error), 'stale' when
+ * the boundary moved on.
+ */
+function keepChangesAtSessionEnd(current: () => boolean, pageText: readonly PageNoteText[] = [], lockWaitMs = SESSION_END_LOCK_WAIT_MS): Promise<KeepOutcome> {
+  const epoch = getAccountEpoch()
+  if (keepingAtSessionEnd?.epoch === epoch) return keepingAtSessionEnd.kept
+  // Read first, unless a 401 already read it before the note text it holds: a sign-in in another tab
+  // from then on is seen before this end deletes what that sign-in owns.
+  const snapshot = signInAtKeep?.epoch === epoch ? signInAtKeep : readSignInAtKeep(epoch)
+  const kept = (async (): Promise<KeepOutcome> => {
+    await snapshot.state
+    try {
+      const notes = await import('@/app/stores/use-note-store')
+      if (!current()) return 'stale'
+      const held = await notes.holdNoteTextOnlyInPage(pageText)
+      if (!current()) return 'stale'
+      // Text storage did not take is not kept, and the sign-in page does not count it: it says so.
+      if (!held) reportNotKept('note-text')
+      const keeping = await keepingAccount(current)
+      if (!current()) return 'stale'
+      // Before an account opened in this page (a restore), the account ending is the one this keep seals with.
+      if (keeping && !snapshot.departing) snapshot.departing = keeping.accountFingerprint
+      // No key to seal with: only an empty queue loses nothing.
+      if (!keeping) return (await getQueuedRecords()).length > 0 ? 'not-kept' : 'kept'
+      // Held until the queue is cleared: no write from any tab lands between the keep and the clear,
+      // and none after it while the account is signed out here. Callers let go of it when they finish.
+      const hold = await holdQueueForSessionEnd(keeping.accountFingerprint, lockWaitMs)
+      if (!hold) {
+        // The lock was not granted in time, or this browser has no Web Locks: nothing is kept.
+        logger.warn('[auth-store] The queue could not be held to keep local changes at the session end')
+        return (await getQueuedRecords()).length > 0 ? 'not-kept' : 'kept'
+      }
+      sessionEndHolds.set(epoch, hold)
+      if (!current()) return 'stale'
+      await keepChanges({ ...keeping, current, hold, etagOf: (itemUid) => itemRevisionInPage(keeping.accountFingerprint, itemUid) })
+      return 'kept'
+    } catch (err) {
+      // An account change ends this keep. The same error while this boundary still holds is a write
+      // that threw, which aborts its transaction with no error: the changes were not kept.
+      if (!current()) return 'stale'
+      logger.warn('[auth-store] Local changes could not be kept at the session end', getSafeErrorDetails(err))
+      return 'not-kept'
+    }
+  })()
+  keepingAtSessionEnd = { epoch, kept }
+  signInOfKeep.set(kept, snapshot)
+  return kept
+}
+
+/**
+ * Reads the note text only in this page before a session end publishes the
+ * signed-out state, which closes every editor (#1267).
+ */
+async function readPageTextAtSessionEnd(): Promise<PageNoteText[]> {
+  try {
+    return (await import('@/app/stores/use-note-store')).readNoteTextOnlyInPage()
+  } catch {
+    return []
+  }
+}
+
+/**
+ * How long a session end without Log out waits for the hosted server to delete its session (#1267):
+ * it holds the queue of every tab until its clear, so a server that never answers is not waited for.
+ */
+export const SERVER_SESSION_DELETE_WAIT_MS = 5_000
+
+/**
+ * A session end without Log out (#1267): keeps the account's local changes
+ * first, then removes the hosted server session and clears this device's
+ * account material. Each step runs only while `signedOut(epoch)` holds.
+ */
+async function endSessionKeepingChanges(
+  context: string,
+  signedOut: (epoch: number) => boolean,
+  epoch: number,
+  pageText: readonly PageNoteText[] = [],
+  deleteServerSession = true,
+): Promise<void> {
+  // Another sign-in here since this end's keep began owns the server session, stored session, queue
+  // and cache now, or one is not ruled out when they cannot be read: this tab then ends in this tab
+  // only, and what it kept stays kept for its next sign-in. The session it ends still goes when it
+  // is stored as it was then.
+  let keep: SignInAtKeep | null = null
+  const replacedHere = async () => {
+    if (isDesktopBundle) return false
+    const atStart = keep ? await keep.state : null
+    const now = await readSignInState()
+    const ownerRead = now?.owner !== undefined && atStart?.owner !== undefined
+    if (now && atStart && ownerRead && (!now.owner || now.owner === atStart.owner) && (!now.stored || now.stored === atStart.stored)) return false
+    if (!signedOut(epoch)) return true
+    endInThisTabOnly()
+    if (now?.stored && now.stored === atStart?.stored) await removeEndedStoredSession(keep?.departing ?? null, now.stored)
+    return true
+  }
+  await asSessionEndStep(epoch, async () => {
+    // The page shows the sign-in page already: nothing more is downloaded or decrypted for it while
+    // its changes are kept. The account and the item revisions the keep reads stay until it ends.
+    if (signedOut(epoch)) useEtebaseStore.getState().syncEngine?.stop()
+    const keeping = keepChangesAtSessionEnd(() => signedOut(epoch), pageText)
+    keep = signInOfKeep.get(keeping) ?? null
+    await keeping
+    if (!signedOut(epoch) || await replacedHere()) return
+    if (deleteServerSession) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), SERVER_SESSION_DELETE_WAIT_MS)
+      try {
+        await deleteHostedServerSession(context, controller.signal)
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    if (!signedOut(epoch) || await replacedHere()) return
+    await clearLocalAuthMaterial('invalid-hosted-auth', signedOut)
+  })
+}
+
 async function clearLocalAuthMaterial(
   reason: 'logout' | 'invalid-hosted-auth',
   ownerCurrent?: (epoch: number) => boolean,
-  { owner = { epoch: getAccountEpoch(), etebaseDestroyed: false }, departingFingerprint = null }:
-    { owner?: AccountBoundaryOwner; departingFingerprint?: string | null } = {},
+  options: { owner?: AccountBoundaryOwner; departingFingerprint?: string | null; keepLocalChanges?: boolean } = {},
+): Promise<boolean> {
+  // The boundary whose session end's keep, joined below, holds the queue until its clear (#1267).
+  return asSessionEndStep(getAccountEpoch(), () => clearLocalAuthMaterialNow(reason, ownerCurrent, options))
+}
+
+async function clearLocalAuthMaterialNow(
+  reason: 'logout' | 'invalid-hosted-auth',
+  ownerCurrent?: (epoch: number) => boolean,
+  { owner = { epoch: getAccountEpoch(), etebaseDestroyed: false }, departingFingerprint = null, keepLocalChanges = true }:
+    { owner?: AccountBoundaryOwner; departingFingerprint?: string | null; keepLocalChanges?: boolean } = {},
 ): Promise<boolean> {
   // The reset assigns this cleanup's own invalidation token before yielding;
   // later teardown may only replace it with the token that teardown produced.
   const current = () => !ownerCurrent || ownerCurrent(owner.epoch)
   const strict = reason === 'logout'
+  // The account whose session ends, read before its state is reset.
+  const departing = departingFingerprint ?? useEtebaseStore.getState().accountFingerprint
   let complete = true
-  const clear = async (what: string, fn: () => Promise<void>) => {
-    if (!current()) return
-    try { await fn() } catch (err) {
+  const clear = async (what: string, fn: () => Promise<void>): Promise<boolean> => {
+    if (!current()) return false
+    try {
+      await fn()
+      return true
+    } catch (err) {
       complete = false
       logger.warn(`[auth-store] Failed to clear ${what} during ${reason}:`, getSafeErrorDetails(err))
+      return false
     }
+  }
+  // A session end without Log out keeps the account's changes, sealed with its
+  // own key, before any of them is cleared (#1267). Joins a seal already begun.
+  if (!strict && keepLocalChanges) {
+    // What it could not keep is deleted below with the rest: the sign-in page says so. The Android
+    // app's bundle leaves those records queued, but the key and item copies they need go with the data
+    // cache, so they are lost there too.
+    if (await keepChangesAtSessionEnd(current) === 'not-kept' && current()) reportNotKept('changes')
+    if (!current()) return false
   }
   // Start removing the durable credential as soon as explicit sign-out takes
   // ownership. The transaction rechecks even if another tab gets there first.
@@ -1292,13 +1600,31 @@ async function clearLocalAuthMaterial(
 
   await credential
   await clear('local data cache', () => clearLocalDataCache(current))
-  if (!isAndroidBundle) await clear('offline queue', () => clearOfflineQueue(current))
+  // A session end without Log out keeps the record that the session ended, which refuses later writes.
+  if (!isAndroidBundle) await clear('offline queue', () => clearOfflineQueue(current, !strict))
   else if (strict) await clear('offline queue', () => clearAccountOfflineQueue(departingFingerprint, current))
   await clear('scheduled reminders', () => clearScheduledAlarms(current))
+  // Log out deletes changes kept from an earlier session end, after its own count and confirmation.
+  if (strict) await clear('kept changes', () => deleteKeptChanges(current))
   if (!current()) return false
   if (!strict) {
     clearDepartingSignup()
-    await clear('secure storage', () => secureClear(current))
+    // A stored session that stays would open its account's kept changes, so they go with it:
+    // the departing account's, and those of the account the stored session names. When neither
+    // is known, every kept change goes.
+    if (!await clear('secure storage', () => secureClear(current))) {
+      await clear('kept changes', async () => {
+        const opens = await accountOfStoredSession()
+        if (opens === undefined || (opens === null && !departing)) {
+          await deleteKeptChanges(current)
+          return
+        }
+        for (const fingerprint of new Set([departing, opens])) {
+          if (fingerprint) await deleteKeptChanges(current, fingerprint)
+        }
+      })
+    }
+    void refreshKeptChanges()
   }
   if (!clearPersistedAccountState(current, strict)) complete = false
 
@@ -1375,6 +1701,8 @@ async function admitReplacement(boundary: () => boolean, stillAttempting: () => 
     if (login?.fingerprint) await ensureFingerprint(login.fingerprint, undefined, current)
     else await clearLocalDataCache(current)
     await clearScheduledAlarms(current)
+    // That Log out deletes changes kept from an earlier session end, as it said it would.
+    await deleteKeptChanges(current)
     if (!clearPersistedAccountState(current, true) || !finishSignOutMarker(operation)) throw refused()
     if (lastIncompleteSignOut === operation.id) lastIncompleteSignOut = null
   }
@@ -2747,7 +3075,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (!signedOut(epoch) || !isCurrentAccountEpoch(epoch)) return
     await deleteHostedServerSession('invalid-hosted-auth')
     if (!signedOut(epoch) || !isCurrentAccountEpoch(epoch)) return
-    await clearLocalAuthMaterial('invalid-hosted-auth', signedOut)
+    // Another account's session in this account's view: its changes are not kept (#1267).
+    await clearLocalAuthMaterial('invalid-hosted-auth', signedOut, { keepLocalChanges: false })
   },
 
   refreshSession: async () => {
@@ -2789,12 +3118,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       // user when the verify-banner re-checks on tab focus (see
       // EmailVerificationBanner).
       if (res.status === 401 || res.status === 403) {
+        const pageText = await readPageTextAtSessionEnd()
+        if (!current()) return false
         syncAdminCookie(false)
         set({ user: null, isAuthenticated: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
         if (!signedOut(epoch)) return false
-        await deleteHostedServerSession('refresh auth failure')
-        if (!signedOut(epoch)) return false
-        await clearLocalAuthMaterial('invalid-hosted-auth', signedOut)
+        await endSessionKeepingChanges('refresh auth failure', signedOut, epoch, pageText)
         return false
       }
       if (!res.ok) {
@@ -2811,12 +3140,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         const otherTab = refreshUnmarked && await hasLiveOtherHostedSessionTab(data.id)
         if (!current()) return false
         if (refreshUnmarked && !otherTab) {
+          const pageText = await readPageTextAtSessionEnd()
+          if (!current()) return false
           syncAdminCookie(false)
           set({ user: null, isAuthenticated: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
           if (!signedOut(epoch)) return false
-          await deleteHostedServerSession('invalid-hosted-auth')
-          if (!signedOut(epoch)) return false
-          await clearLocalAuthMaterial('invalid-hosted-auth', signedOut)
+          await endSessionKeepingChanges('invalid-hosted-auth', signedOut, epoch, pageText)
           return false
         }
       }
@@ -2846,6 +3175,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   restoreSession: async () => {
     if (isDesktopBundle) { await restoreDesktopSession(set); return }
+    // Changes kept at a session end are deleted 30 days later, at the next start, with the record
+    // that the session ended (#1267).
+    void deleteExpiredKeptChanges()
+    void clearExpiredSessionEnded(KEPT_CHANGES_MS).catch(() => undefined)
     // Every continuation belongs to the boundary this restore began in; only its
     // own reset may replace the token. Another account's arrival ends it silently.
     const originalUser = get().user
@@ -2978,9 +3311,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
             syncAdminCookie(false)
             set({ user: null, isAuthenticated: false, isLoading: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
             if (!signedOut()) return
-            await deleteHostedServerSession('invalid-hosted-auth')
-            if (!signedOut()) return
-            await clearSignedOut()
+            await endSessionKeepingChanges('invalid-hosted-auth', signedOut, owner.epoch)
             return
           }
         }
@@ -3014,9 +3345,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         syncAdminCookie(false)
         set({ user: null, isAuthenticated: false, isLoading: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
         if (!signedOut()) return
-        await deleteHostedServerSession('restore auth failure')
-        if (!signedOut()) return
-        await clearSignedOut()
+        await endSessionKeepingChanges('restore auth failure', signedOut, owner.epoch)
       } else if (res.status === 429) {
         syncAdminCookie(false)
         if (isAndroidBundle && androidBoundAccount() !== null) {
@@ -3037,9 +3366,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         syncAdminCookie(false)
         set({ user: null, isAuthenticated: false, isLoading: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
         if (!signedOut()) return
-        await deleteHostedServerSession('restore auth failure')
-        if (!signedOut()) return
-        await clearSignedOut()
+        await endSessionKeepingChanges('restore auth failure', signedOut, owner.epoch)
       } else {
         syncAdminCookie(false)
         set({ user: null, isAuthenticated: false, isLoading: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
@@ -3171,7 +3498,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     // refreshed identity S is only staged until both reads are valid.
     const current = () => generation() && get().user === originalUser && isCurrentAccountEpoch(owner.epoch)
     const signedOut = (epoch = owner.epoch) => generation() && get().user === null && getAccountEpoch() === epoch
-    const clearSignedOut = () => clearLocalAuthMaterial('invalid-hosted-auth', signedOut)
 
     // Each request below, and the body read that follows it, has its own deadline.
     let deadline = billingRequestDeadline()
@@ -3181,12 +3507,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const refreshRes = await fetch(`${BILLING_API_URL}/auth/refresh`, { method: 'POST', credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' }, signal: deadline.signal })
       if (!current()) return false
       if (refreshRes.status === 401 || refreshRes.status === 403 || (refreshRes.status >= 400 && refreshRes.status < 500 && refreshRes.status !== 429)) {
+        const pageText = await readPageTextAtSessionEnd()
+        if (!current()) return false
         syncAdminCookie(false)
         set({ user: null, isAuthenticated: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
         if (!signedOut()) return false
-        await deleteHostedServerSession('retry auth failure')
-        if (!signedOut()) return false
-        await clearSignedOut()
+        await endSessionKeepingChanges('retry auth failure', signedOut, owner.epoch, pageText)
         return false
       }
       if (!refreshRes.ok) return false
@@ -3202,12 +3528,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         const otherTab = unmarked && await hasLiveOtherHostedSessionTab(refreshData.id)
         if (!current()) return false
         if (unmarked && !otherTab) {
+          const pageText = await readPageTextAtSessionEnd()
+          if (!current()) return false
           syncAdminCookie(false)
           set({ user: null, isAuthenticated: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
           if (!signedOut()) return false
-          await deleteHostedServerSession('invalid-hosted-auth')
-          if (!signedOut()) return false
-          await clearSignedOut()
+          await endSessionKeepingChanges('invalid-hosted-auth', signedOut, owner.epoch, pageText)
           return false
         }
       }
@@ -3373,6 +3699,200 @@ function syncSignedOutElsewhereState() {
   removeTabMaterial()
   setSessionScope(null)
   useAuthStore.setState({ user: null, isAuthenticated: false, isLoading: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
+}
+
+let syncRefusalEpoch: number | null = null
+/** The account boundary whose refused session stays: its note text or changes could not be kept. */
+let refusedSessionStaysEpoch: number | null = null
+
+/**
+ * The sync server answered 401 outside sign-in: the session token was revoked
+ * or expired (a password change elsewhere, for example). The session
+ * ends here, keeping the account's local changes as other involuntary ends do
+ * (#1267); on a hosted server the Billing session goes too, so the sign-in page
+ * says what was kept. When the note text or the changes cannot be kept, the
+ * session stays, as before. Returns true when that session end, or another session
+ * end without Log out, runs or already ran for this account, false when it
+ * does not apply (a request made for an earlier account, no account, a Log
+ * out under way, the desktop app).
+ */
+export function endSessionAfterSyncRefusal(accountEpoch = getAccountEpoch()): boolean {
+  if (isDesktopBundle || typeof window === 'undefined') return false
+  const epoch = getAccountEpoch()
+  if (epoch !== accountEpoch || hasLostLogoutGeneration() || readPendingSignOut() !== null) return false
+  // Its note text or changes could not be kept, so this refused session stays, as before #1267:
+  // each refused write shows its own error, and the text stays in its editor.
+  if (refusedSessionStaysEpoch === epoch) return false
+  // A session end that keeps this account's changes already runs, and read the note text in this
+  // page before any save it refuses: that text goes with what it keeps. If the keep fails and the
+  // session stays, its message says the server refused the session; later writes show their own.
+  if (keepingAtSessionEnd?.epoch === epoch) return true
+  const state = useAuthStore.getState()
+  if (!state.user) return false
+  if (syncRefusalEpoch === epoch) return true
+  syncRefusalEpoch = epoch
+  readSignInAtKeep(epoch)
+  const generation = captureSessionBoundary()
+  const user = state.user
+  const signedOut = (boundary: number) => generation() && useAuthStore.getState().user === null && getAccountEpoch() === boundary
+  const stillSignedIn = () => generation() && useAuthStore.getState().user === user && getAccountEpoch() === epoch
+  const sameBoundary = () => generation() && getAccountEpoch() === epoch
+  void (async () => {
+    // Notes are read-only from before their text is read until the session ended or stays, so no
+    // typing comes after the text it keeps.
+    const notes = await import('@/app/stores/use-note-store').catch(() => null)
+    notes?.pauseNoteEditing(true)
+    try {
+      await asSessionEndStep(epoch, endRefusedSession)
+    } finally {
+      notes?.pauseNoteEditing(false)
+    }
+  })().catch((err) => {
+    logger.warn('[auth-store] Ending the refused session failed:', getSafeErrorDetails(err))
+  })
+  return true
+
+  async function endRefusedSession(): Promise<void> {
+    const pageText = await readPageTextAtSessionEnd()
+    // Note text only in this page goes to its sealed held record before the page signs out.
+    const stored = stillSignedIn() && await holdPageTextBeforeSignOut(pageText)
+    if (!stillSignedIn()) {
+      // Not ended after all: the next refusal tries again, with what the device holds then.
+      if (syncRefusalEpoch === epoch) syncRefusalEpoch = null
+      if (signInAtKeep?.epoch === epoch) signInAtKeep = null
+      return
+    }
+    const stay = (message: string) => {
+      refusedSessionStaysEpoch = epoch
+      if (syncRefusalEpoch === epoch) syncRefusalEpoch = null
+      // A later end of this session compares with what the device holds then.
+      if (signInAtKeep?.epoch === epoch) signInAtKeep = null
+      showErrorToast(message)
+    }
+    // Storage did not take that text: signing out would lose it, so the session stays.
+    if (!stored) return stay(NOTE_TEXT_NOT_STORED_MESSAGE)
+    // Kept while still signed in: from the keep's hold on, a save from any tab is refused rather
+    // than queued, and when the changes cannot be kept nothing was signed out or closed meanwhile.
+    const kept = await keepChangesAtSessionEnd(sameBoundary, pageText, REPLAY_LOCK_WAIT_MS)
+    // Another account boundary began, or another end of this session signed out and finishes it.
+    if (!sameBoundary() || kept === 'stale' || useAuthStore.getState().user === null) return
+    if (kept === 'not-kept') {
+      // Nothing is cleared, so the session stays with every change still on this device: queued,
+      // or kept before the keep failed and returned at the next start. Log out still counts and
+      // deletes them, and a later session end tries to keep them again.
+      await reopenSessionEndHold(epoch)
+      keepingAtSessionEnd = null
+      reportNotKept(null)
+      return stay(CHANGES_NOT_KEPT_MESSAGE)
+    }
+    useAuthStore.setState({ user: null, isAuthenticated: false, subscriptionStatus: null, hostedAccess: null, ...clearedAccountNotice })
+    if (!signedOut(epoch)) return
+    syncAdminCookie(false)
+    const storedServerUrl = localStorage.getItem('silentsuite-server-url')
+    const hosted = !isSelfHosted && !isCustomServer(storedServerUrl ?? undefined)
+    await endSessionKeepingChanges('sync refusal', signedOut, epoch, pageText, hosted)
+  }
+}
+
+/**
+ * Whether another sign-in replaced this tab's refused session since. Ending this session would delete
+ * the stored one and the device's queue and cache, which that sign-in uses. When the session stored
+ * in this browser is another token of the same account, this refused session stays, as before #1267,
+ * and each refused write shows its own error. When another account signed in on this device since,
+ * in any tab (its session stored, or the local data cache now that account's), this tab signs out in
+ * this tab only, as after a Log out in another tab: a write from this tab could replace that account's
+ * data (a cache bound to this account erases the other's). Note text only in this page is then not
+ * kept, and the sign-in page says so. When the local data cache cannot be read, the session ends, and
+ * its end clears nothing another sign-in could own. False when this tab already ends or keeps its
+ * session, or when no other sign-in is found.
+ */
+export async function refusedSessionWasReplaced(accountEpoch: number): Promise<boolean> {
+  if (isDesktopBundle || !useAuthStore.getState().user) return false
+  if (getAccountEpoch() !== accountEpoch || refusedSessionStaysEpoch === accountEpoch) return false
+  if (syncRefusalEpoch === accountEpoch || keepingAtSessionEnd?.epoch === accountEpoch) return false
+  const token = (useEtebaseStore.getState().account as { authToken?: unknown } | null)?.authToken
+  if (typeof token !== 'string' || !token) return false
+  const mine = useEtebaseStore.getState().accountFingerprint
+  // The account the local data cache belongs to, which every sign-in on this device sets, whether or
+  // not it stores its session. Unread, the session ends, and that end clears nothing another
+  // sign-in could own (endSessionKeepingChanges).
+  let cacheOwner: string | null | undefined
+  try {
+    cacheOwner = (await readLocalDataCacheMeta())?.accountFingerprint
+  } catch {
+    cacheOwner = undefined
+  }
+  let anotherAccount = Boolean(cacheOwner && mine && cacheOwner !== mine)
+  let anotherToken = false
+  if (!anotherAccount) {
+    try {
+      const saved = await secureGet('etebase_session', { storedOnly: true })
+      if (saved) {
+        // Account.restore only decodes the saved session; it makes no request.
+        const core = await import('@silentsuite/core')
+        const stored = await core.restoreSession('', saved)
+        // Read from the account's public key: no request.
+        anotherAccount = core.getAccountFingerprint(stored) !== mine
+        anotherToken = stored.authToken !== token
+      }
+    } catch {
+      // A stored session that cannot be decoded is no sign-in.
+    }
+  }
+  if (getAccountEpoch() !== accountEpoch) return false
+  // No other sign-in: this session ends.
+  if (!anotherAccount && !anotherToken) return false
+  if (syncRefusalEpoch === accountEpoch || keepingAtSessionEnd?.epoch === accountEpoch) return false
+  if (anotherAccount) {
+    syncRefusalEpoch = accountEpoch
+    const pageText = await readPageTextAtSessionEnd()
+    if (getAccountEpoch() !== accountEpoch || !useAuthStore.getState().user) return true
+    if (pageText.length > 0) reportNotKept('note-text')
+    endInThisTabOnly()
+    return true
+  }
+  refusedSessionStaysEpoch = accountEpoch
+  return true
+}
+
+/**
+ * Removes the stored session of an end that clears nothing else (#1267): only while it is the same
+ * write as when the end began and opens as the account that ended, never one a sign-in since stored.
+ */
+async function removeEndedStoredSession(departing: string | null, digest: string): Promise<void> {
+  if (!departing) return
+  try {
+    const saved = await secureGet('etebase_session', { storedOnly: true })
+    if (!saved || digestOf(saved) !== digest) return
+    const core = await import('@silentsuite/core')
+    // Account.restore only decodes the saved session; it makes no request.
+    if (core.getAccountFingerprint(await core.restoreSession('', saved)) !== departing) return
+    await secureRemoveIfEqual('etebase_session', saved, { storedOnly: true })
+  } catch (err) {
+    logger.warn('[auth-store] Failed to remove an ended session from this device:', getSafeErrorDetails(err))
+  }
+}
+
+/**
+ * Signs this tab out in this tab only, as after a Log out in another tab, when the device's session,
+ * queue and cache now belong to another sign-in here since.
+ */
+function endInThisTabOnly(): void {
+  syncSignedOutElsewhereState()
+  try {
+    useEtebaseStore.getState().destroy()
+  } catch (err) {
+    logger.warn('[auth-store] Failed to end a session beside another account:', getSafeErrorDetails(err))
+  }
+}
+
+/** Stores note text only in this page before a 401 signs it out; false when any of it was not stored. */
+async function holdPageTextBeforeSignOut(pageText: readonly PageNoteText[]): Promise<boolean> {
+  try {
+    return await (await import('@/app/stores/use-note-store')).holdNoteTextOnlyInPage(pageText)
+  } catch {
+    return false
+  }
 }
 
 /** Ends this tab's account when another tab logs out; the returned function stops watching. */

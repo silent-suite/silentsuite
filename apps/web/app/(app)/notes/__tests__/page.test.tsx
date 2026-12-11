@@ -38,6 +38,7 @@ const storeMock = vi.hoisted(() => ({
     deleteNote: vi.fn(),
     moveNote: vi.fn(),
     saveNoteCopy: vi.fn(),
+    editingPaused: false,
     canWriteNote: (note: Note) => {
       const notebook = storeMock.notebookState.lists.find((list) => list.id === note.notebookId)
       return notebook?.accessLevel === 1 || notebook?.accessLevel === 2
@@ -987,6 +988,26 @@ describe('NotesPage', () => {
 
     await act(async () => { finishMove(null) })
     await vi.waitFor(() => expect(saveState()).toHaveTextContent('Could not move note'))
+    expect([title.readOnly, body.readOnly]).toEqual([false, false])
+  })
+
+  it('keeps the open note read-only while a session end keeps this account\'s changes, and editable after (#1267)', async () => {
+    loaded([note('n1', { title: 'Kept', content: 'body', notebookId: 'notes-1' })], [NOTEBOOK, WORK])
+    const view = renderWithIntl(<NotesPage />)
+    fireEvent.click(screen.getByRole('button', { name: /Kept/ }))
+    const title = screen.getByRole<HTMLInputElement>('textbox', { name: 'Note title' })
+    const body = await noteBody()
+    expect([title.readOnly, body.readOnly]).toEqual([false, false])
+    expect(screen.getByRole('button', { name: 'Delete note' })).toBeInTheDocument()
+    try {
+      storeMock.noteState.editingPaused = true
+      view.rerender(<NotesPage />)
+      expect([title.readOnly, body.readOnly]).toEqual([true, true])
+      expect(screen.queryByRole('button', { name: 'Delete note' })).toBeNull()
+    } finally {
+      storeMock.noteState.editingPaused = false
+    }
+    view.rerender(<NotesPage />)
     expect([title.readOnly, body.readOnly]).toEqual([false, false])
   })
 

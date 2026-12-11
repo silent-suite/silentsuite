@@ -6,11 +6,14 @@ import { _resetForTests as resetDataCache, getItemsByType } from '@/app/lib/data
 
 const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn() }))
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
+// A refused session token ends the session (#1267); the end itself is covered in session-end-kept-changes.
+const refusalMock = vi.hoisted(() => ({ endSessionOnSyncRefusal: vi.fn(async () => true) }))
+vi.mock('@/app/lib/sync-session-refusal', async (importOriginal) => ({ ...await importOriginal<object>(), ...refusalMock }))
 vi.mock('@/app/stores/use-label-suggestions-store', () => ({
   useLabelSuggestionsStore: { getState: () => ({ recordUsage: vi.fn() }) },
 }))
 
-import { useEtebaseStore } from '../use-etebase-store'
+import { isNotebookKnownDeleted, useEtebaseStore } from '../use-etebase-store'
 import {
   EtebaseRequest,
   FINGERPRINT,
@@ -164,6 +167,58 @@ describe('#744 sealed-intent note saves dispatch only at the captured editing ba
     EtebaseRequest.default = transport
     expect([await serverText(account, collection, item.uid), peerItem.etag]).toEqual([PEER_BODY, peerRevision])
     expect(await getAll(queueGuard())).toEqual([])
+  })
+
+  it('ends the session instead of showing the save error when the sync server refuses its token (#1267)', async () => {
+    const { account, collection, item, peerItem, peerRevision } = await noteWithAcknowledgedPeerEdit()
+    installNoteAccount(account, collection, peerItem)
+    // The note's reads and writes are refused as a revoked session token is.
+    const transport = EtebaseRequest.default
+    EtebaseRequest.default = async (url: string, options: any) => {
+      const method = String(options?.method ?? 'get').toLowerCase()
+      const path = new URL(url).pathname.replace(/\/$/, '')
+      if ((method === 'get' && path.endsWith(`item/${item.uid}`)) || (method === 'post' && path.endsWith('item/transaction'))) {
+        return respond(401, { detail: 'Invalid token.' })
+      }
+      return transport(url, options)
+    }
+    refusalMock.endSessionOnSyncRefusal.mockClear()
+    const onRefused = vi.fn()
+
+    const outcome = await saveRetainedDraft(item.uid, collection.uid, { title: BASE_TITLE, content: PEER_BODY, revision: peerRevision }, { onRefused })
+
+    EtebaseRequest.default = transport
+    expect([outcome, onRefused.mock.calls, toastMock.showErrorToast.mock.calls]).toEqual([false, [], []])
+    expect(refusalMock.endSessionOnSyncRefusal).toHaveBeenCalledWith(expect.objectContaining({ name: 'UnauthorizedError' }))
+    expect([await serverText(account, collection, item.uid), await getAll(queueGuard())]).toEqual([PEER_BODY, []])
+  })
+
+  it('ends the session, not the notebook, when the sync server refuses the fresh notebook read before a save (#1267)', async () => {
+    const { account, collection, item, peerItem, peerRevision } = await noteWithAcknowledgedPeerEdit()
+    installNoteAccount(account, collection, peerItem)
+    // Only the read of the note's notebook, the save's first request, is refused as a revoked token is.
+    const transport = EtebaseRequest.default
+    let refusedReads = 0
+    EtebaseRequest.default = async (url: string, options: any) => {
+      const method = String(options?.method ?? 'get').toLowerCase()
+      const path = new URL(url).pathname.replace(/\/$/, '')
+      if (method === 'get' && path.endsWith(`collection/${collection.uid}`)) {
+        refusedReads++
+        return respond(401, { detail: 'Invalid token.' })
+      }
+      return transport(url, options)
+    }
+    refusalMock.endSessionOnSyncRefusal.mockClear()
+    const onRefused = vi.fn()
+
+    const outcome = await saveRetainedDraft(item.uid, collection.uid, { title: BASE_TITLE, content: PEER_BODY, revision: peerRevision }, { onRefused })
+
+    EtebaseRequest.default = transport
+    expect(refusedReads).toBeGreaterThan(0)
+    // Not refused as a deleted notebook: the notebook stays, and nothing is marked deleted.
+    expect([outcome, onRefused.mock.calls, toastMock.showErrorToast.mock.calls, isNotebookKnownDeleted(collection.uid)]).toEqual([false, [], [], false])
+    expect(refusalMock.endSessionOnSyncRefusal).toHaveBeenCalledWith(expect.objectContaining({ name: 'UnauthorizedError' }))
+    expect([await serverText(account, collection, item.uid), await getAll(queueGuard())]).toEqual([PEER_BODY, []])
   })
 
   it('#744 refuses offline admission when the current cache already holds a newer revision than the base', async () => {

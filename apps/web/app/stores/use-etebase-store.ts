@@ -3,6 +3,8 @@
 import { isConnectedId } from '@/app/lib/connected-calendar-id'
 import { resetConnectedCalendars } from './connected-calendars'
 import { recordSyncOutcome, recordWebSyncStep } from '@/app/lib/sync-activity'
+import { endSessionOnSyncRefusal, isSyncSessionRefusal } from '@/app/lib/sync-session-refusal'
+import type { KeepingAccount } from '@/app/lib/kept-changes'
 import type { ImportFacts } from '@/app/lib/import-report'
 import { create } from 'zustand'
 import { BILLING_API_URL, ETEBASE_SERVER_URL } from '@/app/lib/config'
@@ -34,6 +36,7 @@ import {
   isLegacyEntry,
   isOfflineError,
   readOutstanding,
+  reopenAfterSessionEnd,
   replaceStub,
   remove as removeQueuedMutation,
   removeItemMutations as removeQueuedItemMutations,
@@ -856,14 +859,40 @@ export async function deleteHeldNoteRecord(known: HeldNoteRecordRef): Promise<bo
 }
 
 /**
+ * Changes kept when the account's last session ended return to the queue after the
+ * account is published (#1267): a reopen of held note text waits for them, or it
+ * would miss the text among them until the next load.
+ */
+let keptChangesReturn: { accountEpoch: number; returned: Promise<void>; settle: () => void } | null = null
+
+function startKeptChangesReturn(accountEpoch: number): void {
+  keptChangesReturn?.settle()
+  let settle!: () => void
+  const returned = new Promise<void>((resolve) => { settle = resolve })
+  keptChangesReturn = { accountEpoch, returned, settle }
+}
+
+function settleKeptChangesReturn(accountEpoch: number): void {
+  if (keptChangesReturn?.accountEpoch !== accountEpoch) return
+  keptChangesReturn.settle()
+  keptChangesReturn = null
+}
+
+/**
  * Opens this account's held refused-text records (#1113 D1): sealed v2 note records
  * held as 'base-changed' or 'retry-exhausted'. Only records of the current account fingerprint are read,
  * and each opens only under its own `<fingerprint>|notes|<itemUid>` binding. Each is
  * decoded on its own; one that does not open or validate is left as it is. Resolves
- * 'not-ready' when the key is not available yet, so nothing can be known.
+ * 'not-ready' when the key is not available yet, so nothing can be known. Reads the
+ * queue only once changes kept at the last session end are back in it.
  */
 export async function openHeldNoteRecords(): Promise<ReopenedHeldNote[] | 'not-ready'> {
   const accountEpoch = getAccountEpoch()
+  const returning = keptChangesReturn?.accountEpoch === accountEpoch ? keptChangesReturn.returned : null
+  if (returning) {
+    await returning
+    if (!isCurrentAccountEpoch(accountEpoch)) throw new AccountBoundaryChangedError()
+  }
   const { account, accountFingerprint } = useEtebaseStore.getState()
   const guard = captureOfflineQueueAccountGuard({ account, accountFingerprint }, 'notes')
   if (!guard) return 'not-ready'
@@ -1288,6 +1317,9 @@ async function updateNoteAtCapturedBase(
     }
   } catch (err) {
     if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return false
+    // A refused session token (401) ends the session and keeps this text (#1267): the sign-in
+    // page says what was kept, with no message to try again.
+    if (isSyncSessionRefusal(err) && await endSessionOnSyncRefusal(err)) return false
     if (!isOfflineError(err)) {
       console.error('[etebase-store] Failed to update notes item', getSafeErrorDetails(err))
       // An obligated save writes only after a fresh proof, so a failed read refuses it, as a
@@ -3280,6 +3312,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       assertCurrent()
       resetConnectedCalendars()
       establishLogoutGeneration(logoutGenerationAtStart)
+      // Publishing the account lets the notes page reopen held text; kept changes return below.
+      startKeptChangesReturn(accountEpoch)
       set({ account, accountFingerprint })
       assertCurrent()
       logger.debug('[etebase-store] Session restored')
@@ -3293,9 +3327,11 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       // The encrypted envelope is restored on every session: offline edits keep
       // their replay payload in that envelope (the queue entries themselves are
       // content-free), and it must still be readable after a reload.
+      let cacheIsThisAccounts = false
       try {
         await cacheEnsureFingerprint(accountFingerprint, accountEpoch)
         assertCurrentAccountEpoch(accountEpoch)
+        cacheIsThisAccounts = true
         await cacheEnsureEncryptedEnvelope(accountEpoch)
         assertCurrentAccountEpoch(accountEpoch)
       } catch (err) {
@@ -3303,6 +3339,53 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           throw new AccountBoundaryChangedError()
         }
         logger.warn('[etebase-store] Cache fingerprint check failed', err)
+      }
+
+      // Changes kept when this account's last session ended return to the queue before
+      // anything replays or reopens it; another account's kept changes are deleted (#1267).
+      try {
+        // A session of this account started: its writes may queue again after its last session end.
+        await reopenAfterSessionEnd(accountFingerprint)
+        assertCurrent()
+        const kept = await import('@/app/lib/kept-changes')
+        assertCurrent()
+        if (!cacheIsThisAccounts) {
+          // A cache that may still be another account's gets none of them: they stay kept for a later
+          // start. Another account's go now, as that needs no cache.
+          await kept.deleteOtherKeptChanges(accountFingerprint, accountEpoch)
+          throw new Error('The local cache fingerprint check failed')
+        }
+        // A kept edit, delete or move of an item returns only while the server holds the revision it
+        // was kept with, so it never replaces a change made since on another device.
+        const owners = new Map<string, Promise<any>>()
+        const itemRevision = async (record: QueueEntry): Promise<string | null> => {
+          const uid = record.collectionUid as string
+          let owner = owners.get(uid)
+          if (!owner) {
+            owner = core.getCollection(account, uid)
+            owners.set(uid, owner)
+          }
+          let collection: any
+          try {
+            collection = await owner
+          } catch (err) {
+            if (err instanceof Error && err.name === 'NotFoundError') return null
+            throw err
+          }
+          if (collection.isDeleted) return null
+          const item = await core.fetchItemFresh(account, collection, record.itemUid as string)
+          return item && !item.isDeleted ? item.etag : null
+        }
+        const { unreadableIds, changedIds } = await kept.restoreKeptChanges({ account: account as unknown as KeepingAccount, accountFingerprint, accountEpoch, itemRevision })
+        assertCurrent()
+        await kept.reportUnreadableKeptChanges(unreadableIds.length + changedIds.length > 0 ? accountFingerprint : null, unreadableIds, changedIds)
+      } catch (err) {
+        if (err instanceof AccountBoundaryChangedError || !isCurrentAccountEpoch(accountEpoch)) {
+          throw new AccountBoundaryChangedError()
+        }
+        logger.warn('[etebase-store] Kept changes could not be restored', getSafeErrorDetails(err))
+      } finally {
+        settleKeptChangesReturn(accountEpoch)
       }
 
       recordWebSyncStep(accountEpoch, 'session', 'recovered', sessionStartedAt)
@@ -3326,6 +3409,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
         diagnostics.failActivePhase(err)
         diagnostics.persist()
         logger.warn('[etebase-store] Collection discovery failed', getSafeErrorDetails(err))
+        // A refused session token (401) ends the session, keeping local changes (#1267).
+        void endSessionOnSyncRefusal(err)
         pendingSyncEngineStart = { accountEpoch, onSuccessfulPoll: options?.onSuccessfulPoll }
         const failedState: Partial<DomainLoadState> = {}
         for (const [key] of COLLECTION_DEFINITIONS) {
@@ -3428,6 +3513,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
           recordWebSyncStep(accountEpoch, 'download', 'failed', downloadStartedAt, key, err)
           diagnostics.failActivePhase(err)
           logger.warn(`[etebase-store] Failed to load ${key} items`, getSafeErrorDetails(err))
+          void endSessionOnSyncRefusal(err)
         }
 
         // Publish incrementally using the current live maps. Do not overwrite
@@ -3480,11 +3566,14 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       diagnostics.persist()
       logger.debug('[etebase-store] SyncEngine started')
     } catch (err) {
+      settleKeptChangesReturn(accountEpoch)
       if (!isCurrentAccountEpoch(accountEpoch)) return
       if (err instanceof AccountBoundaryChangedError) return
       diagnostics.failActivePhase(err)
       diagnostics.persist()
       console.error('[etebase-store] Initialization failed', getSafeErrorDetails(err))
+      // A refused session token (401) ends the session, keeping local changes (#1267).
+      if (isSyncSessionRefusal(err) && await endSessionOnSyncRefusal(err)) return
       // Don't clear the session -- the user might be offline
       // They can retry on next page load
       // Only a session-restore failure (missing/invalid/corrupt local session)
@@ -5650,6 +5739,8 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (!notesAccess()) return []
       if (service) recordWebSyncStep(accountEpoch, 'download', 'failed', startedAt, service, err)
       console.error(`[etebase-store] Failed to refresh ${type}`, getSafeErrorDetails(err))
+      // A refused session token (401) ends the session, keeping local changes (#1267).
+      void endSessionOnSyncRefusal(err)
       assertCurrentAccountEpoch(accountEpoch)
       set((state) => ({ domainLoadState: { ...state.domainLoadState, [type]: 'failed' } }))
       assertCurrentAccountEpoch(accountEpoch)
