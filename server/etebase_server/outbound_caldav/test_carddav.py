@@ -6,14 +6,16 @@ BOOK = HOME + "contacts-3/"
 NS = 'xmlns:d="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav"'
 
 
-def card(uid, name="Synthetic Person"):
-    return "\r\n".join(("BEGIN:VCARD", "VERSION:3.0", f"UID:{uid}", f"FN:{name}", "N:Person;Synthetic;;;", "END:VCARD", ""))
+def card(uid, name="Synthetic Person", *, version="3.0"):
+    return "\r\n".join((
+        "BEGIN:VCARD", f"VERSION:{version}", f"UID:{uid}", f"FN:{name}", "N:Person;Synthetic;;;", "END:VCARD", "",
+    ))
 
 
-def card_report(client, name, elements):
+def card_report(client, name, elements, *, address_data="<a:address-data/>"):
     return request(
         client, "REPORT", BOOK, account="full", depth="1",
-        body=f'<a:{name} {NS}><d:prop><d:getetag/><a:address-data/></d:prop>{elements}</a:{name}>',
+        body=f'<a:{name} {NS}><d:prop><d:getetag/>{address_data}</d:prop>{elements}</a:{name}>',
     )
 
 
@@ -84,3 +86,39 @@ def test_carddav_discovery_queries_and_conditional_writes(mixed_wire):
         client, "DELETE", first, account="full", headers={"If-Match": changed.headers["etag"]},
     ).status_code == 204
     assert request(client, "GET", first, account="full").status_code == 404
+
+
+def test_carddav_preserves_both_advertised_versions(mixed_wire):
+    client, store = mixed_wire
+    discovered = request(
+        client, "PROPFIND", BOOK, account="full", depth="0",
+        body=f"<d:propfind {NS}><d:prop><a:supported-address-data/></d:prop></d:propfind>",
+    )
+    supported = property_values(rows(discovered)[BOOK])[A + "supported-address-data"]
+    assert [entry.get("version") for entry in supported] == ["3.0", "4.0"]
+    three, four = BOOK + "three.vcf", BOOK + "four.vcf"
+    bodies = {three: card("v3"), four: card("urn:uuid:synthetic-v4", version="4.0")}
+    for path, body in bodies.items():
+        result = request(client, "PUT", path, account="full", body=body, headers={"Content-Type": "text/vcard"})
+        assert result.status_code == 201
+        assert request(client, "GET", path, account="full").content == body.encode()
+    discovered = rows(card_report(client, "addressbook-query", "<a:filter/>"))
+    assert {path: property_values(row)[A + "address-data"].text for path, row in discovered.items()} == bodies
+
+    hrefs = f"<d:href>{three}</d:href><d:href>{four}</d:href>"
+    selected = rows(card_report(client, "addressbook-multiget", hrefs, address_data='<a:address-data version="4.0"/>'))
+    assert property_values(selected[four])[A + "address-data"].text == bodies[four]
+    assert A + "address-data" not in property_values(selected[three])
+    assert D + "getetag" in property_values(selected[three])
+    assert card_report(
+        client, "addressbook-multiget", hrefs, address_data='<a:address-data version="2.1"/>',
+    ).status_code == 403
+    for invalid in (
+        card("legacy", version="2.1"),
+        bodies[four].replace("UID:urn:uuid:synthetic-v4\r\n", ""),
+        bodies[four] + bodies[three],
+    ):
+        response = request(client, "PUT", BOOK + "invalid.vcf", account="full", body=invalid,
+                           headers={"Content-Type": "text/vcard"})
+        assert response.status_code == 403
+    assert len(store.calls) == 2

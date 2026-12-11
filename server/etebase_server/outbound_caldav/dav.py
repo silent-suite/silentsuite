@@ -43,7 +43,7 @@ from .dav_xml import (
     property_value,
     resource_response,
 )
-from .kinds import ResourceKind, collection_name, resource_kind
+from .kinds import VCARD_VERSIONS, ResourceKind, card_identity, collection_name, resource_kind
 
 router = APIRouter()
 BASE = "/outbound-caldav/"
@@ -405,7 +405,8 @@ def _properties(
         values[data.tag] = data
     elif target.kind == "collection" and representation.name == "contacts":
         data = ET.Element(A + "supported-address-data")
-        ET.SubElement(data, A + "address-data-type", {"content-type": "text/vcard", "version": "3.0"})
+        for version in VCARD_VERSIONS:
+            ET.SubElement(data, A + "address-data-type", {"content-type": "text/vcard", "version": version})
         values[data.tag] = data
     if body is not None:
         values[D + "getetag"] = property_value(D + "getetag", _etag(body.etag))
@@ -426,6 +427,11 @@ def _row(scope: Scope, target: Target, props: Properties, resource: Resource | N
         tag = C + "calendar-data" if target.representation.component else A + "address-data"
         if tag in props.names:
             data_tag = tag
+            if tag == A + "address-data" and props.address_version is not None:
+                # Return the original card only when it matches the requested version.
+                identity = card_identity(resource.ics)
+                if identity is None or identity[0] != props.address_version:
+                    data_tag = None
     return resource_response(target.href, props, _properties(scope, target, resource, data_tag=data_tag))
 
 

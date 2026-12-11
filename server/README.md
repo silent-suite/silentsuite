@@ -213,7 +213,8 @@ Collections outside the share stay end-to-end encrypted. A read-only share can
 list and download items. For a read/write share, the owner app or Bridge turns
 recipient changes into encrypted revisions.
 
-Use the share URL for CalDAV and CardDAV discovery. For notes, use the direct
+Use the share URL for CalDAV and CardDAV discovery. Contact shares preserve
+the original vCard 3.0 or 4.0 bytes. For notes, use the direct
 collection URL shown for that notebook. Each note is a Markdown file with its
 available title and modification date in YAML frontmatter, followed by the
 stored body. Notes support WebDAV class 1. The item limits are 128 KiB for

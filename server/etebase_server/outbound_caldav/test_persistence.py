@@ -1088,6 +1088,7 @@ def kind_binding(source, item, **fields):
         ("events", EVENT_NAME, EVENT_UID, ics()),
         ("tasks", "synthetic-task.ics", "synthetic-task", TASK),
         ("contacts", "person.vcf", "synthetic-person", card("synthetic-person")),
+        ("contacts", "v4-person.vcf", "urn:uuid:synthetic-person", card("urn:uuid:synthetic-person", version="4.0")),
         ("notes", "meeting-4f2ac9.md", "meeting-4f2ac9.md", MARKDOWN),
     ],
 )

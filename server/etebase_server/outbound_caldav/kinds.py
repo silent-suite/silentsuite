@@ -8,9 +8,10 @@ from .dav_ical import _content_line, _text_value, serve_full_calendar, validate_
 
 _SAFE_NAME = re.compile(r"[A-Za-z0-9._~-]+")
 _CARD_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]")
+VCARD_VERSIONS = ("3.0", "4.0")
 
 
-def card_uid(body):
+def card_identity(body):
     body = body.replace("\r\n", "\n")
     if _CARD_CONTROL.search(body) or "\r" in body:
         return None
@@ -25,14 +26,15 @@ def card_uid(body):
             name, value = _content_line(line)
             if name in ("BEGIN", "END"):
                 return None
-            if name in ("VERSION", "UID", "FN", "N"):
+            if name in ("VERSION", "UID", "FN"):
                 properties.setdefault(name, []).append(value)
-        if [value.value for value in properties.get("VERSION", [])] != ["3.0"] or not properties.get("FN"):
+        versions = properties.get("VERSION", [])
+        if len(versions) != 1 or versions[0].value not in VCARD_VERSIONS or not properties.get("FN"):
             return None
         values = properties.get("UID", [])
         if len(values) != 1 or not values[0].value.strip() or len(values[0].value.encode("utf-8")) > 1024:
             return None
-        return _text_value(values[0])
+        return versions[0].value, _text_value(values[0])
     except ValueError:
         return None
 
@@ -60,7 +62,8 @@ class ResourceKind:
         if self.component:
             return validate_calendar(body, booking=booking, native_source=native_source, component_type=self.component)
         if self.name == "contacts":
-            return card_uid(body)
+            identity = card_identity(body)
+            return identity[1] if identity else None
         # Markdown carries no object UID. The bound filename is its DAV identity.
         return href
 
