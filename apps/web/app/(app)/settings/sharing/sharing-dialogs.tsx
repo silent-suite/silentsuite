@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 
@@ -96,10 +97,12 @@ export function FingerprintConfirmDialog({
     if (submitting) dialogRef.current?.focus()
   }, [submitting])
 
-  return (
+  // Portal to <body>: <main> is its own stacking context, so the mobile bottom nav would
+  // otherwise paint over this dialog's actions.
+  return createPortal(
     <div
       data-testid="sharing-dialog-backdrop"
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !submitting) onCancel()
       }}
@@ -142,7 +145,8 @@ export function FingerprintConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -187,9 +191,11 @@ export function SheetDialog({
     return () => observer.disconnect()
   }, [])
 
-  return (
+  // Portal to <body>: <main> is its own stacking context, so the mobile bottom nav would
+  // otherwise paint over this dialog's actions.
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 md:p-4"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 md:p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && canClose) onClose()
       }}
@@ -219,6 +225,7 @@ export function SheetDialog({
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-[rgb(var(--border))] px-4 py-3">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

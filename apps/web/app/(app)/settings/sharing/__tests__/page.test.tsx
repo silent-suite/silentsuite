@@ -1300,6 +1300,14 @@ describe('SharingSettingsPage phone touch targets', () => {
     ]
     for (const control of dialogControls) expect(control.className).toContain('max-md:min-h-[44px]')
   })
+
+  it('renders the sheet outside the page so the mobile bottom nav cannot cover its actions', async () => {
+    setupPage('calendar')
+    const dialog = await openCollection()
+    // The app's <main> is its own stacking context; a dialog rendered inside it would sit under the nav.
+    expect(dialog.parentElement?.parentElement).toBe(document.body)
+    expect(dialog.parentElement?.className).toContain('z-[60]')
+  })
 })
 
 describe('distinctLabels', () => {
