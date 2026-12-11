@@ -1052,6 +1052,8 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   const closingNoteIds = useNoteStore((s) => s.closingNoteIds)
   const heldTextReopen = useNoteStore((s) => s.heldTextReopen)
   const heldTextReopenGen = useNoteStore((s) => s.heldTextReopenGen)
+  // A session end keeps this account's changes (#1267): no typing after it read the text it keeps.
+  const editingPaused = useNoteStore((s) => s.editingPaused)
   const hasAccount = useEtebaseStore((s) => s.account !== null)
   const isSidebarExpanded = useSidebarStore((s) => s.isExpanded)
   const setSidebarExpanded = useSidebarStore((s) => s.setExpanded)
@@ -1113,7 +1115,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   const showUnavailableNote = useCallback(() => showErrorToast(linksT('openNoteFailed')), [linksT])
   const [selectedId, setSelectedId] = useLinkedItemSelection('notes', fingerprint, navigableNotes, initializing, showUnavailableNote)
   const selectedNote = visibleNotes.find((note) => note.id === selectedId) ?? null
-  const canEditSelected = selectedNote !== null && canWriteNote(selectedNote)
+  const canEditSelected = selectedNote !== null && canWriteNote(selectedNote) && !editingPaused
   // A note listed while its notebook is not: deleted elsewhere or no longer shared, kept
   // because it holds text that was not saved (#744).
   const notesLoaded = useEtebaseStore((s) => s.domainLoadState.notes === 'loaded')

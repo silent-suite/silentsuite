@@ -8,6 +8,12 @@ import { AccountBoundaryChangedError, bumpAccountEpoch } from '@/app/lib/account
 
 const toastMock = vi.hoisted(() => ({ showErrorToast: vi.fn() }))
 vi.mock('@/app/stores/use-toast-store', () => toastMock)
+// A refused session token ends the session in the auth store (#1267); here only that it was asked to.
+const refusal = vi.hoisted(() => ({ endSessionOnSyncRefusal: vi.fn(async (err: unknown) => (err as { name?: string } | null)?.name === 'UnauthorizedError') }))
+vi.mock('@/app/lib/sync-session-refusal', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/app/lib/sync-session-refusal')>(),
+  endSessionOnSyncRefusal: refusal.endSessionOnSyncRefusal,
+}))
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -266,6 +272,21 @@ describe('useNoteStore', () => {
       await expect(useNoteStore.getState().updateNote('note-1', { content: 'x' })).resolves.toBe(false)
 
       expect(toastMock.showErrorToast).toHaveBeenCalledWith('Failed to save note. Please try again.')
+      errorSpy.mockRestore()
+    })
+
+    it('reports false with no try-again toast when the sync server refuses the session (#1267)', async () => {
+      const unauthorized = Object.assign(new Error('synthetic refusal'), { name: 'UnauthorizedError' })
+      etebase({ updateItem: vi.fn(async () => { throw unauthorized }), itemCache: new Map([['note-1', {}]]) })
+      useNoteStore.setState({ notes: [note('note-1')] })
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      toastMock.showErrorToast.mockClear()
+
+      await expect(useNoteStore.getState().updateNote('note-1', { content: 'x' })).resolves.toBe(false)
+
+      // The session ends instead, and the sign-in page says what was kept.
+      expect(refusal.endSessionOnSyncRefusal).toHaveBeenCalledWith(unauthorized)
+      expect(toastMock.showErrorToast).not.toHaveBeenCalled()
       errorSpy.mockRestore()
     })
 

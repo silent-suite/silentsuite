@@ -20,6 +20,20 @@
     "finishInBrowser": "Im Browser abschließen",
     "logOut": "Abmelden"
   },
+  "KeptChanges": {
+    "title": "Änderungen auf diesem Gerät aufbewahrt",
+    "kept": "{count, plural, one {Deine Sitzung endete, bevor # Änderung den Server erreicht hat. Sie wird auf diesem Gerät aufbewahrt, verschlüsselt mit deinem Kontoschlüssel, und kann bis zum {date} gesendet werden. Danach wird sie gelöscht, sobald SilentSuite hier das nächste Mal geöffnet wird.} other {Deine Sitzung endete, bevor # Änderungen den Server erreicht haben. Sie werden auf diesem Gerät aufbewahrt, verschlüsselt mit deinem Kontoschlüssel, und können bis zum {date} gesendet werden. 30 Tage nach dem Aufbewahren wird jede davon gelöscht, sobald SilentSuite hier das nächste Mal geöffnet wird.}}",
+    "howToSend": "{count, plural, one {Melde dich mit demselben Konto an, um sie zu senden. Eine Anmeldung mit einem anderen Konto oder eine neue Registrierung löscht sie.} other {Melde dich mit demselben Konto an, um sie zu senden. Eine Anmeldung mit einem anderen Konto oder eine neue Registrierung löscht sie.}}",
+    "deleteNow": "Jetzt löschen",
+    "confirmDelete": "{count, plural, one {# aufbewahrte Änderung löschen? Sie hat den Server nicht erreicht und kann nicht wiederhergestellt werden.} other {# aufbewahrte Änderungen löschen? Sie haben den Server nicht erreicht und können nicht wiederhergestellt werden.}}",
+    "confirm": "Löschen",
+    "cancel": "Abbrechen",
+    "deleteFailed": "Die aufbewahrten Änderungen konnten nicht gelöscht werden. Versuche es erneut.",
+    "noteTextNotKept": "Deine Sitzung endete, und dieses Gerät konnte ungespeicherten Notiztext nicht ablegen, daher wurde dieser Text nicht aufbewahrt.",
+    "changesNotKept": "Deine Sitzung endete, und dieses Gerät konnte nicht jede Änderung aufbewahren, die den Server noch nicht erreicht hatte. Die nicht aufbewahrten Änderungen wurden gelöscht.",
+    "deleted": "Die aufbewahrten Änderungen wurden von diesem Gerät gelöscht.",
+    "nothingDeleted": "Nichts wurde gelöscht: Diese Änderungen werden auf diesem Gerät nicht mehr aufbewahrt."
+  },
   "Navigation": {
     "mainNavigation": "Hauptnavigation",
     "mobileNavigation": "Mobile Navigation",
@@ -744,6 +758,8 @@
     "heldTargetMissing": "Nicht auf dem Server gespeichert: Dieser Eintrag wurde gelöscht oder ist für dieses Konto nicht verfügbar. Deine Änderung bleibt auf diesem Gerät gespeichert.",
     "heldUnreadable": "Kann auf diesem Gerät gerade nicht gelesen werden; möglicherweise wurde sie nicht gespeichert.",
     "heldBaseChanged": "Nicht auf dem Server gespeichert: Dieser Eintrag wurde nach deiner Änderung an anderer Stelle geändert und deshalb nicht überschrieben. Deine Änderung bleibt auf diesem Gerät gespeichert.",
+    "keptChanged": "{count, plural, one {# Änderung, die beim Ende einer Sitzung aufbewahrt wurde, wird nicht gesendet: Der zugehörige Eintrag wurde seitdem auf dem Server geändert oder gelöscht.} other {# Änderungen, die beim Ende einer Sitzung aufbewahrt wurden, werden nicht gesendet: Die zugehörigen Einträge wurden seitdem auf dem Server geändert oder gelöscht.}}",
+    "keptUnreadable": "{count, plural, one {# Änderung, die beim Ende einer Sitzung aufbewahrt wurde, kann auf diesem Gerät nicht gelesen werden und wird nicht gesendet.} other {# Änderungen, die beim Ende einer Sitzung aufbewahrt wurden, können auf diesem Gerät nicht gelesen werden und werden nicht gesendet.}}",
     "fallbackNote": "Notiz",
     "fallbackContact": "Kontakt",
     "staleQueue": "Einige Änderungen stehen seit über 24 Stunden aus. Bitte prüfe deine Internetverbindung.",

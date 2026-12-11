@@ -13,6 +13,7 @@ import { isPendingCalendarCreate, useCalendarStore } from '../stores/use-calenda
 import { requestBirthdayReconcile } from './birthday-calendar/trigger'
 import { recordWebSyncStep } from './sync-activity'
 import { useDomainSnapshotStore } from '../stores/use-domain-snapshot-store'
+import { endSessionOnSyncRefusal } from './sync-session-refusal'
 
 /** Replace the touched rows in their original positions; append new remote rows. */
 function patchRows<T extends { id: string }>(shown: T[], changed: ReadonlyMap<string, T>, removed: Set<string>): T[] {
@@ -133,6 +134,8 @@ export function createWebPageConsumer(core: typeof Core, account: unknown, epoch
       const domain = domains.get(type)
       if (domain && useEtebaseStore.getState().account === account) {
         recordWebSyncStep(epoch, stage, succeeded ? 'recovered' : 'failed', startedAt, domain, succeeded ? undefined : error)
+        // A refused session token (401) ends the session, keeping local changes (#1267).
+        if (!succeeded) void endSessionOnSyncRefusal(error)
       }
     },
     needsDomainSnapshot: type => {

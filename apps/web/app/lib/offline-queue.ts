@@ -37,6 +37,12 @@ export interface QueueEntry {
   expectedEtag?: string
   /** #744 sealed custody that replay must not send until the user acts. */
   held?: 'retry-exhausted' | 'target-missing' | 'unreadable' | 'base-changed'
+  /**
+   * #1267: the kept change this record was returned from. Replay deletes that copy before sending,
+   * so a return cut short (a tab closed between queueing the record and deleting its copy) never
+   * sends it twice.
+   */
+  keptId?: string
 }
 
 export interface OfflineQueueAccountGuard {
@@ -153,6 +159,49 @@ function openDB(): Promise<IDBDatabase> {
     request.onerror = () => reject(request.error)
   })
   return dbPromise
+}
+
+/**
+ * The record that marks an account whose session ended on this device (#1267). It is no queue
+ * record: getAll never returns it. Record ids are made by generateId and never start with this.
+ */
+const SESSION_ENDED_PREFIX = 'session-ended:'
+
+function sessionEndedId(accountFingerprint: string): string {
+  return `${SESSION_ENDED_PREFIX}${accountFingerprint}`
+}
+
+function isSessionEndedRecord(value: { id?: unknown }): boolean {
+  return typeof value.id === 'string' && value.id.startsWith(SESSION_ENDED_PREFIX)
+}
+
+/** Whether this account's session ended on this device and no session of it has started since (#1267). */
+async function hasSessionEnded(accountFingerprint: string): Promise<boolean> {
+  const db = await openDB()
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).getKey(sessionEndedId(accountFingerprint))
+    request.onsuccess = () => resolve(request.result !== undefined)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+/**
+ * Runs one write that adds to the queue (#1267) under the shared replay lock, and only while the
+ * account's session has not ended on this device: a session end holds the exclusive lock from
+ * reading the records it keeps until it clears the queue, so a write runs wholly before it or sees
+ * that the session ended. Without the lock in time, or once it ended, nothing is written.
+ */
+async function asQueueWriter<T>(guard: OfflineQueueAccountGuard, write: () => Promise<T>): Promise<T> {
+  const release = await holdReplayLock('shared', REPLAY_LOCK_WAIT_MS)
+  if (!release) throw new OfflineQueueRefusedError('The offline queue did not answer in time.')
+  try {
+    if (await hasSessionEnded(guard.accountFingerprint)) {
+      throw new OfflineQueueRefusedError('The session of this account ended on this device: sign in again to save changes.')
+    }
+    return await write()
+  } finally {
+    release()
+  }
 }
 
 let counter = 0
@@ -340,7 +389,7 @@ export function enqueue(
   // TypeScript cannot protect this runtime boundary from JavaScript callers,
   // `any`, or stale bundles. Reject before compact/openDB can touch IndexedDB.
   if (!guard) return Promise.reject(new AccountBoundaryChangedError())
-  return enqueueInternal(entry, guard)
+  return asQueueWriter(guard, () => enqueueInternal(entry, guard))
 }
 
 /**
@@ -357,6 +406,14 @@ export async function insertIfNoOutstanding(
   if (!guard) throw new AccountBoundaryChangedError()
   assertGuard(guard)
   if (!entry.itemUid) return false
+  return asQueueWriter(guard, () => insertIfNoOutstandingNow(entry, guard, admit))
+}
+
+async function insertIfNoOutstandingNow(
+  entry: Omit<QueueEntry, 'id' | 'createdAt' | 'retryCount' | 'status' | 'accountFingerprint'>,
+  guard: OfflineQueueAccountGuard,
+  admit?: () => boolean,
+): Promise<boolean> {
   const db = await openDB()
   assertGuard(guard)
   const record: QueueEntry = {
@@ -442,6 +499,16 @@ export async function replaceStub(
   if (!guard) throw new AccountBoundaryChangedError()
   assertGuard(guard)
   if (typeof expected.rev !== 'number') return false
+  const rev = expected.rev
+  return asQueueWriter(guard, () => replaceStubNow(key, { id: expected.id, rev }, sealed, guard))
+}
+
+async function replaceStubNow(
+  key: { collectionType: CollectionTypeKey; itemUid: string },
+  expected: { id: string; rev: number },
+  sealed: { iv: number[]; ct: number[] },
+  guard: OfflineQueueAccountGuard,
+): Promise<boolean> {
   const rev = expected.rev
   const db = await openDB()
   assertGuard(guard)
@@ -531,7 +598,7 @@ export async function getAll(guard?: OfflineQueueAccountGuard): Promise<QueueEnt
     const request = store.getAll()
     let safeEntries: QueueEntry[] = []
     request.onsuccess = () => {
-      const allEntries = (request.result as QueueEntry[]).sort(
+      const allEntries = (request.result as QueueEntry[]).filter((entry) => !isSessionEndedRecord(entry)).sort(
         (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
       )
       if (!isEncryptedQueuePersistenceAvailable()) {
@@ -716,6 +783,236 @@ async function updateEntry(entry: QueueEntry, guard?: OfflineQueueAccountGuard):
   })
 }
 
+/**
+ * Puts records kept at a session end (#1267) back as they were: the same id and
+ * fields, for this account only. Nothing is compacted or renumbered, so a
+ * record returned twice is written over itself. With `current`, the write
+ * commits only while it holds.
+ */
+export async function putKeptEntries(entries: readonly QueueEntry[], guard: OfflineQueueAccountGuard, current?: () => boolean): Promise<void> {
+  if (entries.length === 0) return
+  for (const entry of entries) {
+    assertCanPersistEntry(entry)
+    if (entry.accountFingerprint !== guard.accountFingerprint || typeof entry.id !== 'string' || !entry.id) {
+      throw new AccountBoundaryChangedError()
+    }
+  }
+  assertGuard(guard)
+  const db = await openDB()
+  assertGuard(guard)
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    const store = tx.objectStore(STORE_NAME)
+    for (const entry of entries) store.put(entry)
+    queueCommitGuard(store, tx, guard, current)
+    tx.oncomplete = () => {
+      notifyListeners(guard)
+      resolve()
+    }
+    tx.onerror = () => reject(tx.error)
+    // The commit guard aborts with no error when the account changed. Storage that did not take
+    // the records is not that: a full disk aborts the commit with QuotaExceededError.
+    tx.onabort = () => reject(tx.error ?? new AccountBoundaryChangedError())
+  })
+}
+
+/** What became of records kept at a session end when they were removed from the queue. */
+export interface KeptEntriesRemoval {
+  /** Ids no longer queued: finished or discarded after they were read. */
+  missing: string[]
+  /** Records that changed after they were read, as they are now; they stay queued. */
+  changed: QueueEntry[]
+}
+
+/**
+ * Removes records just kept at a session end (#1267), each only while it is
+ * still exactly the record that was kept, in one transaction. Reports the
+ * records that finished or changed meanwhile, so the caller can drop or renew
+ * their kept copies.
+ */
+export async function removeKeptEntries(entries: readonly QueueEntry[], current?: () => boolean): Promise<KeptEntriesRemoval> {
+  if (entries.length === 0) return { missing: [], changed: [] }
+  const kept = new Map(entries.map((entry) => [entry.id, JSON.stringify(entry)]))
+  const db = await openDB()
+  if (current && !current()) throw new AccountBoundaryChangedError()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    const store = tx.objectStore(STORE_NAME)
+    const missing = new Set(kept.keys())
+    const changed: QueueEntry[] = []
+    tx.oncomplete = () => {
+      if (!current || current()) notifyListeners()
+      resolve({ missing: Array.from(missing), changed })
+    }
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error ?? new AccountBoundaryChangedError())
+    withAccountStorageGuard(store, current, () => {
+      const request = store.getAll()
+      request.onsuccess = () => {
+        for (const entry of request.result as QueueEntry[]) {
+          const json = kept.get(entry.id)
+          if (json === undefined) continue
+          missing.delete(entry.id)
+          if (json === JSON.stringify(entry)) store.delete(entry.id)
+          else changed.push(entry)
+        }
+      }
+    })
+  })
+}
+
+/** The Web Lock a replay holds per record while a session end keeps records or a sign-in returns them (#1267). */
+const REPLAY_LOCK = 'silentsuite-offline-queue-replay'
+
+/**
+ * How long a replay waits for the replay lock before each record, and keeping
+ * or returning changes waits for replays in this browser's tabs to finish the
+ * record each is sending (#1267).
+ */
+export const REPLAY_LOCK_WAIT_MS = 10_000
+
+/** Whether this browser has Web Locks, so the replay lock holds anything (#1267). */
+export function hasReplayLock(): boolean {
+  const locks: LockManager | undefined = typeof navigator === 'undefined' ? undefined : navigator.locks
+  return !!locks && typeof locks.request === 'function'
+}
+
+/**
+ * Holds the queue's replay lock across this browser's tabs: shared while a
+ * replay runs one record, exclusive while records are kept at a session end or
+ * returned at sign-in (#1267). Resolves to its release, or null when it was not
+ * granted within `waitMs`. Where Web Locks are missing it holds nothing.
+ */
+export async function holdReplayLock(mode: 'shared' | 'exclusive', waitMs?: number): Promise<(() => void) | null> {
+  const locks: LockManager | undefined = typeof navigator === 'undefined' ? undefined : navigator.locks
+  if (!locks || typeof locks.request !== 'function') return () => {}
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  const controller = waitMs === undefined ? undefined : new AbortController()
+  const timer = controller ? setTimeout(() => controller.abort(), waitMs) : undefined
+  try {
+    await new Promise<void>((granted, refused) => {
+      locks.request(REPLAY_LOCK, { mode, signal: controller?.signal }, () => {
+        granted()
+        return held
+      }).catch(refused)
+    })
+    return release
+  } catch (err) {
+    if (controller?.signal.aborted) return null
+    throw err
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/** A session end's hold on the queue (#1267); see holdQueueForSessionEnd. */
+export interface SessionEndHold {
+  /** Keeps the hold until `work` settles too, even past release. */
+  track(work: Promise<unknown>): void
+  /** Removes the record that the session ended: the session stays after all. */
+  reopen(): Promise<void>
+  /** Lets go of the queue once tracked work has settled. Only the first call counts. */
+  release(): void
+}
+
+async function writeSessionEnded(accountFingerprint: string, ended: boolean): Promise<void> {
+  const db = await openDB()
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    const store = tx.objectStore(STORE_NAME)
+    if (ended) store.put({ id: sessionEndedId(accountFingerprint), accountFingerprint, endedAt: Date.now() })
+    else store.delete(sessionEndedId(accountFingerprint))
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
+  })
+}
+
+/**
+ * A session end without Log out holds the queue from keeping the account's records until it
+ * clears the queue (#1267): it takes the exclusive replay lock, so no replay sends a record and no
+ * sign-in returns kept changes meanwhile, then records that the account's session ended, so a write
+ * from any tab that waited for it is refused instead of landing in a queue about to be cleared.
+ * That record outlives the clear (clearAll with `keepSessionEnded`) until a session of the account
+ * starts again (reopenAfterSessionEnd), or reopen() when the session stays after all.
+ * Null when the lock was not granted within `waitMs`, and where Web Locks are missing: no change is
+ * kept there.
+ */
+export async function holdQueueForSessionEnd(accountFingerprint: string, waitMs: number): Promise<SessionEndHold | null> {
+  if (!accountFingerprint || !hasReplayLock()) return null
+  const unlock = await holdReplayLock('exclusive', waitMs)
+  if (!unlock) return null
+  const tracked: Promise<unknown>[] = []
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    void Promise.allSettled(tracked).then(() => unlock())
+  }
+  try {
+    await writeSessionEnded(accountFingerprint, true)
+  } catch (err) {
+    release()
+    throw err
+  }
+  return {
+    track: (work) => { tracked.push(work) },
+    reopen: () => writeSessionEnded(accountFingerprint, false),
+    release,
+  }
+}
+
+/**
+ * A session of this account starts (#1267): writes may add to the queue again. The record that
+ * its last session ended goes under the exclusive replay lock, so never inside another tab's
+ * session end; when that lock is not granted in time it goes without it, as a session that just
+ * started must be able to save.
+ */
+export async function reopenAfterSessionEnd(accountFingerprint: string): Promise<void> {
+  if (!accountFingerprint || !await hasSessionEnded(accountFingerprint)) return
+  const unlock = await holdReplayLock('exclusive', REPLAY_LOCK_WAIT_MS)
+  if (!unlock) logger.warn('OfflineQueue', 'The queue reopens without the replay lock')
+  try {
+    await writeSessionEnded(accountFingerprint, false)
+  } finally {
+    unlock?.()
+  }
+}
+
+/**
+ * Deletes the records that a session ended once they are `maxAgeMs` old (#1267), as kept changes are:
+ * no tab still waits on one by then, and each names an account and when its session ended here.
+ */
+export async function clearExpiredSessionEnded(maxAgeMs: number, now = Date.now()): Promise<void> {
+  const db = await openDB()
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite')
+    const request = tx.objectStore(STORE_NAME).openCursor()
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) return
+      const value = cursor.value as { id?: unknown; endedAt?: unknown }
+      if (isSessionEndedRecord(value) && !(typeof value.endedAt === 'number' && value.endedAt + maxAgeMs > now)) cursor.delete()
+      cursor.continue()
+    }
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
+  })
+}
+
+/** Whether this account's record is still queued; a session end may have kept it meanwhile (#1267). */
+async function isStillQueued(id: string, guard: OfflineQueueAccountGuard): Promise<boolean> {
+  const db = await openDB()
+  assertGuard(guard)
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(id)
+    request.onsuccess = () => resolve((request.result as QueueEntry | undefined)?.accountFingerprint === guard.accountFingerprint)
+    request.onerror = () => reject(request.error)
+  })
+}
+
 /** Ordinary failed work; a failed legacy entry (#744 §12) leaves only by its own Dismiss. */
 function isOrdinaryFailed(entry: QueueEntry): boolean {
   return entry.status === 'failed' && !isLegacyEntry(entry)
@@ -727,7 +1024,11 @@ export async function getFailedCount(guard: OfflineQueueAccountGuard): Promise<n
   return entries.filter(isOrdinaryFailed).length
 }
 
-export async function clearAll(current?: () => boolean): Promise<void> {
+/**
+ * Clears the queue. A session end without Log out keeps the records that mark sessions ended on
+ * this device (`keepSessionEnded`, #1267), so a write waiting for it is refused afterwards.
+ */
+export async function clearAll(current?: () => boolean, keepSessionEnded = false): Promise<void> {
   const db = await openDB()
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite')
@@ -738,7 +1039,19 @@ export async function clearAll(current?: () => boolean): Promise<void> {
     tx.onerror = () => reject(tx.error)
     tx.onabort = () => reject(tx.error ?? new DOMException('Transaction aborted', 'AbortError'))
     const store = tx.objectStore(STORE_NAME)
-    withAccountStorageGuard(store, current, () => store.clear())
+    withAccountStorageGuard(store, current, () => {
+      if (!keepSessionEnded) {
+        store.clear()
+        return
+      }
+      const request = store.openCursor()
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (!cursor) return
+        if (!isSessionEndedRecord(cursor.value as QueueEntry)) cursor.delete()
+        cursor.continue()
+      }
+    })
   })
 }
 
@@ -827,10 +1140,14 @@ export async function retryFailed(guard: OfflineQueueAccountGuard): Promise<void
  * A null result defers the entry without any retry or acknowledgement.
  * On failure, increments retryCount;
  * after MAX_RETRIES, marks as 'failed'.
+ * A record whose queue read fails is not sent and spends no retry. When another
+ * tab keeps or returns records (#1267) past `lockWaitMs`, the replay stops
+ * without sending; a later one tries again.
  */
 export async function replay(
   executeMutation: (entry: QueueEntry, checkpoint: ReplayCheckpoint) => Promise<ConfirmedRemoteMutation | null>,
   guard: OfflineQueueAccountGuard,
+  lockWaitMs = REPLAY_LOCK_WAIT_MS,
 ): Promise<ReplayResult[]> {
   // Match enqueue's runtime boundary: JavaScript callers, `any`, and stale
   // bundles must fail before getAll/openDB or any remote executor can run.
@@ -847,7 +1164,22 @@ export async function replay(
     let currentEntry = entry
     let remoteMutationConfirmed = false
     let remoteProgressConfirmed = false
+    // A session end keeps records, and a sign-in returns them, under the exclusive lock (#1267):
+    // each record runs under the shared one, and only while it is still queued.
+    const release = await holdReplayLock('shared', lockWaitMs)
+    if (!release) break
     try {
+      assertGuard(guard)
+      let queued: boolean
+      try {
+        queued = await isStillQueued(entry.id, guard)
+      } catch (err) {
+        if (err instanceof AccountBoundaryChangedError) throw err
+        // Unknown whether it is still queued: nothing was sent, so no retry is spent.
+        results.push({ entry, success: false, error: err instanceof Error ? err.message : String(err) })
+        continue
+      }
+      if (!queued) continue
       assertGuard(guard)
       const checkpoint: ReplayCheckpoint = async (progress) => {
         // target-confirmed is emitted only after a remote item was found or
@@ -921,6 +1253,8 @@ export async function replay(
       })
       // If we've hit a network error, stop trying remaining entries
       if (!navigator.onLine) break
+    } finally {
+      release?.()
     }
   }
 

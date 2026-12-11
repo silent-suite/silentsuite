@@ -10,6 +10,9 @@ import { getAccountEpoch } from '../account-epoch'
 afterEach(() => vi.useRealTimers())
 
 vi.mock('../birthday-calendar/trigger', () => ({ requestBirthdayReconcile: vi.fn() }))
+// A refused session token ends the session in the auth store (#1267); here only that it was asked to.
+const refusal = vi.hoisted(() => ({ endSessionOnSyncRefusal: vi.fn(async () => true) }))
+vi.mock('../sync-session-refusal', async (importOriginal) => ({ ...await importOriginal<object>(), ...refusal }))
 
 function item(uid: string, name: string) {
   return {
@@ -37,6 +40,21 @@ function books() {
     }
   } }
 }
+
+describe('a sync stage the server refuses (#1267)', () => {
+  it('asks to end the session for a failed stage of the shown account, and not for a recovered one', () => {
+    const account = {}
+    useEtebaseStore.setState({ account })
+    const consumer = createWebPageConsumer(core, account, getAccountEpoch())
+    const unauthorized = Object.assign(new Error('synthetic refusal'), { name: 'UnauthorizedError' })
+    refusal.endSessionOnSyncRefusal.mockClear()
+
+    consumer.observeStage?.('etebase.vcard', 'download' as never, true, Date.now())
+    expect(refusal.endSessionOnSyncRefusal).not.toHaveBeenCalled()
+    consumer.observeStage?.('etebase.vcard', 'download' as never, false, Date.now(), unauthorized)
+    expect(refusal.endSessionOnSyncRefusal).toHaveBeenCalledWith(unauthorized)
+  })
+})
 
 describe('contact page application', () => {
   it('reads and parses one changed contact in a thousand and keeps both books', async () => {
