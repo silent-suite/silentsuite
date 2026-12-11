@@ -52,6 +52,7 @@ import { PullToRefresh } from '@/app/components/PullToRefresh'
 import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { NotesEmptyState } from '@/app/components/empty-state'
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
+import type { RefusedInput } from './MarkdownEditor'
 
 // The editor runs in the browser only. CodeMirror reads document.documentElement at load,
 // and on the server Etebase's React Native shim sets global.document = {}, so loading it
@@ -348,6 +349,8 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
   const [title, setTitle] = useState(held?.draft.title ?? note.title)
   const [content, setContent] = useState(held?.draft.content ?? note.content)
   const [preview, setPreview] = useState(false)
+  // A paste or drop the editor refused because it brought no text; the count makes a repeat read out again.
+  const [refusedInput, setRefusedInput] = useState<{ kind: RefusedInput; count: number } | null>(null)
   const [saveState, setSaveState] = useState<SaveState>(
     held ? (held.failed || held.copy ? 'failed' : 'pending') : copied ? 'copied' : 'clean',
   )
@@ -999,9 +1002,11 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
         <MarkdownEditor
           value={content}
           onChange={(next) => {
+            setRefusedInput(null)
             setContent(next)
             schedule({ content: next })
           }}
+          onRefusedInput={(kind) => setRefusedInput((last) => ({ kind, count: (last?.count ?? 0) + 1 }))}
           placeholder={t('bodyPlaceholder')}
           ariaLabel={t('bodyLabel')}
           readOnly={editorReadOnly}
@@ -1010,6 +1015,14 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
             : `min-h-0 flex-1 overflow-hidden rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] focus-within:ring-2 focus-within:ring-[rgb(var(--focus-ring))] ${!canWrite ? 'opacity-60' : ''}`}
           ariaDescribedBy={editorReadOnly ? undefined : editorHintId}
         />
+        {/* Always rendered, so screen readers announce the notice when it appears; empty, it takes back the gap. */}
+        <div aria-live="polite" data-testid="note-input-notice" className="empty:-mt-1">
+          {refusedInput && (
+            <p key={refusedInput.count} className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-[rgb(var(--foreground))]">
+              {t(refusedInput.kind === 'file' ? 'inputRefusedFile' : 'inputRefusedNoText')}
+            </p>
+          )}
+        </div>
         {!editorReadOnly && (
           <p id={editorHintId} className="hidden text-xs text-[rgb(var(--muted))] group-focus-within:block">
             {t('editorKeyboardHint')}{' '}
