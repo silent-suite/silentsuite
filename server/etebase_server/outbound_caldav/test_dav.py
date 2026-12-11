@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from . import dav
+from . import dav, rate_limit
 from .dav_ical import booking_interval, serve_full_calendar, validate_calendar
 from .dav_xml import C, D
 
@@ -78,6 +78,13 @@ class Store:
     def snapshot(self, grant_id):
         return self.snapshots.get(grant_id)
 
+    def resources(self, grant_id, collection):
+        snapshot = self.snapshots[grant_id]
+        if "resourcesBySource" in snapshot:
+            index = int(collection.rsplit("-", 1)[1]) - 1
+            return snapshot["resourcesBySource"].setdefault(index, [])
+        return snapshot["resources"]
+
     def stage(self, grant_id, collection, href, method, uid, ics, if_match, if_none, *, deadline):
         assert deadline > datetime.now(UTC)
         args = (grant_id, collection, href, method, uid, ics, if_match, if_none)
@@ -87,7 +94,7 @@ class Store:
                 return self.receipts[args]
             if self.fail_stage or not self.snapshots[grant_id]["fresh"]:
                 return {"status": 503}
-            resources = self.snapshots[grant_id]["resources"]
+            resources = self.resources(grant_id, collection)
             current = next((resource for resource in resources if resource["href"] == href), None)
             if current is not None and if_match is None:
                 return {"status": 412 if if_none else 428}
@@ -113,8 +120,8 @@ class Store:
             if not self.auto_commit and not self.release.is_set():
                 return {"status": 102}
             self.pending.pop(intent_id)
-            _, _, href, method, uid, ics, if_match, _ = args
-            resources = self.snapshots[grant_id]["resources"]
+            _, collection, href, method, uid, ics, if_match, _ = args
+            resources = self.resources(grant_id, collection)
             resources[:] = [resource for resource in resources if resource["href"] != href]
             outcome = {"status": 204}
             if method == "PUT":
@@ -131,6 +138,8 @@ def wire(monkeypatch, settings):
     settings.ETEBASE_OUTBOUND_CALDAV_ORIGIN = ORIGIN
     monkeypatch.setattr(dav, "dav_store", store)
     monkeypatch.setattr(dav, "POLL_SECONDS", 0.005)
+    monkeypatch.setattr(rate_limit, "local_buckets", rate_limit.LocalBuckets())
+    monkeypatch.setattr(rate_limit.redisw, "redis_uri", None)
     app = FastAPI()
     app.include_router(dav.router)
 
@@ -139,6 +148,13 @@ def wire(monkeypatch, settings):
         return {"ok": True}
 
     return TestClient(app, base_url=ORIGIN), store
+
+
+@pytest.fixture
+def mixed_wire(wire):
+    client, store = wire
+    store.snapshots[FULL_ID].update(kinds=["events", "tasks", "contacts", "notes"], resourcesBySource={})
+    return client, store
 
 
 def request(client, method, path, *, account="scheduler", depth=None, body=None, headers=None):
