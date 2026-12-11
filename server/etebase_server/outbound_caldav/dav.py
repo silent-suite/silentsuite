@@ -1,4 +1,4 @@
-"""Private, grant-scoped CalDAV transport for published calendars."""
+"""Private, grant-scoped DAV transport for published collections."""
 
 import asyncio
 import base64
@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from threading import BoundedSemaphore
+from unicodedata import normalize
 from urllib.parse import urlsplit
 from uuid import UUID
 from xml.etree import ElementTree as ET
@@ -22,18 +23,17 @@ from starlette.responses import Response
 
 from etebase_server.fastapi.request_limits import bounded_request, json_invalid_length, json_too_large
 
-from . import dav_store
+from . import dav_store, rate_limit
 from .dav_ical import (
-    MAX_ICAL_BYTES,
     UnsupportedTimeFilter,
     expand_booking,
     ical_utc,
     matches_time,
     overlaps,
-    serve_full_calendar,
-    validate_calendar,
 )
 from .dav_xml import (
+    A,
+    ADDRESS_REPORTS,
     C,
     D,
     MAX_XML_BYTES,
@@ -49,10 +49,12 @@ from .dav_xml import (
     property_value,
     resource_response,
 )
+from .kinds import ResourceKind, collection_name, resource_kind
 
 router = APIRouter()
 BASE = "/outbound-caldav/"
 WELL_KNOWN = "/.well-known/caldav"
+WELL_KNOWN_CARD = "/.well-known/carddav"
 DAV_HEADERS = {"Cache-Control": "private, no-store", "Vary": "Authorization", "DAV": "1, calendar-access"}
 CHALLENGE = {"WWW-Authenticate": 'Basic realm="SilentSuite CalDAV"'}
 RETRY = {"Retry-After": "5"}
@@ -64,15 +66,15 @@ ROUTED_METHODS = [
     *OBJECT_METHODS, *WRITE_METHODS, "POST", "PATCH", "PROPPATCH", "MKCOL", "MKCALENDAR",
     "MOVE", "COPY", "ACL", "LOCK", "UNLOCK", "TRACE",
 ]
-DISPLAY = {"full": "Shared calendar", "busy": "Busy", "bookings": "Bookings"}
+DISPLAY = {"busy": "Busy", "bookings": "Bookings"}
 WAIT_SECONDS = 10
 POLL_SECONDS = 0.2
 BODY_TIMEOUT_SECONDS = 5
 WAITERS = BoundedSemaphore(8)
 
-_RESOURCE_NAME = re.compile(r"[A-Za-z0-9._~-]{1,124}\.ics")
 _ETAG = re.compile(r'"([!#-~]+)"')
 _BASIC_PART = re.compile(r"[!-~]{1,128}")
+_ASCII_CASEMAP = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 FIRST_UTC = datetime(1, 1, 1, tzinfo=UTC)
 LAST_UTC = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
 
@@ -84,10 +86,12 @@ class Resource:
     etag: str
     interval: tuple[datetime, datetime] | None = None
     native_source: bool = False
+    representation: ResourceKind = resource_kind("events")
+    uid: str = ""
 
     @cached_property
     def served_ics(self) -> str:
-        return serve_full_calendar(self.ics) if self.native_source else self.ics
+        return self.representation.served(self.ics) if self.native_source else self.ics
 
 
 @dataclass(frozen=True)
@@ -99,13 +103,34 @@ class Scope:
     def principal(self):
         return f"{BASE}principals/{self.grant_id}/"
 
-    @property
-    def home(self):
-        return f"{BASE}calendars/{self.grant_id}/"
+    def home(self, name):
+        return f"{BASE}{name}/{self.grant_id}/"
+
+    @cached_property
+    def collections(self):
+        if self.snapshot["mode"] == "scheduler":
+            events = resource_kind("events")
+            return {"busy": (0, events), "bookings": (0, events)}
+        kinds = self.snapshot.get("kinds", ["events"])
+        return {
+            collection_name(kind, index, len(kinds)): (index, resource_kind(kind))
+            for index, kind in enumerate(kinds)
+        }
 
     @property
-    def collections(self):
-        return ("full",) if self.snapshot["mode"] == "full" else ("busy", "bookings")
+    def homes(self):
+        return tuple(dict.fromkeys(representation.home for _, representation in self.collections.values()))
+
+    @property
+    def read_only(self):
+        return self.snapshot.get("accessLevel") == "read_only"
+
+    def collection_target(self, name):
+        _, representation = self.collections[name]
+        return Target(
+            self.home(representation.home) + name + "/", "collection",
+            collection=name, representation=representation, writable=not self.read_only and name != "busy",
+        )
 
 
 @dataclass(frozen=True)
@@ -114,6 +139,9 @@ class Target:
     kind: str
     collection: str | None = None
     name: str | None = None
+    representation: ResourceKind | None = None
+    writable: bool = False
+    home: str | None = None
 
     @property
     def is_object(self):
@@ -121,13 +149,18 @@ class Target:
 
     @property
     def methods(self):
+        methods = COLLECTION_METHODS if self.reports else DISCOVERY_METHODS
         if self.is_object:
-            return OBJECT_METHODS if self.collection == "busy" else (*OBJECT_METHODS, *WRITE_METHODS)
-        return COLLECTION_METHODS if self.collection else DISCOVERY_METHODS
+            return (*methods, "GET", "HEAD", *WRITE_METHODS) if self.writable else (*methods, "GET", "HEAD")
+        return methods
 
-
-def valid_resource_name(href: str) -> bool:
-    return _RESOURCE_NAME.fullmatch(href) is not None
+    @property
+    def reports(self):
+        if self.representation and self.representation.component:
+            return REPORTS
+        if self.representation and self.representation.name == "contacts":
+            return ADDRESS_REPORTS
+        return ()
 
 
 def _header(request: Request, name: str) -> str | None:
@@ -159,16 +192,17 @@ def _target(scope: Scope, path: str) -> Target:
         return Target(path, "base")
     if path == scope.principal:
         return Target(path, "principal")
-    if path == scope.home:
-        return Target(path, "home")
+    for home in scope.homes:
+        if path == scope.home(home):
+            return Target(path, "home", home=home)
     for collection in scope.collections:
-        prefix = f"{scope.home}{collection}/"
-        if path == prefix:
-            return Target(path, "calendar", collection)
-        if path.startswith(prefix):
-            name = path[len(prefix):]
-            if valid_resource_name(name):
-                return Target(path, "resource", collection, name)
+        target = scope.collection_target(collection)
+        if path == target.href:
+            return target
+        if path.startswith(target.href):
+            name = path[len(target.href):]
+            if target.representation.valid_name(name):
+                return _object_target(target, name)
     raise DavError(404)
 
 
@@ -215,24 +249,34 @@ def _http_write_result(result: dict) -> Response:
 
 
 async def _write(request: Request, scope: Scope, target: Target) -> Response:
-    if target.collection == "busy":
+    if not target.writable:
         raise DavError(403, D + "need-privileges")
     if target.collection == "bookings" and target.name.lower().startswith("busy-"):
         raise DavError(403, C + "valid-calendar-object-resource")
     if_match, if_none = _write_conditions(request)
     uid = None
-    ics = None
+    content = None
     if request.method == "PUT":
+        representation = target.representation
+        supported, valid_data, valid_object = {
+            "contacts": (A + "supported-address-data", A + "valid-address-data", A + "valid-address-data"),
+            "notes": (None, None, None),
+        }.get(representation.name, (C + "supported-calendar-data", C + "valid-calendar-data", C + "valid-calendar-object-resource"))
         media_type = _header(request, "content-type")
-        if not media_type or media_type.split(";", 1)[0].strip().lower() != "text/calendar":
-            raise DavError(415, C + "supported-calendar-data")
+        media_type = media_type.split(";", 1)[0].strip().lower() if media_type else None
+        allowed_types = {
+            "contacts": ("text/vcard", "text/x-vcard"),
+            "notes": ("text/markdown", "text/plain", "application/octet-stream", None),
+        }.get(representation.name, (representation.media_type,))
+        if media_type not in allowed_types:
+            raise DavError(415, supported)
         try:
-            ics = (await _body(request, MAX_ICAL_BYTES)).decode("utf-8")
+            content = (await _body(request, representation.max_bytes)).decode("utf-8")
         except UnicodeError:
-            raise DavError(403, C + "valid-calendar-data") from None
-        uid = await run_in_threadpool(validate_calendar, ics, booking=target.collection == "bookings")
-        if uid is None:
-            raise DavError(403, C + "valid-calendar-object-resource")
+            raise DavError(403, valid_data) from None
+        uid = await run_in_threadpool(representation.uid, target.name, content, booking=target.collection == "bookings")
+        if not uid:
+            raise DavError(403, valid_object)
     if not WAITERS.acquire(blocking=False):
         return Response(status_code=503, headers=RETRY)
     try:
@@ -245,7 +289,7 @@ async def _write(request: Request, scope: Scope, target: Target) -> Response:
             target.name,
             request.method,
             uid,
-            ics,
+            content,
             if_match,
             if_none,
             deadline=wall_deadline,
@@ -299,9 +343,15 @@ def _members(scope: Scope, target: Target) -> tuple[dict[str, Resource], bool]:
     if target.collection == "busy":
         rows, fresh = _busy_state(scope.snapshot)
         return {row.href: row for row in rows}, fresh
+    index = scope.collections[target.collection][0]
+    groups = scope.snapshot.get("resourcesBySource")
+    rows = scope.snapshot["resources"] if groups is None else groups.get(index, ())
     return {
-        row["href"]: Resource(row["href"], row["ics"], row["etag"], native_source=target.collection == "full")
-        for row in scope.snapshot["resources"]
+        row["href"]: Resource(
+            row["href"], row["ics"], row["etag"], native_source=scope.snapshot["mode"] == "full",
+            representation=target.representation, uid=row["uid"],
+        )
+        for row in rows
     }, True
 
 
@@ -312,62 +362,77 @@ def _element_with_href(tag: str, href: str) -> ET.Element:
 
 
 def _properties(
-    scope: Scope, target: Target, body: Resource | None = None, *, calendar_data: bool = False
+    scope: Scope, target: Target, body: Resource | None = None, *, data_tag: str | None = None
 ):
+    representation = target.representation
     resource_type = ET.Element(D + "resourcetype")
     if not target.is_object:
         ET.SubElement(resource_type, D + "collection")
     if target.kind == "principal":
         ET.SubElement(resource_type, D + "principal")
-    if target.kind == "calendar":
-        ET.SubElement(resource_type, C + "calendar")
+    if target.kind == "collection":
+        if representation.component:
+            ET.SubElement(resource_type, C + "calendar")
+        elif representation.name == "contacts":
+            ET.SubElement(resource_type, A + "addressbook")
     privileges = ET.Element(D + "current-user-privilege-set")
     names = [D + "read"]
-    if target.kind == "calendar" and target.collection != "busy":
+    if target.kind == "collection" and target.writable:
         names.extend((D + "bind", D + "unbind"))
-    if target.is_object and target.collection != "busy":
+    if target.is_object and target.writable:
         names.append(D + "write-content")
     for name in names:
         ET.SubElement(ET.SubElement(privileges, D + "privilege"), name)
+    display = DISPLAY.get(target.collection, representation.display_name if representation else "SilentSuite CalDAV")
     values = {
         D + "resourcetype": resource_type,
         D + "current-user-principal": _element_with_href(D + "current-user-principal", scope.principal),
         D + "owner": _element_with_href(D + "owner", scope.principal),
         D + "current-user-privilege-set": privileges,
-        D + "displayname": property_value(D + "displayname", DISPLAY.get(target.collection, "SilentSuite CalDAV")),
+        D + "displayname": property_value(D + "displayname", display),
     }
     if target.kind == "principal":
         values[D + "principal-URL"] = _element_with_href(D + "principal-URL", scope.principal)
-        values[C + "calendar-home-set"] = _element_with_href(C + "calendar-home-set", scope.home)
-    if target.collection:
+        for home, tag in (("calendars", C + "calendar-home-set"), ("addressbooks", A + "addressbook-home-set")):
+            if home in scope.homes:
+                values[tag] = _element_with_href(tag, scope.home(home))
+    if target.reports:
         report_set = ET.Element(D + "supported-report-set")
-        for name in REPORTS:
+        for name in target.reports:
             supported = ET.SubElement(report_set, D + "supported-report")
             ET.SubElement(ET.SubElement(supported, D + "report"), name)
         values[report_set.tag] = report_set
-    if target.kind == "calendar":
+    if target.kind == "collection" and representation.component:
         components = ET.Element(C + "supported-calendar-component-set")
-        ET.SubElement(components, C + "comp", {"name": "VEVENT"})
+        ET.SubElement(components, C + "comp", {"name": representation.component})
         values[components.tag] = components
         data = ET.Element(C + "supported-calendar-data")
         ET.SubElement(data, C + "calendar-data", {"content-type": "text/calendar", "version": "2.0"})
         values[data.tag] = data
+    elif target.kind == "collection" and representation.name == "contacts":
+        data = ET.Element(A + "supported-address-data")
+        ET.SubElement(data, A + "address-data-type", {"content-type": "text/vcard", "version": "3.0"})
+        values[data.tag] = data
     if body is not None:
         values[D + "getetag"] = property_value(D + "getetag", _etag(body.etag))
-        values[D + "getcontenttype"] = property_value(D + "getcontenttype", "text/calendar; charset=utf-8")
+        values[D + "getcontenttype"] = property_value(D + "getcontenttype", representation.media_type + "; charset=utf-8")
         values[D + "getcontentlength"] = property_value(D + "getcontentlength", str(len(body.served_ics.encode("utf-8"))))
-        if calendar_data:
-            values[C + "calendar-data"] = property_value(C + "calendar-data", body.served_ics)
+        if data_tag is not None:
+            values[data_tag] = property_value(data_tag, body.served_ics)
     return values
 
 
 def _object_target(target: Target, name: str) -> Target:
-    return Target(target.href + name, "resource", target.collection, name)
+    return Target(target.href + name, "resource", target.collection, name, target.representation, target.writable)
 
 
 def _row(scope: Scope, target: Target, props: Properties, resource: Resource | None = None, *, report=False):
-    calendar_data = report and props.names is not None and C + "calendar-data" in props.names
-    return resource_response(target.href, props, _properties(scope, target, resource, calendar_data=calendar_data))
+    data_tag = None
+    if report and props.names is not None:
+        tag = C + "calendar-data" if target.representation.component else A + "address-data"
+        if tag in props.names:
+            data_tag = tag
+    return resource_response(target.href, props, _properties(scope, target, resource, data_tag=data_tag))
 
 
 def _propfind(
@@ -380,11 +445,13 @@ def _propfind(
     def rows():
         yield _row(scope, target, properties, body)
         if depth == "1":
-            if target.kind == "home":
-                for collection in scope.collections:
-                    calendar = Target(f"{scope.home}{collection}/", "calendar", collection)
-                    yield _row(scope, calendar, properties)
-            elif target.kind == "calendar":
+            if target.kind == "base" and "notes" in scope.homes:
+                yield _row(scope, Target(scope.home("notes"), "home", home="notes"), properties)
+            elif target.kind == "home":
+                for name, (_, representation) in scope.collections.items():
+                    if representation.home == target.home:
+                        yield _row(scope, scope.collection_target(name), properties)
+            elif target.kind == "collection":
                 for resource in members.values():
                     yield _row(scope, _object_target(target, resource.href), properties, resource)
 
@@ -439,7 +506,11 @@ def _multiget_rows(scope: Scope, target: Target, report: Report, members: dict[s
             object_target = target
         else:
             name = path.removeprefix(target.href)
-            resource = members.get(name) if path.startswith(target.href) and valid_resource_name(name) else None
+            resource = (
+                members.get(name)
+                if path.startswith(target.href) and target.representation.valid_name(name)
+                else None
+            )
             object_target = _object_target(target, name)
         if resource is None:
             yield missing_response(path)
@@ -471,6 +542,16 @@ def _query_rows(scope: Scope, target: Target, report: Report, members: dict[str,
     else:
         resources = members.values() if depth == "1" else ()
     for resource in resources:
+        if report.address_uid:
+            wanted, collation = report.address_uid
+            if collation == "i;unicode-casemap":
+                matches = normalize("NFKD", resource.uid.upper()) == normalize("NFKD", wanted.upper())
+            elif collation == "i;ascii-casemap":
+                matches = resource.uid.translate(_ASCII_CASEMAP) == wanted.translate(_ASCII_CASEMAP)
+            else:
+                matches = resource.uid == wanted
+            if not matches:
+                continue
         if not _matches(resource, scope, *report.time_range, budget):
             continue
         object_target = target if target.is_object else _object_target(target, resource.href)
@@ -481,7 +562,16 @@ def _query_rows(scope: Scope, target: Target, report: Report, members: dict[str,
 def _report(
     scope: Scope, target: Target, members: dict[str, Resource], fresh: bool, depth: str, report: Report
 ) -> Response:
-    if report.kind == REPORTS[1]:
+    if report.kind not in target.reports:
+        raise DavError(403, D + "supported-report")
+    if target.representation.component:
+        if report.component and report.component != target.representation.component:
+            raise DavError(403, C + "supported-filter")
+        if target.representation.component == "VTODO" and (
+            report.properties.expand or report.time_range != (None, None)
+        ):
+            raise DavError(403, C + "supported-filter")
+    if report.kind in (REPORTS[1], ADDRESS_REPORTS[1]):
         return multistatus(_multiget_rows(scope, target, report, members, fresh))
     return multistatus(_query_rows(scope, target, report, members, depth))
 
@@ -499,7 +589,8 @@ def _read_object(request: Request, resource: Resource) -> Response:
         return Response(status_code=304, headers=headers)
     data = resource.served_ics.encode("utf-8")
     headers["Content-Length"] = str(len(data))
-    return Response(data if request.method == "GET" else b"", headers=headers, media_type="text/calendar; charset=utf-8")
+    headers["X-Content-Type-Options"] = "nosniff"
+    return Response(data if request.method == "GET" else b"", headers=headers, media_type=resource.representation.media_type)
 
 
 async def _dispatch(request: Request) -> Response:
@@ -509,7 +600,7 @@ async def _dispatch(request: Request) -> Response:
         raise DavError(404)
     if request.scope["query_string"] or (raw_path is not None and raw_path != path.encode("utf-8")):
         raise DavError(404)
-    if path == WELL_KNOWN:
+    if path in (WELL_KNOWN, WELL_KNOWN_CARD):
         if request.method in ("GET", "HEAD", "OPTIONS", "PROPFIND"):
             return Response(status_code=307, headers={"Location": BASE})
         return Response(status_code=405, headers={"Allow": "GET, HEAD, OPTIONS, PROPFIND"})
@@ -518,6 +609,11 @@ async def _dispatch(request: Request) -> Response:
     grant_id = await run_in_threadpool(dav_store.authenticate, *credentials) if credentials else None
     if grant_id is None:
         return Response(status_code=401, headers=CHALLENGE)
+    admitted = await rate_limit.take(grant_id)
+    if admitted is None:
+        raise DavError(503)
+    if not admitted:
+        return Response(status_code=429, headers={"Retry-After": "1"})
     # Finish any client-controlled body read before checking freshness and
     # taking a copy. A slow XML upload must not extend an old read decision.
     method = request.method
@@ -541,8 +637,22 @@ async def _dispatch(request: Request) -> Response:
     if snapshot is None:
         raise DavError(404)
     scope = Scope(grant_id, snapshot)
+    if scope.read_only and method in (*WRITE_METHODS, "MKCOL") and (
+        path in (BASE, BASE.rstrip("/"), scope.principal)
+        or any(path.startswith(scope.home(home)) for home in scope.homes)
+    ):
+        raise DavError(403, D + "need-privileges")
     target = _target(scope, BASE if path == BASE.rstrip("/") else path)
-    stale_full = target.collection == "full" and not snapshot["fresh"]
+    homes = (target.representation.home,) if target.representation else (target.home,) if target.home else scope.homes
+    features = ["1"]
+    if "calendars" in homes:
+        features.append("calendar-access")
+    if "addressbooks" in homes:
+        features.append("addressbook")
+    request.state.outbound_dav_features = ", ".join(features)
+    if target.representation and target.representation.name in ("notes", "contacts") and method not in target.methods:
+        return Response(status_code=405, headers={"Allow": ", ".join(target.methods)})
+    stale_full = target.collection and snapshot["mode"] == "full" and not snapshot["fresh"]
     if method in WRITE_METHODS and target.is_object:
         try:
             return await _write(request, scope, target)
@@ -572,6 +682,7 @@ async def _dispatch(request: Request) -> Response:
 
 
 @router.api_route(WELL_KNOWN, methods=ROUTED_METHODS, include_in_schema=False)
+@router.api_route(WELL_KNOWN_CARD, methods=ROUTED_METHODS, include_in_schema=False)
 @router.api_route(BASE.rstrip("/"), methods=ROUTED_METHODS, include_in_schema=False)
 @router.api_route(BASE + "{path_info:path}", methods=ROUTED_METHODS, include_in_schema=False)
 async def dav(request: Request) -> Response:
@@ -581,6 +692,10 @@ async def dav(request: Request) -> Response:
         response = error_response(error)
     for header, value in DAV_HEADERS.items():
         response.headers[header] = value
+    if request.scope["path"] == WELL_KNOWN_CARD:
+        response.headers["DAV"] = "1, addressbook"
+    elif hasattr(request.state, "outbound_dav_features"):
+        response.headers["DAV"] = request.state.outbound_dav_features
     if response.status_code == 503:
         response.headers.update(RETRY)
     if request.method == "HEAD":
