@@ -2906,15 +2906,16 @@ class Web(BaseWeb):
 
         # API endpoint for current settings
         if path == "/.web/api/settings":
+            from ..outbound_sharing import sharing_status
+
+            sharing_enabled = config.outbound_sharing_enabled()
             data = {
                 "syncInterval": config.SYNC_INTERVAL,
                 "e2eeLockPrefix": config.E2EE_LOCK_PREFIX,
+                config.OUTBOUND_SHARING_SETTING: sharing_enabled,
+                "outboundSharingStatus": sharing_status(sharing_enabled),
             }
-            return (
-                200,
-                {"Content-Type": "application/json"},
-                json.dumps(data).encode(),
-            )
+            return _json_response(200, data)
 
         # Read-only Birthdays calendar state of one account (Settings card)
         if path == "/.web/api/accounts/birthdays":
@@ -2991,9 +2992,13 @@ class Web(BaseWeb):
             data, error_response = _read_json_body(environ)
             if error_response:
                 return error_response
+            if not isinstance(data, dict):
+                return _json_response(400, {"error": "Settings must be a JSON object"})
             # Checked before any write so a bad value never leaves a half-applied update.
-            if "e2eeLockPrefix" in data and not isinstance(data["e2eeLockPrefix"], bool):
-                return _json_response(400, {"error": "e2eeLockPrefix must be true or false"})
+            sharing = config.OUTBOUND_SHARING_SETTING
+            for key in ("e2eeLockPrefix", sharing):
+                if key in data and not isinstance(data[key], bool):
+                    return _json_response(400, {"error": f"{key} must be true or false"})
 
             if "syncInterval" in data:
                 new_interval = int(data["syncInterval"])
@@ -3060,10 +3065,16 @@ class Web(BaseWeb):
             saved = {"ok": True, "syncInterval": config.SYNC_INTERVAL}
             if "e2eeLockPrefix" in data:
                 saved["e2eeLockPrefix"] = config.E2EE_LOCK_PREFIX
-            return (
-                200,
-                {"Content-Type": "application/json"},
-                json.dumps(saved).encode(),
-            )
+            if sharing in data:
+                try:
+                    config.save_settings({sharing: data[sharing]})
+                except config.SettingsDurabilityError:
+                    return _json_response(500, {"error": "External sharing setting was not confirmed durable"})
+                except config.SettingsLockError:
+                    return _json_response(503, {"error": "Another Bridge process is updating settings. Retry shortly."})
+                except (config.SettingsFileError, OSError):
+                    return _json_response(500, {"error": "Could not save the external sharing setting"})
+                saved[sharing] = config.outbound_sharing_enabled()
+            return _json_response(200, saved)
 
         return (404, {}, b"Not found")

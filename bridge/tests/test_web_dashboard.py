@@ -1283,6 +1283,31 @@ def test_dashboard_lock_setting_requires_csrf(tmp_path, monkeypatch):
     assert config.E2EE_LOCK_PREFIX is True
 
 
+def test_dashboard_external_sharing_setting_defaults_off_and_saves(tmp_path, monkeypatch):
+    settings_file = _isolated_settings(tmp_path, monkeypatch)
+    original = {"network": {"listenPort": 45123}}
+    settings_file.write_text(json.dumps(original), encoding="utf-8")
+    key = config.OUTBOUND_SHARING_SETTING
+    web = Web.__new__(Web)
+    route = "/.web/api/settings"
+
+    def post(body, csrf=None):
+        return web.post(_post_environ(body=json.dumps(body).encode(), csrf_token=csrf), "", route, None)
+
+    status, _, response = web.get(_get_environ(), "", route, None)
+    assert status == 200 and json.loads(response)[key] is False
+    assert json.loads(response)["outboundSharingStatus"] == {"shareCount": 0, "lastSuccessfulUpdateAt": None}
+    assert post({key: True})[0] == 403
+    assert post({key: "true"}, _dashboard_csrf_token)[0] == 400
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == original
+
+    for wanted in (True, False):
+        status, _, response = post({key: wanted}, _dashboard_csrf_token)
+        assert status == 200 and json.loads(response)[key] is wanted
+        assert json.loads(settings_file.read_text(encoding="utf-8")) == {**original, key: wanted}
+        assert config.outbound_sharing_enabled() is wanted
+
+
 @pytest.mark.parametrize("error,status_code", [
     ("SettingsDurabilityError", 500), ("SettingsLockError", 503), ("OSError", 500),
 ])
