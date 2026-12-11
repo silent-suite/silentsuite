@@ -27,6 +27,7 @@ import {
   accessLevelLabel,
   accessSummary,
   collectionName,
+  distinctLabels,
   groupCards,
   joinNames,
   outgoingInvitationTitle,
@@ -37,6 +38,17 @@ import {
 } from './sharing-model'
 
 type MembersByCollection = Record<string, Member[]>
+
+/**
+ * One press of Continue or Invite, from the first key lookup until its invites are sent or dropped.
+ * Closing or editing the form, an account change or unmount ends it: its tokens are discarded at
+ * once, and any lookup that finishes later is discarded without showing anything.
+ */
+type ShareAttempt = {
+  origin: 'share' | 'collection'
+  tokens: PendingCollectionInvite[]
+  live: boolean
+}
 
 type PendingShareItem = {
   pending: PendingCollectionInvite
@@ -50,6 +62,7 @@ type PendingShareItem = {
  */
 type PendingShare = {
   origin: 'share' | 'collection'
+  attempt: ShareAttempt
   username: string
   accessLevel: CollectionAccessLevel
   items: PendingShareItem[]
@@ -93,7 +106,8 @@ export default function SharingSettingsPage() {
   const leaveCollection = useEtebaseStore((state) => state.leaveCollection)
 
   const [incomingInvitations, setIncomingInvitations] = useState<IncomingInvitationView[]>([])
-  const [outgoingInvitations, setOutgoingInvitations] = useState<any[]>([])
+  // Undefined until this account's first read finishes, null when the last read failed.
+  const [outgoingInvitations, setOutgoingInvitations] = useState<any[] | null | undefined>(undefined)
   const [members, setMembers] = useState<MembersByCollection>({})
   const [loadingInvites, setLoadingInvites] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
@@ -109,8 +123,11 @@ export default function SharingSettingsPage() {
   // Bumped on account/server change and unmount so stale async results never publish.
   const requestGeneration = useRef(0)
   const pendingShareRef = useRef<PendingShare | null>(null)
-  const prepareInFlight = useRef(false)
+  const attemptRef = useRef<ShareAttempt | null>(null)
   const submitInFlight = useRef(false)
+  // Only the latest read may publish: per collection for members, and for the invitation lists.
+  const memberReadSeq = useRef(new Map<string, number>())
+  const inviteReadSeq = useRef(0)
   const accountUser = (account as any)?.user
   const currentUsername: string | null = accountUser?.username ?? (account as any)?.username ?? null
   const currentEmail: string | null = accountUser?.email ?? null
@@ -124,25 +141,26 @@ export default function SharingSettingsPage() {
     const cards: CollectionCard[] = []
     for (const type of COLLECTION_TYPES) {
       collections[type].forEach((collection, index) => {
-        // Hidden (retired) and managed Birthdays calendars never appear on this page.
-        if (type === 'calendar' && (hiddenCalendarIds.includes(collection.uid) || managedCalendarIds.includes(collection.uid))) return
+        // A hidden (retired) Birthdays calendar never appears; the managed one is listed but never shareable.
+        if (type === 'calendar' && hiddenCalendarIds.includes(collection.uid)) return
         cards.push({
           type,
           uid: collection.uid,
           name: collectionName(collection, index === 0 ? COLLECTION_LABELS[type] : `${COLLECTION_LABELS[type]} ${index + 1}`),
           accessLevel: collection.accessLevel,
+          managed: type === 'calendar' && managedCalendarIds.includes(collection.uid),
         })
       })
     }
     return cards
   }, [collections, hiddenCalendarIds, managedCalendarIds])
 
-  const adminCards = useMemo(() => collectionCards.filter((card) => card.accessLevel === 1), [collectionCards])
+  const adminCards = useMemo(() => collectionCards.filter((card) => card.accessLevel === 1 && !card.managed), [collectionCards])
   const adminCardsKey = adminCards.map((card) => `${card.type}:${card.uid}`).join('|')
 
   const pendingByCollection = useMemo(() => {
     const map = new Map<string, any[]>()
-    for (const invitation of outgoingInvitations) {
+    for (const invitation of outgoingInvitations ?? []) {
       // SignedInvitation.collection is the collection uid.
       const uid = typeof invitation?.collection === 'string' ? invitation.collection : null
       if (!uid) continue
@@ -163,10 +181,14 @@ export default function SharingSettingsPage() {
     return list.filter((member) => !isSelf(member.username))
   }
 
-  const rows = collectionCards.map((card) => ({
-    card,
-    access: accessSummary(card, otherMembers(card.uid), (pendingByCollection.get(card.uid) ?? []).map(outgoingInvitationTitle)),
-  }))
+  /** Invites you sent for a collection: undefined while loading, null when the read failed. */
+  const pendingInvitesFor = (uid: string): any[] | null | undefined =>
+    outgoingInvitations ? pendingByCollection.get(uid) ?? [] : outgoingInvitations
+
+  const rows = collectionCards.map((card) => {
+    const pending = pendingInvitesFor(card.uid)
+    return { card, access: accessSummary(card, otherMembers(card.uid), pending ? pending.map(outgoingInvitationTitle) : pending) }
+  })
   const sharedRows = rows.filter((row) => row.access.state === 'shared')
   const notSharedRows = rows.filter((row) => row.access.state === 'unshared')
   const loadingAccess = rows.some((row) => row.access.state === 'loading')
@@ -190,38 +212,46 @@ export default function SharingSettingsPage() {
 
   const openCard = openCollectionUid ? collectionCards.find((card) => card.uid === openCollectionUid) ?? null : null
 
+  /** Ends the current share attempt, preparing or awaiting confirmation, and discards all its tokens. */
   function dismissPendingShare() {
-    const current = pendingShareRef.current
-    if (current) current.items.forEach((item) => discardCollectionInvite(item.pending))
+    const attempt = attemptRef.current
+    attemptRef.current = null
+    if (attempt) {
+      attempt.live = false
+      attempt.tokens.forEach((token) => discardCollectionInvite(token))
+    }
     pendingShareRef.current = null
     setPendingShare(null)
   }
 
   async function refreshInvitations() {
     const generation = requestGeneration.current
+    const seq = ++inviteReadSeq.current
+    const isLatest = () => generation === requestGeneration.current && seq === inviteReadSeq.current
     setLoadingInvites(true)
     try {
       const [incoming, outgoing] = await Promise.all([
         listIncomingInvitations(),
         listOutgoingInvitations(),
       ])
-      if (generation !== requestGeneration.current) return
+      if (!isLatest()) return
       setIncomingInvitations(incoming)
       setOutgoingInvitations(outgoing)
     } finally {
-      setLoadingInvites(false)
+      if (isLatest()) setLoadingInvites(false)
     }
   }
 
   async function loadMembers(cards: CollectionCard[]) {
     const generation = requestGeneration.current
-    const loaded = await Promise.all(cards.map(async (card) => [card.uid, await listCollectionMembers(card.type, card.uid)] as const))
-    if (generation !== requestGeneration.current) return
-    setMembers((current) => {
-      const next = { ...current }
-      for (const [uid, list] of loaded) next[uid] = list
-      return next
-    })
+    await Promise.all(cards.map(async (card) => {
+      const seq = (memberReadSeq.current.get(card.uid) ?? 0) + 1
+      memberReadSeq.current.set(card.uid, seq)
+      const list = await listCollectionMembers(card.type, card.uid)
+      // An older read finishing late must not overwrite a newer one for the same collection.
+      if (generation !== requestGeneration.current || memberReadSeq.current.get(card.uid) !== seq) return
+      setMembers((current) => ({ ...current, [card.uid]: list }))
+    }))
   }
 
   async function refreshAll() {
@@ -231,9 +261,13 @@ export default function SharingSettingsPage() {
   useEffect(() => {
     requestGeneration.current += 1
     dismissPendingShare()
+    // Busy flags belong to the previous account's operations; they no longer block this one.
+    submitInFlight.current = false
+    setSubmitting(false)
+    setLoadingInvites(false)
     setPendingAccept(null)
     setIncomingInvitations([])
-    setOutgoingInvitations([])
+    setOutgoingInvitations(undefined)
     setMembers({})
     setAccessOverrides({})
     setMessage(null)
@@ -257,9 +291,15 @@ export default function SharingSettingsPage() {
   useEffect(() => {
     const generationRef = requestGeneration
     const pendingRef = pendingShareRef
+    const currentAttempt = attemptRef
     return () => {
       generationRef.current += 1
-      pendingRef.current?.items.forEach((item) => discardCollectionInvite(item.pending))
+      const attempt = currentAttempt.current
+      currentAttempt.current = null
+      if (attempt) {
+        attempt.live = false
+        attempt.tokens.forEach((token) => discardCollectionInvite(token))
+      }
       pendingRef.current = null
     }
   }, [discardCollectionInvite])
@@ -269,7 +309,7 @@ export default function SharingSettingsPage() {
     if (!pendingShare) return
     const form = pendingShare.origin === 'share'
       ? { open: shareOpen, username: shareForm.username, accessLevel: shareForm.accessLevel, uids: shareTargets.map((card) => card.uid) }
-      : { open: openCard !== null, username: addForm.username, accessLevel: addForm.accessLevel, uids: openCard ? [openCard.uid] : [] }
+      : { open: openCard !== null && !openCard.managed, username: addForm.username, accessLevel: addForm.accessLevel, uids: openCard ? [openCard.uid] : [] }
     const collectionsCurrent = pendingShare.items.every(({ pending, collection }) =>
       collections[pending.type]?.find((candidate) => candidate.uid === pending.collectionUid) === collection)
     const stillCurrent = form.open
@@ -291,7 +331,7 @@ export default function SharingSettingsPage() {
    * or recipient keys that differ between collections discards every token and sends nothing.
    */
   async function startShare(origin: PendingShare['origin'], targets: CollectionCard[], rawUsername: string, accessLevel: CollectionAccessLevel) {
-    if (prepareInFlight.current || pendingShareRef.current || targets.length === 0) return
+    if (attemptRef.current || targets.length === 0) return
     const username = rawUsername.trim()
     if (!username) {
       setMessage('Enter the account username or email to invite.')
@@ -306,45 +346,46 @@ export default function SharingSettingsPage() {
       return
     }
     const generation = requestGeneration.current
-    const prepared: PendingShareItem[] = []
-    const discardPrepared = () => prepared.forEach((item) => discardCollectionInvite(item.pending))
+    const attempt: ShareAttempt = { origin, tokens: [], live: true }
+    const isLive = () => attempt.live && attemptRef.current === attempt && generation === requestGeneration.current
+    const items: PendingShareItem[] = []
+    attemptRef.current = attempt
     setMessage(null)
-    prepareInFlight.current = true
     try {
       for (const card of targets) {
         const pending = await prepareCollectionInvite(card.type, card.uid, username, accessLevel)
-        if (generation !== requestGeneration.current) {
+        if (!isLive()) {
+          // Cancelled, edited, or a different account: this lookup must never surface.
           if (pending) discardCollectionInvite(pending)
-          discardPrepared()
           return
         }
         if (!pending) {
-          discardPrepared()
+          dismissPendingShare()
           setMessage(`Nothing was sent. Could not get the security key for ${username} to share ${card.name}.`)
           return
         }
+        attempt.tokens.push(pending)
         const collection = useEtebaseStore.getState().collections[card.type]?.find((candidate) => candidate.uid === card.uid)
-        prepared.push({ pending, card, collection })
+        items.push({ pending, card, collection })
       }
       if (targets.some(isManagedCard)) {
-        discardPrepared()
+        dismissPendingShare()
         setMessage(MANAGED_BIRTHDAYS_MESSAGE)
         return
       }
-      const fingerprint = prepared[0].pending.fingerprint
-      if (prepared.some((item) => item.pending.fingerprint !== fingerprint)) {
-        discardPrepared()
+      const fingerprint = items[0].pending.fingerprint
+      if (items.some((item) => item.pending.fingerprint !== fingerprint)) {
+        dismissPendingShare()
         setMessage(`The security key for ${username} changed while preparing. Nothing was sent. Try again.`)
         return
       }
-      const next: PendingShare = { origin, username, accessLevel, items: prepared }
+      const next: PendingShare = { origin, attempt, username, accessLevel, items }
       pendingShareRef.current = next
       setPendingShare(next)
     } catch (error) {
-      discardPrepared()
+      if (attemptRef.current === attempt) dismissPendingShare()
+      else attempt.tokens.forEach((token) => discardCollectionInvite(token))
       throw error
-    } finally {
-      prepareInFlight.current = false
     }
   }
 
@@ -354,6 +395,8 @@ export default function SharingSettingsPage() {
     submitInFlight.current = true
     setSubmitting(true)
     const generation = requestGeneration.current
+    const labels = distinctLabels(current.items.map((item) => item.card))
+    const label = (card: CollectionCard) => labels.get(card.uid) ?? card.name
     const sent: string[] = []
     const failed: string[] = []
     const managed: string[] = []
@@ -364,17 +407,14 @@ export default function SharingSettingsPage() {
         // A calendar may have become a managed Birthdays calendar while the dialog was open.
         if (isManagedCard(item.card)) {
           discardCollectionInvite(item.pending)
-          managed.push(item.card.name)
+          managed.push(label(item.card))
           continue
         }
-        if (await confirmCollectionInvite(item.pending)) sent.push(item.card.name)
-        else failed.push(item.card.name)
+        if (await confirmCollectionInvite(item.pending)) sent.push(label(item.card))
+        else failed.push(label(item.card))
       }
       if (generation !== requestGeneration.current) return
-      if (pendingShareRef.current === current) {
-        pendingShareRef.current = null
-        setPendingShare(null)
-      }
+      if (attemptRef.current === current.attempt) dismissPendingShare()
       setMessage(shareResultMessage(current.username, sent, failed, managed))
       if (current.origin === 'share') {
         if (failed.length === 0 && managed.length === 0) {
@@ -386,8 +426,11 @@ export default function SharingSettingsPage() {
       }
       if (sent.length > 0) await refreshAll()
     } finally {
-      submitInFlight.current = false
-      setSubmitting(false)
+      // A previous account's operation must not clear the busy state of the current one.
+      if (generation === requestGeneration.current) {
+        submitInFlight.current = false
+        setSubmitting(false)
+      }
     }
   }
 
@@ -436,8 +479,10 @@ export default function SharingSettingsPage() {
       setMessage('Invitation accepted. Shared collections are refreshing now.')
       await refreshInvitations()
     } finally {
-      submitInFlight.current = false
-      setSubmitting(false)
+      if (generation === requestGeneration.current) {
+        submitInFlight.current = false
+        setSubmitting(false)
+      }
     }
   }
 
@@ -493,24 +538,37 @@ export default function SharingSettingsPage() {
   }
 
   function openCollection(card: CollectionCard) {
+    dismissPendingShare()
     setMessage(null)
     setAddForm(EMPTY_ADD_FORM)
     setOpenCollectionUid(card.uid)
   }
 
   function closeCollection() {
-    if (pendingShareRef.current?.origin === 'collection') dismissPendingShare()
+    if (attemptRef.current?.origin === 'collection') dismissPendingShare()
     setOpenCollectionUid(null)
   }
 
   function openShare() {
+    dismissPendingShare()
     setMessage(null)
     setShareForm(EMPTY_SHARE_FORM)
     setShareOpen(true)
   }
 
+  /** Any edit to a form ends a share attempt started from it, even one still looking up keys. */
+  function editShareForm(form: ShareForm) {
+    if (attemptRef.current?.origin === 'share') dismissPendingShare()
+    setShareForm(form)
+  }
+
+  function editAddForm(change: Partial<AddForm>) {
+    if (attemptRef.current?.origin === 'collection') dismissPendingShare()
+    setAddForm((form) => ({ ...form, ...change }))
+  }
+
   function closeShare() {
-    if (pendingShareRef.current?.origin === 'share') dismissPendingShare()
+    if (attemptRef.current?.origin === 'share') dismissPendingShare()
     setShareOpen(false)
     setShareForm(EMPTY_SHARE_FORM)
   }
@@ -666,7 +724,7 @@ export default function SharingSettingsPage() {
           status={status}
           canClose={!submitting}
           canContinue={shareRecipient.length > 0 && shareTargets.length > 0}
-          onChange={setShareForm}
+          onChange={editShareForm}
           onContinue={() => void startShare('share', shareTargets, shareForm.username, shareForm.accessLevel)}
           onClose={closeShare}
         />
@@ -676,16 +734,16 @@ export default function SharingSettingsPage() {
         <CollectionDialog
           card={openCard}
           otherMembers={otherMembers(openCard.uid)}
-          onRetryMembers={() => void loadMembers([openCard])}
-          pendingInvites={pendingByCollection.get(openCard.uid) ?? []}
+          onRetry={() => void Promise.all([loadMembers([openCard]), refreshInvitations()])}
+          pendingInvites={pendingInvitesFor(openCard.uid) ?? (outgoingInvitations === null ? null : [])}
           accessOverrides={accessOverrides}
           inviteUsername={addForm.username}
           inviteAccess={addForm.accessLevel}
           status={status}
           canClose={!submitting}
           onClose={closeCollection}
-          onInviteUsernameChange={(username) => setAddForm((form) => ({ ...form, username }))}
-          onInviteAccessChange={(accessLevel) => setAddForm((form) => ({ ...form, accessLevel }))}
+          onInviteUsernameChange={(username) => editAddForm({ username })}
+          onInviteAccessChange={(accessLevel) => editAddForm({ accessLevel })}
           onInvite={() => void startShare('collection', [openCard], addForm.username, addForm.accessLevel)}
           onChangeAccess={(member, accessLevel) => void handleChangeMemberAccess(openCard, member, accessLevel)}
           onRemove={(member) => void handleRemoveMember(openCard, member)}
@@ -708,7 +766,9 @@ export default function SharingSettingsPage() {
             {pendingShare.username} as {ACCESS_LEVEL_LABELS[pendingShare.accessLevel]}.
           </p>
           {pendingShare.items.length > 1 && (
-            <p className="text-[rgb(var(--foreground))]">{joinNames(pendingShare.items.map((item) => item.card.name))}</p>
+            <p className="max-h-24 overflow-y-auto text-[rgb(var(--foreground))]">
+              {joinNames(Array.from(distinctLabels(pendingShare.items.map((item) => item.card)).values()))}
+            </p>
           )}
           <p>
             Ask {pendingShare.username} to open Settings → Security → Account fingerprint and read it to you over a

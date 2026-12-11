@@ -2966,8 +2966,9 @@ interface EtebaseActions {
 
   /**
    * List pending outgoing sharing invitations for the current account.
+   * Resolves to null when the list could not be read, so "none" is never confused with "unknown".
    */
-  listOutgoingInvitations: () => Promise<any[]>
+  listOutgoingInvitations: () => Promise<any[] | null>
 
   /**
    * Cancel an outgoing sharing invitation before it is accepted.
@@ -3876,7 +3877,7 @@ export const useEtebaseStore = create<EtebaseState & EtebaseActions>((set, get) 
       if (!isCurrentAccountEpoch(accountEpoch) || err instanceof AccountBoundaryChangedError) return []
       console.error('[etebase-store] Failed to list outgoing invitations', getSafeErrorDetails(err))
       showErrorToast('Failed to load sent sharing invitations. Please try again.')
-      return []
+      return null
     }
   },
 

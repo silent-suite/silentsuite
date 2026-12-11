@@ -7,6 +7,8 @@ export type CollectionCard = {
   uid: string
   name: string
   accessLevel?: number
+  /** The generated Birthdays calendar: listed for information, never shareable. */
+  managed?: boolean
 }
 
 export type Member = { username: string; accessLevel: number }
@@ -38,6 +40,7 @@ export const ACCESS_LEVEL_LABELS: Record<CollectionAccessLevel, string> = {
 export const ACCESS_LEVEL_OPTIONS: readonly CollectionAccessLevel[] = ['readOnly', 'readWrite', 'admin']
 
 export const MANAGED_BIRTHDAYS_MESSAGE = 'This Birthdays calendar is generated from your contacts and can’t be shared.'
+export const MANAGED_BIRTHDAYS_SUMMARY = 'Generated from your contacts · can’t be shared'
 
 export function collectionName(collection: any, fallback: string): string {
   try {
@@ -90,30 +93,53 @@ export const MEMBERS_UNKNOWN_SUMMARY = 'Couldn’t check who has access'
 /**
  * Who can see a collection, as one row summary. A collection counts as shared when it has
  * members other than you, a pending sent invitation, or you are not its admin.
- * `otherMembers` is undefined while loading and null when the member list could not be read;
- * an unknown list is never reported as "Only you".
+ * Each list is undefined while loading and null when it could not be read. "Only you" is
+ * claimed only when both lists were read; an unreadable list is never reported as "Only you".
  */
 export function accessSummary(
   card: CollectionCard,
   otherMembers: readonly Member[] | null | undefined,
-  pendingNames: readonly string[],
+  pendingNames: readonly string[] | null | undefined,
 ): AccessSummary {
+  if (card.managed) return { state: 'unshared', summary: MANAGED_BIRTHDAYS_SUMMARY }
   if (card.accessLevel !== 1) {
     return { state: 'shared', summary: `Shared with you · ${accessLevelLabel(card.accessLevel)}` }
   }
-  if (otherMembers === null) return { state: 'shared', summary: MEMBERS_UNKNOWN_SUMMARY }
+  const pending = pendingNames ?? []
   const members = otherMembers?.map((member) => member.username) ?? []
-  if (members.length > 0 && pendingNames.length > 0) {
-    const invites = pendingNames.length === 1 ? '1 invite pending' : `${pendingNames.length} invites pending`
+  if (members.length > 0 && pending.length > 0) {
+    const invites = pending.length === 1 ? '1 invite pending' : `${pending.length} invites pending`
     return { state: 'shared', summary: `${shortNameList(members)} · ${invites}` }
   }
   if (members.length > 0) return { state: 'shared', summary: shortNameList(members) }
-  if (pendingNames.length > 0) {
-    const suffix = pendingNames.length === 1 ? '(invite pending)' : '(invites pending)'
-    return { state: 'shared', summary: `${shortNameList(pendingNames)} ${suffix}` }
+  if (pending.length > 0) {
+    const suffix = pending.length === 1 ? '(invite pending)' : '(invites pending)'
+    return { state: 'shared', summary: `${shortNameList(pending)} ${suffix}` }
   }
-  if (!otherMembers) return { state: 'loading' }
+  if (otherMembers === null || pendingNames === null) return { state: 'shared', summary: MEMBERS_UNKNOWN_SUMMARY }
+  if (otherMembers === undefined || pendingNames === undefined) return { state: 'loading' }
   return { state: 'unshared', summary: 'Only you' }
+}
+
+/**
+ * Labels that tell collections apart in one message: the name alone when it is unique, the
+ * type when names collide across types, and a number when they collide within one type.
+ */
+export function distinctLabels(cards: readonly CollectionCard[]): Map<string, string> {
+  const labels = new Map<string, string>()
+  for (const card of cards) {
+    const sameName = cards.filter((other) => other.name === card.name)
+    if (sameName.length === 1) {
+      labels.set(card.uid, card.name)
+      continue
+    }
+    const type = COLLECTION_LABELS[card.type].toLowerCase()
+    const sameType = sameName.filter((other) => other.type === card.type)
+    labels.set(card.uid, sameType.length === 1
+      ? `${card.name} (${type})`
+      : `${card.name} (${type} ${sameType.indexOf(card) + 1})`)
+  }
+  return labels
 }
 
 /** Honest outcome of a share: names exactly what was sent and what was not. */

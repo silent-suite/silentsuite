@@ -14,6 +14,7 @@ import { renderWithIntl } from '@/src/__tests__/render-with-intl'
 import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { useEtebaseStore, type PendingCollectionInvite } from '@/app/stores/use-etebase-store'
 import SharingSettingsPage from '../page'
+import { distinctLabels } from '../sharing-model'
 
 const toastStoreMock = vi.hoisted(() => ({ showErrorToast: vi.fn() }))
 
@@ -142,7 +143,13 @@ function trackInviteTokens() {
 
 function setupCollections(
   byType: CollectionsByType,
-  options: { incoming?: unknown[]; outgoing?: unknown[]; members?: Record<string, unknown[]> } = {},
+  options: {
+    incoming?: unknown[]
+    outgoing?: unknown[]
+    members?: Record<string, unknown[]>
+    /** Runs before the first render, to defer or fail the page's first reads. */
+    before?: (sdk: ReturnType<typeof createSdkAccount>) => void
+  } = {},
 ) {
   const sdk = createSdkAccount('account-1', options.incoming, options.outgoing)
   if (options.members) {
@@ -158,6 +165,7 @@ function setupCollections(
     reconcileCollections: vi.fn(async () => {}),
   })
   const tokens = trackInviteTokens()
+  options.before?.(sdk)
   // A loaded session: this account's Birthdays markers have been read (none marked).
   useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: [], retiredIds: [] } })
   const view = renderWithIntl(<SharingSettingsPage />)
@@ -380,7 +388,7 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
     })
     afterEach(() => useBirthdayMarkerStore.setState({ snapshot: null }))
 
-    it('lists no active Birthdays calendar, here or in the share checklist, while an ordinary calendar stays shareable', async () => {
+    it('lists an active Birthdays calendar under Not shared as not shareable, and keeps it out of the share checklist', async () => {
       const sdk = createSdkAccount('account-1')
       const collections = emptyCollections()
       collections.calendar = [adminCollection('calendar'), { uid: 'bday-1', accessLevel: 1, getMeta: () => ({ name: 'Birthdays' }) }]
@@ -388,10 +396,17 @@ describe('SharingSettingsPage invite fingerprint confirmation', () => {
       useBirthdayMarkerStore.setState({ snapshot: { epoch: getAccountEpoch(), fingerprint: 'account-1-fp', activeIds: ['bday-1'], retiredIds: [] } })
       renderWithIntl(<SharingSettingsPage />)
 
-      fireEvent.click(await screen.findByRole('button', { name: 'Not shared (1)' }))
-      expect(screen.getByRole('button', { name: /^Team calendar/ })).toBeInTheDocument()
-      expect(screen.queryByText('Birthdays')).toBeNull()
+      fireEvent.click(await screen.findByRole('button', { name: 'Not shared (2)' }))
+      expect(screen.getByRole('button', { name: /^Team calendar/ })).toHaveTextContent('Only you')
+      expect(screen.getByRole('button', { name: /^Birthdays/ })).toHaveTextContent('Generated from your contacts · can’t be shared')
+      // Only the ordinary calendar's members are read.
       expect(sdk.memberManager.list).toHaveBeenCalledTimes(1)
+
+      const dialog = await openCollection('Birthdays')
+      expect(within(dialog).getByText(/birthdays calendar is generated from your contacts and can’t be shared/i)).toBeInTheDocument()
+      expect(within(dialog).queryByLabelText('Username or email')).toBeNull()
+      expect(within(dialog).queryByRole('button', { name: 'Invite' })).toBeNull()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
 
       fireEvent.click(screen.getByRole('button', { name: 'Share' }))
       const share = await screen.findByRole('dialog', { name: 'Share' })
@@ -561,6 +576,25 @@ describe('SharingSettingsPage invite field', () => {
   })
 })
 
+describe('SharingSettingsPage focus', () => {
+  it('keeps focus in the collection dialog when the control that opened the fingerprint dialog is disabled', async () => {
+    const { invitationManager } = setupPage()
+    invitationManager.fetchUserProfile.mockResolvedValueOnce({ pubkey: sharingKey(18) })
+    const sheet = await openCollection()
+    const inviteButton = startInvite()
+    const dialog = await inviteDialog()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Fingerprint matches, send invitation' }))
+    await screen.findByText('Shared Team calendar with friend@example.com.')
+
+    expect(inviteButton).toBeDisabled()
+    await waitFor(() => expect(document.activeElement).toBe(sheet))
+    // Tab from the dialog itself moves to its first control, still inside it.
+    fireEvent.keyDown(sheet, { key: 'Tab' })
+    expect(document.activeElement).toBe(within(sheet).getByRole('button', { name: 'Close' }))
+  })
+})
+
 describe('SharingSettingsPage invite form input as the dialog commits', () => {
   it.each([
     ['access selection', () => screen.getByLabelText('Access') as HTMLSelectElement, 'admin'],
@@ -648,6 +682,79 @@ describe('SharingSettingsPage overview', () => {
     expect(screen.queryByText('Couldn’t check who has access')).toBeNull()
   })
 
+  it('claims "Only you" only once sent invitations are read, even when members load first', async () => {
+    let releaseOutgoing!: (value: unknown) => void
+    const sdk = setupCollections({ calendar: [adminCollection('calendar', 'cal-a', 'Work')] }, {
+      before: (account) => account.invitationManager.listOutgoing.mockImplementationOnce(() => new Promise((resolve) => { releaseOutgoing = resolve })),
+    })
+    await waitFor(() => expect(sdk.memberManager.list).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+
+    expect(screen.getByText('Checking who has access…')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Not shared/ })).toBeNull()
+    expect(screen.queryByText('Nothing shared yet.')).toBeNull()
+
+    await act(async () => { releaseOutgoing(page([{ uid: 'out-1', collection: 'cal-a', username: 'ben', accessLevel: 0 }])) })
+    expect(await screen.findByRole('button', { name: /^Work/ })).toHaveTextContent('ben (invite pending)')
+    expect(screen.queryByRole('button', { name: /^Not shared/ })).toBeNull()
+  })
+
+  it('treats a failed read of sent invitations as unknown until a refresh succeeds', async () => {
+    setupCollections({ calendar: [adminCollection('calendar', 'cal-a', 'Work')] }, {
+      before: (account) => account.invitationManager.listOutgoing.mockRejectedValueOnce(new Error('offline')),
+    })
+
+    expect(await screen.findByRole('button', { name: /^Work/ })).toHaveTextContent('Couldn’t check who has access')
+    expect(screen.queryByRole('button', { name: /^Not shared/ })).toBeNull()
+    expect(screen.queryByText('Nothing shared yet.')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByRole('button', { name: 'Not shared (1)' })).toBeInTheDocument()
+  })
+
+  it('keeps your own pending invites cancellable on a collection where you are no longer admin', async () => {
+    const { invitationManager } = setupCollections({ contacts: [adminCollection('contacts', 'con-a', 'Family', 0)] }, {
+      outgoing: [{ uid: 'out-1', collection: 'con-a', username: 'ben', accessLevel: 0 }],
+    })
+    const dialog = await openCollection('Family')
+
+    expect(await within(dialog).findByText('Invites you sent')).toBeInTheDocument()
+    expect(within(dialog).getByText('ben').parentElement).toHaveTextContent('ben · Invited · Read-only')
+    expect(within(dialog).queryByLabelText(/^Access for/)).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: /^Remove/ })).toBeNull()
+    expect(within(dialog).queryByLabelText('Username or email')).toBeNull()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel invite for ben' }))
+    await screen.findByText('Cancelled the invite for ben to Family.')
+    expect(invitationManager.disinvite).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps Refresh busy for the new account while an old account read finishes', async () => {
+    let releaseOld!: (value: unknown) => void
+    setupCollections({ calendar: [adminCollection('calendar', 'cal-a', 'Work')] }, {
+      before: (account) => account.invitationManager.listIncoming.mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve })),
+    })
+    const refresh = () => screen.getByRole('button', { name: 'Refresh' })
+    expect(refresh()).toBeDisabled()
+    await waitFor(() => expect(releaseOld).toBeTypeOf('function'))
+
+    let releaseNew!: (value: unknown) => void
+    const next = createSdkAccount('account-2')
+    next.invitationManager.listIncoming.mockImplementationOnce(() => new Promise((resolve) => { releaseNew = resolve }))
+    act(() => {
+      bumpAccountEpoch()
+      useEtebaseStore.setState({ account: next.account as any, accountFingerprint: 'account-2-fp' })
+    })
+    expect(refresh()).toBeDisabled()
+    await waitFor(() => expect(releaseNew).toBeTypeOf('function'))
+
+    await act(async () => { releaseOld(page([])) })
+    expect(refresh()).toBeDisabled()
+
+    await act(async () => { releaseNew(page([])) })
+    await waitFor(() => expect(refresh()).toBeEnabled())
+  })
+
   it('shows the empty state with a Share button when nothing is shared', async () => {
     setupPage()
     expect(await screen.findByText('Nothing shared yet.')).toBeInTheDocument()
@@ -709,6 +816,29 @@ describe('SharingSettingsPage people with access', () => {
     await screen.findByText('anna is now an admin of Work.')
     expect(memberManager.modifyAccessLevel).toHaveBeenCalledTimes(2)
     expect(memberManager.modifyAccessLevel).toHaveBeenLastCalledWith('anna', Etebase.CollectionAccessLevel.Admin)
+  })
+
+  it('never lets an older member read overwrite a newer one', async () => {
+    const members: Record<string, unknown[]> = { 'cal-a': [{ username: 'me', accessLevel: 1 }, { username: 'anna', accessLevel: 0 }] }
+    const sdk = setupCollections({ calendar: [adminCollection('calendar', 'cal-a', 'Work')] }, { members })
+    const dialog = await openCollection('Work')
+    await within(dialog).findByLabelText('Access for anna')
+
+    // A Refresh read starts first and finishes last, with the old access.
+    let releaseOld!: () => void
+    const stale = page([{ username: 'me', accessLevel: 1 }, { username: 'anna', accessLevel: 0 }])
+    sdk.memberManager.list.mockImplementationOnce(() => new Promise((resolve) => { releaseOld = () => resolve(stale) }))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(sdk.memberManager.list).toHaveBeenCalledTimes(2))
+
+    members['cal-a'] = [{ username: 'me', accessLevel: 1 }, { username: 'anna', accessLevel: 2 }]
+    fireEvent.change(within(dialog).getByLabelText('Access for anna'), { target: { value: 'readWrite' } })
+    await screen.findByText('anna can now edit Work.')
+    await waitFor(() => expect(within(dialog).getByLabelText('Access for anna')).toBeEnabled())
+    expect(within(dialog).getByLabelText('Access for anna')).toHaveValue('readWrite')
+
+    await act(async () => { releaseOld() })
+    expect(within(dialog).getByLabelText('Access for anna')).toHaveValue('readWrite')
   })
 
   it('warns that removing does not revoke a key already received', async () => {
@@ -868,6 +998,71 @@ describe('SharingSettingsPage share several collections', () => {
     expect(sdk.prepared).toHaveLength(3)
     for (const token of sdk.prepared) expect(await realConfirm(token)).toBe(false)
     expect(sdk.invitationManager.invite).not.toHaveBeenCalled()
+  })
+
+  it('never surfaces a preparation cancelled mid-lookup, even after reopening with the same values', async () => {
+    const sdk = setupThree()
+    let release!: (value: unknown) => void
+    sdk.invitationManager.fetchUserProfile
+      .mockResolvedValueOnce({ pubkey: sharingKey(51) })
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    const { share, cont } = await chooseThree()
+    fireEvent.click(cont)
+    await waitFor(() => expect(sdk.invitationManager.fetchUserProfile).toHaveBeenCalledTimes(2))
+
+    fireEvent.click(within(share).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Share' })).toBeNull())
+    expect(sdk.prepared).toHaveLength(1)
+    expect(sdk.discarded).toHaveBeenCalledWith(sdk.prepared[0])
+
+    await chooseThree()
+    await act(async () => { release({ pubkey: sharingKey(51) }) })
+
+    expect(queryInviteDialog()).toBeNull()
+    expect(sdk.invitationManager.fetchUserProfile).toHaveBeenCalledTimes(2)
+    expect(sdk.prepared).toHaveLength(2)
+    for (const token of sdk.prepared) {
+      expect(sdk.discarded).toHaveBeenCalledWith(token)
+      expect(await realConfirm(token)).toBe(false)
+    }
+    expect(screen.queryByText(/Nothing was sent|changed while preparing/)).toBeNull()
+    expect(sdk.invitationManager.invite).not.toHaveBeenCalled()
+  })
+
+  it('bounds the fingerprint dialog and sheets so the fingerprint and actions stay reachable', async () => {
+    const sdk = setupThree()
+    const dialog = await openThreeDialog(sdk)
+
+    expect(dialog.className).toContain('max-h-full')
+    const body = screen.getByTestId('fingerprint-dialog-body')
+    expect(body.className).toContain('overflow-y-auto')
+    expect(body.contains(dialog.querySelector('code'))).toBe(false)
+    expect(body.contains(within(dialog).getByRole('button', { name: 'Fingerprint matches, send invitations' }))).toBe(false)
+    expect(within(body).getByText('Work, Family and Chores').className).toContain('overflow-y-auto')
+
+    const share = screen.getByRole('dialog', { name: 'Share' })
+    expect(share.className).toContain('md:max-h-[90vh]')
+    expect(share.querySelector('.overflow-y-auto')).not.toBeNull()
+  })
+
+  it('tells collections with the same name apart in the result', async () => {
+    const sdk = setupCollections({
+      calendar: [adminCollection('calendar', 'cal-a', 'Work')],
+      tasks: [adminCollection('tasks', 'task-a', 'Work')],
+    })
+    sdk.invitationManager.fetchUserProfile.mockResolvedValue({ pubkey: sharingKey(34) })
+    sdk.invitationManager.invite.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('server error'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Share' }))
+    fireEvent.change(screen.getByLabelText('Share with'), { target: { value: 'anna' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all calendars' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all task lists' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    const dialog = await inviteDialog()
+    expect(within(dialog).getByText('Work (calendar) and Work (task list)')).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Fingerprint matches, send invitations' }))
+
+    expect(await screen.findByText('Shared Work (calendar) with anna. Not sent: Work (task list) — invite again.')).toBeInTheDocument()
   })
 
   it('reports exactly which collections were not sent when one invite fails', async () => {
@@ -1031,5 +1226,17 @@ describe('SharingSettingsPage phone touch targets', () => {
       ...within(dialog).getAllByRole('combobox'),
     ]
     for (const control of dialogControls) expect(control.className).toContain('max-md:min-h-[44px]')
+  })
+})
+
+describe('distinctLabels', () => {
+  it('adds the type when names collide across types and a number within one type', () => {
+    const cards = [
+      { type: 'calendar' as const, uid: 'a', name: 'Work' },
+      { type: 'calendar' as const, uid: 'b', name: 'Work' },
+      { type: 'tasks' as const, uid: 'c', name: 'Work' },
+      { type: 'notes' as const, uid: 'd', name: 'Journal' },
+    ]
+    expect(Array.from(distinctLabels(cards).values())).toEqual(['Work (calendar 1)', 'Work (calendar 2)', 'Work (task list)', 'Journal'])
   })
 })

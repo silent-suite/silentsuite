@@ -1,10 +1,33 @@
 'use client'
 
-import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { useAndroidOverlayBack } from '@/app/lib/use-android-overlay-back'
 
 const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled])'
+
+function canTakeFocus(element: HTMLElement | null): element is HTMLElement {
+  return !!element && element.isConnected && !element.matches(':disabled')
+}
+
+/** The topmost open modal other than `except`, so focus never falls back to the page behind it. */
+function topDialog(except: HTMLElement | null): HTMLElement | null {
+  const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'))
+    .filter((dialog) => dialog !== except && !except?.contains(dialog))
+  return dialogs[dialogs.length - 1] ?? null
+}
+
+/**
+ * Returns focus to the element that opened a dialog. When that element is gone or disabled,
+ * focus moves to the dialog still open underneath, if any, so keyboard focus stays in a modal.
+ */
+function restoreFocus(previouslyFocused: HTMLElement | null, closing: HTMLElement | null) {
+  if (canTakeFocus(previouslyFocused)) {
+    previouslyFocused.focus()
+    return
+  }
+  topDialog(closing)?.focus()
+}
 
 /** Keeps Tab inside the dialog and closes it on Escape. */
 function trapKeys(event: KeyboardEvent<HTMLDivElement>, dialog: HTMLDivElement | null, canClose: boolean, onClose: () => void) {
@@ -22,7 +45,12 @@ function trapKeys(event: KeyboardEvent<HTMLDivElement>, dialog: HTMLDivElement |
   }
   const first = focusable[0]
   const last = focusable[focusable.length - 1]
-  if (event.shiftKey && document.activeElement === first) {
+  // Focus can sit on the dialog itself after the control that held it went away.
+  if (document.activeElement === dialog) {
+    event.preventDefault()
+    if (event.shiftKey) last.focus()
+    else first.focus()
+  } else if (event.shiftKey && document.activeElement === first) {
     event.preventDefault()
     last.focus()
   } else if (!event.shiftKey && document.activeElement === last) {
@@ -57,10 +85,9 @@ export function FingerprintConfirmDialog({
   // Layout effect: focus moves in the commit that shows the dialog, never a task later.
   useLayoutEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const dialog = dialogRef.current
     cancelRef.current?.focus()
-    return () => {
-      previouslyFocused?.focus()
-    }
+    return () => restoreFocus(previouslyFocused, dialog)
   }, [])
 
   return (
@@ -77,17 +104,19 @@ export function FingerprintConfirmDialog({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
+        tabIndex={-1}
         onKeyDown={(event) => trapKeys(event, dialogRef.current, !submitting, onCancel)}
-        className="w-full max-w-md rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] p-6 shadow-xl space-y-4"
+        // Bounded height: on a short screen the text scrolls while the fingerprint and actions stay visible.
+        className="flex max-h-full w-full max-w-md flex-col gap-4 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--background))] p-6 shadow-xl outline-none"
       >
         <h3 id={titleId} className="text-sm font-semibold text-[rgb(var(--foreground))]">{title}</h3>
-        <div id={descriptionId} className="space-y-2 text-xs text-[rgb(var(--muted))]">
+        <div id={descriptionId} data-testid="fingerprint-dialog-body" className="min-h-0 flex-1 space-y-2 overflow-y-auto text-xs text-[rgb(var(--muted))]">
           {children}
         </div>
-        <code className="block break-all rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 font-mono text-xs text-[rgb(var(--foreground))]">
+        <code className="block shrink-0 break-all rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-3 font-mono text-xs text-[rgb(var(--foreground))]">
           {fingerprint}
         </code>
-        <div className="flex justify-end gap-2">
+        <div className="flex shrink-0 justify-end gap-2">
           <button
             ref={cancelRef}
             type="button"
@@ -132,10 +161,24 @@ export function SheetDialog({
 
   useLayoutEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const dialog = dialogRef.current
     closeRef.current?.focus()
-    return () => {
-      previouslyFocused?.focus()
-    }
+    return () => restoreFocus(previouslyFocused, dialog)
+  }, [])
+
+  // When the focused control is removed or disabled (a removed member, a sent invite),
+  // focus would drop to the page behind the sheet; keep it on the sheet instead.
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    const observer = new MutationObserver(() => {
+      if (topDialog(null) !== dialog) return
+      const active = document.activeElement as HTMLElement | null
+      const lost = !active || active === document.body || !active.isConnected || (dialog.contains(active) && !canTakeFocus(active))
+      if (lost) dialog.focus()
+    })
+    observer.observe(dialog, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] })
+    return () => observer.disconnect()
   }, [])
 
   return (
@@ -150,8 +193,9 @@ export function SheetDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        tabIndex={-1}
         onKeyDown={(event) => trapKeys(event, dialogRef.current, canClose, onClose)}
-        className="flex h-full w-full flex-col bg-[rgb(var(--background))] md:h-auto md:max-h-[90vh] md:max-w-lg md:rounded-lg md:border md:border-[rgb(var(--border))] md:shadow-xl"
+        className="flex h-full w-full flex-col outline-none bg-[rgb(var(--background))] md:h-auto md:max-h-[90vh] md:max-w-lg md:rounded-lg md:border md:border-[rgb(var(--border))] md:shadow-xl"
       >
         <div className="flex items-center justify-between gap-3 border-b border-[rgb(var(--border))] px-4 py-3">
           <h3 id={titleId} className="min-w-0 truncate text-sm font-semibold text-[rgb(var(--foreground))]">{title}</h3>

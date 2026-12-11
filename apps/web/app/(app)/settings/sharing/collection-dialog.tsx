@@ -7,6 +7,7 @@ import {
   ACCESS_LEVEL_LABELS,
   ACCESS_LEVEL_OPTIONS,
   COLLECTION_LABELS,
+  MANAGED_BIRTHDAYS_MESSAGE,
   accessLevelLabel,
   accessLevelValue,
   outgoingInvitationTitle,
@@ -34,12 +35,13 @@ export function CollectionDialog({
   onRemove,
   onCancelInvite,
   onLeave,
-  onRetryMembers,
+  onRetry,
 }: {
   card: CollectionCard
   /** Undefined while loading, null when the member list could not be read. */
   otherMembers: Member[] | null | undefined
-  pendingInvites: any[]
+  /** Invites you sent for this collection; null when they could not be read. */
+  pendingInvites: any[] | null
   accessOverrides: Record<string, CollectionAccessLevel>
   inviteUsername: string
   inviteAccess: CollectionAccessLevel
@@ -53,9 +55,32 @@ export function CollectionDialog({
   onRemove: (member: Member) => void
   onCancelInvite: (invitation: any) => void
   onLeave: () => void
-  onRetryMembers: () => void
+  onRetry: () => void
 }) {
   const title = `${card.name} · ${COLLECTION_LABELS[card.type]}`
+
+  const pendingRows = (pendingInvites ?? []).map((invitation, index) => {
+    const name = outgoingInvitationTitle(invitation)
+    return (
+      <li key={invitation?.uid || `invite-${index}`} className="flex items-center justify-between gap-3 px-3 py-2">
+        <span className="min-w-0 truncate text-[rgb(var(--foreground))]">
+          {name} <span className="text-xs text-[rgb(var(--muted))]">· Invited · {accessLevelLabel(invitation?.accessLevel)}</span>
+        </span>
+        <button type="button" aria-label={`Cancel invite for ${name}`} onClick={() => onCancelInvite(invitation)} className={smallButton}>
+          Cancel
+        </button>
+      </li>
+    )
+  })
+
+  if (card.managed) {
+    return (
+      <SheetDialog title={title} canClose={canClose} onClose={onClose}>
+        {status}
+        <p className="text-sm text-[rgb(var(--muted))]">{MANAGED_BIRTHDAYS_MESSAGE}</p>
+      </SheetDialog>
+    )
+  }
 
   if (card.accessLevel !== 1) {
     return (
@@ -64,6 +89,13 @@ export function CollectionDialog({
         <p className="text-sm text-[rgb(var(--muted))]">
           Shared with you · {accessLevelLabel(card.accessLevel)}. Only its admins can change who has access.
         </p>
+        {/* Invites you sent before losing admin access stay yours to cancel. */}
+        {pendingRows.length > 0 && (
+          <section className="space-y-2">
+            <h4 className="text-xs font-semibold text-[rgb(var(--foreground))]">Invites you sent</h4>
+            <ul className="divide-y divide-[rgb(var(--border))] rounded-lg border border-[rgb(var(--border))] text-sm">{pendingRows}</ul>
+          </section>
+        )}
         <button type="button" onClick={onLeave} className={smallButton}>Leave</button>
       </SheetDialog>
     )
@@ -82,10 +114,10 @@ export function CollectionDialog({
           {otherMembers === undefined && (
             <li className="px-3 py-2 text-xs text-[rgb(var(--muted))]" aria-busy="true">Loading…</li>
           )}
-          {otherMembers === null && (
+          {(otherMembers === null || pendingInvites === null) && (
             <li className="flex items-center justify-between gap-3 px-3 py-2">
               <span className="text-xs text-[rgb(var(--muted))]">Couldn’t check who else has access.</span>
-              <button type="button" onClick={onRetryMembers} className={smallButton}>Retry</button>
+              <button type="button" onClick={onRetry} className={smallButton}>Retry</button>
             </li>
           )}
           {otherMembers?.map((member) => {
@@ -113,19 +145,7 @@ export function CollectionDialog({
               </li>
             )
           })}
-          {pendingInvites.map((invitation, index) => {
-            const name = outgoingInvitationTitle(invitation)
-            return (
-              <li key={invitation?.uid || `invite-${index}`} className="flex items-center justify-between gap-3 px-3 py-2">
-                <span className="min-w-0 truncate text-[rgb(var(--foreground))]">
-                  {name} <span className="text-xs text-[rgb(var(--muted))]">· Invited · {accessLevelLabel(invitation?.accessLevel)}</span>
-                </span>
-                <button type="button" aria-label={`Cancel invite for ${name}`} onClick={() => onCancelInvite(invitation)} className={smallButton}>
-                  Cancel
-                </button>
-              </li>
-            )
-          })}
+          {pendingRows}
         </ul>
       </section>
 
