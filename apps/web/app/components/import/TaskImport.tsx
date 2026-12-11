@@ -1,5 +1,6 @@
 'use client'
 
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { useCallback, useEffect, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { parseVTodo } from '@silentsuite/core/utils/ical-parser'
@@ -224,6 +225,12 @@ function mapPriorityToStore(icalPriority?: number): Priority {
 export default function TaskImport({ onImportComplete, heading }: TaskImportProps) {
   const [tasks, setTasks] = useState<VTodo[]>([])
   const [error, setError] = useState<string | null>(null)
+  // The message of a save that failed: only that message, not a file or choice problem, offers a report.
+  const [failedSave, setFailedSave] = useState<string | null>(null)
+  const failSave = useCallback((message: string) => {
+    setError(message)
+    setFailedSave(message)
+  }, [])
   const [isImporting, setIsImporting] = useState(false)
   const [importedCount, setImportedCount] = useState<number | null>(null)
   const [openAccordion, setOpenAccordion] = useState<string | null>(null)
@@ -304,14 +311,14 @@ export default function TaskImport({ onImportComplete, heading }: TaskImportProp
         report.finish(importOutcome(err.saved, err.unsaved.length, err.uncertain))
         const unsaved = new Set(err.unsaved)
         setTasks(tasks.filter((_, position) => unsaved.has(position)))
-        setError(incompleteImportMessage(err.saved, err.unsaved.length, err.uncertain))
+        failSave(incompleteImportMessage(err.saved, err.unsaved.length, err.uncertain))
       } else {
-        setError('An error occurred while importing tasks. Please try again.')
+        failSave('An error occurred while importing tasks. Please try again.')
       }
     } finally {
       setIsImporting(false)
     }
-  }, [tasks, importTasks, onImportComplete, selectedListId])
+  }, [tasks, importTasks, onImportComplete, selectedListId, failSave])
 
   const handleCreateList = useCallback(async (name: string, color: string) => {
     const uid = await createCollection('tasks', name, color)
@@ -366,7 +373,10 @@ export default function TaskImport({ onImportComplete, heading }: TaskImportProp
       <FileDropZone accept=".ics,.csv" onFiles={handleFiles} disabled={isImporting} />
 
       {error && (
-        <p className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{error}</p>
+        <div>
+          <p className="rounded-md bg-red-500/10 px-3 py-2 text-sm text-red-400">{error}</p>
+          {error === failedSave && <ReportFailureLink code="import_failed" newTab />}
+        </div>
       )}
 
       {tasks.length > 0 && (

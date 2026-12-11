@@ -630,6 +630,8 @@ def commit_copy(source, grant, work_id, request, item, fingerprint):
 
 def busy_add(owner_id, grant_id, request):
     added = sorted((utc_instant(span.start), utc_instant(span.end)) for span in request.intervals)
+    if any(start >= end for start, end in added):
+        raise invalid()
     claimed = {(change.sourceUid, change.nativeUid) for change in request.changed}
     with native.stoken_write_transaction():
         _, grant = lock_source_and_grant(grant_id, owner_id=owner_id)
@@ -657,9 +659,13 @@ def busy_add(owner_id, grant_id, request):
             )
             if any((source_uid, item_uid) not in claimed for item_uid in changed[: config.MAX_BUSY_ADD_CHANGED + 1]):
                 raise stale()
-        for start, end in added:
-            if not grant.coverage_start <= start < end <= grant.coverage_end:
-                raise invalid()
+        # Time outside the coverage window is already served as busy, so clipping
+        # loses nothing. Owner apps send the true intervals of the events they wrote.
+        added = [
+            (max(start, grant.coverage_start), min(end, grant.coverage_end))
+            for start, end in added
+            if start < grant.coverage_end and end > grant.coverage_start
+        ]
         now = timezone.now()
         # Add-only: a wrong or partial request can over-report busy time, never free it.
         busy = merge_busy(grant, grant.busy, added, now)

@@ -4,12 +4,14 @@ import { describe, expect, it } from 'vitest'
 import {
   BODY_MAX_BYTES,
   NO_DESCRIPTION,
+  REPORT_LINK_CODES,
   buildProblemReport,
   buildWebDiagnostics,
   formatDiagnostics,
   formatReportText,
   lastSuccessBucket,
   platformLabel,
+  reportLinkCode,
   reportMailtoHref,
   restoreStatus,
   utf8Bytes,
@@ -150,6 +152,32 @@ describe('buildWebDiagnostics', () => {
     expect(d.sync_status).toBe('error')
     expect(buildWebDiagnostics(diagnosticsInput({ syncError: 'Sync error occurred' })).error_codes).toEqual(['sync_failed'])
     expect(buildWebDiagnostics(diagnosticsInput({ syncError: 'Sync failed' })).error_codes).toEqual(['sync_failed'])
+  })
+
+  it('puts a report link code first and keeps it only when it is on the list', () => {
+    const d = buildWebDiagnostics(diagnosticsInput({
+      linkCode: 'event_save_failed',
+      syncError: 'Sync failed',
+      domainLoadState: { calendar: 'failed' },
+    }))
+    expect(d.error_codes).toEqual(['event_save_failed', 'sync_failed', 'calendar_load_failed'])
+    expectMatchesSchema({ schema: 1, kind: 'problem', surface: 'web', summary: 'S', description: 'D', diagnostics: d })
+    for (const linkCode of ['sync_failed', 'other', 'Event_Save_Failed', 'toString', '__proto__', 42, null, ['tasks_crashed']]) {
+      expect(buildWebDiagnostics(diagnosticsInput({ linkCode })).error_codes).toEqual([])
+    }
+  })
+
+  it('offers only report link codes that the contract allows', () => {
+    const allowed = schema.$defs.webErrorCode.enum
+    for (const code of REPORT_LINK_CODES) {
+      expect(allowed).toContain(code)
+      expect(reportLinkCode(code)).toBe(code)
+    }
+    // Load and sync codes come from the app's own state, never from a link.
+    for (const code of ['sync_init_failed', 'sync_failed', 'calendar_load_failed', 'restore_failed', 'other']) {
+      expect(reportLinkCode(code)).toBeUndefined()
+    }
+    expect(new Set(REPORT_LINK_CODES).size).toBe(REPORT_LINK_CODES.length)
   })
 
   it('turns hostile or unknown inputs into "other"/"unknown" and never copies them', () => {

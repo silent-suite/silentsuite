@@ -3,7 +3,7 @@
     "title": "What's new in {version}",
     "description": "Changes in this web release.",
     "experimental": "Try it out (Experimental, off by default)",
-    "turnOn": "Turn on →",
+    "turnOn": "Turn on",
     "fullNotes": "Full release notes",
     "close": "Close",
     "ok": "OK",
@@ -279,7 +279,7 @@
       }
   },
   "SettingsReport": {
-    "sendReport": "Report this failure",
+    "sendReport": "Report this problem",
     "unsupportedActivity": "This service rejected the report format. To send without sync details, untick the activity log and press Send. You can also copy or email the full report.",
     "summarySync": "Sync keeps failing",
     "summaryDomain": "{domain, select, calendar {My calendar could not be loaded} contacts {My contacts could not be loaded} tasks {My tasks could not be loaded} notes {My notes could not be loaded} other {Some of my data could not be loaded}}",

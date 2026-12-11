@@ -2,7 +2,9 @@
 
 import { useEffect } from 'react'
 import * as Sentry from '@sentry/nextjs'
+import { ReportFailureLink } from '@/app/components/report-failure-link'
 import { createSafeOperationalError, getSafeErrorDetails } from '@/app/lib/privacy-safe-errors'
+import { useAuthStore } from '@/app/stores/use-auth-store'
 
 export default function GlobalError({
   error,
@@ -11,6 +13,8 @@ export default function GlobalError({
   error: Error & { digest?: string }
   reset: () => void
 }) {
+  // The report form needs a signed-in account.
+  const signedIn = useAuthStore((s) => s.isAuthenticated)
   useEffect(() => {
     console.error('Global error boundary caught', getSafeErrorDetails(error))
     Sentry.captureException(createSafeOperationalError('error-boundary', 'global'), {
@@ -49,6 +53,7 @@ export default function GlobalError({
             Return to login
           </a>
         </div>
+        {signedIn && <ReportFailureLink code="page_crashed" fullLoad />}
         <p className="text-xs text-[rgb(var(--muted))]">
           If this keeps happening, contact us at{' '}
           <a href="mailto:info@silentsuite.io" className="text-emerald-500 hover:underline">

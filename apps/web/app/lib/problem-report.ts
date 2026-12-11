@@ -4,6 +4,9 @@
  * Everything here is pure. Diagnostics are built only from allowlisted, finite
  * values: error codes come from explicit table lookups, never from error names,
  * messages, URLs, hostnames or account data. Anything unmapped becomes "other".
+ * A report link may name one code from REPORT_LINK_CODES; each is passed by a fixed place in the
+ * app (an error screen or one action's failure message), and a code read back from the URL is
+ * kept only when it is on that list.
  */
 
 import { buildWebSyncContext, type WebSyncContext } from './web-sync-context'
@@ -31,6 +34,19 @@ export const BODY_MAX_BYTES = 32768
 export const NO_DESCRIPTION = '(No description provided)'
 
 export type ReportKind = 'problem' | 'feature'
+
+/**
+ * Codes a "Report this problem" link can name. Crash codes: one per error screen. Action codes:
+ * one per kind of action whose unexpected failure is shown inline; never for a mistake the
+ * person can fix, such as an invalid date or an empty field.
+ */
+export const REPORT_LINK_CODES = [
+  'page_crashed', 'app_crashed', 'calendar_crashed', 'contacts_crashed', 'tasks_crashed',
+  'event_save_failed', 'task_save_failed', 'contact_save_failed', 'note_save_failed',
+  'notebook_setup_failed', 'import_failed', 'subscription_failed',
+] as const
+export type ReportLinkCode = (typeof REPORT_LINK_CODES)[number]
+
 export type WebErrorCode =
   | 'sync_init_failed'
   | 'sync_failed'
@@ -39,7 +55,13 @@ export type WebErrorCode =
   | 'tasks_load_failed'
   | 'notes_load_failed'
   | 'restore_failed'
+  | ReportLinkCode
   | 'other'
+
+/** A code from a report link's URL, kept only when it is one of REPORT_LINK_CODES. */
+export function reportLinkCode(value: unknown): ReportLinkCode | undefined {
+  return (REPORT_LINK_CODES as readonly unknown[]).includes(value) ? (value as ReportLinkCode) : undefined
+}
 export type DomainLoad = 'unknown' | 'loaded' | 'failed'
 export type RestoreStatus = 'ok' | 'failed' | 'skipped' | 'none'
 export type SyncStatusBucket = 'synced' | 'syncing' | 'offline' | 'error' | 'unknown'
@@ -187,6 +209,8 @@ export interface DiagnosticsInput {
   syncRunning: boolean
   restoreSnapshot: Parameters<typeof restoreStatus>[0]
   nowMs: number
+  /** The code the report link named, if any; it goes first. */
+  linkCode?: unknown
 }
 
 /**
@@ -207,6 +231,9 @@ export function buildWebDiagnostics(input: DiagnosticsInput): WebDiagnostics {
   const addCode = (code: WebErrorCode) => {
     if (!codes.includes(code) && codes.length < 10) codes.push(code)
   }
+
+  const linkCode = reportLinkCode(input.linkCode)
+  if (linkCode) addCode(linkCode)
 
   if (input.syncError != null && input.syncError !== '') addCode(lookup(SYNC_ERROR_CODES, input.syncError) ?? 'other')
 

@@ -652,3 +652,19 @@ def test_retirement_requires_the_viewed_proposal_event_and_control_revision(rig)
     assert engine.recovery_states() == {"op": "outcome unknown"}
     assert not engine.drain()
     assert not provider.writes
+
+
+@pytest.mark.parametrize("caps", [RIGHTS, dict(RIGHTS, update=False, delete=False)], ids=["editable", "read-only"])
+def test_an_event_returning_to_its_deleted_href_stays_held_without_an_authoritative_listing(rig, caps):
+    engine, provider, replica = rig
+    provider.seed(caps=caps)
+    engine.cycle()
+    body = provider.members.pop(HREF).body
+    engine.cycle()  # A lone omission is confirmed absent first.
+    engine.cycle()
+    event, = _events(replica)
+    assert event.meta["visibility"] == "deleted"
+    provider.seed(body=body, caps=caps)
+    assert engine.cycle().held
+    assert _events(replica)[0].meta["visibility"] == "deleted"
+    assert engine.journal.enumerate("divergent")

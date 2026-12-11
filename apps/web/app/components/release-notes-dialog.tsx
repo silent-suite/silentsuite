@@ -49,7 +49,8 @@ function ReleaseNotesContent({ epoch }: { epoch: number }) {
     const warn = () => {
       if (isCurrentAccountEpoch(epoch)) showWarningToast(t('syncFailed'))
     }
-    void usePreferencesSyncStore.getState().pushNow().then((saved) => {
+    // This warning replaces the generic save toasts, so a failure shows one message.
+    void usePreferencesSyncStore.getState().pushNow({ suppressErrorToast: true }).then((saved) => {
       if (!saved) warn()
     }, warn)
   }
@@ -89,7 +90,7 @@ function ReleaseNotesContent({ epoch }: { epoch: number }) {
                     aria-label={`${t('turnOn')} ${text}`}
                     className="shrink-0 text-[rgb(var(--primary-text))] underline"
                   >
-                    {t('turnOn')}
+                    {t('turnOn')} <span aria-hidden="true">→</span>
                   </Link>
                 </div>
               </li>

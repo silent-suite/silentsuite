@@ -184,6 +184,27 @@ describe('Report a problem page', () => {
     expect(body.contact_email).toBe('me@example.com')
   })
 
+  it('puts the code a report link named first in the diagnostics it sends', async () => {
+    window.history.replaceState(null, '', '/settings/report?code=calendar_crashed')
+    state.sync.error = 'Sync failed'
+    renderWithIntl(<ReportProblemPage />)
+    expect(JSON.parse(await previewText()).error_codes).toEqual(['calendar_crashed', 'sync_failed'])
+    fillForm()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('Thanks, your report was sent.')).toBeInTheDocument()
+    const [[, init]] = relayCalls()
+    expect(JSON.parse(init!.body as string).diagnostics.error_codes).toEqual(['calendar_crashed', 'sync_failed'])
+  })
+
+  it('ignores a code in the URL that is not a report link code', async () => {
+    for (const code of ['sync_failed', 'other', 'Private_Title', '__proto__', '']) {
+      window.history.replaceState(null, '', `/settings/report?code=${encodeURIComponent(code)}`)
+      const { unmount } = renderWithIntl(<ReportProblemPage />)
+      expect(JSON.parse(await previewText()).error_codes).toEqual([])
+      unmount()
+    }
+  })
+
   it('shows unknown values while the tab is loading and freezes the snapshot once loading has settled', async () => {
     const LOADING = 'Still loading your data. This preview updates when loading finishes.'
     const shown = () => JSON.parse(screen.getByTestId('report-diagnostics-preview').textContent!)

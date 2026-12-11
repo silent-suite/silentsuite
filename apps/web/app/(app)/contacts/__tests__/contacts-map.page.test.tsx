@@ -61,12 +61,12 @@ vi.mock('@/app/components/MobileCollectionSheet', () => ({ MobileCollectionSheet
 // MapLibre needs WebGL, which jsdom lacks; its part is checked in a browser. This stands in for the map view.
 const engine = vi.hoisted(() => ({
   noWebGL: false,
-  views: [] as Array<{ pins: Array<{ contactId: string; name: string; place: string }>; destroyed: boolean; onOpen: (id: string) => void }>,
+  views: [] as Array<{ pins: Array<{ contactId: string; name: string; place: string }>; destroyed: boolean; onOpen: (id: string) => void; onFail: () => void }>,
 }))
 vi.mock('@/app/components/contacts-map-engine', () => ({
-  createContactsMap: (_container: HTMLElement, options: { onOpen: (id: string) => void }) => {
+  createContactsMap: (_container: HTMLElement, options: { onOpen: (id: string) => void; onFail: () => void }) => {
     if (engine.noWebGL) throw new Error('Failed to initialize WebGL')
-    const view = { pins: [] as Array<{ contactId: string; name: string; place: string }>, destroyed: false, onOpen: options.onOpen }
+    const view = { pins: [] as Array<{ contactId: string; name: string; place: string }>, destroyed: false, onOpen: options.onOpen, onFail: options.onFail }
     engine.views.push(view)
     return {
       setPins: (pins: typeof view.pins) => { view.pins = pins },
@@ -105,8 +105,9 @@ function setMode(account: string, mode: ContactsMapMode) {
 }
 const mapButton = () => screen.getByRole('button', { name: 'Map' })
 const listButton = () => screen.getByRole('button', { name: 'List' })
-// The city data is a large lazily loaded chunk; parsing it can take over the default 1 s wait when other test files run alongside.
-const CITIES_LOAD = { timeout: 10_000 }
+// The city data is a large lazily loaded chunk; parsing it can take over the default 1 s wait when other test files
+// run alongside. Kept under the 5 s test timeout so a slow load fails here, with the waitFor message.
+const CITIES_LOAD = { timeout: 4_000 }
 const mapList = () => screen.getByRole('list', { name: /^Contacts on the map/ })
 const mapped = () => within(mapList()).getAllByRole('button').map((button) => button.textContent)
 /** What the map view was last given, as "name, place". */
@@ -235,6 +236,17 @@ describe('contacts map on the Contacts page', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent("This browser can't show the map.")
     fireEvent.click(listButton())
     expect(screen.getByText('Bob')).toBeInTheDocument()
+  })
+
+  it('says so and closes the map when it fails before it first draws', async () => {
+    setMode('account-a', 'countries')
+    renderWithIntl(<ContactsPage />)
+    await openMap()
+    const view = engine.views.at(-1)!
+    act(() => view.onFail())
+    expect(await screen.findByRole('alert')).toHaveTextContent("This browser can't show the map.")
+    expect(view.destroyed).toBe(true)
+    expect(screen.queryByTestId('contacts-map')).not.toBeInTheDocument()
   })
 
   it('applies a search to the map', async () => {
