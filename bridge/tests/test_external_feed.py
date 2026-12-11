@@ -107,6 +107,39 @@ def test_unmappable_components_are_skipped():
     assert uids(split_feed(feed(todo, no_uid, two_uids, bad_escape, event("ok")))) == ["ok"]
 
 
+def padded(block, size):
+    """Pad a component with X- lines to roughly size bytes."""
+    line = "X-PAD:" + "x" * 70 + "\r\n"
+    head, tail = block.rsplit("END:", 1)
+    return head + line * (size // len(line)) + "END:" + tail
+
+
+def zoned(uid):
+    return event(uid).replace("DTSTART:20261110T090000Z", "DTSTART;TZID=Europe/Zurich:20261110T100000")
+
+
+def test_an_oversized_event_is_skipped_and_the_rest_kept():
+    big = padded(event("big"), external_feed._EVENT_BYTES)
+    assert uids(split_feed(feed(big, event("small")))) == ["small"]
+
+
+def test_a_shared_timezone_cannot_blow_up_the_feed(monkeypatch):
+    # Each resource stays under the per-event cap, but the copies add up.
+    zone = padded(TZ, external_feed._EVENT_BYTES - 4096)
+    count = external_feed._TOTAL_BYTES // len(zone) + 8
+    built = []
+    envelope = external_feed._calendar_envelope
+    monkeypatch.setattr(external_feed, "_calendar_envelope", lambda raw: built.append(1) or envelope(raw))
+    with pytest.raises(ProviderError, match="incomplete"):
+        split_feed(feed(zone, *(zoned(f"e{i}") for i in range(count))))
+    assert len(built) <= external_feed._TOTAL_BYTES // len(zone)
+
+
+def test_many_events_sharing_a_timezone_fit():
+    resources = split_feed(feed(TZ, *(zoned(f"e{i}") for i in range(external_feed._MAX_EVENTS))))
+    assert len(resources) == external_feed._MAX_EVENTS
+
+
 def test_a_byte_order_mark_is_accepted():
     assert uids(split_feed(b"\xef\xbb\xbf" + feed(event("a")))) == ["a"]
 
