@@ -23,8 +23,10 @@ const expiry = (work: Intent) => work.expiresAt === undefined ? Infinity : Date.
 export const nextWork = (state: GrantState, now: number) => state.work.find((work) => expiry(work) > now)
 export const hasLiveWork = (state: GrantState, now: number) => state.grant.mode === 'full' && !!nextWork(state, now)
 
-// Grants already reported unavailable for a missing approval, per owner control, by grant ID and generation.
-const refusals = new WeakMap<OwnerControl, Map<string, number>>()
+// Generations already reported unavailable for a missing approval, per owner control and grant ID.
+const refusals = new WeakMap<OwnerControl, Map<string, Set<number>>>()
+// Enough to cover stale states that move between recent generations, without growing for ever.
+const MAX_REPORTED_GENERATIONS = 32
 // When each owner control last found a grant its approval did not cover, by grant ID.
 const refusedAt = new WeakMap<OwnerControl, Map<string, number>>()
 
@@ -45,11 +47,14 @@ export function refusedGrants(control: OwnerControl): Record<string, number> {
 
 /** Tell the server at most once per generation, so an unapproved share does not loop. */
 async function refuse({ control, assertCurrent }: CopyContext, grant: Grant) {
-  const reported = refusals.get(control) ?? new Map<string, number>()
-  refusals.set(control, reported)
-  if (reported.get(grant.id) === grant.generation) return
+  const byGrant = refusals.get(control) ?? new Map<string, Set<number>>()
+  refusals.set(control, byGrant)
+  const reported = byGrant.get(grant.id) ?? new Set<number>()
+  byGrant.set(grant.id, reported)
+  if (reported.has(grant.generation)) return
   // Recorded before sending: a failed or lost report is not repeated for the same generation.
-  reported.set(grant.id, grant.generation)
+  reported.add(grant.generation)
+  if (reported.size > MAX_REPORTED_GENERATIONS) reported.delete(reported.values().next().value!)
   await control.unavailable(grant, 'source_unavailable')
   assertCurrent()
 }

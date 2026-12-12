@@ -840,6 +840,9 @@ describe('owner approvals', () => {
     expect(endpoints(send)).toEqual(['unavailable'])
     await expect(refreshSnapshot(context, { ...state, grant: { ...state.grant, generation: 2 } })).rejects.toThrow()
     expect(endpoints(send)).toEqual(['unavailable', 'unavailable'])
+    // A stale state that returns to an earlier generation is not reported again.
+    await refreshSnapshot(context, state)
+    expect(endpoints(send)).toEqual(['unavailable', 'unavailable'])
   })
 
   it('deletes the approval of a revoked share', async () => {
