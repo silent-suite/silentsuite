@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import * as Etebase from 'etebase';
 import ICAL from 'ical.js';
 import { getBasicAuthHeaders } from 'tsdav';
-import { COLLECTION_TYPE_CALENDAR, serializeCalendarEvent } from '@silentsuite/core';
+import { COLLECTION_TYPE_CALENDAR, serializeCalendarEvent, setCollectionKeyPinStore } from '@silentsuite/core';
 import buildCalendarService from 'fixture:adapter';
 import { symmetricEncrypt } from 'fixture:crypto';
+import { approvingControl } from 'fixture:approving-control';
 import { createOwnerControl } from 'fixture:control';
 import { parseBookingInterval, projectBusy } from 'fixture:projection';
 import { reconcileCopies, refreshSnapshot } from 'fixture:publisher';
@@ -116,6 +117,15 @@ export async function run(origin, key) {
   const at = (...pairs) => pairs.map(([start, end]) => [Date.parse(time(start)), Date.parse(time(end))]);
   const sameSpans = (intervals, expected) => JSON.stringify(spans(intervals)) === JSON.stringify(expected);
   await Etebase.ready;
+  // Listing the owner's share approvals checks collection key pins, as the web app does; keep them in memory.
+  const pins = new Map();
+  setCollectionKeyPinStore({
+    async update(account, admit) {
+      const known = pins.get(account) ?? new Map();
+      for (const [uid, pin] of admit(known)) known.set(uid, pin);
+      pins.set(account, known);
+    },
+  });
 
   const { owner, selected, other, reader } = await caseRun('native signup and two independent SDK sessions', async () => {
     const owner = await Etebase.Account.signup({ username: accountName, email: accountName }, password, origin);
@@ -133,8 +143,12 @@ export async function run(origin, key) {
   const assertCurrent = () => {};
   let control;
   let context;
+  let unapproved;
   const attach = (account) => {
-    control = createOwnerControl({ account, signal: AbortSignal.timeout(90_000), assertCurrent });
+    // Like the web app, shares are created and revoked through the control that writes the owner's approvals.
+    const scope = { account, signal: AbortSignal.timeout(90_000), assertCurrent };
+    control = approvingControl(scope);
+    unapproved = createOwnerControl(scope);
     context = {
       account, control, assertCurrent,
       assertSourcesIdle: async () => {},
@@ -214,6 +228,19 @@ export async function run(origin, key) {
       }
     } finally {
       await control.revoke(full.grant.id);
+    }
+  });
+
+  await caseRun('a share without the owner approval is not published', async () => {
+    const share = await unapproved.create({
+      sourceUid: selected.uid, mode: 'full', label: 'Synthetic unapproved recipient', zone: 'UTC',
+    });
+    try {
+      await refreshSnapshot(context, await control.state(share.grant.id));
+      const state = await control.state(share.grant.id);
+      check(state.grant.phase !== 'fresh' && state.full.length === 0, 'A share without an approval was published');
+    } finally {
+      await unapproved.revoke(share.grant.id);
     }
   });
 
