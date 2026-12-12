@@ -1,6 +1,7 @@
 """Publish existing full-detail shares through the signed-in Etebase session."""
 
 import base64
+import itertools
 import json
 import logging
 import re
@@ -12,7 +13,7 @@ import msgpack
 from etebase import CollectionAccessLevel, FetchOptions
 
 from . import birthdays, config, scheduler_busy, sharing_approvals
-from .local_cache import db, models
+from .local_cache import collection_keys_are_distinct, db, models
 from .outbound_projection import (
     EXTENSIONS,
     ProjectionError,
@@ -187,6 +188,21 @@ def _base64(data):
     return None if data is None else base64.b64encode(data).decode("ascii")
 
 
+def _read_meta(item):
+    """Item metadata for reading. Missing metadata or another shape has no fields, as in the web app."""
+    meta = item.meta
+    return meta if isinstance(meta, dict) else {}
+
+
+def _reject(owner, grant, work, reason):
+    expires = _seconds(work.get("expiresAt"))
+    if isinstance(work.get("id"), str) and _ID.fullmatch(work["id"]) and expires is not None and expires > time.time():
+        owner(
+            "POST", f"/grants/{grant['id']}/work/{work['id']}/reject",
+            {"generation": grant["generation"], "sourceUid": work["sourceUid"], "reason": reason},
+        )
+
+
 class Publisher:
     """A poller keeps only retry timing between polls. The server owns every CAS guard."""
 
@@ -207,7 +223,7 @@ class Publisher:
     def _count(self, active):
         self.status = (sum(self.approved.get(grant_id) is True for grant_id in active), self.status[1])
 
-    def _approved(self, grant, approvals, owner):
+    def _approved(self, grant, approvals, owner, work=None):
         """Check the owner's approval before reading any source of the grant."""
         grant_id = grant["id"]
         allowed = sharing_approvals.allows(approvals(), grant)
@@ -218,16 +234,24 @@ class Publisher:
         # Re-check later in case the owner confirms the share; report it once per generation.
         now = time.monotonic()
         self.refresh_after[grant_id] = self.work_after[grant_id] = now + REFRESH_RETRY
-        generations = self.refused.get(grant_id, set())
-        if grant["generation"] not in generations:
-            # The report itself may advance the generation once; remember both.
-            generations = self.refused[grant_id] = {grant["generation"]}
-            reply = owner(
-                "POST", f"/grants/{grant_id}/unavailable", {**_guard(grant), "reason": "source_unavailable"},
-            )
-            replied = reply.get("grant") if isinstance(reply, dict) else None
-            if isinstance(replied, dict) and type(replied.get("generation")) is int:
-                generations.add(replied["generation"])
+        try:
+            if work is not None:
+                # Pending work blocks the report, so refuse it first without reading any source.
+                _reject(owner, grant, work, "unavailable")
+            if grant["generation"] not in self.refused.get(grant_id, set()):
+                reply = owner(
+                    "POST", f"/grants/{grant_id}/unavailable", {**_guard(grant), "reason": "source_unavailable"},
+                )
+                # Only a report the server accepted counts; a failed one is retried after REFRESH_RETRY.
+                # The report itself may advance the generation once; remember both.
+                generations = self.refused[grant_id] = {grant["generation"]}
+                replied = reply.get("grant") if isinstance(reply, dict) else None
+                if isinstance(replied, dict) and type(replied.get("generation")) is int:
+                    generations.add(replied["generation"])
+        except _PausedError:
+            raise
+        except Exception:  # noqa: BLE001 - a lost or refused report is retried later
+            pass
         return False
 
     def poll(self, session, assert_running, on_commit, *, request=scheduler_busy._request):
@@ -323,7 +347,7 @@ class Publisher:
                 if work:
                     if now >= self.work_after.get(grant_id, 0) and grant.get("accessLevel") == "read_write":
                         self.work_after[grant_id] = now + CONFLICT_DELAY
-                        if not self._approved(grant, approvals, owner):
+                        if not self._approved(grant, approvals, owner, work):
                             continue
                         if _process_work(session, check, owner, state, work):
                             self._updated()
@@ -368,6 +392,16 @@ def _require_idle(session, uids):
             raise _PendingEditsError()
 
 
+def _cached_envelopes(session):
+    """(uid, envelope) of every collection the local sync cached for this account."""
+    with db.atomic_connection():
+        return [
+            (row.uid, row.eb_col)
+            for row in models.CollectionEntity.select(models.CollectionEntity.uid, models.CollectionEntity.eb_col)
+            .where(models.CollectionEntity.local_user == session.user)
+        ]
+
+
 def _open_source(session, check, source):
     manager = session.etebase.get_collection_manager()
     check()
@@ -381,6 +415,10 @@ def _open_source(session, check, source):
         or collection.access_level != CollectionAccessLevel.Admin
         or not collection.verify()
         or collection.collection_type != COLLECTION_TYPES[source["kind"]]
+        # The same check local sync applies before it uses a collection key.
+        or not collection_keys_are_distinct(
+            [*_cached_envelopes(session), (collection.uid, manager.cache_save(collection))]
+        )
     ):
         raise ProjectionError("source_unavailable")
     items = manager.get_item_manager(collection)
@@ -441,18 +479,33 @@ def _content(items, item, check):
     return item.content
 
 
-def _snapshot(session, check, state, sources, by_uid, by_href):
+def _snapshot(session, check, state, sources, by_uid, by_href, change=None):
+    """The encoded publication of every source.
+
+    ``change`` is a recipient write that is not committed yet: ``(replaced_uid, row)``. Its
+    published row takes the place of the native item it replaces, or is added for a create.
+    """
     full, skipped = [], []
     total = 0
     for uid, source in sources.items():
         kind = source["kind"]
         collection, items = _open_source(session, check, source)
         resource_uids = set()
-        for item in _list_source(collection, items, check):
+        rows = _list_source(collection, items, check)
+        if change is not None and change[1]["sourceUid"] == uid:
+            rows = itertools.chain((item for item in rows if item.uid != change[0]), [None])
+        for item in rows:
             if len(full) + len(skipped) >= MAX_OBJECTS:
                 raise ProjectionError("share_too_large")
+            if item is None:
+                row = change[1]
+                total += len(row["content"].encode("utf-8"))
+                if total > MAX_BYTES:
+                    raise ProjectionError("share_too_large")
+                full.append(row)
+                continue
             binding = {"sourceUid": uid, "nativeUid": item.uid, "nativeEtag": item.etag}
-            meta = item.meta if kind == "notes" else {}
+            meta = _read_meta(item) if kind == "notes" else {}
             if kind == "notes" and note_is_skipped(meta):
                 skipped.append(binding)
                 continue
@@ -531,14 +584,17 @@ def _prepare_work(session, check, source, work, bound):
         check()
         if item.uid != uid or uid == collection.uid or item.etag != base or item.deleted or not item.verify():
             raise _IntentError("conflict")
-        meta = dict(item.meta)
-        if kind == "notes" and note_is_skipped(meta):
+        if kind == "notes" and note_is_skipped(_read_meta(item)):
             raise _IntentError("unsupported")
         if operation == "delete":
             if work["content"] is not None:
                 raise _IntentError("conflict")
             item.delete()
-            return _encrypted_wire(manager, item, base, True)
+            return _encrypted_wire(manager, item, base, True), None
+        # Only a plain map can take the new fields without losing what another client stored.
+        if item.meta is not None and not isinstance(item.meta, dict):
+            raise _IntentError("unsupported")
+        meta = dict(item.meta or {})
 
     content = work["content"]
     if not isinstance(content, str):
@@ -568,10 +624,9 @@ def _prepare_work(session, check, source, work, bound):
             if other_uid == incoming_uid:
                 raise _IntentError("conflict")
     meta["mtime"] = time.time_ns() // 1_000_000
-    if kind == "notes":
-        # The export adds frontmatter, so a body that fits the cap alone can still be too
-        # large to publish. Refuse it here rather than make the whole share unavailable.
-        project(kind, data, meta)
+    # The export adds frontmatter, so a note body that fits the cap alone can still be too
+    # large to publish. Refuse it here rather than make the whole share unavailable.
+    published, _ = project(kind, data, meta if kind == "notes" else {})
     if creating:
         item = manager.create(meta, data)
         if item.uid == collection.uid:
@@ -579,7 +634,11 @@ def _prepare_work(session, check, source, work, bound):
     else:
         item.content = data
         item.meta = meta
-    return _encrypted_wire(manager, item, base, False)
+    wire = _encrypted_wire(manager, item, base, False)
+    return wire, {
+        "sourceUid": source["uid"], "nativeUid": item.uid, "nativeEtag": item.etag,
+        "href": work["href"], "content": published,
+    }
 
 
 def _process_work(session, check, owner, state, work):
@@ -590,7 +649,7 @@ def _process_work(session, check, owner, state, work):
         return False
 
     # A malformed state is not this change's fault; the next poll reads it again.
-    _, by_href = _bindings(state, sources)
+    by_uid, by_href = _bindings(state, sources)
     expires = _seconds(work["expiresAt"])
     path = f"/grants/{grant['id']}/work/{work['id']}"
     # Rejections use the same reasons as the web publisher, so a change never waits for its expiry.
@@ -603,11 +662,17 @@ def _process_work(session, check, owner, state, work):
         ):
             raise _IntentError("conflict")
         _require_idle(session, [source_uid])
-        item = _prepare_work(session, check, source, work, by_href.get((source_uid, work["href"])))
+        item, row = _prepare_work(session, check, source, work, by_href.get((source_uid, work["href"])))
         try:
             payload = _encode({**_guard(grant), "sourceUid": source_uid, "item": item})
         except ProjectionError:
             raise _IntentError("unavailable") from None
+        if row is not None:
+            # The next publication carries every item of the share, and JSON escaping makes it
+            # larger than the items themselves. Measure it as the refresh will, with this
+            # change applied, so a saved change cannot make the whole share unavailable.
+            by_href[source_uid, row["href"]] = row
+            _snapshot(session, check, state, sources, by_uid, by_href, (work["nativeUid"], row))
         _require_idle(session, [source_uid])
     except _PendingEditsError:
         reason = "unavailable"
@@ -626,8 +691,7 @@ def _process_work(session, check, owner, state, work):
             return owner("POST", path + "/commit", payload).get("committed") is True
         return False
 
-    if expires is not None and expires > time.time():
-        owner("POST", path + "/reject", {"generation": grant["generation"], "sourceUid": source_uid, "reason": reason})
+    _reject(owner, grant, work, reason)
     return False
 
 

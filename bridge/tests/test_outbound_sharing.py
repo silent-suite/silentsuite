@@ -35,6 +35,7 @@ def _native_item(uid, raw, meta=None):
 def owner(monkeypatch):
     monkeypatch.setattr(scheduler_busy, "session_endpoint", lambda _: ("https://sync.example.invalid/", TOKEN))
     monkeypatch.setattr(outbound_sharing, "_require_idle", lambda *_: None)
+    monkeypatch.setattr(outbound_sharing, "_cached_envelopes", lambda _: [])
     sources, managers = [], {}
     for kind, resource in (
         ("events", FLOATING.encode()),
@@ -68,6 +69,7 @@ def owner(monkeypatch):
     collection_manager = SimpleNamespace(
         fetch=Mock(side_effect=lambda uid: managers[uid][0]),
         get_item_manager=lambda collection: managers[collection.uid][1],
+        cache_save=Mock(return_value=b""),
     )
     approvals = {"sample-grant": [sharing_approvals.Approval(
         "full", "read_write", frozenset((source["uid"], source["kind"]) for source in sources),
@@ -394,7 +396,40 @@ def test_unapproved_work_is_never_committed(owner):
     manager.create.assert_not_called()
     owner.collections.fetch.assert_not_called()
     on_commit.assert_not_called()
-    assert [path for path, _ in _posts(owner.calls)] == ["/grants/sample-grant/unavailable"]
+    # The pending change is refused first, since the server does not take the report while it waits.
+    assert _posts(owner.calls) == [
+        ("/grants/sample-grant/work/live-intent/reject",
+         {"generation": 4, "sourceUid": "notes-source", "reason": "unavailable"}),
+        ("/grants/sample-grant/unavailable",
+         {"generation": 4, "sourceToken": "composite-token", "reason": "source_unavailable"}),
+    ]
+
+
+def test_failed_unapproved_report_is_retried_in_the_same_generation(owner, monkeypatch):
+    owner.approvals["sample-grant"] = []
+    clock = [100]
+    monkeypatch.setattr(outbound_sharing.time, "monotonic", lambda: clock[0])
+    failing = True
+
+    def request(*args):
+        if args[2].endswith("/unavailable?kinds=1") and failing:
+            owner.calls.append(("POST", "/grants/sample-grant/unavailable", None))
+            raise scheduler_busy._Refused(409, None)
+        return owner.request(*args)
+
+    publisher = outbound_sharing.Publisher()
+    for now in (100, 102):
+        clock[0] = now
+        publisher.poll(owner.session, lambda: None, Mock(), request=request)
+    assert [body for _, body in _posts(owner.calls)] == [None]
+    failing = False
+    for now in (116, 140):
+        clock[0] = now
+        publisher.poll(owner.session, lambda: None, Mock(), request=request)
+    assert [body for _, body in _posts(owner.calls)] == [None, {
+        "generation": 4, "sourceToken": "composite-token", "reason": "source_unavailable",
+    }]
+    owner.collections.fetch.assert_not_called()
 
 
 def test_unreadable_approvals_publish_nothing_and_report_nothing(owner):
@@ -625,3 +660,143 @@ def test_status_follows_every_approval_load_across_grants(owner, monkeypatch):
     # The owner confirms it again; the next renewal of the other share picks that up.
     owner.approvals["fresh-grant"] = owner.approvals["sample-grant"]
     assert poll(160) == 2
+
+
+def _envelope(key):
+    # The shape of a cached collection envelope whose third field is the wrapped collection key.
+    return msgpack.packb([1, msgpack.packb(["collection", 1, key], use_bin_type=True)], use_bin_type=True)
+
+
+@pytest.mark.parametrize("cached_uid,published", [("events-source", True), ("other-collection", False)])
+def test_source_key_stored_for_another_collection_is_not_used(owner, monkeypatch, cached_uid, published):
+    owner.collections.cache_save.side_effect = lambda collection: _envelope(collection.uid.encode())
+    monkeypatch.setattr(outbound_sharing, "_cached_envelopes", lambda _: [(cached_uid, _envelope(b"events-source"))])
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    if published:
+        assert [path for path, _ in _posts(owner.calls)] == ["/grants/sample-grant/publish"]
+    else:
+        assert _posts(owner.calls) == [("/grants/sample-grant/unavailable", {
+            "generation": 4, "sourceToken": "composite-token", "reason": "source_unavailable",
+        })]
+        owner.managers["events-source"][1].list.assert_not_called()
+
+
+@pytest.mark.parametrize("meta", [None, ["listed"], "text"])
+def test_note_without_map_metadata_is_published_untitled(owner, meta):
+    owner.managers["notes-source"][1].list.return_value.data[1].meta = meta
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    method, path, payload = owner.calls[-1]
+    assert path == "/grants/sample-grant/publish"
+    assert payload["full"][-1]["content"] == "---\n---\nBody\r\n"
+
+
+class _FetchedNote:
+    """The bound note as the SDK fetches it: setting its content makes a new revision."""
+
+    def __init__(self, meta):
+        self.uid, self.etag, self._content, self.meta = "notes-item", "notes-item-revision", b"Body\r\n", meta
+        self.deleted = self.missing_content = False
+
+    def verify(self):
+        return True
+
+    @property
+    def content(self):
+        return self._content
+
+    @content.setter
+    def content(self, value):
+        self._content, self.etag = value, "replacement-revision"
+
+
+def _replaceable_note(owner, meta):
+    manager = owner.managers["notes-source"][1]
+    owner.state["full"][0]["nativeEtag"] = "notes-item-revision"
+    fetched = _FetchedNote(meta)
+    manager.fetch.return_value = fetched
+    manager.cache_save.side_effect = lambda item, **_: _pack_item(item, "notes-item-revision")
+    return fetched
+
+
+def _replacement(content):
+    return _work(
+        "notes", kind="replace", href="initial-title-123abc.md", nativeUid="notes-item",
+        nativeEtag="notes-item-revision", content=content,
+    )
+
+
+@pytest.mark.parametrize("meta", [[["name", "Listed"]], "text", 3])
+def test_replacement_refuses_metadata_that_is_not_a_map(owner, meta):
+    fetched = _replaceable_note(owner, meta)
+    owner.state["work"] = [_replacement("Changed")]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert _rejection(owner) == "unsupported"
+    assert fetched.meta == meta and fetched.content == b"Body\r\n"
+
+
+def test_replacement_of_a_note_without_metadata_adds_only_its_time(owner):
+    fetched = _replaceable_note(owner, None)
+    owner.state["work"] = [_replacement("Changed")]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert owner.calls[-1][1] == "/grants/sample-grant/work/live-intent/commit"
+    assert set(fetched.meta) == {"mtime"} and fetched.content == b"Changed"
+
+
+def _published_size(owner, operation, body):
+    """The byte size of the refresh that follows the committed change, measured on its own."""
+    manager = owner.managers["notes-source"][1]
+    page = manager.list.return_value
+    members = list(page.data)
+    full = list(owner.state["full"])
+    if operation == "create":
+        members.append(_native_item("new-item", body.encode(), {"name": "incoming", "mtime": 0}))
+        owner.state["full"].append({
+            "sourceUid": "notes-source", "sourceKind": "notes", "nativeUid": "new-item",
+            "nativeEtag": "new-item-revision", "href": "incoming.md",
+        })
+    else:
+        members[1] = _native_item("notes-item", body.encode(), {"name": "Renamed", "mtime": 0})
+        members[1].etag = "replacement-revision"
+    manager.list.return_value = SimpleNamespace(done=True, stoken=page.stoken, data=members)
+    sizes = []
+
+    def request(endpoint, method, path, payload):
+        if path.endswith("/publish?kinds=1"):
+            sizes.append(len(payload))
+            raw = sum(len(row["content"].encode()) for row in json.loads(payload)["full"])
+            # Escaped newlines make the publication larger than the items it carries.
+            assert raw < len(payload) - len(body) // 4
+        return owner.request(endpoint, method, path, payload)
+
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=request)
+    manager.list.return_value = page
+    owner.state["full"][:] = full
+    owner.calls.clear()
+    return sizes[0]
+
+
+@pytest.mark.parametrize("operation", ["create", "replace"])
+@pytest.mark.parametrize("over", [False, True], ids=["fits", "one-byte-over"])
+def test_change_that_would_push_the_share_over_its_cap_is_refused(owner, monkeypatch, operation, over):
+    body = "abc\n" * 2048
+    size = _published_size(owner, operation, body)
+    monkeypatch.setattr(outbound_sharing, "MAX_BYTES", size - over)
+    if operation == "create":
+        manager = owner.managers["notes-source"][1]
+        created = _native_item("new-item", b"")
+        manager.create.return_value = created
+        manager.cache_save.return_value = _pack_item(created, None)
+        owner.state["work"] = [_work("notes", content=body)]
+    else:
+        # Replacing the note's body leaves only the new one in the publication.
+        _replaceable_note(owner, {"name": "Renamed", "mtime": 0})
+        owner.state["work"] = [_replacement(body)]
+    on_commit = Mock()
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, on_commit, request=owner.request)
+    if over:
+        assert _rejection(owner) == "unsupported"
+        assert not any(path.endswith("/commit") for _, path, _ in owner.calls)
+        on_commit.assert_not_called()
+    else:
+        assert owner.calls[-1][1] == "/grants/sample-grant/work/live-intent/commit"
+        on_commit.assert_called_once_with()
