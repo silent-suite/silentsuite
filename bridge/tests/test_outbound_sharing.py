@@ -852,3 +852,11 @@ def test_create_that_would_overrun_the_source_scan_is_refused(owner, monkeypatch
     else:
         assert _rejection(owner) == "unsupported"
         assert not any(path.endswith("/commit") for _, path, _ in owner.calls)
+
+
+@pytest.mark.parametrize("content", ["---\n# Heading\n---\nBody", "---\nproject: Orion\n---\nBody"])
+def test_recipient_note_with_a_header_the_export_does_not_write_is_rejected(owner, content):
+    owner.state["work"] = [_work("notes", content=content)]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert _rejection(owner) == "unsupported"
+    owner.managers["notes-source"][1].create.assert_not_called()

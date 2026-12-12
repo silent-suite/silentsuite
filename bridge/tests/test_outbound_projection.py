@@ -79,3 +79,29 @@ def test_note_requires_a_supported_title_scalar_when_frontmatter_is_present():
 def test_escaped_surrogate_pairs_become_one_character():
     content = '---\ntitle: "\\ud83d\\ude00 \\uD83D\\uDE00 lone \\ud83d"\n---\nBody\n'
     assert read_note(content) == ("😀 😀 lone \ufffd", "Body\n")
+
+
+@pytest.mark.parametrize("content", [
+    "---\n# Heading\n---\nBody",
+    "---\nproject: Orion\n---\nBody",
+    "---\ntitle: Kept\ntags: [a, b]\n---\nBody",
+    "---\ntitle: One\ntitle: Two\n---\nBody",
+    "---\nmodified: 2026-12-01T10:00:00.000Z\nmodified: 2026-12-02T10:00:00.000Z\n---\nBody",
+    "---\ntitle: Kept\n  more\n---\nBody",
+], ids=["heading", "custom-field", "field-beside-title", "repeated-title", "repeated-modified", "continuation"])
+def test_note_header_the_export_does_not_write_is_refused(content):
+    # Saving only the body would silently drop the header text.
+    with pytest.raises(ProjectionError):
+        read_note(content)
+
+
+@pytest.mark.parametrize("content,title,body", [
+    (project("notes", b"# Body\n", {"name": 'Caf\u00e9: "quoted"', "mtime": 0})[0], 'Caf\u00e9: "quoted"', "# Body\n"),
+    ("---\nmodified: 2026-12-01T10:00:00.000Z\n---\nBody", None, "Body"),
+    ("---\n---\nBody", None, "Body"),
+    ("---\r\n\r\ntitle: Kept\r\n\r\n---\r\nBody", "Kept", "Body"),
+    ("# Heading\n\n---\nproject: Orion\n", None, "# Heading\n\n---\nproject: Orion\n"),
+    ("---\nproject: Orion\n", None, "---\nproject: Orion\n"),
+], ids=["exported", "modified-only", "empty", "blank-lines-crlf", "plain-markdown", "unclosed"])
+def test_note_header_the_export_writes_is_read_and_the_body_kept(content, title, body):
+    assert read_note(content) == (title, body)

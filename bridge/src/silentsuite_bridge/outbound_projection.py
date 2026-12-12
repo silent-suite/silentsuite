@@ -269,7 +269,13 @@ def _read_yaml_title(value):
 
 
 def read_note(content):
-    """Read the supported frontmatter fields and leave the Markdown body intact."""
+    """Read a recipient note: an opening header as the export writes it, then the Markdown body.
+
+    The header is accepted only when each non-blank line in it is a ``title`` or ``modified``
+    field, at most once each; ``modified`` is replaced by the save time. Any other header line
+    (another field, a ``#`` line, anything unparseable) is refused, so the write is rejected
+    rather than saved without that text.
+    """
     if "\0" in content:
         raise ProjectionError()
     if not re.match(r"^---\r?\n", content):
@@ -279,14 +285,15 @@ def read_note(content):
     if not end:
         return None, content
     title = None
+    modified = False
     for line in re.split(r"\r?\n", content[first:first + end.start()]):
-        if not line.strip() or line.lstrip().startswith("#"):
+        if not line.strip(_JS_WHITESPACE):
             continue
         field = re.fullmatch(r"([A-Za-z0-9_-]+)[ \t]*:[ \t]*(.*)", line)
-        if not field:
+        if field and field[1] == "modified" and not modified:
+            modified = True
+            continue
+        if not field or field[1] != "title" or title is not None:
             raise ProjectionError()
-        if field[1] == "title":
-            if title is not None:
-                raise ProjectionError()
-            title = _read_yaml_title(field[2])
+        title = _read_yaml_title(field[2])
     return title, content[first + end.end():]
