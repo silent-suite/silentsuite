@@ -800,6 +800,8 @@ it('rejects a recipient write that would take the whole publication over the sha
   const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
   const sourceUid = notes.collection.uid
   const state = kindsState([['notes', heavy], ['notes', notes]])
+  // A commit moves generation 9 to 10, so the next publication carries one more digit.
+  state.grant.generation = 9
   // JSON escapes each newline as two bytes, so these 800 KiB of stored notes publish as 1.6 MiB.
   const newlines = '\n'.repeat(400 * 1024)
   const large = await Promise.all(['One', 'Two'].map(async (name) => saved(await heavy.items.create({ name, mtime: 1 }, newlines))))
@@ -807,9 +809,10 @@ it('rejects a recipient write that would take the whole publication over the sha
   const href = 'recipient-4f2ac9.md'
   const create = (body: string) => ({ ...offered('create', body), href, sourceUid, sourceKind: 'notes' as const })
   // What publication sends once the item is bound, measured as the publisher measures share_too_large.
-  const published = (item: NativeItem, body: string) => {
+  const published = (item: NativeItem, body: string, generation = 10) => {
     const full = [...state.full.filter(({ nativeUid }) => nativeUid !== item.uid), { sourceUid, sourceKind: 'notes' as const, href, nativeUid: item.uid, nativeEtag: item.etag }]
-    return byteLength(JSON.stringify(publishBody(state.grant, makeSnapshot({ ...state, full }, [heavyRows, [row(item, body)]], projection, now()))))
+    const grant = { ...state.grant, generation }
+    return byteLength(JSON.stringify(publishBody(grant, makeSnapshot({ ...state, grant, full }, [heavyRows, [row(item, body)]], projection, now()))))
   }
   const room = MAX_SNAPSHOT_BYTES - published(await prepareIntent(state, create(''), [], notes.items, release), '')
   expect(room).toBeGreaterThan(1024)
@@ -819,6 +822,8 @@ it('rejects a recipient write that would take the whole publication over the sha
   const fits = saved(await prepareIntent(state, create(under), [], notes.items, release, [heavyRows, []]))
   expect(published(fits, under)).toBe(MAX_SNAPSHOT_BYTES)
   await expect(prepareIntent(state, create(`${under}a`), [], notes.items, release, [heavyRows, []])).rejects.toMatchObject({ reason: 'unsupported' })
+  // That body would still fit at the current generation; only the next one is too long.
+  expect(published(fits, `${under}a`, 9)).toBe(MAX_SNAPSHOT_BYTES)
   // The same stored size is refused when a newline costs a second byte in the published JSON.
   await expect(prepareIntent(state, create(`${under.slice(1)}\n`), [], notes.items, release, [heavyRows, []])).rejects.toMatchObject({ reason: 'unsupported' })
 
@@ -837,7 +842,7 @@ it('rejects a recipient write that would take the whole publication over the sha
   state.work = [replace(`${under}a`)]
   await expect(processWork(context, await context.control.state(state.grant.id))).resolves.toBe(true)
   expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'reject'])
-  expect(JSON.parse(send.mock.calls[1]![1]!.body as string)).toEqual({ generation: 1, sourceUid, reason: 'unsupported' })
+  expect(JSON.parse(send.mock.calls[1]![1]!.body as string)).toEqual({ generation: 9, sourceUid, reason: 'unsupported' })
   expect(JSON.stringify(serializeNativeItem(fits))).toBe(original)
 
   send.mockClear()

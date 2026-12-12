@@ -133,8 +133,10 @@ function checkShareSize(state: GrantState, intent: Intent, shareRows: readonly S
     sourceUid: intent.sourceUid, sourceKind: intent.sourceKind, href: intent.href, nativeUid: written.uid, nativeEtag: written.etag,
   }]
   const snapshot = fullSnapshot({ ...state, full }, rows)
+  // A commit moves the share to the next generation, which the next publication then carries.
+  const next = { ...grant, generation: grant.generation + 1 }
   requireIntent(snapshot.full.length + (snapshot.skipped?.length ?? 0) <= MAX_ITEMS
-    && byteLength(JSON.stringify(publishBody(grant, snapshot))) <= MAX_SNAPSHOT_BYTES, 'unsupported')
+    && byteLength(JSON.stringify(publishBody(next, snapshot))) <= MAX_SNAPSHOT_BYTES, 'unsupported')
 }
 
 /**
