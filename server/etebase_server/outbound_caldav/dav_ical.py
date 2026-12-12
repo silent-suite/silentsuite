@@ -11,8 +11,9 @@ MAX_LINES = 4096
 MAX_COMPONENTS = 256
 RECURRENCE_PROPERTIES = {"RRULE", "RDATE", "EXDATE", "EXRULE", "RECURRENCE-ID"}
 ALLOWED_CHILDREN = {
-    "VCALENDAR": {"VEVENT", "VTIMEZONE"},
+    "VCALENDAR": {"VEVENT", "VTODO", "VTIMEZONE"},
     "VEVENT": {"VALARM"},
+    "VTODO": {"VALARM"},
     "VTIMEZONE": {"STANDARD", "DAYLIGHT"},
 }
 SINGLE_EVENT_PROPERTIES = {
@@ -193,7 +194,7 @@ def _text_value(prop: Property) -> str:
     return _TEXT_ESCAPE.sub(unescape, prop.value)
 
 
-def _parse(ics: str, *, native_source: bool = False) -> EventCalendar:
+def _parse(ics: str, *, native_source: bool = False, component_type: str = "VEVENT") -> EventCalendar:
     root = _tree(ics)
     if root.one("VERSION") != Property("2.0", {}) or not root.one("PRODID").value:
         raise ValueError
@@ -211,6 +212,8 @@ def _parse(ics: str, *, native_source: bool = False) -> EventCalendar:
                 raise ValueError
             zones[tzid] = component
             continue
+        if component.name != component_type:
+            raise ValueError
         props = component.properties
         if any(len(props.get(name, [])) > 1 for name in SINGLE_EVENT_PROPERTIES):
             raise ValueError
@@ -235,8 +238,12 @@ def _parse(ics: str, *, native_source: bool = False) -> EventCalendar:
         recurrence_ids.add(instance_key)
         if "DTSTART" in props:
             _date_value(component.one("DTSTART"))
-        elif not recurrence_id or component.one("STATUS").value.upper() != "CANCELLED":
+        elif component_type == "VEVENT" and (not recurrence_id or component.one("STATUS").value.upper() != "CANCELLED"):
             raise ValueError
+        if component_type == "VTODO" and "DUE" in props:
+            _date_value(component.one("DUE"))
+            if "DURATION" in props:
+                raise ValueError
         if "DTEND" in props:
             _date_value(component.one("DTEND"))
             if "DURATION" in props:
@@ -251,9 +258,11 @@ def _parse(ics: str, *, native_source: bool = False) -> EventCalendar:
     return EventCalendar(uid, events, zones)
 
 
-def validate_calendar(ics: str, *, booking: bool = False, native_source: bool = False) -> str | None:
+def validate_calendar(
+    ics: str, *, booking: bool = False, native_source: bool = False, component_type: str = "VEVENT"
+) -> str | None:
     try:
-        parsed = _parse(ics, native_source=native_source and not booking)
+        parsed = _parse(ics, native_source=native_source and not booking, component_type=component_type)
         if booking and (parsed.uid.lower().startswith("busy-") or not _is_concrete_booking(parsed)):
             return None
         return parsed.uid
@@ -270,9 +279,9 @@ def _derived_stamp(event: Component) -> str:
     return "19700101T000000Z"
 
 
-def serve_full_calendar(ics: str) -> str:
+def serve_full_calendar(ics: str, *, component_type: str = "VEVENT") -> str:
     """Complete DTSTAMP on the DAV copy of a validated native calendar."""
-    events = _parse(ics, native_source=True).events
+    events = _parse(ics, native_source=True, component_type=component_type).events
     if all("DTSTAMP" in event.properties for event in events):
         return ics
     remaining = iter(events)
@@ -280,7 +289,7 @@ def serve_full_calendar(ics: str) -> str:
     for group in _line_groups(ics):
         output.extend(group)
         name, prop = _content_line(_unfold(group))
-        if name == "BEGIN" and prop.value.upper() == "VEVENT":
+        if name == "BEGIN" and prop.value.upper() == component_type:
             event = next(remaining)
             if "DTSTAMP" not in event.properties:
                 ending = "\r\n" if group[-1].endswith("\r\n") else "\n"

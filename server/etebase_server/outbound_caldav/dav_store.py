@@ -9,6 +9,7 @@ from django.db.models import Count, F, Sum
 from django.utils import timezone
 
 from . import config
+from .kinds import KINDS, collection_name
 from .models import Grant, Intent, Resource
 from .schema import utc_instant, utc_string
 from .service import (
@@ -19,10 +20,10 @@ from .service import (
     booking_etag,
     clean_database,
     copy_changes,
-    current_token,
     digest,
     finish,
     fresh,
+    grant_sources,
     grant_tokens,
     held_bookings,
     live_sources,
@@ -32,6 +33,7 @@ from .service import (
     password_verifier,
     purge_bookings,
     served_busy,
+    source_specs,
     stage_transaction,
     uid as grant_uuid,
 )
@@ -58,8 +60,15 @@ def authenticate(username, password):
 def snapshot(grantId):
     if not config.enabled_origin():
         return None
+    grant_id = grant_uuid(grantId)
+    grant = Grant.objects.select_related("source").filter(pk=grant_id).first()
+    if grant is None:
+        return None
+    if grant.mode == "full":
+        return full_snapshot(grant)
+
     with transaction.atomic():
-        grant = Grant.objects.select_for_update().filter(pk=grant_uuid(grantId)).first()
+        grant = Grant.objects.select_for_update().filter(pk=grant_id).first()
         if grant is None:
             return None
         source = live_sources(grant.owner_id).filter(pk=grant.source_id).first()
@@ -69,18 +78,11 @@ def snapshot(grantId):
         purge_bookings(grant, now)
         tokens, token = grant_tokens(grant)
         is_fresh = fresh(grant, token, now)
-        resources = []
-        if grant.mode == "scheduler" or is_fresh:
-            resources = list(
-                Resource.objects.filter(grant=grant, cancelled=False)
-                .order_by("href")
-                .values("href", "uid", "ics", "etag")
-            )
-        busy = []
-        if grant.mode == "scheduler" and is_fresh:
-            # Published busy time plus every live server-held booking in these
-            # calendars, from any of the owner's shares, as one merged set.
-            busy = served_busy(grant, [source_uid for source_uid, _ in tokens], now)
+        resources = list(
+            Resource.objects.filter(grant=grant, cancelled=False).order_by("href").values("href", "uid", "ics", "etag")
+        )
+        # Published busy time plus booked slots from any of the owner's shares.
+        busy = served_busy(grant, [source_uid for source_uid, _ in tokens], now) if is_fresh else []
         return {
             "mode": grant.mode,
             "fresh": is_fresh,
@@ -91,6 +93,36 @@ def snapshot(grantId):
             "busy": busy,
             "resources": resources,
         }
+
+
+def full_snapshot(grant):
+    _, token = grant_tokens(grant)
+    is_fresh = fresh(grant, token, timezone.now())
+    groups = {}
+    if is_fresh:
+        rows = list(
+            Resource.objects.filter(grant=grant).order_by("source_index", "href")
+            .values("source_index", "href", "uid", "ics", "etag")
+        )
+        # A concurrent publication, intent commit or native edit can race the
+        # unlocked read. Recheck both guards after materializing the bytes.
+        _, token = grant_tokens(grant)
+        current = Grant.objects.filter(pk=grant.pk, generation=grant.generation).exists()
+        is_fresh = current and fresh(grant, token, timezone.now())
+        if is_fresh:
+            for row in rows:
+                groups.setdefault(row.pop("source_index"), []).append(row)
+    if not live_sources(grant.owner_id).filter(pk=grant.source_id).exists():
+        return None
+    return {
+        "mode": grant.mode,
+        "fresh": is_fresh,
+        "zone": grant.zone,
+        "kinds": [kind for _, kind in source_specs(grant)],
+        "accessLevel": grant.access_level,
+        "resourcesBySource": groups,
+        "resources": groups.get(0, []),
+    }
 
 
 def outcome(intent):
@@ -253,28 +285,28 @@ def _stage_booking(
     return {"status": status, "etag": etag} if etag else {"status": status}
 
 
-def _stage(grant_id, collection, href, method, event_uid, ics, if_match, if_none_match, deadline):
-    from .dav import valid_resource_name
-    from .dav_ical import validate_calendar
-
+def _stage(grant_id, collection, href, method, object_uid, ics, if_match, if_none_match, deadline):
     if not config.enabled_origin():
         return {"status": 404}
     deadline = min(deadline, timezone.now() + config.WAIT) if deadline else timezone.now() + config.WAIT
-    if collection not in ("full", "bookings") or not valid_resource_name(href):
+    representation = KINDS.get("events" if collection in ("full", "bookings") else collection.partition("-")[0])
+    if not representation or not representation.valid_name(href):
         return {"status": 404}
     if collection == "bookings" and href.lower().startswith("busy-"):
         return {"status": 403}
     if method == "PUT":
-        if not ics or len(ics.encode("utf-8")) > config.MAX_OBJECT:
-            return {"status": 413 if ics else 400}
-        if not event_uid or "\x00" in ics or event_uid != validate_calendar(ics, booking=collection == "bookings"):
+        if ics is None:
+            return {"status": 400}
+        if len(ics.encode("utf-8")) > representation.max_bytes:
+            return {"status": 413}
+        if not object_uid or object_uid != representation.uid(href, ics, booking=collection == "bookings"):
             return {"status": 422}
-        if len(event_uid) > 1024 or "\x00" in event_uid:
+        if len(object_uid) > 1024 or "\x00" in object_uid:
             return {"status": 422}
-        if collection == "bookings" and event_uid.lower().startswith("busy-"):
+        if collection == "bookings" and object_uid.lower().startswith("busy-"):
             return {"status": 403}
     elif method == "DELETE":
-        if event_uid is not None or ics is not None:
+        if object_uid is not None or ics is not None:
             return {"status": 400}
     else:
         return {"status": 405}
@@ -282,19 +314,35 @@ def _stage(grant_id, collection, href, method, event_uid, ics, if_match, if_none
         return {"status": 400}
 
     href_digest = digest(href)
-    fingerprint = digest(str(grant_id), method, href, event_uid, ics, if_match, if_none_match)
-    size = len(json.dumps(ics, ensure_ascii=False).encode("utf-8")) if ics else 0
+    fingerprint = digest(str(grant_id), method, href, object_uid, ics, if_match, if_none_match)
+    size = len(json.dumps(ics, ensure_ascii=False).encode("utf-8")) if ics is not None else 0
     with stage_transaction():
         source, grant = lock_source_and_grant(grant_id)
-        if not source or collection != ("full" if grant.mode == "full" else "bookings"):
+        if not source:
             return {"status": 404}
+        if grant.access_level == "read_only":
+            return {"status": 403}
+        index = 0
+        if grant.mode == "scheduler":
+            if collection != "bookings":
+                return {"status": 404}
+        else:
+            specs = source_specs(grant)
+            indexes = {collection_name(kind, pos, len(specs)): pos for pos, (_, kind) in enumerate(specs)}
+            index = indexes.get(collection)
+            if index is None:
+                return {"status": 404}
+            sources = grant_sources(grant)
+            source = sources[index][1]
+            if source is None:
+                return {"status": 404}
         now = timezone.now()
         if deadline <= now:
             return {"status": 503}
-        resources = Resource.objects.filter(grant=grant)
+        resources = Resource.objects.filter(grant=grant, source_index=index)
         resource = resources.filter(href=href).defer("ics").first()
         intents = Intent.objects.filter(grant=grant)
-        history = intents.filter(href_digest=href_digest)
+        history = intents.filter(source_index=index, href_digest=href_digest)
         if grant.mode == "scheduler":
             purge_bookings(grant, now)
             resource = resources.filter(href=href).defer("ics").first()
@@ -302,13 +350,13 @@ def _stage(grant_id, collection, href, method, event_uid, ics, if_match, if_none
             if previous is not None:
                 return previous
             return _stage_booking(
-                grant, resources, resource, intents, history, method, href, event_uid, ics, if_match, if_none_match,
+                grant, resources, resource, intents, history, method, href, object_uid, ics, if_match, if_none_match,
                 fingerprint, now,
             )
         previous = replay(history, fingerprint, source, resource, now)
         if previous is not None:
             return previous
-        token = current_token(source)
+        _, token = grant_tokens(grant)
         if not fresh(grant, token, now):
             return {"status": 503}
         existing = history.filter(status=PENDING).first()
@@ -325,7 +373,7 @@ def _stage(grant_id, collection, href, method, event_uid, ics, if_match, if_none
                 return {"status": 428}
             if if_match != resource.etag:
                 return {"status": 412}
-            if method == "PUT" and event_uid != resource.uid:
+            if method == "PUT" and object_uid != resource.uid:
                 return {"status": 409}
             revision = native_revision(source, resource.native_uid)
             if revision is None or revision.deleted or revision.uid != resource.native_etag:
@@ -338,7 +386,7 @@ def _stage(grant_id, collection, href, method, event_uid, ics, if_match, if_none
                 return {"status": 412}
             if method == "DELETE":
                 return {"status": 404}
-            if resources.filter(uid=event_uid).exists():
+            if resources.filter(uid=object_uid).exists():
                 return {"status": 409}
             # A different new create must use a new name while a deletion
             # receipt is retained, preventing an old create from resurfacing.
@@ -363,13 +411,14 @@ def _stage(grant_id, collection, href, method, event_uid, ics, if_match, if_none
             return {"status": 503}
         intent = Intent.objects.create(
             grant=grant,
+            source_index=index,
             kind=kind,
             generation=grant.generation,
             source_token=token,
             href=href,
             href_digest=href_digest,
             fingerprint=fingerprint,
-            uid=event_uid or "",
+            uid=object_uid or "",
             ics=ics,
             size=size,
             resource_id=resource.pk if resource else None,

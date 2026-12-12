@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from etebase_server.fastapi.routers.collection import CollectionItemIn, CollectionItemRevisionInOut
 
@@ -13,6 +13,7 @@ from .config import (
     MAX_BUSY_ADD_CHANGED,
     MAX_BUSY_ADD_INTERVALS,
     MAX_BUSY_INTERVALS,
+    MAX_FULL_SOURCES,
     MAX_OBJECTS,
     MAX_SCHEDULER_SOURCES,
 )
@@ -21,6 +22,9 @@ NativeId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{20,43}$")]
 Generation = Annotated[int, Field(ge=0, le=2**53 - 1)]
 UTC_SECOND = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.000)?Z")
 UUID4 = r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+SourceKind = Literal["events", "tasks", "contacts", "notes"]
+AccessLevel = Literal["read_write", "read_only"]
+PublishFailure = Literal["item_too_large", "share_too_large", "invalid_item", "source_unavailable"]
 
 
 def utc_instant(value: str) -> datetime:
@@ -37,9 +41,16 @@ class StrictInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
 
+class SourceSelection(StrictInput):
+    uid: NativeId
+    kind: SourceKind
+
+
 class CreateGrant(StrictInput):
-    sourceUid: NativeId
+    sourceUid: NativeId | None = None
     mode: Literal["full", "scheduler"]
+    sources: Annotated[list[SourceSelection], Field(min_length=1, max_length=MAX_FULL_SOURCES)] | None = None
+    accessLevel: AccessLevel = "read_write"
     label: Annotated[str, Field(min_length=1, max_length=100)]
     zone: Annotated[str, Field(min_length=1, max_length=100)]
     # Scheduler only: extra calendars whose busy time the share also covers.
@@ -71,15 +82,31 @@ class RevisionGuard(StrictInput):
     sourceToken: NativeId
 
 
-class FullResource(StrictInput):
+class NativeBinding(StrictInput):
     nativeUid: NativeId
     nativeEtag: NativeId
+    sourceUid: NativeId | None = None
+
+
+class FullResource(NativeBinding):
     href: Annotated[str, Field(min_length=1, max_length=128)]
-    ics: Annotated[str, Field(min_length=1, max_length=128 * 1024)]
+    ics: str | None = None
+    content: str | None = None
+
+    @model_validator(mode="after")
+    def one_body(self):
+        if (self.ics is None) == (self.content is None):
+            raise ValueError("one body required")
+        return self
 
 
 class FullPublication(RevisionGuard):
     full: Annotated[list[FullResource], Field(max_length=MAX_OBJECTS)]
+    skipped: Annotated[list[NativeBinding], Field(max_length=MAX_OBJECTS)] = Field(default_factory=list)
+
+
+class Unavailable(RevisionGuard):
+    reason: PublishFailure | None = None
 
 
 class BusyInterval(StrictInput):
@@ -161,9 +188,11 @@ class NativeItem(StrictInput):
 
 
 class Commit(RevisionGuard):
+    sourceUid: NativeId | None = None
     item: NativeItem
 
 
 class Reject(StrictInput):
     generation: Generation
+    sourceUid: NativeId | None = None
     reason: Literal["conflict", "unsupported", "unavailable"]

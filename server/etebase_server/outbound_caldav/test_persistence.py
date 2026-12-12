@@ -26,12 +26,16 @@ from etebase_server.outbound_caldav.models import Grant, Intent, Resource
 from etebase_server.outbound_caldav.owner import router
 from etebase_server.outbound_caldav.schema import NativeItem, utc_instant, utc_string
 
+from .test_carddav import card
+from .test_dav_notes import MARKDOWN
+from .test_dav_tasks import TASK
+
 pytestmark = pytest.mark.django_db(transaction=True)
 BASE = "/api/v1/outbound-caldav"
 ORIGIN = "https://calendar.test"
 EVENT_NAME = "synthetic-pencil.ics"
 EVENT_UID = "synthetic-pencil"
-LATEST = ("outbound_caldav", "0002_scheduler_offline")
+LATEST = ("outbound_caldav", "0003_collection_kinds")
 User = get_typed_user_model()
 
 
@@ -1039,6 +1043,8 @@ def test_scheduler_offline_migration_upgrade_and_reverse(owner, _backend):
         waiting = Resource.objects.create(grant=scheduler, href="waiting.ics", uid="waiting", ics=ics(), size=1, etag="x")
         with pytest.raises(RuntimeError):
             MigrationExecutor(connection).migrate([initial])
+        # Django committed the reverse of 0003 before 0002 refused.
+        MigrationExecutor(connection).migrate([LATEST])
         assert Resource.objects.filter(pk=waiting.pk).exists()
         waiting.delete()
         multi = Grant.objects.create(
@@ -1051,3 +1057,232 @@ def test_scheduler_offline_migration_upgrade_and_reverse(owner, _backend):
         assert remaining == {grants["scheduler"].pk, grants["full"].pk} and multi.pk not in remaining
     finally:
         MigrationExecutor(connection).migrate([LATEST])
+
+
+def add_kinds_grant(client, headers, sources, *, access="read_write"):
+    created = client.post(
+        f"{BASE}/grants?kinds=1",
+        json={
+            "sources": [{"uid": source.uid, "kind": kind} for source, kind in sources],
+            "mode": "full", "label": "Synthetic", "zone": "UTC", "accessLevel": access,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.json()
+    return created.json()["grant"]
+
+
+def kind_state(client, headers, grant_id):
+    response = client.get(f"{BASE}/grants/{grant_id}/state?kinds=1", headers=headers)
+    assert response.status_code == 200, response.json()
+    return response.json()
+
+
+def kind_binding(source, item, **fields):
+    return {"sourceUid": source.uid, "nativeUid": item["uid"], "nativeEtag": item["content"]["uid"], **fields}
+
+
+@pytest.mark.parametrize(
+    ("kind", "href", "object_uid", "content"),
+    [
+        ("events", EVENT_NAME, EVENT_UID, ics()),
+        ("tasks", "synthetic-task.ics", "synthetic-task", TASK),
+        ("contacts", "person.vcf", "synthetic-person", card("synthetic-person")),
+        ("contacts", "v4-person.vcf", "urn:uuid:synthetic-person", card("urn:uuid:synthetic-person", version="4.0")),
+        ("notes", "meeting-4f2ac9.md", "meeting-4f2ac9.md", MARKDOWN),
+    ],
+)
+def test_full_publish_and_recipient_commit_per_source(sharing, owner, kind, href, object_uid, content):
+    user, calendar, headers = owner
+    source = _add_collection(user)
+    untouched = _add_collection(user)
+    item = native_write(source)
+    hidden = native_write(source) if kind == "notes" else None
+    separate = native_write(untouched)
+    grant = add_kinds_grant(sharing, headers, [(calendar, "events"), (source, kind)])
+    url = f"{BASE}/grants/{grant['id']}"
+    dav_path = grant["sources"][1]["davPath"]
+    assert grant["sources"][1]["kind"] == kind
+    assert dav_path.endswith(f"/{kind}-2/")
+    assert sharing.get(f"{BASE}/grants", headers=headers).json() == {"grants": []}
+    assert sharing.get(url + "/state", headers=headers).status_code == 404
+    assert sharing.delete(url, headers=headers).status_code == 404
+    assert sharing.get(f"{BASE}/grants?kinds=1", headers=headers).json()["grants"] == [grant]
+
+    body = {"full": [kind_binding(source, item, href=href, content=content)]}
+    if hidden:
+        body["skipped"] = [kind_binding(source, hidden)]
+    response = sharing.post(url + "/publish?kinds=1", json=guard(grant) | body, headers=headers)
+    assert response.status_code == 200, response.json()
+    grant = response.json()["grant"]
+    assert grant["phase"] == "fresh" and grant["publishFailure"] is None
+    record = Resource.objects.get(grant_id=grant["id"])
+    assert (record.source_index, record.native_uid, record.ics) == (1, item["uid"], content)
+    assert kind_state(sharing, headers, grant["id"])["full"] == [
+        kind_binding(source, item, href=href, sourceKind=kind)
+    ]
+
+    proposed = dav_store.stage(grant["id"], f"{kind}-2", href, "DELETE", None, None, record.etag, None)
+    assert proposed["status"] == 102
+    [work] = kind_state(sharing, headers, grant["id"])["work"]
+    assert work["id"] == proposed["intentId"] and work["kind"] == "delete" and work["content"] is None
+    assert (work["sourceUid"], work["sourceKind"], work["nativeUid"]) == (source.uid, kind, item["uid"])
+    deleted = wire(item["uid"], item["content"]["uid"], deleted=True)
+    commit_url = f"{url}/work/{work['id']}/commit?kinds=1"
+    payload = guard(grant) | {"item": deleted, "sourceUid": source.uid}
+    wrong = sharing.post(commit_url, headers=headers, json=payload | {"sourceUid": calendar.uid})
+    assert (wrong.status_code, wrong.json()) == (400, {"code": "invalid_request"})
+    assert not calendar.items.filter(uid=item["uid"]).exists()
+    assert sharing.post(commit_url, headers=headers, json=payload).json() == {"committed": True}
+    assert sharing.post(commit_url, headers=headers, json=payload).json() == {"committed": True}
+    assert source.items.get(uid=item["uid"]).content.deleted
+    assert not untouched.items.get(uid=separate["uid"]).content.deleted
+    assert dav_store.result(grant["id"], work["id"]) == {"status": 204}
+    assert dav_store.snapshot(grant["id"])["fresh"] is False
+    assert not Resource.objects.filter(grant_id=grant["id"]).exists()
+
+    # With a new guarded snapshot, the same source can receive live PUT work.
+    current = kind_state(sharing, headers, grant["id"])["grant"]
+    if hidden:
+        body["skipped"] = [kind_binding(source, hidden)]
+    body["full"] = []
+    response = sharing.post(url + "/publish?kinds=1", json=guard(current) | body, headers=headers)
+    assert response.status_code == 200
+    new_href = f"replacement.{href.rsplit('.', 1)[1]}"
+    new_uid = new_href if kind == "notes" else object_uid
+    proposed = dav_store.stage(grant["id"], f"{kind}-2", new_href, "PUT", new_uid, content, None, "*")
+    assert proposed["status"] == 102
+    [work] = kind_state(sharing, headers, grant["id"])["work"]
+    assert work["kind"] == "create" and work["content"] == content and work["sourceUid"] == source.uid
+
+
+@pytest.mark.parametrize(("kind", "href"), (("events", "item.ics"), ("tasks", "item.ics"), ("contacts", "item.vcf"), ("notes", "item.md")))
+def test_per_kind_byte_cap_records_a_fixed_reason(sharing, owner, kind, href):
+    _, source, headers = owner
+    item = native_write(source)
+    grant = add_kinds_grant(sharing, headers, [(source, kind)])
+    url = f"{BASE}/grants/{grant['id']}"
+    # A character count would be below the limit, but the UTF-8 bytes exceed it.
+    too_large = "é" * (config.ITEM_BYTES[kind] // 2 + 1)
+    response = sharing.post(
+        url + "/publish?kinds=1", json=guard(grant) | {"full": [kind_binding(source, item, href=href, content=too_large)]},
+        headers=headers,
+    )
+    assert (response.status_code, response.json()) == (413, {"code": "item_too_large"})
+    state = kind_state(sharing, headers, grant["id"])
+    assert state["grant"]["publishFailure"] == "item_too_large"
+    assert state["full"] == [] and state["work"] == []
+    assert not Resource.objects.filter(grant_id=grant["id"]).exists()
+
+
+def test_mixed_read_only_snapshot_keeps_stable_names_and_fails_closed(sharing, owner):
+    user, source, headers = owner
+    notes = _add_collection(user)
+    event = native_write(source)
+    note = native_write(notes)
+    grant = add_kinds_grant(sharing, headers, [(source, "events"), (notes, "notes")], access="read_only")
+    url = f"{BASE}/grants/{grant['id']}"
+    bindings = [
+        kind_binding(source, event, href=EVENT_NAME, content=ics()),
+        kind_binding(notes, note, href="meeting-4f2ac9.md", content=MARKDOWN),
+    ]
+    first = sharing.post(url + "/publish?kinds=1", json=guard(grant) | {"full": bindings}, headers=headers)
+    assert first.status_code == 200
+    current = first.json()["grant"]
+    snapshot = dav_store.snapshot(grant["id"])
+    assert snapshot["fresh"] is True and snapshot["accessLevel"] == "read_only"
+    assert dav_store.stage(grant["id"], "notes-2", "new.md", "PUT", "new.md", "body", None, "*") == {"status": 403}
+    assert not Intent.objects.filter(grant_id=grant["id"]).exists()
+
+    # An edit in a secondary source invalidates the combined publication.
+    edited = native_write(notes, note["uid"], note["content"]["uid"])
+    assert dav_store.snapshot(grant["id"])["resourcesBySource"] == {}
+    current = kind_state(sharing, headers, grant["id"])["grant"]
+    bindings[1] = kind_binding(notes, edited, href="changed-title-4f2ac9.md", content=MARKDOWN)
+    replacement = sharing.post(url + "/publish?kinds=1", json=guard(current) | {"full": bindings}, headers=headers)
+    assert (replacement.status_code, replacement.json()) == (409, {"code": "stale"})
+    assert Resource.objects.get(grant_id=grant["id"], source_index=1).href == "meeting-4f2ac9.md"
+    bindings[1]["href"] = "meeting-4f2ac9.md"
+    assert sharing.post(url + "/publish?kinds=1", json=guard(current) | {"full": bindings}, headers=headers).status_code == 200
+
+    notes.delete()
+    assert dav_store.snapshot(grant["id"])["fresh"] is False
+    unavailable = kind_state(sharing, headers, grant["id"])["grant"]
+    assert unavailable["sourceToken"] is None and unavailable["publishFailure"] == "source_unavailable"
+
+
+def test_same_uid_href_and_pending_write_fit_in_two_sources(sharing, owner):
+    user, source, headers = owner
+    other = _add_collection(user)
+    grant = add_kinds_grant(sharing, headers, [(source, "events"), (other, "events")])
+    url = f"{BASE}/grants/{grant['id']}"
+    first, second = native_write(source), native_write(other)
+    grant = kind_state(sharing, headers, grant["id"])["grant"]
+    response = sharing.post(
+        url + "/publish?kinds=1", headers=headers, json=guard(grant) | {"full": [
+            kind_binding(source, first, href=EVENT_NAME, content=ics()),
+            kind_binding(other, second, href=EVENT_NAME, content=ics()),
+        ]},
+    )
+    assert response.status_code == 200
+    assert Resource.objects.filter(grant_id=grant["id"], uid=EVENT_UID, href=EVENT_NAME).count() == 2
+    for index in (0, 1):
+        stored = Resource.objects.get(grant_id=grant["id"], source_index=index)
+        staged = dav_store.stage(
+            grant["id"], f"events-{index + 1}", stored.href, "DELETE", None, None, stored.etag, None,
+        )
+        assert staged["status"] == 102
+    work = kind_state(sharing, headers, grant["id"])["work"]
+    assert {row["sourceUid"] for row in work} == {source.uid, other.uid}
+
+
+def test_full_snapshot_discards_bytes_if_native_token_moves_during_read(sharing, owner, monkeypatch):
+    _, source, headers = owner
+    item = native_write(source)
+    grant = add_kinds_grant(sharing, headers, [(source, "notes")])
+    response = sharing.post(
+        f"{BASE}/grants/{grant['id']}/publish?kinds=1", headers=headers,
+        json=guard(grant) | {"full": [kind_binding(source, item, href="meeting-4f2ac9.md", content=MARKDOWN)]},
+    )
+    assert response.status_code == 200
+    get_tokens = dav_store.grant_tokens
+    checks = 0
+
+    def tokens(record):
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            native_write(source, item["uid"], item["content"]["uid"])
+        return get_tokens(record)
+
+    monkeypatch.setattr(dav_store, "grant_tokens", tokens)
+    snapshot = dav_store.snapshot(grant["id"])
+    assert checks == 2
+    assert snapshot["fresh"] is False
+    assert snapshot["resourcesBySource"] == {}
+
+
+@pytest.mark.parametrize("_backend", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres_only)])
+def test_collection_kinds_migration_refuses_to_drop_scope(sharing, owner, _backend):
+    user, source, headers = owner
+    legacy = add_grant(sharing, owner)["grant"]
+    scopes = [
+        ([(source, "events")], "read_only"),
+        ([(source, "notes")], "read_write"),
+        ([(source, "events"), (_add_collection(user), "events")], "read_write"),
+    ]
+    previous = ("outbound_caldav", "0002_scheduler_offline")
+    try:
+        for sources, access in scopes:
+            grant = add_kinds_grant(sharing, headers, sources, access=access)
+            with pytest.raises(RuntimeError, match="grants requiring collection kinds or read-only access"):
+                MigrationExecutor(connection).migrate([previous])
+            assert Grant.objects.filter(pk=grant["id"]).exists()
+            Grant.objects.filter(pk=grant["id"]).delete()
+        MigrationExecutor(connection).migrate([previous])
+        old = MigrationExecutor(connection).loader.project_state([previous]).apps
+        assert old.get_model("outbound_caldav", "Grant").objects.get(pk=legacy["id"]).source_id == source.pk
+    finally:
+        MigrationExecutor(connection).migrate([LATEST])
+    record = Grant.objects.get(pk=legacy["id"])
+    assert (record.source_kind, record.extra_sources, record.access_level) == ("events", [], "read_write")

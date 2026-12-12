@@ -204,14 +204,28 @@ In simple terms: you can use, modify, and self-host this server freely. If you m
 - **Etebase protocol:** [etebase.com](https://www.etebase.com)
 - **Original project:** [github.com/etesync/server](https://github.com/etesync/server)
 
-### Optional outbound CalDAV shares
+### Optional external DAV sharing
 
-Outbound CalDAV is off by default. It serves a copy of each explicitly shared
-calendar. Full-detail shares store readable event data on the server. Scheduling
-shares store occupied time ranges and the bookings that the recipient submitted.
+External sharing is off by default. One full-detail login can cover up to
+eight explicitly selected collections. The server stores readable copies of
+shared events and tasks (CalDAV), contacts (CardDAV), and Markdown notes (WebDAV).
+Collections outside the share stay end-to-end encrypted. A read-only share can
+list and download items. For a read/write share, the owner app or Bridge turns
+recipient changes into encrypted revisions.
+
+Use the share URL for CalDAV and CardDAV discovery. Contact shares preserve
+the original vCard 3.0 or 4.0 bytes. For notes, use the direct
+collection URL shown for that notebook. Each note is a Markdown file with its
+available title and modification date in YAML frontmatter, followed by the
+stored body. Notes support WebDAV class 1. The item limits are 128 KiB for
+events and tasks, 256 KiB for contacts, and 512 KiB for notes. A full-detail
+publication is capped at 2 MiB and 2,000 items. It expires after 90 seconds or
+when a selected collection changes, and becomes available again when a
+publisher sends a current snapshot.
 
 A scheduling share covers up to eight of the owner's calendars and puts bookings
-in one of them. Its published busy time stays valid until one of those calendars
+in one of them. It stores occupied time ranges and the bookings that recipients
+submit. Its published busy time stays valid until one of those calendars
 changes, so it keeps working with no owner app online. The server accepts or
 refuses each booking itself, counts it as busy at once in every scheduling share
 covering that calendar, and keeps a readable copy until an owner app has added
@@ -222,23 +236,28 @@ An owner app that cannot republish reports the events it just wrote instead
 (busy-add). Busy-add only ever adds busy time, clips each interval to the
 share's coverage window, and trusts the owner's own app for the intervals of
 the items it claims.
-Rolling back the `0002` migration refuses while any booking is still waiting to
-be added; roll forward instead. An older server image without that rollback must
-not run against this schema.
+Rolling back migration `0002` requires all bookings to be copied into their
+encrypted calendars. Migration `0003` requires revoking any read-only,
+multi-collection full-detail, or non-event shares before rollback. Roll forward
+to retain those shares. Run server code that matches the migrated schema.
 
 Before enabling it, apply the server migrations and configure a single HTTPS
-origin for the native API and CalDAV. Install the locked server requirements so
+origin for the native API and external DAV routes. Install the locked server requirements so
 the runtime has IANA timezone data for the owner's selected timezone. Use a
 fixed worker count. Each worker can hold eight DAV writes open, and the
-database admits up to 32 live intents across all workers (full-detail writes). Set proxy timeouts to allow the ten-second write deadline and its
-response. Limit request body and header sizes at ingress.
+database admits up to 32 live full-detail intents across all workers. The DAV
+rate limit is 10 requests per second per login with a burst of 100. A configured
+Redis instance shares the bucket across workers. Without Redis each worker
+keeps its own bucket. Set proxy timeouts to allow the ten-second write deadline
+and its response. Limit request body and header sizes at ingress.
 
 Disable access logging for these routes at every proxy. The bundled server image
 automatically starts uvicorn with `--no-access-log` when
 `ETEBASE_OUTBOUND_CALDAV_ENABLED` is set to `1`, `true` or `yes` (case-insensitive).
 If you start uvicorn yourself, pass `--no-access-log`. Disable request, body,
 header and SQL tracing that could record private material. Bypass caching for
-`/outbound-caldav/`, `/.well-known/caldav` and `/api/v1/outbound-caldav/`.
+`/outbound-caldav/`, `/.well-known/caldav`, `/.well-known/carddav` and
+`/api/v1/outbound-caldav/`.
 Forward the established HTTPS scheme only from the trusted TLS proxy. Then set:
 
 ```sh
@@ -256,4 +275,4 @@ Any admitted intents expire within ten seconds. Owner revocation removes the
 hosted copy, credentials and receipts for that grant. Unexpired receipts keep
 opaque replay information for up to 48 hours after a successful write. Owner
 polling and new admissions remove expired rows as the grant is used. Already
-committed events remain in the native calendar.
+committed items remain in their native collections.
