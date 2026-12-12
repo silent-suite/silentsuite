@@ -1478,6 +1478,27 @@ global.fetch = async (url, options) => {
 
 
 @pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_save_shows_a_later_save_from_another_dashboard(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    _run_sharing_card_js(r"""
+(async () => {
+    const box = elements.outboundSharingEnabled;
+    global.fetch = async (url, options) => {
+        // This page turns sharing off; another page turns it on before the read-back.
+        if (options) return reply(true, {ok: true, outboundSharingEnabled: false});
+        return reply(true, status(true, 1, null));
+    };
+    box.checked = false;
+    await updateOutboundSharing(box);
+    assert.equal(box.checked, true);
+    assert.equal(box.disabled, false);
+    assert.equal(elements.outboundSharingSaveStatus.textContent, 'Saved');
+    assert.equal(elements.outboundSharingStatus.textContent, 'Publishing 1 share');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
 @pytest.mark.parametrize("post,read_back,checked,message,shown", [
     # Saved and confirmed.
     ("ok", "on", True, "Saved", "Publishing 2 shares \u00b7 last update 09:30"),

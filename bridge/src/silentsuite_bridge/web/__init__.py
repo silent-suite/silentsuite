@@ -1654,6 +1654,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     .then(function(enabled) {
                         box.disabled = false;
                         if (failure === null) {
+                            // A save from another dashboard may have landed after this one.
+                            if (enabled !== null) box.checked = enabled;
                             st.textContent = 'Saved';
                             return;
                         }
