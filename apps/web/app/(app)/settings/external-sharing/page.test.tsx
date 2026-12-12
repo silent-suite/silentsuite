@@ -46,10 +46,15 @@ vi.mock('@/app/stores/use-sync-store', async () => {
 })
 // The fake native account does not start the SDK. Keep using the real source
 // eligibility helpers without sending a WASM load through the owner API stub.
+// Core's pinned fetch admits plain fake collections like these without pinning them, so its
+// stand-in is the account's own fetch.
 vi.mock('@silentsuite/core', async () => {
   const constants = await import('../../../../../../packages/core/src/etebase/constants')
   const { parseBirthdayMarker } = await import('../../../../../../packages/core/src/birthdays/birthday-calendar')
-  return { ...constants, parseBirthdayMarker }
+  return {
+    ...constants, parseBirthdayMarker, CollectionKeyPinError: class extends Error {},
+    getCollection: (account: typeof fixture.account, uid: string) => account.getCollectionManager().fetch(uid),
+  }
 })
 vi.mock('@/app/lib/outbound-caldav/publisher', async (importOriginal) => ({
   ...await importOriginal<object>(), reconcileCopies: fixture.reconcile,
