@@ -102,6 +102,19 @@ async function checkBooking(state: GrantState, intent: Intent, existing: SourceI
   requireIntent(marker.contentDigest === digest)
 }
 
+/**
+ * The stored metadata a replacement merges into. As in core item saves, metadata that is not a plain map
+ * (a string, a list, an object with a foreign prototype) refuses the write instead of being spread into
+ * index keys or losing inherited fields. Absent metadata holds no fields.
+ */
+function existingMeta(item: NativeItem | undefined): Record<string, unknown> {
+  const current: unknown = item?.getMeta()
+  if (current == null) return {}
+  const prototype = typeof current === 'object' ? Object.getPrototypeOf(current) : undefined
+  requireIntent(prototype === Object.prototype || prototype === null, 'unsupported')
+  return current as Record<string, unknown>
+}
+
 /** Prepare one conditional revision in the destination source, preserving existing metadata. */
 export async function prepareIntent(
   state: GrantState, intent: Intent, rows: SourceItem[], manager: NativeItemManager, assertCurrent: AssertCurrent,
@@ -153,7 +166,7 @@ export async function prepareIntent(
   }
 
   const mtime = Date.now()
-  const meta: Record<string, unknown> & { mtime: number } = { ...existing?.item.getMeta<Record<string, unknown>>(), mtime }
+  const meta: Record<string, unknown> & { mtime: number } = { ...existingMeta(existing?.item), mtime }
   let body = content
   if (sourceKind === 'notes') {
     const note = readNote(content)

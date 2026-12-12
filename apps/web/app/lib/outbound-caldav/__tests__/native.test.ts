@@ -713,6 +713,28 @@ it('publishes and replaces a Markdown note that has no metadata', async () => {
   expect(await edited.getContent(1)).toBe('Edited')
 })
 
+it.each([
+  ['text', 'metadata written as text', undefined],
+  ['a list', ['first', 'second'], undefined],
+  // An own __proto__ key: the decoder turns its map value into the decoded object's prototype.
+  ['an object with a foreign prototype', { name: 'Shown', mtime: 1 }, JSON.parse('{"name":"Shown","mtime":1,"__proto__":{"kept":true}}')],
+])('rejects a recipient note replacement whose stored metadata is %s and leaves the original untouched', async (_, meta, writtenLast) => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const sourceUid = notes.collection.uid
+  const note = await notes.items.create(meta as never, 'Body')
+  if (writtenLast !== undefined) note.setMeta(writtenLast)
+  saved(note)
+  if (writtenLast !== undefined) expect(Object.getPrototypeOf(note.getMeta())).not.toBe(Object.prototype)
+  const original = JSON.stringify(serializeNativeItem(note))
+  const href = 'shown-4f2ac9.md'
+  const state = kindsState([['notes', notes]])
+  state.full = [{ sourceUid, sourceKind: 'notes', href, nativeUid: note.uid, nativeEtag: note.etag }]
+  const replace = { ...offered('replace', '---\ntitle: New title\n---\nEdited', note), href, sourceUid, sourceKind: 'notes' as const }
+  await expect(prepareIntent(state, replace, [row(note, 'Body')], notes.items, release)).rejects.toMatchObject({ reason: 'unsupported' })
+  expect(JSON.stringify(serializeNativeItem(note))).toBe(original)
+  expect(await note.getContent(1)).toBe('Body')
+})
+
 describe('owner approvals', () => {
   const endpoints = (send: ReturnType<typeof vi.fn<typeof fetch>>) => send.mock.calls.map(([url]) => path(url).split('/').at(-1))
 
