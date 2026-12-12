@@ -18,7 +18,6 @@ import time
 import nacl.secret
 from django.core.exceptions import ImproperlyConfigured
 
-
 TOTP_SECRET_BYTES = 20
 TOTP_DIGITS = 6
 TOTP_PERIOD_SECONDS = 30
