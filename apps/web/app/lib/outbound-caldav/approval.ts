@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { createCollection, listCollections } from '@silentsuite/core'
+import { COLLECTION_TYPE_SHARING_APPROVALS, createCollection, listCollections } from '@silentsuite/core'
 import { SOURCE_KINDS } from './kinds'
 import type { Grant } from './control'
 import type { AssertCurrent } from './native'
@@ -11,7 +11,7 @@ import type { NativeAccount, NativeCollection, NativeItem, NativeItemManager } f
  * so a server cannot add a collection to a share. Other apps list collections by type and never
  * show this one.
  */
-export const APPROVALS_COLLECTION_TYPE = 'silentsuite.sharing-approvals'
+export const APPROVALS_COLLECTION_TYPE = COLLECTION_TYPE_SHARING_APPROVALS
 const APPROVALS_NAME = 'Sharing approvals'
 // Etebase access level of a collection the account owns.
 const ADMIN = 1

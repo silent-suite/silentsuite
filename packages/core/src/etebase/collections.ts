@@ -2,7 +2,12 @@ import * as Etebase from 'etebase';
 
 import { admitCollections } from './collection-key-pins.js';
 import { EXTERNAL_CALDAV_TYPE } from './external-caldav-wire.js';
+import { COLLECTION_TYPE_SHARING_APPROVALS } from './constants.js';
+
 import type { ItemMeta } from './types.js';
+
+// Internal collections reach only a listing of their own type, even when a server returns them in another.
+const INTERNAL_TYPES = new Set<string>([EXTERNAL_CALDAV_TYPE, COLLECTION_TYPE_SHARING_APPROVALS]);
 
 export interface CollectionMeta {
   name: string;
@@ -121,8 +126,10 @@ export async function listCollections(
     for (const removed of response.removedMemberships ?? []) byUid.delete(removed.uid);
   }
   await admitCollections(account, seen);
-  return [...byUid.values()].filter(collection => !collection.isDeleted &&
-    (collectionType === EXTERNAL_CALDAV_TYPE || collection.getCollectionType?.() !== EXTERNAL_CALDAV_TYPE));
+  return [...byUid.values()].filter((collection) => {
+    const type = collection.getCollectionType?.();
+    return !collection.isDeleted && (type === collectionType || !INTERNAL_TYPES.has(type ?? ''));
+  });
 }
 
 /**

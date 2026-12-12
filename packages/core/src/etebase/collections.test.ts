@@ -32,6 +32,18 @@ describe('listCollections', () => {
     expect(collections).toEqual([active, legacyActive]);
   });
 
+  it('returns sharing approvals and External CalDAV replicas only to a listing of their own type', async () => {
+    const typed = (uid: string, type: string) => ({ uid, getCollectionType: () => type });
+    const notes = typed('notes', 'etebase.md.note');
+    const approvals = typed('approvals', 'silentsuite.sharing-approvals');
+    const replica = typed('replica', 'silentsuite.external.vevent.v1');
+    const collectionManager = { list: vi.fn().mockResolvedValue({ data: [notes, approvals, replica], done: true }) };
+    const account = { getCollectionManager: vi.fn().mockReturnValue(collectionManager) };
+
+    expect(await listCollections(account as any, 'etebase.md.note')).toEqual([notes]);
+    expect(await listCollections(account as any, 'silentsuite.sharing-approvals')).toEqual([notes, approvals]);
+  });
+
   it('follows stokens and combines every page until the server reports done', async () => {
     const first = { uid: 'first' };
     const second = { uid: 'second' };
