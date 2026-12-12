@@ -533,6 +533,38 @@ it('round trips a note body and changes only its title and mtime in encrypted me
   expect(note.getMeta()).toMatchObject({ name: title, mtime: now() })
 })
 
+it.each([
+  ['a heading between rules', '---\n# Heading\n---\nBody'],
+  ['a custom field', '---\nproject: Orion\n---\nBody'],
+  ['a custom field beside the title', '---\ntitle: Kept\ntags: [a, b]\n---\nBody'],
+  ['a repeated title', '---\ntitle: One\ntitle: Two\n---\nBody'],
+  ['a repeated modified field', '---\nmodified: 2026-12-01T10:00:00.000Z\nmodified: 2026-12-02T10:00:00.000Z\n---\nBody'],
+  ['an indented continuation line', '---\ntitle: Kept\n  more\n---\nBody'],
+])('rejects a recipient note whose header holds %s rather than saving it without that text', async (_, content) => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const state = kindsState([['notes', notes]])
+  const create = { ...offered('create', content), href: 'header-4f2ac9.md', sourceUid: notes.collection.uid, sourceKind: 'notes' as const }
+  const created = vi.spyOn(notes.items, 'create')
+  await expect(prepareIntent(state, create, [], notes.items, release)).rejects.toMatchObject({ reason: 'unsupported' })
+  expect(created).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['the exported header', `${noteFrontmatter({ title: 'Café: "quoted"', mtime: Date.parse('2026-12-01T10:00:00Z') })}# Body\n`, 'Café: "quoted"', '# Body\n'],
+  ['a header with only the modification time', '---\nmodified: 2026-12-01T10:00:00.000Z\n---\nBody', 'header-4f2ac9', 'Body'],
+  ['an empty header', '---\n---\nBody', 'header-4f2ac9', 'Body'],
+  ['blank lines and CRLF in the header', '---\r\n\r\ntitle: Kept\r\n\r\n---\r\nBody', 'Kept', 'Body'],
+  ['plain Markdown with a later rule', '# Heading\n\n---\nproject: Orion\n', 'header-4f2ac9', '# Heading\n\n---\nproject: Orion\n'],
+  ['an opening rule that is never closed', '---\nproject: Orion\n', 'header-4f2ac9', '---\nproject: Orion\n'],
+])('saves a recipient note with %s and keeps its body exactly', async (_, content, title, body) => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const state = kindsState([['notes', notes]])
+  const create = { ...offered('create', content), href: 'header-4f2ac9.md', sourceUid: notes.collection.uid, sourceKind: 'notes' as const }
+  const item = await prepareIntent(state, create, [], notes.items, release)
+  expect(item.getMeta()).toMatchObject({ name: title })
+  expect(await item.getContent(1)).toBe(body)
+})
+
 it('rejects a recipient note that only fits the note cap without its published frontmatter', async () => {
   const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
   const sourceUid = notes.collection.uid

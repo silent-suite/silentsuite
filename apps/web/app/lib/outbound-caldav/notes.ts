@@ -37,6 +37,12 @@ function readTitle(raw: string): string | null {
   return value
 }
 
+/**
+ * The recipient's note: an opening header block written as the export writes it, then the Markdown body.
+ * The header is accepted only when each non-blank line in it is a `title` or `modified` field, at most once
+ * each; `modified` is replaced by the save time. Any other header line (another field, a `#` line, anything
+ * unparseable) returns null so the write is refused rather than saved without that text.
+ */
 export function readNote(content: string): { body: string; title?: string } | null {
   const opening = /^---\r?\n/.exec(content)
   if (!opening) return { body: content }
@@ -45,14 +51,18 @@ export function readNote(content: string): { body: string; title?: string } | nu
   const closing = /(?:^|\r?\n)---(?:\r?\n|$)/.exec(rest)
   if (!closing) return { body: content }
   let title: string | undefined
+  let modified = false
   // Both publishers accept the export syntax and single-line string scalars for title.
   for (const line of rest.slice(0, closing.index).split(/\r?\n/)) {
-    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    if (!line.trim()) continue
     const field = /^([A-Za-z0-9_-]+)[ \t]*:[ \t]*([^\n]*)$/.exec(line)
-    if (!field) return null
-    if (field[1] !== 'title') continue
+    if (field?.[1] === 'modified' && !modified) {
+      modified = true
+      continue
+    }
+    if (field?.[1] !== 'title' || title !== undefined) return null
     const parsed = readTitle(field[2]!)
-    if (title !== undefined || parsed === null) return null
+    if (parsed === null) return null
     title = parsed
   }
   return { body: rest.slice(closing.index + closing[0].length), title }
