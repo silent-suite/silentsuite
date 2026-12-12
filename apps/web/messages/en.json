@@ -162,6 +162,8 @@
     "formatAnyway": "Format anyway",
     "formatAnywayHint": "This tab may stop responding while the note is formatted.",
     "offlineMessage": "You are offline. Edits to an open note are saved encrypted on this device and sync when you reconnect, unless the note changed elsewhere or the editor shows Not saved. New notes and moves need a connection, so New note and the notebook picker are turned off.",
+    "storageWarningNotSaved": "This browser can delete this text after seven days of browsing without using SilentSuite. Save as a copy keeps it as a new, encrypted note.",
+    "storageWarningOffline": "This browser can delete edits kept on this device after seven days of browsing without using SilentSuite.",
     "backToNotes": "Back to notes",
     "subscriptionRequired": "Subscription required",
     "noWritableNotebook": "No writable notebook is shown",

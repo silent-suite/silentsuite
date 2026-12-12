@@ -53,6 +53,7 @@ import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { NotesEmptyState } from '@/app/components/empty-state'
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
 import type { RefusedInput } from './MarkdownEditor'
+import { useWebKitStorageCap } from './webkit-storage'
 
 // The editor runs in the browser only. CodeMirror reads document.documentElement at load,
 // and on the server Etebase's React Native shim sets global.document = {}, so loading it
@@ -373,6 +374,8 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
     held && isNoteRefusal(held.failed) ? held.failed : null,
   )
   const [copy, setCopy] = useState<'idle' | 'running' | NoteCopyFailure>(held?.copy ?? 'idle')
+  // A copy started from the failed-save notice, which never offers Show newer version: no one else changed the note.
+  const [copyFromFailedSave, setCopyFromFailedSave] = useState(false)
   const [newer, setNewer] = useState<NewerView>({ kind: 'closed' })
   // The copy cannot go into the note's own notebook, which is gone or was found deleted: the
   // user chooses another one, which may be shared with other people. Nothing is preselected.
@@ -634,6 +637,7 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
       timerRef.current = null
     }
     copyingRef.current = true
+    if (refusal === null && copy === 'idle' && !needsCopyTarget) setCopyFromFailedSave(true)
     setCopy('running')
     void followCopy(saveNoteCopy(note.id, {
       draft: draftRef.current,
@@ -801,6 +805,8 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
   // Text that could not be saved because the note's notebook left this account's list: the
   // editor is read-only, and Save as a copy puts the text in another notebook.
   const unsavedInGoneNotebook = notebookGone && saveState === 'failed'
+  // A WebKit tab can delete the browser storage that holds this text after seven days of Safari use.
+  const storageWarning = useWebKitStorageCap() && saveState === 'failed'
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -919,7 +925,7 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
       <NoteContactLinks noteId={note.id} disabled={moving || moveRunning || copy === 'running'} />
       {/* Always rendered, so screen readers announce the notice when it appears. */}
       <div aria-live="polite" data-testid="note-notice">
-      {(refusal || copy !== 'idle' || unsavedInGoneNotebook) && (
+      {(refusal || copy !== 'idle' || unsavedInGoneNotebook || storageWarning) && (
         <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-[rgb(var(--foreground))]">
           <div className="space-y-1">
             {refusal && <p>{t(refusal === 'notebook-deleted' ? unavailableKey : REFUSAL_KEY[refusal])}</p>}
@@ -929,6 +935,7 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
                 ? <p>{t.rich(COPY_FAILURE_KEY[copy], { notebook: () => <span className="font-medium" translate="no">{earlierCopyNotebook.name}</span> })}</p>
                 : <p>{t(COPY_FAILURE_KEY[copy === 'elsewhere' ? 'unconfirmed' : copy])}</p>
             )}
+            {storageWarning && <p>{t('storageWarningNotSaved')}</p>}
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {picksCopyTarget && (
@@ -958,7 +965,7 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
               {copy === 'running' ? t('savingCopy') : t('saveAsCopy')}
             </button>
             {/* A notebook that is gone holds no newer version this account can use. */}
-            {!needsCopyTarget && (
+            {!needsCopyTarget && (refusal !== null || (copy !== 'idle' && !copyFromFailedSave)) && (
               <button
                 type="button"
                 onClick={() => void toggleNewer()}
@@ -1068,6 +1075,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   const deleteNote = useNoteStore((s) => s.deleteNote)
   const canWriteNote = useNoteStore((s) => s.canWriteNote)
   const isOnline = useSyncStore((s) => s.isOnline)
+  const webKitStorageCap = useWebKitStorageCap()
   const notebooks = useNotebookStore((s) => s.lists)
   const activeListId = useNotebookStore((s) => s.activeListId)
   const moveNote = useNoteStore((s) => s.moveNote)
@@ -1350,6 +1358,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
           >
             <WifiOff className="h-3.5 w-3.5 shrink-0" />
             {t('offlineMessage')}
+            {webKitStorageCap && ` ${t('storageWarningOffline')}`}
           </div>
         )}
       </div>
