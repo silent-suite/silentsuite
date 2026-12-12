@@ -824,6 +824,17 @@ describe('owner approvals', () => {
     }
   })
 
+  it('reports an unapproved generation at most once even when that report fails', async () => {
+    const state = kindsState([['events', native]])
+    const send = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 503 }))
+    const context = publisherContext(send)
+    await expect(refreshSnapshot(context, state)).rejects.toThrow()
+    await refreshSnapshot(context, state)
+    expect(endpoints(send)).toEqual(['unavailable'])
+    await expect(refreshSnapshot(context, { ...state, grant: { ...state.grant, generation: 2 } })).rejects.toThrow()
+    expect(endpoints(send)).toEqual(['unavailable', 'unavailable'])
+  })
+
   it('deletes the approval of a revoked share', async () => {
     const { grant } = view(native.collection.uid, 'full')
     await native.approve(grant)

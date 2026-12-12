@@ -43,14 +43,15 @@ export function refusedGrants(control: OwnerControl): Record<string, number> {
   return Object.fromEntries(refusedAt.get(control) ?? [])
 }
 
-/** Tell the server once per generation, so an unapproved share does not loop. */
+/** Tell the server at most once per generation, so an unapproved share does not loop. */
 async function refuse({ control, assertCurrent }: CopyContext, grant: Grant) {
   const reported = refusals.get(control) ?? new Map<string, number>()
   refusals.set(control, reported)
   if (reported.get(grant.id) === grant.generation) return
+  // Recorded before sending: a failed or lost report is not repeated for the same generation.
+  reported.set(grant.id, grant.generation)
   await control.unavailable(grant, 'source_unavailable')
   assertCurrent()
-  reported.set(grant.id, grant.generation)
 }
 
 /** Read each source from scratch at the native token reported for that collection. */
