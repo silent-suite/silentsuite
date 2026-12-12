@@ -3,6 +3,7 @@ import { EditorView } from '@codemirror/view'
 import { insertNewlineContinueMarkup, markdownLanguage } from '@codemirror/lang-markdown'
 import { ensureSyntaxTree } from '@codemirror/language'
 import { redoDepth, undoDepth } from '@codemirror/commands'
+import { gotoLine } from '@codemirror/search'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MarkdownEditor } from '../MarkdownEditor'
 
@@ -92,22 +93,34 @@ function specificity(selector: string): number[] {
   return [ids, classes, types]
 }
 
+/** The media query the theme uses for phones and touch screens (see editorTheme). */
+const TOUCH_MEDIA = /^not all and \(min-width: 768px\), \(pointer: coarse\)$/
+
 /**
- * Resolves the cascade for background colours by specificity and then source
- * order. jsdom's getComputedStyle ignores specificity, which is what this bug is about.
+ * Resolves the cascade for one property by specificity and then source order.
+ * jsdom's getComputedStyle ignores specificity, which is what the selection
+ * colour bug was about. jsdom matches no media query that has a feature, so
+ * the rules inside the touch query are walked here: they count only when
+ * `phone` says the page is below md or on a coarse pointer.
  */
-function winningBackground(element: Element): string | undefined {
+function winningStyle(element: Element, properties: string[], { phone = false } = {}): string | undefined {
   const sheets = [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]
   let best: { rank: number[]; value: string } | undefined
   let order = 0
-  for (const sheet of sheets) {
-    for (const rule of [...sheet.cssRules]) {
+  const visit = (rules: CSSRuleList) => {
+    for (const rule of [...rules]) {
       order += 1
+      if ('media' in rule && 'cssRules' in rule) {
+        const query = (rule as CSSMediaRule).media.mediaText.trim().replace(/\s+/g, ' ')
+        if (phone && TOUCH_MEDIA.test(query)) visit((rule as CSSMediaRule).cssRules)
+        continue
+      }
       if (!('selectorText' in rule)) continue
       const style = (rule as CSSStyleRule).style
-      const value = style.getPropertyValue('background-color') || style.getPropertyValue('background')
-      if (!value) continue
-      const important = (style.getPropertyPriority('background-color') || style.getPropertyPriority('background')) ? 1 : 0
+      const property = properties.find((name) => style.getPropertyValue(name))
+      if (!property) continue
+      const value = style.getPropertyValue(property)
+      const important = style.getPropertyPriority(property) ? 1 : 0
       for (const selector of (rule as CSSStyleRule).selectorText.split(',').map((part) => part.trim())) {
         if (selector.includes('::') || !element.matches(selector)) continue
         const rank = [important, ...specificity(selector), order]
@@ -116,7 +129,17 @@ function winningBackground(element: Element): string | undefined {
       }
     }
   }
+  for (const sheet of sheets) visit(sheet.cssRules)
   return best?.value
+}
+
+function winningBackground(element: Element): string | undefined {
+  return winningStyle(element, ['background-color', 'background'])
+}
+
+/** The font size a rule sets on the element itself; an inherited size is read from the ancestor. */
+function winningFontSize(element: Element, phone: boolean): string | undefined {
+  return winningStyle(element, ['font-size'], { phone })
 }
 
 describe('MarkdownEditor', () => {
@@ -328,6 +351,41 @@ describe('MarkdownEditor', () => {
     expect(css).toMatch(/font-family:\s*ui-monospace/)
     // drawSelection replaces the native caret, which sits above the placeholder on an empty note.
     expect(container.querySelector('.cm-cursorLayer')).not.toBeNull()
+  })
+
+  it('sets the editor text to 16px below md or on a touch screen, so iOS Safari does not zoom in, and 15px otherwise', () => {
+    const { container } = render(<MarkdownEditor value="Packing list" onChange={() => {}} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    // The focus target is the contenteditable root, not the text at the caret.
+    expect(winningFontSize(view.contentDOM, true)).toBe('1rem')
+    // A desktop with a mouse: .cm-content sets no size of its own, so the root's 15px applies.
+    expect(winningFontSize(view.contentDOM, false)).toBeUndefined()
+    expect(winningFontSize(view.dom, false)).toBe('0.9375rem')
+    expect(winningFontSize(view.dom, true)).toBe('0.9375rem')
+  })
+
+  it('sets the find and replace fields to 16px on a phone over the base theme\'s 70%, and leaves 70% on a desktop', () => {
+    const { container } = render(<MarkdownEditor value="a" onChange={() => {}} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    act(() => {
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }))
+    })
+    const field = container.querySelector('.cm-panel.cm-search .cm-textfield')
+    if (!field) throw new Error('find field missing')
+    expect(winningFontSize(field, true)).toBe('1rem')
+    expect(winningFontSize(field, false)).toBe('70%')
+  })
+
+  it('sets the go-to-line field to 16px on a phone too, and leaves the base 70% on a desktop', () => {
+    const { container } = render(<MarkdownEditor value={'a\nb'} onChange={() => {}} ariaLabel="Note body" />)
+    const view = viewOf(container)
+    act(() => {
+      gotoLine(view)
+    })
+    const field = container.querySelector('.cm-dialog .cm-textfield')
+    if (!field) throw new Error('go-to-line field missing')
+    expect(winningFontSize(field, true)).toBe('1rem')
+    expect(winningFontSize(field, false)).toBe('70%')
   })
 
   it('paints the drawn selection with the theme colour, focused or not, over the base theme', () => {

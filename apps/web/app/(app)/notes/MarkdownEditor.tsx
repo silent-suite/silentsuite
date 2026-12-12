@@ -99,6 +99,17 @@ const editorTheme = EditorView.theme({
     margin: '0.125rem',
   },
   '.cm-panel.cm-search label': { marginRight: '0.5rem' },
+  // iOS Safari zooms the page in when a focused field's text is under 16px.
+  // The focus target is .cm-content, not the text at the caret. Below md or on
+  // a touch screen (what Tailwind's max-md: and the coarse pointer give the
+  // page fields), the editor and its text fields use 16px; a desktop with a mouse keeps 15px.
+  // No & inside the at-rule: style-mod would write the at-rule text as the
+  // selector and drop the rule.
+  '@media not all and (min-width: 768px), (pointer: coarse)': {
+    '.cm-content': { fontSize: '1rem' },
+    // The find fields and the go-to-line field (Mod-Alt-g), which sits in a .cm-dialog.
+    '.cm-panel.cm-search .cm-textfield, .cm-dialog .cm-textfield': { fontSize: '1rem' },
+  },
 })
 
 const markdownHighlight = HighlightStyle.define([
