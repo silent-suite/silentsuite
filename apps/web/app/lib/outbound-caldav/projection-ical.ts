@@ -6,8 +6,8 @@ export type Property = { value: string; params: ReadonlyMap<string, string> }
 export type Component = { name: string; properties: Map<string, Property[]>; children: Component[] }
 
 const contained = new Map([
-  ['VCALENDAR', new Set(['VEVENT', 'VTIMEZONE'])],
   ['VEVENT', new Set(['VALARM'])],
+  ['VTODO', new Set(['VALARM'])],
   ['VTIMEZONE', new Set(['STANDARD', 'DAYLIGHT'])],
 ])
 
@@ -49,7 +49,7 @@ export function calendarBytes(ics: string): number {
 
 // Parameters are scanned before the value so colons and semicolons in quoted
 // metadata cannot turn into event properties.
-const contentLine = /^([a-z0-9-]+)((?:;[a-z0-9-]+=(?:"[^"]*"|[^";:,]*)(?:,(?:"[^"]*"|[^";:,]*))*)*):([\s\S]*)$/i
+export const contentLine = /^([a-z0-9-]+)((?:;[a-z0-9-]+=(?:"[^"]*"|[^";:,]*)(?:,(?:"[^"]*"|[^";:,]*))*)*):([\s\S]*)$/i
 const paramField = /;([a-z0-9-]+)=((?:"[^"]*"|[^";:,]*)(?:,(?:"[^"]*"|[^";:,]*))*)/gi
 
 function paramsFor(fields: string): Map<string, string> {
@@ -63,7 +63,7 @@ function paramsFor(fields: string): Map<string, string> {
   return params
 }
 
-export function readCalendar(ics: string, allowBareEvent: boolean): Component {
+export function readCalendar(ics: string, allowBareEvent: boolean, type: 'VEVENT' | 'VTODO' = 'VEVENT'): Component {
   const stack: Component[] = []
   let root: Component | undefined
   for (const line of unfoldedLines(ics)) {
@@ -75,7 +75,8 @@ export function readCalendar(ics: string, allowBareEvent: boolean): Component {
     if (name === 'BEGIN') {
       const componentName = value!.toUpperCase()
       requireValid(!fields && (parent
-        ? contained.get(parent.name)?.has(componentName)
+        ? (parent.name === 'VCALENDAR' ? componentName === type || componentName === 'VTIMEZONE'
+          : contained.get(parent.name)?.has(componentName))
         : !root && (componentName === 'VCALENDAR' || (allowBareEvent && componentName === 'VEVENT'))))
       const component: Component = { name: componentName, properties: new Map(), children: [] }
       if (parent) parent.children.push(component)

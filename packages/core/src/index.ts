@@ -23,6 +23,7 @@ export {
   COLLECTION_TYPE_PREFERENCES,
   COLLECTION_TYPE_LABEL_INDEX,
   COLLECTION_TYPE_NOTE_CONTACT_LINKS,
+  COLLECTION_TYPE_SHARING_APPROVALS,
 } from './etebase/constants.js';
 export type { CollectionType } from './etebase/constants.js';
 

@@ -29,7 +29,7 @@ const outboundCalDAVNetworkOnly = {
   urlPattern: ({ sameOrigin, url }) => {
     if (!sameOrigin) return false
     try {
-      return /^\/(?:api\/v1\/outbound-caldav|outbound-caldav|\.well-known\/caldav)(?:\/|$)/.test(decodeURIComponent(url.pathname))
+      return /^\/(?:api\/v1\/outbound-caldav|outbound-caldav|\.well-known\/(?:caldav|carddav))(?:\/|$)/.test(decodeURIComponent(url.pathname))
     } catch {
       return false
     }

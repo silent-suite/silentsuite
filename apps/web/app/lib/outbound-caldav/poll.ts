@@ -1,5 +1,6 @@
 import { ControlError, type Grant } from './control'
-import { hasLiveWork, nextWork, processWork, refreshSnapshot, type PublisherContext } from './publisher'
+import type { SourceKind } from './kinds'
+import { enforceApproval, hasLiveWork, nextWork, processWork, refreshSnapshot, refusedGrants, type PublisherContext } from './publisher'
 
 const POLL_INTERVAL_MS = 1_500
 const RENEW_AFTER_MS = 45_000
@@ -11,12 +12,19 @@ const PASSIVE_WAKE_MS = 60_000
 export interface PublisherStatus {
   availability: 'ready' | 'unavailable' | 'disabled'
   grants?: Grant[]
+  /** Shares this publisher refused because their approval did not cover the server's state, with the time it checked. */
+  refused?: Record<string, number>
+  /** Kinds the server can share; absent when it shares single calendars only. */
+  kinds?: readonly SourceKind[]
 }
+
+// What the owner's approval covers; a share is checked again when this changes.
+const approvalKey = (g: Grant) => JSON.stringify([g.mode, g.accessLevel, ...g.sources.map(({ uid, kind }) => `${kind}:${uid}`)])
 
 export interface Poller {
   stop: () => void
-  /** Republish the shares covering these calendars now, bypassing the retry delay. */
-  wake: (calendarUids?: readonly string[]) => void
+  /** Republish the shares covering these sources now, bypassing the retry delay. */
+  wake: (sourceUids?: readonly string[]) => void
 }
 
 /**
@@ -33,6 +41,10 @@ export function startPolling(
   const latestAttempt = new Map<string, number>()
   const latestCopy = new Map<string, { attempt: string; at: number }>()
   const forceRefresh = new Set<string>()
+  // The approval key each share was last checked at, and when a check last started.
+  const checked = new Map<string, string>()
+  const latestCheck = new Map<string, number>()
+  let kinds: readonly SourceKind[] | undefined
   let listing = false
   let enabled = passive
   let stopped = false
@@ -47,6 +59,15 @@ export function startPolling(
       if (state.grant.sourceUid !== g.sourceUid || state.grant.mode !== g.mode || state.grant.zone !== g.zone) return
       if (!state.grant.sourceToken) return
       const now = Date.now()
+      const key = approvalKey(state.grant)
+      if (checked.get(g.id) !== key && now - (latestCheck.get(g.id) ?? -Infinity) >= REFRESH_RETRY_MS) {
+        // A fresh share may never be renewed, so check its approval once here: an unapproved share is
+        // reported unavailable, and the server stops serving it. Publication checks it again each time.
+        latestCheck.set(g.id, now)
+        await enforceApproval(context, state.grant)
+        assertCurrent()
+        checked.set(g.id, key)
+      }
       const scheduler = state.grant.mode === 'scheduler'
       if (hasLiveWork(state, now)) {
         if (await processWork(context, state)) latestAttempt.delete(g.id)
@@ -84,7 +105,7 @@ export function startPolling(
 
   function settled(current: Grant[]) {
     return refreshing.size === 0 && inspecting.size === 0 && forceRefresh.size === 0
-      && current.every((g) => g.pendingCopies === 0 && (g.phase === 'fresh' || g.phase === 'conflict'))
+      && current.every((g) => g.pendingCopies === 0 && (g.phase === 'fresh' || g.phase === 'conflict') && checked.get(g.id) === approvalKey(g))
   }
 
   async function tick() {
@@ -92,13 +113,16 @@ export function startPolling(
     listing = true
     try {
       assertCurrent()
-      if (!enabled) enabled = await control.capability()
+      if (!enabled) {
+        kinds = (await control.capability()).kinds
+        enabled = true
+      }
       const listed = await control.list()
       assertCurrent()
       grants = listed
-      update({ availability: 'ready', grants })
+      update({ availability: 'ready', grants, refused: refusedGrants(control), kinds })
       const current = new Set(grants.map((grant) => grant.id))
-      for (const id of latestAttempt.keys()) if (!current.has(id)) latestAttempt.delete(id)
+      for (const known of [latestAttempt, checked, latestCheck]) for (const id of known.keys()) if (!current.has(id)) known.delete(id)
       const kept = passive ? grants.filter((grant) => grant.mode === 'scheduler') : grants
       // An account without scheduling shares never needs a passive session again.
       if (passive && kept.length === 0) return stop()
@@ -113,7 +137,8 @@ export function startPolling(
         update({ availability: 'disabled' })
         stop()
       } else {
-        update({ availability: 'unavailable', grants })
+        // Keep known refusals with the cached grants, so a refused share never reads as published.
+        update({ availability: 'unavailable', grants, refused: refusedGrants(control), kinds })
       }
     } finally {
       listing = false
@@ -125,10 +150,10 @@ export function startPolling(
     clearInterval(timer)
   }
 
-  function wake(calendarUids?: readonly string[]) {
+  function wake(sourceUids?: readonly string[]) {
     if (stopped) return
     for (const grant of grants ?? []) {
-      if (!calendarUids || grant.sources.some(({ uid }) => calendarUids.includes(uid))) {
+      if (!sourceUids || grant.sources.some(({ uid }) => sourceUids.includes(uid))) {
         latestAttempt.delete(grant.id)
         latestCopy.delete(grant.id)
       }

@@ -226,6 +226,30 @@ describe('useEtebaseStore collection discovery error state', () => {
     }
   })
 
+  it('never lists or shows the External sharing approvals collection as a calendar, task list, address book or notebook', async () => {
+    const approvals = 'silentsuite.sharing-approvals'
+    const { list } = fakeAccount({ ...existingPlan(), [approvals]: async () => page([collection('approvals-1', 'Sharing approvals')]) })
+
+    await useEtebaseStore.getState().initialize()
+
+    const state = useEtebaseStore.getState()
+    expect(state.isInitialized).toBe(true)
+    expect(new Set(list.mock.calls.map(([type]) => type))).toEqual(new Set([CALENDAR, TASKS, CONTACTS, NOTES]))
+    expect(Object.values(state.collections).flat().map((listed: any) => listed.uid)).not.toContain('approvals-1')
+  })
+
+  it('drops an approvals collection that a server returns in another domain\'s listing', async () => {
+    const hidden = { ...collection('approvals-1', 'Sharing approvals'), getCollectionType: () => 'silentsuite.sharing-approvals' }
+    fakeAccount({ ...existingPlan(), [NOTES]: async () => page([collection('notes-1'), hidden]), [CALENDAR]: async () => page([collection('calendar-1'), hidden]) })
+
+    await useEtebaseStore.getState().initialize()
+
+    const state = useEtebaseStore.getState()
+    expect(state.isInitialized).toBe(true)
+    expect(state.collections.notes.map((listed: any) => listed.uid)).toEqual(['notes-1'])
+    expect(state.collections.calendar.map((listed: any) => listed.uid)).toEqual(['calendar-1'])
+  })
+
   it('marks every visible domain failed and reports each terminal domain when a restored discovery page fails', async () => {
     const { create, upload } = fakeAccount({ ...existingPlan(), [TASKS]: async () => { throw serverError() } })
     await enqueue({ type: 'update', collectionType: 'tasks', collectionUid: 'tasks-1', itemUid: 'task-1' }, queueGuard())

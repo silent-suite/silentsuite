@@ -38,6 +38,7 @@ try {
       'fixture:crypto': join(upstreamLib, 'crypto.ts'),
       'fixture:publisher': resolve(repository, 'apps/web/app/lib/outbound-caldav/publisher.ts'),
       'fixture:control': resolve(repository, 'apps/web/app/lib/outbound-caldav/control.ts'),
+      'fixture:approving-control': resolve(repository, 'apps/web/app/lib/outbound-caldav/approving-control.ts'),
       'fixture:projection': resolve(repository, 'apps/web/app/lib/outbound-caldav/projection.ts'),
     },
     plugins: [{

@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import * as Etebase from 'etebase';
 import ICAL from 'ical.js';
 import { getBasicAuthHeaders } from 'tsdav';
-import { COLLECTION_TYPE_CALENDAR, serializeCalendarEvent } from '@silentsuite/core';
+import { COLLECTION_TYPE_CALENDAR, serializeCalendarEvent, setCollectionKeyPinStore } from '@silentsuite/core';
 import buildCalendarService from 'fixture:adapter';
 import { symmetricEncrypt } from 'fixture:crypto';
+import { approvingControl } from 'fixture:approving-control';
 import { createOwnerControl } from 'fixture:control';
 import { parseBookingInterval, projectBusy } from 'fixture:projection';
 import { reconcileCopies, refreshSnapshot } from 'fixture:publisher';
@@ -116,6 +117,15 @@ export async function run(origin, key) {
   const at = (...pairs) => pairs.map(([start, end]) => [Date.parse(time(start)), Date.parse(time(end))]);
   const sameSpans = (intervals, expected) => JSON.stringify(spans(intervals)) === JSON.stringify(expected);
   await Etebase.ready;
+  // Listing the owner's share approvals checks collection key pins, as the web app does; keep them in memory.
+  const pins = new Map();
+  setCollectionKeyPinStore({
+    async update(account, admit) {
+      const known = pins.get(account) ?? new Map();
+      for (const [uid, pin] of admit(known)) known.set(uid, pin);
+      pins.set(account, known);
+    },
+  });
 
   const { owner, selected, other, reader } = await caseRun('native signup and two independent SDK sessions', async () => {
     const owner = await Etebase.Account.signup({ username: accountName, email: accountName }, password, origin);
@@ -133,8 +143,12 @@ export async function run(origin, key) {
   const assertCurrent = () => {};
   let control;
   let context;
+  let unapproved;
   const attach = (account) => {
-    control = createOwnerControl({ account, signal: AbortSignal.timeout(90_000), assertCurrent });
+    // Like the web app, shares are created and revoked through the control that writes the owner's approvals.
+    const scope = { account, signal: AbortSignal.timeout(90_000), assertCurrent };
+    control = approvingControl(scope);
+    unapproved = createOwnerControl(scope);
     context = {
       account, control, assertCurrent,
       assertSourcesIdle: async () => {},
@@ -217,6 +231,19 @@ export async function run(origin, key) {
     }
   });
 
+  await caseRun('a share without the owner approval is not published', async () => {
+    const share = await unapproved.create({
+      sourceUid: selected.uid, mode: 'full', label: 'Synthetic unapproved recipient', zone: 'UTC',
+    });
+    try {
+      await refreshSnapshot(context, await control.state(share.grant.id));
+      const state = await control.state(share.grant.id);
+      check(state.grant.phase !== 'fresh' && state.full.length === 0, 'A share without an approval was published');
+    } finally {
+      await unapproved.revoke(share.grant.id);
+    }
+  });
+
   const { grant, second, adapter, otherAdapter, busy, bookings, otherBusy, otherBookings } = await caseRun('scoped Cal.diy discovery over HTTPS', async () => {
     check(await control.capability(), 'Expected enabled owner capability over HTTPS');
     const grant = await makeGrant('Primary synthetic scheduler');
@@ -260,7 +287,10 @@ export async function run(origin, key) {
     check(state.grant.phase === 'fresh', 'A server-held booking made the share stale');
     check(state.grant.pendingCopies === 1 && state.work.length === 1 && state.work[0].kind === kind,
       'Expected exactly one pending copy');
-    return state.work[0];
+    const work = state.work[0];
+    check(kind === 'delete' ? work.content === null : typeof work.content === 'string',
+      'Unexpected pending booking content');
+    return work;
   }
 
   async function copied(...shares) {
@@ -302,7 +332,7 @@ export async function run(origin, key) {
     const result = await outcome(adapter.createEvent(event(uid, 11, bookings), credentialId)).result;
     check(result.ok && result.value.uid === uid, 'Cal.diy create failed');
     await readBack();
-    const { ics } = await pendingCopy(grant, 'create');
+    const { content: ics } = await pendingCopy(grant, 'create');
     assertBooking(ics, uid, 11);
     check((await adapter.getAvailability(dayQuery)).some((interval) => covers(interval, time(11), time(11.5))),
       'Server-held booking absent from Busy');
@@ -321,12 +351,12 @@ export async function run(origin, key) {
     await readBack([{ uid, ics: created.ics }]);
     const work = await pendingCopy(grant, 'replace');
     check(work.nativeUid === created.nativeUid, 'Replace targeted another native item');
-    assertBooking(work.ics, uid, 12);
+    assertBooking(work.content, uid, 12);
     const moved = await adapter.getAvailability(dayQuery);
     check(moved.some((interval) => covers(interval, time(12), time(12.5))) &&
       !moved.some((interval) => covers(interval, time(11), time(11.5))), 'Busy did not move with reschedule');
     await copyAll(grant);
-    const native = await readBack([{ uid, ics: work.ics }]);
+    const native = await readBack([{ uid, ics: work.content }]);
     check(native.bookings[0].uid === created.nativeUid, 'Reschedule duplicated the native item');
     await copied(grant, second);
     await publish(grant);
@@ -344,7 +374,7 @@ export async function run(origin, key) {
       headers: getBasicAuthHeaders({ username: second.username, password: second.password }),
     });
     check(denied.status === 404, 'Another scheduler could read the first scheduler’s object');
-    return work.ics;
+    return work.content;
   });
 
   await caseRun('conditional cancellation removes the native booking', async () => {
@@ -380,7 +410,7 @@ export async function run(origin, key) {
     const result = await outcome(adapter.createEvent(event(withdrawn, 14), credentialId)).result;
     check(!result.ok, 'Cal.diy reported success although Busy refused the write');
     const work = await pendingCopy(grant, 'create');
-    assertBooking(work.ics, withdrawn, 14);
+    assertBooking(work.content, withdrawn, 14);
     check((await outcome(adapter.deleteEvent(withdrawn)).result).ok, 'Cal.diy could not withdraw the booking');
     const { grant: current, work: left } = await control.state(grantId);
     check(current.pendingCopies === 0 && left.length === 0, 'A withdrawn booking that was never copied left work');
@@ -459,23 +489,23 @@ export async function run(origin, key) {
   const keptCopy = await caseRun('owner app starts and copies the booking into Source exactly once', async () => {
     attach(await Etebase.Account.login(accountName, password, origin));
     const work = await pendingCopy(multi.share, 'create');
-    assertBooking(work.ics, kept, 11);
+    assertBooking(work.content, kept, 11);
     await copyAll(multi.share);
-    const native = await readBack([{ uid: kept, ics: work.ics }]);
+    const native = await readBack([{ uid: kept, ics: work.content }]);
     await copied(multi.share, grant, second);
     const { grant: after } = await control.state(multi.share.grant.id);
 
     check(await reconcileCopies(context, multi.share.grant.id) === 0, 'Second reconcile reported pending copies');
     check((await control.state(multi.share.grant.id)).grant.generation === after.generation,
       'A second reconcile run wrote again');
-    const again = await readBack([{ uid: kept, ics: work.ics }]);
+    const again = await readBack([{ uid: kept, ics: work.content }]);
     check(again.bookings.length === 1 && again.bookings[0].uid === native.bookings[0].uid,
       'A second reconcile run created another native item');
 
     await publish(multi.share);
     check(sameSpans(await multi.service.getAvailability({ ...dayQuery, selectedCalendars: [multi.busy] }),
       at([9, 10], [11, 11.5], [15, 16])), 'Republication lost the copied booking or an event');
-    return { uid: kept, ics: work.ics };
+    return { uid: kept, ics: work.content };
   });
 
   await caseRun('independent source edit makes availability stale and refuses booking', async () => {

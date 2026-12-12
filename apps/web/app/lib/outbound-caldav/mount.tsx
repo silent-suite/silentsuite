@@ -7,29 +7,38 @@ import type { Poller, PublisherStatus } from './poll'
 import { ControlError } from './control'
 import { openOwnerScope, useCanShare, useExternalSharingEnabled, useOutboundSession, useOutboundStatusStore } from './session'
 
-// Calendar edits arrive in bursts (optimistic update, upload, queue flush); republish once they settle.
+// Edits arrive in bursts (optimistic update, upload, queue flush); republish once they settle.
 const WRITE_SETTLE_MS = 2_000
 
-/** Republish covered shares after calendar changes in this session, including queued writes once they flush. */
-function watchCalendarWrites(poller: Poller) {
+function watchSourceWrites(poller: Poller, passive: boolean) {
   let timer: ReturnType<typeof setTimeout> | undefined
-  let unsubscribeEvents: (() => void) | undefined
   let closed = false
   const changed = () => {
     clearTimeout(timer)
     timer = setTimeout(() => poller.wake(), WRITE_SETTLE_MS)
   }
-  const unsubscribeQueue = useSyncStore.subscribe((s, prior) => {
+  const unsubscribe = [useSyncStore.subscribe((s, prior) => {
     if (s.pendingQueueCount < prior.pendingQueueCount) changed()
-  })
-  void import('@/app/stores/use-calendar-store').then(({ useCalendarStore }) => {
-    if (!closed) unsubscribeEvents = useCalendarStore.subscribe((s, prior) => { if (s.events !== prior.events) changed() })
-  }).catch(() => undefined)
+  })]
+  const watch = (loaded: Promise<() => () => void>) => {
+    void loaded.then((subscribe) => {
+      if (!closed) unsubscribe.push(subscribe())
+    }).catch(() => undefined)
+  }
+  watch(import('@/app/stores/use-calendar-store').then(({ useCalendarStore }) =>
+    () => useCalendarStore.subscribe((s, prior) => { if (s.events !== prior.events) changed() })))
+  if (!passive) {
+    watch(import('@/app/stores/use-task-store').then(({ useTaskStore }) =>
+      () => useTaskStore.subscribe((s, prior) => { if (s.tasks !== prior.tasks) changed() })))
+    watch(import('@/app/stores/use-contact-store').then(({ useContactStore }) =>
+      () => useContactStore.subscribe((s, prior) => { if (s.contacts !== prior.contacts) changed() })))
+    watch(import('@/app/stores/use-note-store').then(({ useNoteStore }) =>
+      () => useNoteStore.subscribe((s, prior) => { if (s.notes !== prior.notes) changed() })))
+  }
   return () => {
     closed = true
     clearTimeout(timer)
-    unsubscribeQueue()
-    unsubscribeEvents?.()
+    for (const remove of unsubscribe) remove()
   }
 }
 
@@ -53,7 +62,7 @@ export function ExternalSharingPublisher() {
       void Promise.all([import('./poll'), import('./projection')]).then(([{ startPolling }, projection]) => {
         scope.assertCurrent()
         const poller = startPolling({ ...scope, projection }, scope.signal, saveStatus, passive)
-        const unwatch = watchCalendarWrites(poller)
+        const unwatch = watchSourceWrites(poller, passive)
         stop = () => { unwatch(); poller.stop() }
       }).catch(() => saveStatus({ availability: 'unavailable' }))
     } else {

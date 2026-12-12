@@ -7,7 +7,9 @@ import { getAll } from '@/app/lib/offline-queue'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
-import { createOwnerControl, verifiedNativeOrigin } from './control'
+import { approvingControl } from './approving-control'
+import { verifiedNativeOrigin, type GrantSource } from './control'
+import { SOURCE_FORMAT } from './kinds'
 import type { PublisherStatus } from './poll'
 import type { NativeAccount } from './wire'
 
@@ -102,16 +104,15 @@ export function openOwnerScope(session: Session, permission: Permission) {
   return {
     account,
     signal: controller.signal,
-    control: createOwnerControl({ account, signal: controller.signal, assertCurrent }),
+    control: approvingControl({ account, signal: controller.signal, assertCurrent }),
     assertCurrent,
-    async assertSourcesIdle(sourceUids: readonly string[]) {
+    async assertSourcesIdle(sources: readonly GrantSource[]) {
       assertCurrent()
       const queue = await getAll({ accountEpoch: epoch, accountFingerprint: fingerprint })
       assertCurrent()
-      const covered = (uid: string | undefined) => !!uid && sourceUids.includes(uid)
-      if (queue.some((entry) => entry.collectionType === 'calendar'
-        && (!entry.collectionUid || covered(entry.collectionUid) || covered(entry.targetCollectionUid)))) {
-        throw new Error('Pending calendar changes')
+      if (queue.some((entry) => sources.some(({ uid, kind }) => entry.collectionType === SOURCE_FORMAT[kind].store
+        && (!entry.collectionUid || entry.collectionUid === uid || entry.targetCollectionUid === uid)))) {
+        throw new Error('Pending collection changes')
       }
     },
     close() {
