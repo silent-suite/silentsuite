@@ -742,8 +742,10 @@ def test_replacement_of_a_note_without_metadata_adds_only_its_time(owner):
     assert set(fetched.meta) == {"mtime"} and fetched.content == b"Changed"
 
 
-def _published_size(owner, operation, body):
+def _published_size(owner, operation, body, generation):
     """The byte size of the refresh that follows the committed change, measured on its own."""
+    # The commit advances the generation, and the refresh after it carries the new one.
+    owner.state["grant"]["generation"] = generation + 1
     manager = owner.managers["notes-source"][1]
     page = manager.list.return_value
     members = list(page.data)
@@ -771,16 +773,12 @@ def _published_size(owner, operation, body):
     outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=request)
     manager.list.return_value = page
     owner.state["full"][:] = full
+    owner.state["grant"]["generation"] = generation
     owner.calls.clear()
     return sizes[0]
 
 
-@pytest.mark.parametrize("operation", ["create", "replace"])
-@pytest.mark.parametrize("over", [False, True], ids=["fits", "one-byte-over"])
-def test_change_that_would_push_the_share_over_its_cap_is_refused(owner, monkeypatch, operation, over):
-    body = "abc\n" * 2048
-    size = _published_size(owner, operation, body)
-    monkeypatch.setattr(outbound_sharing, "MAX_BYTES", size - over)
+def _prepare_change(owner, operation, body):
     if operation == "create":
         manager = owner.managers["notes-source"][1]
         created = _native_item("new-item", b"")
@@ -791,6 +789,16 @@ def test_change_that_would_push_the_share_over_its_cap_is_refused(owner, monkeyp
         # Replacing the note's body leaves only the new one in the publication.
         _replaceable_note(owner, {"name": "Renamed", "mtime": 0})
         owner.state["work"] = [_replacement(body)]
+
+
+@pytest.mark.parametrize("operation", ["create", "replace"])
+@pytest.mark.parametrize("over", [False, True], ids=["fits", "one-byte-over"])
+@pytest.mark.parametrize("generation", [4, 9], ids=["same-digits", "one-more-digit"])
+def test_change_that_would_push_the_share_over_its_cap_is_refused(owner, monkeypatch, operation, over, generation):
+    body = "abc\n" * 2048
+    size = _published_size(owner, operation, body, generation)
+    monkeypatch.setattr(outbound_sharing, "MAX_BYTES", size - over)
+    _prepare_change(owner, operation, body)
     on_commit = Mock()
     outbound_sharing.Publisher().poll(owner.session, lambda: None, on_commit, request=owner.request)
     if over:
@@ -800,3 +808,47 @@ def test_change_that_would_push_the_share_over_its_cap_is_refused(owner, monkeyp
     else:
         assert owner.calls[-1][1] == "/grants/sample-grant/work/live-intent/commit"
         on_commit.assert_called_once_with()
+
+
+class _PagedOptions:
+    """FetchOptions that keep the cursor, so a test listing can be served in pages."""
+
+    cursor = None
+
+    def stoken(self, value):
+        self.cursor = value
+        return self
+
+    def limit(self, _):
+        return self
+
+    def with_collection(self, _):
+        return self
+
+
+@pytest.mark.parametrize("operation,committed", [("create", False), ("replace", True)])
+def test_create_that_would_overrun_the_source_scan_is_refused(owner, monkeypatch, operation, committed):
+    # Two pages of two rows: the root, the bound note, the structured note and a deleted note.
+    monkeypatch.setattr(outbound_sharing, "PAGE_SIZE", 2)
+    monkeypatch.setattr(outbound_sharing, "MAX_PAGES", 2)
+    monkeypatch.setattr(outbound_sharing, "FetchOptions", _PagedOptions)
+    manager = owner.managers["notes-source"][1]
+    deleted = _native_item("deleted-note", b"")
+    deleted.deleted = True
+    rows = [*manager.list.return_value.data, deleted]
+
+    def page(options):
+        start = int(options.cursor or 0)
+        return SimpleNamespace(done=start + 2 >= len(rows), stoken=str(start + 2), data=rows[start:start + 2])
+
+    manager.list.side_effect = page
+    _prepare_change(owner, operation, "Small")
+    on_commit = Mock()
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, on_commit, request=owner.request)
+    if committed:
+        # A replacement adds no row, so the full last page still publishes.
+        assert owner.calls[-1][1] == "/grants/sample-grant/work/live-intent/commit"
+        on_commit.assert_called_once_with()
+    else:
+        assert _rejection(owner) == "unsupported"
+        assert not any(path.endswith("/commit") for _, path, _ in owner.calls)

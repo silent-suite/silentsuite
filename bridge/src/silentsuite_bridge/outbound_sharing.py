@@ -440,7 +440,8 @@ def _open_source(session, check, source):
     return collection, items
 
 
-def _list_source(collection, items, check):
+def _list_source(collection, items, check, added=0):
+    """Yield the live items. ``added`` native rows must still fit the scan budget afterwards."""
     cursor = None
     seen = set()
     seen_cursors = set()
@@ -463,6 +464,9 @@ def _list_source(collection, items, check):
                     raise ProjectionError("source_unavailable")
                 yield item
         if page.done and collection.uid in seen:
+            # Every row counts toward the budget, including the root and deleted items.
+            if len(seen) + added > MAX_PAGES * PAGE_SIZE:
+                raise ProjectionError("share_too_large")
             return
         cursor = page.stoken
         if page.done or not cursor or cursor in seen_cursors or not rows:
@@ -491,8 +495,10 @@ def _snapshot(session, check, state, sources, by_uid, by_href, change=None):
         kind = source["kind"]
         collection, items = _open_source(session, check, source)
         resource_uids = set()
-        rows = _list_source(collection, items, check)
-        if change is not None and change[1]["sourceUid"] == uid:
+        changed = change is not None and change[1]["sourceUid"] == uid
+        # A create adds a native row that every later scan of this source must also read.
+        rows = _list_source(collection, items, check, added=int(changed and change[0] is None))
+        if changed:
             rows = itertools.chain((item for item in rows if item.uid != change[0]), [None])
         for item in rows:
             if len(full) + len(skipped) >= MAX_OBJECTS:
@@ -672,7 +678,9 @@ def _process_work(session, check, owner, state, work):
             # larger than the items themselves. Measure it as the refresh will, with this
             # change applied, so a saved change cannot make the whole share unavailable.
             by_href[source_uid, row["href"]] = row
-            _snapshot(session, check, state, sources, by_uid, by_href, (work["nativeUid"], row))
+            # A commit advances the generation, which the next publication carries.
+            after = {**state, "grant": {**grant, "generation": grant["generation"] + 1}}
+            _snapshot(session, check, after, sources, by_uid, by_href, (work["nativeUid"], row))
         _require_idle(session, [source_uid])
     except _PendingEditsError:
         reason = "unavailable"
