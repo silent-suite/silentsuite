@@ -565,13 +565,15 @@ it('asks the owner to confirm a share without an approval, then shows its normal
   expect(approval.state).toHaveBeenCalledWith(expect.objectContaining({ id: 'share-1' }), approval.loaded)
   fireEvent.click(screen.getByRole('button', { name: 'Confirm share for Claude agent' }))
   const note = screen.getByText('Confirm that this share may include:').parentElement!
-  expect(within(note).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['cal-a', 'task-a', 'book-a', 'note-a'])
+  expect((await within(note).findAllByRole('listitem')).map((item) => item.textContent)).toEqual(['cal-a', 'task-a', 'book-a', 'note-a'])
   fireEvent.click(within(note).getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByText('Confirm that this share may include:')).not.toBeInTheDocument()
   expect(approval.write).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Confirm share for Claude agent' }))
   const lists = send.mock.calls.length
-  fireEvent.click(within(screen.getByText('Confirm that this share may include:').parentElement!).getByRole('button', { name: 'Confirm', exact: true }))
+  const confirm = within(screen.getByText('Confirm that this share may include:').parentElement!).getByRole('button', { name: 'Confirm', exact: true })
+  await waitFor(() => expect(confirm).toBeEnabled())
+  fireEvent.click(confirm)
   await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Published'))
   expect(approval.write).toHaveBeenCalledTimes(1)
   expect(approval.write).toHaveBeenCalledWith(expect.objectContaining({ id: 'share-1', sources: mixedGrant.sources }),
@@ -618,4 +620,33 @@ it('shows the server status without a Confirm button while approvals cannot be r
   await waitFor(() => expect(approval.load).toHaveBeenCalled())
   expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Published')
   expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument()
+})
+
+it('confirms only collections it can identify on this device', async () => {
+  useMixedCollections()
+  const hidden = { uid: 'book-hidden', token: 'token-e', kind: 'contacts', davPath: '/outbound-caldav/addressbooks/share-2/contacts-2/' }
+  const gone = { uid: 'note-gone', token: 'token-f', kind: 'notes', davPath: '/outbound-caldav/notes/share-3/notes-2/' }
+  const first = mixedGrant.sources[0]!
+  mixedFetch([
+    { ...mixedGrant, id: 'share-2', label: 'Known agent', sources: [{ ...first, davPath: '/outbound-caldav/calendars/share-2/events-1/' }, hidden] },
+    { ...mixedGrant, id: 'share-3', label: 'Unknown agent', sources: [{ ...first, davPath: '/outbound-caldav/calendars/share-3/events-1/' }, gone] },
+  ])
+  const fetchCollection = fixture.source.getMockImplementation()!
+  fixture.source.mockImplementation(async (uid: string) => uid === 'note-gone' ? Promise.reject(new Error('not found')) : fetchCollection(uid))
+  approval.state.mockReturnValue('needs_confirmation')
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  // A collection missing from this device's lists is named after checking it by its ID.
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm share for Known agent' }))
+  const known = screen.getByText('Confirm that this share may include:').parentElement!
+  expect((await within(known).findAllByRole('listitem')).map((item) => item.textContent)).toEqual(['cal-a', 'book-hidden'])
+  await waitFor(() => expect(within(known).getByRole('button', { name: 'Confirm', exact: true })).toBeEnabled())
+  fireEvent.click(within(known).getByRole('button', { name: 'Cancel' }))
+  // One collection that cannot be checked withholds the confirmation for the whole share.
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm share for Unknown agent' }))
+  await screen.findByText("Some collections in this share can't be found. Revoke this share and create it again.")
+  expect(screen.queryByText('Confirm that this share may include:')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Confirm', exact: true })).not.toBeInTheDocument()
+  expect(screen.queryByText('Unknown collection')).not.toBeInTheDocument()
+  expect(approval.write).not.toHaveBeenCalled()
 })

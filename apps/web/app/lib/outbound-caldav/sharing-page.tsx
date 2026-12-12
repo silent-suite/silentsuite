@@ -356,7 +356,8 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
   const [manual, setManual] = useState<Grant[] | undefined>()
   const [revoked, setRevoked] = useState<string[]>([])
   const [confirm, setConfirm] = useState<Grant | null>(null)
-  const [approve, setApprove] = useState<Grant | null>(null)
+  // Names come from the collections themselves; 'missing' when one of them cannot be identified.
+  const [approve, setApprove] = useState<{ grant: Grant; names?: string[]; missing?: true } | null>(null)
   // Approvals read for one set of listed shares; bump the round to read them again after a confirmation.
   const [approvals, setApprovals] = useState<{ key: string; state: (grant: Grant) => ApprovalState } | null>(null)
   const [approvalRound, setApprovalRound] = useState(0)
@@ -387,6 +388,26 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
     }
   }
 
+  const openApproval = (grant: Grant) => {
+    setApprove({ grant })
+    setConfirm(null)
+    void run(async (scope) => {
+      // The owner only approves collections this device can open and name, never an ID the server supplied alone.
+      const { nativeSource } = await import('@/app/lib/outbound-caldav/native')
+      scope.assertCurrent()
+      const manager = scope.account.getCollectionManager()
+      const names: string[] = []
+      for (const { uid, kind } of grant.sources) {
+        const name = await nativeSource(manager, uid, kind, scope.assertCurrent)
+          .then((collection) => collection && (collection.getMeta().name || KINDS[kind].untitled), () => null)
+        scope.assertCurrent()
+        if (name === null) break
+        names.push(name)
+      }
+      const found = names.length === grant.sources.length
+      setApprove((current) => current?.grant !== grant ? current : found ? { grant, names } : { grant, missing: true })
+    })
+  }
   const grants = ((enabled ? automatic ?? lastKnown : undefined) ?? manual)?.filter((grant) => !revoked.includes(grant.id))
   // Read approvals again only when the listed shares or their sources change, not on every status poll.
   const approvalKey = grants?.length ? JSON.stringify([approvalRound, ...grants.map((grant) => [
@@ -442,7 +463,7 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
             </div>
             <div className="flex gap-2">
               {approval === 'needs_confirmation' && <button type="button" className={OUTLINE} aria-label={`Confirm share for ${grant.label}`}
-                disabled={working} onClick={() => { setApprove(grant); setConfirm(null) }}>Confirm</button>}
+                disabled={working} onClick={() => openApproval(grant)}>Confirm</button>}
               <button type="button" className={OUTLINE} aria-label={`Revoke access for ${grant.label}`} disabled={working}
                 onClick={() => { setConfirm(grant); setApprove(null); setUncopied(null) }}>Revoke</button>
             </div>
@@ -450,12 +471,14 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
         })}
       </ul>}
       {approve && <div className="space-y-2 rounded-md border border-[rgb(var(--border))] p-3 text-sm">
-        <p>Confirm that this share may include:</p>
-        <ul>{approve.sources.map((source) => <li key={source.uid}>{collectionName(source) ?? 'Unknown collection'}</li>)}</ul>
+        {approve.missing ? <p>Some collections in this share can&apos;t be found. Revoke this share and create it again.</p> : <>
+          <p>Confirm that this share may include:</p>
+          <ul>{approve.names?.map((name, index) => <li key={approve.grant.sources[index]!.uid}>{name}</li>)}</ul>
+        </>}
         <div className="flex gap-2">
-          <button type="button" className={OUTLINE} disabled={working} onClick={() => { void run(async (scope) => {
+          {!approve.missing && <button type="button" className={OUTLINE} disabled={working || !approve.names} onClick={() => { void run(async (scope) => {
             const { writeGrantApproval } = await import('./approval')
-            await writeGrantApproval(approve, scope)
+            await writeGrantApproval(approve.grant, scope)
             scope.assertCurrent()
             setApprove(null)
             setApprovalRound((round) => round + 1)
@@ -463,8 +486,8 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
             const listed = await scope.control.list().catch(() => null)
             scope.assertCurrent()
             if (listed) setManual(listed)
-          }) }}>Confirm</button>
-          <button type="button" className={OUTLINE} disabled={working} onClick={() => setApprove(null)}>Cancel</button>
+          }) }}>Confirm</button>}
+          <button type="button" className={OUTLINE} onClick={() => setApprove(null)}>Cancel</button>
         </div>
       </div>}
       {confirm && <div className="space-y-2 rounded-md border border-[rgb(var(--border))] p-3 text-sm">
