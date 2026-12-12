@@ -105,16 +105,18 @@ export async function processWork(context: CopyContext, state: GrantState): Prom
     if (!source || (copy && source.uid !== grant.sourceUid)) throw new IntentError('conflict')
     // Only the owner's encrypted approval, never the server's grant alone, admits a source; check before any read.
     if (!await checkApproval(context, grant)) throw new IntentError('unavailable')
-    let destination
-    try { [destination] = await scan(context, [source]) }
+    // A full share's write is sized against the whole publication, so it reads every source.
+    const sources = copy ? [source] : grant.sources
+    let scanned
+    try { scanned = await scan(context, sources, !copy) }
     catch (error) {
       // A copy rejection detaches the booking for good, so a transient read failure only retries later.
       if (copy) { assertCurrent(); return true }
       throw error
     }
-    const { items, rows } = destination!
+    const { items, rows } = scanned[sources.indexOf(source)]!
     assertCurrent()
-    const item = await prepareIntent(state, work, rows, items, assertCurrent)
+    const item = await prepareIntent(state, work, rows, items, assertCurrent, copy ? undefined : scanned.map((read) => read.rows))
     assertCurrent()
     wire = serializeNativeItem(item)
     if (item.collectionUid !== source.uid || wire.uid === source.uid || wire.etag !== work.nativeEtag

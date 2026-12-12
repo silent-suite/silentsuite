@@ -11,9 +11,9 @@ import {
 } from '../approval'
 import { nativeSource, readSource, type SourceItem } from '../native'
 import { calendarUID } from '../resource'
-import { byteLength, SOURCE_FORMAT, type SourceKind } from '../kinds'
+import { byteLength, MAX_SNAPSHOT_BYTES, SOURCE_FORMAT, type SourceKind } from '../kinds'
 import { noteFrontmatter } from '../note-frontmatter'
-import { createOwnerControl, type Grant, type GrantState, type Intent } from '../control'
+import { createOwnerControl, publishBody, type Grant, type GrantState, type Intent } from '../control'
 import { startPolling, type PublisherStatus } from '../poll'
 import { processWork, reconcileCopies, refreshSnapshot, type PublisherContext } from '../publisher'
 import { makeSnapshot, prepareIntent, type Projection } from '../transactions'
@@ -557,6 +557,7 @@ it('rejects a recipient note that only fits the note cap without its published f
   expect(created).not.toHaveBeenCalled()
 
   await native.approve(state.grant)
+  listSource(native)
   listSource(notes)
   const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
     if (path(url).endsWith('/state')) return Response.json({ ...state, full: [], work: [plain] })
@@ -576,7 +577,8 @@ it('polls and commits work for the bound secondary source, and rejects unsupport
   const state = kindsState([['events', native], ['notes', notes]], [create])
   await native.approve(state.grant)
   listSource(notes)
-  const eventsListed = vi.spyOn(native.items, 'list').mockRejectedValue(new Error('destination is notes'))
+  // The write is sized against the whole publication, so the other source is read too.
+  const eventsListed = listSource(native)
   const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
     if (path(url).endsWith('/state')) return Response.json(state)
     return Response.json(path(url).endsWith('/commit') ? { committed: true } : { rejected: true })
@@ -584,7 +586,7 @@ it('polls and commits work for the bound secondary source, and rejects unsupport
   const context = publisherContext(send)
   const read = await context.control.state(state.grant.id)
   await expect(processWork(context, read)).resolves.toBe(true)
-  expect(eventsListed).not.toHaveBeenCalled()
+  expect(eventsListed).toHaveBeenCalled()
   const [url, init] = send.mock.calls[1]!
   expect(String(url)).toMatch(/\/work\/synthetic-intent\/commit\?kinds=1$/)
   expect(JSON.parse(init!.body as string)).toMatchObject({
@@ -759,6 +761,57 @@ it.each([
   await expect(prepareIntent(state, replace, [row(note, 'Body')], notes.items, release)).rejects.toMatchObject({ reason: 'unsupported' })
   expect(JSON.stringify(serializeNativeItem(note))).toBe(original)
   expect(await note.getContent(1)).toBe('Body')
+})
+
+it('rejects a recipient write that would take the whole publication over the share cap', async () => {
+  const heavy = await native.addSource(COLLECTION_TYPE_NOTES, 'Heavy', 'heavy-token')
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const sourceUid = notes.collection.uid
+  const state = kindsState([['notes', heavy], ['notes', notes]])
+  // JSON escapes each newline as two bytes, so these 800 KiB of stored notes publish as 1.6 MiB.
+  const newlines = '\n'.repeat(400 * 1024)
+  const large = await Promise.all(['One', 'Two'].map(async (name) => saved(await heavy.items.create({ name, mtime: 1 }, newlines))))
+  const heavyRows = large.map((item) => row(item, newlines))
+  const href = 'recipient-4f2ac9.md'
+  const create = (body: string) => ({ ...offered('create', body), href, sourceUid, sourceKind: 'notes' as const })
+  // What publication sends once the item is bound, measured as the publisher measures share_too_large.
+  const published = (item: NativeItem, body: string) => {
+    const full = [...state.full.filter(({ nativeUid }) => nativeUid !== item.uid), { sourceUid, sourceKind: 'notes' as const, href, nativeUid: item.uid, nativeEtag: item.etag }]
+    return byteLength(JSON.stringify(publishBody(state.grant, makeSnapshot({ ...state, full }, [heavyRows, [row(item, body)]], projection, now()))))
+  }
+  const room = MAX_SNAPSHOT_BYTES - published(await prepareIntent(state, create(''), [], notes.items, release), '')
+  expect(room).toBeGreaterThan(1024)
+  expect(room).toBeLessThan(SOURCE_FORMAT.notes.maxBytes - 1024)
+
+  const under = 'a'.repeat(room)
+  const fits = saved(await prepareIntent(state, create(under), [], notes.items, release, [heavyRows, []]))
+  expect(published(fits, under)).toBe(MAX_SNAPSHOT_BYTES)
+  await expect(prepareIntent(state, create(`${under}a`), [], notes.items, release, [heavyRows, []])).rejects.toMatchObject({ reason: 'unsupported' })
+  // The same stored size is refused when a newline costs a second byte in the published JSON.
+  await expect(prepareIntent(state, create(`${under.slice(1)}\n`), [], notes.items, release, [heavyRows, []])).rejects.toMatchObject({ reason: 'unsupported' })
+
+  // Replacing the bound note: the old revision makes way for the new one, and a refused write sends nothing.
+  state.full = [{ sourceUid, sourceKind: 'notes', href, nativeUid: fits.uid, nativeEtag: fits.etag }]
+  const original = JSON.stringify(serializeNativeItem(fits))
+  const replace = (body: string) => ({ ...create(body), kind: 'replace' as const, nativeUid: fits.uid, nativeEtag: fits.etag })
+  await native.approve(state.grant)
+  listSource(heavy, ...large)
+  listSource(notes, fits)
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+    if (path(url).endsWith('/state')) return Response.json(state)
+    return Response.json(path(url).endsWith('/commit') ? { committed: true } : { rejected: true })
+  })
+  const context = publisherContext(send)
+  state.work = [replace(`${under}a`)]
+  await expect(processWork(context, await context.control.state(state.grant.id))).resolves.toBe(true)
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'reject'])
+  expect(JSON.parse(send.mock.calls[1]![1]!.body as string)).toEqual({ generation: 1, sourceUid, reason: 'unsupported' })
+  expect(JSON.stringify(serializeNativeItem(fits))).toBe(original)
+
+  send.mockClear()
+  state.work = [replace('b'.repeat(room))]
+  await expect(processWork(context, await context.control.state(state.grant.id))).resolves.toBe(true)
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'commit'])
 })
 
 describe('owner approvals', () => {

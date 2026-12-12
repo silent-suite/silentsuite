@@ -168,6 +168,15 @@ async function boundedJSON(response: Response, maxBytes = MAX_CONTROL_BYTES) {
   }
 }
 
+/** The publish request body. The share cap applies to its serialized JSON, so recipient writes are sized with it too. */
+export function publishBody(g: Grant, snapshot: Snapshot) {
+  if (!g.sourceToken) throw new ControlError(0)
+  const wire = 'full' in snapshot && !usesSourceBindings(g)
+    ? { full: snapshot.full.map(({ nativeUid, nativeEtag, href, content }) => ({ nativeUid, nativeEtag, href, ics: content })) }
+    : snapshot
+  return { generation: g.generation, sourceToken: g.sourceToken, ...wire }
+}
+
 export function createOwnerControl(scope: ControlScope, send: typeof fetch = (...args) => fetch(...args)) {
   const origin = verifiedNativeOrigin(scope.account.serverUrl)
 
@@ -264,11 +273,8 @@ export function createOwnerControl(scope: ControlScope, send: typeof fetch = (..
       await request(grantPath(id), 'DELETE')
     },
     async publish(g: Grant, snapshot: Snapshot) {
-      const wire = 'full' in snapshot && !usesSourceBindings(g)
-        ? { full: snapshot.full.map(({ nativeUid, nativeEtag, href, content }) => ({ nativeUid, nativeEtag, href, ics: content })) }
-        : snapshot
-      const body = { ...version(g), ...wire }
-      if ('full' in wire && byteLength(JSON.stringify(body)) > MAX_SNAPSHOT_BYTES) throw new PublicationError('share_too_large')
+      const body = publishBody(g, snapshot)
+      if ('full' in body && byteLength(JSON.stringify(body)) > MAX_SNAPSHOT_BYTES) throw new PublicationError('share_too_large')
       await request(`${grantPath(g.id)}/publish`, 'POST', z.object({ grant }), body)
     },
     async unavailable(g: Grant, reason: PublishFailure) {

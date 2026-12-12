@@ -1,8 +1,8 @@
-import { byteLength, PublicationError, SOURCE_FORMAT, validHref } from './kinds'
+import { byteLength, MAX_ITEMS, MAX_SNAPSHOT_BYTES, PublicationError, SOURCE_FORMAT, validHref } from './kinds'
 import type { AssertCurrent, SourceItem } from './native'
 import { noteHref, projectNote, readNote } from './notes'
 import { projectCalendar, resourceUID } from './resource'
-import type { BusyInterval, FullSnapshot, GrantState, Intent, Rejection, Snapshot } from './control'
+import { publishBody, type BusyInterval, type FullSnapshot, type GrantState, type Intent, type Rejection, type Snapshot } from './control'
 import type { NativeItem, NativeItemManager } from './wire'
 
 export interface BookingInterval { start: string; end: string }
@@ -39,11 +39,15 @@ export function makeSnapshot(state: GrantState, sourceRows: SourceItem[][], proj
     if (!busy.available) throw new PublicationError('invalid_item')
     return { coverageStart: start, coverageEnd: end, busy: busy.busy.map(({ id, start, end }) => ({ id, start, end })) }
   }
+  return fullSnapshot(state, sourceRows)
+}
 
+function fullSnapshot({ grant, full: bound }: GrantState, sourceRows: readonly SourceItem[][]): FullSnapshot {
+  if (sourceRows.length !== grant.sources.length) throw new PublicationError('source_unavailable')
   const full: FullSnapshot['full'] = []
   const skipped: NonNullable<FullSnapshot['skipped']> = []
   for (const [index, { uid: sourceUid, kind }] of grant.sources.entries()) {
-    const bindings = state.full.filter((binding) => binding.sourceUid === sourceUid)
+    const bindings = bound.filter((binding) => binding.sourceUid === sourceUid)
     const previous = new Map(bindings.map(({ nativeUid, href }) => [nativeUid, href]))
     const hrefs = new Set(bindings.map(({ href }) => href))
     if (previous.size !== bindings.length || hrefs.size !== bindings.length) throw new PublicationError('invalid_item')
@@ -115,9 +119,32 @@ function existingMeta(item: NativeItem | undefined): Record<string, unknown> {
   return current as Record<string, unknown>
 }
 
-/** Prepare one conditional revision in the destination source, preserving existing metadata. */
+/**
+ * Reject a write whose result would take the next whole-share publication over the share's object or size
+ * cap, measured on the request body exactly as `publish` sends it (JSON escaping included). The server would
+ * otherwise accept the write and then refuse every later publication of the share.
+ */
+function checkShareSize(state: GrantState, intent: Intent, shareRows: readonly SourceItem[][], written: SourceItem) {
+  const { grant } = state
+  const index = grant.sources.findIndex(({ uid, kind }) => uid === intent.sourceUid && kind === intent.sourceKind)
+  requireIntent(index >= 0 && shareRows.length === grant.sources.length)
+  const rows = shareRows.map((source, i) => i === index ? [...source.filter(({ uid }) => uid !== written.uid), written] : source)
+  const full = [...state.full.filter(({ sourceUid, nativeUid }) => sourceUid !== intent.sourceUid || nativeUid !== written.uid), {
+    sourceUid: intent.sourceUid, sourceKind: intent.sourceKind, href: intent.href, nativeUid: written.uid, nativeEtag: written.etag,
+  }]
+  const snapshot = fullSnapshot({ ...state, full }, rows)
+  requireIntent(snapshot.full.length + (snapshot.skipped?.length ?? 0) <= MAX_ITEMS
+    && byteLength(JSON.stringify(publishBody(grant, snapshot))) <= MAX_SNAPSHOT_BYTES, 'unsupported')
+}
+
+/**
+ * Prepare one conditional revision in the destination source, preserving existing metadata. For a full share,
+ * `shareRows` holds every source's current rows in grant order, so a create or replacement is sized against
+ * the whole publication.
+ */
 export async function prepareIntent(
   state: GrantState, intent: Intent, rows: SourceItem[], manager: NativeItemManager, assertCurrent: AssertCurrent,
+  shareRows?: readonly SourceItem[][],
 ): Promise<NativeItem> {
   assertCurrent()
   const { grant } = state
@@ -189,14 +216,16 @@ export async function prepareIntent(
     meta[MARKER] = marker
   }
   assertCurrent()
-  if (!existing) {
-    const item = await manager.create(meta, body)
+  let item: NativeItem
+  if (existing) {
+    item = existing.item._clone()
+    await item.setContent(body)
     assertCurrent()
-    return item
+    item.setMeta(meta)
+  } else {
+    item = await manager.create(meta, body)
+    assertCurrent()
   }
-  const item = existing.item._clone()
-  await item.setContent(body)
-  assertCurrent()
-  item.setMeta(meta)
+  if (shareRows) checkShareSize(state, intent, shareRows, { item, uid: item.uid, etag: item.etag, content: body })
   return item
 }
