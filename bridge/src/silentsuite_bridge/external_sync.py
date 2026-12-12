@@ -153,6 +153,15 @@ def _request_body(operation, original):
     return ical.apply_update(original, ical.EventUpdate(component, changes))
 
 
+def _restorable(version, authoritative):
+    """Only a whole-source listing may bring a deleted event back, under the same real UID.
+
+    Elsewhere a returning href may be recycled. A read-only event cannot carry a pending write.
+    """
+    return (authoritative and bool(version["identity"])
+            and not version["caps"]["update"] and not version["caps"]["delete"])
+
+
 class ExternalSync:
     """One cycle at a time. The caller retains the same exclusive lock through disconnect."""
 
@@ -320,7 +329,7 @@ class ExternalSync:
         return {"body": body, "etag": resource.etag, "identity": identity, "caps": caps,
                 "visibility": "live"}
 
-    def _pull(self, href, row, snap, info):
+    def _pull(self, href, row, snap, info, *, authoritative=False):
         resource = self.provider.read(href)
         version = self._read_version(resource, snap, info)
         if row is None:
@@ -333,7 +342,8 @@ class ExternalSync:
                     or snap.records.get(row.uid) != self._event(row.uid, row.base)):
                 self.result.held += 1
                 return False
-            if row.base["identity"] != version["identity"] or row.base["visibility"] == "deleted":
+            if row.base["identity"] != version["identity"] or (
+                    row.base["visibility"] == "deleted" and not _restorable(version, authoritative)):
                 # A href may be recycled. Never bind its new occupant to the old SDK UID.
                 self.journal.put("divergent", row.uid, _pack(version))
                 self.result.held += 1
@@ -599,7 +609,7 @@ class ExternalSync:
                 held.add(href)
                 continue
             try:
-                if self._pull(href, row, snap, info):
+                if self._pull(href, row, snap, info, authoritative=inventory.authoritative):
                     if row and self.journal.get("absent", row.uid):
                         self.journal.delete("absent", row.uid)
                     continue
@@ -615,9 +625,12 @@ class ExternalSync:
                        and href not in inventory.members and href not in removed}
             held.update(omitted & fences)
             omitted -= fences
+            if inventory.authoritative:
+                # Recomputed from the rows every cycle, so a capped batch resumes next cycle.
+                removed |= omitted
             # A principal's view can shrink suddenly. Do not tombstone a batch
             # of missing members, even when individual GETs start returning 404.
-            if len(omitted) > 1 or held - fences:
+            elif len(omitted) > 1 or held - fences:
                 held.update(omitted)
             elif omitted:
                 href = next(iter(omitted))

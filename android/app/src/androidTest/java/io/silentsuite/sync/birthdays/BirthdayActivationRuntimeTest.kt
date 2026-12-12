@@ -14,6 +14,7 @@ import android.widget.TextView
 import androidx.appcompat.view.menu.MenuBuilder
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.preference.Preference
 import androidx.preference.SwitchPreferenceCompat
@@ -658,6 +659,132 @@ class BirthdayActivationRuntimeTest {
                         edit.onOptionsItemSelected(menu.findItem(R.id.on_save))
                     }
                     waitUntil("an ordinary calendar's Save to reach the server") { colMgr.fetch(ordinary.uid).meta.name == "Family renamed" }
+                }
+            }
+        } finally {
+            requestSyncDispatchOverride = previousDispatch
+        }
+    }
+
+    /**
+     * A Save of an ordinary calendar that the server answers after the app was left: the screen is stopped and its
+     * state is saved while the upload is parked, so closing the Edit screen at once would throw from the fragment
+     * manager. The server already has the save; the Edit screen waits and closes when it is shown again.
+     */
+    @Test fun aSaveThatFinishesWhileTheScreenIsStoppedClosesTheEditScreenWhenItIsShownAgain() {
+        val colMgr = server.collectionManager
+        val ordinary = collection(colMgr, Constants.ETEBASE_TYPE_CALENDAR, "Family", "")
+        fake.setMembers(ordinary.uid, listOf(username to ADMIN))
+        val seeded = fake.collectionUids()
+        val previousDispatch = requestSyncDispatchOverride
+        requestSyncDispatchOverride = { _, _, _ -> }
+        try {
+            withActivationDashboard(seeded) { _ ->
+                val (account, generation) = checkNotNull(activationIdentity)
+                withEditScreen(account, generation, ordinary.uid, "Family") { scenario, edit, menu ->
+                    val upload = fake.hold("POST", Regex("collection/${Regex.escape(ordinary.uid)}/item/(batch|transaction)/"))
+                    var shownBefore: Any? = null
+                    scenario.onActivity { activity ->
+                        shownBefore = ViewModelProvider(activity).get(CollectionViewModel::class.java).value
+                        edit.requireView().findViewById<EditText>(R.id.display_name).setText("Family renamed")
+                        edit.onOptionsItemSelected(menu.findItem(R.id.on_save))
+                    }
+                    check(upload.arrivesWithin(30_000)) { "the Save upload never arrived; requests: " + fake.requests.takeLast(12) }
+                    scenario.moveToState(Lifecycle.State.CREATED)
+                    var saved = false
+                    scenario.onActivity { saved = it.supportFragmentManager.isStateSaved }
+                    assertTrue("PREREQUISITE: the screen is stopped and its state is saved while the upload is parked", saved)
+
+                    upload.release()
+                    waitUntil("the save to reach the server") { colMgr.fetch(ordinary.uid).meta.name == "Family renamed" }
+                    waitUntil("the saved calendar to be read back for the screen") {
+                        var replaced = false
+                        scenario.onActivity { replaced = ViewModelProvider(it).get(CollectionViewModel::class.java).value !== shownBefore }
+                        replaced
+                    }
+                    // Let the pending navigation run on the main thread while the state is still saved.
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                    scenario.onActivity { activity ->
+                        assertTrue("the state is still saved", activity.supportFragmentManager.isStateSaved)
+                        assertTrue("the Edit screen waits while the screen is stopped",
+                            activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is EditCollectionFragment)
+                    }
+
+                    scenario.moveToState(Lifecycle.State.RESUMED)
+                    waitUntil("the Edit screen to close once the screen is shown again") {
+                        var closed = false
+                        scenario.onActivity {
+                            closed = it.supportFragmentManager.findFragmentById(R.id.fragment_container) is ViewCollectionFragment
+                        }
+                        closed
+                    }
+                    waitUntil("the Save to end") { !loading(scenario) }
+                }
+            }
+        } finally {
+            requestSyncDispatchOverride = previousDispatch
+        }
+    }
+
+    /**
+     * The same for a new calendar: the server takes the Create while the screen is stopped, and the new calendar opens
+     * when the screen is shown again instead of the Create screen throwing from the fragment manager.
+     */
+    @Test fun aCreateThatFinishesWhileTheScreenIsStoppedOpensTheNewCalendarWhenItIsShownAgain() {
+        val seeded = fake.collectionUids()
+        val previousDispatch = requestSyncDispatchOverride
+        requestSyncDispatchOverride = { _, _, _ -> }
+        try {
+            withActivationDashboard(seeded) { _ ->
+                val (account, generation) = checkNotNull(activationIdentity)
+                ActivityScenario.launch<CollectionActivity>(
+                    CollectionActivity.newCreateCollectionIntent(context, account, generation, Constants.ETEBASE_TYPE_CALENDAR)).use { scenario ->
+                    waitUntil("PREREQUISITE: the Create screen to hold a new calendar") {
+                        var ready = false
+                        scenario.onActivity { activity ->
+                            val create = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as? EditCollectionFragment
+                            ready = create != null && create.isResumed &&
+                                ViewModelProvider(activity).get(CollectionViewModel::class.java).value != null
+                        }
+                        ready
+                    }
+                    val upload = fake.hold("POST", Regex("collection/"))
+                    var shownBefore: Any? = null
+                    scenario.onActivity { activity ->
+                        shownBefore = ViewModelProvider(activity).get(CollectionViewModel::class.java).value
+                        val create = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as EditCollectionFragment
+                        create.requireView().findViewById<EditText>(R.id.display_name).setText("Created while stopped")
+                        create.onOptionsItemSelected(MenuBuilder(activity).add(0, R.id.on_save, 0, "Save"))
+                    }
+                    check(upload.arrivesWithin(30_000)) { "the Create upload never arrived; requests: " + fake.requests.takeLast(12) }
+                    scenario.moveToState(Lifecycle.State.CREATED)
+                    var saved = false
+                    scenario.onActivity { saved = it.supportFragmentManager.isStateSaved }
+                    assertTrue("PREREQUISITE: the screen is stopped and its state is saved while the upload is parked", saved)
+
+                    upload.release()
+                    waitUntil("the new calendar to reach the server") { (fake.collectionUids() - seeded).size == 1 }
+                    waitUntil("the new calendar to be read back for the screen") {
+                        var replaced = false
+                        scenario.onActivity { replaced = ViewModelProvider(it).get(CollectionViewModel::class.java).value !== shownBefore }
+                        replaced
+                    }
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                    scenario.onActivity { activity ->
+                        assertTrue("the state is still saved", activity.supportFragmentManager.isStateSaved)
+                        assertTrue("the Create screen waits while the screen is stopped",
+                            activity.supportFragmentManager.findFragmentById(R.id.fragment_container) is EditCollectionFragment)
+                    }
+
+                    scenario.moveToState(Lifecycle.State.RESUMED)
+                    waitUntil("the new calendar to open once the screen is shown again") {
+                        var opened = false
+                        scenario.onActivity {
+                            opened = it.supportFragmentManager.findFragmentById(R.id.fragment_container) is ViewCollectionFragment
+                        }
+                        opened
+                    }
+                    waitUntil("the Save to end") { !loading(scenario) }
                 }
             }
         } finally {

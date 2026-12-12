@@ -3,7 +3,7 @@ import { EditorView } from '@codemirror/view'
 import { insertNewlineContinueMarkup, markdownLanguage } from '@codemirror/lang-markdown'
 import { ensureSyntaxTree } from '@codemirror/language'
 import { redoDepth, undoDepth } from '@codemirror/commands'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MarkdownEditor } from '../MarkdownEditor'
 
 beforeAll(() => {
@@ -1017,5 +1017,258 @@ describe('MarkdownEditor', () => {
     expect(container.querySelector('.cm-content span')).not.toBeNull()
     expect(styles).toContain('rgb(var(--primary-text))')
     expect(styles).not.toContain('rgb(16, 185, 129)')
+  })
+})
+
+/**
+ * A stand-in for the data a paste or a drop carries, since jsdom has neither
+ * DataTransfer nor ClipboardEvent: strings by type, then files, listed as a
+ * browser lists them ("Files" among the types when there are files).
+ */
+function transfer(strings: Record<string, string>, files: File[] = []): DataTransfer {
+  return {
+    types: [...Object.keys(strings), ...(files.length > 0 ? ['Files'] : [])],
+    files,
+    // CodeMirror asks for "Text" on a drop, which browsers answer with the plain text.
+    getData: (type: string) => strings[type === 'Text' ? 'text/plain' : type] ?? '',
+  } as unknown as DataTransfer
+}
+
+function paste(view: EditorView, data: DataTransfer): Event {
+  const event = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', { value: data })
+  act(() => {
+    view.contentDOM.dispatchEvent(event)
+  })
+  return event
+}
+
+function drop(view: EditorView, data: DataTransfer): Event {
+  const event = new Event('drop', { bubbles: true, cancelable: true })
+  Object.defineProperties(event, { dataTransfer: { value: data }, clientX: { value: 0 }, clientY: { value: 0 } })
+  act(() => {
+    view.contentDOM.dispatchEvent(event)
+  })
+  return event
+}
+
+const PNG = () => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])], 'photo.png', { type: 'image/png' })
+const PDF = () => new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x0a, 0x00, 0x01, 0x02, 0x03])], 'report.pdf', { type: 'application/pdf' })
+const TXT = () => new File(['Dropped line'], 'list.txt', { type: 'text/plain' })
+const SVG = () => new File(['<svg xmlns="http://www.w3.org/2000/svg"/>'], 'icon.svg', { type: 'image/svg+xml' })
+
+const PLAN = 'Weekend plan\nGroceries: eggs, rice'
+const GROCERIES = { anchor: 13, head: PLAN.length }
+
+describe('MarkdownEditor: a paste or drop that brings no text', () => {
+  // The editor reads dropped files with FileReader, which jsdom finishes on a timer; counting the
+  // reads still running lets a test wait for them however slow the machine is.
+  const readAsText = FileReader.prototype.readAsText
+  let reading = 0
+  beforeAll(() => {
+    FileReader.prototype.readAsText = function (this: FileReader, blob: Blob, encoding?: string) {
+      reading += 1
+      this.addEventListener('loadend', () => { reading -= 1 }, { once: true })
+      readAsText.call(this, blob, encoding)
+    }
+  })
+  afterAll(() => {
+    FileReader.prototype.readAsText = readAsText
+  })
+
+  /** Waits until every dropped file has been read and the editor has acted on what it read. */
+  async function settleReads() {
+    await act(async () => {
+      await vi.waitFor(() => expect(reading).toBe(0), { timeout: 10000 })
+      // The editor acts once its promise of the reads settles, after the last read ends.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+
+  function editor({ readOnly = false } = {}) {
+    const onChange = vi.fn()
+    const onRefusedInput = vi.fn()
+    const result = render(
+      <MarkdownEditor value={PLAN} onChange={onChange} onRefusedInput={onRefusedInput} ariaLabel="Note body" readOnly={readOnly} />,
+    )
+    const view = viewOf(result.container)
+    select(view, GROCERIES.anchor, GROCERIES.head)
+    // Its own precondition: the second line is selected.
+    expect(selectedText(view)).toBe('Groceries: eggs, rice')
+    return { ...result, view, onChange, onRefusedInput }
+  }
+
+  function expectUntouched(view: EditorView, onChange: ReturnType<typeof vi.fn>) {
+    expect(view.state.doc.toString()).toBe(PLAN)
+    expect(view.state.selection.main).toMatchObject({ anchor: GROCERIES.anchor, head: GROCERIES.head })
+    expect(onChange).not.toHaveBeenCalled()
+  }
+
+  it.each([
+    ['an image alone', transfer({}, [PNG()]), 'file'],
+    ['an image with HTML and no plain text', transfer({ 'text/html': '<img src="https://example.test/a.png">' }, [PNG()]), 'file'],
+    ['a file that is not an image', transfer({}, [PDF()]), 'file'],
+    ['HTML alone', transfer({ 'text/html': '<b>bold</b>' }), 'noText'],
+    // Some browsers list an image or "Files" among the types with no file object to go with it.
+    ['an image type with no file object', transfer({ 'image/png': '' }), 'file'],
+    ['"Files" with no file object', { types: ['Files'], files: [], getData: () => '' } as unknown as DataTransfer, 'file'],
+  ])('keeps the selected text when %s is pasted over it, and reports it', (_label, data, kind) => {
+    const { view, onChange, onRefusedInput } = editor()
+    const event = paste(view, data)
+    expectUntouched(view, onChange)
+    expect(event.defaultPrevented).toBe(true)
+    expect(onRefusedInput).toHaveBeenCalledTimes(1)
+    expect(onRefusedInput).toHaveBeenCalledWith(kind)
+  })
+
+  it.each([
+    ['plain text', transfer({ 'text/plain': 'Pasted words' }), 'Pasted words'],
+    ['an image with plain text', transfer({ 'text/plain': 'Caption text' }, [PNG()]), 'Caption text'],
+    ['a list of links', transfer({ 'text/uri-list': 'https://example.test/page' }), 'https://example.test/page'],
+  ])('still pastes %s over the selection', (_label, data, text) => {
+    const { view, onChange, onRefusedInput } = editor()
+    paste(view, data)
+    expect(view.state.doc.toString()).toBe(`Weekend plan\n${text}`)
+    expect(onChange).toHaveBeenLastCalledWith(`Weekend plan\n${text}`)
+    expect(onRefusedInput).not.toHaveBeenCalled()
+  })
+
+  it('keeps the note and the selection when an image file is dropped, and reports it', async () => {
+    const { view, onChange, onRefusedInput } = editor()
+    const event = drop(view, transfer({}, [PNG()]))
+    expect(event.defaultPrevented).toBe(true)
+    // Refused at once: an image is never read.
+    expect(onRefusedInput).toHaveBeenCalledWith('file')
+    await settleReads()
+    expectUntouched(view, onChange)
+    expect(onRefusedInput).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a dropped SVG image, though its file reads as text', async () => {
+    const { view, onChange, onRefusedInput } = editor()
+    drop(view, transfer({}, [SVG()]))
+    await settleReads()
+    expectUntouched(view, onChange)
+    expect(onRefusedInput).toHaveBeenCalledWith('file')
+  })
+
+  it('adds nothing for a dropped file that is not text, and reports it', async () => {
+    const { view, onChange, onRefusedInput } = editor()
+    const event = drop(view, transfer({}, [PDF()]))
+    expect(event.defaultPrevented).toBe(true)
+    await settleReads()
+    expectUntouched(view, onChange)
+    expect(onRefusedInput).toHaveBeenCalledTimes(1)
+    expect(onRefusedInput).toHaveBeenCalledWith('file')
+  })
+
+
+  it('refuses an image dragged from a web page with its address and HTML but no plain text', () => {
+    const { view, onChange, onRefusedInput } = editor()
+    const event = drop(view, transfer({ 'text/uri-list': 'https://example.test/a.png', 'text/html': '<img src="https://example.test/a.png" alt="A">' }))
+    expect(event.defaultPrevented).toBe(true)
+    expectUntouched(view, onChange)
+    expect(onRefusedInput).toHaveBeenCalledWith('file')
+  })
+
+  it.each([
+    ['HTML alone', transfer({ 'text/html': '<b>Bold words</b>' })],
+    ['HTML with an image but no address', transfer({ 'text/html': '<img alt="Chart" src="https://example.test/chart.png"><span>Chart caption</span>' })],
+    ['an address with HTML that holds no image', transfer({ 'text/uri-list': 'https://example.test/page', 'text/html': '<a href="https://example.test/page">Example page</a>' })],
+  ])('leaves a drop of %s, with no file and no plain text, to CodeMirror and the browser', (_label, data) => {
+    const { view, onChange, onRefusedInput } = editor()
+    const event = drop(view, data)
+    // Neither the guard nor CodeMirror takes it, so the browser's own drop runs (Firefox adds the text of the HTML).
+    expect(event.defaultPrevented).toBe(false)
+    expectUntouched(view, onChange)
+    expect(onRefusedInput).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['plain text', transfer({ 'text/plain': 'Dragged words' }), 'Dragged words'],
+    ['a link dragged from a web page', transfer({ 'text/plain': 'https://example.test/page', 'text/uri-list': 'https://example.test/page', 'text/html': '<a href="https://example.test/page">Example page</a>' }), 'https://example.test/page'],
+    // As Firefox and WebKit send an image dragged from a web page: its address as plain text.
+    ['an image dragged from a web page with its address as plain text', transfer({ 'text/plain': 'https://example.test/a.png', 'text/uri-list': 'https://example.test/a.png', 'text/html': '<img src="https://example.test/a.png" alt="A">' }), 'https://example.test/a.png'],
+  ])('still drops %s at the drop point', (_label, data, text) => {
+    const { view, onChange, onRefusedInput } = editor()
+    vi.spyOn(view, 'posAtCoords').mockReturnValue(0)
+    const event = drop(view, data)
+    expect(event.defaultPrevented).toBe(true)
+    expect(view.state.doc.toString()).toBe(`${text}${PLAN}`)
+    expect(selectedText(view)).toBe(text)
+    expect(onChange).toHaveBeenLastCalledWith(`${text}${PLAN}`)
+    expect(onRefusedInput).not.toHaveBeenCalled()
+  })
+
+  it('still puts a dropped text file in at the drop point and selects it', async () => {
+    const { view, onChange, onRefusedInput } = editor()
+    vi.spyOn(view, 'posAtCoords').mockReturnValue(0)
+    drop(view, transfer({}, [TXT()]))
+    await settleReads()
+    expect(view.state.doc.toString()).toBe(`Dropped line${PLAN}`)
+    expect(selectedText(view)).toBe('Dropped line')
+    expect(onChange).toHaveBeenLastCalledWith(`Dropped line${PLAN}`)
+    expect(onRefusedInput).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an image', [PNG(), TXT()]],
+    ['a file that is not text', [PDF(), TXT()]],
+  ])('adds nothing when %s comes with a text file, and reports it', async (_label, files) => {
+    const { view, onChange, onRefusedInput } = editor()
+    vi.spyOn(view, 'posAtCoords').mockReturnValue(0)
+    drop(view, transfer({}, files))
+    await settleReads()
+    expectUntouched(view, onChange)
+    expect(onRefusedInput).toHaveBeenCalledTimes(1)
+    expect(onRefusedInput).toHaveBeenCalledWith('file')
+  })
+
+  it('takes dropped files before the text that comes with them, as CodeMirror does', async () => {
+    const { view, onChange, onRefusedInput } = editor()
+    vi.spyOn(view, 'posAtCoords').mockReturnValue(0)
+    // An image with a caption: the image is refused, and its caption does not go in instead.
+    drop(view, transfer({ 'text/plain': 'Caption text' }, [PNG()]))
+    await settleReads()
+    expectUntouched(view, onChange)
+    expect(onRefusedInput).toHaveBeenCalledWith('file')
+
+    // A text file with a caption: the file's text goes in, not the caption.
+    drop(view, transfer({ 'text/plain': 'Caption text' }, [TXT()]))
+    await settleReads()
+    expect(view.state.doc.toString()).toBe(`Dropped line${PLAN}`)
+    expect(onRefusedInput).toHaveBeenCalledTimes(1)
+  })
+
+  it('adds nothing when the note turns read-only while a dropped file is read', async () => {
+    const { view, onChange, onRefusedInput, rerender } = editor()
+    vi.spyOn(view, 'posAtCoords').mockReturnValue(0)
+    drop(view, transfer({}, [TXT()]))
+    // Its own precondition: the file is still being read when the note turns read-only.
+    expect(reading).toBeGreaterThan(0)
+    rerender(<MarkdownEditor value={PLAN} onChange={onChange} onRefusedInput={onRefusedInput} ariaLabel="Note body" readOnly />)
+    await settleReads()
+    expect(view.state.doc.toString()).toBe(PLAN)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onRefusedInput).not.toHaveBeenCalled()
+  })
+
+  it('reports nothing once the editor has closed while a dropped file was read', async () => {
+    const { view, onRefusedInput, unmount } = editor()
+    drop(view, transfer({}, [PDF()]))
+    // Its own precondition: the file is still being read when the editor closes.
+    expect(reading).toBeGreaterThan(0)
+    unmount()
+    await settleReads()
+    expect(onRefusedInput).not.toHaveBeenCalled()
+  })
+
+  it('leaves a paste and a drop on a read-only note to CodeMirror, which takes neither', async () => {
+    const { view, onChange, onRefusedInput } = editor({ readOnly: true })
+    paste(view, transfer({}, [PNG()]))
+    drop(view, transfer({}, [PDF()]))
+    await settleReads()
+    expectUntouched(view, onChange)
+    expect(onRefusedInput).not.toHaveBeenCalled()
   })
 })

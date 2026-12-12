@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import { DesktopBrowserLink } from '@/app/components/desktop-browser-link'
+import { KeptChangesNotice } from '@/app/components/KeptChangesNotice'
 import { isDesktopBundle } from '@/app/lib/desktop-bundle'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useForm } from 'react-hook-form'
@@ -152,6 +153,8 @@ export default function LoginPage() {
 
       <form className="space-y-4" onSubmit={handleSubmit(onSubmit)}>
         {isDesktopBundle && <DesktopLoginNotice />}
+        {/* Changes kept when a session ended without Log out (#1267). */}
+        {!isDesktopBundle && !isAuthenticated && <KeptChangesNotice />}
         {error && (
           <div role="alert" className="rounded-md border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
             {error}

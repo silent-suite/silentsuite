@@ -76,6 +76,11 @@ Use Safari.
 4. On iPadOS 26 or later, leave **Open as Web App** turned on.
 5. Tap **Add**.
 
+### Safari or the Home Screen app
+
+- **Use the Home Screen app for Notes.** Safari deletes a website's stored data after seven days of Safari use without a tap, click or key press on that website. WebKit says a web app added to the Home Screen is exempt.
+- **The two keep separate data.** Text marked **Not saved** in a Safari tab is not in the Home Screen app. In Safari, save it first, or use **Save as a copy**.
+
 The installed web app does not sync SilentSuite data into the native iOS Calendar, Contacts, or Reminders apps. See [SilentSuite for iOS](./ios.md) for what is on the roadmap.
 
 ## Offline

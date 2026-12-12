@@ -23,6 +23,7 @@ import { useContactStore } from '@/app/stores/use-contact-store'
 import { AccountBoundaryChangedError, assertCurrentAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { captureAndroidNotesAccess, useAndroidNotesVisible } from '@/app/lib/android-presentation'
 import { isAndroidBundle } from '@/app/lib/android-bundle'
+import { discardChangedKeptChanges, discardUnreadableKeptChanges, useKeptChangesStore } from '@/app/lib/kept-changes'
 
 type HeldReason = NonNullable<QueueEntry['held']>
 
@@ -64,6 +65,12 @@ export function PendingSyncBanner() {
   const notesLoaded = useEtebaseStore((s) => s.domainLoadState.notes === 'loaded')
   const contacts = useContactStore((s) => s.contacts)
   const notesVisible = useAndroidNotesVisible()
+  // This account's changes kept at a session end that did not open after sign-in (#1267).
+  const keptUnreadable = useKeptChangesStore((s) => s.unreadable)
+  const unreadableKept = keptUnreadable && keptUnreadable.accountFingerprint === accountFingerprint ? keptUnreadable : null
+  // Those not sent because their item changed on the server since they were kept.
+  const keptChanged = useKeptChangesStore((s) => s.changed)
+  const changedKept = keptChanged && keptChanged.accountFingerprint === accountFingerprint ? keptChanged : null
 
   const [hasStaleEntries, setHasStaleEntries] = useState(false)
   const [allNotices, setNotices] = useState<QueueNotice[]>([])
@@ -129,7 +136,7 @@ export function PendingSyncBanner() {
   }, [pendingCount, account, accountFingerprint])
 
   // A held or legacy record is listed even when nothing is pending or failed.
-  if (pendingCount === 0 && failedCount === 0 && notices.length === 0) return null
+  if (pendingCount === 0 && failedCount === 0 && notices.length === 0 && !unreadableKept && !changedKept) return null
 
   const isQueueNearLimit = pendingCount >= MAX_QUEUE_SIZE
   // Row actions are bound to the account as rendered; a later account makes them no-ops.
@@ -192,6 +199,9 @@ export function PendingSyncBanner() {
       throw err
     }
   }
+
+  // Only the kept changes listed go; they never opened, so nothing was read from them.
+  const handleDiscardKept = (fingerprint: string) => discardUnreadableKeptChanges(fingerprint)
 
   const handleDiscardFailed = async () => {
     if (!account || !accountFingerprint) return
@@ -298,6 +308,34 @@ export function PendingSyncBanner() {
           </div>
         )
       })}
+
+      {unreadableKept && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="flex-1">{t('keptUnreadable', { count: unreadableKept.summary.count })}</span>
+          <button
+            onClick={() => void handleDiscardKept(unreadableKept.accountFingerprint)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-800 transition-colors hover:bg-red-500/20 dark:text-red-400"
+          >
+            <Trash2 className="h-3 w-3" />
+            {t('discard')}
+          </button>
+        </div>
+      )}
+
+      {changedKept && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="flex-1">{t('keptChanged', { count: changedKept.summary.count })}</span>
+          <button
+            onClick={() => void discardChangedKeptChanges(changedKept.accountFingerprint)}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-800 transition-colors hover:bg-red-500/20 dark:text-red-400"
+          >
+            <Trash2 className="h-3 w-3" />
+            {t('discard')}
+          </button>
+        </div>
+      )}
 
       {/* Stale queue warning */}
       {hasStaleEntries && (

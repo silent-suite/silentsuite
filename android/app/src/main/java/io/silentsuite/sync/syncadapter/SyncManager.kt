@@ -80,6 +80,8 @@ constructor(protected val context: Context, protected val account: Account, prot
     protected var httpClient: HttpClient
 
     protected val etebaseLocalCache: EtebaseLocalCache
+    /** The session token the Etebase SDK sends, for owner API calls after an upload ([afterUpload]). */
+    internal val sessionToken = SessionTokenCapture()
     protected val etebase: com.etebase.client.Account
     protected val colMgr: CollectionManager
     protected val itemMgr: ItemManager
@@ -102,10 +104,13 @@ constructor(protected val context: Context, protected val account: Account, prot
      */
     private var localDeleted: List<T> = emptyList()
     private var uploads = UploadRun()
+    /** Every item this run uploaded, with what it replaced on the server. */
+    private val uploaded = ArrayList<Pair<Item, UploadedChange>>()
 
     private class PushItem(
         val item: Item,
         val upload: UploadSnapshot?,
+        val base: UploadBase,
         val delete: (() -> Unit)? = null,
     )
     protected var localDirty: List<T> = LinkedList()
@@ -119,7 +124,8 @@ constructor(protected val context: Context, protected val account: Account, prot
         httpClient = HttpClient.Builder(context, settings).setForeground(false).build()
 
         etebaseLocalCache = EtebaseLocalCache.getInstance(context, accountName)
-        etebase = EtebaseLocalCache.getEtebase(context, httpClient.okHttpClient, settings)
+        etebase = EtebaseLocalCache.getEtebase(context,
+            httpClient.okHttpClient.newBuilder().addInterceptor(sessionToken).build(), settings)
         colMgr = etebase.collectionManager
         synchronized(etebaseLocalCache) {
             cachedCollection = etebaseLocalCache.collectionGet(colMgr, journalUid)!!
@@ -141,6 +147,7 @@ constructor(protected val context: Context, protected val account: Account, prot
 
     fun performSync(): ProviderOutcome {
         uploads = UploadRun()
+        uploaded.clear()
         syncItemsTotal = 0
         syncItemsDeleted = 0
         syncItemsChanged = 0
@@ -194,6 +201,8 @@ constructor(protected val context: Context, protected val account: Account, prot
                 Logger.log.info("Sync phase: " + context.getString(syncPhase))
                 pushItems(chunkPushItems)
             } while (chunkPushItems.size == MAX_PUSH)
+            if (uploaded.isNotEmpty())
+                afterUpload(uploaded.toList())
 
             val paging = PagedListingGuard("item", stoken, PagedListingGuard.MAX_ITEM_PAGES)
             do {
@@ -246,12 +255,12 @@ constructor(protected val context: Context, protected val account: Account, prot
         } catch (e: SSLHandshakeException) {
             syncResult.stats.numIoExceptions++
 
-            notificationManager.setThrowable(e)
+            notificationManager.setThrowable(e, authority)
             notificationManager.setAccount(account, accountCreationId)
             notificationManager.notify(syncErrorTitle, context.getString(syncPhase))
             return ProviderOutcome.FAILURE
         } catch (e: FileNotFoundException) {
-            notificationManager.setThrowable(e)
+            notificationManager.setThrowable(e, authority)
             notificationManager.setAccount(account, accountCreationId)
             notificationManager.notify(syncErrorTitle, context.getString(syncPhase))
             return ProviderOutcome.FAILURE
@@ -284,7 +293,7 @@ constructor(protected val context: Context, protected val account: Account, prot
                 syncResult.stats.numParseExceptions++
             }
 
-            notificationManager.setThrowable(e)
+            notificationManager.setThrowable(e, authority)
 
             val detailsIntent = notificationManager.detailsIntent
             notificationManager.setAccount(account, accountCreationId)
@@ -296,7 +305,7 @@ constructor(protected val context: Context, protected val account: Account, prot
             return ProviderOutcome.FAILURE
         } catch (e: OutOfMemoryError) {
             syncResult.stats.numParseExceptions++
-            notificationManager.setThrowable(e)
+            notificationManager.setThrowable(e, authority)
             notificationManager.setAccount(account, accountCreationId)
             notificationManager.notify(syncErrorTitle, context.getString(syncPhase))
             return ProviderOutcome.FAILURE
@@ -325,6 +334,13 @@ constructor(protected val context: Context, protected val account: Account, prot
                         resources.getQuantityString(R.plurals.sync_successfully,
                                 syncItemsDeleted, syncItemsDeleted)),
                 intent)
+    }
+
+    /**
+     * Called once after this run uploaded local changes, before it lists the server's changes.
+     * Must not throw or change sync state. Default: nothing.
+     */
+    internal open fun afterUpload(uploaded: List<Pair<Item, UploadedChange>>) {
     }
 
     /**
@@ -423,6 +439,8 @@ constructor(protected val context: Context, protected val account: Account, prot
         for (pushed in chunk) {
             pushed.delete?.invoke()
             pushed.upload?.let { uploads.record(pushed.item.uid, pushed.item.etag, it) }
+            uploaded.add(pushed.item to UploadedChange(pushed.item.uid,
+                if (pushed.item.isDeleted) null else pushed.upload?.content, pushed.base))
         }
     }
 
@@ -432,20 +450,25 @@ constructor(protected val context: Context, protected val account: Account, prot
         item.meta = meta
     }
 
-    private fun prepareLocalItem(colUid: String, local: T): Item {
+    /** The item to upload for [local], and what that upload replaces on the server. */
+    private fun prepareLocalItem(colUid: String, local: T): Pair<Item, UploadBase> {
         val fileName = local.fileName
         val cacheItem = if (fileName != null) etebaseLocalCache.itemGet(itemMgr, colUid, fileName) else null
         // A new item whose upload was never confirmed: the server may have it or not. Uploading the
         // same item again (a batch does not check revisions) updates it or creates it, never a second one.
         val pending = if (cacheItem == null && fileName != null) etebaseLocalCache.pendingCreateLoad(colUid, fileName) else null
         val item: Item
+        val base: UploadBase
         if (cacheItem != null) {
             item = cacheItem.item
+            base = if (item.isDeleted) UploadBase.None else UploadBase.Content(cacheItem.content)
             itemUpdateMtime(item)
         } else if (pending != null) {
             item = itemMgr.cacheLoad(pending)
+            base = UploadBase.Unknown
             itemUpdateMtime(item)
         } else {
+            base = UploadBase.None
             val uid = local.uuid ?: UUID.randomUUID().toString()
             val meta = ItemMetadata()
             meta.name = uid
@@ -457,7 +480,7 @@ constructor(protected val context: Context, protected val account: Account, prot
             local.prepareForUpload(item.uid, uid)
         }
 
-        return item
+        return item to base
     }
 
     private fun createPushItems(): List<PushItem> {
@@ -467,10 +490,10 @@ constructor(protected val context: Context, protected val account: Account, prot
         synchronized(etebaseLocalCache) {
             for (local in localDeleted) {
                 SystemSyncPolicy.checkRun()
-                val item = prepareLocalItem(colUid, local)
+                val (item, base) = prepareLocalItem(colUid, local)
                 item.setContent(local.content)
                 item.delete()
-                result += PushItem(item, upload = null, delete = { local.delete() })
+                result += PushItem(item, upload = null, base = base, delete = { local.delete() })
 
                 if (result.size == MAX_PUSH)
                     return result
@@ -478,7 +501,7 @@ constructor(protected val context: Context, protected val account: Account, prot
 
             for (local in localDirty) {
                 SystemSyncPolicy.checkRun()
-                val item = prepareLocalItem(colUid, local)
+                val (item, base) = prepareLocalItem(colUid, local)
                 val upload = try {
                     local.captureUpload(item.uid)
                 } catch (e: Exception) {
@@ -486,7 +509,7 @@ constructor(protected val context: Context, protected val account: Account, prot
                     throw e
                 } ?: continue
                 item.setContent(upload.content)
-                result += PushItem(item, upload)
+                result += PushItem(item, upload, base)
 
                 if (result.size == MAX_PUSH)
                     return result

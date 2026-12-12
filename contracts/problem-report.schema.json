@@ -84,7 +84,7 @@
             "required": ["hours_ago", "code", "app_version", "count"],
             "properties": {
               "hours_ago": { "type": "integer", "minimum": 0, "maximum": 167 },
-              "code": { "$ref": "#/$defs/webActivityCode" },
+              "code": { "anyOf": [{ "$ref": "#/$defs/webActivityCode" }, { "$ref": "#/$defs/bridgeActivityCode" }] },
               "app_version": { "type": "string", "pattern": "^[A-Za-z0-9._+-]{1,32}$" },
               "count": { "type": "integer", "minimum": 1, "maximum": 255 }
             }
@@ -193,9 +193,21 @@
       }
     },
     {
-      "if": { "properties": { "surface": { "enum": ["android", "bridge"] } } },
+      "if": { "properties": { "surface": { "const": "web" } } },
+      "then": { "properties": { "activity_log": { "properties": { "entries": { "items": {
+        "properties": { "code": { "$ref": "#/$defs/webActivityCode" } }
+      } } } } } }
+    },
+    {
+      "if": { "properties": { "surface": { "const": "android" } } },
       "then": { "properties": { "activity_log": { "properties": { "entries": { "items": {
         "properties": { "code": { "$ref": "#/$defs/commonActivityCode" } }
+      } } } } } }
+    },
+    {
+      "if": { "properties": { "surface": { "const": "bridge" } } },
+      "then": { "properties": { "activity_log": { "properties": { "entries": { "items": {
+        "properties": { "code": { "$ref": "#/$defs/bridgeActivityCode" } }
       } } } } } }
     },
     {
@@ -581,6 +593,68 @@
         "http_500", "http_502", "http_503", "http_504", "http_5xx", "decrypt", "other"
       ]
     },
+    "bridgeActivityCode": {
+      "enum": [
+        "account_signed_in",
+        "account_removed",
+        "sign_in_failed_credentials",
+        "sign_in_failed_unreachable",
+        "sign_in_failed_not_silentsuite",
+        "sign_in_failed_certificate",
+        "sign_in_failed_other",
+        "sync_start_failed",
+        "sync_completed",
+        "sync_recovered",
+        "reauth_required",
+        "sync_timed_out",
+        "sync_stopped",
+        "calendar_sync_failed",
+        "contacts_sync_failed",
+        "tasks_sync_failed",
+        "sync_failed",
+        "dav_sign_in_succeeded",
+        "dav_sign_in_failed",
+        "listener_started",
+        "listener_bind_failed",
+        "tls_handshake_failed",
+        "dav_calendar_discovery_responded",
+        "dav_calendar_discovery_rejected",
+        "dav_calendar_discovery_failed",
+        "dav_calendar_read_responded",
+        "dav_calendar_read_rejected",
+        "dav_calendar_read_failed",
+        "dav_calendar_write_responded",
+        "dav_calendar_write_rejected",
+        "dav_calendar_write_failed",
+        "dav_contacts_discovery_responded",
+        "dav_contacts_discovery_rejected",
+        "dav_contacts_discovery_failed",
+        "dav_contacts_read_responded",
+        "dav_contacts_read_rejected",
+        "dav_contacts_read_failed",
+        "dav_contacts_write_responded",
+        "dav_contacts_write_rejected",
+        "dav_contacts_write_failed",
+        "dav_tasks_discovery_responded",
+        "dav_tasks_discovery_rejected",
+        "dav_tasks_discovery_failed",
+        "dav_tasks_read_responded",
+        "dav_tasks_read_rejected",
+        "dav_tasks_read_failed",
+        "dav_tasks_write_responded",
+        "dav_tasks_write_rejected",
+        "dav_tasks_write_failed",
+        "dav_other_discovery_responded",
+        "dav_other_discovery_rejected",
+        "dav_other_discovery_failed",
+        "dav_other_read_responded",
+        "dav_other_read_rejected",
+        "dav_other_read_failed",
+        "dav_other_write_responded",
+        "dav_other_write_rejected",
+        "dav_other_write_failed"
+      ]
+    },
     "commonActivityCode": { "enum": ["sync_failed", "sync_recovered"] },
     "webActivityCode": {
       "enum": ["sync_failed", "sync_recovered", "sync_init_failed", "calendar_load_failed", "contacts_load_failed", "tasks_load_failed", "notes_load_failed"]
@@ -593,10 +667,15 @@
     "yesNo": { "enum": ["yes", "no"] },
     "domainLoad": { "enum": ["unknown", "loaded", "failed"] },
     "webErrorCode": {
+      "description": "Crash codes name the error screen that was shown; action codes name the action whose unexpected failure was shown. Both are set only by fixed places in the app, never derived from an error.",
       "enum": [
         "sync_init_failed", "sync_failed",
         "calendar_load_failed", "contacts_load_failed", "tasks_load_failed", "notes_load_failed",
-        "restore_failed", "other"
+        "restore_failed",
+        "page_crashed", "app_crashed", "calendar_crashed", "contacts_crashed", "tasks_crashed",
+        "event_save_failed", "task_save_failed", "contact_save_failed", "note_save_failed",
+        "notebook_setup_failed", "import_failed", "subscription_failed",
+        "other"
       ]
     },
     "androidErrorCode": {

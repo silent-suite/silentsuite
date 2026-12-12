@@ -251,12 +251,20 @@ describe('contacts map data and library are cached on first use, not on install 
       String(/contacts-map-(?:countries|cities|outlines|engine|library|worker)\./),
     ])
     for (const name of MAP_CHUNKS) expect(excluded(`static/chunks/contacts-map-${name}.0123abcd.js`)).toBe(true)
+    expect(excluded('static/css/contacts-map-library.0123abcd.css')).toBe(true)
+    expect(excluded('static/css/b929557758205abd.css')).toBe(false)
     expect(excluded('static/chunks/1100.5ae8184a951e100d.js')).toBe(false)
     expect(excluded('static/chunks/app/(app)/contacts/page-855e007039250542.js')).toBe(false)
   })
 
   it.each(MAP_CHUNKS.map((name) => `https://app.silentsuite.io/_next/static/chunks/contacts-map-${name}.5ae8184a951e100d.js`))('%s is cached on first use in its own cache', (href) => {
     expect(firstMatch(routes, href)).toMatchObject({ handler: 'CacheFirst', options: { cacheName: 'contacts-map-data' } })
+  })
+
+  it('caches the map stylesheet on first use, with room for two builds of every map file', () => {
+    expect(firstMatch(routes, 'https://app.silentsuite.io/_next/static/css/contacts-map-library.5ae8184a951e100d.css'))
+      .toMatchObject({ handler: 'CacheFirst', options: { cacheName: 'contacts-map-data', expiration: { maxEntries: 14 } } })
+    expect(firstMatch(routes, 'https://app.silentsuite.io/_next/static/css/b929557758205abd.css')?.options?.cacheName).not.toBe('contacts-map-data')
   })
 
   it('leaves other chunks to the defaults', () => {
