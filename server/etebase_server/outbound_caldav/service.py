@@ -10,13 +10,13 @@ from uuid import UUID
 from django.db import connections, transaction
 from django.db.models import Exists, F, Max, OuterRef, Q, Subquery, Value
 from django.db.models.functions import Coalesce, Greatest
-from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
 from etebase_server.django import models as native
 from etebase_server.fastapi.db_hack import django_db_cleanup
 
 from . import config
+from .kinds import collection_name, resource_kind
 from .models import Grant, Intent, Resource
 from .schema import utc_instant, utc_string
 
@@ -119,7 +119,7 @@ def grant_reference(grant_id, *, owner_id=None):
     query = Grant.objects.filter(pk=grant_id)
     if owner_id is not None:
         query = query.filter(owner_id=owner_id)
-    return query.values("source_id", "owner_id", "busy_source_uids").first()
+    return query.values("source_id", "owner_id", "busy_source_uids", "extra_sources").first()
 
 
 def lock_source_and_grant(grant_id, *, owner_id=None):
@@ -128,12 +128,14 @@ def lock_source_and_grant(grant_id, *, owner_id=None):
         raise missing()
     # Caller holds the native stoken lock when writing native or publication
     # state. A DAV stage takes only its admission lock before locking the source.
-    # Native writes lock their collection row, so locking every covered calendar
+    # Native writes lock their collection row, so locking every covered source
     # (in key order, before the grant) settles them for a booking decision.
     rows = list(
         live_sources(reference["owner_id"])
         .select_for_update(of=("self",))
-        .filter(Q(pk=reference["source_id"]) | Q(uid__in=reference["busy_source_uids"]))
+        .filter(Q(pk=reference["source_id"]) | Q(uid__in=[
+            *reference["busy_source_uids"], *(source["uid"] for source in reference["extra_sources"])
+        ]))
         .order_by("pk")
     )
     source = next((row for row in rows if row.pk == reference["source_id"]), None)
@@ -183,9 +185,26 @@ def native_revision(source, native_uid):
     )
 
 
+def source_specs(grant):
+    return [
+        (grant.source.uid, grant.source_kind),
+        *((source["uid"], source["kind"]) for source in grant.extra_sources),
+        *((source_uid, "events") for source_uid in grant.busy_source_uids),
+    ]
+
+
+def needs_kinds(grant):
+    return grant.source_kind != "events" or bool(grant.extra_sources) or grant.access_level != "read_write"
+
+
+def require_kinds(grant, kinds):
+    if not kinds and needs_kinds(grant):
+        raise missing()
+
+
 def grant_sources(grant):
-    """The grant's calendars, destination first, each live calendar or None."""
-    uids = [grant.source.uid, *grant.busy_source_uids]
+    """The grant's sources, destination first, each live collection or None."""
+    uids = [source_uid for source_uid, _ in source_specs(grant)]
     live = {source.uid: source for source in live_sources(grant.owner_id).filter(uid__in=uids)}
     return [(source_uid, live.get(source_uid)) for source_uid in uids]
 
@@ -226,7 +245,7 @@ def pending_copies(grant):
     return Resource.objects.filter(grant=grant).exclude(version=F("copied_version")).count()
 
 
-def grant_json(grant, tokens, now):
+def grant_json(grant, tokens, now, *, kinds=False):
     token = composite_token(tokens)
     if grant.published_at is None:
         phase = "unpublished"
@@ -234,7 +253,7 @@ def grant_json(grant, tokens, now):
         phase = "stale"
     else:
         phase = "conflict" if grant.conflicted else "fresh"
-    return {
+    result = {
         "id": str(grant.pk),
         "sourceUid": tokens[0][0],
         "mode": grant.mode,
@@ -249,18 +268,33 @@ def grant_json(grant, tokens, now):
         "coverageStart": utc_string(grant.coverage_start) if grant.coverage_start else None,
         "coverageEnd": utc_string(grant.coverage_end) if grant.coverage_end else None,
     }
+    if kinds:
+        for index, (source, (_, kind)) in enumerate(zip(result["sources"], source_specs(grant), strict=True)):
+            source["kind"] = kind
+            if grant.mode == "full":
+                home = resource_kind(kind).home
+                name = collection_name(kind, index, len(tokens))
+                source["davPath"] = f"{config.DAV_BASE}{home}/{grant.pk}/{name}/"
+        failure = "source_unavailable" if token is None and grant.mode == "full" else grant.publish_failure
+        result.update(accessLevel=grant.access_level, publishFailure=failure or None)
+    return result
 
 
-def intent_json(intent):
-    return {
+def intent_json(intent, source=None):
+    result = {
         "id": str(intent.pk),
         "kind": intent.kind,
         "href": intent.href,
-        "ics": intent.ics,
         "nativeUid": intent.native_uid,
         "nativeEtag": intent.native_etag,
         "expiresAt": utc_string(intent.expires_at),
     }
+    if source is None:
+        result["ics"] = intent.ics
+    else:
+        result["sourceUid"], result["sourceKind"] = source
+        result["content"] = intent.ics
+    return result
 
 
 def finish(query, status, now, **extra):

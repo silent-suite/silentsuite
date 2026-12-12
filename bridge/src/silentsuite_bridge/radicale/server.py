@@ -13,6 +13,7 @@ import ssl
 import threading
 import time
 
+from .. import activity
 from ..operator_output import address_detail_enabled
 
 logger = logging.getLogger(__name__)
@@ -155,6 +156,7 @@ class ListenerRegistry:
             self._bound.append(
                 {"host": host, "port": port, "family": family, "ssl": ssl}
             )
+        activity.observe("listener_started")
         self._notify()
 
     def record_failed(self, error=None, port=None) -> None:
@@ -163,6 +165,7 @@ class ListenerRegistry:
             self._failed_count += 1
             if error is not None:
                 self._failed_binds.append((getattr(error, "errno", None), port))
+        activity.observe("listener_bind_failed")
         self._notify()
 
     # -- querying --
@@ -423,6 +426,7 @@ def _report_tls_handshake_failure(kind, exc, limiter) -> None:
     line = _TLS_FAILURE_LINES.get((kind, _tls_failure_category(exc)))
     if line is None:
         line = _TLS_FAILURE_LINES[("remote", "unknown")]
+    activity.observe("tls_handshake_failed")
     if limiter.allow():
         logger.warning(line)
 

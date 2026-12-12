@@ -62,10 +62,12 @@ describe('PWA reconnect (#744)', () => {
     win.dispatchEvent(new Event('online'))
     await new Promise((resolve) => setTimeout(resolve, 0))
 
-    // Ordinary online handling still runs: the app's listener and next-pwa's start-URL cache.
+    // Ordinary online handling still runs. next-pwa no longer fetches the start page into
+    // its own "start-url" cache: "/" goes to the app-shell route (pwa-runtime-caching.js).
     expect(appOnline).toHaveBeenCalledTimes(1)
-    expect(fetch).toHaveBeenCalledWith('/')
-    expect(caches.open).toHaveBeenCalledWith('start-url')
+    expect(defines.__PWA_START_URL__).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(caches.open).not.toHaveBeenCalled()
     // The document stays, with its refused draft and Not saved notice.
     expect(reload).not.toHaveBeenCalled()
   })

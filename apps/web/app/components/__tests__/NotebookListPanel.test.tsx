@@ -229,6 +229,21 @@ describe('NotebookListPanel', () => {
     await vi.waitFor(() => expect(screen.queryByLabelText('Notebook name')).not.toBeInTheDocument())
   })
 
+  it('sizes the new notebook name field at 16px below md and on touch screens, so iOS Safari does not zoom in', () => {
+    renderWithIntl(<NotebookListPanel />)
+    fireEvent.click(screen.getByLabelText('Add notebook'))
+    const classes = screen.getByLabelText('Notebook name').className.split(/\s+/)
+    expect(classes).toEqual(expect.arrayContaining(['text-xs', 'max-md:text-base', '[@media(pointer:coarse)]:text-base']))
+  })
+
+  it('sizes the rename notebook field at 16px below md and on touch screens, so iOS Safari does not zoom in', () => {
+    renderWithIntl(<NotebookListPanel />)
+    fireEvent.click(screen.getByLabelText('Open Personal actions'))
+    fireEvent.click(screen.getByText('Rename'))
+    const classes = screen.getByLabelText('Rename Personal').className.split(/\s+/)
+    expect(classes).toEqual(expect.arrayContaining(['text-xs', 'max-md:text-base', '[@media(pointer:coarse)]:text-base']))
+  })
+
   it('makes the notebook it just created the default, which is where New note goes', async () => {
     mockEtebaseState.createCollection.mockResolvedValue('notes-3')
     renderWithIntl(<NotebookListPanel />)

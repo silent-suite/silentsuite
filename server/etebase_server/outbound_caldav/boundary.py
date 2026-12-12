@@ -10,7 +10,7 @@ from .config import DAV_BASE, enabled_origin
 class ShareBoundary:
     def __init__(self, app, owner_prefix):
         self.app = app
-        self.roots = (owner_prefix, DAV_BASE.rstrip("/"), "/.well-known/caldav")
+        self.roots = (owner_prefix, DAV_BASE.rstrip("/"), "/.well-known/caldav", "/.well-known/carddav")
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")

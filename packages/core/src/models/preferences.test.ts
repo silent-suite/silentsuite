@@ -43,6 +43,8 @@ describe('synced preferences', () => {
       dayStartHour: 7,
       dayEndHour: 23,
       lastSeenReleaseNotes: '',
+      tasksCompletedExpanded: false,
+      tasksCancelledExpanded: false,
     });
     expect(restored.updatedAt).toBe(99);
   });
@@ -88,6 +90,8 @@ describe('synced preferences', () => {
       dayStartHour: 7,
       dayEndHour: 23,
       lastSeenReleaseNotes: '',
+      tasksCompletedExpanded: false,
+      tasksCancelledExpanded: false,
     });
   });
 
@@ -152,6 +156,8 @@ describe('synced preferences', () => {
       dayStartHour: 7,
       dayEndHour: 23,
       lastSeenReleaseNotes: '',
+      tasksCompletedExpanded: false,
+      tasksCancelledExpanded: false,
     });
   });
 
@@ -205,5 +211,39 @@ describe('synced preferences', () => {
         feedbackPromptOff: false,
       });
     });
+  });
+
+  it('syncs which Tasks sections are open, newest change per section', () => {
+    const laptop = createSyncedPreferences({ tasksCompletedExpanded: true }, { tasksCompletedExpanded: 30, tasksCancelledExpanded: 0 }, 1);
+    const phone = createSyncedPreferences({ tasksCompletedExpanded: false, tasksCancelledExpanded: true }, { tasksCompletedExpanded: 10, tasksCancelledExpanded: 40 }, 1);
+
+    const merged = deserializePreferences(serializePreferences(mergeSyncedPreferences([laptop, phone])));
+
+    expect(getSyncedPreferenceValues(merged)).toMatchObject({ tasksCompletedExpanded: true, tasksCancelledExpanded: true });
+  });
+
+  it('keeps open Tasks sections when an older app version rewrites the item without them', () => {
+    const current = createSyncedPreferences({ tasksCompletedExpanded: true }, { tasksCompletedExpanded: 30 }, 1);
+    // An older version only knows the original fields and saves a newer item without the section fields.
+    const olderRewrite = deserializePreferences(JSON.stringify({
+      schemaVersion: 1,
+      updatedAt: 50,
+      fields: { timeFormat: { value: '24h', updatedAt: 50 } },
+    }));
+
+    const merged = getSyncedPreferenceValues(mergeSyncedPreferences([current, olderRewrite]));
+
+    expect(merged.tasksCompletedExpanded).toBe(true);
+    expect(merged.timeFormat).toBe('24h');
+  });
+
+  it('ignores a section value that is not a boolean', () => {
+    const restored = deserializePreferences(JSON.stringify({
+      schemaVersion: 1,
+      updatedAt: 5,
+      fields: { tasksCompletedExpanded: { value: 'yes', updatedAt: 5 } },
+    }));
+
+    expect(getSyncedPreferenceValues(restored).tasksCompletedExpanded).toBe(false);
   });
 });

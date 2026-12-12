@@ -2,7 +2,7 @@ import type { Task } from '@silentsuite/core'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { canWriteCollection, findItemCollection } from '@/app/lib/collection-access'
 import { selectManagedBirthdayCalendarIds, useBirthdayMarkerStore } from '@/app/lib/birthday-calendar/markers'
-import { resolveUserTimezone } from '@/app/lib/tz'
+import { formatDateForInputInZone, formatTimeForInputInZone, instantFromWallClock, partsInZone, resolveUserTimezone } from '@/app/lib/tz'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { CalendarSaveError, useCalendarStore } from '@/app/stores/use-calendar-store'
@@ -143,6 +143,55 @@ export function isOverdue(due: Date, now: Date = new Date()): boolean {
 export function formatPlacedSlot(start: Date, end: Date, timeFormat: string, timeZone: string, locale?: string): string {
   const time = (date: Date) => date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', hour12: timeFormat !== '24h', timeZone })
   return `${start.toLocaleDateString(locale, { ...WEEKDAY, timeZone })} ${time(start)}–${time(end)}`
+}
+
+/** Minutes typed into the Place form, or null when they are not a valid length. */
+export function parsePlanDuration(text: string): number | null {
+  const minutes = Number(text)
+  return text.trim() !== '' && isValidPlanningDuration(minutes) ? minutes : null
+}
+
+const pad = (n: number) => String(n).padStart(2, '0')
+
+/**
+ * Where the Place form starts, as `<input type="date">`/`<input type="time">` values in the
+ * calendar's time zone: the next full hour when the week on screen contains today,
+ * otherwise 09:00 on the week's first day.
+ */
+export function defaultPlaceSlot(weekStart: Date, timeZone: string, now: Date = new Date()): { date: string; time: string } {
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const day = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + i)
+    return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`
+  })
+  const today = formatDateForInputInZone(now, timeZone)
+  if (!days.includes(today)) return { date: days[0], time: '09:00' }
+  // The next local full hour (after 23:00, midnight on the next day). Clock changes can skip or
+  // repeat local times, so each candidate is shown as the instant it resolves to and accepted only
+  // if Add would read it back as a time after now; clock changes are at most a few hours.
+  const p = partsInZone(now, timeZone)
+  let slot = { date: '', time: '' }
+  for (let hours = 1; hours <= 4; hours++) {
+    const wall = new Date(Date.UTC(p.year, p.month - 1, p.day, p.hour + hours))
+    const candidate = instantFromWallClock(wall.getUTCFullYear(), wall.getUTCMonth() + 1, wall.getUTCDate(), wall.getUTCHours(), 0, timeZone)
+    slot = { date: formatDateForInputInZone(candidate, timeZone), time: formatTimeForInputInZone(candidate, timeZone) }
+    const start = placeSlotStart(slot.date, slot.time, timeZone)
+    if (start && start.getTime() > now.getTime()) break
+  }
+  return slot
+}
+
+/** The instant a date and time typed into the Place form mean in the calendar's time zone, or null if incomplete. */
+export function placeSlotStart(date: string, time: string, timeZone: string): Date | null {
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  const t = /^(\d{2}):(\d{2})$/.exec(time)
+  if (!d || !t) return null
+  const [year, month, day, hour, minute] = [d[1], d[2], d[3], t[1], t[2]].map(Number)
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) return null
+  try {
+    return instantFromWallClock(year, month, day, hour, minute, timeZone)
+  } catch {
+    return null
+  }
 }
 
 const inFlight = new Set<string>()
