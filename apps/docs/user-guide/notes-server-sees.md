@@ -100,7 +100,28 @@ Behind a proxy listed in `TRUSTED_PROXY_IPS`, the server logs the device address
 
 ## On your device
 
-The web app's queue of offline edits and the note text it keeps after a failed or refused save, and Android's store of unsynced changes, stay on your device with note content encrypted. The rest of each record in the web app's stores is not encrypted, such as note and notebook IDs, the revision of a queued delete, times, your account fingerprint (shown in **Settings → Security**), and for each waiting change its kind (a move or a delete, for example), retry count, whether it failed, and why it is held. Android's store names its files by note and notebook ID. The web app keeps the key for them in the same browser profile (see [Text That Was Not Saved](./notes.md#text-that-was-not-saved)). While you are signed in, the browser also holds your account's encryption key and the decrypted names of your notebooks. [What a Signed-In Browser Keeps](./encryption-explained.md#what-a-signed-in-browser-keeps) says where the key is kept and for how long, and that logging out removes both. **Report a problem** sends only what you type and fixed diagnostic values ([Reporting a Problem](./reporting-a-problem.md)).
+The web app's queue of offline edits and the note text it keeps after a failed or refused save, and Android's store of unsynced changes, stay on your device with note content encrypted.
+
+The rest of each record in the web app's stores is not encrypted, such as note and notebook IDs, the revision of a queued delete, times, your account fingerprint (shown in **Settings → Security**), and for each waiting change its kind (a move or a delete, for example), retry count, whether it failed, and why it is held.
+
+Android's store names its files by note and notebook ID. The web app keeps the key for them in the same browser profile (see [Text That Was Not Saved](./notes.md#text-that-was-not-saved)).
+
+While you are signed in, the browser also holds your account's encryption key and the decrypted names of your notebooks. [What a Signed-In Browser Keeps](./encryption-explained.md#what-a-signed-in-browser-keeps) says where the key is kept and for how long, and that logging out removes both.
+
+When a session ends without **Log out**:
+
+- The web app keeps these changes in the browser, with its copy of each item a change needs to be sent, encrypted with your account's own key instead, and sends none of it to the server. They are deleted 30 days later, the next time SilentSuite opens.
+- Until then, or until an account signs in or you log out in this browser, the web app's queue also keeps a record that your account's session ended here, with your account fingerprint and when it ended, so that no tab adds changes to a queue it is about to clear.
+- When you sign in again, before the web app puts back a kept edit, move or deletion of an item the page had loaded, it asks the server for that item and its calendar, task list, address book or notebook by their IDs, to check that the item did not change since the page last read it.
+  - It does not ask about an edit that carries the version it was made on, as contact and note edits do.
+  - It asks again each time SilentSuite opens signed in to that account, until the change is sent or deleted.
+  - The server can tell from these requests which items have changes kept in this browser, but not what the changes are.
+- When the sync server stopped accepting the session and the browser could not keep them all, you stay signed in instead, and nothing is deleted ([When Your Session Ends](./notes.md#when-your-session-ends)).
+- Without your account's key, only how many changes are kept, their sizes (for a large change, the size of each part), when they were kept, your account fingerprint and a value that is the same in all of your account's kept changes can be read.
+  - The fingerprint comes from your account's public key, which any SilentSuite account can look up by your username to share with you, so someone who has this browser's files and knows your username can tell that your account kept changes here.
+  - A kept change is encrypted again when a newer change of its item replaces it, so someone who watches this browser's files over time can tell that this happened.
+
+**Report a problem** sends only what you type and fixed diagnostic values ([Reporting a Problem](./reporting-a-problem.md)).
 
 ## Your account
 

@@ -13,6 +13,7 @@ import os
 from radicale.auth import BaseAuth
 from silentsuite_bridge.config import dav_principal
 
+from .. import activity
 from .creds import CREDENTIALS_LOCK, Credentials, CredentialsConflictError
 
 logger = logging.getLogger("silentsuite-bridge.auth")
@@ -55,19 +56,26 @@ class Auth(BaseAuth):
 
         with CREDENTIALS_LOCK:
             credential_snapshot = self._snapshot(login)
+            owner = self._creds.report_generation(login)
         stored_session, stored_hash, stored_salt = credential_snapshot
+        evidence = activity.dav_request.get()
+
+        def rejected():
+            if evidence is not None:
+                activity.observe("dav_sign_in_failed")
+            return ""
 
         # Check if user exists in credential store
         if stored_session is None:
             logger.warning("Login attempt for unknown configured user")
-            return ""
+            return rejected()
 
         if stored_hash is None:
             logger.warning(
                 "No password hash stored for configured user. "
                 "Please re-authenticate via browser."
             )
-            return ""
+            return rejected()
 
         upgrade = None
         if stored_salt:
@@ -90,11 +98,11 @@ class Auth(BaseAuth):
         with CREDENTIALS_LOCK:
             if self._snapshot(login) != credential_snapshot:
                 logger.info("Credentials changed during authentication")
-                return ""
+                return rejected()
 
             if not hmac.compare_digest(password_hash, stored_hash):
                 logger.warning("Invalid password for configured user")
-                return ""
+                return rejected()
 
             logger.debug("Successful login for configured user")
 
@@ -107,6 +115,12 @@ class Auth(BaseAuth):
                     self._creds.save()
                 except CredentialsConflictError:
                     self._creds = Credentials(self._creds.filename)
-                    return ""
+                    return rejected()
+
+            if evidence is not None:
+                evidence.owner = owner
+                evidence.legacy_owner = owner is None
+                if owner is not None:
+                    activity.observe("dav_sign_in_succeeded", owner)
 
         return dav_principal(login)

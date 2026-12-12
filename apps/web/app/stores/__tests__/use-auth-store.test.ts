@@ -61,10 +61,14 @@ const {
 }))
 vi.mock('@/app/lib/data-cache', () => ({
   clearAll: dataCacheClearAll,
+  // A session end compares the cache's owner before and after it keeps; no account binds it here.
+  readMeta: vi.fn(async () => null),
 }))
 vi.mock('@/app/lib/offline-queue', () => ({
   clearAll: offlineQueueClearAll,
   clearOtherAccounts: offlineQueueClearOtherAccounts,
+  // A start deletes the records of session ends 30 days old; none is written here.
+  clearExpiredSessionEnded: vi.fn(async () => undefined),
 }))
 
 // In-memory store for secure storage mock: `secureStore` is what a tab may read;
@@ -87,6 +91,7 @@ vi.mock('@/app/lib/secure-storage', () => ({
     }
   }),
   secureRemove: vi.fn(async (key: string) => { delete secureStore[key] }),
+  isStoredSessionRemoved: vi.fn(async () => storedOnlyStore.etebase_session === undefined),
   // In-memory stand-in for one IndexedDB transaction (see secure-storage.test.ts for the real one).
   secureRemoveIfEqual: vi.fn(async (key: string, expected: string, options?: { storedOnly?: boolean }) => {
     const store = options?.storedOnly ? storedOnlyStore : secureStore

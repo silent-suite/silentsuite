@@ -52,6 +52,7 @@ import { PullToRefresh } from '@/app/components/PullToRefresh'
 import { MobileCollectionSheet } from '@/app/components/MobileCollectionSheet'
 import { NotesEmptyState } from '@/app/components/empty-state'
 import { ConfirmDialog } from '@/app/components/confirm-dialog'
+import type { RefusedInput } from './MarkdownEditor'
 
 // The editor runs in the browser only. CodeMirror reads document.documentElement at load,
 // and on the server Etebase's React Native shim sets global.document = {}, so loading it
@@ -348,6 +349,8 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
   const [title, setTitle] = useState(held?.draft.title ?? note.title)
   const [content, setContent] = useState(held?.draft.content ?? note.content)
   const [preview, setPreview] = useState(false)
+  // A paste or drop the editor refused because it brought no text; the count makes a repeat read out again.
+  const [refusedInput, setRefusedInput] = useState<{ kind: RefusedInput; count: number } | null>(null)
   const [saveState, setSaveState] = useState<SaveState>(
     held ? (held.failed || held.copy ? 'failed' : 'pending') : copied ? 'copied' : 'clean',
   )
@@ -999,9 +1002,11 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
         <MarkdownEditor
           value={content}
           onChange={(next) => {
+            setRefusedInput(null)
             setContent(next)
             schedule({ content: next })
           }}
+          onRefusedInput={(kind) => setRefusedInput((last) => ({ kind, count: (last?.count ?? 0) + 1 }))}
           placeholder={t('bodyPlaceholder')}
           ariaLabel={t('bodyLabel')}
           readOnly={editorReadOnly}
@@ -1010,6 +1015,14 @@ function NoteEditor({ note, canWrite, canCopy, notebookGone, copyTargets, moveRu
             : `min-h-0 flex-1 overflow-hidden rounded-md border border-[rgb(var(--border))] bg-[rgb(var(--surface))] focus-within:ring-2 focus-within:ring-[rgb(var(--focus-ring))] ${!canWrite ? 'opacity-60' : ''}`}
           ariaDescribedBy={editorReadOnly ? undefined : editorHintId}
         />
+        {/* Always rendered, so screen readers announce the notice when it appears; empty, it takes back the gap. */}
+        <div aria-live="polite" data-testid="note-input-notice" className="empty:-mt-1">
+          {refusedInput && (
+            <p key={refusedInput.count} className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-[rgb(var(--foreground))]">
+              {t(refusedInput.kind === 'file' ? 'inputRefusedFile' : 'inputRefusedNoText')}
+            </p>
+          )}
+        </div>
         {!editorReadOnly && (
           <p id={editorHintId} className="hidden text-xs text-[rgb(var(--muted))] group-focus-within:block">
             {t('editorKeyboardHint')}{' '}
@@ -1061,6 +1074,8 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   const closingNoteIds = useNoteStore((s) => s.closingNoteIds)
   const heldTextReopen = useNoteStore((s) => s.heldTextReopen)
   const heldTextReopenGen = useNoteStore((s) => s.heldTextReopenGen)
+  // A session end keeps this account's changes (#1267): no typing after it read the text it keeps.
+  const editingPaused = useNoteStore((s) => s.editingPaused)
   const hasAccount = useEtebaseStore((s) => s.account !== null)
   const isSidebarExpanded = useSidebarStore((s) => s.isExpanded)
   const setSidebarExpanded = useSidebarStore((s) => s.setExpanded)
@@ -1122,7 +1137,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   const showUnavailableNote = useCallback(() => showErrorToast(linksT('openNoteFailed')), [linksT])
   const [selectedId, setSelectedId] = useLinkedItemSelection('notes', fingerprint, navigableNotes, initializing, showUnavailableNote)
   const selectedNote = visibleNotes.find((note) => note.id === selectedId) ?? null
-  const canEditSelected = selectedNote !== null && canWriteNote(selectedNote)
+  const canEditSelected = selectedNote !== null && canWriteNote(selectedNote) && !editingPaused
   // A note listed while its notebook is not: deleted elsewhere or no longer shared, kept
   // because it holds text that was not saved (#744).
   const notesLoaded = useEtebaseStore((s) => s.domainLoadState.notes === 'loaded')
@@ -1147,6 +1162,11 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
   // The offline queue refuses a new note, so New note is off until there is a connection.
   const canCreateNote = canWrite && isOnline && !isLoading && newNoteTarget !== undefined && !creating
   const offlineNoticeId = useId()
+  // Visible words for where New note puts a note, read out as the button's description.
+  // A note cannot be created without a subscription, so no target is promised then.
+  const newNoteTargetId = useId()
+  const newNoteTargetText = canWrite && newNoteTarget ? t('newNoteTarget', { name: newNoteTarget.name }) : null
+  const newNoteDescribedBy = [newNoteTargetText ? newNoteTargetId : null, canWrite && !isOnline ? offlineNoticeId : null].filter(Boolean).join(' ') || undefined
   // Offline is all that keeps New note off: the empty states then say so instead of inviting a note.
   const createNeedsConnection = !isOnline && canWrite && newNoteTarget !== undefined
   // The picker offers every shown writable notebook, plus the note's own so it always shows.
@@ -1334,7 +1354,8 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
         )}
       </div>
 
-      <div className="flex items-center justify-between">
+      {/* Wraps when a long notebook name under New note leaves no room beside the title. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <div className="flex items-center gap-3">
           {selectedNote && (
             <button
@@ -1364,7 +1385,7 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
             </span>
           </h2>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex max-w-full items-center gap-2">
           <button
             type="button"
             onClick={() => setCollectionSheetOpen(true)}
@@ -1387,18 +1408,33 @@ function NotesPageBody({ fingerprint }: { fingerprint: string | null }) {
               <Folder className="h-5 w-5" />
             </button>
           )}
-          <button
-            type="button"
-            ref={newNoteRef}
-            onClick={() => void handleCreate()}
-            disabled={!canCreateNote}
-            aria-describedby={canWrite && !isOnline ? offlineNoticeId : undefined}
-            title={!canWrite ? t('subscriptionRequired') : !isOnline ? t('newNoteOffline') : newNoteTarget ? t('newNoteIn', { name: newNoteTarget.name }) : !isLoading ? t('noWritableNotebook') : undefined}
-            className={`flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2 ${!canCreateNote ? 'cursor-not-allowed opacity-50' : 'hover:bg-emerald-800'}`}
-          >
-            <Plus className="h-4 w-4" />
-            {t('newNote')}
-          </button>
+          {/* The target sits under the button, not in its name: the name stays "New note", and the
+              button's description reads the notebook (and the offline notice) out. The long name is cut
+              visually; the title and the description keep all of it. */}
+          <div className="flex min-w-0 flex-col items-end gap-0.5">
+            <button
+              type="button"
+              ref={newNoteRef}
+              onClick={() => void handleCreate()}
+              disabled={!canCreateNote}
+              aria-describedby={newNoteDescribedBy}
+              title={!canWrite ? t('subscriptionRequired') : !isOnline ? t('newNoteOffline') : !newNoteTarget && !isLoading ? t('noWritableNotebook') : undefined}
+              className={`flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--focus-ring))] focus-visible:ring-offset-2 ${!canCreateNote ? 'cursor-not-allowed opacity-50' : 'hover:bg-emerald-800'}`}
+            >
+              <Plus className="h-4 w-4" />
+              {t('newNote')}
+            </button>
+            {newNoteTargetText && (
+              <span
+                id={newNoteTargetId}
+                data-testid="new-note-target"
+                title={newNoteTargetText}
+                className="max-w-[min(14rem,60vw)] truncate text-xs text-[rgb(var(--muted))]"
+              >
+                {newNoteTargetText}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 

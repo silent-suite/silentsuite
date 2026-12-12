@@ -78,6 +78,7 @@ vi.mock('@/app/stores/use-preferences-sync-store', () => ({
 }))
 
 vi.mock('@/app/lib/offline-queue', () => ({
+  ReplayNotConfirmedError: class ReplayNotConfirmedError extends Error {},
   replay: vi.fn().mockResolvedValue([]),
   getPendingCount: vi.fn().mockResolvedValue(0),
   getFailedCount: vi.fn().mockResolvedValue(0),
@@ -90,6 +91,12 @@ vi.mock('@/app/lib/offline-queue', () => ({
 vi.mock('@/app/stores/use-toast-store', () => ({
   showErrorToast: vi.fn(),
 }))
+
+// A refused session token ends the session in the auth store (#1267); here only that it was asked to.
+const refusal = vi.hoisted(() => ({ endSessionOnSyncRefusal: vi.fn(async () => true) }))
+vi.mock('@/app/lib/sync-session-refusal', async (importOriginal) => ({ ...await importOriginal<object>(), ...refusal }))
+const keptChanges = vi.hoisted(() => ({ dropReturnedKeptChange: vi.fn(async (_keptId: string) => {}) }))
+vi.mock('@/app/lib/kept-changes', () => keptChanges)
 
 function resetStore() {
   etebaseMock.state.account = {}
@@ -396,6 +403,93 @@ describe('useSyncStore', () => {
     expect(calendarStoreMock.events).toEqual([{ id: 'existing', calendarId: 'cal-1' }])
     expect(useSyncStore.getState().partialLoad).toBe(true)
     expect(useSyncStore.getState().partialLoadDomainCount).toBe(1)
+  })
+
+  it('ends the session when a replayed change is refused with 401, and the queue still sees the failure (#1267)', async () => {
+    const unauthorized = Object.assign(new Error('synthetic refusal'), { name: 'UnauthorizedError' })
+    etebaseMock.state.replayQueuedMutation.mockRejectedValue(unauthorized)
+    refusal.endSessionOnSyncRefusal.mockClear()
+    vi.mocked(getPendingCount).mockResolvedValueOnce(1)
+    let seen: unknown
+    vi.mocked(replay).mockImplementationOnce(async (executeMutation) => {
+      const entry = { id: 'queue-1', type: 'delete' as const, collectionType: 'tasks' as const, itemUid: 'task-1', createdAt: 1, retryCount: 0, status: 'pending' as const }
+      seen = await executeMutation(entry as never, async () => {}).catch((err) => err)
+      return [{ entry, success: false }]
+    })
+
+    await useSyncStore.getState().replayOfflineQueue()
+
+    expect(seen).toBe(unauthorized)
+    expect(refusal.endSessionOnSyncRefusal).toHaveBeenCalledWith(unauthorized)
+  })
+
+  it('leaves a later session alone when a request sent before it is refused with 401 (#1267)', async () => {
+    const unauthorized = Object.assign(new Error('synthetic refusal'), { name: 'UnauthorizedError' })
+    // The account changes while the request is out.
+    etebaseMock.state.replayQueuedMutation.mockImplementationOnce(async () => {
+      bumpAccountEpoch()
+      throw unauthorized
+    })
+    refusal.endSessionOnSyncRefusal.mockClear()
+    vi.mocked(getPendingCount).mockResolvedValueOnce(1)
+    let seen: unknown
+    vi.mocked(replay).mockImplementationOnce(async (executeMutation) => {
+      const entry = { id: 'queue-1', type: 'delete' as const, collectionType: 'tasks' as const, itemUid: 'task-1', createdAt: 1, retryCount: 0, status: 'pending' as const }
+      seen = await executeMutation(entry as never, async () => {}).catch((err) => err)
+      return []
+    })
+
+    await useSyncStore.getState().replayOfflineQueue().catch(() => {})
+
+    expect(seen).toBe(unauthorized)
+    expect(refusal.endSessionOnSyncRefusal).not.toHaveBeenCalled()
+  })
+
+  it('sends a change returned from being kept only after deleting its kept copy (#1267)', async () => {
+    const order: string[] = []
+    keptChanges.dropReturnedKeptChange.mockReset().mockImplementation(async (keptId) => { order.push(`drop ${keptId}`) })
+    etebaseMock.state.replayQueuedMutation.mockImplementation(async () => {
+      order.push('send')
+      return { remoteMutationConfirmed: true }
+    })
+    vi.mocked(getPendingCount).mockResolvedValueOnce(1)
+    vi.mocked(replay).mockImplementationOnce(async (executeMutation) => {
+      const entry = { id: 'queue-1', type: 'delete' as const, collectionType: 'tasks' as const, itemUid: 'task-1', createdAt: 1, retryCount: 0, status: 'pending' as const, keptId: 'kept-1' }
+      await executeMutation(entry as never, async () => {})
+      return [{ entry, success: true }]
+    })
+
+    await useSyncStore.getState().replayOfflineQueue()
+
+    expect(order).toEqual(['drop kept-1', 'send'])
+  })
+
+  it('does not send a returned change whose kept copy could not be deleted, and spends no retry on it (#1267)', async () => {
+    keptChanges.dropReturnedKeptChange.mockReset().mockRejectedValueOnce(new Error('synthetic storage failure'))
+    vi.mocked(getPendingCount).mockResolvedValueOnce(1)
+    let seen: unknown
+    vi.mocked(replay).mockImplementationOnce(async (executeMutation) => {
+      const entry = { id: 'queue-1', type: 'delete' as const, collectionType: 'tasks' as const, itemUid: 'task-1', createdAt: 1, retryCount: 0, status: 'pending' as const, keptId: 'kept-1' }
+      seen = await executeMutation(entry as never, async () => {}).catch((err) => err)
+      return [{ entry, success: false }]
+    })
+
+    await useSyncStore.getState().replayOfflineQueue()
+
+    const { ReplayNotConfirmedError } = await import('@/app/lib/offline-queue')
+    expect(seen).toBeInstanceOf(ReplayNotConfirmedError)
+    expect(etebaseMock.state.replayQueuedMutation).not.toHaveBeenCalled()
+  })
+
+  it('ends the session when a manual sync cycle is refused with 401 (#1267)', async () => {
+    const unauthorized = Object.assign(new Error('synthetic refusal'), { name: 'UnauthorizedError' })
+    etebaseMock.state.reconcileCollections.mockRejectedValueOnce(unauthorized)
+    refusal.endSessionOnSyncRefusal.mockClear()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    useSyncStore.getState().simulateSyncCycle()
+    await vi.waitFor(() => expect(refusal.endSessionOnSyncRefusal).toHaveBeenCalledWith(unauthorized))
+    errorSpy.mockRestore()
   })
 
   it('replays queued collection moves and remaps the calendar event id', async () => {

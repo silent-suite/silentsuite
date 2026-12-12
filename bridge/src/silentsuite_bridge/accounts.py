@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import config
+from . import activity, config
 from .local_cache import (
     CacheServerIdentityError,
     cache_server_identity,
@@ -206,6 +206,7 @@ def store_authenticated_account(
             # Recheck the cache after stopping sync. Keep the credentials snapshot
             # so save() still detects a concurrent same-account change.
             _check_sign_in_server(creds, normalized, requested)
+            previous_owner = creds.report_generation(normalized)
             creds.set_etebase(normalized, stored_session, server_url)
             dav_password = None
             if not creds.has_dedicated_dav_password(normalized):
@@ -213,6 +214,8 @@ def store_authenticated_account(
                 dav_password = candidate
             creds.clear_cache_cleanup(normalized)
             creds.save()
+            activity.forget(previous_owner)
+            activity.observe("account_signed_in", creds.report_generation(normalized))
             if existed:
                 forget_etesync_user(normalized)
         _account_epochs[normalized] = _account_epochs.get(normalized, 0) + 1
@@ -274,12 +277,15 @@ def logout_account(
         forget_account_status(normalized)
 
         with CREDENTIALS_LOCK:
+            owner = creds.report_generation(normalized)
             if existed:
                 creds.delete(normalized)
             if cache_cleanup_pending:
                 creds.mark_cache_cleanup(normalized)
             if existed or cache_cleanup_pending:
                 creds.save()
+            if existed:
+                activity.forget(owner)
             forget_etesync_user(normalized)
 
     return AccountOperationResult(
@@ -334,6 +340,8 @@ def remove_account(
                     creds_path=creds_path,
                 )
 
+    if logout_result.existed:
+        activity.observe("account_removed")
     return AccountOperationResult(
         username=normalized,
         existed=logout_result.existed or cache_cleared or cache_cleanup == "deferred",
