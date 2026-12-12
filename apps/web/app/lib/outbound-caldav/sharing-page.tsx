@@ -149,13 +149,12 @@ function CreateShare({ session, kinds, onCreated }: {
       scope.assertCurrent()
       const { nativeSource } = await import('@/app/lib/outbound-caldav/native')
       scope.assertCurrent()
-      const manager = session.account.getCollectionManager()
       const candidates = stores.flatMap(([kind, items]) => [...new Set((items ?? []).map((item) => item.uid))]
         .filter((uid) => owned.has(uid)).map((uid) => ({ uid, kind })))
       const eligible: Collection[] = []
       for (let offset = 0; offset < candidates.length; offset += 8) {
         await Promise.all(candidates.slice(offset, offset + 8).map(async ({ uid, kind }) => {
-          const collection = await nativeSource(manager, uid, kind, scope.assertCurrent)
+          const collection = await nativeSource(session.account, uid, kind, scope.assertCurrent)
           if (collection) eligible.push({ uid, kind, name: collection.getMeta().name || KINDS[kind].untitled })
         }))
         scope.assertCurrent()
@@ -211,10 +210,9 @@ function CreateShare({ session, kinds, onCreated }: {
     try {
       const { nativeSource } = await import('@/app/lib/outbound-caldav/native')
       scope.assertCurrent()
-      const manager = session.account.getCollectionManager()
       const expected = scheduler ? busyUids.map((uid) => calendars.find((item) => item.uid === uid)) : chosen
       for (const item of expected) {
-        const collection = item && await nativeSource(manager, item.uid, item.kind, scope.assertCurrent)
+        const collection = item && await nativeSource(session.account, item.uid, item.kind, scope.assertCurrent)
         scope.assertCurrent()
         if (!item || !collection || (collection.getMeta().name || KINDS[item.kind].untitled) !== item.name) {
           setError('The selected collections changed. Reload the page and confirm the share again.')
@@ -423,10 +421,9 @@ function ManageShares({ session, enabled, automatic, refused, live, created }: {
       // The owner only approves collections this device can open and name, never an ID the server supplied alone.
       const { nativeSource } = await import('@/app/lib/outbound-caldav/native')
       scope.assertCurrent()
-      const manager = scope.account.getCollectionManager()
       const names: string[] = []
       for (const { uid, kind } of grant.sources) {
-        const name = await nativeSource(manager, uid, kind, scope.assertCurrent)
+        const name = await nativeSource(scope.account, uid, kind, scope.assertCurrent)
           .then((collection) => collection && (collection.getMeta().name || KINDS[kind].untitled), () => null)
         scope.assertCurrent()
         if (name === null) break

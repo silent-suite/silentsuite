@@ -1,9 +1,9 @@
 import {
   COLLECTION_TYPE_CALENDAR, COLLECTION_TYPE_CONTACTS, COLLECTION_TYPE_NOTES, COLLECTION_TYPE_TASKS,
-  isMarkdownNoteItem, parseBirthdayMarker, savedRevisionOf,
+  CollectionKeyPinError, getCollection, isMarkdownNoteItem, parseBirthdayMarker, savedRevisionOf,
 } from '@silentsuite/core'
 import { MAX_ITEMS, MAX_SNAPSHOT_BYTES, PublicationError, SOURCE_FORMAT, type SourceKind } from './kinds'
-import type { NativeCollection, NativeCollectionManager, NativeItem, NativeItemManager } from './wire'
+import type { NativeAccount, NativeCollection, NativeItem, NativeItemManager } from './wire'
 
 const COLLECTION_TYPES = {
   events: COLLECTION_TYPE_CALENDAR,
@@ -24,16 +24,29 @@ export interface SourceItem {
   content: string | null
 }
 
+/**
+ * The owner's collection `uid` if it is a usable source of `kind`, otherwise null. The fetch goes through
+ * the account's collection key pins: a key that changed, or that belongs to another collection, is refused
+ * even when the collection otherwise verifies, so nothing is read from or encrypted under it.
+ */
 export async function nativeSource(
-  manager: NativeCollectionManager, uid: string, kind: SourceKind, assertCurrent: AssertCurrent,
+  account: NativeAccount, uid: string, kind: SourceKind, assertCurrent: AssertCurrent,
 ): Promise<NativeCollection | null> {
   assertCurrent()
-  const collection = await manager.fetch(uid)
+  let collection: NativeCollection
+  try {
+    collection = await getCollection(account, uid)
+  } catch (error) {
+    assertCurrent()
+    if (error instanceof CollectionKeyPinError) return null
+    throw error
+  }
   assertCurrent()
   if (collection.uid !== uid || collection.isDeleted || collection.accessLevel !== 1
     || !collection.verify() || collection.getCollectionType() !== COLLECTION_TYPES[kind]) return null
   if (kind === 'events') {
-    const { content } = await readRawItem(manager.getItemManager(collection), collection.item, kind, assertCurrent)
+    const items = account.getCollectionManager().getItemManager(collection)
+    const { content } = await readRawItem(items, collection.item, kind, assertCurrent)
     if (parseBirthdayMarker(content)) return null
   }
   return collection

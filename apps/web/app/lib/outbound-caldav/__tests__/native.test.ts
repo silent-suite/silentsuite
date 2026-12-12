@@ -9,7 +9,7 @@ import {
   APPROVALS_COLLECTION_TYPE, approvalContent, deleteGrantApproval, grantApprovalState, loadApprovals, writeGrantApproval,
   type ApprovalGrant,
 } from '../approval'
-import { readSource, type SourceItem } from '../native'
+import { nativeSource, readSource, type SourceItem } from '../native'
 import { calendarUID } from '../resource'
 import { byteLength, SOURCE_FORMAT, type SourceKind } from '../kinds'
 import { noteFrontmatter } from '../note-frontmatter'
@@ -132,8 +132,9 @@ function legacyState(state: GrantState) {
 const projection: Projection = { projectBusy: () => ({ available: true, busy: [] }) }
 
 let native: Awaited<ReturnType<typeof syntheticSDK>>
+let pins: Map<string, Map<string, string>>
 beforeEach(async () => {
-  const pins = new Map<string, Map<string, string>>()
+  pins = new Map()
   setCollectionKeyPinStore({
     async update(account, admit) {
       const known = pins.get(account) ?? new Map<string, string>()
@@ -694,6 +695,31 @@ it('abandons the entire snapshot if one source token changes during the scan', a
   const send = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(latest))
   await refreshSnapshot(publisherContext(send), state)
   expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state'])
+})
+
+it('refuses a source of the requested kind whose collection key conflicts with a stored pin', async () => {
+  const { account, collection, items } = native
+  const state = kindsState([['events', native]])
+  await native.approve(state.grant)
+  expect(await nativeSource(account, collection.uid, 'events', release)).toBe(collection)
+  const [accountPins] = [...pins.values()]
+  const fingerprint = accountPins!.get(collection.uid)!
+  // The same UID presenting another key, although the collection still verifies and has the requested type.
+  accountPins!.set(collection.uid, 'a-different-key-fingerprint')
+  expect(collection.verify()).toBe(true)
+  expect(await nativeSource(account, collection.uid, 'events', release)).toBeNull()
+  // A first sight of this UID whose key is already pinned for another collection.
+  accountPins!.delete(collection.uid)
+  accountPins!.set('another-collection-uid', fingerprint)
+  expect(await nativeSource(account, collection.uid, 'events', release)).toBeNull()
+  expect(accountPins!.has(collection.uid)).toBe(false)
+
+  const list = vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item], done: true, stoken: 'item-cursor' })
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? state : { grant: state.grant }))
+  await refreshSnapshot(publisherContext(send), state)
+  expect(list).not.toHaveBeenCalled()
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
+  expect(JSON.parse(send.mock.calls[1]![1]!.body as string)).toEqual({ generation: 1, sourceToken, reason: 'source_unavailable' })
 })
 
 it('publishes and replaces a Markdown note that has no metadata', async () => {

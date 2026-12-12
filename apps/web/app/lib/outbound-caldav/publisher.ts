@@ -81,7 +81,7 @@ async function scan(context: CopyContext, sources: readonly GrantSource[], share
   const scanned: { items: NativeItemManager; rows: SourceItem[] }[] = []
   for (const { uid, token, kind } of sources) {
     if (!token) throw new IntentError('conflict')
-    const collection = await nativeSource(manager, uid, kind, assertCurrent)
+    const collection = await nativeSource(account, uid, kind, assertCurrent)
     assertCurrent()
     if (!collection || collection.stoken !== token) throw new IntentError('conflict')
     const items = manager.getItemManager(collection)
