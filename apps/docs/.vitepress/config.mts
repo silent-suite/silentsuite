@@ -54,6 +54,7 @@ export default defineConfig({
               link: '/user-guide/notes',
               items: [{ text: 'What the Server Sees', link: '/user-guide/notes-server-sees' }],
             },
+            { text: 'External Sharing', link: '/user-guide/external-sharing' },
             { text: 'How Encryption Works', link: '/user-guide/encryption-explained' },
             { text: 'FAQ', link: '/user-guide/faq' },
             { text: 'Reporting a Problem', link: '/user-guide/reporting-a-problem' },

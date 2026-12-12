@@ -299,6 +299,14 @@ The dashboard shows:
 
 Use **Log out** to remove local bridge credentials while keeping that account's local cache for re-login. Use **Remove account** to delete local bridge credentials and that account's decrypted local bridge cache on this computer. Other configured accounts are not affected.
 
+## External Sharing
+
+If you share collections with another app or an AI agent through [External sharing](../external-sharing.md), one of your own apps has to keep those shares up to date. The Bridge can do this, so no browser tab needs to stay open.
+
+On the dashboard, turn on **Keep my shares up to date from this computer** in the **External sharing** card. It is off by default. While the Bridge runs, it publishes the collections you've shared and saves changes from apps and agents into your encrypted collections. The card shows how many shares it publishes and when it last updated them.
+
+The setting only affects collections you've already shared in the web app; it doesn't create shares. The Bridge keeps Full access and Read only shares up to date. Scheduling shares still need a signed-in web tab.
+
 ## Auto-Start
 
 ### Install Auto-Start
