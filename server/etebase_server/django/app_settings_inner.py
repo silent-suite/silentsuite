@@ -85,5 +85,14 @@ class AppSettings:
     def CHALLENGE_VALID_SECONDS(self):  # noqa: N802
         return self._setting("CHALLENGE_VALID_SECONDS", 60)
 
+    @cached_property
+    def MFA_ENCRYPTION_KEY(self) -> t.Optional[str]:  # noqa: N802
+        """Base64url-encoded, deployment-specific key for MFA secrets.
+
+        This deliberately has no fallback to Django's SECRET_KEY: an operator
+        must provide and back up a separate key before MFA can be enabled.
+        """
+        return self._setting("MFA_ENCRYPTION_KEY", None)
+
 
 app_settings = AppSettings("ETEBASE_")
