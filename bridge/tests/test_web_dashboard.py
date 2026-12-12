@@ -1308,6 +1308,82 @@ def test_dashboard_external_sharing_setting_defaults_off_and_saves(tmp_path, mon
         assert config.outbound_sharing_enabled() is wanted
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_dashboard_external_sharing_card_renders_the_saved_setting(tmp_path, monkeypatch, enabled):
+    settings_file = _isolated_settings(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    if enabled:
+        settings_file.write_text(json.dumps({config.OUTBOUND_SHARING_SETTING: True}), encoding="utf-8")
+    html = _render_dashboard()
+    checked = " checked" if enabled else ""
+    assert (
+        f'<input type="checkbox" id="outboundSharingEnabled" onchange="updateOutboundSharing(this)"{checked}>'
+        " Keep my shares up to date from this computer</label>"
+    ) in html
+    assert ">External sharing</h3>" in html
+    assert (
+        "While the Bridge runs, it publishes the collections you've shared and saves changes from apps and"
+        " agents, so no browser tab needs to stay open. It only affects collections you've already shared in"
+        " the web app."
+    ) in html
+    assert '<div id="outboundSharingStatus" role="status"' in html
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_toggle_and_status(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    html = _render_dashboard()
+    functions = "\n".join(_extract_js_function(html, name) for name in (
+        "handleJsonResponse", "outboundSharingStatusText", "showOutboundSharingStatus", "updateOutboundSharing",
+    ))
+    harness = r"""
+const assert = require('node:assert/strict');
+const elements = {
+    outboundSharingSaveStatus: {textContent: '', style: {}},
+    outboundSharingStatus: {textContent: ''},
+};
+global.document = {getElementById: (id) => elements[id]};
+global.window = {SILENTSUITE_DASHBOARD_CSRF: 'csrf-test'};
+const status = (enabled, shareCount, lastSuccessfulUpdateAt) => ({
+    outboundSharingEnabled: enabled, outboundSharingStatus: {shareCount, lastSuccessfulUpdateAt},
+});
+assert.equal(outboundSharingStatusText(status(false, 0, null)), '');
+assert.equal(outboundSharingStatusText(status(true, 0, null)), 'Publishing 0 shares');
+assert.equal(outboundSharingStatusText(status(true, 1, '2026-12-12T08:05:00+00:00')),
+    'Publishing 1 share \u00b7 last update 08:05');
+assert.equal(outboundSharingStatusText(status(true, 3, '2026-12-12T17:42:09+00:00')),
+    'Publishing 3 shares \u00b7 last update 17:42');
+(async () => {
+    for (const ok of [true, false]) {
+        const box = {checked: true, disabled: false};
+        const requests = [];
+        global.fetch = async (url, options) => {
+            requests.push(options ? options.method : 'GET');
+            if (!options) {
+                return {ok: true, json: async () => status(ok, 2, '2026-12-12T09:30:00+00:00')};
+            }
+            assert.equal(url, '/.web/api/settings');
+            assert.equal(options.headers['X-SilentSuite-CSRF'], 'csrf-test');
+            assert.deepEqual(JSON.parse(options.body), {outboundSharingEnabled: true});
+            return {ok, status: ok ? 200 : 503,
+                json: async () => ok ? {ok: true, outboundSharingEnabled: true} : {error: 'busy'}};
+        };
+        await updateOutboundSharing(box);
+        assert.deepEqual(requests, ['POST', 'GET']);
+        assert.equal(box.checked, ok);
+        assert.equal(box.disabled, false);
+        assert.equal(elements.outboundSharingSaveStatus.textContent, ok ? 'Saved' : 'Not saved: busy');
+        const shown = ok ? 'Publishing 2 shares \u00b7 last update 09:30' : '';
+        assert.equal(elements.outboundSharingStatus.textContent, shown);
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = subprocess.run(
+        [NODE, "-e", functions + harness], capture_output=True, text=True, timeout=30, env={"TZ": "UTC"},
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("error,status_code", [
     ("SettingsDurabilityError", 500), ("SettingsLockError", 503), ("OSError", 500),
 ])

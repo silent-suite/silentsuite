@@ -1252,6 +1252,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             <div class="fingerprint-help">Apps update as items change or after a re-sync.</div>
         </div>
 
+        <div class="status-card" id="outboundSharingSettings">
+            <h3 style="font-size:14px;color:#888;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.5px;">External sharing</h3>
+            <label style="font-size:13px;color:#ccc;"><input type="checkbox" id="outboundSharingEnabled" onchange="updateOutboundSharing(this)"{{OUTBOUND_SHARING_CHECKED}}> Keep my shares up to date from this computer</label>
+            <span id="outboundSharingSaveStatus" style="font-size:12px;color:#888;margin-left:8px;"></span>
+            <div class="fingerprint-help">While the Bridge runs, it publishes the collections you've shared and saves changes from apps and agents, so no browser tab needs to stay open. It only affects collections you've already shared in the web app.</div>
+            <div id="outboundSharingStatus" role="status" style="font-size:12px;color:#888;margin-top:6px;"></div>
+        </div>
+
         {{BIRTHDAYS_SETTINGS}}
         <script>
             (function() {
@@ -1598,6 +1606,50 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     })
                     .then(function() { box.disabled = false; });
             }
+            function outboundSharingStatusText(data) {
+                var status = data && data.outboundSharingStatus;
+                if (!data || data.outboundSharingEnabled !== true || !status) return '';
+                var count = status.shareCount;
+                var text = 'Publishing ' + count + (count === 1 ? ' share' : ' shares');
+                var last = status.lastSuccessfulUpdateAt ? new Date(status.lastSuccessfulUpdateAt) : null;
+                if (last && !isNaN(last.getTime())) {
+                    var pad = function(n) { return ('0' + n).slice(-2); };
+                    text += ' \u00b7 last update ' + pad(last.getHours()) + ':' + pad(last.getMinutes());
+                }
+                return text;
+            }
+            function showOutboundSharingStatus() {
+                return fetch('/.web/api/settings')
+                    .then(handleJsonResponse)
+                    .then(function(data) {
+                        var el = document.getElementById('outboundSharingStatus');
+                        if (el) el.textContent = outboundSharingStatusText(data);
+                    })
+                    .catch(function() { /* the next page load retries */ });
+            }
+            function updateOutboundSharing(box) {
+                var st = document.getElementById('outboundSharingSaveStatus');
+                var wanted = box.checked;
+                box.disabled = true;
+                st.textContent = 'Saving...';
+                st.style.color = '#888';
+                return fetch('/.web/api/settings', {method:'POST', headers:{'Content-Type':'application/json','X-SilentSuite-CSRF': window.SILENTSUITE_DASHBOARD_CSRF}, body: JSON.stringify({outboundSharingEnabled: wanted})})
+                    .then(handleJsonResponse)
+                    .then(function(data) {
+                        box.checked = data.outboundSharingEnabled === true;
+                        st.textContent = 'Saved';
+                    })
+                    .catch(function(error) {
+                        box.checked = !wanted;
+                        st.textContent = 'Not saved: ' + ((error && error.message) || 'request failed');
+                        st.style.color = '#ff8a8a';
+                    })
+                    .then(function() {
+                        box.disabled = false;
+                        return showOutboundSharingStatus();
+                    });
+            }
+            showOutboundSharingStatus();
             // Live sync-status pill. Polls /api/progress every 2s so users see
             // a running sync without waiting for the 30s full-page refresh.
             function pollProgress() {
@@ -2122,6 +2174,7 @@ def _render_dashboard():
     page = page.replace("{{SYNC_INTERVAL_DISPLAY}}", esc(_format_interval(interval)))
     page = page.replace("{{NETWORK_CARD}}", _render_network_card())
     page = page.replace("{{E2EE_LOCK_PREFIX_CHECKED}}", " checked" if config.E2EE_LOCK_PREFIX else "")
+    page = page.replace("{{OUTBOUND_SHARING_CHECKED}}", " checked" if config.outbound_sharing_enabled() else "")
     # Last, so nothing in it (account names) is taken for another placeholder.
     page = page.replace("{{BIRTHDAYS_SETTINGS}}", _render_birthdays_settings(users, esc))
 
