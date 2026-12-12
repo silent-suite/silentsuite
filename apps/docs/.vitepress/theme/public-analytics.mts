@@ -15,7 +15,7 @@ export const REGISTERED_DOCS_PATHS = new Set([
   '/self-hosting/requirements',
   '/self-hosting/troubleshooting', '/self-hosting/uninstalling', '/self-hosting/updating',
   '/user-guide', '/user-guide/calendar', '/user-guide/collections', '/user-guide/contacts', '/user-guide/encryption-explained',
-  '/user-guide/faq', '/user-guide/getting-started', '/user-guide/notes', '/user-guide/notes-server-sees',
+  '/user-guide/external-sharing', '/user-guide/faq', '/user-guide/getting-started', '/user-guide/notes', '/user-guide/notes-server-sees',
   '/user-guide/reporting-a-problem', '/user-guide/tasks', '/user-guide/apps',
   '/user-guide/apps/android', '/user-guide/apps/dav-bridge', '/user-guide/apps/evolution',
   '/user-guide/apps/gnome', '/user-guide/apps/ios', '/user-guide/apps/kde',
