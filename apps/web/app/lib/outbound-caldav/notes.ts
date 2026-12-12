@@ -1,8 +1,11 @@
 import { noteFrontmatter } from './note-frontmatter'
 
-/** The published note: frontmatter from the encrypted `name` and `mtime` metadata, then the stored body. */
-export function projectNote(meta: Record<string, unknown>, body: string) {
-  const { name, mtime } = meta
+/**
+ * The published note: frontmatter from the encrypted `name` and `mtime` metadata, then the stored body.
+ * Markdown notes can have no metadata at all; like notes export, that publishes without title or date.
+ */
+export function projectNote(meta: Record<string, unknown> | null | undefined, body: string) {
+  const { name, mtime } = meta ?? {}
   const title = typeof name === 'string' && name.trim() ? name : null
   const year = typeof mtime === 'number' ? new Date(mtime).getUTCFullYear() : NaN
   const modified = typeof mtime === 'number' && year >= 0 && year <= 9999 ? mtime : null

@@ -696,6 +696,23 @@ it('abandons the entire snapshot if one source token changes during the scan', a
   expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state'])
 })
 
+it('publishes and replaces a Markdown note that has no metadata', async () => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const sourceUid = notes.collection.uid
+  const note = saved(await notes.items.create(null as never, 'Body'))
+  expect(note.getMeta()).toBeNull()
+  const state = kindsState([['notes', notes]])
+  const snapshot = makeSnapshot(state, [[row(note, 'Body')]], projection, now())
+  if (!('full' in snapshot)) throw new Error('Expected a full snapshot')
+  expect(snapshot.full[0]!.content).toBe(`${noteFrontmatter({ title: null, mtime: null })}Body`)
+  const href = snapshot.full[0]!.href
+  state.full = [{ sourceUid, sourceKind: 'notes', href, nativeUid: note.uid, nativeEtag: note.etag }]
+  const replace = { ...offered('replace', 'Edited', note), href, sourceUid, sourceKind: 'notes' as const }
+  const edited = await prepareIntent(state, replace, [row(note, 'Body')], notes.items, release)
+  expect(edited.getMeta()).toEqual({ mtime: expect.any(Number) })
+  expect(await edited.getContent(1)).toBe('Edited')
+})
+
 describe('owner approvals', () => {
   const endpoints = (send: ReturnType<typeof vi.fn<typeof fetch>>) => send.mock.calls.map(([url]) => path(url).split('/').at(-1))
 

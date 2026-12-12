@@ -54,7 +54,7 @@ export function makeSnapshot(state: GrantState, sourceRows: SourceItem[][], proj
         skipped.push(binding)
         continue
       }
-      const note = kind === 'notes' ? projectNote(row.item.getMeta<Record<string, unknown>>(), row.content) : null
+      const note = kind === 'notes' ? projectNote(row.item.getMeta<Record<string, unknown> | null>(), row.content) : null
       const content = kind === 'events' || kind === 'tasks' ? projectCalendar(kind, row.content) : note?.content ?? row.content
       if (byteLength(content) > SOURCE_FORMAT[kind].maxBytes) throw new PublicationError('item_too_large')
       let href = previous.get(row.uid)
