@@ -26,7 +26,9 @@ import { logCalendarPaintTiming } from '@/app/lib/sync-timing'
 import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import { usePlanningDisposition, usePlanningDuration, usePlanningEnabled } from '@/app/hooks/use-planning-enabled'
 import { showErrorToast, showSuccessToast } from '@/app/stores/use-toast-store'
+import { PLANNING_DURATION_MAX, PLANNING_DURATION_MIN } from '@/app/stores/use-experimental-store'
 import { PlanningPanel, type PlanNote } from './components/PlanningPanel'
+import type { ArmedPlaceOptions, PlaceOptions } from './components/PlaceTaskForm'
 import { RightSidebarPortal } from '@/app/components/right-sidebar'
 import { getAccountEpoch, isCurrentAccountEpoch } from '@/app/lib/account-epoch'
 import { planTask, planTaskMessage, plannableCalendars, resultHidesTask, TASK_DRAG_TYPE } from './lib/plan-task'
@@ -230,21 +232,29 @@ function CalendarPageBody() {
     return (options.find((c) => c.id === defaultCalendarId) ?? options[0])?.id
   }, [showPlanning, planCalendarId, defaultCalendarId, calendars]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const placeTask = useCallback(async (taskId: string, start: Date) => {
-    if (!effectivePlanCalendarId) return
+  // The armed task's Place form may pick another calendar or length for its one event; a slot click
+  // then uses them too. Drags keep the sidebar defaults, which the grid's drop preview shows. Null
+  // while no form is shown.
+  const armedOptionsRef = useRef<ArmedPlaceOptions | null>(null)
+  const setArmedOptions = useCallback((options: ArmedPlaceOptions | null) => { armedOptionsRef.current = options }, [])
+
+  const placeTask = useCallback(async (taskId: string, start: Date, options?: PlaceOptions): Promise<'done' | 'error' | undefined> => {
+    const calendarId = options?.calendarId ?? effectivePlanCalendarId
+    if (!calendarId) return undefined
     setArmedTaskId(null)
     setPlanNote(null)
     const action = ++planActionRef.current
     setPendingTaskIds((ids) => new Set(ids).add(taskId))
     const epoch = getAccountEpoch()
     try {
-      const result = await planTask(taskId, start, effectivePlanCalendarId, planningDisposition, planningDuration)
+      const result = await planTask(taskId, start, calendarId, planningDisposition, options?.durationMinutes ?? planningDuration)
       // Results describe this account's data: never show them after a sign-out or account switch.
-      if (!isCurrentAccountEpoch(epoch)) return
+      if (!isCurrentAccountEpoch(epoch)) return undefined
       const message = planTaskMessage(result, planningText, formatLocale(locale))
       if (result.kind === 'error') showErrorToast(message)
       else if (showPlanningRef.current && planActionRef.current === action) setPlanNote({ taskId, message, hidesTask: resultHidesTask(result) })
       else showSuccessToast(`${result.title || planningText('untitled')}: ${message}`)
+      return result.kind
     } finally {
       setPendingTaskIds((ids) => {
         const next = new Set(ids)
@@ -260,6 +270,17 @@ function CalendarPageBody() {
     }
     setArmedTaskId(taskId)
   }, [])
+
+  /** The armed task's form options for a slot click; false when its length is invalid. */
+  const armedPlaceOptions = useCallback((): PlaceOptions | undefined | false => {
+    const options = armedOptionsRef.current
+    if (!options) return undefined
+    if (options.durationMinutes === null) {
+      showErrorToast(planningText('placeForm.durationError', { min: PLANNING_DURATION_MIN, max: PLANNING_DURATION_MAX }))
+      return false
+    }
+    return { calendarId: options.calendarId, durationMinutes: options.durationMinutes }
+  }, [planningText])
 
   const handleTaskDrop = useCallback((start: Date, dataTransfer: DataTransfer) => {
     const taskId = dataTransfer.getData(TASK_DRAG_TYPE)
@@ -281,6 +302,12 @@ function CalendarPageBody() {
   )
 
   const currentDateForNote = currentDate instanceof Date ? currentDate : new Date(currentDate)
+
+  // The Place form starts on a day of the week on screen.
+  const planWeekStart = useMemo(
+    () => startOfWeek(currentDate instanceof Date ? currentDate : new Date(currentDate), firstDayOfWeek),
+    [currentDate, firstDayOfWeek],
+  )
 
   // Active calendar-week indicator (#292). Shown in week view; respects the
   // first-day-of-week preference (ISO-8601 for Monday-start). Updates as the
@@ -359,7 +386,8 @@ function CalendarPageBody() {
   const handleSlotClick = useCallback((slot: SlotClickEvent) => {
     if (!canWrite) return
     if (canPlace && armedTaskId && !slot.allDay) {
-      void placeTask(armedTaskId, slot.startDate)
+      const options = armedPlaceOptions()
+      if (options !== false) void placeTask(armedTaskId, slot.startDate, options)
       return
     }
     setCreateDialog({
@@ -367,7 +395,7 @@ function CalendarPageBody() {
       endDate: slot.endDate,
       allDay: slot.allDay,
     })
-  }, [canWrite, canPlace, armedTaskId, placeTask])
+  }, [canWrite, canPlace, armedTaskId, placeTask, armedPlaceOptions])
 
   const handleCreateDialogClose = useCallback(() => {
     setCreateDialog(null)
@@ -648,6 +676,10 @@ function CalendarPageBody() {
                     onNoteDone={() => setPlanNote(null)}
                     canPlace={canPlace}
                     onClose={() => setPlanningOpen(false)}
+                    duration={planningDuration}
+                    weekStart={planWeekStart}
+                    onPlace={placeTask}
+                    onArmedOptionsChange={setArmedOptions}
                   />
                 ) : (
                   <div className="flex w-14 shrink-0 flex-col items-center border-l border-[rgb(var(--border))] bg-[rgb(var(--surface))] py-3">

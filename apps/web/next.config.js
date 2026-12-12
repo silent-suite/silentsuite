@@ -1,9 +1,9 @@
 const path = require('path')
 const createNextIntlPlugin = require('next-intl/plugin')
-const withPWA = require('@ducanh2912/next-pwa').default
+const { default: withPWA, runtimeCaching: nextPwaRuntimeCaching } = require('@ducanh2912/next-pwa')
 const { withSentryConfig } = require('@sentry/nextjs')
 const { glitchtipSourceMapUpload } = require('./sentry-build-options')
-const { runtimeCachingBeforeDefaults } = require('./pwa-runtime-caching')
+const { withNextPwaDefaults } = require('./pwa-runtime-caching')
 const { plainDecodeEntityPlugin } = require('./note-markdown-worker-webpack')
 
 // The Android app bundles a static copy of the login and app pages (see
@@ -168,14 +168,21 @@ const pwaConfig = withPWA({
   fallbacks: {
     document: '/offline',
   },
-  // Our routes first, then next-pwa's defaults unchanged (see pwa-runtime-caching.js).
-  extendDefaultRuntimeCaching: true,
+  // The start page "/" goes to the "app-shell" route in pwa-runtime-caching.js, which
+  // has a network timeout. dynamicStartUrl would add next-pwa's start-URL route, with no
+  // timeout, ahead of every other route; cacheStartUrl alone would add the start URL to the
+  // precache list, which answers ahead of every runtime route.
+  cacheStartUrl: false,
+  dynamicStartUrl: false,
+  // Our routes first, then next-pwa's defaults in their order, joined in
+  // pwa-runtime-caching.js so three of next-pwa's caches refuse addresses with query values.
+  extendDefaultRuntimeCaching: false,
   workboxOptions: {
     importScripts: ['/sw-cache-cleanup.js', '/notification-worker.js'],
     // next-pwa's own defaults (an explicit list replaces them), plus the contacts map data,
     // which is cached when first used instead of on install.
     exclude: [/\/_next\/static\/.*(?<!\.p)\.woff2/, /\.map$/, /^manifest.*\.js$/, /contacts-map-(?:countries|cities|outlines|engine|library|worker)\./],
-    runtimeCaching: runtimeCachingBeforeDefaults,
+    runtimeCaching: withNextPwaDefaults(nextPwaRuntimeCaching),
   },
 })(withNextIntl(nextConfig))
 

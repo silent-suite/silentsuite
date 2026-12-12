@@ -162,6 +162,8 @@
     "formatAnyway": "Formatta comunque",
     "formatAnywayHint": "Questa scheda potrebbe non rispondere mentre la nota viene formattata.",
     "offlineMessage": "Sei offline. Le modifiche a una nota aperta vengono salvate in forma crittografata su questo dispositivo e sincronizzate alla riconnessione, a meno che la nota non sia cambiata altrove o l'editor mostri Non salvata. Le nuove note e gli spostamenti richiedono una connessione, quindi il pulsante Nuova nota e il selettore del blocco appunti sono disattivati.",
+    "storageWarningNotSaved": "Questo browser può eliminare questo testo dopo sette giorni di navigazione senza usare SilentSuite. Il pulsante Salva come copia lo conserva come nuova nota crittografata.",
+    "storageWarningOffline": "Questo browser può eliminare le modifiche conservate su questo dispositivo dopo sette giorni di navigazione senza usare SilentSuite.",
     "backToNotes": "Torna alle note",
     "subscriptionRequired": "Abbonamento richiesto",
     "noWritableNotebook": "Nessun blocco appunti scrivibile visualizzato",
@@ -488,7 +490,8 @@
       "next7": "Prossimi 7 giorni",
       "later": "Più avanti",
       "none": "Senza data",
-      "closed": "Completate o annullate"
+      "completed": "Completate",
+      "cancelled": "Annullate"
     },
     "emptyTitle": "Ancora nessuna attività",
     "emptyDescription": "Aggiungi la tua prima attività nel campo qui sopra."
@@ -704,12 +707,22 @@
     "noCalendar": "Nessun calendario disponibile",
     "showScheduled": "Mostra le attività con l'etichetta «{label}»",
     "showScheduledTasks": "Mostra le attività pianificate",
-    "armedHint": "Fai clic su una fascia oraria per pianificare l'attività. Premi Esc per annullare.",
     "cancelPlacing": "Annulla la pianificazione di {title}",
     "placeTask": "Pianifica {title}",
     "adding": "Aggiunta in corso…",
     "place": "Pianifica",
     "cancel": "Annulla",
+    "placeForm": {
+      "date": "Data",
+      "start": "Inizio",
+      "duration": "Durata",
+      "minutes": "minuti",
+      "calendar": "Calendario",
+      "add": "Aggiungi",
+      "orClickSlot": "Oppure fai clic su una fascia oraria.",
+      "slotError": "Scegli una data e un'ora di inizio.",
+      "durationError": "Inserisci un numero intero di minuti da {min} a {max}."
+    },
     "untitled": "Senza titolo",
     "empty": "Nessuna attività aperta da pianificare.",
     "due": {

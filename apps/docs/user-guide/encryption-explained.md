@@ -57,6 +57,7 @@ Where the key is kept depends on how you signed in:
 Some things to know:
 
 - **Logging out** removes the key and your calendar, address book, task list and notebook names from this browser. It can't make a copy that someone took earlier useless.
+- **The web app's own pages** stay in the browser after you log out, so the app can open offline. They hold no account data ([Offline](./apps/web.md#offline) in the web app guide).
 - **Changing your password** is meant to sign out your other sessions. If the app shows a warning afterwards, they may still be signed in. Your account's encryption key doesn't change, so data someone already copied stays readable to them.
 - **When a session ends without logging out**, the browser deletes the key, but first keeps your changes that have not synced, encrypted with your account's key, so they can be sent once you sign in again as the same account. They are deleted 30 days later, the next time SilentSuite opens ([When Your Session Ends](./notes.md#when-your-session-ends)).
   - Once every tab signed in to that account has signed out (a closed tab the browser can restore has not), nothing left in the browser can decrypt them; someone who copied your account's key earlier still can.
