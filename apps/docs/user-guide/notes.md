@@ -281,7 +281,7 @@ In Safari and other WebKit-based browsers, such as Chrome and Firefox on iPhone,
 
 In the web app, creating a note, moving one to another notebook, saving one as a copy, and deleting a notebook need a connection. While you are offline, **New note** and the notebook menu in the editor are turned off, and the page says why. They turn on again when the connection returns. In the Android app, a move works offline and is sent at the next sync.
 
-Reloading the web app while offline cannot show your note list.
+Reloading the web app while offline opens the app ([Offline](./apps/web.md#offline) in the web app guide), but it cannot show your note list.
 
 ## Sharing
 
