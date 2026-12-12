@@ -54,7 +54,7 @@ export function makeSnapshot(state: GrantState, sourceRows: SourceItem[][], proj
         skipped.push(binding)
         continue
       }
-      const note = kind === 'notes' ? projectNote(row, row.content) : null
+      const note = kind === 'notes' ? projectNote(row.item.getMeta<Record<string, unknown>>(), row.content) : null
       const content = kind === 'events' || kind === 'tasks' ? projectCalendar(kind, row.content) : note?.content ?? row.content
       if (byteLength(content) > SOURCE_FORMAT[kind].maxBytes) throw new PublicationError('item_too_large')
       let href = previous.get(row.uid)
@@ -161,6 +161,9 @@ export async function prepareIntent(
     if (note.title !== undefined) meta.name = note.title
     else if (!existing) meta.name = href.slice(0, -SOURCE_FORMAT.notes.extension.length)
     body = note.body
+    // Publication prepends frontmatter with the stored title and mtime. Reject a note that would then exceed
+    // the per-note cap, so committing it cannot make the whole share unavailable.
+    requireIntent(byteLength(projectNote(meta, body).content) <= SOURCE_FORMAT.notes.maxBytes, 'unsupported')
   }
   if (scheduler) {
     requireIntent(!uid.toLowerCase().startsWith('busy-') && !href.toLowerCase().startsWith('busy-'), 'unsupported')

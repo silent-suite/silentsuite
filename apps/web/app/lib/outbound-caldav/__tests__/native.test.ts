@@ -11,7 +11,8 @@ import {
 } from '../approval'
 import { readSource, type SourceItem } from '../native'
 import { calendarUID } from '../resource'
-import { SOURCE_FORMAT, type SourceKind } from '../kinds'
+import { byteLength, SOURCE_FORMAT, type SourceKind } from '../kinds'
+import { noteFrontmatter } from '../note-frontmatter'
 import { createOwnerControl, type Grant, type GrantState, type Intent } from '../control'
 import { startPolling, type PublisherStatus } from '../poll'
 import { processWork, reconcileCopies, refreshSnapshot, type PublisherContext } from '../publisher'
@@ -529,6 +530,42 @@ it('round trips a note body and changes only its title and mtime in encrypted me
   const plainTitle = await prepareIntent(state, { ...replace, content: `---\ntitle: Plain title\n---\n${body}` }, [existing], notes.items, release)
   expect(plainTitle.getMeta()).toMatchObject({ name: 'Plain title' })
   expect(note.getMeta()).toMatchObject({ name: title, mtime: now() })
+})
+
+it('rejects a recipient note that only fits the note cap without its published frontmatter', async () => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const sourceUid = notes.collection.uid
+  const max = SOURCE_FORMAT.notes.maxBytes
+  const href = 'large-4f2ac9.md'
+  const room = max - noteFrontmatter({ title: 'large-4f2ac9', mtime: now() }).length
+  const create = { ...offered('create', 'a'.repeat(room)), sourceUid, sourceKind: 'notes' as const, href }
+  const state = kindsState([['events', native], ['notes', notes]], [create])
+  const created = vi.spyOn(notes.items, 'create')
+  const fits = saved(await prepareIntent(state, create, [], notes.items, release))
+  state.full = [{ sourceUid, sourceKind: 'notes', href, nativeUid: fits.uid, nativeEtag: fits.etag }]
+  const snapshot = makeSnapshot(state, [[], [row(fits, create.content!)]], projection, now())
+  if (!('full' in snapshot)) throw new Error('Expected a full snapshot')
+  expect(byteLength(snapshot.full[0]!.content)).toBe(max)
+
+  created.mockClear()
+  const plain = { ...create, href: 'plain-4f2ac9.md', content: 'a'.repeat(max) }
+  await expect(prepareIntent(state, plain, [], notes.items, release)).rejects.toMatchObject({ reason: 'unsupported' })
+  // A replacement without frontmatter keeps the stored title, which still counts.
+  const replace = { ...create, kind: 'replace' as const, nativeUid: fits.uid, nativeEtag: fits.etag, content: 'a'.repeat(room + 1) }
+  await expect(prepareIntent(state, replace, [row(fits, create.content!)], notes.items, release)).rejects.toMatchObject({ reason: 'unsupported' })
+  expect(created).not.toHaveBeenCalled()
+
+  await native.approve(state.grant)
+  listSource(notes)
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+    if (path(url).endsWith('/state')) return Response.json({ ...state, full: [], work: [plain] })
+    return Response.json(path(url).endsWith('/commit') ? { committed: true } : { rejected: true })
+  })
+  const context = publisherContext(send)
+  await expect(processWork(context, await context.control.state(state.grant.id))).resolves.toBe(true)
+  expect(send.mock.calls.map(([url]) => path(url))).not.toContainEqual(expect.stringMatching(/\/commit$/))
+  expect(path(send.mock.calls.at(-1)![0])).toMatch(/\/reject$/)
+  expect(JSON.parse(send.mock.calls.at(-1)![1]!.body as string)).toEqual({ generation: 1, sourceUid, reason: 'unsupported' })
 })
 
 it('polls and commits work for the bound secondary source, and rejects unsupported work with that source UID', async () => {

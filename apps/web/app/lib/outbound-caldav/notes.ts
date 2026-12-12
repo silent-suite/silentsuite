@@ -1,8 +1,8 @@
 import { noteFrontmatter } from './note-frontmatter'
-import type { SourceItem } from './native'
 
-export function projectNote(row: SourceItem, body: string) {
-  const { name, mtime } = row.item.getMeta<Record<string, unknown>>()
+/** The published note: frontmatter from the encrypted `name` and `mtime` metadata, then the stored body. */
+export function projectNote(meta: Record<string, unknown>, body: string) {
+  const { name, mtime } = meta
   const title = typeof name === 'string' && name.trim() ? name : null
   const year = typeof mtime === 'number' ? new Date(mtime).getUTCFullYear() : NaN
   const modified = typeof mtime === 'number' && year >= 0 && year <= 9999 ? mtime : null
