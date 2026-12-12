@@ -305,7 +305,7 @@ If you share collections with another app or an AI agent through [External shari
 
 On the dashboard, turn on **Keep my shares up to date from this computer** in the **External sharing** card. It is off by default. While the Bridge runs, it publishes the collections you've shared and saves changes from apps and agents into your encrypted collections. The card shows how many shares it publishes and when it last updated them.
 
-The setting only affects collections you've already shared in the web app; it doesn't create shares. The Bridge keeps Full access and Read only shares up to date. Scheduling shares still need a signed-in web tab.
+The setting only affects collections you've already shared in the web app; it doesn't create shares. It covers Full access and Read only shares. Scheduling shares keep working without any app open and are updated by the signed-in web app; see [Scheduling Shares](../external-sharing.md#scheduling-shares).
 
 ## Auto-Start
 

@@ -28,7 +28,7 @@ How-to guides for using SilentSuite -- your private, end-to-end encrypted sync f
 
 ## How SilentSuite Works
 
-All your data -- events, contacts, tasks, and notes -- is encrypted on your device before it leaves. The server only ever stores and syncs encrypted blobs. Nobody, including the SilentSuite team, can read your data. The one exception is a collection you choose to share through [External sharing](./external-sharing.md): while it is shared, the server keeps a readable copy of it.
+All your data -- events, contacts, tasks, and notes -- is encrypted on your device before it leaves. The server only ever stores and syncs encrypted blobs. Nobody, including the SilentSuite team, can read your data. The one exception is what you choose to share through [External sharing](./external-sharing.md): while a collection is shared, the server keeps a readable copy of it, and a Scheduling share keeps your combined busy times and its bookings readable.
 
 ```
 Your Device          SilentSuite Server          Your Other Device
