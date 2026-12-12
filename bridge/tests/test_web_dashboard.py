@@ -1329,16 +1329,15 @@ def test_dashboard_external_sharing_card_renders_the_saved_setting(tmp_path, mon
     assert '<div id="outboundSharingStatus" role="status"' in html
 
 
-@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
-def test_dashboard_external_sharing_toggle_and_status(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+def _run_sharing_card_js(harness):
     html = _render_dashboard()
     functions = "\n".join(_extract_js_function(html, name) for name in (
         "handleJsonResponse", "outboundSharingStatusText", "showOutboundSharingStatus", "updateOutboundSharing",
     ))
-    harness = r"""
+    prelude = r"""
 const assert = require('node:assert/strict');
 const elements = {
+    outboundSharingEnabled: {checked: true, disabled: false},
     outboundSharingSaveStatus: {textContent: '', style: {}},
     outboundSharingStatus: {textContent: ''},
 };
@@ -1347,41 +1346,73 @@ global.window = {SILENTSUITE_DASHBOARD_CSRF: 'csrf-test'};
 const status = (enabled, shareCount, lastSuccessfulUpdateAt) => ({
     outboundSharingEnabled: enabled, outboundSharingStatus: {shareCount, lastSuccessfulUpdateAt},
 });
+const reply = (ok, body) => ({ok, status: ok ? 200 : 500, json: async () => body});
+"""
+    result = subprocess.run(
+        [NODE, "-e", functions + prelude + harness], capture_output=True, text=True, timeout=30, env={"TZ": "UTC"},
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_status_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    _run_sharing_card_js(r"""
 assert.equal(outboundSharingStatusText(status(false, 0, null)), '');
 assert.equal(outboundSharingStatusText(status(true, 0, null)), 'Publishing 0 shares');
 assert.equal(outboundSharingStatusText(status(true, 1, '2026-12-12T08:05:00+00:00')),
     'Publishing 1 share \u00b7 last update 08:05');
 assert.equal(outboundSharingStatusText(status(true, 3, '2026-12-12T17:42:09+00:00')),
     'Publishing 3 shares \u00b7 last update 17:42');
-(async () => {
-    for (const ok of [true, false]) {
-        const box = {checked: true, disabled: false};
-        const requests = [];
-        global.fetch = async (url, options) => {
-            requests.push(options ? options.method : 'GET');
-            if (!options) {
-                return {ok: true, json: async () => status(ok, 2, '2026-12-12T09:30:00+00:00')};
-            }
-            assert.equal(url, '/.web/api/settings');
-            assert.equal(options.headers['X-SilentSuite-CSRF'], 'csrf-test');
-            assert.deepEqual(JSON.parse(options.body), {outboundSharingEnabled: true});
-            return {ok, status: ok ? 200 : 503,
-                json: async () => ok ? {ok: true, outboundSharingEnabled: true} : {error: 'busy'}};
-        };
-        await updateOutboundSharing(box);
-        assert.deepEqual(requests, ['POST', 'GET']);
-        assert.equal(box.checked, ok);
-        assert.equal(box.disabled, false);
-        assert.equal(elements.outboundSharingSaveStatus.textContent, ok ? 'Saved' : 'Not saved: busy');
-        const shown = ok ? 'Publishing 2 shares \u00b7 last update 09:30' : '';
-        assert.equal(elements.outboundSharingStatus.textContent, shown);
-    }
-})().catch(error => { console.error(error); process.exitCode = 1; });
-"""
-    result = subprocess.run(
-        [NODE, "-e", functions + harness], capture_output=True, text=True, timeout=30, env={"TZ": "UTC"},
-    )
-    assert result.returncode == 0, result.stderr
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+@pytest.mark.parametrize("post,read_back,checked,message,shown", [
+    # Saved and confirmed.
+    ("ok", "on", True, "Saved", "Publishing 2 shares \u00b7 last update 09:30"),
+    # Written but not confirmed durable (HTTP 500 after the file is visible).
+    ("durability", "on", True, "Changed, but not confirmed: not confirmed durable",
+     "Publishing 2 shares \u00b7 last update 09:30"),
+    # The response was lost after the Bridge saved the change.
+    ("lost", "on", True, "Changed, but not confirmed: network down", "Publishing 2 shares \u00b7 last update 09:30"),
+    # Refused and unchanged.
+    ("locked", "off", False, "Not saved: busy", ""),
+    # Neither the save nor the read-back answered.
+    ("lost", "unreadable", True, "Not sure if saved: network down. Reload the page to check.", "unchanged"),
+])
+def test_dashboard_external_sharing_toggle_reconciles_with_read_back(
+    tmp_path, monkeypatch, post, read_back, checked, message, shown,
+):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    _run_sharing_card_js(f"""
+const post = {json.dumps(post)}, readBack = {json.dumps(read_back)};
+elements.outboundSharingStatus.textContent = 'unchanged';
+(async () => {{
+    const box = elements.outboundSharingEnabled;
+    const requests = [];
+    global.fetch = async (url, options) => {{
+        assert.equal(url, '/.web/api/settings');
+        requests.push(options ? options.method : 'GET');
+        if (!options) {{
+            if (readBack === 'unreadable') throw new Error('network down');
+            return reply(true, status(readBack === 'on', 2, '2026-12-12T09:30:00+00:00'));
+        }}
+        assert.equal(options.headers['X-SilentSuite-CSRF'], 'csrf-test');
+        assert.deepEqual(JSON.parse(options.body), {{outboundSharingEnabled: true}});
+        if (post === 'lost') throw new Error('network down');
+        if (post === 'durability') return reply(false, {{error: 'not confirmed durable'}});
+        if (post === 'locked') return reply(false, {{error: 'busy'}});
+        return reply(true, {{ok: true, outboundSharingEnabled: true}});
+    }};
+    await updateOutboundSharing(box);
+    assert.deepEqual(requests, ['POST', 'GET']);
+    assert.equal(box.checked, {json.dumps(checked)});
+    assert.equal(box.disabled, false);
+    assert.equal(elements.outboundSharingSaveStatus.textContent, {json.dumps(message)});
+    assert.equal(elements.outboundSharingStatus.textContent, {json.dumps(shown)});
+}})().catch(error => {{ console.error(error); process.exitCode = 1; }});
+""")
 
 
 @pytest.mark.parametrize("error,status_code", [

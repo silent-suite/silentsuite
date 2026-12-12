@@ -1618,35 +1618,44 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 }
                 return text;
             }
+            // Resolves to the setting the Bridge reads back, or null when it could not be read.
             function showOutboundSharingStatus() {
                 return fetch('/.web/api/settings')
                     .then(handleJsonResponse)
                     .then(function(data) {
                         var el = document.getElementById('outboundSharingStatus');
                         if (el) el.textContent = outboundSharingStatusText(data);
+                        return data.outboundSharingEnabled === true;
                     })
-                    .catch(function() { /* the next page load retries */ });
+                    .catch(function() { return null; });
             }
             function updateOutboundSharing(box) {
                 var st = document.getElementById('outboundSharingSaveStatus');
                 var wanted = box.checked;
+                var failure = null;
                 box.disabled = true;
                 st.textContent = 'Saving...';
                 st.style.color = '#888';
                 return fetch('/.web/api/settings', {method:'POST', headers:{'Content-Type':'application/json','X-SilentSuite-CSRF': window.SILENTSUITE_DASHBOARD_CSRF}, body: JSON.stringify({outboundSharingEnabled: wanted})})
                     .then(handleJsonResponse)
-                    .then(function(data) {
-                        box.checked = data.outboundSharingEnabled === true;
-                        st.textContent = 'Saved';
-                    })
-                    .catch(function(error) {
-                        box.checked = !wanted;
-                        st.textContent = 'Not saved: ' + ((error && error.message) || 'request failed');
-                        st.style.color = '#ff8a8a';
-                    })
-                    .then(function() {
+                    .then(function(data) { box.checked = data.outboundSharingEnabled === true; })
+                    .catch(function(error) { failure = (error && error.message) || 'request failed'; })
+                    .then(showOutboundSharingStatus)
+                    .then(function(enabled) {
                         box.disabled = false;
-                        return showOutboundSharingStatus();
+                        if (failure === null) {
+                            st.textContent = 'Saved';
+                            return;
+                        }
+                        // A failed save can still have changed the file, for example when it was
+                        // written but not confirmed on disk. Show what the Bridge reads back.
+                        st.style.color = '#ff8a8a';
+                        if (enabled === null) {
+                            st.textContent = 'Not sure if saved: ' + failure + '. Reload the page to check.';
+                        } else {
+                            box.checked = enabled;
+                            st.textContent = (enabled === wanted ? 'Changed, but not confirmed: ' : 'Not saved: ') + failure;
+                        }
                     });
             }
             showOutboundSharingStatus();
