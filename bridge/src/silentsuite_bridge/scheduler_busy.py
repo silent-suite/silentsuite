@@ -30,6 +30,7 @@ import vobject
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from etebase import FetchOptions
 
+from . import sharing_approvals
 from .privacy_logging import log_bounded_failure
 from .tls import https_context
 
@@ -396,6 +397,12 @@ def report_upload(account, item_mgr, collection_uid, items):
         endpoint = session_endpoint(account)
         grants = _scheduler_grants(endpoint, collection_uid)
         if not grants:
+            return
+        # Report busy time only to shares whose calendars the owner approved.
+        approvals = sharing_approvals.load(account)
+        grants = [grant for grant in grants if sharing_approvals.allows(approvals, grant)]
+        if not grants:
+            logger.info("Scheduling share busy time not updated: share not confirmed")
             return
         # The share tokens read above must not include another client's later
         # revision of an item claimed here: every claimed item must still be ours.

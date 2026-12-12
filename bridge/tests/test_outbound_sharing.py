@@ -14,7 +14,7 @@ import msgpack
 import pytest
 from etebase import CollectionAccessLevel
 
-from silentsuite_bridge import config, outbound_sharing, scheduler_busy
+from silentsuite_bridge import config, outbound_sharing, scheduler_busy, sharing_approvals
 from tests.test_scheduler_busy import TOKEN, stored_session
 
 CORPUS = Path(__file__).resolve().parents[2] / "packages" / "core" / "fixtures" / "item-format"
@@ -66,8 +66,13 @@ def owner(monkeypatch):
         "nativeEtag": "prior-revision", "href": "initial-title-123abc.md",
     }]}
     collection_manager = SimpleNamespace(
-        fetch=lambda uid: managers[uid][0], get_item_manager=lambda collection: managers[collection.uid][1],
+        fetch=Mock(side_effect=lambda uid: managers[uid][0]),
+        get_item_manager=lambda collection: managers[collection.uid][1],
     )
+    approvals = {"sample-grant": [sharing_approvals.Approval(
+        "full", "read_write", frozenset((source["uid"], source["kind"]) for source in sources),
+    )]}
+    monkeypatch.setattr(sharing_approvals, "load", Mock(side_effect=lambda *_: approvals))
     session = SimpleNamespace(
         etebase=SimpleNamespace(get_collection_manager=lambda: collection_manager),
         _assert_session_current=Mock(),
@@ -87,9 +92,14 @@ def owner(monkeypatch):
             return state
         if path.endswith("/commit"):
             return {"committed": True}
+        if path.endswith("/unavailable"):
+            return {"grant": {**grant, "generation": grant["generation"] + 1}}
         return {}
 
-    return SimpleNamespace(session=session, request=request, state=state, calls=calls, managers=managers)
+    return SimpleNamespace(
+        session=session, request=request, state=state, calls=calls, managers=managers,
+        approvals=approvals, collections=collection_manager,
+    )
 
 
 def test_publisher_sends_atomic_snapshot_and_reuses_note_href(owner):
@@ -301,3 +311,94 @@ assert deleted["etag"] == base and deleted["content"]["deleted"]
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+def _posts(calls):
+    return [(path, body) for method, path, body in calls if method == "POST"]
+
+
+@pytest.mark.parametrize("approval", [
+    None,
+    sharing_approvals.Approval("full", "read_write", frozenset({("events-source", "events")})),
+    sharing_approvals.Approval("scheduler", "read_write", frozenset(
+        (uid, kind) for uid, kind in (
+            ("events-source", "events"), ("tasks-source", "tasks"),
+            ("contacts-source", "contacts"), ("notes-source", "notes"),
+        )
+    )),
+    sharing_approvals.Approval("full", "read_only", frozenset(
+        (uid, kind) for uid, kind in (
+            ("events-source", "events"), ("tasks-source", "tasks"),
+            ("contacts-source", "contacts"), ("notes-source", "notes"),
+        )
+    )),
+    sharing_approvals.Approval("full", "read_write", frozenset(
+        (uid, kind) for uid, kind in (
+            ("events-source", "events"), ("tasks-source", "notes"),
+            ("contacts-source", "contacts"), ("notes-source", "notes"),
+        )
+    )),
+], ids=["missing", "fewer-sources", "other-mode", "narrower-access", "other-kind"])
+def test_unapproved_grant_reads_no_source_and_reports_once_per_generation(owner, monkeypatch, approval):
+    owner.approvals["sample-grant"] = [approval] if approval else []
+    clock = [100]
+    monkeypatch.setattr(outbound_sharing.time, "monotonic", lambda: clock[0])
+    publisher = outbound_sharing.Publisher()
+    for now in (100, 102, 116, 140):
+        clock[0] = now
+        publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    owner.collections.fetch.assert_not_called()
+    assert _posts(owner.calls) == [("/grants/sample-grant/unavailable", {
+        "generation": 4, "sourceToken": "composite-token", "reason": "source_unavailable",
+    })]
+    assert publisher.status[0] == 0
+
+    # The reply advanced the generation, which counts as already reported.
+    owner.state["grant"]["generation"] = 5
+    clock[0] = 160
+    publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert len(_posts(owner.calls)) == 1
+    owner.state["grant"]["generation"] = 6
+    clock[0] = 180
+    publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert len(_posts(owner.calls)) == 2
+
+
+def test_confirmed_grant_publishes_after_a_refusal(owner, monkeypatch):
+    approved = owner.approvals.pop("sample-grant")
+    clock = [100]
+    monkeypatch.setattr(outbound_sharing.time, "monotonic", lambda: clock[0])
+    publisher = outbound_sharing.Publisher()
+    publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    owner.approvals["sample-grant"] = approved
+    clock[0] = 116
+    publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert [path for path, _ in _posts(owner.calls)] == [
+        "/grants/sample-grant/unavailable", "/grants/sample-grant/publish",
+    ]
+    assert publisher.status[0] == 1
+
+
+def test_read_only_listing_within_a_read_write_approval_publishes(owner):
+    owner.state["grant"]["accessLevel"] = "read_only"
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert [path for path, _ in _posts(owner.calls)] == ["/grants/sample-grant/publish"]
+
+
+def test_unapproved_work_is_never_committed(owner):
+    owner.approvals["sample-grant"] = []
+    owner.state["work"] = [_work("notes", content="Body")]
+    manager = owner.managers["notes-source"][1]
+    on_commit = Mock()
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, on_commit, request=owner.request)
+    manager.create.assert_not_called()
+    owner.collections.fetch.assert_not_called()
+    on_commit.assert_not_called()
+    assert [path for path, _ in _posts(owner.calls)] == ["/grants/sample-grant/unavailable"]
+
+
+def test_unreadable_approvals_publish_nothing_and_report_nothing(owner):
+    sharing_approvals.load.side_effect = sharing_approvals.ApprovalsUnavailableError()
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    owner.collections.fetch.assert_not_called()
+    assert _posts(owner.calls) == []

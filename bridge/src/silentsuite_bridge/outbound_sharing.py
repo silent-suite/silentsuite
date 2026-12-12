@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import msgpack
 from etebase import CollectionAccessLevel, FetchOptions
 
-from . import birthdays, config, scheduler_busy
+from . import birthdays, config, scheduler_busy, sharing_approvals
 from .local_cache import db, models
 from .outbound_projection import (
     EXTENSIONS,
@@ -185,10 +185,33 @@ class Publisher:
         self.capable = False
         self.refresh_after = {}
         self.work_after = {}
+        # Grant id -> the generations for which an unapproved grant was already reported.
+        self.refused = {}
         self.status = (0, None)
 
     def _updated(self):
         self.status = (self.status[0], time.time())
+
+    def _approved(self, grant, approvals, owner):
+        """Check the owner's approval before reading any source of the grant."""
+        grant_id = grant["id"]
+        if sharing_approvals.allows(approvals(), grant):
+            self.refused.pop(grant_id, None)
+            return True
+        # Re-check later in case the owner confirms the share; report it once per generation.
+        now = time.monotonic()
+        self.refresh_after[grant_id] = self.work_after[grant_id] = now + REFRESH_RETRY
+        generations = self.refused.get(grant_id, set())
+        if grant["generation"] not in generations:
+            # The report itself may advance the generation once; remember both.
+            generations = self.refused[grant_id] = {grant["generation"]}
+            reply = owner(
+                "POST", f"/grants/{grant_id}/unavailable", {**_guard(grant), "reason": "source_unavailable"},
+            )
+            replied = reply.get("grant") if isinstance(reply, dict) else None
+            if isinstance(replied, dict) and type(replied.get("generation")) is int:
+                generations.add(replied["generation"])
+        return False
 
     def poll(self, session, assert_running, on_commit, *, request=scheduler_busy._request):
         assert_running()
@@ -229,9 +252,25 @@ class Publisher:
         }
         self.refresh_after = {uid: value for uid, value in self.refresh_after.items() if uid in active}
         self.work_after = {uid: value for uid, value in self.work_after.items() if uid in active}
-        self.status = (len(active), self.status[1])
+        self.refused = {uid: value for uid, value in self.refused.items() if uid in active}
+        self.status = (len(active.keys() - self.refused.keys()), self.status[1])
         if not active:
             return REFRESH_RETRY
+
+        loaded = []
+
+        def approvals():
+            # Read the approval records at most once per poll, and only when a grant needs them.
+            if not loaded:
+                try:
+                    loaded.append(sharing_approvals.load(session.etebase, check))
+                except _PausedError:
+                    raise
+                except Exception:  # noqa: BLE001 - SDK may include private data in errors
+                    loaded.append(None)
+            if loaded[0] is None:
+                raise sharing_approvals.ApprovalsUnavailableError()
+            return loaded[0]
 
         due = []
         # Check for short-lived writes across all grants before scanning any collection.
@@ -251,6 +290,8 @@ class Publisher:
                 if work:
                     if now >= self.work_after.get(grant_id, 0) and grant.get("accessLevel") == "read_write":
                         self.work_after[grant_id] = now + CONFLICT_DELAY
+                        if not self._approved(grant, approvals, owner):
+                            continue
                         if _process_work(session, check, owner, state, work):
                             self._updated()
                             on_commit()
@@ -260,7 +301,7 @@ class Publisher:
                     due.append((grant_id, state))
             except _PausedError:
                 check()
-            except scheduler_busy._Refused:
+            except (scheduler_busy._Refused, sharing_approvals.ApprovalsUnavailableError):
                 # A concurrent publisher, revoked share or lost response is reconciled on the next poll.
                 pass
 
@@ -268,14 +309,15 @@ class Publisher:
         if due:
             grant_id, state = min(due, key=lambda row: self.refresh_after.get(row[0], 0))
             try:
-                if _refresh(session, check, owner, state):
+                if self._approved(state["grant"], approvals, owner) and _refresh(session, check, owner, state):
                     self._updated()
             except _PausedError:
                 check()
-            except scheduler_busy._Refused:
+            except (scheduler_busy._Refused, sharing_approvals.ApprovalsUnavailableError):
                 pass
             finally:
                 self.refresh_after[grant_id] = time.monotonic() + REFRESH_RETRY
+        self.status = (len(active.keys() - self.refused.keys()), self.status[1])
         return POLL_INTERVAL
 
 

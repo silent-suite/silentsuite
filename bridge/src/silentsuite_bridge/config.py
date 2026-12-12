@@ -356,7 +356,9 @@ SETTINGS_LOCK_TIMEOUT = 30.0
 _SETTINGS_LOCK_POLL = 0.02
 
 # --- Collection types ---
-# These must match the Etebase collection types used by SilentSuite
+# These must match the Etebase collection types used by SilentSuite. Only these are
+# synced and served over DAV; never add the External sharing approval records
+# (sharing_approvals.COLLECTION_TYPE), which the Bridge only reads to verify shares.
 COL_TYPES = [
     "etebase.vevent",   # Calendars
     "etebase.vtodo",    # Tasks
