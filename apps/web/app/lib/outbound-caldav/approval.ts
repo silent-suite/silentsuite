@@ -119,6 +119,8 @@ export async function loadApprovals(context: ApprovalContext): Promise<Approvals
 
 function covers(record: GrantApproval, grant: ApprovalGrant) {
   return record.grantId === grant.id && record.mode === grant.mode
+    // Records keep grant order, and a scheduling share writes bookings to its first calendar only.
+    && (grant.mode !== 'scheduler' || record.sources[0]?.uid === grant.sources[0]?.uid)
     // A read-only approval never allows a share the server now lists as read and write.
     && (grant.accessLevel === 'read_only' || record.accessLevel === 'read_write')
     && grant.sources.every(({ uid, kind }) => record.sources.some((source) => source.uid === uid && source.kind === kind))

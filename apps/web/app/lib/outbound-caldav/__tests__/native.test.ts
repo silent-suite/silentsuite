@@ -750,6 +750,30 @@ describe('owner approvals', () => {
     expect(grantApprovalState(grant, widened)).toBe('approved')
   })
 
+  it('binds the booking destination of a scheduling share to the approved calendar', async () => {
+    const { collection: a, other: b } = native
+    const scheduler = (first: NativeCollection, ...rest: NativeCollection[]) => {
+      const state = view(first.uid, 'scheduler')
+      state.grant.sources = [first, ...rest].map((c) => ({ uid: c.uid, token: c.stoken, kind: 'events' as const }))
+      return state
+    }
+    await native.approve(scheduler(a, b).grant)
+    const approvals = await loadApprovals(native.context)
+    expect(grantApprovalState(scheduler(a, b).grant, approvals)).toBe('approved')
+    // Dropping a busy calendar narrows the share; moving bookings to a busy-only calendar does not.
+    expect(grantApprovalState(scheduler(a).grant, approvals)).toBe('approved')
+    expect(grantApprovalState(scheduler(b, a).grant, approvals)).toBe('mismatch')
+    expect(grantApprovalState(scheduler(b).grant, approvals)).toBe('mismatch')
+    for (const swapped of [scheduler(b, a), scheduler(b)]) {
+      const reads = [vi.spyOn(native.items, 'list'), vi.spyOn(native.otherItems, 'list')]
+      const send = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ committed: true }))
+      const work = { ...copy('create', oldICS), sourceUid: b.uid }
+      await expect(processWork(publisherContext(send), { ...swapped, work: [work] })).resolves.toBe(true)
+      expect(send).not.toHaveBeenCalled()
+      for (const read of reads) expect(read).not.toHaveBeenCalled()
+    }
+  })
+
   it('does not publish or copy for a share created before approvals until the owner confirms it', async () => {
     const { collection, items } = native
     const state = { ...view(collection.uid, 'scheduler'), work: [copy('create', oldICS)] }
