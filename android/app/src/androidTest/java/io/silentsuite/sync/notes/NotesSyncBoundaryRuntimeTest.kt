@@ -71,6 +71,9 @@ import io.silentsuite.sync.ui.ProcessIncarnation
 import io.silentsuite.sync.ui.UnsyncedNotesStores
 import io.silentsuite.sync.ui.etebase.CollectionActivity
 import io.silentsuite.sync.ui.etebase.EditCollectionFragment
+import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDelete
+import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDeleteDialogFragment
+import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDeletePolicy
 import io.silentsuite.sync.ui.etebase.ViewCollectionFragment
 import io.silentsuite.sync.ui.notes.HeldTextFragment
 import io.silentsuite.sync.ui.notes.HeldTextRow
@@ -428,6 +431,595 @@ class NotesSyncBoundaryRuntimeTest {
                 fake.requests.drop(requestsBefore).map { it.substringBefore('?') })
             assertEquals("Work", server.collectionManager.fetch(uid).meta.name)
         }
+    }
+
+    @Test fun aNotebookDeleteListsTheServerAndRefusesANoteThisDeviceCannotShowOrAChangeMeanwhile() {
+        val generation = "gen-delete-check"
+        val account = newAccount(generation)
+        val identity = ExactAccountIdentity(account.type, account.name, generation)
+        val uid = uploadNotebook("Work")
+        uploadNote(uid, "Agenda", "Monday", mtime = 1_000L)
+        syncNow(account, generation)
+        assertEquals("the sync cached the readable note", setOf("Agenda"), cachedNotes(account, uid))
+        // After this device's last sync, another app adds a note whose metadata this client cannot decode (a name
+        // that is a number). Only the server's listing holds it; this device's cache does not.
+        val unshown = uploadRawNote(uid, TestMsgPack.encode(linkedMapOf("name" to 7L, "mtime" to 100L)), "not readable here")
+        val upload = Regex("collection/${Regex.escape(uid)}/item/(batch|transaction)/")
+        fun uploads(since: Int) = fake.requests.drop(since).filter { it.startsWith("POST ") && upload.containsMatchIn(it) }
+        fun query(request: String?) = requireNotNull(request).substringAfter('?', "").split('&')
+        val plain = NotebookLeaveOrDeletePolicy.Step.PLAIN
+        val refused = NotebookLeaveOrDeletePolicy.Step.REFUSED
+        ActivityScenario.launch<CollectionActivity>(CollectionActivity.newIntent(context, account, generation, uid)).use { scenario ->
+            fun showing(type: Class<*>): Boolean {
+                var ready = false
+                scenario.onActivity { activity ->
+                    val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    ready = type.isInstance(fragment) && fragment?.view?.findViewById<TextView>(R.id.display_name)
+                        ?.text?.toString() == "Work"
+                }
+                return ready
+            }
+            fun dialogFragment(activity: CollectionActivity, step: NotebookLeaveOrDeletePolicy.Step) =
+                (activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as? EditCollectionFragment)
+                    ?.childFragmentManager?.findFragmentByTag(NotebookLeaveOrDeleteDialogFragment.tag(
+                        NotebookLeaveOrDeletePolicy.Kind.DELETE, step)) as? NotebookLeaveOrDeleteDialogFragment
+            /** The dialog of [step] the edit screen shows, while it shows and has not been answered. */
+            fun dialog(activity: CollectionActivity, step: NotebookLeaveOrDeletePolicy.Step) =
+                (dialogFragment(activity, step)?.takeIf { !it.ended }?.dialog as? androidx.appcompat.app.AlertDialog)
+                    ?.takeIf { it.isShowing }
+            fun shows(step: NotebookLeaveOrDeletePolicy.Step): Boolean {
+                var shown = false
+                scenario.onActivity { shown = dialog(it, step) != null }
+                return shown
+            }
+            fun gone(step: NotebookLeaveOrDeletePolicy.Step): Boolean {
+                var gone = false
+                scenario.onActivity { gone = dialogFragment(it, step) == null }
+                return gone
+            }
+            fun message(step: NotebookLeaveOrDeletePolicy.Step): String? {
+                var text: String? = null
+                scenario.onActivity { text = dialog(it, step)?.findViewById<TextView>(android.R.id.message)?.text?.toString() }
+                return text
+            }
+            fun press(step: NotebookLeaveOrDeletePolicy.Step) = scenario.onActivity { activity ->
+                val shown = requireNotNull(dialog(activity, step)) { "no $step dialog" }
+                assertTrue(shown.getButton(DialogInterface.BUTTON_POSITIVE).performClick())
+            }
+            /** Delete, and Yes to today's question; returns the number of requests the server had before. */
+            fun delete(): Int {
+                val before = fake.requests.size
+                scenario.onActivity { activity ->
+                    val edit = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as EditCollectionFragment
+                    val menu = MenuBuilder(activity)
+                    activity.menuInflater.inflate(R.menu.fragment_edit_collection, menu)
+                    edit.onOptionsItemSelected(menu.findItem(R.id.on_delete))
+                }
+                waitUntil("the delete question") { shows(plain) }
+                press(plain)
+                return before
+            }
+            fun closeRefusal() {
+                press(refused)
+                waitUntil("the refusal to close") { gone(refused) }
+                assertTrue("the edit screen stays", showing(EditCollectionFragment::class.java))
+            }
+            waitUntil("the cached notebook to open") { showing(ViewCollectionFragment::class.java) }
+            scenario.onActivity { activity ->
+                val view = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment
+                val menu = MenuBuilder(activity)
+                activity.menuInflater.inflate(R.menu.fragment_view_collection, menu)
+                view.onOptionsItemSelected(menu.findItem(R.id.on_edit))
+            }
+            waitUntil("the notebook edit to load") { showing(EditCollectionFragment::class.java) }
+
+            // 1. The server holds a note this device cannot show: the delete is refused, and no deletion is sent.
+            val first = delete()
+            waitUntil("the refusal") { shows(refused) }
+            assertEquals(context.getString(R.string.notes_notebook_not_deleted_unshown), message(refused))
+            assertEquals("the check read the notebook and its notes from the server, and sent nothing",
+                listOf("GET collection/$uid/", "GET collection/$uid/item/"),
+                fake.requests.drop(first).map { it.substringBefore('?') })
+            assertFalse("the notebook is not deleted", server.collectionManager.fetch(uid).isDeleted)
+            closeRefusal()
+
+            // An item that is not a Markdown note is left out of the list too, so it refuses the same way.
+            unshown.delete()
+            itemManager(uid).batch(arrayOf(unshown))
+            val attachment = uploadNote(uid, "Attachment", "not Markdown", mtime = 3_000L, type = "application/octet-stream")
+            val other = delete()
+            waitUntil("the refusal of an item that is not a note") { shows(refused) }
+            assertEquals(context.getString(R.string.notes_notebook_not_deleted_unshown), message(refused))
+            assertEquals("no deletion was sent", emptyList<String>(), uploads(other))
+            closeRefusal()
+
+            // 2. Once both are deleted on the server, the check passes, and the deletion carries the sync position the
+            // check read. Another device changes a note before it arrives: the server refuses it, and so does the app.
+            attachment.delete()
+            itemManager(uid).batch(arrayOf(attachment))
+            val position = fake.itemStoken(uid)
+            val held = fake.hold("POST", upload)
+            val second = delete()
+            held.awaitArrival()
+            assertTrue("the deletion carries the sync position: ${held.request}", "stoken=$position" in query(held.request))
+            fake.touchItems(uid)
+            held.release()
+            waitUntil("the refusal of a changed notebook") { shows(refused) }
+            assertEquals(context.getString(R.string.notes_notebook_not_deleted_changed), message(refused))
+            assertEquals("one deletion was sent", 1, uploads(second).size)
+            assertFalse("the server refused it", server.collectionManager.fetch(uid).isDeleted)
+            closeRefusal()
+
+            // 3. Unchanged since its check: the deletion goes through with the sync position, and the screen closes.
+            val current = fake.itemStoken(uid)
+            val third = delete()
+            waitUntil("the screen to close after the delete") { scenario.state == Lifecycle.State.DESTROYED }
+            val sent = uploads(third)
+            assertEquals("one deletion was sent", 1, sent.size)
+            assertTrue("with the sync position: ${sent.single()}", "stoken=$current" in query(sent.single()))
+        }
+        assertTrue("the delete reached the server", server.collectionManager.fetch(uid).isDeleted)
+        awaitSettled(identity)
+    }
+
+    @Test fun aNotebookDeleteThatFindsTheNotebookDeletedAfterAConflictCountsAsDoneAndKeepsTheUnsyncedText() {
+        val generation = "gen-delete-found"
+        val account = newAccount(generation)
+        val identity = ExactAccountIdentity(account.type, account.name, generation)
+        val uid = uploadNotebook("Work")
+        val note = uploadNote(uid, "Agenda", "Monday", mtime = 1_000L)
+        syncNow(account, generation)
+        // A change on this device that has not synced: the delete counts it, and the user confirms its discard.
+        editLocally(account, generation, uid, note.uid, "Agenda", "Tuesday", mtime = 2_000L)
+        val upload = Regex("collection/${Regex.escape(uid)}/item/(batch|transaction)/")
+        val count = NotebookLeaveOrDeletePolicy.Step.COUNT
+        val discard = NotebookLeaveOrDeletePolicy.Step.DISCARD
+        // Another device's copy of the notebook, fetched before the delete starts, so its deletion below sends one
+        // request while this device's waits.
+        val elsewhere = server.collectionManager.fetch(uid)
+        ActivityScenario.launch<CollectionActivity>(CollectionActivity.newIntent(context, account, generation, uid)).use { scenario ->
+            fun showing(type: Class<*>): Boolean {
+                var ready = false
+                scenario.onActivity { activity ->
+                    val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    ready = type.isInstance(fragment) && fragment?.view?.findViewById<TextView>(R.id.display_name)
+                        ?.text?.toString() == "Work"
+                }
+                return ready
+            }
+            /** The dialog of [step] the edit screen shows, while it shows and has not been answered. */
+            fun dialog(activity: CollectionActivity, step: NotebookLeaveOrDeletePolicy.Step) =
+                ((activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as? EditCollectionFragment)
+                    ?.childFragmentManager?.findFragmentByTag(NotebookLeaveOrDeleteDialogFragment.tag(
+                        NotebookLeaveOrDeletePolicy.Kind.DELETE, step)) as? NotebookLeaveOrDeleteDialogFragment)
+                    ?.takeIf { !it.ended }?.dialog as? androidx.appcompat.app.AlertDialog
+            fun shows(step: NotebookLeaveOrDeletePolicy.Step): Boolean {
+                var shown = false
+                scenario.onActivity { shown = dialog(it, step)?.isShowing == true }
+                return shown
+            }
+            fun press(step: NotebookLeaveOrDeletePolicy.Step, button: Int) = scenario.onActivity { activity ->
+                val shown = requireNotNull(dialog(activity, step)) { "no $step dialog" }
+                assertTrue(shown.getButton(button).performClick())
+            }
+            waitUntil("the cached notebook to open") { showing(ViewCollectionFragment::class.java) }
+            scenario.onActivity { activity ->
+                val view = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment
+                val menu = MenuBuilder(activity)
+                activity.menuInflater.inflate(R.menu.fragment_view_collection, menu)
+                view.onOptionsItemSelected(menu.findItem(R.id.on_edit))
+            }
+            waitUntil("the notebook edit to load") { showing(EditCollectionFragment::class.java) }
+
+            val held = fake.hold("POST", upload)
+            val before = fake.requests.size
+            scenario.onActivity { activity ->
+                val edit = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as EditCollectionFragment
+                val menu = MenuBuilder(activity)
+                activity.menuInflater.inflate(R.menu.fragment_edit_collection, menu)
+                edit.onOptionsItemSelected(menu.findItem(R.id.on_delete))
+            }
+            // Delete without syncing, then the confirmation of the discard.
+            waitUntil("the count") { shows(count) }
+            press(count, DialogInterface.BUTTON_NEUTRAL)
+            waitUntil("the discard confirmation") { shows(discard) }
+            press(discard, DialogInterface.BUTTON_POSITIVE)
+            held.awaitArrival()
+            // While this device's deletion waits, the notebook is deleted on another device. The project's server moves
+            // the notebook's sync position with that deletion (Collection.stoken covers the collection's own item); the
+            // stand-in moves it only for notes, so it is moved here, and this device's deletion gets a conflict.
+            elsewhere.delete()
+            server.collectionManager.upload(elsewhere)
+            fake.touchItems(uid)
+            held.release()
+            // A failure or a refusal would show its dialog and keep the screen open.
+            waitUntil("the screen to close after the delete") { scenario.state == Lifecycle.State.DESTROYED }
+            val after = fake.requests.drop(before).map { it.substringBefore('?') }
+            assertTrue("the check, this device's deletion, the other device's, then one more fetch: $after",
+                after.size >= 5 && after[0] == "GET collection/$uid/" && after[1] == "GET collection/$uid/item/" &&
+                    upload.containsMatchIn(after[2]) && upload.containsMatchIn(after[3]) &&
+                    after[4] == "GET collection/$uid/")
+        }
+        assertTrue("the server holds the notebook deleted", server.collectionManager.fetch(uid).isDeleted)
+        assertTrue("the cache holds it deleted", cache(account).let { cache ->
+            synchronized(cache) { cache.collectionGet(server.collectionManager, uid).col.isDeleted }
+        })
+        // The deletion may have been another device's, so the confirmed text was not discarded: it is held.
+        val store = pending(account, generation)
+        assertTrue("the confirmed unsynced text was not discarded",
+            store.read(note.uid) is PendingNotesStore.Read.Present)
+        awaitSettled(identity)
+        syncNow(account, generation)
+        val kept = (store.read(note.uid) as PendingNotesStore.Read.Present).entry
+        assertEquals(PendingEntry.State.HELD, kept.state)
+        assertEquals(HeldReason.NOTEBOOK_DELETED, kept.held!!.reason)
+        assertEquals("Tuesday", decryptThroughStoredCopy(store, kept).contentString)
+    }
+
+    @Test fun aNotebookAlreadyDeletedWhenItsDeleteChecksCountsAsDoneAndKeepsTheUnsyncedText() {
+        val generation = "gen-delete-gone"
+        val account = newAccount(generation)
+        val identity = ExactAccountIdentity(account.type, account.name, generation)
+        val uid = uploadNotebook("Work")
+        val note = uploadNote(uid, "Agenda", "Monday", mtime = 1_000L)
+        syncNow(account, generation)
+        // A change on this device that has not synced: the delete counts it, and the user confirms its discard.
+        editLocally(account, generation, uid, note.uid, "Agenda", "Tuesday", mtime = 2_000L)
+        val upload = Regex("collection/${Regex.escape(uid)}/item/(batch|transaction)/")
+        val count = NotebookLeaveOrDeletePolicy.Step.COUNT
+        val discard = NotebookLeaveOrDeletePolicy.Step.DISCARD
+        ActivityScenario.launch<CollectionActivity>(CollectionActivity.newIntent(context, account, generation, uid)).use { scenario ->
+            fun showing(type: Class<*>): Boolean {
+                var ready = false
+                scenario.onActivity { activity ->
+                    val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    ready = type.isInstance(fragment) && fragment?.view?.findViewById<TextView>(R.id.display_name)
+                        ?.text?.toString() == "Work"
+                }
+                return ready
+            }
+            /** The dialog of [step] the edit screen shows, while it shows and has not been answered. */
+            fun dialog(activity: CollectionActivity, step: NotebookLeaveOrDeletePolicy.Step) =
+                ((activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as? EditCollectionFragment)
+                    ?.childFragmentManager?.findFragmentByTag(NotebookLeaveOrDeleteDialogFragment.tag(
+                        NotebookLeaveOrDeletePolicy.Kind.DELETE, step)) as? NotebookLeaveOrDeleteDialogFragment)
+                    ?.takeIf { !it.ended }?.dialog as? androidx.appcompat.app.AlertDialog
+            fun shows(step: NotebookLeaveOrDeletePolicy.Step): Boolean {
+                var shown = false
+                scenario.onActivity { shown = dialog(it, step)?.isShowing == true }
+                return shown
+            }
+            fun press(step: NotebookLeaveOrDeletePolicy.Step, button: Int) = scenario.onActivity { activity ->
+                val shown = requireNotNull(dialog(activity, step)) { "no $step dialog" }
+                assertTrue(shown.getButton(button).performClick())
+            }
+            waitUntil("the cached notebook to open") { showing(ViewCollectionFragment::class.java) }
+            scenario.onActivity { activity ->
+                val view = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment
+                val menu = MenuBuilder(activity)
+                activity.menuInflater.inflate(R.menu.fragment_view_collection, menu)
+                view.onOptionsItemSelected(menu.findItem(R.id.on_edit))
+            }
+            waitUntil("the notebook edit to load") { showing(EditCollectionFragment::class.java) }
+
+            // With the screen open from the cache, another device deletes the notebook before Delete is tapped.
+            val elsewhere = server.collectionManager.fetch(uid)
+            elsewhere.delete()
+            server.collectionManager.upload(elsewhere)
+            val before = fake.requests.size
+            scenario.onActivity { activity ->
+                val edit = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as EditCollectionFragment
+                val menu = MenuBuilder(activity)
+                activity.menuInflater.inflate(R.menu.fragment_edit_collection, menu)
+                edit.onOptionsItemSelected(menu.findItem(R.id.on_delete))
+            }
+            // Delete without syncing, then the confirmation of the discard.
+            waitUntil("the count") { shows(count) }
+            press(count, DialogInterface.BUTTON_NEUTRAL)
+            waitUntil("the discard confirmation") { shows(discard) }
+            press(discard, DialogInterface.BUTTON_POSITIVE)
+            // A failure or a refusal would show its dialog and keep the screen open.
+            waitUntil("the screen to close after the delete") { scenario.state == Lifecycle.State.DESTROYED }
+            // The Notes run the delete starts lists no deleted notebook and sends nothing for its held text, so any
+            // listing of this notebook's notes or upload to it here would be the delete's.
+            val after = fake.requests.drop(before).map { it.substringBefore('?') }
+            assertEquals("the delete fetched the notebook: $after", "GET collection/$uid/", after.firstOrNull())
+            assertTrue("and listed nothing and sent no deletion: $after",
+                after.none { it == "GET collection/$uid/item/" || upload.containsMatchIn(it) })
+        }
+        assertTrue("the cache holds the notebook deleted", cache(account).let { cache ->
+            synchronized(cache) { cache.collectionGet(server.collectionManager, uid).col.isDeleted }
+        })
+        // The deletion was another device's, so the confirmed text was not discarded: it is held.
+        val store = pending(account, generation)
+        assertTrue("the confirmed unsynced text was not discarded",
+            store.read(note.uid) is PendingNotesStore.Read.Present)
+        awaitSettled(identity)
+        syncNow(account, generation)
+        val kept = (store.read(note.uid) as PendingNotesStore.Read.Present).entry
+        assertEquals(PendingEntry.State.HELD, kept.state)
+        assertEquals(HeldReason.NOTEBOOK_DELETED, kept.held!!.reason)
+        assertEquals("Tuesday", decryptThroughStoredCopy(store, kept).contentString)
+    }
+
+    @Test fun aNotebookDeleteThatDoesNotEndAsDoneAsksAgainForTheSyncItCanceledAndARefusalWaitsForTheScreen() {
+        val generation = "gen-delete-resume"
+        val account = newAccount(generation)
+        val identity = ExactAccountIdentity(account.type, account.name, generation)
+        val uid = uploadNotebook("Work")
+        val note = uploadNote(uid, "Agenda", "Monday", mtime = 1_000L)
+        syncNow(account, generation)
+        // A change on this device that has not synced: each delete counts it, and the user confirms its discard.
+        editLocally(account, generation, uid, note.uid, "Agenda", "Tuesday", mtime = 2_000L)
+        // After this device's last sync, another app adds a note whose metadata this client cannot decode.
+        val unshown = uploadRawNote(uid, TestMsgPack.encode(linkedMapOf("name" to 7L, "mtime" to 100L)), "not readable here")
+        val upload = Regex("collection/${Regex.escape(uid)}/item/(batch|transaction)/")
+        val count = NotebookLeaveOrDeletePolicy.Step.COUNT
+        val discard = NotebookLeaveOrDeletePolicy.Step.DISCARD
+        val refused = NotebookLeaveOrDeletePolicy.Step.REFUSED
+        val failed = NotebookLeaveOrDeletePolicy.Step.FAILED
+        // Stands in for the Notes runner: records each sync's request, and keeps the one it is told to hold running until
+        // it is canceled. The others end at once, so the change stays unsynced.
+        val runs = CopyOnWriteArrayList<NotesSyncRunner.Request>()
+        val hold = AtomicBoolean(false)
+        // Each message the app posts in place of a dialog.
+        val posted = CopyOnWriteArrayList<String>()
+        NotebookLeaveOrDelete.resultObserver = { posted += it.toString() }
+        NotesSyncCoordinator.runnerOverride = { _, _, _, request ->
+            runs += request
+            if (hold.getAndSet(false)) {
+                try {
+                    Thread.sleep(60_000)
+                } catch (canceled: InterruptedException) {
+                    // The cancel interrupts the run; it ends here.
+                }
+            }
+        }
+        try {
+            ActivityScenario.launch<CollectionActivity>(CollectionActivity.newIntent(context, account, generation, uid)).use { scenario ->
+                fun showing(type: Class<*>): Boolean {
+                    var ready = false
+                    scenario.onActivity { activity ->
+                        val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                        ready = type.isInstance(fragment) && fragment?.view?.findViewById<TextView>(R.id.display_name)
+                            ?.text?.toString() == "Work"
+                    }
+                    return ready
+                }
+                fun dialogFragment(activity: CollectionActivity, step: NotebookLeaveOrDeletePolicy.Step) =
+                    (activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as? EditCollectionFragment)
+                        ?.childFragmentManager?.findFragmentByTag(NotebookLeaveOrDeleteDialogFragment.tag(
+                            NotebookLeaveOrDeletePolicy.Kind.DELETE, step)) as? NotebookLeaveOrDeleteDialogFragment
+                /** The dialog of [step] the edit screen shows, while it shows and has not been answered. */
+                fun dialog(activity: CollectionActivity, step: NotebookLeaveOrDeletePolicy.Step) =
+                    (dialogFragment(activity, step)?.takeIf { !it.ended }?.dialog as? androidx.appcompat.app.AlertDialog)
+                        ?.takeIf { it.isShowing }
+                fun shows(step: NotebookLeaveOrDeletePolicy.Step): Boolean {
+                    var shown = false
+                    scenario.onActivity { shown = dialog(it, step) != null }
+                    return shown
+                }
+                fun message(step: NotebookLeaveOrDeletePolicy.Step): String? {
+                    var text: String? = null
+                    scenario.onActivity { text = dialog(it, step)?.findViewById<TextView>(android.R.id.message)?.text?.toString() }
+                    return text
+                }
+                fun press(step: NotebookLeaveOrDeletePolicy.Step, button: Int) = scenario.onActivity { activity ->
+                    val shown = requireNotNull(dialog(activity, step)) { "no $step dialog" }
+                    assertTrue(shown.getButton(button).performClick())
+                }
+                /** A sync of [trigger] that keeps running, once it runs. */
+                fun runningSync(trigger: NotesSyncPolicy.Trigger) {
+                    val before = runs.size
+                    hold.set(true)
+                    NotesSyncCoordinator.request(context, account, generation, trigger)
+                    waitUntil("the $trigger sync to run") { runs.size == before + 1 && NotesSyncCoordinator.isActive(identity) }
+                }
+                /** Delete without syncing, up to the confirmation of the discard. */
+                fun deleteUpToTheDiscard() {
+                    scenario.onActivity { activity ->
+                        val edit = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as EditCollectionFragment
+                        val menu = MenuBuilder(activity)
+                        activity.menuInflater.inflate(R.menu.fragment_edit_collection, menu)
+                        edit.onOptionsItemSelected(menu.findItem(R.id.on_delete))
+                    }
+                    waitUntil("the count") { shows(count) }
+                    press(count, DialogInterface.BUTTON_NEUTRAL)
+                    waitUntil("the discard confirmation") { shows(discard) }
+                }
+                /** From the notebook's screen to its edit screen. */
+                fun openEdit() {
+                    waitUntil("the cached notebook to open") { showing(ViewCollectionFragment::class.java) }
+                    scenario.onActivity { activity ->
+                        val view = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment
+                        val menu = MenuBuilder(activity)
+                        activity.menuInflater.inflate(R.menu.fragment_view_collection, menu)
+                        view.onOptionsItemSelected(menu.findItem(R.id.on_edit))
+                    }
+                    waitUntil("the notebook edit to load") { showing(EditCollectionFragment::class.java) }
+                }
+                openEdit()
+
+                // 1. A sync the user started runs when the delete starts, and the delete cancels it. The app is left while
+                // the check reads the notebook's notes, and the check refuses the delete.
+                runningSync(NotesSyncPolicy.Trigger.MANUAL)
+                val listing = fake.hold("GET", Regex("collection/${Regex.escape(uid)}/item/"))
+                deleteUpToTheDiscard()
+                press(discard, DialogInterface.BUTTON_POSITIVE)
+                listing.awaitArrival()
+                assertFalse("the delete canceled the sync", NotesSyncCoordinator.isActive(identity))
+                scenario.moveToState(Lifecycle.State.CREATED)
+                listing.release()
+                // The sync is asked for again as one the user started, recorded as Sync now, and with no new listing of
+                // the collections, as the server did not take the deletion.
+                waitUntil("the canceled sync to be asked for again") { runs.size == 2 }
+                runs[1].let {
+                    assertTrue("one the user started: $it", it.manual)
+                    assertNotNull("recorded as Sync now: $it", it.requestId)
+                    assertFalse("no new listing: $it", it.forceRefresh)
+                }
+                scenario.onActivity { assertNull("no dialog while the app is left", dialogFragment(it, refused)) }
+                // The refusal's dialog shows once the screen does, with its reason in full.
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                waitUntil("the refusal once the screen shows again") { shows(refused) }
+                val said = requireNotNull(message(refused))
+                assertTrue(said, said.contains(context.getString(R.string.notes_notebook_not_deleted_unshown)))
+                press(refused, DialogInterface.BUTTON_POSITIVE)
+                waitUntil("the refusal to close") { !shows(refused) }
+                assertTrue("the edit screen stays", showing(EditCollectionFragment::class.java))
+                assertFalse("the notebook is not deleted", server.collectionManager.fetch(uid).isDeleted)
+                assertEquals("no message in place of the dialog", emptyList<String>(), posted)
+
+                // 2. The same, but the edit screen is closed with Back while the check reads the notebook's notes, which
+                // destroys it. The sync is asked for again as before, and a message says why in place of the dialog.
+                runningSync(NotesSyncPolicy.Trigger.MANUAL)
+                val listingAgain = fake.hold("GET", Regex("collection/${Regex.escape(uid)}/item/"))
+                deleteUpToTheDiscard()
+                press(discard, DialogInterface.BUTTON_POSITIVE)
+                listingAgain.awaitArrival()
+                assertFalse("the delete canceled the sync", NotesSyncCoordinator.isActive(identity))
+                scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                waitUntil("the edit screen to close") { showing(ViewCollectionFragment::class.java) }
+                listingAgain.release()
+                waitUntil("the canceled sync to be asked for again") { runs.size == 4 }
+                runs[3].let {
+                    assertTrue("one the user started: $it", it.manual)
+                    assertNotNull("recorded as Sync now: $it", it.requestId)
+                    assertFalse("no new listing, as the refusal was caught: $it", it.forceRefresh)
+                }
+                val title = context.getString(R.string.notes_notebook_not_deleted_title)
+                val reason = context.getString(R.string.notes_notebook_not_deleted_unshown)
+                waitUntil("the refusal's message") { posted.isNotEmpty() }
+                assertEquals("the kept text first, then the title and the reason, once",
+                    listOf(context.getString(R.string.notes_notebook_refused_kept_short), title, reason),
+                    posted.single().lines())
+                assertFalse("the notebook is not deleted", server.collectionManager.fetch(uid).isDeleted)
+                openEdit()
+
+                // 3. An automatic sync runs when the next delete starts. The server takes the deletion, but its answer is
+                // lost.
+                unshown.delete()
+                itemManager(uid).batch(arrayOf(unshown))
+                runningSync(NotesSyncPolicy.Trigger.SAVE)
+                fake.loseAnswer("POST", upload)
+                deleteUpToTheDiscard()
+                press(discard, DialogInterface.BUTTON_POSITIVE)
+                waitUntil("the failure") { shows(failed) }
+                assertEquals("the lost answer was used", 0, fake.pendingAnswers())
+                assertTrue("the server took the deletion", server.collectionManager.fetch(uid).isDeleted)
+                // The sync is asked for again as an automatic one, and lists the collections again, as the server may
+                // hold the notebook deleted.
+                waitUntil("the canceled sync to be asked for again") { runs.size == 6 }
+                runs[5].let {
+                    assertFalse("an automatic one: $it", it.manual)
+                    assertNull("not recorded as Sync now: $it", it.requestId)
+                    assertTrue("a new listing: $it", it.forceRefresh)
+                }
+                press(failed, DialogInterface.BUTTON_POSITIVE)
+            }
+            awaitSettled(identity)
+            assertEquals("no other sync was asked for", 6, runs.size)
+            assertEquals("no other message", 1, posted.size)
+            assertTrue("the confirmed unsynced text was not discarded",
+                pending(account, generation).read(note.uid) is PendingNotesStore.Read.Present)
+        } finally {
+            NotesSyncCoordinator.runnerOverride = null
+            NotebookLeaveOrDelete.resultObserver = null
+        }
+    }
+
+    @Test fun aNotebookDeleteWhoseAnswerIsLostMakesTheNextSyncListTheCollectionsAndKeepTheText() {
+        val generation = "gen-delete-lost"
+        val account = newAccount(generation)
+        val identity = ExactAccountIdentity(account.type, account.name, generation)
+        val uid = uploadNotebook("Work")
+        val note = uploadNote(uid, "Agenda", "Monday", mtime = 1_000L)
+        syncNow(account, generation)
+        val listingKey = lastListingKeys(account.name).single()
+        // A change on this device that has not synced: the delete counts it, and the user confirms its discard.
+        editLocally(account, generation, uid, note.uid, "Agenda", "Tuesday", mtime = 2_000L)
+        val upload = Regex("collection/${Regex.escape(uid)}/item/(batch|transaction)/")
+        fun uploads(since: Int) = fake.requests.drop(since).filter { it.startsWith("POST ") && upload.containsMatchIn(it) }
+        val count = NotebookLeaveOrDeletePolicy.Step.COUNT
+        val discard = NotebookLeaveOrDeletePolicy.Step.DISCARD
+        val failed = NotebookLeaveOrDeletePolicy.Step.FAILED
+        fun cachedDeleted() = cache(account).let { cache ->
+            synchronized(cache) { cache.collectionGet(server.collectionManager, uid).col.isDeleted }
+        }
+        ActivityScenario.launch<CollectionActivity>(CollectionActivity.newIntent(context, account, generation, uid)).use { scenario ->
+            fun showing(type: Class<*>): Boolean {
+                var ready = false
+                scenario.onActivity { activity ->
+                    val fragment = activity.supportFragmentManager.findFragmentById(R.id.fragment_container)
+                    ready = type.isInstance(fragment) && fragment?.view?.findViewById<TextView>(R.id.display_name)
+                        ?.text?.toString() == "Work"
+                }
+                return ready
+            }
+            /** The dialog of [step] the edit screen shows, while it shows and has not been answered. */
+            fun dialog(activity: CollectionActivity, step: NotebookLeaveOrDeletePolicy.Step) =
+                ((activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as? EditCollectionFragment)
+                    ?.childFragmentManager?.findFragmentByTag(NotebookLeaveOrDeleteDialogFragment.tag(
+                        NotebookLeaveOrDeletePolicy.Kind.DELETE, step)) as? NotebookLeaveOrDeleteDialogFragment)
+                    ?.takeIf { !it.ended }?.dialog as? androidx.appcompat.app.AlertDialog
+            fun shows(step: NotebookLeaveOrDeletePolicy.Step): Boolean {
+                var shown = false
+                scenario.onActivity { shown = dialog(it, step)?.isShowing == true }
+                return shown
+            }
+            fun press(step: NotebookLeaveOrDeletePolicy.Step, button: Int) = scenario.onActivity { activity ->
+                val shown = requireNotNull(dialog(activity, step)) { "no $step dialog" }
+                assertTrue(shown.getButton(button).performClick())
+            }
+            waitUntil("the cached notebook to open") { showing(ViewCollectionFragment::class.java) }
+            scenario.onActivity { activity ->
+                val view = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as ViewCollectionFragment
+                val menu = MenuBuilder(activity)
+                activity.menuInflater.inflate(R.menu.fragment_view_collection, menu)
+                view.onOptionsItemSelected(menu.findItem(R.id.on_edit))
+            }
+            waitUntil("the notebook edit to load") { showing(EditCollectionFragment::class.java) }
+
+            // No sync runs, so the delete cancels none and asks for none again. The server takes its deletion, and the
+            // answer is lost.
+            val held = fake.hold("POST", upload)
+            fake.loseAnswer("POST", upload)
+            val before = fake.requests.size
+            scenario.onActivity { activity ->
+                val edit = activity.supportFragmentManager.findFragmentById(R.id.fragment_container) as EditCollectionFragment
+                val menu = MenuBuilder(activity)
+                activity.menuInflater.inflate(R.menu.fragment_edit_collection, menu)
+                edit.onOptionsItemSelected(menu.findItem(R.id.on_delete))
+            }
+            waitUntil("the count") { shows(count) }
+            press(count, DialogInterface.BUTTON_NEUTRAL)
+            waitUntil("the discard confirmation") { shows(discard) }
+            press(discard, DialogInterface.BUTTON_POSITIVE)
+            held.awaitArrival()
+            // A sync listed the collections a moment before the deletion arrived: the next one would reuse that listing.
+            CollectionListRefresh.collectionLastFetchMap[listingKey] = System.currentTimeMillis()
+            held.release()
+            waitUntil("the failure") { shows(failed) }
+            assertEquals("one deletion was sent", 1, uploads(before).size)
+            assertEquals("the lost answer was used", 0, fake.pendingAnswers())
+            assertTrue("the server took the deletion", server.collectionManager.fetch(uid).isDeleted)
+            assertFalse("the cache still holds the notebook live", cachedDeleted())
+            assertEquals("the listing from before the deletion is not reused", emptyList<String>(), lastListingKeys(account.name))
+            press(failed, DialogInterface.BUTTON_POSITIVE)
+        }
+        // The next sync, seconds after that listing, lists the collections, so it holds the kept text instead of sending it
+        // into the deleted notebook.
+        val before = fake.requests.size
+        NotesSyncCoordinator.request(context, account, generation, NotesSyncPolicy.Trigger.MANUAL)
+        awaitSettled(identity)
+        assertTrue("the sync listed the collections", listings(before).isNotEmpty())
+        assertEquals("and sent nothing into the notebook", emptyList<String>(), uploads(before))
+        assertTrue("the cache holds the notebook deleted", cachedDeleted())
+        val store = pending(account, generation)
+        val kept = (store.read(note.uid) as PendingNotesStore.Read.Present).entry
+        assertEquals(PendingEntry.State.HELD, kept.state)
+        assertEquals(HeldReason.NOTEBOOK_DELETED, kept.held!!.reason)
+        assertEquals("Tuesday", decryptThroughStoredCopy(store, kept).contentString)
     }
 
     @Test fun forcedRefreshAfterAnInvitationReachesNotesWhicheverJobRunsFirst() {

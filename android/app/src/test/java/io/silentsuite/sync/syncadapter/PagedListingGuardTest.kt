@@ -130,5 +130,12 @@ class PagedListingGuardTest {
             saveCursor = "itemList.stoken?.let { cache.collectionSaveStoken(colUid, it) }",
             check = "paging.pageApplied(stoken, itemList.isDone)",
             loopEnd = "} while (!itemList.isDone)")
+        // Not a sync: a notebook's delete lists the notebook from scratch first, and saves nothing.
+        assertGuarded(source("ui/etebase/NotebookDeleteCheck.kt"),
+            create = "val paging = PagedListingGuard(\"notebook item\", cursor, maxPages)",
+            loopStart = "do {",
+            saveCursor = "cursor = page.cursor",
+            check = "paging.pageApplied(cursor, page.done)",
+            loopEnd = "} while (!page.done)")
     }
 }

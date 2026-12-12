@@ -21,9 +21,10 @@ internal object NotebookLeaveOrDeletePolicy {
 
     /**
      * The dialogs: today's question for a delete with nothing unsynced, the count, the separate confirmation, the one
-     * more question once the store changed after the server call, and a server call that failed.
+     * more question once the store changed after the server call, a server call that failed, and a delete that its
+     * check on the server refused before the server had it ([NotebookDeleteCheck]).
      */
-    enum class Step { PLAIN, COUNT, DISCARD, AGAIN, FAILED }
+    enum class Step { PLAIN, COUNT, DISCARD, AGAIN, FAILED, REFUSED }
 
     enum class Answer { SYNC_NOW, GO_ON_WITHOUT_SYNCING, DISCARD, KEEP }
 
@@ -73,6 +74,13 @@ internal object NotebookLeaveOrDeletePolicy {
          * which is never so for a store that a clear or a whole-store discard closed, since that may have deleted it.
          */
         data class DiscardFailed(val known: Boolean) : Ended()
+
+        /**
+         * The delete found the notebook deleted already ([NotebookLeaveOrDelete.ServerCall.FOUND_DELETED]): it counts
+         * as done, and nothing was discarded. [kept] when the confirmation covered anything ([UnsyncedNotes.anything]),
+         * text that could not be counted or listed included: that text stays for the push step to hold.
+         */
+        data class FoundDeleted(val kept: Boolean) : Ended()
     }
 
     /** What the screen does once a confirmed leave or delete [Ended]. */
@@ -144,13 +152,14 @@ internal object NotebookLeaveOrDeletePolicy {
      * placed, so it is never said to have deleted all of the notebook's changes, and one that deleted nothing says so.
      * A discard that may have deleted what it does not count ([NotebookDiscard.Partly.unsure]), and one that a closed
      * store refused ([Ended.DiscardFailed] that is not known), say that some changes may already be deleted, never that
-     * nothing was.
+     * nothing was. A delete that found the notebook deleted already discarded nothing, and says so when it kept text.
      */
     fun after(ended: Ended, askedAgain: Boolean): After = when (ended) {
         Ended.AccountChanged -> After.Quiet
         is Ended.AskAgain -> After.ShowCount(ended.now)
         is Ended.DiscardFailed -> After.Say(
             if (ended.known) R.string.notes_notebook_nothing_deleted else R.string.notes_notebook_discard_unknown)
+        is Ended.FoundDeleted -> if (ended.kept) After.Say(R.string.notes_notebook_nothing_deleted) else After.Quiet
         is Ended.Removed -> when (val outcome = ended.outcome) {
             is NotebookDiscard.Done -> when {
                 outcome.deleted == 0 && outcome.unreadable == 0 ->

@@ -5,6 +5,7 @@ import io.silentsuite.sync.notes.edit.PendingNotesStore
 import io.silentsuite.sync.notes.edit.PendingNotesStore.NotebookDiscard
 import io.silentsuite.sync.notes.edit.UnsyncedNotes
 import io.silentsuite.sync.ui.UnsyncedNotesSignOutPolicy.Text
+import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDelete.ServerCall
 import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDeletePolicy.After
 import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDeletePolicy.Answer
 import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDeletePolicy.Ended
@@ -71,7 +72,7 @@ class NotebookLeaveOrDeletePolicyTest {
         val now: UnsyncedNotes,
         val running: Boolean = true,
         val validate: List<Boolean> = listOf(true, true),
-        val server: () -> Boolean = { true },
+        val server: () -> ServerCall = { ServerCall.TOOK },
         val discard: (UnsyncedNotes) -> NotebookDiscard = { NotebookDiscard.Done(it.count, 0) },
     ) {
         val calls = ArrayList<String>()
@@ -105,9 +106,29 @@ class NotebookLeaveOrDeletePolicyTest {
         val failing = Run(two, server = { throw IOException("offline") })
         assertThrows(IOException::class.java) { failing.remove(two) }
         assertEquals(listOf("validate", "count", "running", "cancel", "server"), failing.calls)
-        val changed = Run(two, server = { false })
+        val changed = Run(two, server = { ServerCall.ACCOUNT_CHANGED })
         assertEquals(Ended.AccountChanged, changed.remove(two))
         assertFalse(changed.calls.contains("discard"))
+    }
+
+    @Test fun `a delete that found the notebook deleted already counts as done and discards nothing`() {
+        // The deletion the server holds may be another device's or member's, so the text stays for the push step.
+        for (shown in listOf(two, uncounted, unlisted)) {
+            val run = Run(shown, server = { ServerCall.FOUND_DELETED })
+            assertEquals("$shown", Ended.FoundDeleted(kept = true), run.remove(shown))
+            assertEquals("$shown", listOf("server", "validate"), run.calls.takeLast(2))
+            assertFalse("$shown", run.calls.contains("discard"))
+        }
+        val nothing = Run(UnsyncedNotes.NOTHING, server = { ServerCall.FOUND_DELETED })
+        assertEquals(Ended.FoundDeleted(kept = false), nothing.remove(UnsyncedNotes.NOTHING))
+        assertEquals(listOf("validate", "count", "server", "validate"), nothing.calls)
+        // The account is checked again as on a delete the server took, and nothing is discarded either way.
+        val gone = Run(two, validate = listOf(true, false), server = { ServerCall.FOUND_DELETED })
+        assertEquals(Ended.AccountChanged, gone.remove(two))
+        assertFalse(gone.calls.contains("discard"))
+        // It says that nothing was deleted when there was text to keep, and nothing at all otherwise.
+        assertEquals(After.Say(R.string.notes_notebook_nothing_deleted), policy.after(Ended.FoundDeleted(true), false))
+        assertEquals(After.Quiet, policy.after(Ended.FoundDeleted(false), false))
     }
 
     @Test fun `an account that changed before or after the server call discards nothing`() {
@@ -208,6 +229,8 @@ class NotebookLeaveOrDeletePolicyTest {
             Ended.DiscardFailed(known = false) to After.Say(R.string.notes_notebook_discard_unknown),
             Ended.AccountChanged to After.Quiet,
             Ended.AskAgain(two) to After.ShowCount(two),
+            Ended.FoundDeleted(kept = true) to After.Say(R.string.notes_notebook_nothing_deleted),
+            Ended.FoundDeleted(kept = false) to After.Quiet,
         )
         for (askedAgain in listOf(false, true)) {
             for ((ended, after) in ends) assertEquals("$ended", after, policy.after(ended, askedAgain))
@@ -238,7 +261,7 @@ class NotebookLeaveOrDeletePolicyTest {
         val left = dir.list()!!.toSet()
         fun remove(notebook: String, confirmed: UnsyncedNotes) = NotebookLeaveOrDelete.remove(confirmed,
             validate = { true }, count = { store.unsyncedInNotebook(notebook) }, running = { false }, cancel = {},
-            server = { true }, discard = { store.discardNotebook(notebook, it) })
+            server = { ServerCall.TOOK }, discard = { store.discardNotebook(notebook, it) })
         // The count from disk still covers what the user confirmed, n2 alone now, so the server call goes through.
         for (ended in listOf(remove("b1", shown), NotebookLeaveOrDelete.again(shown, validate = { true },
                 discard = { store.discardNotebook("b1", it) }), remove("b2", UnsyncedNotes.NOTHING))) {
@@ -265,7 +288,8 @@ class NotebookLeaveOrDeletePolicyTest {
         // Once the server call went through, the sync right after n1.note's unlink runs out of memory: n1 is gone.
         failing = OutOfMemoryError("the sync after an unlink")
         val unsure = NotebookLeaveOrDelete.remove(store.unsyncedInNotebook("b1"), validate = { true },
-            count = { store.unsyncedInNotebook("b1") }, running = { false }, cancel = {}, server = { true },
+            count = { store.unsyncedInNotebook("b1") }, running = { false }, cancel = {},
+            server = { ServerCall.TOOK },
             discard = { store.discardNotebook("b1", it) })
         assertEquals(Ended.Removed(NotebookDiscard.Partly(0, 3, unsure = true)), unsure)
         assertEquals(After.Say(R.string.notes_notebook_discard_unknown), policy.after(unsure, askedAgain = false))

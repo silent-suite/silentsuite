@@ -25,6 +25,9 @@ class NotesSyncPolicy {
      * @property forceRefresh whether the queued run must list the collections from scratch rather
      * than from the saved cursor, as the adapters do after an invitation is accepted. While a run
      * is in progress it belongs to the follow-up run only; the running one took its own at start.
+     * @property runningManual whether the run in progress was started by the user. Set when it starts and kept apart
+     * from [manual], which a follow-up queued behind it rewrites.
+     * @property runningForced whether the run in progress started forced, kept as [runningManual] is.
      */
     data class Slot(
         val state: State = State.IDLE,
@@ -32,7 +35,12 @@ class NotesSyncPolicy {
         val queuedRequestId: String? = null,
         val manual: Boolean = false,
         val forceRefresh: Boolean = false,
+        val runningManual: Boolean = false,
+        val runningForced: Boolean = false,
     )
+
+    /** What asks again for a canceled run ([resume]): the kind of run, and whether it lists every collection. */
+    data class Resume(val trigger: Trigger, val forceRefresh: Boolean)
 
     fun request(slot: Slot, trigger: Trigger, requestId: String?, forceRefresh: Boolean = false): Pair<Slot, Decision> {
         val userInitiated = trigger != Trigger.PIGGYBACK && trigger != Trigger.SCREEN_OPEN && trigger != Trigger.SAVE
@@ -75,13 +83,15 @@ class NotesSyncPolicy {
     }
 
     /**
-     * The queued run starts. Its request id and manual flag stay with the running slot; its forced
-     * refresh does not, so the slot can collect one for a follow-up run that is still to come.
+     * The queued run starts. Its request id and manual flag stay with the running slot, and its manual flag and forced
+     * refresh are kept as [Slot.runningManual] and [Slot.runningForced]; [Slot.forceRefresh] is cleared, so the slot
+     * can collect one for a follow-up run that is still to come.
      * Callers take the run's parameters from the pending slot before calling this.
      */
     fun started(slot: Slot): Slot {
         check(slot.state == State.PENDING) { "Only a pending Notes sync can start" }
-        return slot.copy(state = State.RUNNING, rerun = false, forceRefresh = false)
+        return slot.copy(state = State.RUNNING, rerun = false, forceRefresh = false, runningManual = slot.manual,
+            runningForced = slot.forceRefresh)
     }
 
     /**
@@ -99,4 +109,29 @@ class NotesSyncPolicy {
     }
 
     fun cancelled(): Slot = Slot()
+
+    companion object {
+        /**
+         * What asks again for what a cancel removed ([canceled], the slot as the cancel removed it), for an action
+         * that canceled the run and then did not end as done.
+         *
+         * The trigger is MANUAL when the run in progress or the run queued was started by the user, so it keeps the
+         * Sync now network setting and tries every change whatever its backoff. Otherwise SAVE: it is automatic, so it
+         * keeps the automatic network setting, the account's own Wi-Fi rule and the backoff, and it is the one
+         * automatic trigger that queues a run behind one in progress instead of being dropped, since a run that started
+         * meanwhile may be past its push step already.
+         *
+         * It is forced when the queued run owed a forced refresh, or the run in progress started forced: a canceled
+         * run may stop before its listing, and a listing it did finish costs one more. An idle slot that still owes a
+         * forced refresh (a run that ended as the cancel came) gives an automatic, forced resume. Null when the cancel
+         * removed nothing that ran, waited to, or owed a listing.
+         */
+        fun resume(canceled: Slot?): Resume? = when {
+            canceled == null -> null
+            canceled.state == State.IDLE ->
+                if (canceled.forceRefresh) Resume(Trigger.SAVE, forceRefresh = true) else null
+            else -> Resume(if (canceled.manual || canceled.runningManual) Trigger.MANUAL else Trigger.SAVE,
+                forceRefresh = canceled.forceRefresh || canceled.runningForced)
+        }
+    }
 }

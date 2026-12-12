@@ -191,6 +191,12 @@ Not in this version: a formatted view of a note, and notebooks in the import and
 - Touch and hold a notebook to open its settings. If you are an admin of the notebook, you can manage its members, rename it or delete it there; otherwise you can leave it.
 - Shared notebooks appear with the same shared and read-only markers as other collections, and you accept notebook invitations the same way.
 - If a notebook you delete or leave holds notes that have not synced, the app says how many and offers **Sync now** first. Deleting or leaving without syncing discards them from this device, after a separate confirmation, once the server has accepted the delete or leave. If only some of the changes on this device can be read, only the readable ones are discarded. If none can be read, nothing is discarded, and the text may stay on this device without syncing.
+- Before it deletes a notebook, the app lists the notebook's notes on the server again. Deleting a notebook needs a connection.
+  - If the notebook holds an item this device cannot show, such as a note another app wrote in a form this app cannot read, the app does not delete it, because a delete cannot be undone. In a shared notebook, such an item can also come from another member. Deleting every note the notebook shows does not help.
+  - The app also does not delete a notebook whose notes change on the server during that check, or that someone joins or has their access changed in that time.
+  - In both cases a **Notebook not deleted** message says why, and nothing is deleted or discarded. Notes that had not synced stay on this device and sync to the notebook as usual, even if you chose to discard them. In a shared notebook, that means they sync where the notebook's other members can read them.
+  - If you leave the app during the check, that message shows when you come back to the notebook's settings. If those settings closed in the meantime, for example after **Back** or when the screen rotated, a shorter message shows instead. Android drops such a message while the app is in the background and may not show notifications.
+  - If the notebook itself was deleted, for example from another device, before or during that check, the app counts your delete as done and closes the settings, but discards nothing. It cannot tell that deletion from your own, so notes that had not synced are kept under **Unsynced text**, as for any notebook deleted somewhere else.
 
 ### Editing
 
@@ -249,6 +255,9 @@ With the default settings, an edit you save on mobile data waits for Wi-Fi unles
 
 - A wired (Ethernet) connection does not count as Wi-Fi.
 - A sync you start from Android's own account settings counts as a calendar, contact, or task sync here, so notes follow **Automatic Notes sync**.
+- Deleting a notebook that holds notes that have not synced stops a Notes sync that is running or waiting to run. If the delete is refused, fails or is interrupted, that sync starts again.
+  - It follows **Sync now for Notes** if the sync that was running or the one waiting to run counted as one you started, and **Automatic Notes sync** otherwise.
+  - A sync counts as one you started when you start it yourself, and also when the app starts it right after something you did, such as accepting an invitation, editing a collection, or the first sync after you sign in.
 - Coming back onto Wi-Fi does not sync notes on its own, and there is no separate background schedule for notes yet. If the other services do not sync on this device, notes refresh when you open the Notes screen, save a note, pull to refresh, tap **Refresh**, or tap **Sync now** on the account screen, as the settings above allow.
 - If **Sync over WiFi only** (under **Settings**, **Sync**) is on for the account, notes sync by themselves only on Wi-Fi, whatever **Automatic Notes sync** says. If a network name is also saved there under **Saved WiFi network**, notes do not sync by themselves until you remove it, because Android does not give the app network names. Neither affects syncs you start.
 - When notes are not syncing by themselves on the connection Android reports, the notebook list says so in one line, including whether pulling down will sync now, and the Notes row on the account screen says **Waiting for Wi-Fi**.

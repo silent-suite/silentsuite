@@ -29,6 +29,7 @@ import io.silentsuite.sync.resource.LocalCalendar
 import io.silentsuite.sync.syncadapter.requestSync
 import io.silentsuite.sync.ui.BaseActivity
 import io.silentsuite.sync.ui.ProcessIncarnation
+import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDelete.ServerCall
 import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDeletePolicy.After
 import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDeletePolicy.Answer
 import io.silentsuite.sync.ui.etebase.NotebookLeaveOrDeletePolicy.Ended
@@ -294,7 +295,7 @@ class CollectionMembersFragment : Fragment() {
                                 stoppedBefore = NotebookLeaveOrDelete.stopped(applicationContext, identity)
                                 val membersManager = model.value!!.colMgr.getMemberManager(collectionModel.value!!.col)
                                 membersManager.leave()
-                                true
+                                ServerCall.TOOK
                             },
                             discard = { NotebookLeaveOrDelete.discard(applicationContext, identity, it) })
                     } ?: Ended.AccountChanged
