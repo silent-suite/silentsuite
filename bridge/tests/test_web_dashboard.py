@@ -1283,6 +1283,269 @@ def test_dashboard_lock_setting_requires_csrf(tmp_path, monkeypatch):
     assert config.E2EE_LOCK_PREFIX is True
 
 
+def test_dashboard_external_sharing_setting_defaults_off_and_saves(tmp_path, monkeypatch):
+    settings_file = _isolated_settings(tmp_path, monkeypatch)
+    original = {"network": {"listenPort": 45123}}
+    settings_file.write_text(json.dumps(original), encoding="utf-8")
+    key = config.OUTBOUND_SHARING_SETTING
+    web = Web.__new__(Web)
+    route = "/.web/api/settings"
+
+    def post(body, csrf=None):
+        return web.post(_post_environ(body=json.dumps(body).encode(), csrf_token=csrf), "", route, None)
+
+    status, _, response = web.get(_get_environ(), "", route, None)
+    assert status == 200 and json.loads(response)[key] is False
+    assert json.loads(response)["outboundSharingStatus"] == {"shareCount": 0, "lastSuccessfulUpdateAt": None}
+    assert post({key: True})[0] == 403
+    assert post({key: "true"}, _dashboard_csrf_token)[0] == 400
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == original
+
+    for wanted in (True, False):
+        status, _, response = post({key: wanted}, _dashboard_csrf_token)
+        assert status == 200 and json.loads(response)[key] is wanted
+        assert json.loads(settings_file.read_text(encoding="utf-8")) == {**original, key: wanted}
+        assert config.outbound_sharing_enabled() is wanted
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_dashboard_external_sharing_card_renders_the_saved_setting(tmp_path, monkeypatch, enabled):
+    settings_file = _isolated_settings(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    if enabled:
+        settings_file.write_text(json.dumps({config.OUTBOUND_SHARING_SETTING: True}), encoding="utf-8")
+    html = _render_dashboard()
+    checked = " checked" if enabled else ""
+    assert (
+        f'<input type="checkbox" id="outboundSharingEnabled" onchange="updateOutboundSharing(this)"{checked}>'
+        " Keep my shares up to date from this computer</label>"
+    ) in html
+    assert ">Experimental</h3>" in html
+    assert ">External sharing</h4>" in html
+    assert (
+        "While the Bridge runs, it publishes the collections you've shared and saves changes from apps and"
+        " agents, so no browser tab needs to stay open. It only affects collections you've already shared in"
+        " the web app."
+    ) in html
+    assert '<div id="outboundSharingStatus" role="status"' in html
+
+
+def _run_sharing_card_js(harness):
+    html = _render_dashboard()
+    functions = "\n".join(_extract_js_function(html, name) for name in (
+        "handleJsonResponse", "outboundSharingStatusText", "showOutboundSharingStatus", "updateOutboundSharing",
+    ))
+    prelude = r"""
+const assert = require('node:assert/strict');
+var outboundSharingReads = 0;
+const elements = {
+    outboundSharingEnabled: {checked: true, disabled: false},
+    outboundSharingSaveStatus: {textContent: '', style: {}},
+    outboundSharingStatus: {textContent: ''},
+};
+global.document = {getElementById: (id) => elements[id]};
+global.window = {SILENTSUITE_DASHBOARD_CSRF: 'csrf-test'};
+const status = (enabled, shareCount, lastSuccessfulUpdateAt) => ({
+    outboundSharingEnabled: enabled, outboundSharingStatus: {shareCount, lastSuccessfulUpdateAt},
+});
+const reply = (ok, body) => ({ok, status: ok ? 200 : 500, json: async () => body});
+"""
+    result = subprocess.run(
+        [NODE, "-e", functions + prelude + harness], capture_output=True, text=True, timeout=30, env={"TZ": "UTC"},
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_status_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    _run_sharing_card_js(r"""
+assert.equal(outboundSharingStatusText(status(false, 0, null)), '');
+assert.equal(outboundSharingStatusText(status(true, 0, null)), 'Publishing 0 shares');
+assert.equal(outboundSharingStatusText(status(true, 1, '2026-12-12T08:05:00+00:00')),
+    'Publishing 1 share \u00b7 last update 08:05');
+assert.equal(outboundSharingStatusText(status(true, 3, '2026-12-12T17:42:09+00:00')),
+    'Publishing 3 shares \u00b7 last update 17:42');
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_status_refreshes_while_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    timer = _extract_js_function(_render_dashboard(), "pollDashboard")
+    _run_sharing_card_js("var outboundSharingTicks = 0;\n" + timer + r"""
+let progress = 0;
+global.pollProgress = () => { progress += 1; };
+const counts = [1];
+let reads = 0;
+global.fetch = async (url) => {
+    assert.equal(url, '/.web/api/settings');
+    reads += 1;
+    return reply(true, status(true, counts[0], '2026-12-12T09:30:00+00:00'));
+};
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+(async () => {
+    // The publisher started after the page loaded with "Publishing 0 shares".
+    elements.outboundSharingStatus.textContent = 'Publishing 0 shares';
+    for (let tick = 0; tick < 4; tick++) pollDashboard();
+    await flush();
+    assert.equal(reads, 0);
+    pollDashboard();
+    await flush();
+    assert.equal(progress, 5);
+    assert.equal(reads, 1);
+    assert.equal(elements.outboundSharingStatus.textContent, 'Publishing 1 share \u00b7 last update 09:30');
+    // Nothing is read while the setting is off.
+    elements.outboundSharingEnabled.checked = false;
+    for (let tick = 0; tick < 10; tick++) pollDashboard();
+    await flush();
+    assert.equal(reads, 1);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_ignores_a_status_read_older_than_a_save(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    timer = _extract_js_function(_render_dashboard(), "pollDashboard")
+    _run_sharing_card_js("var outboundSharingTicks = 0;\n" + timer + r"""
+global.pollProgress = () => {};
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+let release;
+let enabled = true;
+global.fetch = (url, options) => {
+    if (options) {
+        enabled = JSON.parse(options.body).outboundSharingEnabled;
+        return Promise.resolve(reply(true, {ok: true, outboundSharingEnabled: enabled}));
+    }
+    const answer = reply(true, status(enabled, 2, '2026-12-12T09:30:00+00:00'));
+    // Hold the first (timer) read until after the save below.
+    if (!release) return new Promise((resolve) => { release = () => resolve(answer); });
+    return Promise.resolve(answer);
+};
+(async () => {
+    const box = elements.outboundSharingEnabled;
+    for (let tick = 0; tick < 5; tick++) pollDashboard();
+    assert.ok(release);
+    box.checked = false;
+    await updateOutboundSharing(box);
+    assert.equal(elements.outboundSharingStatus.textContent, '');
+    release();
+    await flush();
+    assert.equal(box.checked, false);
+    assert.equal(elements.outboundSharingSaveStatus.textContent, 'Saved');
+    assert.equal(elements.outboundSharingStatus.textContent, '');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_follows_a_change_from_another_dashboard(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    focus = _extract_js_function(_render_dashboard(), "readOutboundSharingOnFocus")
+    _run_sharing_card_js(focus + r"""
+let saved = true;
+let reads = 0;
+global.fetch = async (url, options) => {
+    assert.equal(url, '/.web/api/settings');
+    assert.equal(options, undefined);
+    reads += 1;
+    return reply(true, status(saved, 1, null));
+};
+(async () => {
+    const box = elements.outboundSharingEnabled;
+    // This page shows the setting off; another page turned it on.
+    box.checked = false;
+    readOutboundSharingOnFocus();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(reads, 1);
+    assert.equal(box.checked, true);
+    assert.equal(elements.outboundSharingStatus.textContent, 'Publishing 1 share');
+    // Turned off elsewhere: the next read unchecks this page too.
+    saved = false;
+    await showOutboundSharingStatus();
+    assert.equal(box.checked, false);
+    assert.equal(elements.outboundSharingStatus.textContent, '');
+    // A page that is saving keeps the user's choice until the save answers.
+    box.disabled = true;
+    box.checked = true;
+    readOutboundSharingOnFocus();
+    await showOutboundSharingStatus();
+    assert.equal(box.checked, true);
+    assert.equal(reads, 3);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_save_shows_a_later_save_from_another_dashboard(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    _run_sharing_card_js(r"""
+(async () => {
+    const box = elements.outboundSharingEnabled;
+    global.fetch = async (url, options) => {
+        // This page turns sharing off; another page turns it on before the read-back.
+        if (options) return reply(true, {ok: true, outboundSharingEnabled: false});
+        return reply(true, status(true, 1, null));
+    };
+    box.checked = false;
+    await updateOutboundSharing(box);
+    assert.equal(box.checked, true);
+    assert.equal(box.disabled, false);
+    assert.equal(elements.outboundSharingSaveStatus.textContent, 'Saved');
+    assert.equal(elements.outboundSharingStatus.textContent, 'Publishing 1 share');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+@pytest.mark.parametrize("post,read_back,checked,message,shown", [
+    # Saved and confirmed.
+    ("ok", "on", True, "Saved", "Publishing 2 shares \u00b7 last update 09:30"),
+    # Written but not confirmed durable (HTTP 500 after the file is visible).
+    ("durability", "on", True, "Changed, but not confirmed: not confirmed durable",
+     "Publishing 2 shares \u00b7 last update 09:30"),
+    # The response was lost after the Bridge saved the change.
+    ("lost", "on", True, "Changed, but not confirmed: network down", "Publishing 2 shares \u00b7 last update 09:30"),
+    # Refused and unchanged.
+    ("locked", "off", False, "Not saved: busy", ""),
+    # Neither the save nor the read-back answered.
+    ("lost", "unreadable", True, "Not sure if saved: network down. Reload the page to check.", "unchanged"),
+])
+def test_dashboard_external_sharing_toggle_reconciles_with_read_back(
+    tmp_path, monkeypatch, post, read_back, checked, message, shown,
+):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    _run_sharing_card_js(f"""
+const post = {json.dumps(post)}, readBack = {json.dumps(read_back)};
+elements.outboundSharingStatus.textContent = 'unchanged';
+(async () => {{
+    const box = elements.outboundSharingEnabled;
+    const requests = [];
+    global.fetch = async (url, options) => {{
+        assert.equal(url, '/.web/api/settings');
+        requests.push(options ? options.method : 'GET');
+        if (!options) {{
+            if (readBack === 'unreadable') throw new Error('network down');
+            return reply(true, status(readBack === 'on', 2, '2026-12-12T09:30:00+00:00'));
+        }}
+        assert.equal(options.headers['X-SilentSuite-CSRF'], 'csrf-test');
+        assert.deepEqual(JSON.parse(options.body), {{outboundSharingEnabled: true}});
+        if (post === 'lost') throw new Error('network down');
+        if (post === 'durability') return reply(false, {{error: 'not confirmed durable'}});
+        if (post === 'locked') return reply(false, {{error: 'busy'}});
+        return reply(true, {{ok: true, outboundSharingEnabled: true}});
+    }};
+    await updateOutboundSharing(box);
+    assert.deepEqual(requests, ['POST', 'GET']);
+    assert.equal(box.checked, {json.dumps(checked)});
+    assert.equal(box.disabled, false);
+    assert.equal(elements.outboundSharingSaveStatus.textContent, {json.dumps(message)});
+    assert.equal(elements.outboundSharingStatus.textContent, {json.dumps(shown)});
+}})().catch(error => {{ console.error(error); process.exitCode = 1; }});
+""")
+
+
 @pytest.mark.parametrize("error,status_code", [
     ("SettingsDurabilityError", 500), ("SettingsLockError", 503), ("OSError", 500),
 ])
@@ -2718,9 +2981,10 @@ def test_dashboard_birthdays_settings_card_has_one_checkbox_per_account(tmp_path
                 f'data-birthdays-status="birthdaysCalendarStatus{index}" '
                 f'onchange="setBirthdaysCalendar(this)" disabled> {user}</label>') in card
         assert f'<span id="birthdaysCalendarStatus{index}" role="status"' in card
-    # No helper text, no Experimental card, no old global checkbox.
+    # No helper text, no Experimental label on Birthdays, no old global checkbox.
+    # (The External sharing card has its own Experimental heading.)
     assert "fingerprint-help" not in card
-    assert "Experimental" not in html
+    assert "Experimental" not in card
     assert "experimentalBirthdays" not in html
     assert "updateExperimentalBirthdays" not in html
 
@@ -2898,7 +3162,10 @@ def test_old_experimental_birthdays_value_is_ignored_and_preserved(tmp_path, mon
     status, _headers, response = Web.__new__(Web).get(_get_environ(), "", "/.web/api/settings", None)
     assert "experimentalBirthdays" not in json.loads(response)
     html = _render_dashboard()
-    assert "Experimental" not in html
+    # No global Birthdays switch; the only Experimental heading is External sharing's.
+    assert "experimentalBirthdays" not in html
+    assert "updateExperimentalBirthdays" not in html
+    assert html.count("Experimental") == html.count(">Experimental</h3>") == 1
 
     status, _headers, _response = _post_interval(60)
     assert status == 200

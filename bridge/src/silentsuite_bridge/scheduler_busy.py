@@ -30,6 +30,7 @@ import vobject
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from etebase import FetchOptions
 
+from . import sharing_approvals
 from .privacy_logging import log_bounded_failure
 from .tls import https_context
 
@@ -44,6 +45,10 @@ _TIMEOUT = 8
 _MAX_RESPONSE = 4 * 1024 * 1024
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _TOKEN = re.compile(r"[A-Za-z0-9]{40}")
+# Fixed error codes of the External sharing owner API that callers act on.
+_ERROR_CODES = (
+    "capacity", "invalid_request", "item_too_large", "share_too_large", "invalid_item", "source_unavailable",
+)
 _RECURRENCE = ("rrule", "rdate", "exdate", "exrule", "recurrence-id")
 # Offsets in force this close to a wall time are all tried (see _instants).
 _PROBE = timedelta(hours=3)
@@ -54,9 +59,10 @@ class _Skip(Exception):
 
 
 class _Refused(Exception):
-    def __init__(self, status):
+    def __init__(self, status, code=None):
         super().__init__("request refused")
         self.status = status
+        self.code = code
 
 
 # --- The SDK session's API endpoint and token --------------------------------
@@ -136,7 +142,7 @@ def _request(endpoint, method, path, body=None):
     headers = {"Authorization": f"Token {token}", "Accept": "application/json"}
     payload = None
     if body is not None:
-        payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        payload = body if isinstance(body, bytes) else json.dumps(body, separators=(",", ":")).encode("utf-8")
         headers["Content-Type"] = "application/json"
     try:
         conn.request(method, url.path.rstrip("/") + API + path, body=payload, headers=headers)
@@ -146,7 +152,15 @@ def _request(endpoint, method, path, body=None):
     finally:
         conn.close()
     if status != 200:
-        raise _Refused(status)
+        code = None
+        if path.endswith("?kinds=1") and len(data) <= 128:
+            try:
+                body = json.loads(data)
+                if isinstance(body, dict) and body.get("code") in _ERROR_CODES:
+                    code = body["code"]
+            except ValueError:
+                pass
+        raise _Refused(status, code)
     if len(data) > _MAX_RESPONSE:
         raise _Skip()
     return json.loads(data.decode("utf-8"))
@@ -387,6 +401,12 @@ def report_upload(account, item_mgr, collection_uid, items):
         endpoint = session_endpoint(account)
         grants = _scheduler_grants(endpoint, collection_uid)
         if not grants:
+            return
+        # Report busy time only to shares whose calendars the owner approved.
+        approvals = sharing_approvals.load(account)
+        grants = [grant for grant in grants if sharing_approvals.allows(approvals, grant)]
+        if not grants:
+            logger.info("Scheduling share busy time not updated: share not confirmed")
             return
         # The share tokens read above must not include another client's later
         # revision of an item claimed here: every claimed item must still be ours.

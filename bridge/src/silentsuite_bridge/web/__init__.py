@@ -1253,6 +1253,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
             <div class="fingerprint-help">Apps update as items change or after a re-sync.</div>
         </div>
 
+        <div class="status-card" id="outboundSharingSettings">
+            <h3 style="font-size:14px;color:#888;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.5px;">Experimental</h3>
+            <h4 style="font-size:13px;color:#ccc;margin-bottom:8px;">External sharing</h4>
+            <label style="font-size:13px;color:#ccc;"><input type="checkbox" id="outboundSharingEnabled" onchange="updateOutboundSharing(this)"{{OUTBOUND_SHARING_CHECKED}}> Keep my shares up to date from this computer</label>
+            <span id="outboundSharingSaveStatus" style="font-size:12px;color:#888;margin-left:8px;"></span>
+            <div class="fingerprint-help">While the Bridge runs, it publishes the collections you've shared and saves changes from apps and agents, so no browser tab needs to stay open. It only affects collections you've already shared in the web app.</div>
+            <div id="outboundSharingStatus" role="status" style="font-size:12px;color:#888;margin-top:6px;"></div>
+        </div>
+
         {{BIRTHDAYS_SETTINGS}}
         <script>
             (function() {
@@ -1599,6 +1608,69 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     })
                     .then(function() { box.disabled = false; });
             }
+            function outboundSharingStatusText(data) {
+                var status = data && data.outboundSharingStatus;
+                if (!data || data.outboundSharingEnabled !== true || !status) return '';
+                var count = status.shareCount;
+                var text = 'Publishing ' + count + (count === 1 ? ' share' : ' shares');
+                var last = status.lastSuccessfulUpdateAt ? new Date(status.lastSuccessfulUpdateAt) : null;
+                if (last && !isNaN(last.getTime())) {
+                    var pad = function(n) { return ('0' + n).slice(-2); };
+                    text += ' \u00b7 last update ' + pad(last.getHours()) + ':' + pad(last.getMinutes());
+                }
+                return text;
+            }
+            // Numbers each status read; a save also counts, so an answer that started earlier is dropped.
+            var outboundSharingReads = 0;
+            // Resolves to the setting the Bridge reads back, or null when it could not be read.
+            function showOutboundSharingStatus() {
+                var read = ++outboundSharingReads;
+                return fetch('/.web/api/settings')
+                    .then(handleJsonResponse)
+                    .then(function(data) {
+                        if (read !== outboundSharingReads) return null;
+                        var el = document.getElementById('outboundSharingStatus');
+                        if (el) el.textContent = outboundSharingStatusText(data);
+                        // Another dashboard may have changed the setting: show the saved value.
+                        var box = document.getElementById('outboundSharingEnabled');
+                        if (box && !box.disabled) box.checked = data.outboundSharingEnabled === true;
+                        return data.outboundSharingEnabled === true;
+                    })
+                    .catch(function() { return null; });
+            }
+            function updateOutboundSharing(box) {
+                var st = document.getElementById('outboundSharingSaveStatus');
+                var wanted = box.checked;
+                var failure = null;
+                outboundSharingReads += 1;
+                box.disabled = true;
+                st.textContent = 'Saving...';
+                st.style.color = '#888';
+                return fetch('/.web/api/settings', {method:'POST', headers:{'Content-Type':'application/json','X-SilentSuite-CSRF': window.SILENTSUITE_DASHBOARD_CSRF}, body: JSON.stringify({outboundSharingEnabled: wanted})})
+                    .then(handleJsonResponse)
+                    .then(function(data) { box.checked = data.outboundSharingEnabled === true; })
+                    .catch(function(error) { failure = (error && error.message) || 'request failed'; })
+                    .then(showOutboundSharingStatus)
+                    .then(function(enabled) {
+                        box.disabled = false;
+                        if (failure === null) {
+                            // A save from another dashboard may have landed after this one.
+                            if (enabled !== null) box.checked = enabled;
+                            st.textContent = 'Saved';
+                            return;
+                        }
+                        // A failed save can still have changed the file, for example when it was
+                        // written but not confirmed on disk. Show what the Bridge reads back.
+                        st.style.color = '#ff8a8a';
+                        if (enabled === null) {
+                            st.textContent = 'Not sure if saved: ' + failure + '. Reload the page to check.';
+                        } else {
+                            box.checked = enabled;
+                            st.textContent = (enabled === wanted ? 'Changed, but not confirmed: ' : 'Not saved: ') + failure;
+                        }
+                    });
+            }
+            showOutboundSharingStatus();
             // Live sync-status pill. Polls /api/progress every 2s so users see
             // a running sync without waiting for the 30s full-page refresh.
             function pollProgress() {
@@ -1617,8 +1689,25 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     }
                 }).catch(function() { /* ignore — next poll retries */ });
             }
+            var outboundSharingTicks = 0;
+            function pollDashboard() {
+                pollProgress();
+                // Every 10 s while External sharing is on, so a publisher that starts or
+                // changes after the page loaded shows up without a reload.
+                var box = document.getElementById('outboundSharingEnabled');
+                outboundSharingTicks += 1;
+                if (outboundSharingTicks % 5 === 0 && box && box.checked && !box.disabled) {
+                    showOutboundSharingStatus();
+                }
+            }
+            // The timer reads only while the setting is on; returning to the page reads it either way.
+            function readOutboundSharingOnFocus() {
+                var box = document.getElementById('outboundSharingEnabled');
+                if (box && !box.disabled) showOutboundSharingStatus();
+            }
             pollProgress();
-            setInterval(pollProgress, 2000);
+            setInterval(pollDashboard, 2000);
+            window.addEventListener('focus', readOutboundSharingOnFocus);
             Array.prototype.forEach.call(
                 document.querySelectorAll('#birthdaysSettings input[data-birthdays-account]'),
                 function(box) { readBirthdays(box); }
@@ -2123,6 +2212,7 @@ def _render_dashboard():
     page = page.replace("{{SYNC_INTERVAL_DISPLAY}}", esc(_format_interval(interval)))
     page = page.replace("{{NETWORK_CARD}}", _render_network_card())
     page = page.replace("{{E2EE_LOCK_PREFIX_CHECKED}}", " checked" if config.E2EE_LOCK_PREFIX else "")
+    page = page.replace("{{OUTBOUND_SHARING_CHECKED}}", " checked" if config.outbound_sharing_enabled() else "")
     # Last, so nothing in it (account names) is taken for another placeholder.
     page = page.replace("{{BIRTHDAYS_SETTINGS}}", _render_birthdays_settings(users, esc))
 
@@ -3029,15 +3119,16 @@ class Web(BaseWeb):
 
         # API endpoint for current settings
         if path == "/.web/api/settings":
+            from ..outbound_sharing import sharing_status
+
+            sharing_enabled = config.outbound_sharing_enabled()
             data = {
                 "syncInterval": config.SYNC_INTERVAL,
                 "e2eeLockPrefix": config.E2EE_LOCK_PREFIX,
+                config.OUTBOUND_SHARING_SETTING: sharing_enabled,
+                "outboundSharingStatus": sharing_status(sharing_enabled),
             }
-            return (
-                200,
-                {"Content-Type": "application/json"},
-                json.dumps(data).encode(),
-            )
+            return _json_response(200, data)
 
         # Read-only Birthdays calendar state of one account (Settings card)
         if path == "/.web/api/accounts/birthdays":
@@ -3114,9 +3205,13 @@ class Web(BaseWeb):
             data, error_response = _read_json_body(environ)
             if error_response:
                 return error_response
+            if not isinstance(data, dict):
+                return _json_response(400, {"error": "Settings must be a JSON object"})
             # Checked before any write so a bad value never leaves a half-applied update.
-            if "e2eeLockPrefix" in data and not isinstance(data["e2eeLockPrefix"], bool):
-                return _json_response(400, {"error": "e2eeLockPrefix must be true or false"})
+            sharing = config.OUTBOUND_SHARING_SETTING
+            for key in ("e2eeLockPrefix", sharing):
+                if key in data and not isinstance(data[key], bool):
+                    return _json_response(400, {"error": f"{key} must be true or false"})
 
             if "syncInterval" in data:
                 new_interval = int(data["syncInterval"])
@@ -3183,10 +3278,16 @@ class Web(BaseWeb):
             saved = {"ok": True, "syncInterval": config.SYNC_INTERVAL}
             if "e2eeLockPrefix" in data:
                 saved["e2eeLockPrefix"] = config.E2EE_LOCK_PREFIX
-            return (
-                200,
-                {"Content-Type": "application/json"},
-                json.dumps(saved).encode(),
-            )
+            if sharing in data:
+                try:
+                    config.save_settings({sharing: data[sharing]})
+                except config.SettingsDurabilityError:
+                    return _json_response(500, {"error": "External sharing setting was not confirmed durable"})
+                except config.SettingsLockError:
+                    return _json_response(503, {"error": "Another Bridge process is updating settings. Retry shortly."})
+                except (config.SettingsFileError, OSError):
+                    return _json_response(500, {"error": "Could not save the external sharing setting"})
+                saved[sharing] = config.outbound_sharing_enabled()
+            return _json_response(200, saved)
 
         return (404, {}, b"Not found")

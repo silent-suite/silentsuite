@@ -445,6 +445,13 @@ class SyncThread(threading.Thread):
         return sync_reports.Observation(owner, at, fields)
 
     def run(self):
+        from ..outbound_sharing import run_publisher
+
+        threading.Thread(
+            target=run_publisher,
+            args=(self.user, self._stop_sync, self.force_sync),
+            daemon=True,
+        ).start()
         while not self._stop_sync.is_set():
             generation, started_at = self._begin_generation()
             state = "failed"
