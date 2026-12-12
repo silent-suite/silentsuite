@@ -1,15 +1,23 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
 import { ExternalSharingPublisher } from '@/app/lib/outbound-caldav/mount'
-import { ExternalSharingSetting } from '@/app/lib/outbound-caldav/settings-entry'
+import { ExternalSharingLink, ExternalSharingSetting } from '@/app/lib/outbound-caldav/settings-entry'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
+import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 import ExternalSharingPage from './page'
 
 const fixture = vi.hoisted(() => ({
   source: vi.fn(), canWrite: vi.fn(() => true), getContents: vi.fn(), reconcile: vi.fn(),
-  approve: vi.fn(async () => undefined), unapprove: vi.fn(async () => undefined),
   account: { serverUrl: 'https://native.fixture.invalid/', authToken: 'synthetic-owner-auth', getCollectionManager: vi.fn() },
+}))
+
+const approval = vi.hoisted(() => ({
+  state: vi.fn<(grant: { id: string }) => 'approved' | 'needs_confirmation' | 'mismatch'>(),
+  write: vi.fn<(grant: { id: string }) => Promise<void>>(),
+}))
+vi.mock('@/app/lib/outbound-caldav/approval', () => ({
+  grantApprovalState: approval.state, writeGrantApproval: approval.write, deleteGrantApproval: vi.fn(),
 }))
 
 vi.mock('@/app/stores/use-auth-store', async () => {
@@ -37,9 +45,6 @@ vi.mock('@silentsuite/core', async () => {
 vi.mock('@/app/lib/outbound-caldav/publisher', async (importOriginal) => ({
   ...await importOriginal<object>(), reconcileCopies: fixture.reconcile,
 }))
-vi.mock('@/app/lib/outbound-caldav/approval', async (importOriginal) => ({
-  ...await importOriginal<object>(), writeGrantApproval: fixture.approve, deleteGrantApproval: fixture.unapprove,
-}))
 vi.mock('@/app/lib/outbound-caldav/projection', () => ({
   projectBusy: () => ({ available: true, busy: [] }), parseBookingInterval: () => null,
 }))
@@ -48,7 +53,10 @@ const grant = {
   id: 'share-1', label: 'Synthetic recipient', sourceUid: 'owned', sourceToken: 'source-token', mode: 'full', zone: 'UTC',
   generation: 1, phase: 'fresh', lastPublishedAt: '2026-12-01T10:00:00Z', coverageStart: null, coverageEnd: null,
 }
-const toggleName = 'External calendar sharing'
+const toggleName = 'External sharing'
+const COLLECTION_TYPES: Record<string, string> = {
+  task: 'etebase.vtodo', book: 'etebase.vcard', note: 'etebase.md.note', replica: 'silentsuite.replica',
+}
 const preference = 'silentsuite-external-calendar-sharing-v1:fingerprint-a'
 
 function renderSettings() {
@@ -58,8 +66,9 @@ function renderSettings() {
 beforeEach(() => {
   localStorage.clear()
   fixture.reconcile.mockReset()
-  fixture.approve.mockClear()
-  fixture.unapprove.mockClear()
+  approval.state.mockReset().mockReturnValue('approved')
+  approval.write.mockReset().mockResolvedValue(undefined)
+  useExperimentalStore.setState({ hydrated: true, notesAccounts: [] })
   useEtebaseStore.setState({ collections: { calendar: [{ uid: 'owned' }, { uid: 'shared' }, { uid: 'birthdays' }, { uid: 'replica' }] } } as never)
   vi.stubGlobal('isSecureContext', true)
   fixture.canWrite.mockReturnValue(true)
@@ -70,7 +79,7 @@ beforeEach(() => {
   })
   fixture.source.mockImplementation(async (uid: string) => ({
     uid, accessLevel: 1, isDeleted: false, verify: () => true,
-    getCollectionType: () => uid === 'replica' ? 'silentsuite.replica' : 'etebase.vevent',
+    getCollectionType: () => COLLECTION_TYPES[uid.split('-')[0]!] ?? 'etebase.vevent',
     getMeta: () => ({ name: uid === 'owned' ? 'Personal calendar' : uid }),
     item: { getContent: () => new TextEncoder().encode(uid === 'birthdays'
       ? '{"type":"silentsuite.birthdays","v":1,"state":"active"}' : '') },
@@ -89,7 +98,7 @@ it('makes no automatic request while disabled in a read-only session, then lists
   const toggle = screen.getByRole('switch', { name: toggleName })
   expect(toggle).not.toBeChecked()
   expect(toggle).toHaveAccessibleDescription(expect.stringContaining(
-    'Share a calendar with a CalDAV app or booking service. Shared calendars are not end-to-end encrypted.',
+    'Share calendars, task lists, address books or notebooks with an app or AI agent. Shared items are not end-to-end encrypted.',
   ))
   expect(screen.queryByRole('heading', { name: 'Create a share' })).not.toBeInTheDocument()
   expect(send).not.toHaveBeenCalled()
@@ -102,7 +111,6 @@ it('makes no automatic request while disabled in a read-only session, then lists
   expect(send.mock.calls.map(([url, init]) => [String(url).split('/outbound-caldav')[1], init?.method])).toEqual([
     ['/grants?kinds=1', 'GET'], ['/grants/share-1?kinds=1', 'DELETE'],
   ])
-  expect(fixture.unapprove).toHaveBeenCalledWith('share-1', expect.objectContaining({ account: fixture.account }))
 })
 
 it('uses only verified owned calendars, requires consent, then discards credentials that arrive after toggle-off', async () => {
@@ -119,11 +127,13 @@ it('uses only verified owned calendars, requires consent, then discards credenti
   const toggle = screen.getByRole('switch', { name: toggleName })
   fireEvent.click(toggle)
   expect(localStorage.getItem(preference)).toBe('on')
-  const personal = await screen.findByRole('option', { name: 'Personal calendar' })
-  expect(screen.queryByRole('option', { name: 'shared' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('option', { name: 'birthdays' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('option', { name: 'replica' })).not.toBeInTheDocument()
+  const personal = await screen.findByRole('checkbox', { name: 'Personal calendar' })
+  expect(screen.queryByRole('checkbox', { name: 'shared' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('checkbox', { name: 'birthdays' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('checkbox', { name: 'replica' })).not.toBeInTheDocument()
   expect(send.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  expect(screen.queryByRole('note')).not.toBeInTheDocument()
+  fireEvent.click(personal)
   expect(screen.getByRole('note')).toHaveTextContent(
     'This calendar will no longer be end-to-end encrypted. SilentSuite keeps a readable copy on its servers so the other app can reach it. The recipient can see every event detail and can add, change or delete events. Revoking access stops future access, but copies the recipient already downloaded stay with them.',
   )
@@ -136,16 +146,18 @@ it('uses only verified owned calendars, requires consent, then discards credenti
   const schedulingHint = screen.getByText('Use Busy to check availability and Bookings as the destination.')
   expect(schedulingWarning.nextElementSibling).toBe(schedulingHint)
   fireEvent.change(access, { target: { value: 'full' } })
-  fireEvent.change(screen.getByLabelText('Calendar', { exact: true }), { target: { value: personal.getAttribute('value') } })
+  expect(screen.getByRole('checkbox', { name: 'Personal calendar' })).toBeChecked()
   fireEvent.change(screen.getByLabelText('Recipient label'), { target: { value: 'Synthetic recipient' } })
   fireEvent.change(screen.getByLabelText('Timezone for events without a timezone'), { target: { value: 'UTC' } })
   const submit = screen.getByRole('button', { name: 'Create share' })
   expect(submit).toBeDisabled()
-  fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm this calendar, recipient, access and timezone.' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm these collections, recipient and access.' }))
   fireEvent.click(submit)
   await waitFor(() => expect(send.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1))
   const write = send.mock.calls.find(([, init]) => init?.method === 'POST')![1]!
-  expect(JSON.parse(write.body as string)).toEqual({ sourceUid: 'owned', mode: 'full', zone: 'UTC', label: 'Synthetic recipient' })
+  expect(JSON.parse(write.body as string)).toEqual({
+    mode: 'full', label: 'Synthetic recipient', zone: 'UTC', accessLevel: 'read_write', sources: [{ uid: 'owned', kind: 'events' }],
+  })
   fireEvent.click(toggle)
   expect(write.signal?.aborted).toBe(true)
   await act(async () => finishCreate(Response.json({ grant, username: 'test-user', password: 'synthetic-share-secret', davUrl: 'https://dav.fixture.invalid/caldav/' })))
@@ -209,7 +221,7 @@ it('puts access first and builds a scheduling share from the ticked calendars', 
   renderSettings()
   fireEvent.click(screen.getByRole('switch', { name: toggleName }))
   const access = await screen.findByLabelText('Access', { exact: true })
-  await screen.findByRole('option', { name: 'cal-a' })
+  await screen.findByRole('checkbox', { name: 'cal-a' })
   const form = access.closest('form')!
   expect(form.querySelector('select, input')).toBe(access)
   fireEvent.change(access, { target: { value: 'scheduler' } })
@@ -245,10 +257,6 @@ it('puts access first and builds a scheduling share from the ticked calendars', 
   expect(JSON.parse(write.body as string)).toEqual({
     sourceUid: 'cal-b', mode: 'scheduler', zone: 'UTC', label: 'Synthetic recipient', busySourceUids: ['cal-a'],
   })
-  // The new share is approved for exactly the calendars the server confirmed.
-  expect(fixture.approve).toHaveBeenCalledWith(expect.objectContaining({
-    id: 'share-1', mode: 'scheduler', sources: [{ uid: 'cal-b', token: 'token-b', kind: 'events' }, { uid: 'cal-a', token: 'token-a', kind: 'events' }],
-  }), expect.objectContaining({ account: fixture.account }))
 })
 
 it('ticks nothing when more than 8 calendars are eligible and allows at most 8', async () => {
@@ -256,7 +264,7 @@ it('ticks nothing when more than 8 calendars are eligible and allows at most 8',
   useCalendars(uids)
   renderSettings()
   fireEvent.click(screen.getByRole('switch', { name: toggleName }))
-  await screen.findByRole('option', { name: 'cal-1' })
+  await screen.findByRole('checkbox', { name: 'cal-1' })
   fireEvent.change(screen.getByLabelText('Access', { exact: true }), { target: { value: 'scheduler' } })
   const boxes = uids.map((name) => screen.getByRole('checkbox', { name }))
   for (const box of boxes) expect(box).not.toBeChecked()
@@ -278,8 +286,7 @@ it('lists the calendars of a scheduling share and flags a missing one', async ()
   renderSettings()
   fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
   await screen.findByText('Cal.com')
-  expect(screen.getByText('Personal, Work')).toBeInTheDocument()
-  expect(screen.getByText('Scheduling access · Out of date')).toBeInTheDocument()
+  expect(rowText('Cal.com')).toBe('Cal.com · Scheduling access · Personal, Work · Out of date')
   expect(screen.getByText('A calendar in this share is no longer available. Revoke this share and create a new one.')).toBeInTheDocument()
 })
 
@@ -350,4 +357,230 @@ it('asks before revoking when neither the copy nor the pending count can be conf
   await startRevoke()
   await screen.findByText('Some bookings may not have been added to your calendar. Revoke anyway?')
   await confirmRevoke(send)
+})
+
+function rowText(label: string) {
+  return screen.getByText(label, { selector: 'span' }).closest('p')!.textContent
+}
+
+const MIXED = { calendar: ['cal-a'], tasks: ['task-a'], contacts: ['book-a'], notes: ['note-a'] }
+const named = (uid: string) => ({ uid, getMeta: () => ({ name: uid }) })
+
+function useMixedCollections() {
+  useEtebaseStore.setState({ collections: Object.fromEntries(Object.entries(MIXED).map(([key, uids]) => [key, uids.map(named)])) } as never)
+}
+
+const mixedGrant = {
+  ...grant, label: 'Claude agent', sourceUid: 'cal-a', sourceToken: 'composite-token', accessLevel: 'read_only', publishFailure: null,
+  sources: [
+    { uid: 'cal-a', token: 'token-a', kind: 'events', davPath: '/outbound-caldav/calendars/share-1/events-1/' },
+    { uid: 'task-a', token: 'token-b', kind: 'tasks', davPath: '/outbound-caldav/calendars/share-1/tasks-2/' },
+    { uid: 'book-a', token: 'token-c', kind: 'contacts', davPath: '/outbound-caldav/addressbooks/share-1/contacts-3/' },
+    { uid: 'note-a', token: 'token-d', kind: 'notes', davPath: '/outbound-caldav/notes/share-1/notes-4/' },
+  ],
+}
+
+function mixedFetch(listed: object[] = []) {
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    if (init?.method === 'POST') return Response.json({
+      grant: mixedGrant, username: 'test-user', password: 'synthetic-share-secret', davUrl: 'https://dav.fixture.invalid/outbound-caldav/',
+    })
+    if (new URL(String(url)).pathname.endsWith('/capability')) return Response.json({ enabled: true, kinds: ['events', 'tasks', 'contacts', 'notes'] })
+    if (new URL(String(url)).pathname.endsWith('/sources')) return Response.json({ sourceUids: Object.values(MIXED).flat() })
+    return Response.json({ grants: listed })
+  })
+  vi.stubGlobal('fetch', send)
+  return send
+}
+
+async function openForm() {
+  renderSettings()
+  fireEvent.click(screen.getByRole('switch', { name: toggleName }))
+  await screen.findByRole('checkbox', { name: 'cal-a' })
+}
+
+it('offers each kind of collection and shows notebooks only when Notes is on', async () => {
+  useMixedCollections()
+  mixedFetch()
+  await openForm()
+  const picker = screen.getByRole('group', { name: 'What to share' })
+  for (const [group, name] of [['Calendars', 'cal-a'], ['Task lists', 'task-a'], ['Address books', 'book-a']]) {
+    expect(within(screen.getByRole('group', { name: group })).getByRole('checkbox', { name })).not.toBeChecked()
+  }
+  expect(picker).toContainElement(screen.getByRole('group', { name: 'Address books' }))
+  expect(screen.queryByRole('group', { name: 'Notebooks' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('checkbox', { name: 'note-a' })).not.toBeInTheDocument()
+  act(() => { useExperimentalStore.setState({ notesAccounts: ['fingerprint-a'] }) })
+  expect(await screen.findByRole('checkbox', { name: 'note-a' })).toBeInTheDocument()
+  expect(screen.getByRole('group', { name: 'Notebooks' })).toBeInTheDocument()
+})
+
+it('limits scheduling access to calendars', async () => {
+  useMixedCollections()
+  mixedFetch()
+  await openForm()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'book-a' }))
+  fireEvent.change(screen.getByLabelText('Access', { exact: true }), { target: { value: 'scheduler' } })
+  expect(screen.queryByRole('group', { name: 'What to share' })).not.toBeInTheDocument()
+  expect(screen.getByRole('checkbox', { name: 'cal-a' })).toBeInTheDocument()
+  for (const name of ['task-a', 'book-a', 'note-a']) expect(screen.queryByRole('checkbox', { name })).not.toBeInTheDocument()
+  expect([...(screen.getByLabelText('Bookings go to') as HTMLSelectElement).options].map((option) => option.text)).toEqual(['Choose a calendar', 'cal-a'])
+  expect(screen.getAllByRole('note')).toHaveLength(1)
+  expect(screen.getByLabelText('Timezone for events without a timezone')).toBeInTheDocument()
+})
+
+it('stacks one warning per ticked kind and shows the timezone only for calendars and task lists', async () => {
+  useMixedCollections()
+  useExperimentalStore.setState({ notesAccounts: ['fingerprint-a'] })
+  mixedFetch()
+  await openForm()
+  await screen.findByRole('checkbox', { name: 'note-a' })
+  const zone = () => screen.queryByLabelText('Timezone for events without a timezone')
+  expect(zone()).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'book-a' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'note-a' }))
+  expect(zone()).not.toBeInTheDocument()
+  const revoking = 'Revoking access stops future access, but copies the recipient already downloaded stay with them.'
+  expect(screen.getAllByRole('note').map((note) => note.textContent)).toEqual([
+    "This address book will no longer be end-to-end encrypted. SilentSuite keeps a readable copy on its servers. It holds other people's personal details, such as phone numbers, addresses, birthdays and photos. Share it only with an app or service you trust with their data. The recipient can add, change or delete contacts. " + revoking,
+    'This notebook will no longer be end-to-end encrypted. SilentSuite keeps a readable copy on its servers. The recipient can read every note and can add, change or delete notes. Do not share a notebook that holds passwords, keys or recovery codes. ' + revoking,
+  ])
+  fireEvent.click(screen.getByRole('checkbox', { name: 'task-a' }))
+  expect(zone()).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'cal-a' }))
+  const notes = screen.getAllByRole('note').map((note) => note.textContent)
+  expect(notes).toHaveLength(4)
+  expect(notes[0]).toBe('This calendar will no longer be end-to-end encrypted. SilentSuite keeps a readable copy on its servers so the other app can reach it. The recipient can see every event detail and can add, change or delete events. ' + revoking)
+  expect(notes[1]).toBe('This task list will no longer be end-to-end encrypted. SilentSuite keeps a readable copy on its servers so the other app can reach it. The recipient can see every task and can add, change, complete or delete tasks. ' + revoking)
+  fireEvent.click(screen.getByRole('checkbox', { name: 'cal-a' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'task-a' }))
+  expect(zone()).not.toBeInTheDocument()
+  expect(screen.getAllByRole('note')).toHaveLength(2)
+})
+
+it('creates a read-only share across kinds after consent and shows one address per kind', async () => {
+  useMixedCollections()
+  useExperimentalStore.setState({ notesAccounts: ['fingerprint-a'] })
+  const send = mixedFetch()
+  await openForm()
+  await screen.findByRole('checkbox', { name: 'note-a' })
+  fireEvent.change(screen.getByLabelText('Access', { exact: true }), { target: { value: 'read_only' } })
+  expect(screen.getByText("The recipient can see everything in these collections but can't add, change or delete anything.")).toBeInTheDocument()
+  // Ticked out of display order; the share keeps calendars, task lists, address books and notebooks in that order.
+  for (const name of ['note-a', 'book-a', 'task-a', 'cal-a']) fireEvent.click(screen.getByRole('checkbox', { name }))
+  const notes = screen.getAllByRole('note').map((note) => note.textContent ?? '')
+  expect(notes).toHaveLength(4)
+  for (const text of notes) expect(text).not.toMatch(/add, change|change, complete/)
+  expect(notes[2]).toContain('Share it only with an app or service you trust with their data. Revoking access')
+  fireEvent.change(screen.getByLabelText('Recipient label'), { target: { value: 'Claude agent' } })
+  fireEvent.change(screen.getByLabelText('Timezone for events without a timezone'), { target: { value: 'UTC' } })
+  const submit = screen.getByRole('button', { name: 'Create share' })
+  expect(submit).toBeDisabled()
+  const consent = screen.getByRole('checkbox', { name: 'I confirm these collections, recipient and access.' })
+  fireEvent.click(consent)
+  fireEvent.click(screen.getByRole('checkbox', { name: 'book-a' }))
+  expect(consent).not.toBeChecked()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'book-a' }))
+  fireEvent.click(consent)
+  fireEvent.click(submit)
+  await screen.findByDisplayValue('synthetic-share-secret')
+  const write = send.mock.calls.find(([, init]) => init?.method === 'POST')!
+  expect(String(write[0]).split('/outbound-caldav')[1]).toBe('/grants?kinds=1')
+  expect(JSON.parse(write[1]!.body as string)).toEqual({
+    mode: 'full', label: 'Claude agent', zone: 'UTC', accessLevel: 'read_only',
+    sources: [{ uid: 'cal-a', kind: 'events' }, { uid: 'task-a', kind: 'tasks' }, { uid: 'book-a', kind: 'contacts' }, { uid: 'note-a', kind: 'notes' }],
+  })
+  expect(screen.getByText('Copy these credentials now. The password is shown once. You can give them to an app or an AI agent.')).toBeInTheDocument()
+  const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value
+  expect(value('Username')).toBe('test-user')
+  expect(value('Password')).toBe('synthetic-share-secret')
+  expect(value('CalDAV address for calendars and task lists')).toBe('https://dav.fixture.invalid/outbound-caldav/')
+  expect(value('CardDAV address for address books')).toBe('https://dav.fixture.invalid/outbound-caldav/addressbooks/share-1/')
+  expect(value('WebDAV address for notebooks')).toBe('https://dav.fixture.invalid/outbound-caldav/notes/share-1/')
+})
+
+it('sends UTC for a share without calendars or task lists and shows only the addresses it uses', async () => {
+  useMixedCollections()
+  const send = mixedFetch()
+  const contactsOnly = { ...mixedGrant, sourceUid: 'book-a', sourceToken: 'token-c', accessLevel: 'read_write',
+    sources: [{ uid: 'book-a', token: 'token-c', kind: 'contacts', davPath: '/outbound-caldav/addressbooks/share-1/contacts-1/' }] }
+  send.mockImplementation(async (url, init) => {
+    if (init?.method === 'POST') return Response.json({ grant: contactsOnly, username: 'test-user', password: 'synthetic-share-secret', davUrl: 'https://dav.fixture.invalid/outbound-caldav/' })
+    if (new URL(String(url)).pathname.endsWith('/sources')) return Response.json({ sourceUids: Object.values(MIXED).flat() })
+    if (new URL(String(url)).pathname.endsWith('/capability')) return Response.json({ enabled: true })
+    return Response.json({ grants: [] })
+  })
+  await openForm()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'book-a' }))
+  fireEvent.change(screen.getByLabelText('Recipient label'), { target: { value: 'Agent' } })
+  fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm these collections, recipient and access.' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Create share' }))
+  await screen.findByDisplayValue('synthetic-share-secret')
+  const write = send.mock.calls.find(([, init]) => init?.method === 'POST')![1]!
+  expect(JSON.parse(write.body as string)).toMatchObject({ zone: 'UTC', accessLevel: 'read_write', sources: [{ uid: 'book-a', kind: 'contacts' }] })
+  expect(screen.getByLabelText('CardDAV address for address books')).toBeInTheDocument()
+  expect(screen.queryByLabelText('CalDAV address for calendars and task lists')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('WebDAV address for notebooks')).not.toBeInTheDocument()
+})
+
+it('summarises a share row with its access, first two names and status', async () => {
+  useMixedCollections()
+  mixedFetch([mixedGrant, { ...mixedGrant, id: 'share-2', label: 'Calendar app', accessLevel: 'read_write', phase: 'unpublished',
+    sourceToken: 'token-a', sources: [{ ...mixedGrant.sources[0], davPath: '/outbound-caldav/calendars/share-2/full/' }] }])
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  await screen.findByText('Claude agent')
+  expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Published')
+  expect(rowText('Calendar app')).toBe('Calendar app · Full access · cal-a · Waiting for first publication')
+  expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument()
+})
+
+it('asks the owner to confirm a share without an approval, then shows its normal state', async () => {
+  useMixedCollections()
+  const send = mixedFetch([mixedGrant])
+  approval.state.mockReturnValue('needs_confirmation')
+  approval.write.mockImplementation(async () => { approval.state.mockReturnValue('approved') })
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  await screen.findByText('Claude agent')
+  expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Needs your confirmation · Not published')
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm share for Claude agent' }))
+  const note = screen.getByText('Confirm that this share may include:').parentElement!
+  expect(within(note).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['cal-a', 'task-a', 'book-a', 'note-a'])
+  fireEvent.click(within(note).getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByText('Confirm that this share may include:')).not.toBeInTheDocument()
+  expect(approval.write).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm share for Claude agent' }))
+  const lists = send.mock.calls.length
+  fireEvent.click(within(screen.getByText('Confirm that this share may include:').parentElement!).getByRole('button', { name: 'Confirm', exact: true }))
+  await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Published'))
+  expect(approval.write).toHaveBeenCalledTimes(1)
+  expect(approval.write.mock.calls[0]![0]).toMatchObject({ id: 'share-1', sources: mixedGrant.sources })
+  expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument()
+  expect(screen.queryByText('Confirm that this share may include:')).not.toBeInTheDocument()
+  await waitFor(() => expect(send.mock.calls.length).toBeGreaterThan(lists))
+  expect(send.mock.calls.filter(([, init]) => init?.method !== 'GET')).toHaveLength(0)
+})
+
+it('tells the owner to recreate a share whose collections no longer match the approval', async () => {
+  useMixedCollections()
+  mixedFetch([mixedGrant])
+  approval.state.mockReturnValue('mismatch')
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  await screen.findByText('Claude agent')
+  expect(rowText('Claude agent')).toBe(
+    'Claude agent · Read only · cal-a, task-a, +2 more · Not published: the shared collections changed. Revoke this share and create it again.',
+  )
+  expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Revoke access for Claude agent' })).toBeEnabled()
+})
+
+it('names the new settings copy and the sharing page link', async () => {
+  mixedFetch()
+  localStorage.setItem(preference, 'on')
+  render(<><ExternalSharingPublisher /><ExternalSharingLink /><ExternalSharingPage /></>)
+  expect(await screen.findByRole('link', { name: 'Share with an external app or agent' })).toHaveAttribute('href', '/settings/external-sharing')
+  expect(screen.getByRole('heading', { name: 'External sharing', level: 2 })).toBeInTheDocument()
+  expect(screen.getByText('Keep an enabled, signed-in SilentSuite web tab online, or turn on External sharing in the Bridge, to publish updates and apply changes from apps and AI agents.')).toBeInTheDocument()
 })

@@ -11,7 +11,7 @@ export function ExternalSharingLink() {
   const status = useOutboundStatus(session)
   if (!enabled || status?.availability !== 'ready') return null
   return <Link className="text-sm text-[rgb(var(--primary-text))] underline" href="/settings/external-sharing">
-    Share a calendar with an external app
+    Share with an external app or agent
   </Link>
 }
 
@@ -38,13 +38,13 @@ function SharingPreference({ checked, toggle, failed }: { checked: boolean; togg
   return (
     <div className="space-y-3 rounded-lg border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-4">
       <div className="flex items-center justify-between gap-4">
-        <label htmlFor="external-calendar-sharing" className="font-medium text-[rgb(var(--foreground))]">External calendar sharing</label>
+        <label htmlFor="external-calendar-sharing" className="font-medium text-[rgb(var(--foreground))]">External sharing</label>
         <input id="external-calendar-sharing" type="checkbox" role="switch" checked={checked} onChange={toggle}
           disabled={!toggle} aria-describedby="external-calendar-sharing-description"
           className="h-5 w-5 shrink-0 accent-emerald-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2" />
       </div>
       <p id="external-calendar-sharing-description" className="text-sm text-[rgb(var(--muted))]">
-        Share a calendar with a CalDAV app or booking service. Shared calendars are not end-to-end encrypted.
+        Share calendars, task lists, address books or notebooks with an app or AI agent. Shared items are not end-to-end encrypted.
         This setting applies to this account in this browser.
         Turning it off pauses updates from this browser. You can revoke each share below.
       </p>
