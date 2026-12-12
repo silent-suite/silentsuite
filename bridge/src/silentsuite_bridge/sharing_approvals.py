@@ -115,7 +115,9 @@ def load(account, check=lambda: None):
                 items.download_content(item)
                 check()
             record = parse(bytes(item.content))
-            if record is not None and item.meta.get("name") == record[0]:
+            meta = item.meta
+            # A record with missing or malformed metadata is skipped, not allowed to block the others.
+            if record is not None and isinstance(meta, dict) and meta.get("name") == record[0]:
                 approvals.setdefault(record[0], []).append(record[1])
     return approvals
 

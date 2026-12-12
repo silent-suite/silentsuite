@@ -55,6 +55,10 @@ def test_only_owned_approval_collections_and_valid_items_count():
         _item(_record("grant-5"), name="grant-5", verified=False),
         _item(_record("grant-6", v=2), name="grant-6"),
         _item(b"not json", name="grant-7"),
+        # Missing or malformed metadata skips only that record.
+        SimpleNamespace(**{**vars(_item(_record("grant-10"))), "meta": None}),
+        SimpleNamespace(**{**vars(_item(_record("grant-11"))), "meta": ["grant-11"]}),
+        _item(_record("grant-12"), name="grant-12"),
     ])
     second = _collection("second", [_item(_record(accessLevel="read_write"))])
     shared = _collection("shared", [_item(_record("grant-8"), name="grant-8")], access=CollectionAccessLevel.ReadWrite)
@@ -71,6 +75,7 @@ def test_only_owned_approval_collections_and_valid_items_count():
             Approval("full", "read_only", sources, "calendar-1"), Approval("full", "read_write", sources, "calendar-1"),
         ],
         "grant-2": [Approval("full", "read_only", sources, "calendar-1")],
+        "grant-12": [Approval("full", "read_only", sources, "calendar-1")],
     }
     shared[1].list.assert_not_called()
     other_type[1].list.assert_not_called()
