@@ -67,8 +67,10 @@ def test_only_owned_approval_collections_and_valid_items_count():
     sources = frozenset({("calendar-1", "events"), ("notebook-1", "notes")})
     # Several approval collections add up.
     assert approvals == {
-        "grant-1": [Approval("full", "read_only", sources), Approval("full", "read_write", sources)],
-        "grant-2": [Approval("full", "read_only", sources)],
+        "grant-1": [
+            Approval("full", "read_only", sources, "calendar-1"), Approval("full", "read_write", sources, "calendar-1"),
+        ],
+        "grant-2": [Approval("full", "read_only", sources, "calendar-1")],
     }
     shared[1].list.assert_not_called()
     other_type[1].list.assert_not_called()
@@ -144,11 +146,36 @@ def test_grant_must_stay_within_an_approval():
 
 
 def test_legacy_scheduler_listing_counts_as_read_write_events():
-    approvals = {"grant-1": [Approval("scheduler", "read_write", frozenset({("calendar-1", "events")}))]}
+    approvals = {"grant-1": [Approval("scheduler", "read_write", frozenset({("calendar-1", "events")}), "calendar-1")]}
     listed = {"id": "grant-1", "mode": "scheduler", "sourceUid": "calendar-1", "sources": [{"uid": "calendar-1"}]}
     assert sharing_approvals.allows(approvals, listed)
-    read_only = {"grant-1": [Approval("scheduler", "read_only", frozenset({("calendar-1", "events")}))]}
+    read_only = {"grant-1": [Approval("scheduler", "read_only", frozenset({("calendar-1", "events")}), "calendar-1")]}
     assert not sharing_approvals.allows(read_only, listed)
+
+
+def test_scheduling_share_must_book_into_the_approved_first_calendar():
+    record = _record(mode="scheduler", accessLevel="read_write", sources=[
+        {"uid": "bookings-1", "kind": "events"}, {"uid": "busy-1", "kind": "events"},
+    ])
+    grant_id, approval = sharing_approvals.parse(record)
+    assert approval.first == "bookings-1"
+    approvals = {grant_id: [approval]}
+
+    def listed(*uids, source_uid=None):
+        return {
+            "id": grant_id, "mode": "scheduler", "sourceUid": source_uid or uids[0],
+            "sources": [{"uid": uid, "token": "t"} for uid in uids],
+        }
+
+    assert sharing_approvals.allows(approvals, listed("bookings-1", "busy-1"))
+    # Busy-only calendars stay a subset check.
+    assert sharing_approvals.allows(approvals, listed("bookings-1"))
+    assert not sharing_approvals.allows(approvals, listed("busy-1", "bookings-1"))
+    assert not sharing_approvals.allows(approvals, listed("busy-1"))
+    assert not sharing_approvals.allows(approvals, listed("bookings-1", "busy-1", source_uid="busy-1"))
+    # Full-detail shares keep the plain subset check.
+    full = {grant_id: [Approval("full", "read_write", approval.sources, "bookings-1")]}
+    assert sharing_approvals.allows(full, {**listed("busy-1", "bookings-1"), "mode": "full"})
 
 
 def test_approval_records_are_never_synced_or_served_over_dav():

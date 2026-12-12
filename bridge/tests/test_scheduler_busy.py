@@ -335,6 +335,7 @@ def server(monkeypatch):
             approved = {
                 listed["id"]: [sharing_approvals.Approval(
                     "scheduler", "read_write", frozenset((row["uid"], "events") for row in listed["sources"]),
+                    listed["sourceUid"],
                 )]
                 for listed in grants if listed["mode"] == "scheduler"
             }
@@ -390,20 +391,28 @@ def test_upload_reports_old_and_new_intervals_to_each_covering_share(server):
 
 
 def test_busy_time_goes_only_to_shares_the_owner_approved(server):
-    narrower = sharing_approvals.Approval("scheduler", "read_write", frozenset({(OTHER, "events")}))
-    exact = sharing_approvals.Approval("scheduler", "read_write", frozenset({(SOURCE, "events"), (OTHER, "events")}))
+    both = frozenset({(SOURCE, "events"), (OTHER, "events")})
+    narrower = sharing_approvals.Approval("scheduler", "read_write", frozenset({(OTHER, "events")}), OTHER)
+    exact = sharing_approvals.Approval("scheduler", "read_write", both, SOURCE)
+    # The same calendars, but the owner approved bookings into OTHER, not SOURCE.
+    moved = sharing_approvals.Approval("scheduler", "read_write", both, OTHER)
     fake = server([
         grant("synthetic-share-1", [SOURCE, OTHER]),
         grant("synthetic-share-2", [SOURCE]),
         grant("synthetic-share-3", [SOURCE]),
+        grant("synthetic-share-4", [SOURCE, OTHER]),
+        grant("synthetic-share-5", [OTHER, SOURCE]),
     ], approved={
         "synthetic-share-1": [exact],
         "synthetic-share-2": [narrower],
         "synthetic-share-3": [sharing_approvals.Approval("full", "read_write", frozenset({(SOURCE, "events")}))],
+        "synthetic-share-4": [moved],
+        "synthetic-share-5": [moved],
     })
     scheduler_busy.report_upload(object(), FakeItems(), SOURCE, [item(CREATED, OLD)])
     assert [post[1] for post in fake.posts()] == [
         "/sync/api/v1/outbound-caldav/grants/synthetic-share-1/busy-add",
+        "/sync/api/v1/outbound-caldav/grants/synthetic-share-5/busy-add",
     ]
 
     fake = server([grant("synthetic-share", [SOURCE])], approved={})

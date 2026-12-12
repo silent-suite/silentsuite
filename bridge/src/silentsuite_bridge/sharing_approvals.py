@@ -43,6 +43,8 @@ class Approval:
     mode: str
     access_level: str
     sources: frozenset
+    # The first approved source. For a scheduling share it is the calendar that receives bookings.
+    first: str | None = None
 
 
 def _pages(fetch, check):
@@ -87,7 +89,7 @@ def parse(raw):
         ):
             return None
         sources.add((row["uid"], row["kind"]))
-    return grant_id, Approval(mode, level, frozenset(sources))
+    return grant_id, Approval(mode, level, frozenset(sources), rows[0]["uid"])
 
 
 def load(account, check=lambda: None):
@@ -122,7 +124,8 @@ def allows(approvals, grant):
     """Whether an approval covers the grant as the server lists it.
 
     Every listed source (uid and kind) must be approved, the mode must match, and the listed
-    access level must not be wider than the approved one.
+    access level must not be wider than the approved one. A scheduling share must also book
+    into the approved first calendar; its other calendars only contribute busy time.
     """
     mode, grant_id = grant.get("mode"), grant.get("id")
     # Legacy listings omit the access level and per-source kinds of event and scheduling shares.
@@ -133,6 +136,9 @@ def allows(approvals, grant):
         or not isinstance(rows, list)
     ):
         return False
+    first = rows[0].get("uid") if rows and isinstance(rows[0], dict) else None
+    if mode == "scheduler" and grant.get("sourceUid", first) != first:
+        return False
     listed = set()
     for row in rows:
         if not isinstance(row, dict) or not _opaque(row.get("uid")) or not _one_of(row.get("kind", "events"), KINDS):
@@ -142,5 +148,6 @@ def allows(approvals, grant):
         approval.mode == mode
         and level in (approval.access_level, "read_only")
         and listed <= approval.sources
+        and (mode != "scheduler" or approval.first == first)
         for approval in approvals.get(grant_id, ())
     )
