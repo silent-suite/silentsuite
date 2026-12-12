@@ -1320,7 +1320,8 @@ def test_dashboard_external_sharing_card_renders_the_saved_setting(tmp_path, mon
         f'<input type="checkbox" id="outboundSharingEnabled" onchange="updateOutboundSharing(this)"{checked}>'
         " Keep my shares up to date from this computer</label>"
     ) in html
-    assert ">External sharing</h3>" in html
+    assert ">Experimental</h3>" in html
+    assert ">External sharing</h4>" in html
     assert (
         "While the Bridge runs, it publishes the collections you've shared and saves changes from apps and"
         " agents, so no browser tab needs to stay open. It only affects collections you've already shared in"

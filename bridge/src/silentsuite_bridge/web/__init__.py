@@ -1254,7 +1254,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
 
         <div class="status-card" id="outboundSharingSettings">
-            <h3 style="font-size:14px;color:#888;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.5px;">External sharing</h3>
+            <h3 style="font-size:14px;color:#888;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.5px;">Experimental</h3>
+            <h4 style="font-size:13px;color:#ccc;margin-bottom:8px;">External sharing</h4>
             <label style="font-size:13px;color:#ccc;"><input type="checkbox" id="outboundSharingEnabled" onchange="updateOutboundSharing(this)"{{OUTBOUND_SHARING_CHECKED}}> Keep my shares up to date from this computer</label>
             <span id="outboundSharingSaveStatus" style="font-size:12px;color:#888;margin-left:8px;"></span>
             <div class="fingerprint-help">While the Bridge runs, it publishes the collections you've shared and saves changes from apps and agents, so no browser tab needs to stay open. It only affects collections you've already shared in the web app.</div>
