@@ -1336,6 +1336,7 @@ def _run_sharing_card_js(harness):
     ))
     prelude = r"""
 const assert = require('node:assert/strict');
+var outboundSharingReads = 0;
 const elements = {
     outboundSharingEnabled: {checked: true, disabled: false},
     outboundSharingSaveStatus: {textContent: '', style: {}},
@@ -1398,6 +1399,41 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
     for (let tick = 0; tick < 10; tick++) pollDashboard();
     await flush();
     assert.equal(reads, 1);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_ignores_a_status_read_older_than_a_save(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    timer = _extract_js_function(_render_dashboard(), "pollDashboard")
+    _run_sharing_card_js("var outboundSharingTicks = 0;\n" + timer + r"""
+global.pollProgress = () => {};
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+let release;
+let enabled = true;
+global.fetch = (url, options) => {
+    if (options) {
+        enabled = JSON.parse(options.body).outboundSharingEnabled;
+        return Promise.resolve(reply(true, {ok: true, outboundSharingEnabled: enabled}));
+    }
+    const answer = reply(true, status(enabled, 2, '2026-12-12T09:30:00+00:00'));
+    // Hold the first (timer) read until after the save below.
+    if (!release) return new Promise((resolve) => { release = () => resolve(answer); });
+    return Promise.resolve(answer);
+};
+(async () => {
+    const box = elements.outboundSharingEnabled;
+    for (let tick = 0; tick < 5; tick++) pollDashboard();
+    assert.ok(release);
+    box.checked = false;
+    await updateOutboundSharing(box);
+    assert.equal(elements.outboundSharingStatus.textContent, '');
+    release();
+    await flush();
+    assert.equal(box.checked, false);
+    assert.equal(elements.outboundSharingSaveStatus.textContent, 'Saved');
+    assert.equal(elements.outboundSharingStatus.textContent, '');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """)
 

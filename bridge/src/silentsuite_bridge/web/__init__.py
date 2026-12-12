@@ -1618,11 +1618,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 }
                 return text;
             }
+            // Numbers each status read; a save also counts, so an answer that started earlier is dropped.
+            var outboundSharingReads = 0;
             // Resolves to the setting the Bridge reads back, or null when it could not be read.
             function showOutboundSharingStatus() {
+                var read = ++outboundSharingReads;
                 return fetch('/.web/api/settings')
                     .then(handleJsonResponse)
                     .then(function(data) {
+                        if (read !== outboundSharingReads) return null;
                         var el = document.getElementById('outboundSharingStatus');
                         if (el) el.textContent = outboundSharingStatusText(data);
                         return data.outboundSharingEnabled === true;
@@ -1633,6 +1637,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 var st = document.getElementById('outboundSharingSaveStatus');
                 var wanted = box.checked;
                 var failure = null;
+                outboundSharingReads += 1;
                 box.disabled = true;
                 st.textContent = 'Saving...';
                 st.style.color = '#888';
