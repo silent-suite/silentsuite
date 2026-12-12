@@ -492,6 +492,34 @@ def test_oversized_commit_is_rejected_as_unavailable(owner, monkeypatch):
     assert _rejection(owner) == "unavailable"
 
 
+# The published copy of the created note carries this frontmatter before the body.
+_NOTE_LIMIT = 512 * 1024
+_FRONTMATTER = len('---\ntitle: "incoming"\nmodified: 2026-01-01T00:00:00.000Z\n---\n')
+
+
+def test_note_that_fits_with_its_frontmatter_is_committed(owner):
+    manager = owner.managers["notes-source"][1]
+    created = _native_item("new-item", b"")
+    manager.create.return_value = created
+    manager.cache_save.return_value = _pack_item(created, None)
+    owner.state["work"] = [_work("notes", content="a" * (_NOTE_LIMIT - _FRONTMATTER))]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert owner.calls[-1][1] == "/grants/sample-grant/work/live-intent/commit"
+    meta, raw = manager.create.call_args.args
+    published, _ = outbound_sharing.project("notes", raw, meta)
+    assert len(published.encode()) == _NOTE_LIMIT
+
+
+@pytest.mark.parametrize("size", [_NOTE_LIMIT - _FRONTMATTER + 1, _NOTE_LIMIT])
+def test_note_that_fits_only_without_frontmatter_is_rejected_before_writing(owner, size):
+    manager = owner.managers["notes-source"][1]
+    owner.state["work"] = [_work("notes", content="a" * size)]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert _rejection(owner) == "unsupported"
+    manager.create.assert_not_called()
+    assert not any(path.endswith("/commit") for _, path, _ in owner.calls)
+
+
 @pytest.mark.parametrize("status,code,reason", [
     (413, "capacity", "share_too_large"),
     (413, None, "share_too_large"),

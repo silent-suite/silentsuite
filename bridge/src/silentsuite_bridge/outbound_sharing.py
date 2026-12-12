@@ -568,6 +568,10 @@ def _prepare_work(session, check, source, work, bound):
             if other_uid == incoming_uid:
                 raise _IntentError("conflict")
     meta["mtime"] = time.time_ns() // 1_000_000
+    if kind == "notes":
+        # The export adds frontmatter, so a body that fits the cap alone can still be too
+        # large to publish. Refuse it here rather than make the whole share unavailable.
+        project(kind, data, meta)
     if creating:
         item = manager.create(meta, data)
         if item.uid == collection.uid:
