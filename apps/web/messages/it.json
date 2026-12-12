@@ -706,12 +706,22 @@
     "noCalendar": "Nessun calendario disponibile",
     "showScheduled": "Mostra le attività con l'etichetta «{label}»",
     "showScheduledTasks": "Mostra le attività pianificate",
-    "armedHint": "Fai clic su una fascia oraria per pianificare l'attività. Premi Esc per annullare.",
     "cancelPlacing": "Annulla la pianificazione di {title}",
     "placeTask": "Pianifica {title}",
     "adding": "Aggiunta in corso…",
     "place": "Pianifica",
     "cancel": "Annulla",
+    "placeForm": {
+      "date": "Data",
+      "start": "Inizio",
+      "duration": "Durata",
+      "minutes": "minuti",
+      "calendar": "Calendario",
+      "add": "Aggiungi",
+      "orClickSlot": "Oppure fai clic su una fascia oraria.",
+      "slotError": "Scegli una data e un'ora di inizio.",
+      "durationError": "Inserisci un numero intero di minuti da {min} a {max}."
+    },
     "untitled": "Senza titolo",
     "empty": "Nessuna attività aperta da pianificare.",
     "due": {

@@ -706,12 +706,22 @@
     "noCalendar": "Kein Kalender verfügbar",
     "showScheduled": "Aufgaben mit dem Label „{label}“ anzeigen",
     "showScheduledTasks": "Eingeplante Aufgaben anzeigen",
-    "armedHint": "Klicke auf ein Zeitfenster, um die Aufgabe einzuplanen. Drücke Esc zum Abbrechen.",
     "cancelPlacing": "Einplanen von {title} abbrechen",
     "placeTask": "{title} einplanen",
     "adding": "Wird hinzugefügt …",
     "place": "Einplanen",
     "cancel": "Abbrechen",
+    "placeForm": {
+      "date": "Datum",
+      "start": "Beginn",
+      "duration": "Dauer",
+      "minutes": "Minuten",
+      "calendar": "Kalender",
+      "add": "Hinzufügen",
+      "orClickSlot": "Oder klicke auf ein Zeitfenster.",
+      "slotError": "Wähle ein Datum und eine Startzeit.",
+      "durationError": "Gib eine ganze Zahl von Minuten zwischen {min} und {max} ein."
+    },
     "untitled": "Ohne Titel",
     "empty": "Keine offenen Aufgaben zum Einplanen.",
     "due": {
