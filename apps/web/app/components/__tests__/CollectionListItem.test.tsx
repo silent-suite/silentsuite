@@ -158,6 +158,17 @@ describe('CollectionListItem keyboard focus', () => {
     expect(onColorChange).toHaveBeenCalledWith('#ff0000')
   })
 
+  it('adds no extra classes to the rename field unless the caller passes some', () => {
+    renderItem()
+    fireEvent.click(screen.getByRole('button', { name: 'Open Personal actions' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    const input = screen.getByLabelText('Rename Personal')
+    expect(input.className).toContain('text-xs')
+    expect(input.className).not.toContain('text-base')
+    expect(input.className).not.toContain('undefined')
+    expect(input.className).not.toMatch(/\s$/)
+  })
+
   it('draws focus in the focus-ring color on the row controls and every menu item', () => {
     renderItem()
     expect(screen.getByRole('button', { name: 'Hide Personal' }).className).toContain('focus:ring-[rgb(var(--focus-ring))]')
