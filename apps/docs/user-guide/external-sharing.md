@@ -63,7 +63,7 @@ modified: 2026-12-11T09:30:00.000Z
 Agenda
 ```
 
-A note keeps its file name when you rename it. When an app writes a note, SilentSuite takes the title from `title` and saves everything after the closing `---` as the note text. `modified` and other single-line fields are ignored; a write whose frontmatter has nested or multi-line values is refused. A new note without a `title` is named after its file name. File names for new notes may use letters, digits, `.`, `_`, `~` and `-`, must end in `.md`, and can be up to 128 characters long.
+A note keeps its file name when you rename it. When an app writes a note, SilentSuite takes the title from `title` and saves everything after the closing `---` as the note text. `modified` and other single-line fields are ignored. Indented or multi-line fields aren't supported and can make the write fail. A new note without a `title` is named after its file name. File names for new notes may use letters, digits, `.`, `_`, `~` and `-`, must end in `.md`, and can be up to 128 characters long.
 
 ## Scheduling Shares
 
@@ -80,11 +80,11 @@ To create one:
 4. Enter a **Recipient label** and the **Timezone for events without a timezone**.
 5. Read the warning, tick **I confirm these calendars, recipient, access and timezone.** and select **Create share**.
 
-The server keeps the combined busy times and accepts or refuses each booking itself, so a Scheduling share keeps working while none of your apps is open. Busy times cover the period from yesterday to about a year ahead; time outside it shows as busy. A new booking counts as busy at once in every Scheduling share that covers its calendar. The server keeps a readable copy of each booking until one of your apps has added it to your encrypted calendar and the booking has ended. Up to 64 bookings can wait to be added.
+The server keeps the combined busy times and accepts or refuses each booking itself, so a Scheduling share keeps working while none of your apps is open. Busy times cover the period from yesterday to about a year ahead; time outside it shows as busy. A new booking counts as busy at once in every Scheduling share that covers its calendar. The server keeps a readable copy of each booking, and it can stay readable after the booking ends. Once one of your apps has added the booking to your encrypted calendar and the booking ended more than a day ago, the server removes the readable copy the next time the share is used or checked. If you delete the added event from your calendar, the copy goes at the next check. Up to 64 bookings can wait to be added.
 
 If a covered calendar changes and no app updates the share, **Busy** shows every slot as busy until one does. Any signed-in web app that can make changes updates Scheduling shares, even with External sharing turned off in that browser. The Bridge doesn't republish them, but after it saves a one-off (not recurring) event into a covered calendar, it reports that event's busy time to the share where the server allows it.
 
-When you revoke a Scheduling share, the web app first tries to add waiting bookings to your calendar. If some can't be added, it tells you how many and asks whether to revoke anyway. Revoking anyway deletes those bookings. Events already added to your calendar stay there.
+When you revoke a Scheduling share, the web app first tries to add waiting bookings to your calendar. If some can't be added, it warns you, with the number when it is available, and asks whether to revoke anyway. Revoking anyway deletes those bookings. Events already added to your calendar stay there.
 
 ## Keep Shares Up to Date
 
