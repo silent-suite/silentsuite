@@ -80,6 +80,8 @@ export function ExternalSharingPage() {
   const enabled = useExternalSharingEnabled(session)
   const status = useOutboundStatus(session)
   const canShare = useCanShare(enabled)
+  // When this page created each share, so its approval is read again and an earlier refusal no longer counts.
+  const [created, setCreated] = useState<Record<string, number>>({})
   return (
     <section className="mx-auto max-w-2xl space-y-4">
       <h2 className="text-base font-semibold">External sharing</h2>
@@ -95,14 +97,18 @@ export function ExternalSharingPage() {
       {enabled && status?.availability === 'unavailable' && <p role="status" className="text-sm">Could not check the current status of external sharing.</p>}
       {enabled && !canShare && <p role="status" className="text-sm">Creating shares requires an online connection and write access.</p>}
       {session && <div key={`${session.epoch}:${session.fingerprint}:${session.userId}`} className="space-y-4">
-        {enabled && canShare && status?.availability === 'ready' && <CreateShare session={session} kinds={status.kinds} />}
-        <ManageShares session={session} enabled={enabled} automatic={status?.grants} refused={status?.refused} live={status?.availability === 'ready'} />
+        {enabled && canShare && status?.availability === 'ready' && <CreateShare session={session} kinds={status.kinds}
+          onCreated={(id) => setCreated((current) => ({ ...current, [id]: Date.now() }))} />}
+        <ManageShares session={session} enabled={enabled} automatic={status?.grants} refused={status?.refused} live={status?.availability === 'ready'}
+          created={created} />
       </div>}
     </section>
   )
 }
 
-function CreateShare({ session, kinds }: { session: Session; kinds?: readonly SourceKind[] }) {
+function CreateShare({ session, kinds, onCreated }: {
+  session: Session; kinds?: readonly SourceKind[]; onCreated: (grantId: string) => void
+}) {
   const calendarsInStore = useEtebaseStore((s) => s.collections.calendar)
   const tasksInStore = useEtebaseStore((s) => s.collections.tasks)
   const contactsInStore = useEtebaseStore((s) => s.collections.contacts)
@@ -225,6 +231,7 @@ function CreateShare({ session, kinds }: { session: Session; kinds?: readonly So
           }
       const result = await scope.control.create(input)
       scope.assertCurrent()
+      onCreated(result.grant.id)
       setCredentials(result)
       setConsent(false)
       setLabel('')
@@ -366,8 +373,8 @@ function Credentials({ value, close }: { value: GrantCredentials; close: () => v
   )
 }
 
-function ManageShares({ session, enabled, automatic, refused, live }: {
-  session: Session; enabled: boolean; automatic?: Grant[]; refused?: Record<string, number>; live: boolean
+function ManageShares({ session, enabled, automatic, refused, live, created }: {
+  session: Session; enabled: boolean; automatic?: Grant[]; refused?: Record<string, number>; live: boolean; created: Record<string, number>
 }) {
   const collections = useEtebaseStore((s) => s.collections)
   const [lastKnown, setLastKnown] = useState<Grant[] | undefined>()
@@ -431,7 +438,7 @@ function ManageShares({ session, enabled, automatic, refused, live }: {
   }
   const grants = ((enabled ? automatic ?? lastKnown : undefined) ?? manual)?.filter((grant) => !revoked.includes(grant.id))
   // Read approvals again only when the listed shares or their sources change, not on every status poll.
-  const approvalKey = grants?.length ? JSON.stringify([approvalRound, ...grants.map((grant) => [
+  const approvalKey = grants?.length ? JSON.stringify([approvalRound, created, ...grants.map((grant) => [
     grant.id, grant.mode, grant.accessLevel, ...grant.sources.map(({ uid, kind }) => `${kind}:${uid}`),
   ])]) : ''
   useEffect(() => {
@@ -457,7 +464,8 @@ function ManageShares({ session, enabled, automatic, refused, live }: {
     const state = approvals.state(grant)
     // The publisher checks the server's current state of the share, which can differ from this list.
     const refusal = refused?.[grant.id]
-    return state === 'approved' && refusal !== undefined && refusal > (confirmedAt.current.get(grant.id) ?? -Infinity) ? 'mismatch' : state
+    const confirmed = Math.max(confirmedAt.current.get(grant.id) ?? -Infinity, created[grant.id] ?? -Infinity)
+    return state === 'approved' && refusal !== undefined && refusal > confirmed ? 'mismatch' : state
   }
   const collectionName = (source: GrantSource): string | null => {
     try {

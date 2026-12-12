@@ -800,3 +800,25 @@ it('creates a single full-access calendar share in the original request shape on
   }), expect.objectContaining({ account: fixture.account }))
   expect((screen.getByLabelText('CalDAV address for calendars and task lists') as HTMLInputElement).value).toBe('https://dav.fixture.invalid/caldav/')
 })
+
+it('reads approvals again after creating a share the list already showed', async () => {
+  useMixedCollections()
+  useExperimentalStore.setState({ notesAccounts: ['fingerprint-a'] })
+  // The publisher listed the new share before its approval was saved.
+  mixedFetch([mixedGrant])
+  approval.state.mockReturnValue('needs_confirmation')
+  approval.write.mockImplementation(async () => { approval.state.mockReturnValue('approved') })
+  await openForm()
+  await screen.findByRole('button', { name: 'Confirm share for Claude agent' })
+  const loads = approval.load.mock.calls.length
+  await screen.findByRole('checkbox', { name: 'note-a' })
+  fireEvent.change(screen.getByLabelText('Access', { exact: true }), { target: { value: 'read_only' } })
+  for (const name of ['cal-a', 'task-a', 'book-a', 'note-a']) fireEvent.click(screen.getByRole('checkbox', { name }))
+  fireEvent.change(screen.getByLabelText('Recipient label'), { target: { value: 'Claude agent' } })
+  fireEvent.change(screen.getByLabelText('Timezone for events without a timezone'), { target: { value: 'UTC' } })
+  fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm these collections, recipient and access.' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Create share' }))
+  await screen.findByDisplayValue('synthetic-share-secret')
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument())
+  expect(approval.load.mock.calls.length).toBeGreaterThan(loads)
+})
