@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { NextIntlClientProvider } from 'next-intl'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -39,6 +39,7 @@ const storeMock = vi.hoisted(() => ({
     moveNote: vi.fn(),
     saveNoteCopy: vi.fn(),
     editingPaused: false,
+    closingNoteIds: [] as string[],
     canWriteNote: (note: Note) => {
       const notebook = storeMock.notebookState.lists.find((list) => list.id === note.notebookId)
       return notebook?.accessLevel === 1 || notebook?.accessLevel === 2
@@ -253,6 +254,7 @@ describe('NotesPage', () => {
     storeMock.noteState.isLoading = true
     coldRestore()
     storeMock.noteState.notes = []
+    storeMock.noteState.closingNoteIds = []
     storeMock.notebookState.lists = []
     storeMock.noteState.createNote.mockReset().mockResolvedValue(note('new-note', { title: 'Untitled' }))
     storeMock.noteState.updateNote.mockReset().mockResolvedValue(true)
@@ -328,6 +330,89 @@ describe('NotesPage', () => {
     expect(screen.getByRole('button', { name: 'Salva come copia' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Mostra la versione più recente' })).toBeInTheDocument()
     expect(screen.queryByText('Save as a copy')).not.toBeInTheDocument()
+  })
+
+  describe('text size in fields on phones and touch screens', () => {
+    // iOS Safari zooms the page in when a focused field's text is under 16px. jsdom applies no
+    // stylesheet, so this reads the classes: a field is fine when it has a size of text-base or
+    // larger at every width, or both touch classes that make it text-base below md and on a
+    // coarse pointer. The editor's own size is tested in MarkdownEditor.test.tsx; the textarea here
+    // is its stand-in, and a stand-in has no size of its own.
+    const AT_LEAST_BASE = ['text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl']
+    const TOUCH_CLASSES = ['max-md:text-base', '[@media(pointer:coarse)]:text-base']
+
+    function smallFields(): string[] {
+      const fields = [...document.querySelectorAll('select, textarea, input')].filter((field) => {
+        if (field.matches('textarea[aria-label="Note body"]')) return false
+        const type = field.getAttribute('type')
+        return !(field instanceof HTMLInputElement && ['checkbox', 'radio', 'color', 'hidden'].includes(type ?? ''))
+      })
+      return fields
+        .filter((field) => {
+          const classes = field.className.split(/\s+/)
+          return !AT_LEAST_BASE.some((name) => classes.includes(name)) && !TOUCH_CLASSES.every((name) => classes.includes(name))
+        })
+        .map((field) => field.getAttribute('aria-label') ?? (field as HTMLSelectElement).labels?.[0]?.textContent?.trim() ?? field.tagName)
+    }
+
+    it('gives every field of an open note 16px on a phone, the notebook pickers and search included', async () => {
+      loaded([note('note-1', { title: 'Packing list', content: 'tent' })], [NOTEBOOK, WORK])
+      renderWithIntl(<NotesPage />)
+      fireEvent.click(screen.getByRole('button', { name: /Packing list/ }))
+      await noteBody()
+
+      expect(screen.getByRole('combobox', { name: 'Notebook' })).toBeInTheDocument()
+      expect(screen.getByRole('searchbox', { name: 'Search notes' })).toBeInTheDocument()
+      expect(smallFields()).toEqual([])
+    })
+
+    it('also covers the notebook picker for the copy while a save is refused', async () => {
+      vi.useFakeTimers()
+      storeMock.noteState.updateNote.mockImplementation(async (_id: string, _patch: unknown, capture?: { onRefused?: (reason?: 'notebook-deleted') => void }) => {
+        capture?.onRefused?.('notebook-deleted')
+        return false
+      })
+      loaded([note('note-1', { title: 'Packing list', content: 'tent' })], [NOTEBOOK, WORK])
+      renderWithIntl(<NotesPage />)
+      fireEvent.click(screen.getByRole('button', { name: /Packing list/ }))
+      fireEvent.change(await noteBody(), { target: { value: 'tent and stove' } })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500)
+      })
+
+      expect(screen.getByRole('combobox', { name: 'Notebook for the copy' })).toBeInTheDocument()
+      expect(smallFields()).toEqual([])
+    })
+
+    it('notices a small field: one without the touch classes is listed', async () => {
+      loaded([note('note-1', { title: 'Packing list', content: 'tent' })], [NOTEBOOK, WORK])
+      renderWithIntl(<NotesPage />)
+      fireEvent.click(screen.getByRole('button', { name: /Packing list/ }))
+      await noteBody()
+      const picker = screen.getByRole('combobox', { name: 'Notebook' })
+      picker.classList.remove('max-md:text-base')
+      expect(smallFields()).toEqual([expect.stringMatching(/^Notebook/)])
+    })
+
+    it('shows the same body size in the preview and in the closing view on a phone', async () => {
+      loaded([note('note-1', { title: 'Packing list', content: 'tent' })], [NOTEBOOK, WORK])
+      renderWithIntl(<NotesPage />)
+      fireEvent.click(screen.getByRole('button', { name: /Packing list/ }))
+      await noteBody()
+      fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+
+      const bodyClasses = (element: HTMLElement) => element.className.split(/\s+/)
+      const preview = await screen.findByTestId('note-preview')
+      expect(bodyClasses(preview)).toEqual(expect.arrayContaining(['text-[0.9375rem]', 'max-md:text-[1rem]', '[@media(pointer:coarse)]:text-[1rem]']))
+
+      // The closing view takes the editor's place while a closing save runs.
+      storeMock.noteState.closingNoteIds = ['note-1']
+      cleanup()
+      renderWithIntl(<NotesPage />)
+      fireEvent.click(screen.getByRole('button', { name: /Packing list/ }))
+      const closingBody = screen.getByText('tent', { selector: 'div.whitespace-pre-wrap' })
+      expect(bodyClasses(closingBody)).toEqual(expect.arrayContaining(['text-[0.9375rem]', 'max-md:text-[1rem]', '[@media(pointer:coarse)]:text-[1rem]']))
+    })
   })
 
   it('shows the translated Cancel button in the note deletion dialog', () => {

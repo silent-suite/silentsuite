@@ -24,6 +24,8 @@ interface CollectionListItemProps {
   count?: number
   /** Screen-reader text for the count, e.g. "12 contacts". */
   countLabel?: string
+  /** Extra classes for the rename field. Absent for Calendar, Contacts and Tasks, which keep the base size. */
+  renameInputClassName?: string
   onToggleVisibility: () => void
   onRename: (name: string) => void
   onSetDefault: () => void
@@ -44,6 +46,7 @@ export function CollectionListItem({
   deleteLabel,
   count,
   countLabel,
+  renameInputClassName,
   onToggleVisibility,
   onRename,
   onSetDefault,
@@ -178,7 +181,9 @@ export function CollectionListItem({
               if (event.key === 'Escape') cancelRename()
             }}
             aria-label={t('renameNamed', { name })}
-            className="w-full rounded bg-transparent text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))]"
+            className={`w-full rounded bg-transparent text-xs text-[rgb(var(--foreground))] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))]${
+              renameInputClassName ? ` ${renameInputClassName}` : ''
+            }`}
           />
         ) : (
           // Out of the Tab order: the swatch before it does the same and names the action, so

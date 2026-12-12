@@ -490,7 +490,8 @@
       "next7": "Next 7 days",
       "later": "Later",
       "none": "No date",
-      "closed": "Completed or cancelled"
+      "completed": "Completed",
+      "cancelled": "Cancelled"
     },
     "emptyTitle": "No tasks yet",
     "emptyDescription": "Stay on top of things. Add a task using the input above to get started."

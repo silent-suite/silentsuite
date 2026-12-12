@@ -155,6 +155,8 @@ export function NotebookListPanel() {
             itemLabel={t('notebook')}
             defaultLabel={t('defaultNotebook')}
             deleteLabel={t('deleteNotebook')}
+            // 16px below md and on touch screens: iOS Safari zooms in on a focused field under 16px.
+            renameInputClassName="max-md:text-base [@media(pointer:coarse)]:text-base"
             onToggleVisibility={() => toggleVisibility(list.id)}
             onRename={(name) => handleRename(list.id, name)}
             onSetDefault={() => handleSetDefault(list.id)}
@@ -188,7 +190,8 @@ export function NotebookListPanel() {
               }}
               placeholder={t('notebookName')}
               aria-label={t('notebookName')}
-              className="flex-1 min-w-0 bg-transparent text-xs text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] rounded focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))]"
+              // 16px below md and on touch screens: iOS Safari zooms in on a focused field under 16px.
+              className="flex-1 min-w-0 bg-transparent text-xs max-md:text-base [@media(pointer:coarse)]:text-base text-[rgb(var(--foreground))] placeholder:text-[rgb(var(--muted))] rounded focus:outline-none focus:ring-2 focus:ring-[rgb(var(--focus-ring))]"
             />
           </div>
         )}
