@@ -556,7 +556,7 @@ function ManageShares({ session, enabled, automatic, refused, live, created }: {
           ? 'Some bookings may not have been added to your calendar. Revoke anyway?'
           : uncopied
             ? `${uncopied} ${uncopied === 1 ? 'booking' : 'bookings'} could not be added to your calendar. Revoke anyway?`
-            : `Revoke access for ${confirm.label}? Events already added to your calendar stay there.`}</p>
+            : `Revoke access for ${confirm.label}?${confirm.sources.some(({ kind }) => kind === 'events') ? ' Events already added to your calendar stay there.' : ''}`}</p>
         <div className="flex gap-2">
           <button type="button" className={OUTLINE} disabled={working} onClick={() => { void run(async (scope) => {
             // Copy bookings into the calendar first; the server deletes uncopied bookings with the share.

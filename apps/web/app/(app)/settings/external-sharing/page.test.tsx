@@ -880,7 +880,11 @@ it('lists and revokes but never confirms a share in a session that cannot write'
   await waitFor(() => expect(rowText('Claude agent')).toContain('Needs your confirmation'))
   expect(screen.queryByRole('button', { name: /^Confirm share for/ })).not.toBeInTheDocument()
   expect(approval.write).not.toHaveBeenCalled()
+  // Only a share with calendars mentions the calendar when revoking.
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access for Claude agent' }))
+  expect(screen.getByText('Revoke access for Claude agent? Events already added to your calendar stay there.')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Revoke access for Contacts app' }))
+  expect(screen.getByText('Revoke access for Contacts app?')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Revoke access', exact: true })).toBeEnabled()
 })
 
