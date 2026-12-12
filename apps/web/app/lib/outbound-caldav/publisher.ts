@@ -71,7 +71,7 @@ export async function enforceApproval(context: CopyContext, grant: Grant): Promi
 }
 
 /** Read each source from scratch at the native token reported for that collection. */
-async function scan(context: CopyContext, sources: readonly GrantSource[], shareWideLimit = false) {
+async function scan(context: CopyContext, sources: readonly GrantSource[], shareWideLimit = false, growing?: string) {
   const { assertCurrent, account } = context
   assertCurrent()
   await context.assertSourcesIdle(sources)
@@ -85,7 +85,7 @@ async function scan(context: CopyContext, sources: readonly GrantSource[], share
     assertCurrent()
     if (!collection || collection.stoken !== token) throw new IntentError('conflict')
     const items = manager.getItemManager(collection)
-    scanned.push({ items, rows: await readSource(items, collection, kind, assertCurrent, budget) })
+    scanned.push({ items, rows: await readSource(items, collection, kind, assertCurrent, budget, uid === growing ? 1 : 0) })
     assertCurrent()
   }
   return scanned
@@ -108,7 +108,8 @@ export async function processWork(context: CopyContext, state: GrantState): Prom
     // A full share's write is sized against the whole publication, so it reads every source.
     const sources = copy ? [source] : grant.sources
     let scanned
-    try { scanned = await scan(context, sources, !copy) }
+    // A create adds a native row, which must still fit the source's listing afterwards.
+    try { scanned = await scan(context, sources, !copy, work.kind === 'create' ? source.uid : undefined) }
     catch (error) {
       // A copy rejection detaches the booking for good, so a transient read failure only retries later.
       if (copy) { assertCurrent(); return true }
@@ -129,7 +130,9 @@ export async function processWork(context: CopyContext, state: GrantState): Prom
     assertCurrent()
     if (copy && !(error instanceof IntentError && error.reason !== 'unavailable')) return true
     if (expires > clock(context)) {
-      await control.reject(grant, work, error instanceof IntentError ? error.reason : 'unavailable')
+      // A write the share has no room for cannot succeed on a retry either.
+      const tooLarge = error instanceof PublicationError && error.reason === 'share_too_large'
+      await control.reject(grant, work, error instanceof IntentError ? error.reason : tooLarge ? 'unsupported' : 'unavailable')
     }
     return true
   }

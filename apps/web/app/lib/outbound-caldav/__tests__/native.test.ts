@@ -851,6 +851,40 @@ it('rejects a recipient write that would take the whole publication over the sha
   expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'commit'])
 })
 
+it('rejects a recipient create once the destination listing has no row left for it', async () => {
+  const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+  const { collection, items } = notes
+  // Deleted items still take a listed row each: 34 pages of 64 rows, the root included, is the most a source can list.
+  const capacity = 34 * 64
+  const tombstones = (count: number) => Array.from({ length: count }, (_, index) =>
+    ({ uid: `deleted-${index}`, collectionUid: collection.uid, isDeleted: true, verify: () => true }) as unknown as NativeItem)
+  let rows: NativeItem[] = []
+  vi.spyOn(items, 'list').mockImplementation(async (options) => {
+    const page = Number(options?.stoken?.split('-')[1] ?? 0)
+    return { data: rows.slice(page * 64, page * 64 + 64), done: (page + 1) * 64 >= rows.length, stoken: `page-${page + 1}` }
+  })
+  rows = [collection.item, ...tombstones(capacity - 1)]
+  expect(await readSource(items, collection, 'notes', release)).toEqual([])
+  await expect(readSource(items, collection, 'notes', release, undefined, 1)).rejects.toMatchObject({ reason: 'share_too_large' })
+
+  const create = { ...offered('create', '---\ntitle: New\n---\nBody'), href: 'new-4f2ac9.md', sourceUid: collection.uid, sourceKind: 'notes' as const }
+  const state = kindsState([['notes', notes]], [create])
+  await native.approve(state.grant)
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+    if (path(url).endsWith('/state')) return Response.json(state)
+    return Response.json(path(url).endsWith('/commit') ? { committed: true } : { rejected: true })
+  })
+  const context = publisherContext(send)
+  await expect(processWork(context, await context.control.state(state.grant.id))).resolves.toBe(true)
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'reject'])
+  expect(JSON.parse(send.mock.calls[1]![1]!.body as string)).toEqual({ generation: 1, sourceUid: collection.uid, reason: 'unsupported' })
+
+  send.mockClear()
+  rows = [collection.item, ...tombstones(capacity - 2)]
+  await expect(processWork(context, await context.control.state(state.grant.id))).resolves.toBe(true)
+  expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'commit'])
+})
+
 describe('owner approvals', () => {
   const endpoints = (send: ReturnType<typeof vi.fn<typeof fetch>>) => send.mock.calls.map(([url]) => path(url).split('/').at(-1))
 

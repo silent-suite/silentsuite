@@ -72,7 +72,7 @@ async function readRawItem(manager: NativeItemManager, item: NativeItem, kind: S
 /** Page from scratch. Use the collection token for CAS, separate from the item paging cursor. */
 export async function readSource(
   manager: NativeItemManager, collection: NativeCollection, kind: SourceKind, assertCurrent: AssertCurrent,
-  budget = { items: MAX_ITEMS, bytes: MAX_SNAPSHOT_BYTES },
+  budget = { items: MAX_ITEMS, bytes: MAX_SNAPSHOT_BYTES }, added = 0,
 ): Promise<SourceItem[]> {
   const result: SourceItem[] = []
   const seenItems = new Set<string>()
@@ -107,7 +107,12 @@ export async function readSource(
       if (budget.bytes < 0) throw new PublicationError('share_too_large')
       result.push({ item, uid: item.uid, etag, content })
     }
-    if (page.done === true && sawRoot) return result
+    if (page.done === true && sawRoot) {
+      // Every listed row, the root and deleted items included, takes room in the page budget, and so does
+      // each row a recipient write is about to add. One that would not fit could never be listed again.
+      if (seenItems.size + added > PAGE_SIZE * MAX_PAGES) throw new PublicationError('share_too_large')
+      return result
+    }
     if (page.done !== false || !page.stoken || seenTokens.has(page.stoken) || page.data.length === 0) break
     seenTokens.add(page.stoken)
     cursor = page.stoken
