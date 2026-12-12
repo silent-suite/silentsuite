@@ -1,6 +1,7 @@
 import { byteLength, MAX_ITEMS, MAX_SNAPSHOT_BYTES, PublicationError, type PublishFailure } from './kinds'
 import { nativeSource, readSource, type AssertCurrent, type SourceItem } from './native'
-import { ControlError, type GrantSource, type GrantState, type Intent, type OwnerControl } from './control'
+import { isGrantApproved } from './approval'
+import { ControlError, type Grant, type GrantSource, type GrantState, type Intent, type OwnerControl } from './control'
 import { IntentError, makeSnapshot, prepareIntent, type Projection } from './transactions'
 import { serializeNativeItem, type NativeAccount, type NativeItemManager } from './wire'
 
@@ -21,6 +22,19 @@ const clock = ({ now }: CopyContext) => (now ?? Date.now)()
 const expiry = (work: Intent) => work.expiresAt === undefined ? Infinity : Date.parse(work.expiresAt)
 export const nextWork = (state: GrantState, now: number) => state.work.find((work) => expiry(work) > now)
 export const hasLiveWork = (state: GrantState, now: number) => state.grant.mode === 'full' && !!nextWork(state, now)
+
+// Grants already reported unavailable for a missing approval, per owner control, by grant ID and generation.
+const refusals = new WeakMap<OwnerControl, Map<string, number>>()
+
+/** Tell the server once per generation, so an unapproved share does not loop. */
+async function refuse({ control, assertCurrent }: CopyContext, grant: Grant) {
+  const reported = refusals.get(control) ?? new Map<string, number>()
+  refusals.set(control, reported)
+  if (reported.get(grant.id) === grant.generation) return
+  await control.unavailable(grant, 'source_unavailable')
+  assertCurrent()
+  reported.set(grant.id, grant.generation)
+}
 
 /** Read each source from scratch at the native token reported for that collection. */
 async function scan(context: CopyContext, sources: readonly GrantSource[], shareWideLimit = false) {
@@ -55,6 +69,9 @@ export async function processWork(context: CopyContext, state: GrantState): Prom
   try {
     const source = grant.sources.find(({ uid, kind }) => uid === work.sourceUid && kind === work.sourceKind)
     if (!source || (copy && source.uid !== grant.sourceUid)) throw new IntentError('conflict')
+    // Only the owner's encrypted approval, never the server's grant alone, admits a source; check before any read.
+    if (!await isGrantApproved(context, grant)) throw new IntentError('unavailable')
+    assertCurrent()
     let destination
     try { [destination] = await scan(context, [source]) }
     catch (error) {
@@ -91,6 +108,10 @@ export async function refreshSnapshot(context: PublisherContext, state: GrantSta
   const { assertCurrent, control, projection } = context
   const { grant } = state
   if (!grant.sourceToken || hasLiveWork(state, clock(context))) return
+  // Only the owner's encrypted approval, never the server's grant alone, admits a source; check before any read.
+  const allowed = await isGrantApproved(context, grant)
+  assertCurrent()
+  if (!allowed) return refuse(context, grant)
   let snapshot
   let reason: PublishFailure = 'source_unavailable'
   try {

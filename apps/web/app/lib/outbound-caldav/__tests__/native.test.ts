@@ -3,8 +3,12 @@ import { createRequire } from 'node:module'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   COLLECTION_TYPE_CALENDAR, COLLECTION_TYPE_CONTACTS, COLLECTION_TYPE_NOTES, COLLECTION_TYPE_TASKS,
-  deserializeContact, deserializeTask,
+  deserializeContact, deserializeTask, setCollectionKeyPinStore,
 } from '@silentsuite/core'
+import {
+  APPROVALS_COLLECTION_TYPE, approvalContent, deleteGrantApproval, grantApprovalState, loadApprovals, writeGrantApproval,
+  type ApprovalGrant,
+} from '../approval'
 import { readSource, type SourceItem } from '../native'
 import { calendarUID } from '../resource'
 import { SOURCE_FORMAT, type SourceKind } from '../kinds'
@@ -68,7 +72,30 @@ async function syntheticSDK() {
   vi.spyOn(account, 'getCollectionManager').mockReturnValue(collections)
   vi.spyOn(collections, 'fetch').mockImplementation(async (uid) => sources.get(uid)!.collection)
   vi.spyOn(collections, 'getItemManager').mockImplementation((c) => sources.get(c.uid)!.items)
-  return { account, collection, items, other, otherItems, addSource }
+
+  // Approvals collections the server lists, with an item store that follows uploaded revisions.
+  const approvals = { collections: [] as NativeCollection[], batches: 0 }
+  const keepItems = (managed: NativeItemManager) => {
+    const kept = new Map<string, NativeItem>()
+    vi.spyOn(managed, 'list').mockImplementation(async () => ({ data: [...kept.values()], done: true, stoken: 'approval-items-cursor' }))
+    vi.spyOn(managed, 'batch').mockImplementation(async (written) => {
+      approvals.batches++
+      for (const item of written) kept.set(item.uid, saved(item))
+    })
+  }
+  vi.spyOn(collections, 'list').mockImplementation(async (type) => ({
+    data: type === APPROVALS_COLLECTION_TYPE ? approvals.collections : [], done: true, stoken: 'collection-cursor', removedMemberships: [],
+  }) as never)
+  vi.spyOn(collections, 'upload').mockImplementation(async (created) => {
+    Object.assign(created.encryptedCollection, { stoken: 'approvals-token', accessLevel: 1 })
+    created.item.encryptedItem.__markSaved()
+    sources.set(created.uid, { collection: created, items: getItemManager(created) })
+    keepItems(sources.get(created.uid)!.items)
+    approvals.collections.push(created)
+  })
+  const context = { account, assertCurrent: release }
+  const approve = (grant: ApprovalGrant) => writeGrantApproval(grant, context)
+  return { account, collection, items, other, otherItems, addSource, approvals, approve, context }
 }
 
 function saved(item: NativeItem) {
@@ -104,7 +131,17 @@ function legacyState(state: GrantState) {
 const projection: Projection = { projectBusy: () => ({ available: true, busy: [] }) }
 
 let native: Awaited<ReturnType<typeof syntheticSDK>>
-beforeEach(async () => { native = await syntheticSDK() })
+beforeEach(async () => {
+  const pins = new Map<string, Map<string, string>>()
+  setCollectionKeyPinStore({
+    async update(account, admit) {
+      const known = pins.get(account) ?? new Map<string, string>()
+      for (const [uid, pin] of admit(known)) known.set(uid, pin)
+      pins.set(account, known)
+    },
+  })
+  native = await syntheticSDK()
+})
 
 describe('real Etebase SDK wire and conditional revisions', () => {
   it('uses the same binary fields and base etag as the SDK transaction, including Unicode chunk bytes', async () => {
@@ -197,6 +234,7 @@ it('requires a complete raw native listing before publication and rejects unsupp
 it('sends one same-origin encrypted commit and cancels dispatch when the owner boundary closes during preparation', async () => {
   const { account, collection, items } = native
   const state = view(collection.uid, 'full', [offered('create', oldICS)])
+  await native.approve(state.grant)
   const list = vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item], done: true, stoken: 'independent-cursor' })
   const controller = new AbortController()
   const assertCurrent = () => controller.signal.throwIfAborted()
@@ -222,6 +260,7 @@ it('sends interval-only publication and invalidates incomplete reads without ext
   const { collection, items, account } = native
   const item = saved(await items.create({ mtime: 1 }, event('private-uid', 'private metadata canary')))
   const state = view(collection.uid, 'scheduler')
+  await native.approve(state.grant)
   const list = vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item, item], done: true, stoken: 'independent-cursor' })
   const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? legacyState(state) : { grant: legacyGrant(state.grant) }))
   const context: PublisherContext = { account, assertCurrent: release, projection, now, assertSourcesIdle: async () => undefined,
@@ -241,6 +280,7 @@ it('leaves a late-arriving write for the interactive worker and does not commit 
   const { collection, items, account } = native
   const pending = offered('create', oldICS)
   const state = view(collection.uid, 'full')
+  await native.approve(state.grant)
   vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item], done: true, stoken: 'item-cursor' })
   const send = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(legacyState({ ...state, work: [pending] })))
   let time = now()
@@ -268,6 +308,7 @@ it('projects every ticked calendar separately and invalidates the share when one
   vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item, mine], done: true, stoken: 'cursor-a' })
   vi.spyOn(otherItems, 'list').mockResolvedValue({ data: [other.item, theirs], done: true, stoken: 'cursor-b' })
   const state = twoCalendars(view(collection.uid, 'scheduler'), other.uid)
+  await native.approve(state.grant)
   const projectBusy = vi.fn<Projection['projectBusy']>().mockReturnValue({ available: true, busy: [] })
   const idle = vi.fn(async () => undefined)
   const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? legacyState(state) : { grant: legacyGrant(state.grant) }))
@@ -290,6 +331,7 @@ it('copies durable scheduler work, retries transient reads without rejecting, an
   const work = copy('create', oldICS)
   const state = { ...twoCalendars(view(collection.uid, 'scheduler'), other.uid), work: [work] }
   state.grant.pendingCopies = 1
+  await native.approve(state.grant)
   const send = vi.fn<typeof fetch>().mockImplementation(async (url) => path(url).endsWith('/state')
     ? Response.json(legacyState(state)) : Response.json({ committed: true }))
   const context = { account, assertCurrent: release, now: () => Date.parse('2027-06-01T00:00:00Z'), assertSourcesIdle: async () => undefined,
@@ -324,6 +366,7 @@ it('republishes scheduling shares in a session without the opt-in only at start 
     vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item], done: true, stoken: 'cursor' })
     const state = view(collection.uid, 'scheduler')
     state.grant.phase = 'stale'
+    await native.approve(state.grant)
     const full = view('other-source', 'full').grant
     const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
       const endpoint = path(url)
@@ -389,6 +432,7 @@ it('publishes the selected event, task, contact and note sources as one snapshot
   const empty = { collection: native.other, items: native.otherItems }
   const state = kindsState([['events', native], ['tasks', tasks], ['contacts', contacts], ['notes', notes], ['events', empty]])
   state.grant.accessLevel = 'read_only'
+  await native.approve(state.grant)
   const ics = event('same-uid', 'Event')
   const body = '\n\ufeff# Heading\r\nbody  '
   const date = '2026-12-01T10:00:00.000Z'
@@ -492,6 +536,7 @@ it('polls and commits work for the bound secondary source, and rejects unsupport
   const sourceUid = notes.collection.uid
   const create = { ...offered('create', '---\ntitle: "Recipient title"\n---\nRecipient body'), href: 'new-note.md', sourceUid, sourceKind: 'notes' as const }
   const state = kindsState([['events', native], ['notes', notes]], [create])
+  await native.approve(state.grant)
   listSource(notes)
   const eventsListed = vi.spyOn(native.items, 'list').mockRejectedValue(new Error('destination is notes'))
   const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
@@ -547,6 +592,7 @@ it.each([
   const item = saved(await source.items.create({ mtime: 1 }, new Uint8Array(SOURCE_FORMAT[kind].maxBytes + 1)))
   listSource(source, item)
   const state = kindsState([[kind, source]])
+  await native.approve(state.grant)
   const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? state : { grant: state.grant }))
   await refreshSnapshot(publisherContext(send), state)
   expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
@@ -573,6 +619,7 @@ it('reports share_too_large when JSON escaping takes a mixed snapshot over the r
     listSource(source, ...notes.map(saved))
   }
   const state = kindsState([['notes', first], ['notes', second]])
+  await native.approve(state.grant)
   const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? state : { grant: state.grant }))
   await refreshSnapshot(publisherContext(send), state)
   expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
@@ -586,6 +633,7 @@ it('reports invalid_item for a malformed contact without disclosing its contents
   const malformed = saved(await contacts.items.create({ mtime: 1 }, card.replace('UID:same-uid', 'UID:same-uid\r\nUID:other-id')))
   listSource(contacts, malformed)
   const state = kindsState([['contacts', contacts]])
+  await native.approve(state.grant)
   const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? state : { grant: state.grant }))
   await refreshSnapshot(publisherContext(send), state)
   expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state', 'unavailable'])
@@ -597,6 +645,7 @@ it('reports invalid_item for a malformed contact without disclosing its contents
 it('abandons the entire snapshot if one source token changes during the scan', async () => {
   const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
   const state = kindsState([['events', native], ['notes', notes]])
+  await native.approve(state.grant)
   listSource(native, saved(await native.items.create({ mtime: 1 }, oldICS)))
   listSource(notes)
   const latest = {
@@ -608,4 +657,125 @@ it('abandons the entire snapshot if one source token changes during the scan', a
   const send = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(latest))
   await refreshSnapshot(publisherContext(send), state)
   expect(send.mock.calls.map(([url]) => path(url).split('/').at(-1))).toEqual(['state'])
+})
+
+describe('owner approvals', () => {
+  const endpoints = (send: ReturnType<typeof vi.fn<typeof fetch>>) => send.mock.calls.map(([url]) => path(url).split('/').at(-1))
+
+  it('creates the approvals collection on first use and round trips a canonical record', async () => {
+    const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Notes', 'notes-token')
+    const { grant } = kindsState([['events', native], ['notes', notes]])
+    grant.accessLevel = 'read_only'
+    expect(native.approvals.collections).toHaveLength(0)
+    await native.approve(grant)
+    const [created] = native.approvals.collections
+    expect(created!.getCollectionType()).toBe('silentsuite.sharing-approvals')
+    expect(created!.getMeta()).toMatchObject({ name: 'Sharing approvals' })
+    const [item] = (await native.account.getCollectionManager().getItemManager(created!).list()).data
+    expect(item!.getMeta()).toMatchObject({ name: grant.id, mtime: expect.any(Number) })
+    expect(await item!.getContent(1)).toBe(`{"v":1,"grantId":"${grant.id}","mode":"full","accessLevel":"read_only","sources":[`
+      + `{"uid":"${native.collection.uid}","kind":"events"},{"uid":"${notes.collection.uid}","kind":"notes"}]}`)
+    expect(approvalContent(grant)).toBe(await item!.getContent(1))
+    const approvals = await loadApprovals(native.context)
+    expect(approvals.get(grant.id)).toEqual([JSON.parse(approvalContent(grant))])
+    expect(grantApprovalState(grant, approvals)).toBe('approved')
+    // Writing the same approval again changes nothing; a second share reuses the collection.
+    const batches = native.approvals.batches
+    await native.approve(grant)
+    expect(native.approvals.batches).toBe(batches)
+    await native.approve({ ...grant, id: 'second-grant' })
+    expect(native.approvals.collections).toHaveLength(1)
+    expect([...(await loadApprovals(native.context)).keys()].sort()).toEqual([grant.id, 'second-grant'].sort())
+  })
+
+  it('ignores approvals in collections the account does not own or with a record for another grant', async () => {
+    const { grant } = view(native.collection.uid, 'full')
+    await native.approve(grant)
+    const [owned] = native.approvals.collections
+    Object.assign(owned!.encryptedCollection, { accessLevel: 2 })
+    expect(grantApprovalState(grant, await loadApprovals(native.context))).toBe('needs_confirmation')
+    Object.assign(owned!.encryptedCollection, { accessLevel: 1 })
+    const items = native.account.getCollectionManager().getItemManager(owned!)
+    const [item] = (await items.list()).data
+    await item!.setContent(approvalContent({ ...grant, id: 'other-grant' }))
+    await items.batch([item!])
+    expect(grantApprovalState(grant, await loadApprovals(native.context))).toBe('needs_confirmation')
+  })
+
+  it('refuses a source the server added to an approved share without reading any source', async () => {
+    const notes = await native.addSource(COLLECTION_TYPE_NOTES, 'Private notes', 'notes-token')
+    const approved = kindsState([['events', native]])
+    await native.approve(approved.grant)
+    const forged = kindsState([['events', native], ['notes', notes]])
+    const eventsRead = listSource(native, saved(await native.items.create({ mtime: 1 }, oldICS)))
+    const notesRead = listSource(notes, saved(await notes.items.create({ name: 'Secret' }, 'secret body')))
+    const send = vi.fn<typeof fetch>().mockImplementation(async (url) => Response.json(path(url).endsWith('/state') ? forged : { grant: forged.grant }))
+    const context = publisherContext(send)
+    expect(grantApprovalState(forged.grant, await loadApprovals(native.context))).toBe('mismatch')
+    await refreshSnapshot(context, forged)
+    expect(endpoints(send)).toEqual(['unavailable'])
+    expect(JSON.parse(send.mock.calls[0]![1]!.body as string)).toEqual({
+      generation: 1, sourceToken: 'synthetic-composite-token', reason: 'source_unavailable',
+    })
+    // Reported once per generation; the next generation is reported again.
+    await refreshSnapshot(context, forged)
+    expect(send).toHaveBeenCalledTimes(1)
+    await refreshSnapshot(context, { ...forged, grant: { ...forged.grant, generation: 2 } })
+    expect(endpoints(send)).toEqual(['unavailable', 'unavailable'])
+    // Recipient work for the forged share is rejected without a read or a commit.
+    const work = { ...offered('create', '---\ntitle: "Planted"\n---\nPlanted'), href: 'planted.md', sourceUid: notes.collection.uid, sourceKind: 'notes' as const }
+    send.mockClear()
+    send.mockImplementation(async () => Response.json({ rejected: true }))
+    await expect(processWork(context, { ...forged, work: [work] })).resolves.toBe(true)
+    expect(endpoints(send)).toEqual(['reject'])
+    expect(JSON.parse(send.mock.calls[0]![1]!.body as string)).toEqual({ generation: 1, sourceUid: notes.collection.uid, reason: 'unavailable' })
+    expect(eventsRead).not.toHaveBeenCalled()
+    expect(notesRead).not.toHaveBeenCalled()
+  })
+
+  it('refuses a changed kind or mode and wider access than approved', async () => {
+    const tasks = await native.addSource(COLLECTION_TYPE_TASKS, 'Tasks', 'tasks-token')
+    const { grant } = kindsState([['events', native], ['tasks', tasks]])
+    grant.accessLevel = 'read_only'
+    await native.approve(grant)
+    const approvals = await loadApprovals(native.context)
+    const retyped = { ...grant, sources: grant.sources.map((source, index) => index === 1 ? { ...source, kind: 'notes' as const } : source) }
+    expect(grantApprovalState(retyped, approvals)).toBe('mismatch')
+    expect(grantApprovalState({ ...grant, mode: 'scheduler' }, approvals)).toBe('mismatch')
+    expect(grantApprovalState({ ...grant, accessLevel: 'read_write' }, approvals)).toBe('mismatch')
+    expect(grantApprovalState({ ...grant, sources: grant.sources.slice(0, 1) }, approvals)).toBe('approved')
+    await native.approve({ ...grant, accessLevel: 'read_write' })
+    const widened = await loadApprovals(native.context)
+    expect(grantApprovalState({ ...grant, accessLevel: 'read_write' }, widened)).toBe('approved')
+    expect(grantApprovalState(grant, widened)).toBe('approved')
+  })
+
+  it('does not publish or copy for a share created before approvals until the owner confirms it', async () => {
+    const { collection, items } = native
+    const state = { ...view(collection.uid, 'scheduler'), work: [copy('create', oldICS)] }
+    const read = vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item], done: true, stoken: 'cursor' })
+    const send = vi.fn<typeof fetch>().mockImplementation(async (url) => path(url).endsWith('/state')
+      ? Response.json(legacyState(state)) : Response.json({ grant: legacyGrant(state.grant) }))
+    const context = publisherContext(send)
+    expect(grantApprovalState(state.grant, await loadApprovals(native.context))).toBe('needs_confirmation')
+    await expect(processWork(context, state)).resolves.toBe(true)
+    expect(send).not.toHaveBeenCalled()
+    await refreshSnapshot(context, state)
+    expect(endpoints(send)).toEqual(['unavailable'])
+    expect(read).not.toHaveBeenCalled()
+    await native.approve(state.grant)
+    send.mockClear()
+    await refreshSnapshot(context, state)
+    expect(endpoints(send)).toEqual(['state', 'publish'])
+  })
+
+  it('deletes the approval of a revoked share', async () => {
+    const { grant } = view(native.collection.uid, 'full')
+    await native.approve(grant)
+    await native.approve({ ...grant, id: 'kept-grant' })
+    await deleteGrantApproval(grant.id, native.context)
+    const approvals = await loadApprovals(native.context)
+    expect(grantApprovalState(grant, approvals)).toBe('needs_confirmation')
+    expect(grantApprovalState({ ...grant, id: 'kept-grant' }, approvals)).toBe('approved')
+  })
 })
