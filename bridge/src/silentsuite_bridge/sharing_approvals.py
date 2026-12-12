@@ -17,10 +17,21 @@ COLLECTION_TYPE = "silentsuite.sharing-approvals"
 KINDS = frozenset({"events", "tasks", "contacts", "notes"})
 MODES = frozenset({"full", "scheduler"})
 ACCESS_LEVELS = frozenset({"read_only", "read_write"})
-MAX_RECORD_BYTES = 16 * 1024
+MAX_RECORD_BYTES = 4096
 PAGE_SIZE = 64
 MAX_PAGES = 64
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_RECORD_KEYS = {"v", "grantId", "mode", "accessLevel", "sources"}
+_SOURCE_KEYS = {"uid", "kind"}
+
+
+def _one_of(value, allowed):
+    # Records and listings are untrusted JSON: a list or object must not reach a set lookup.
+    return isinstance(value, str) and value in allowed
+
+
+def _opaque(value):
+    return isinstance(value, str) and _ID.fullmatch(value) is not None
 
 
 class ApprovalsUnavailableError(Exception):
@@ -59,18 +70,21 @@ def parse(raw):
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeError, ValueError):
         return None
-    if not isinstance(data, dict) or type(data.get("v")) is not int or data["v"] != 1:
+    # The same strict shape the web app accepts.
+    if not isinstance(data, dict) or data.keys() != _RECORD_KEYS or type(data["v"]) is not int or data["v"] != 1:
         return None
-    grant_id, mode, level, rows = data.get("grantId"), data.get("mode"), data.get("accessLevel"), data.get("sources")
+    grant_id, mode, level, rows = data["grantId"], data["mode"], data["accessLevel"], data["sources"]
     if (
-        not isinstance(grant_id, str) or not _ID.fullmatch(grant_id)
-        or mode not in MODES or level not in ACCESS_LEVELS
+        not _opaque(grant_id) or not _one_of(mode, MODES) or not _one_of(level, ACCESS_LEVELS)
         or not isinstance(rows, list) or not 1 <= len(rows) <= 8
     ):
         return None
     sources = set()
     for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("uid"), str) or row.get("kind") not in KINDS:
+        if (
+            not isinstance(row, dict) or row.keys() != _SOURCE_KEYS
+            or not _opaque(row["uid"]) or not _one_of(row["kind"], KINDS)
+        ):
             return None
         sources.add((row["uid"], row["kind"]))
     return grant_id, Approval(mode, level, frozenset(sources))
@@ -110,20 +124,23 @@ def allows(approvals, grant):
     Every listed source (uid and kind) must be approved, the mode must match, and the listed
     access level must not be wider than the approved one.
     """
-    mode = grant.get("mode")
+    mode, grant_id = grant.get("mode"), grant.get("id")
     # Legacy listings omit the access level and per-source kinds of event and scheduling shares.
     level = grant.get("accessLevel", "read_write")
     rows = grant.get("sources") or [{"uid": grant.get("sourceUid")}]
-    if level not in ACCESS_LEVELS or not isinstance(rows, list):
+    if (
+        not _one_of(mode, MODES) or not _opaque(grant_id) or not _one_of(level, ACCESS_LEVELS)
+        or not isinstance(rows, list)
+    ):
         return False
     listed = set()
     for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("uid"), str):
+        if not isinstance(row, dict) or not _opaque(row.get("uid")) or not _one_of(row.get("kind", "events"), KINDS):
             return False
         listed.add((row["uid"], row.get("kind", "events")))
     return any(
         approval.mode == mode
         and level in (approval.access_level, "read_only")
         and listed <= approval.sources
-        for approval in approvals.get(grant.get("id"), ())
+        for approval in approvals.get(grant_id, ())
     )

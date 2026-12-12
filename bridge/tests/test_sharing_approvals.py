@@ -89,6 +89,32 @@ def test_malformed_records_are_ignored(overrides):
     assert sharing_approvals.parse(_record(**overrides)) is None
 
 
+@pytest.mark.parametrize("overrides", [
+    {"mode": ["full"]}, {"mode": {"full": 1}}, {"accessLevel": ["read_only"]}, {"grantId": ["grant-1"]},
+    {"sources": [{"uid": "calendar-1", "kind": ["events"]}]}, {"sources": [{"uid": ["calendar-1"], "kind": "events"}]},
+    {"sources": [{"uid": "calendar-1", "kind": "events", "extra": 1}]},
+    {"sources": [{"uid": "bad uid", "kind": "events"}]},
+    {"extra": True},
+])
+def test_records_of_the_wrong_shape_are_ignored_without_hiding_valid_ones(overrides):
+    assert sharing_approvals.parse(_record(**overrides)) is None
+    account, _ = _account(_collection("owned", [
+        _item(_record("grant-2", **overrides), name="grant-2"),
+        _item(_record()),
+    ]))
+    assert set(sharing_approvals.load(account)) == {"grant-1"}
+
+
+@pytest.mark.parametrize("overrides", [
+    {"mode": ["full"]}, {"accessLevel": {"read_only": 1}}, {"id": ["grant-1"]},
+    {"sources": [{"uid": "calendar-1", "kind": ["events"]}]}, {"sources": [{"uid": ["calendar-1"], "kind": "events"}]},
+])
+def test_listings_of_the_wrong_shape_are_refused_without_raising(overrides):
+    approvals = {"grant-1": [Approval("full", "read_only", frozenset({("calendar-1", "events")}))]}
+    assert sharing_approvals.allows(approvals, _grant())
+    assert not sharing_approvals.allows(approvals, _grant(**overrides))
+
+
 def test_oversized_records_are_ignored():
     assert sharing_approvals.parse(b" " * sharing_approvals.MAX_RECORD_BYTES + _record()) is None
 
