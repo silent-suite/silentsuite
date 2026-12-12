@@ -356,7 +356,7 @@ describe('email-link seven-day no-card continuation', () => {
       return prior(input, init)
     }))
     if (back === 'app') fireEvent.click(screen.getByRole('button', { name: /^back$/i }))
-    else await traverseHistory('back')
+    else await pressBrowserHistory('back', { step: 'plan', view: 'confirm' })
     await screen.findByRole('heading', { name: /choose your free trial/i })
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/cancel'))).toHaveLength(1)
     act(() => window.dispatchEvent(new PopStateEvent('popstate', { state: oldCheckpoint })))
@@ -776,7 +776,7 @@ describe('email-link seven-day no-card continuation', () => {
     expect(screen.queryByText(/copied Bitcoin address cannot be revoked/)).not.toBeInTheDocument()
     window.dispatchEvent(new Event('pagehide'))
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/cancel'))).toHaveLength(0)
-    await traverseHistory('back')
+    await pressBrowserHistory('back', { step: 'plan', view: 'crypto' })
     const dialog = await screen.findByRole('dialog', { name: 'Cancel this cryptocurrency payment?' })
     expect(dialog).toHaveTextContent('Only continue if you haven’t sent cryptocurrency for this payment. This checkout will be cancelled. Do not send Bitcoin, Lightning or Monero to its old payment details.')
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
@@ -798,9 +798,9 @@ describe('email-link seven-day no-card continuation', () => {
     expect(screen.queryByText(/webhook|secret/i)).not.toBeInTheDocument()
     expect(screen.queryByText('Copy payment details')).not.toBeInTheDocument()
     expect(screen.getByText(/€36.00 now for one year/)).toBeVisible()
-    await traverseHistory('back')
+    await pressBrowserHistory('back', { step: 'plan', view: 'confirm' })
     expect(screen.queryByLabelText(/^email$/i)).not.toBeInTheDocument()
-    await traverseHistory('forward')
+    await pressBrowserHistory('forward', { step: 'plan', view: 'confirm' })
     const retry = await screen.findByRole('button', { name: /^retry cryptocurrency payment$/i })
     fireEvent.click(retry)
     await waitFor(() => expect(authState.startAnnualSignupPayment).toHaveBeenCalledTimes(2))
@@ -940,17 +940,39 @@ describe('email-link seven-day no-card continuation', () => {
     // and exits the act scope instead of leaving it open for every later render. Cleaned up on every outcome.
     let onPopState: (() => void) | undefined
     let deadline: ReturnType<typeof setTimeout> | undefined
+    const pushState = window.history.pushState
+    const pushes = vi.spyOn(window.history, 'pushState')
     const observed = new Promise<void>((resolve, reject) => {
       onPopState = () => resolve()
       window.addEventListener('popstate', onPopState, { once: true })
+      // jsdom runs the traversal on a later timer tick and silently drops it when the page pushes an entry first,
+      // so a push before popstate fails now with its cause instead of waiting out the bound below.
+      pushes.mockImplementation(function (this: History, ...args: Parameters<History['pushState']>) {
+        pushState.apply(this, args)
+        reject(new Error(`the page called history.pushState() before popstate for history.${direction}() arrived; jsdom drops a queued traversal on pushState()`))
+      })
       deadline = setTimeout(() => reject(new Error(`popstate for history.${direction}() never arrived`)), 1000)
     })
     try {
       await act(async () => { window.history[direction](); await observed })
     } finally {
+      pushes.mockRestore()
       clearTimeout(deadline)
       if (onPopState) window.removeEventListener('popstate', onPopState)
     }
+  }
+
+  /** Waits until the page's history checkpoint names the screen on display. */
+  async function waitForCheckpoint(shown: { step: string; view: string }) {
+    // The page records each screen with history.pushState() or replaceState() from a passive effect, which React can
+    // still hold after the screen renders. Reading the checkpoint, or pressing Back, before that write lands races it.
+    await waitFor(() => expect(window.history.state?.silentsuiteSignup, 'history checkpoint of the screen on display').toMatchObject(shown))
+  }
+
+  /** Browser Back or Forward from a screen whose history checkpoint the page has already recorded. */
+  async function pressBrowserHistory(direction: 'back' | 'forward', leaving: { step: string; view: string }) {
+    await waitForCheckpoint(leaving)
+    await traverseHistory(direction)
   }
 
   /** Mount through a verified email link, choose the password once and reach plan selection. */
@@ -1353,9 +1375,9 @@ describe('email-link seven-day no-card continuation', () => {
     await waitFor(() => expect(next).toBeEnabled())
     fireEvent.click(next)
     await screen.findByRole('heading', { name: /choose your free trial/i })
-    await traverseHistory('back')
+    await pressBrowserHistory('back', { step: 'plan', view: 'cards' })
     await screen.findByRole('heading', { name: 'Choose your password' })
-    await traverseHistory('forward')
+    await pressBrowserHistory('forward', { step: 'verifiedAccount', view: 'cards' })
     await screen.findByRole('heading', { name: /choose your free trial/i })
     expect(authState.createEtebaseAccount).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: /back/i }))
@@ -1364,7 +1386,7 @@ describe('email-link seven-day no-card continuation', () => {
     fireEvent.click(screen.getByRole('button', { name: /continue to trial options/i }))
     await chooseFreeTrial()
     expect(authState.createEtebaseAccount).not.toHaveBeenCalled()
-    await traverseHistory('back')
+    await pressBrowserHistory('back', { step: 'plan', view: 'confirm' })
     expect(await screen.findByRole('alert')).toHaveTextContent('Cancellation is not confirmed')
     fireEvent.click(screen.getByRole('button', { name: 'Continue current selection' }))
     fireEvent.click(await acknowledgePasswordKey())
@@ -1880,6 +1902,16 @@ describe('email-link seven-day no-card continuation', () => {
     await expect(traversal).rejects.toThrow('popstate for history.back() never arrived')
   })
 
+  it('HISTORY_ISOLATION_PROBE rejects a traversal cancelled by a pushState() at once, naming the push', async ({ onTestFinished }) => {
+    // Deterministic drop: the stubbed method queues no traversal and pushes an entry, as a checkpoint effect that
+    // lands after Back would. The helper must name the push; without the spy it would reject "never arrived" at 1 s.
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => window.history.pushState(window.history.state, ''))
+    onTestFinished(() => back.mockRestore())
+    const traversal = traverseHistory('back')
+    expect(back).toHaveBeenCalledTimes(1)
+    await expect(traversal).rejects.toThrow('the page called history.pushState() before popstate for history.back() arrived')
+  })
+
   it('HISTORY_ISOLATION_PROBE commits an ordinary render after the preceding traversal probe', () => {
     render(<p>HISTORY_ISOLATION_PROBE render committed</p>)
     expect(screen.getByText('HISTORY_ISOLATION_PROBE render committed')).toBeInTheDocument()
@@ -1894,6 +1926,7 @@ describe('email-link seven-day no-card continuation', () => {
       await waitFor(() => expect(next).toBeEnabled())
       fireEvent.click(next)
       await screen.findByText(/Check your email and open/)
+      await waitForCheckpoint({ step: 'account', view: 'sent' })
     }
     const sentRequests = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls
       .filter(([input]) => String(input).endsWith('/auth/signup-email-verifications/v2'))
