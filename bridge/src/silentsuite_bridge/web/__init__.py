@@ -1631,6 +1631,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                         if (read !== outboundSharingReads) return null;
                         var el = document.getElementById('outboundSharingStatus');
                         if (el) el.textContent = outboundSharingStatusText(data);
+                        // Another dashboard may have changed the setting: show the saved value.
+                        var box = document.getElementById('outboundSharingEnabled');
+                        if (box && !box.disabled) box.checked = data.outboundSharingEnabled === true;
                         return data.outboundSharingEnabled === true;
                     })
                     .catch(function() { return null; });
@@ -1695,8 +1698,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     showOutboundSharingStatus();
                 }
             }
+            // The timer reads only while the setting is on; returning to the page reads it either way.
+            function readOutboundSharingOnFocus() {
+                var box = document.getElementById('outboundSharingEnabled');
+                if (box && !box.disabled) showOutboundSharingStatus();
+            }
             pollProgress();
             setInterval(pollDashboard, 2000);
+            window.addEventListener('focus', readOutboundSharingOnFocus);
             Array.prototype.forEach.call(
                 document.querySelectorAll('#birthdaysSettings input[data-birthdays-account]'),
                 function(box) { readBirthdays(box); }

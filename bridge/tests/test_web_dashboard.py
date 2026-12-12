@@ -1440,6 +1440,44 @@ global.fetch = (url, options) => {
 
 
 @pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_follows_a_change_from_another_dashboard(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    focus = _extract_js_function(_render_dashboard(), "readOutboundSharingOnFocus")
+    _run_sharing_card_js(focus + r"""
+let saved = true;
+let reads = 0;
+global.fetch = async (url, options) => {
+    assert.equal(url, '/.web/api/settings');
+    assert.equal(options, undefined);
+    reads += 1;
+    return reply(true, status(saved, 1, null));
+};
+(async () => {
+    const box = elements.outboundSharingEnabled;
+    // This page shows the setting off; another page turned it on.
+    box.checked = false;
+    readOutboundSharingOnFocus();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(reads, 1);
+    assert.equal(box.checked, true);
+    assert.equal(elements.outboundSharingStatus.textContent, 'Publishing 1 share');
+    // Turned off elsewhere: the next read unchecks this page too.
+    saved = false;
+    await showOutboundSharingStatus();
+    assert.equal(box.checked, false);
+    assert.equal(elements.outboundSharingStatus.textContent, '');
+    // A page that is saving keeps the user's choice until the save answers.
+    box.disabled = true;
+    box.checked = true;
+    readOutboundSharingOnFocus();
+    await showOutboundSharingStatus();
+    assert.equal(box.checked, true);
+    assert.equal(reads, 3);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
 @pytest.mark.parametrize("post,read_back,checked,message,shown", [
     # Saved and confirmed.
     ("ok", "on", True, "Saved", "Publishing 2 shares \u00b7 last update 09:30"),
