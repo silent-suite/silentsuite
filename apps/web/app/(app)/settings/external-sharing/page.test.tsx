@@ -21,10 +21,12 @@ const approval = vi.hoisted(() => ({
   state: vi.fn<(grant: { id: string }, approvals: unknown) => 'approved' | 'needs_confirmation' | 'mismatch'>(),
   write: vi.fn<(grant: { id: string }, context: object) => Promise<void>>(),
   remove: vi.fn<(grantId: string, context: object) => Promise<void>>(),
+  // The publisher's own check; unreadable unless a test says otherwise.
+  approved: vi.fn<(context: object, grant: { id: string }) => Promise<boolean>>(),
 }))
 vi.mock('@/app/lib/outbound-caldav/approval', () => ({
   loadApprovals: approval.load, grantApprovalState: approval.state,
-  writeGrantApproval: approval.write, deleteGrantApproval: approval.remove,
+  writeGrantApproval: approval.write, deleteGrantApproval: approval.remove, isGrantApproved: approval.approved,
 }))
 
 vi.mock('@/app/stores/use-auth-store', async () => {
@@ -77,6 +79,7 @@ beforeEach(() => {
   approval.write.mockReset().mockResolvedValue(undefined)
   approval.remove.mockReset().mockResolvedValue(undefined)
   approval.load.mockReset().mockResolvedValue(approval.loaded)
+  approval.approved.mockReset().mockRejectedValue(new Error('approvals unavailable'))
   useExperimentalStore.setState({ hydrated: true, notesAccounts: [] })
   useEtebaseStore.setState({ collections: { calendar: [{ uid: 'owned' }, { uid: 'shared' }, { uid: 'birthdays' }, { uid: 'replica' }] } } as never)
   vi.stubGlobal('isSecureContext', true)
@@ -560,7 +563,7 @@ it('asks the owner to confirm a share without an approval, then shows its normal
   renderSettings()
   fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
   await screen.findByText('Claude agent')
-  await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Needs your confirmation · Not published'))
+  await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Needs your confirmation · Still shared, not updated'))
   expect(approval.load).toHaveBeenCalledTimes(1)
   expect(approval.load).toHaveBeenCalledWith(expect.objectContaining({ account: fixture.account }))
   expect(approval.state).toHaveBeenCalledWith(expect.objectContaining({ id: 'share-1' }), approval.loaded)
@@ -589,7 +592,7 @@ it('asks the owner to confirm a share without an approval, then shows its normal
 
 it('tells the owner to recreate a share whose collections no longer match the approval', async () => {
   useMixedCollections()
-  mixedFetch([mixedGrant])
+  mixedFetch([{ ...mixedGrant, phase: 'stale' }])
   approval.state.mockReturnValue('mismatch')
   renderSettings()
   fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
@@ -621,7 +624,7 @@ it('says when approvals could not be read and reads them again on List shares', 
   await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Could not check the approval'))
   expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
-  await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Needs your confirmation · Not published'))
+  await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Needs your confirmation · Still shared, not updated'))
   expect(approval.load).toHaveBeenCalledTimes(2)
 })
 
@@ -668,7 +671,7 @@ it('shows a share the publisher refused as changed, except for a refusal from be
   // The share list matches the approval, but the publisher refused what the server gave it.
   report({ 'share-1': Date.now() })
   await waitFor(() => expect(rowText('Claude agent')).toBe(
-    'Claude agent · Read only · cal-a, task-a, +2 more · Not published: the shared collections changed. Revoke this share and create it again.',
+    'Claude agent · Read only · cal-a, task-a, +2 more · Still shared, not updated: the shared collections changed. Revoke this share and create it again.',
   ))
   // A share without an approval asks for confirmation; the publisher's earlier refusal no longer counts once confirmed.
   approval.state.mockReturnValue('needs_confirmation')
@@ -682,7 +685,7 @@ it('shows a share the publisher refused as changed, except for a refusal from be
   await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Published'))
   // A refusal after the confirmation is shown again.
   report({ 'share-1': Date.now() + 1000 })
-  await waitFor(() => expect(rowText('Claude agent')).toContain('Not published: the shared collections changed.'))
+  await waitFor(() => expect(rowText('Claude agent')).toContain('Still shared, not updated: the shared collections changed.'))
 })
 
 it('keeps Cancel available while naming collections but not while the approval is saved', async () => {
@@ -711,3 +714,56 @@ it('keeps Cancel available while naming collections but not while the approval i
   await act(async () => finishWrite())
   await waitFor(() => expect(screen.queryByText('Confirm that this share may include:')).not.toBeInTheDocument())
 })
+
+// A scheduling share published before approvals existed: the server keeps serving it until told otherwise.
+function unapprovedScheduler() {
+  let served = {
+    ...grant, label: 'Cal.com', mode: 'scheduler', sourceUid: 'cal-a', sourceToken: 'token-a', pendingCopies: 0,
+    accessLevel: 'read_write', publishFailure: null, sources: [{ uid: 'cal-a', token: 'token-a', kind: 'events' }],
+  }
+  let report!: () => void
+  const reported = new Promise<void>((resolve) => { report = resolve })
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    const endpoint = new URL(String(url)).pathname.split('/outbound-caldav')[1]!
+    if (endpoint === '/capability') return Response.json({ enabled: true, kinds: ['events', 'tasks', 'contacts', 'notes'] })
+    if (endpoint === '/sources') return Response.json({ sourceUids: ['cal-a'] })
+    if (endpoint === '/grants') return Response.json({ grants: [served] })
+    if (endpoint.endsWith('/state')) return Response.json({ grant: served, full: [], busy: [], work: [] })
+    if (endpoint.endsWith('/unavailable') && init?.method === 'POST') {
+      await reported
+      // The server stops serving a scheduling share by clearing its publication, under a new generation.
+      served = { ...served, phase: 'stale', generation: served.generation + 1 }
+      return Response.json({ grant: served })
+    }
+    return new Response(null, { status: 500 })
+  })
+  vi.stubGlobal('fetch', send)
+  useEtebaseStore.setState({ collections: { calendar: [named('cal-a')] } } as never)
+  approval.state.mockReturnValue('needs_confirmation')
+  approval.approved.mockResolvedValue(false)
+  const reports = () => send.mock.calls.filter(([url]) => String(url).includes('/unavailable'))
+    .map(([, init]) => JSON.parse(init!.body as string) as { generation: number })
+  return { report, reports }
+}
+
+it('reports a published scheduling share without an approval unavailable and says it is still shared until the server stops serving it', async () => {
+  const { report, reports } = unapprovedScheduler()
+  localStorage.setItem(preference, 'on')
+  renderSettings()
+  await waitFor(() => expect(reports()).toEqual([{ generation: 1, sourceToken: 'token-a' }]))
+  await waitFor(() => expect(rowText('Cal.com')).toBe('Cal.com · Scheduling access · cal-a · Needs your confirmation · Still shared, not updated'))
+  expect(screen.getByRole('button', { name: 'Confirm share for Cal.com' })).toBeInTheDocument()
+  await act(async () => report())
+  await waitFor(() => expect(rowText('Cal.com')).toBe('Cal.com · Scheduling access · cal-a · Needs your confirmation · Not published'), { timeout: 4000 })
+  // At most one report per generation.
+  const generations = reports().map(({ generation }) => generation)
+  expect(new Set(generations).size).toBe(generations.length)
+})
+
+it('reports an unapproved published scheduling share in a session without the opt-in', async () => {
+  const { report, reports } = unapprovedScheduler()
+  report()
+  render(<ExternalSharingPublisher />)
+  await waitFor(() => expect(reports()).toEqual([{ generation: 1, sourceToken: 'token-a' }]))
+})
+

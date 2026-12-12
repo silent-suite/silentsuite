@@ -55,11 +55,17 @@ const WARNINGS: Record<SourceKind, [string, string, string]> = {
 const PHASE_NAMES: Record<Grant['phase'], string> = {
   unpublished: 'Waiting for first publication', fresh: 'Published', stale: 'Out of date', conflict: 'A change could not be applied',
 }
+// [not served, still served]. The server keeps serving a fresh share until a publisher reports it
+// unavailable, so a refused share reads as not published only once the server no longer lists it as fresh.
 const APPROVAL_NAMES = {
-  needs_confirmation: 'Needs your confirmation · Not published',
-  mismatch: 'Not published: the shared collections changed. Revoke this share and create it again.',
-  unchecked: 'Could not check the approval',
+  needs_confirmation: ['Needs your confirmation · Not published', 'Needs your confirmation · Still shared, not updated'],
+  mismatch: [
+    'Not published: the shared collections changed. Revoke this share and create it again.',
+    'Still shared, not updated: the shared collections changed. Revoke this share and create it again.',
+  ],
+  unchecked: ['Could not check the approval', 'Could not check the approval'],
 }
+const stillShared = (grant: Grant) => grant.phase === 'fresh' || grant.phase === 'conflict'
 
 function accessName(grant: Grant) {
   if (grant.mode === 'scheduler') return 'Scheduling access'
@@ -465,7 +471,7 @@ function ManageShares({ session, enabled, automatic, refused, live }: {
           const names = grant.sources.map(collectionName).filter((name) => name !== null)
           const shown = names.length > 2 ? [...names.slice(0, 2), `+${names.length - 2} more`] : names
           const parts = [accessName(grant), ...(shown.length ? [shown.join(', ')] : []),
-            approval === 'approved' || approval === null ? PHASE_NAMES[grant.phase] : APPROVAL_NAMES[approval]]
+            approval === 'approved' || approval === null ? PHASE_NAMES[grant.phase] : APPROVAL_NAMES[approval][stillShared(grant) ? 1 : 0]]
           return <li key={grant.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-sm">
             <div className="min-w-0 space-y-1">
               <p className="break-words"><span className="font-medium">{grant.label}</span>{parts.map((part) => ` · ${part}`).join('')}</p>

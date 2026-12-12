@@ -59,6 +59,17 @@ async function refuse({ control, assertCurrent }: CopyContext, grant: Grant) {
   assertCurrent()
 }
 
+/**
+ * Check a listed share against the owner's approval even when nothing is due, since a published
+ * scheduling share is never renewed: without this, an unapproved one stays served. Resolves to
+ * whether the share is approved; an unapproved one is reported unavailable once per generation.
+ */
+export async function enforceApproval(context: CopyContext, grant: Grant): Promise<boolean> {
+  if (await checkApproval(context, grant)) return true
+  await refuse(context, grant)
+  return false
+}
+
 /** Read each source from scratch at the native token reported for that collection. */
 async function scan(context: CopyContext, sources: readonly GrantSource[], shareWideLimit = false) {
   const { assertCurrent, account } = context
@@ -131,7 +142,7 @@ export async function refreshSnapshot(context: PublisherContext, state: GrantSta
   const { grant } = state
   if (!grant.sourceToken || hasLiveWork(state, clock(context))) return
   // Only the owner's encrypted approval, never the server's grant alone, admits a source; check before any read.
-  if (!await checkApproval(context, grant)) return refuse(context, grant)
+  if (!await enforceApproval(context, grant)) return
   let snapshot
   let reason: PublishFailure = 'source_unavailable'
   try {

@@ -1,5 +1,5 @@
 import { ControlError, type Grant } from './control'
-import { hasLiveWork, nextWork, processWork, refreshSnapshot, refusedGrants, type PublisherContext } from './publisher'
+import { enforceApproval, hasLiveWork, nextWork, processWork, refreshSnapshot, refusedGrants, type PublisherContext } from './publisher'
 
 const POLL_INTERVAL_MS = 1_500
 const RENEW_AFTER_MS = 45_000
@@ -14,6 +14,9 @@ export interface PublisherStatus {
   /** Shares this publisher refused because their approval did not cover the server's state, with the time it checked. */
   refused?: Record<string, number>
 }
+
+// What the owner's approval covers; a share is checked again when this changes.
+const approvalKey = (g: Grant) => JSON.stringify([g.mode, g.accessLevel, ...g.sources.map(({ uid, kind }) => `${kind}:${uid}`)])
 
 export interface Poller {
   stop: () => void
@@ -35,6 +38,9 @@ export function startPolling(
   const latestAttempt = new Map<string, number>()
   const latestCopy = new Map<string, { attempt: string; at: number }>()
   const forceRefresh = new Set<string>()
+  // The approval key each share was last checked at, and when a check last started.
+  const checked = new Map<string, string>()
+  const latestCheck = new Map<string, number>()
   let listing = false
   let enabled = passive
   let stopped = false
@@ -49,6 +55,15 @@ export function startPolling(
       if (state.grant.sourceUid !== g.sourceUid || state.grant.mode !== g.mode || state.grant.zone !== g.zone) return
       if (!state.grant.sourceToken) return
       const now = Date.now()
+      const key = approvalKey(state.grant)
+      if (checked.get(g.id) !== key && now - (latestCheck.get(g.id) ?? -Infinity) >= REFRESH_RETRY_MS) {
+        // A fresh share may never be renewed, so check its approval once here: an unapproved share is
+        // reported unavailable, and the server stops serving it. Publication checks it again each time.
+        latestCheck.set(g.id, now)
+        await enforceApproval(context, state.grant)
+        assertCurrent()
+        checked.set(g.id, key)
+      }
       const scheduler = state.grant.mode === 'scheduler'
       if (hasLiveWork(state, now)) {
         if (await processWork(context, state)) latestAttempt.delete(g.id)
@@ -86,7 +101,7 @@ export function startPolling(
 
   function settled(current: Grant[]) {
     return refreshing.size === 0 && inspecting.size === 0 && forceRefresh.size === 0
-      && current.every((g) => g.pendingCopies === 0 && (g.phase === 'fresh' || g.phase === 'conflict'))
+      && current.every((g) => g.pendingCopies === 0 && (g.phase === 'fresh' || g.phase === 'conflict') && checked.get(g.id) === approvalKey(g))
   }
 
   async function tick() {
@@ -103,7 +118,7 @@ export function startPolling(
       grants = listed
       update({ availability: 'ready', grants, refused: refusedGrants(control) })
       const current = new Set(grants.map((grant) => grant.id))
-      for (const id of latestAttempt.keys()) if (!current.has(id)) latestAttempt.delete(id)
+      for (const known of [latestAttempt, checked, latestCheck]) for (const id of known.keys()) if (!current.has(id)) known.delete(id)
       const kept = passive ? grants.filter((grant) => grant.mode === 'scheduler') : grants
       // An account without scheduling shares never needs a passive session again.
       if (passive && kept.length === 0) return stop()
