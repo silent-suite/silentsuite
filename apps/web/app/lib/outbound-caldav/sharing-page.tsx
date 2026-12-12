@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useNotesEnabled } from '@/app/hooks/use-notes-enabled'
-import { grantApprovalState, writeGrantApproval } from './approval'
+import type { ApprovalState } from './approval'
 import { ControlError, MAX_SCHEDULER_SOURCES, type CreateGrant, type Grant, type GrantCredentials, type GrantSource } from '@/app/lib/outbound-caldav/control'
 import { SOURCE_FORMAT, SOURCE_KINDS, type SourceKind } from '@/app/lib/outbound-caldav/kinds'
 import { openOwnerScope, useCanShare, useExternalSharingEnabled, useOutboundSession, useOutboundStatus } from '@/app/lib/outbound-caldav/session'
@@ -357,8 +357,9 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
   const [revoked, setRevoked] = useState<string[]>([])
   const [confirm, setConfirm] = useState<Grant | null>(null)
   const [approve, setApprove] = useState<Grant | null>(null)
-  // Approval state is read during render; bump this after a confirmation so the row shows it at once.
-  const [, setApprovals] = useState(0)
+  // Approvals read for one set of listed shares; bump the round to read them again after a confirmation.
+  const [approvals, setApprovals] = useState<{ key: string; state: (grant: Grant) => ApprovalState } | null>(null)
+  const [approvalRound, setApprovalRound] = useState(0)
   // Bookings that may not be in the calendar yet, once a revoke has checked; 'unknown' when the server could not say.
   const [uncopied, setUncopied] = useState<number | 'unknown' | null>(null)
   const [working, setWorking] = useState(false)
@@ -387,6 +388,25 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
   }
 
   const grants = ((enabled ? automatic ?? lastKnown : undefined) ?? manual)?.filter((grant) => !revoked.includes(grant.id))
+  // Read approvals again only when the listed shares or their sources change, not on every status poll.
+  const approvalKey = grants?.length ? JSON.stringify([approvalRound, ...grants.map((grant) => [
+    grant.id, grant.mode, grant.accessLevel, ...grant.sources.map(({ uid, kind }) => `${kind}:${uid}`),
+  ])]) : ''
+  useEffect(() => {
+    if (!approvalKey) return
+    const scope = openOwnerScope(session, 'manual')
+    void (async () => {
+      // Loaded on demand like the rest of the encrypted-data code, so the settings page stays light.
+      const { grantApprovalState, loadApprovals } = await import('./approval')
+      scope.assertCurrent()
+      const loaded = await loadApprovals(scope)
+      scope.assertCurrent()
+      setApprovals({ key: approvalKey, state: (grant) => grantApprovalState(grant, loaded) })
+    })().catch(() => undefined)
+    return () => scope.close()
+  }, [session, approvalKey])
+  // Until approvals for the current list are read, rows show the server status and no Confirm button.
+  const approvalState = approvals?.key === approvalKey ? approvals.state : () => 'approved' as const
   const collectionName = (source: GrantSource): string | null => {
     try {
       const found = (collections?.[SOURCE_FORMAT[source.kind].store] ?? []).find((item: { uid: string }) => item.uid === source.uid)
@@ -405,7 +425,7 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
       {grants?.length === 0 && <p className="text-sm">No shares.</p>}
       {grants && grants.length > 0 && <ul className="divide-y divide-[rgb(var(--border))]">
         {grants.map((grant) => {
-          const approval = grantApprovalState(grant)
+          const approval = approvalState(grant)
           const names = grant.sources.map(collectionName).filter((name) => name !== null)
           const shown = names.length > 2 ? [...names.slice(0, 2), `+${names.length - 2} more`] : names
           const parts = [accessName(grant), ...(shown.length ? [shown.join(', ')] : []),
@@ -434,10 +454,11 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
         <ul>{approve.sources.map((source) => <li key={source.uid}>{collectionName(source) ?? 'Unknown collection'}</li>)}</ul>
         <div className="flex gap-2">
           <button type="button" className={OUTLINE} disabled={working} onClick={() => { void run(async (scope) => {
-            await writeGrantApproval(approve)
+            const { writeGrantApproval } = await import('./approval')
+            await writeGrantApproval(approve, scope)
             scope.assertCurrent()
             setApprove(null)
-            setApprovals((count) => count + 1)
+            setApprovalRound((round) => round + 1)
             // The approval is saved; a failed refresh only leaves the last listed status in place.
             const listed = await scope.control.list().catch(() => null)
             scope.assertCurrent()

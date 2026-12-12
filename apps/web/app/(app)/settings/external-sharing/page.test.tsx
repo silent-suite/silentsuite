@@ -12,12 +12,18 @@ const fixture = vi.hoisted(() => ({
   account: { serverUrl: 'https://native.fixture.invalid/', authToken: 'synthetic-owner-auth', getCollectionManager: vi.fn() },
 }))
 
+// Approvals are encrypted collection items; the page reads them through this module, and create and
+// revoke through the owner control keep them in step.
 const approval = vi.hoisted(() => ({
-  state: vi.fn<(grant: { id: string }) => 'approved' | 'needs_confirmation' | 'mismatch'>(),
-  write: vi.fn<(grant: { id: string }) => Promise<void>>(),
+  loaded: new Map(),
+  load: vi.fn<(context: object) => Promise<Map<never, never>>>(),
+  state: vi.fn<(grant: { id: string }, approvals: unknown) => 'approved' | 'needs_confirmation' | 'mismatch'>(),
+  write: vi.fn<(grant: { id: string }, context: object) => Promise<void>>(),
+  remove: vi.fn<(grantId: string, context: object) => Promise<void>>(),
 }))
 vi.mock('@/app/lib/outbound-caldav/approval', () => ({
-  grantApprovalState: approval.state, writeGrantApproval: approval.write, deleteGrantApproval: vi.fn(),
+  loadApprovals: approval.load, grantApprovalState: approval.state,
+  writeGrantApproval: approval.write, deleteGrantApproval: approval.remove,
 }))
 
 vi.mock('@/app/stores/use-auth-store', async () => {
@@ -68,6 +74,8 @@ beforeEach(() => {
   fixture.reconcile.mockReset()
   approval.state.mockReset().mockReturnValue('approved')
   approval.write.mockReset().mockResolvedValue(undefined)
+  approval.remove.mockReset().mockResolvedValue(undefined)
+  approval.load.mockReset().mockResolvedValue(approval.loaded)
   useExperimentalStore.setState({ hydrated: true, notesAccounts: [] })
   useEtebaseStore.setState({ collections: { calendar: [{ uid: 'owned' }, { uid: 'shared' }, { uid: 'birthdays' }, { uid: 'replica' }] } } as never)
   vi.stubGlobal('isSecureContext', true)
@@ -111,6 +119,7 @@ it('makes no automatic request while disabled in a read-only session, then lists
   expect(send.mock.calls.map(([url, init]) => [String(url).split('/outbound-caldav')[1], init?.method])).toEqual([
     ['/grants?kinds=1', 'GET'], ['/grants/share-1?kinds=1', 'DELETE'],
   ])
+  expect(approval.remove).toHaveBeenCalledWith('share-1', expect.objectContaining({ account: fixture.account }))
 })
 
 it('uses only verified owned calendars, requires consent, then discards credentials that arrive after toggle-off', async () => {
@@ -257,6 +266,10 @@ it('puts access first and builds a scheduling share from the ticked calendars', 
   expect(JSON.parse(write.body as string)).toEqual({
     sourceUid: 'cal-b', mode: 'scheduler', zone: 'UTC', label: 'Synthetic recipient', busySourceUids: ['cal-a'],
   })
+  // The new share is approved for exactly the calendars the server confirmed.
+  expect(approval.write).toHaveBeenCalledWith(expect.objectContaining({
+    id: 'share-1', mode: 'scheduler', sources: [{ uid: 'cal-b', token: 'token-b', kind: 'events' }, { uid: 'cal-a', token: 'token-a', kind: 'events' }],
+  }), expect.objectContaining({ account: fixture.account }))
 })
 
 it('ticks nothing when more than 8 calendars are eligible and allows at most 8', async () => {
@@ -490,6 +503,9 @@ it('creates a read-only share across kinds after consent and shows one address p
     mode: 'full', label: 'Claude agent', zone: 'UTC', accessLevel: 'read_only',
     sources: [{ uid: 'cal-a', kind: 'events' }, { uid: 'task-a', kind: 'tasks' }, { uid: 'book-a', kind: 'contacts' }, { uid: 'note-a', kind: 'notes' }],
   })
+  expect(approval.write).toHaveBeenCalledTimes(1)
+  expect(approval.write).toHaveBeenCalledWith(expect.objectContaining({ id: 'share-1', accessLevel: 'read_only', sources: mixedGrant.sources }),
+    expect.objectContaining({ account: fixture.account }))
   expect(screen.getByText('Copy these credentials now. The password is shown once. You can give them to an app or an AI agent.')).toBeInTheDocument()
   const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value
   expect(value('Username')).toBe('test-user')
@@ -543,7 +559,10 @@ it('asks the owner to confirm a share without an approval, then shows its normal
   renderSettings()
   fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
   await screen.findByText('Claude agent')
-  expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Needs your confirmation · Not published')
+  await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Needs your confirmation · Not published'))
+  expect(approval.load).toHaveBeenCalledTimes(1)
+  expect(approval.load).toHaveBeenCalledWith(expect.objectContaining({ account: fixture.account }))
+  expect(approval.state).toHaveBeenCalledWith(expect.objectContaining({ id: 'share-1' }), approval.loaded)
   fireEvent.click(screen.getByRole('button', { name: 'Confirm share for Claude agent' }))
   const note = screen.getByText('Confirm that this share may include:').parentElement!
   expect(within(note).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['cal-a', 'task-a', 'book-a', 'note-a'])
@@ -555,7 +574,10 @@ it('asks the owner to confirm a share without an approval, then shows its normal
   fireEvent.click(within(screen.getByText('Confirm that this share may include:').parentElement!).getByRole('button', { name: 'Confirm', exact: true }))
   await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Published'))
   expect(approval.write).toHaveBeenCalledTimes(1)
-  expect(approval.write.mock.calls[0]![0]).toMatchObject({ id: 'share-1', sources: mixedGrant.sources })
+  expect(approval.write).toHaveBeenCalledWith(expect.objectContaining({ id: 'share-1', sources: mixedGrant.sources }),
+    expect.objectContaining({ account: fixture.account }))
+  // Approvals are read again after the confirmation.
+  expect(approval.load).toHaveBeenCalledTimes(2)
   expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument()
   expect(screen.queryByText('Confirm that this share may include:')).not.toBeInTheDocument()
   await waitFor(() => expect(send.mock.calls.length).toBeGreaterThan(lists))
@@ -569,9 +591,9 @@ it('tells the owner to recreate a share whose collections no longer match the ap
   renderSettings()
   fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
   await screen.findByText('Claude agent')
-  expect(rowText('Claude agent')).toBe(
+  await waitFor(() => expect(rowText('Claude agent')).toBe(
     'Claude agent · Read only · cal-a, task-a, +2 more · Not published: the shared collections changed. Revoke this share and create it again.',
-  )
+  ))
   expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Revoke access for Claude agent' })).toBeEnabled()
 })
@@ -583,4 +605,17 @@ it('names the new settings copy and the sharing page link', async () => {
   expect(await screen.findByRole('link', { name: 'Share with an external app or agent' })).toHaveAttribute('href', '/settings/external-sharing')
   expect(screen.getByRole('heading', { name: 'External sharing', level: 2 })).toBeInTheDocument()
   expect(screen.getByText('Keep an enabled, signed-in SilentSuite web tab online, or turn on External sharing in the Bridge, to publish updates and apply changes from apps and AI agents.')).toBeInTheDocument()
+})
+
+it('shows the server status without a Confirm button while approvals cannot be read', async () => {
+  useMixedCollections()
+  mixedFetch([mixedGrant])
+  approval.state.mockReturnValue('needs_confirmation')
+  approval.load.mockRejectedValue(new Error('approvals unavailable'))
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  await screen.findByText('Claude agent')
+  await waitFor(() => expect(approval.load).toHaveBeenCalled())
+  expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Published')
+  expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument()
 })
