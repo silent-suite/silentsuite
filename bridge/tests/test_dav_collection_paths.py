@@ -1,12 +1,16 @@
 """Client-selected collection paths and broad property discovery."""
 
+import time
 import xml.etree.ElementTree as ET
+from collections import OrderedDict
 from urllib.parse import unquote
 
 import pytest
 
-from silentsuite_bridge import local_cache
+from silentsuite_bridge import activity, local_cache
 from silentsuite_bridge.local_cache import models
+from silentsuite_bridge.radicale.creds import Credentials
+from tests.conftest import SAMPLE_VCALENDAR_VEVENT
 from tests.dav_fixtures import SdkCollection, dav_world  # noqa: F401
 from tests.test_carddav_remote_delete_convergence import SYNC_REPORT, _vcard
 from tests.test_macos_dav_discovery import ALLPROP_BODY, DAV, PROPNAME_BODY, USERNAME
@@ -22,6 +26,39 @@ ADDRESSBOOK = b'''<d:mkcol xmlns:d="DAV:" xmlns:cr="urn:ietf:params:xml:ns:cardd
 def create(world, path="chosen", method="MKCOL"):
     body = ADDRESSBOOK if method == "MKCOL" else b""
     return world.request(method, f"/{USERNAME}/{path}/", body)
+
+
+def test_dav_activity_follows_requested_collection_across_discovery_reads_and_writes(
+    dav_world, monkeypatch, caplog,
+):
+    monkeypatch.setattr(activity, "_rows", OrderedDict())
+    monkeypatch.setattr(activity, "_dropped_hour", None)
+    dav_world.add_collection("calendar-canary", "etebase.vevent")
+    dav_world.add_collection("contacts-canary", "etebase.vcard")
+    dav_world.add_collection("tasks-canary", "etebase.vtodo")
+    owner = Credentials().report_generation(USERNAME)
+    base = f"/{USERNAME}/"
+
+    with caplog.at_level("INFO", logger="silentsuite-bridge.dav"):
+        assert dav_world.request("PROPFIND", base, PROPS, {"HTTP_DEPTH": "1"}).status == 207
+        assert dav_world.request("PROPFIND", base + "tasks-canary/", PROPS).status == 207
+        assert dav_world.request("PROPFIND", base + "absent/", PROPS).status == 404
+        assert dav_world.request(
+            "REPORT", base + "contacts-canary/", SYNC_REPORT.replace(b"{token}", b""),
+        ).status == 207
+        path = base + "calendar-canary/event.ics"
+        assert dav_world.request("PUT", path, SAMPLE_VCALENDAR_VEVENT, content_type="text/calendar").status == 201
+        assert dav_world.request("GET", path).status == 200
+
+    frozen = activity.snapshot(time.time(), "test")
+    assert frozen.owners == {owner}
+    assert {row["code"] for row in frozen.payload["entries"]} == {
+        "dav_other_discovery_responded", "dav_other_discovery_rejected",
+        "dav_tasks_discovery_responded", "dav_contacts_read_responded",
+        "dav_calendar_write_responded", "dav_calendar_read_responded", "dav_sign_in_succeeded",
+    }
+    for private in (USERNAME, owner, "calendar-canary", "contacts-canary", "tasks-canary", "service="):
+        assert private not in caplog.text
 
 
 def test_calendar_collection_put_returns_its_current_etag(dav_world):

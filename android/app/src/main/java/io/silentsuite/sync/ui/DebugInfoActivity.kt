@@ -110,8 +110,7 @@ class DebugInfoActivity : BaseActivity() {
 
             // begin with most specific information
 
-            if (phase != null)
-                report.append("SYNCHRONIZATION INFO\nSynchronization phase: ").append(phase).append("\n")
+            report.append(synchronizationInfo(phase, extras?.getString(KEY_SYNC_AUTHORITY), App.addressBooksAuthority))
             if (account != null)
                 report.append("Account: [redacted]\n")
 
@@ -121,7 +120,7 @@ class DebugInfoActivity : BaseActivity() {
 
             if (throwable != null)
                 report.append("\nEXCEPTION:\n")
-                        .append(exceptionClassChain(throwable)).append("\n")
+                        .append(exceptionDetails(throwable)).append("\n")
 
             if (logs != null)
                 report.append("\nLOGS:\n[redacted from shared debug report]\n")
@@ -194,6 +193,7 @@ class DebugInfoActivity : BaseActivity() {
         val KEY_THROWABLE = "throwable"
         val KEY_LOGS = "logs"
         val KEY_PHASE = "phase"
+        val KEY_SYNC_AUTHORITY = "syncAuthority"
 
         val KEY_SCHEDULING_ONLY = "schedulingOnly"
 
@@ -205,17 +205,40 @@ class DebugInfoActivity : BaseActivity() {
 
 }
 
-/**
- * Exception class names only, outermost first, joined by "Caused by:". Messages and stack frames
- * stay out of the shareable report. The visited set stops on a cause cycle.
- */
-internal fun exceptionClassChain(throwable: Throwable): String {
+internal fun synchronizationInfo(phase: String?, authority: String?, addressBooksAuthority: String): String = buildString {
+    if (phase == null && authority == null)
+        return@buildString
+
+    appendLine("SYNCHRONIZATION INFO")
+    if (phase != null)
+        appendLine("Synchronization phase: $phase")
+    if (authority != null) {
+        val label = when (authority) {
+            addressBooksAuthority, ContactsContract.AUTHORITY -> "Contacts"
+            CalendarContract.AUTHORITY -> "Calendar"
+            ProviderName.TasksOrg.authority -> "Tasks (Tasks.org)"
+            ProviderName.OpenTasks.authority -> "Tasks (OpenTasks)"
+            else -> "Other"
+        }
+        appendLine("Sync type: $label")
+    }
+}
+
+private const val MAX_EXCEPTION_FRAMES = 40
+
+/** Use class names and frames because exception messages can contain account or server details. */
+internal fun exceptionDetails(throwable: Throwable): String = buildString {
     val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
-    val names = mutableListOf<String>()
     var current: Throwable? = throwable
     while (current != null && seen.add(current)) {
-        names += current.javaClass.name
+        if (current !== throwable)
+            append("\nCaused by: ")
+        append(current.javaClass.name)
+        val frames = current.stackTrace
+        for (frame in frames.take(MAX_EXCEPTION_FRAMES))
+            append("\n  at ").append(frame)
+        if (frames.size > MAX_EXCEPTION_FRAMES)
+            append("\n  ... ").append(frames.size - MAX_EXCEPTION_FRAMES).append(" more")
         current = current.cause
     }
-    return names.joinToString("\nCaused by: ")
 }

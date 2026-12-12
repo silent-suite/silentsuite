@@ -10,7 +10,8 @@ import { useCalendarListStore } from '@/app/stores/use-calendar-list-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
 import { usePreferencesStore } from '@/app/stores/use-preferences-store'
-import { formatPlacedSlot, planDue, planTask, planTaskMessage, resultHidesTask, SCHEDULED_LABEL, type PlacedSlot } from '../plan-task'
+import { formatDateForInputInZone } from '@/app/lib/tz'
+import { defaultPlaceSlot, formatPlacedSlot, parsePlanDuration, placeSlotStart, planDue, planTask, planTaskMessage, resultHidesTask, SCHEDULED_LABEL, type PlacedSlot } from '../plan-task'
 
 const auth = vi.hoisted(() => ({ canWrite: vi.fn(() => true) }))
 vi.mock('@/app/stores/use-auth-store', () => ({ useAuthStore: { getState: () => ({ canWrite: auth.canWrite }) } }))
@@ -288,5 +289,67 @@ describe('planTaskMessage', () => {
     const tIt = translator('it')
     expect(planTaskMessage({ kind: 'done', code: 'added', title: 'Relazione', slot: SLOT, disposition: 'complete', due: null, taskChangeQueued: false }, tIt, 'it', now))
       .toBe(`Evento aggiunto a «Personal»: ${formatPlacedSlot(SLOT.start, SLOT.end, '24h', 'UTC', 'it')}. Attività contrassegnata come completata.`)
+  })
+})
+
+describe('Place form values', () => {
+  const monday = new Date(2026, 10, 16)
+
+  it('starts at the next full hour when the week on screen contains today, else 09:00 on its first day', () => {
+    expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-18T10:20:00Z'))).toEqual({ date: '2026-11-18', time: '11:00' })
+    expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-18T23:40:00Z'))).toEqual({ date: '2026-11-19', time: '00:00' })
+    expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-22T23:40:00Z'))).toEqual({ date: '2026-11-23', time: '00:00' })
+    expect(defaultPlaceSlot(monday, 'Asia/Kolkata', new Date('2026-11-18T10:20:00Z'))).toEqual({ date: '2026-11-18', time: '16:00' })
+    // Daylight-saving gaps: the suggestion is a time that exists, so it is also what Add saves.
+    const santiago = defaultPlaceSlot(new Date(2026, 7, 31), 'America/Santiago', new Date('2026-09-06T03:35:00Z')) // Sat 23:35; midnight is skipped
+    expect(santiago).toEqual({ date: '2026-09-06', time: '01:00' })
+    expect(placeSlotStart(santiago.date, santiago.time, 'America/Santiago')).toEqual(new Date('2026-09-06T04:00:00Z'))
+    expect(defaultPlaceSlot(new Date(2026, 2, 2), 'America/New_York', new Date('2026-03-08T06:30:00Z'))).toEqual({ date: '2026-03-08', time: '03:00' }) // 01:30; 02:00 is skipped
+    // Fall-back: 01:00–02:00 happens twice. From either 01:30 the suggestion, as Add resolves it, is later.
+    for (const now of ['2026-11-01T05:30:00Z', '2026-11-01T06:30:00Z']) {
+      const slot = defaultPlaceSlot(new Date(2026, 9, 26), 'America/New_York', new Date(now))
+      expect(slot).toEqual({ date: '2026-11-01', time: '02:00' })
+      expect(placeSlotStart(slot.date, slot.time, 'America/New_York')!.getTime()).toBeGreaterThan(new Date(now).getTime())
+    }
+    expect(defaultPlaceSlot(monday, 'UTC', new Date('2026-11-25T10:00:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })
+    // "Today" is the calendar's day: 23:30 UTC on Sunday Nov 22 is already Monday in Auckland.
+    expect(defaultPlaceSlot(monday, 'Pacific/Auckland', new Date('2026-11-22T23:30:00Z'))).toEqual({ date: '2026-11-16', time: '09:00' })
+  })
+
+  it('always suggests a time that Add reads back as later than now, across clock changes', () => {
+    // Spring and autumn transition days in zones with 1-hour, 2-hour (Troll), 30-minute (Lord Howe) and midnight changes.
+    const cases: Array<[string, string]> = [
+      ['America/New_York', '2026-03-08'], ['America/New_York', '2026-11-01'],
+      ['America/Santiago', '2026-09-05'], ['America/Santiago', '2026-04-04'],
+      ['Antarctica/Troll', '2026-03-29'], ['Antarctica/Troll', '2026-10-25'],
+      ['Australia/Lord_Howe', '2026-04-05'], ['Australia/Lord_Howe', '2026-10-04'],
+      ['Europe/Berlin', '2026-10-25'], ['Asia/Kolkata', '2026-11-18'],
+    ]
+    for (const [zone, day] of cases) {
+      const from = new Date(`${day}T00:00:00Z`).getTime() - 86_400_000
+      for (let t = from; t < from + 3 * 86_400_000; t += 15 * 60_000) {
+        const now = new Date(t)
+        // A week on screen that starts on the zone's today, so the next-hour branch runs.
+        const [y, m, d] = formatDateForInputInZone(now, zone).split('-').map(Number)
+        const slot = defaultPlaceSlot(new Date(y, m - 1, d), zone, now)
+        const label = `${zone} ${now.toISOString()} -> ${slot.date} ${slot.time}`
+        const start = placeSlotStart(slot.date, slot.time, zone)
+        expect(start, label).not.toBeNull()
+        expect(start!.getTime(), label).toBeGreaterThan(t)
+        expect(start!.getTime() - t, label).toBeLessThanOrEqual(3 * 3_600_000)
+      }
+    }
+  }, 30_000) // About 2,900 suggestions; slow runners need more than the default 5 s.
+
+  it('reads the date and time in the calendar time zone', () => {
+    expect(placeSlotStart('2026-11-18', '13:30', 'UTC')).toEqual(new Date('2026-11-18T13:30:00Z'))
+    expect(placeSlotStart('2026-11-18', '13:30', 'Europe/Berlin')).toEqual(new Date('2026-11-18T12:30:00Z'))
+    expect(placeSlotStart('', '13:30', 'UTC')).toBeNull()
+    expect(placeSlotStart('2026-11-18', '', 'UTC')).toBeNull()
+  })
+
+  it('accepts only whole minutes from 5 to 1440', () => {
+    expect(parsePlanDuration('45')).toBe(45)
+    for (const text of ['', ' ', '4', '1441', '7.5', 'abc']) expect(parsePlanDuration(text)).toBeNull()
   })
 })

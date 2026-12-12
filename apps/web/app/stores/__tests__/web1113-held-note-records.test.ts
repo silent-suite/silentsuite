@@ -596,6 +596,43 @@ describe('#1113 D1 refused note text kept in a sealed record', () => {
     expect(await getAll(queueGuard())).toEqual([])
   })
 
+  it('copies text held after an error into the note\'s own notebook, then releases the held text and its record', async () => {
+    const { account, collection, item } = await makeSavedNote(BASE_TITLE, BASE_BODY)
+    server.seed(collection, [item])
+    installNoteAccount(account, collection, item)
+    showServerRow(collection, item, BASE_BODY)
+    const base = { title: BASE_TITLE, content: BASE_BODY, revision: item.etag as string }
+    const onLine = Object.getOwnPropertyDescriptor(globalThis.navigator, 'onLine')
+    Object.defineProperty(globalThis.navigator, 'onLine', { configurable: true, get: () => true })
+    onTestFinished(() => {
+      if (onLine) Object.defineProperty(globalThis.navigator, 'onLine', onLine)
+      else delete (globalThis.navigator as any).onLine
+    })
+    failNextWrite()
+    const saved = await useNoteStore.getState().updateNote(item.uid, { title: DRAFT_TITLE, content: DRAFT_BODY }, { base })
+    expect(saved).toBe(false)
+    // As the editor holds it, with the reason the notice's Save as a copy passes in that state.
+    holdNoteDraft(item.uid, { draft: { title: DRAFT_TITLE, content: DRAFT_BODY }, base, failed: 'error' })
+    await settleNoteTextForCount()
+    expect((await getAll(queueGuard())).map((record) => [record.itemUid, record.held])).toEqual([[item.uid, 'retry-exhausted']])
+
+    const copied = await useNoteStore.getState().saveNoteCopy(item.uid, {
+      draft: { title: DRAFT_TITLE, content: DRAFT_BODY },
+      base,
+      failed: 'error',
+    })
+    await settleNoteTextForCount()
+
+    expect(copied.kind).toBe('copied')
+    const copies = await liveCopies(account, collection)
+    expect(copies).toHaveLength(1)
+    expect(new TextDecoder().decode(await copies[0].getContent())).toBe(DRAFT_BODY)
+    // The original note stays at its server version.
+    expect(await serverText(account, collection, item.uid)).toBe(BASE_BODY)
+    expect(await getAll(queueGuard())).toEqual([])
+    expect(getHeldNoteDraft(item.uid)).toBeUndefined()
+  })
+
   it('counts a save as done when the banner\'s Retry already put the same text on the server', async () => {
     const { account, collection, item } = await makeSavedNote(BASE_TITLE, BASE_BODY)
     server.seed(collection, [item])
