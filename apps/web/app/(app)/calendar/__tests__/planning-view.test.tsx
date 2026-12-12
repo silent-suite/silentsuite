@@ -1,4 +1,5 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { NextIntlClientProvider } from 'next-intl'
 import type { Task } from '@silentsuite/core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import CalendarPage from '../calendar-workspace'
@@ -12,10 +13,13 @@ import { useToastStore } from '@/app/stores/use-toast-store'
 import { bumpAccountEpoch } from '@/app/lib/account-epoch'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useTaskStore } from '@/app/stores/use-task-store'
+import { usePreferencesStore } from '@/app/stores/use-preferences-store'
 import type { SlotClickEvent } from '../components/CalendarGrid'
 import { RightSidebarSlot } from '@/app/components/right-sidebar'
 import { formatLocale } from '@/app/lib/date'
 import { formatPlacedSlot } from '../lib/plan-task'
+import { PlaceTaskForm } from '../components/PlaceTaskForm'
+import de from '@/messages/de.json'
 
 const grid = vi.hoisted(() => ({ props: undefined as undefined | {
   onSlotClick?: (slot: SlotClickEvent) => void
@@ -308,5 +312,140 @@ describe('Planning view', () => {
     expect(show.closest('#app-right-sidebar')).not.toBeNull()
     fireEvent.click(show)
     expect(screen.getByRole('complementary', { name: 'Tasks to plan' }).parentElement?.id).toBe('app-right-sidebar')
+  })
+})
+
+describe('Placing a task from the keyboard', () => {
+  beforeEach(() => {
+    useExperimentalStore.setState({ planningAccounts: ['account-a'], planningDurations: { 'account-a': 60 } })
+    usePreferencesStore.setState({ defaultTimezone: 'UTC', firstDayOfWeek: 'monday' })
+    useCalendarListStore.setState({ calendars: [
+      { id: 'cal-a', name: 'Personal', color: '#10b981', visible: true, accessLevel: 2 },
+      { id: 'cal-b', name: 'Work', color: '#3b82f6', visible: true, accessLevel: 2 },
+    ], defaultCalendarId: 'cal-a' })
+    useTaskStore.setState({ tasks: [task({ id: 'open', title: 'Open task' }), task({ id: 'next', title: 'Next task' })] })
+  })
+
+  async function openForm(title = 'Open task') {
+    renderWithIntl(<CalendarPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show tasks sidebar' }))
+    const panel = screen.getByRole('complementary', { name: 'Tasks to plan' })
+    fireEvent.click(within(panel).getByRole('button', { name: `Place ${title}` }))
+    return panel
+  }
+
+  it('opens a form prefilled from the week on screen and the sidebar defaults, and adds one block with its own calendar and length', async () => {
+    const panel = await openForm()
+    const date = within(panel).getByLabelText('Date')
+    expect(date).toHaveFocus()
+    // The week on screen (from Mon Nov 16) does not contain today: 09:00 on its first day.
+    expect(date).toHaveValue('2026-11-16')
+    expect(within(panel).getByLabelText('Start')).toHaveValue('09:00')
+    expect(within(panel).getByLabelText('Duration')).toHaveValue(60)
+    expect(within(panel).getByLabelText('Calendar')).toHaveValue('cal-a')
+
+    fireEvent.change(date, { target: { value: '2026-11-18' } })
+    fireEvent.change(within(panel).getByLabelText('Start'), { target: { value: '13:30' } })
+    fireEvent.change(within(panel).getByLabelText('Duration'), { target: { value: '45' } })
+    fireEvent.change(within(panel).getByLabelText('Calendar'), { target: { value: 'cal-b' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+
+    await waitFor(() => expect(plan.planTask).toHaveBeenCalledExactlyOnceWith('open', new Date('2026-11-18T13:30:00Z'), 'cal-b', 'label', 45))
+    // The task stays listed here (the mock changes nothing), so focus returns to its Place button.
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Place Open task' })).toHaveFocus())
+    // The sidebar defaults are unchanged for the next block.
+    expect(within(panel).getByRole('combobox', { name: 'Add events to' })).toHaveValue('cal-a')
+  })
+
+  it('uses the form calendar and length for a slot click while the form is open, but the defaults for a drag', async () => {
+    const panel = await openForm()
+    fireEvent.change(within(panel).getByLabelText('Duration'), { target: { value: '90' } })
+    fireEvent.change(within(panel).getByLabelText('Calendar'), { target: { value: 'cal-b' } })
+    // The grid's drop preview shows the default length, so a drag saves exactly that.
+    const dropStart = new Date('2026-11-16T10:00:00Z')
+    act(() => grid.props!.onExternalDrop!(dropStart, { getData: () => 'open' } as unknown as DataTransfer))
+    await waitFor(() => expect(plan.planTask).toHaveBeenCalledExactlyOnceWith('open', dropStart, 'cal-a', 'label', 60))
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Place Open task' }))
+    fireEvent.change(within(panel).getByLabelText('Duration'), { target: { value: '90' } })
+    fireEvent.change(within(panel).getByLabelText('Calendar'), { target: { value: 'cal-b' } })
+    const slot = { startDate: new Date('2026-11-17T14:00:00Z'), endDate: new Date('2026-11-17T15:00:00Z'), allDay: false, position: { x: 0, y: 0 } }
+    act(() => grid.props!.onSlotClick!(slot))
+    await waitFor(() => expect(plan.planTask).toHaveBeenLastCalledWith('open', slot.startDate, 'cal-b', 'label', 90))
+  })
+
+  it('refuses an invalid length, from Add and from a slot click', async () => {
+    const panel = await openForm()
+    const duration = within(panel).getByLabelText('Duration')
+    fireEvent.change(duration, { target: { value: '2' } })
+    const add = within(panel).getByRole('button', { name: 'Add' })
+    add.focus()
+    fireEvent.click(add)
+    expect(within(panel).getByText('Enter a whole number of minutes from 5 to 1440.')).toBeInTheDocument()
+    expect(duration).toHaveAttribute('aria-invalid', 'true')
+    expect(duration).toHaveFocus()
+    expect(duration).toHaveAccessibleDescription('Enter a whole number of minutes from 5 to 1440.')
+    act(() => grid.props!.onSlotClick!({ startDate: new Date('2026-11-17T14:00:00Z'), endDate: new Date('2026-11-17T15:00:00Z'), allDay: false, position: { x: 0, y: 0 } }))
+    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ message: 'Enter a whole number of minutes from 5 to 1440.', variant: 'error' })])
+    expect(plan.planTask).not.toHaveBeenCalled()
+
+    fireEvent.change(within(panel).getByLabelText('Start'), { target: { value: '' } })
+    fireEvent.change(duration, { target: { value: '30' } })
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    expect(within(panel).getByText('Choose a date and start time.')).toBeInTheDocument()
+    expect(within(panel).getByLabelText('Start')).toHaveFocus()
+    expect(within(panel).getByLabelText('Start')).toHaveAccessibleDescription('Choose a date and start time.')
+    expect(plan.planTask).not.toHaveBeenCalled()
+  })
+
+  it('moves focus to the next task when the placed one leaves the list, and to Hide when none is left', async () => {
+    plan.planTask.mockImplementation(async (taskId: string) => {
+      useTaskStore.setState({ tasks: useTaskStore.getState().tasks.filter((t) => t.id !== taskId) })
+      return { ...added('Open task'), disposition: 'delete' }
+    })
+    const panel = await openForm()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Place Next task' })).toHaveFocus())
+    expect(within(panel).getByRole('status')).toHaveTextContent(`Added ${AT} to Personal. Task deleted.`)
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Place Next task' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Hide tasks sidebar' })).toHaveFocus())
+  })
+
+  it('moves focus to Show when the Scheduled label now hides the placed task', async () => {
+    plan.planTask.mockImplementation(async (taskId: string) => {
+      useTaskStore.setState({ tasks: useTaskStore.getState().tasks.map((t) => (t.id === taskId ? { ...t, categories: ['Scheduled'] } : t)) })
+      return added('Open task')
+    })
+    const panel = await openForm()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Show scheduled tasks' })).toHaveFocus())
+  })
+
+  it('returns focus to Place after an error or Escape', async () => {
+    plan.planTask.mockResolvedValue({ kind: 'error', code: 'notAdded' })
+    const panel = await openForm()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Place Open task' })).toHaveFocus())
+    expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({ variant: 'error' })])
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Place Open task' }))
+    expect(within(panel).getByLabelText('Date')).toHaveFocus()
+    fireEvent.keyDown(within(panel).getByLabelText('Date'), { key: 'Escape' })
+    expect(within(panel).queryByLabelText('Date')).not.toBeInTheDocument()
+    expect(within(panel).getByRole('button', { name: 'Place Open task' })).toHaveFocus()
+  })
+
+  it('shows the form and its errors in the app language', () => {
+    render(
+      <NextIntlClientProvider locale="de" messages={de}>
+        <PlaceTaskForm calendars={[{ id: 'cal-a', name: 'Personal' }]} defaultCalendarId="cal-a" defaultDuration={30} weekStart={new Date(2026, 10, 16)} timeZone="UTC" onOptionsChange={() => {}} onAdd={() => {}} />
+      </NextIntlClientProvider>,
+    )
+    for (const label of ['Datum', 'Beginn', 'Dauer', 'Kalender']) expect(screen.getByLabelText(label)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Dauer'), { target: { value: '4' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Hinzufügen' }))
+    expect(screen.getByLabelText('Dauer')).toHaveAccessibleDescription('Gib eine ganze Zahl von Minuten zwischen 5 und 1440 ein.')
   })
 })
