@@ -340,6 +340,48 @@ class UserInfo(models.Model):
         return "UserInfo<{}>".format(self.owner)
 
 
+class MfaState(models.Model):
+    """Per-account second-factor state.
+
+    ``totp_secret`` is ciphertext produced by the dedicated MFA encryption
+    key; plaintext TOTP material never reaches the database.
+    """
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="mfa_state")
+    totp_secret = models.BinaryField(null=True, blank=True)
+    encryption_key_version = models.PositiveSmallIntegerField(default=1)
+    enabled_at = models.DateTimeField(null=True, blank=True)
+    last_accepted_totp_step = models.BigIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects: models.manager.BaseManager["MfaState"]
+
+
+class MfaRecoveryCode(models.Model):
+    """A recovery code digest. The code itself is intentionally never stored."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="mfa_recovery_codes")
+    code_hash = models.CharField(max_length=128, unique=True)
+    batch_id = models.UUIDField(default=uuid.uuid4, db_index=True)
+    created_at = models.DateTimeField(default=timezone.now)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+
+    objects: models.manager.BaseManager["MfaRecoveryCode"]
+
+
+class MfaPendingLogin(models.Model):
+    """A short-lived, one-time continuation after a verified password proof."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="mfa_pending_logins")
+    challenge_hash = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField(db_index=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    objects: models.manager.BaseManager["MfaPendingLogin"]
+
+
 def sha256_hex(value: t.Union[str, bytes]) -> str:
     if isinstance(value, str):
         value = value.encode("utf-8")

@@ -256,6 +256,11 @@ if "DJANGO_MEDIA_ROOT" in os.environ:
 if env_flag("ETEBASE_DISABLE_SIGNUP"):
     ETEBASE_CREATE_USER_FUNC = "etebase_server.django.utils.create_user_blocked"
 
+# MFA secrets are encrypted with a separately managed, base64url-encoded
+# 32-byte key.  Do not derive this from SECRET_KEY: operators must be able to
+# rotate and restore the MFA key independently.
+ETEBASE_MFA_ENCRYPTION_KEY = os.environ.get("ETEBASE_MFA_ENCRYPTION_KEY")
+
 # ──────────────────────────────────────────────────────────────────────
 # Production HTTPS and secure-cookie defaults (SEC-R7.8)
 #
