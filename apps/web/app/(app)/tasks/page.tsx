@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { X, ChevronDown, Calendar, Flag, WifiOff, TriangleAlert, Plus, AlignLeft, Pencil, List, Folder, Tag, MapPin, Link, BarChart3, CircleDot } from 'lucide-react'
+import { X, ChevronDown, ChevronRight, Calendar, Flag, WifiOff, TriangleAlert, Plus, AlignLeft, Pencil, List, Folder, Tag, MapPin, Link, BarChart3, CircleDot } from 'lucide-react'
 import { useTranslations } from 'next-intl'
 import { LabelEditor, LabelChips } from '@/app/components/LabelEditor'
 import { useTaskStore, type TaskSaveError } from '@/app/stores/use-task-store'
@@ -11,6 +11,8 @@ import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useTaskListStore } from '@/app/stores/use-task-list-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
 import { useAuthStore } from '@/app/stores/use-auth-store'
+import { usePreferencesStore } from '@/app/stores/use-preferences-store'
+import { usePreferencesSyncStore } from '@/app/stores/use-preferences-sync-store'
 import { formatDate } from '@/app/lib/date'
 import { canWriteCollection, defaultWritableListId, findItemCollection } from '@/app/lib/collection-access'
 
@@ -152,15 +154,18 @@ function sortTasks(tasks: Task[]): Task[] {
 
 // ── Due-date headings ──
 
-type TaskGroupKey = 'overdue' | 'today' | 'next7' | 'later' | 'none' | 'closed'
+type TaskGroupKey = 'overdue' | 'today' | 'next7' | 'later' | 'none' | 'completed' | 'cancelled'
 
 // Overdue sits above Today so missed work is seen first. Next 7 days is today plus the next six
-// local dates, so its heading holds days 1–6 (day 0 is Today). Closed tasks keep their own
-// heading at the end so they stay reachable without counting as due.
-const TASK_GROUPS: readonly TaskGroupKey[] = ['overdue', 'today', 'next7', 'later', 'none', 'closed']
+// local dates, so its heading holds days 1–6 (day 0 is Today). Completed and Cancelled come last,
+// each under its own heading that can be collapsed, so closed tasks stay reachable without
+// counting as due.
+const TASK_GROUPS: readonly TaskGroupKey[] = ['overdue', 'today', 'next7', 'later', 'none', 'completed', 'cancelled']
 
+// A cancelled task was not done, so it never counts as completed.
 function taskGroupKey(task: Task, now: Date): TaskGroupKey {
-  if (isClosedTask(task)) return 'closed'
+  if (task.status === 'cancelled') return 'cancelled'
+  if (isClosedTask(task)) return 'completed'
   if (!task.due_date) return 'none'
   const offset = dueDayOffset(task.due_date, now)
   if (offset < 0) return 'overdue'
@@ -196,6 +201,19 @@ function useLocalNow(): Date {
     return () => window.clearTimeout(id)
   }, [now])
   return now
+}
+
+// Whether Completed and Cancelled are open is a synced preference. Quick toggles send one save,
+// a second after the last one; a save that fails or is overtaken changes nothing here, as the
+// choice is already kept in this browser and goes out with the next save.
+let sectionSaveTimer: ReturnType<typeof setTimeout> | null = null
+
+function saveTaskSectionsSoon() {
+  if (sectionSaveTimer) clearTimeout(sectionSaveTimer)
+  sectionSaveTimer = setTimeout(() => {
+    sectionSaveTimer = null
+    usePreferencesSyncStore.getState().pushNow().catch(() => {})
+  }, 1000)
 }
 
 // ── TaskQuickAdd ──
@@ -1325,6 +1343,9 @@ export default function TasksPage() {
   const sortedTasks = useMemo(() => sortTasks(searchedTasks), [searchedTasks])
   const now = useLocalNow()
   const taskGroups = useMemo(() => groupTasksByDue(sortedTasks, now), [sortedTasks, now])
+  const completedExpanded = usePreferencesStore((s) => s.tasksCompletedExpanded)
+  const cancelledExpanded = usePreferencesStore((s) => s.tasksCancelledExpanded)
+  const setSectionExpanded = usePreferencesStore((s) => s.setTaskSectionExpanded)
   const isEmpty = tasks.length === 0 && !isLoading
   const loadFailed = isEmpty && !tasksLoaded
 
@@ -1397,17 +1418,40 @@ export default function TasksPage() {
               that moves heading (at midnight or after a due-date edit) keeps its open editor and
               unsaved draft instead of remounting. */}
           <div className="space-y-1.5">
-            {taskGroups.flatMap((group, index) => [
-              <h3
-                key={`heading-${group.key}`}
-                className={`px-1 pb-0.5 text-xs font-medium text-[rgb(var(--muted))] ${index > 0 ? 'pt-3' : ''}`}
-              >
-                {taskText(`groups.${group.key}`)} · {group.tasks.length}
-              </h3>,
-              ...group.tasks.map((task) => (
+            {taskGroups.flatMap((group, index) => {
+              const headingClass = `px-1 pb-0.5 text-xs font-medium text-[rgb(var(--muted))] ${index > 0 ? 'pt-3' : ''}`
+              const rows = group.tasks.map((task) => (
                 <TaskItem key={task.id} task={task} onEdit={setEditTask} now={now} />
-              )),
-            ])}
+              ))
+              if (group.key !== 'completed' && group.key !== 'cancelled') {
+                return [
+                  <h3 key={`heading-${group.key}`} className={headingClass}>
+                    {taskText(`groups.${group.key}`)} · {group.tasks.length}
+                  </h3>,
+                  ...rows,
+                ]
+              }
+              const section = group.key
+              const expanded = section === 'completed' ? completedExpanded : cancelledExpanded
+              const Chevron = expanded ? ChevronDown : ChevronRight
+              return [
+                <h3 key={`heading-${section}`} className={headingClass}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSectionExpanded(section, !expanded)
+                      saveTaskSectionsSoon()
+                    }}
+                    aria-expanded={expanded}
+                    className="-ml-1 inline-flex items-center gap-1 rounded-md px-1 py-1 max-md:min-h-[44px] hover:text-[rgb(var(--foreground))] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                  >
+                    <Chevron className="h-3.5 w-3.5" aria-hidden="true" />
+                    {taskText(`groups.${group.key}`)} · {group.tasks.length}
+                  </button>
+                </h3>,
+                ...(expanded ? rows : []),
+              ]
+            })}
           </div>
         </PullToRefresh>
       )}

@@ -490,7 +490,8 @@
       "next7": "Prossimi 7 giorni",
       "later": "Più avanti",
       "none": "Senza data",
-      "closed": "Completate o annullate"
+      "completed": "Completate",
+      "cancelled": "Annullate"
     },
     "emptyTitle": "Ancora nessuna attività",
     "emptyDescription": "Aggiungi la tua prima attività nel campo qui sopra."
