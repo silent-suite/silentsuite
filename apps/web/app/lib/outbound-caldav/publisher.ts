@@ -25,6 +25,23 @@ export const hasLiveWork = (state: GrantState, now: number) => state.grant.mode 
 
 // Grants already reported unavailable for a missing approval, per owner control, by grant ID and generation.
 const refusals = new WeakMap<OwnerControl, Map<string, number>>()
+// When each owner control last found a grant its approval did not cover, by grant ID.
+const refusedAt = new WeakMap<OwnerControl, Map<string, number>>()
+
+async function checkApproval(context: CopyContext, grant: Grant) {
+  const allowed = await isGrantApproved(context, grant)
+  context.assertCurrent()
+  const refused = refusedAt.get(context.control) ?? new Map<string, number>()
+  refusedAt.set(context.control, refused)
+  if (allowed) refused.delete(grant.id)
+  else refused.set(grant.id, Date.now())
+  return allowed
+}
+
+/** The grants this owner control refused at its latest approval check, with the time of that check. */
+export function refusedGrants(control: OwnerControl): Record<string, number> {
+  return Object.fromEntries(refusedAt.get(control) ?? [])
+}
 
 /** Tell the server once per generation, so an unapproved share does not loop. */
 async function refuse({ control, assertCurrent }: CopyContext, grant: Grant) {
@@ -70,8 +87,7 @@ export async function processWork(context: CopyContext, state: GrantState): Prom
     const source = grant.sources.find(({ uid, kind }) => uid === work.sourceUid && kind === work.sourceKind)
     if (!source || (copy && source.uid !== grant.sourceUid)) throw new IntentError('conflict')
     // Only the owner's encrypted approval, never the server's grant alone, admits a source; check before any read.
-    if (!await isGrantApproved(context, grant)) throw new IntentError('unavailable')
-    assertCurrent()
+    if (!await checkApproval(context, grant)) throw new IntentError('unavailable')
     let destination
     try { [destination] = await scan(context, [source]) }
     catch (error) {
@@ -109,9 +125,7 @@ export async function refreshSnapshot(context: PublisherContext, state: GrantSta
   const { grant } = state
   if (!grant.sourceToken || hasLiveWork(state, clock(context))) return
   // Only the owner's encrypted approval, never the server's grant alone, admits a source; check before any read.
-  const allowed = await isGrantApproved(context, grant)
-  assertCurrent()
-  if (!allowed) return refuse(context, grant)
+  if (!await checkApproval(context, grant)) return refuse(context, grant)
   let snapshot
   let reason: PublishFailure = 'source_unavailable'
   try {

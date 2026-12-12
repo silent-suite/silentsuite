@@ -13,7 +13,7 @@ import { readSource, type SourceItem } from '../native'
 import { calendarUID } from '../resource'
 import { SOURCE_FORMAT, type SourceKind } from '../kinds'
 import { createOwnerControl, type Grant, type GrantState, type Intent } from '../control'
-import { startPolling } from '../poll'
+import { startPolling, type PublisherStatus } from '../poll'
 import { processWork, reconcileCopies, refreshSnapshot, type PublisherContext } from '../publisher'
 import { makeSnapshot, prepareIntent, type Projection } from '../transactions'
 import { serializeNativeItem, type NativeAccount, type NativeCollection, type NativeItem, type NativeItemManager } from '../wire'
@@ -791,6 +791,37 @@ describe('owner approvals', () => {
     send.mockClear()
     await refreshSnapshot(context, state)
     expect(endpoints(send)).toEqual(['state', 'publish'])
+  })
+
+  it('reports the shares a publisher refused in its status until their approval covers them', async () => {
+    vi.useFakeTimers()
+    try {
+      const { collection, items, account } = native
+      vi.spyOn(items, 'list').mockResolvedValue({ data: [collection.item], done: true, stoken: 'cursor' })
+      const state = view(collection.uid, 'full')
+      state.grant.phase = 'stale'
+      const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+        const endpoint = path(url)
+        if (endpoint === '/capability') return Response.json({ enabled: true })
+        if (endpoint === '/grants') return Response.json({ grants: [legacyGrant(state.grant)] })
+        if (endpoint.endsWith('/state')) return Response.json(legacyState(state))
+        return Response.json({ grant: legacyGrant(state.grant) })
+      })
+      const signal = new AbortController().signal
+      const context: PublisherContext = { account, assertCurrent: release, projection, assertSourcesIdle: async () => undefined,
+        control: createOwnerControl({ account, signal, assertCurrent: release }, send) }
+      const statuses: PublisherStatus[] = []
+      const poller = startPolling(context, signal, (status) => statuses.push(status))
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(Object.keys(statuses.at(-1)!.refused ?? {})).toEqual(['owner-grant'])
+      await native.approve(state.grant)
+      poller.wake()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(statuses.at(-1)!.refused).toEqual({})
+      poller.stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('deletes the approval of a revoked share', async () => {

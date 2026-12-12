@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { bumpAccountEpoch } from '@/app/lib/account-epoch'
+import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { ExternalSharingPublisher } from '@/app/lib/outbound-caldav/mount'
 import { ExternalSharingLink, ExternalSharingSetting } from '@/app/lib/outbound-caldav/settings-entry'
+import { useOutboundStatusStore } from '@/app/lib/outbound-caldav/session'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 import ExternalSharingPage from './page'
@@ -609,17 +610,19 @@ it('names the new settings copy and the sharing page link', async () => {
   expect(screen.getByText('Keep an enabled, signed-in SilentSuite web tab online, or turn on External sharing in the Bridge, to publish updates and apply changes from apps and AI agents.')).toBeInTheDocument()
 })
 
-it('shows the server status without a Confirm button while approvals cannot be read', async () => {
+it('says when approvals could not be read and reads them again on List shares', async () => {
   useMixedCollections()
   mixedFetch([mixedGrant])
   approval.state.mockReturnValue('needs_confirmation')
-  approval.load.mockRejectedValue(new Error('approvals unavailable'))
+  approval.load.mockRejectedValueOnce(new Error('approvals unavailable'))
   renderSettings()
   fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
   await screen.findByText('Claude agent')
-  await waitFor(() => expect(approval.load).toHaveBeenCalled())
-  expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Published')
+  await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Could not check the approval'))
   expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Needs your confirmation · Not published'))
+  expect(approval.load).toHaveBeenCalledTimes(2)
 })
 
 it('confirms only collections it can identify on this device', async () => {
@@ -649,4 +652,35 @@ it('confirms only collections it can identify on this device', async () => {
   expect(screen.queryByRole('button', { name: 'Confirm', exact: true })).not.toBeInTheDocument()
   expect(screen.queryByText('Unknown collection')).not.toBeInTheDocument()
   expect(approval.write).not.toHaveBeenCalled()
+})
+
+it('shows a share the publisher refused as changed, except for a refusal from before the owner confirmed it', async () => {
+  useMixedCollections()
+  mixedFetch([mixedGrant])
+  localStorage.setItem(preference, 'on')
+  const report = (refused: Record<string, number>) => act(() => {
+    useOutboundStatusStore.setState({ current: {
+      session: { account: fixture.account, fingerprint: 'fingerprint-a', epoch: getAccountEpoch(), origin: 'https://native.fixture.invalid', userId: 'auth-user' },
+      status: { availability: 'ready', grants: [mixedGrant as never], refused },
+    } } as never)
+  })
+  render(<ExternalSharingPage />)
+  // The share list matches the approval, but the publisher refused what the server gave it.
+  report({ 'share-1': Date.now() })
+  await waitFor(() => expect(rowText('Claude agent')).toBe(
+    'Claude agent · Read only · cal-a, task-a, +2 more · Not published: the shared collections changed. Revoke this share and create it again.',
+  ))
+  // A share without an approval asks for confirmation; the publisher's earlier refusal no longer counts once confirmed.
+  approval.state.mockReturnValue('needs_confirmation')
+  approval.write.mockImplementation(async () => { approval.state.mockReturnValue('approved') })
+  report({ 'share-1': Date.now() - 1000 })
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm share for Claude agent' }))
+  const confirm = within(screen.getByText('Confirm that this share may include:').parentElement!).getByRole('button', { name: 'Confirm', exact: true })
+  await waitFor(() => expect(confirm).toBeEnabled())
+  fireEvent.click(confirm)
+  await waitFor(() => expect(rowText('Claude agent')).toBe('Claude agent · Read only · cal-a, task-a, +2 more · Published'))
+  // A refusal after the confirmation is shown again.
+  report({ 'share-1': Date.now() + 1000 })
+  await waitFor(() => expect(rowText('Claude agent')).toContain('Not published: the shared collections changed.'))
 })

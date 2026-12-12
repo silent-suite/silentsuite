@@ -1,5 +1,5 @@
 import { ControlError, type Grant } from './control'
-import { hasLiveWork, nextWork, processWork, refreshSnapshot, type PublisherContext } from './publisher'
+import { hasLiveWork, nextWork, processWork, refreshSnapshot, refusedGrants, type PublisherContext } from './publisher'
 
 const POLL_INTERVAL_MS = 1_500
 const RENEW_AFTER_MS = 45_000
@@ -11,6 +11,8 @@ const PASSIVE_WAKE_MS = 60_000
 export interface PublisherStatus {
   availability: 'ready' | 'unavailable' | 'disabled'
   grants?: Grant[]
+  /** Shares this publisher refused because their approval did not cover the server's state, with the time it checked. */
+  refused?: Record<string, number>
 }
 
 export interface Poller {
@@ -99,7 +101,7 @@ export function startPolling(
       const listed = await control.list()
       assertCurrent()
       grants = listed
-      update({ availability: 'ready', grants })
+      update({ availability: 'ready', grants, refused: refusedGrants(control) })
       const current = new Set(grants.map((grant) => grant.id))
       for (const id of latestAttempt.keys()) if (!current.has(id)) latestAttempt.delete(id)
       const kept = passive ? grants.filter((grant) => grant.mode === 'scheduler') : grants

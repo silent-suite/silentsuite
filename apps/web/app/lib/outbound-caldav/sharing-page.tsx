@@ -58,6 +58,7 @@ const PHASE_NAMES: Record<Grant['phase'], string> = {
 const APPROVAL_NAMES = {
   needs_confirmation: 'Needs your confirmation · Not published',
   mismatch: 'Not published: the shared collections changed. Revoke this share and create it again.',
+  unchecked: 'Could not check the approval',
 }
 
 function accessName(grant: Grant) {
@@ -86,7 +87,7 @@ export function ExternalSharingPage() {
       {enabled && !canShare && <p role="status" className="text-sm">Creating shares requires an online connection and write access.</p>}
       {session && <div key={`${session.epoch}:${session.fingerprint}:${session.userId}`} className="space-y-4">
         {enabled && canShare && status?.availability === 'ready' && <CreateShare session={session} />}
-        <ManageShares session={session} enabled={enabled} automatic={status?.grants} live={status?.availability === 'ready'} />
+        <ManageShares session={session} enabled={enabled} automatic={status?.grants} refused={status?.refused} live={status?.availability === 'ready'} />
       </div>}
     </section>
   )
@@ -349,7 +350,9 @@ function Credentials({ value, close }: { value: GrantCredentials; close: () => v
   )
 }
 
-function ManageShares({ session, enabled, automatic, live }: { session: Session; enabled: boolean; automatic?: Grant[]; live: boolean }) {
+function ManageShares({ session, enabled, automatic, refused, live }: {
+  session: Session; enabled: boolean; automatic?: Grant[]; refused?: Record<string, number>; live: boolean
+}) {
   const collections = useEtebaseStore((s) => s.collections)
   const [lastKnown, setLastKnown] = useState<Grant[] | undefined>()
   useEffect(() => { if (automatic && enabled) setLastKnown(automatic) }, [automatic, enabled])
@@ -359,8 +362,10 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
   // Names come from the collections themselves; 'missing' when one of them cannot be identified.
   const [approve, setApprove] = useState<{ grant: Grant; names?: string[]; missing?: true } | null>(null)
   // Approvals read for one set of listed shares; bump the round to read them again after a confirmation.
-  const [approvals, setApprovals] = useState<{ key: string; state: (grant: Grant) => ApprovalState } | null>(null)
+  const [approvals, setApprovals] = useState<{ key: string; state?: (grant: Grant) => ApprovalState } | null>(null)
   const [approvalRound, setApprovalRound] = useState(0)
+  // When this page confirmed each share; a publisher refusal checked before then is out of date.
+  const confirmedAt = useRef(new Map<string, number>())
   // Bookings that may not be in the calendar yet, once a revoke has checked; 'unknown' when the server could not say.
   const [uncopied, setUncopied] = useState<number | 'unknown' | null>(null)
   const [working, setWorking] = useState(false)
@@ -423,11 +428,21 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
       const loaded = await loadApprovals(scope)
       scope.assertCurrent()
       setApprovals({ key: approvalKey, state: (grant) => grantApprovalState(grant, loaded) })
-    })().catch(() => undefined)
+    })().catch(() => {
+      // Unreadable approvals are reported as such, never as approved; List shares reads them again.
+      if (!scope.signal.aborted) setApprovals({ key: approvalKey })
+    })
     return () => scope.close()
   }, [session, approvalKey])
   // Until approvals for the current list are read, rows show the server status and no Confirm button.
-  const approvalState = approvals?.key === approvalKey ? approvals.state : () => 'approved' as const
+  const approvalState = (grant: Grant): ApprovalState | 'unchecked' | null => {
+    if (approvals?.key !== approvalKey) return null
+    if (!approvals.state) return 'unchecked'
+    const state = approvals.state(grant)
+    // The publisher checks the server's current state of the share, which can differ from this list.
+    const refusal = refused?.[grant.id]
+    return state === 'approved' && refusal !== undefined && refusal > (confirmedAt.current.get(grant.id) ?? -Infinity) ? 'mismatch' : state
+  }
   const collectionName = (source: GrantSource): string | null => {
     try {
       const found = (collections?.[SOURCE_FORMAT[source.kind].store] ?? []).find((item: { uid: string }) => item.uid === source.uid)
@@ -437,7 +452,7 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
   return (
     <div className={CARD}>
       <h3 className="font-medium">Existing shares</h3>
-      <button type="button" className={OUTLINE} disabled={working} onClick={() => { void run(async (scope) => {
+      <button type="button" className={OUTLINE} disabled={working} onClick={() => { setApprovalRound((round) => round + 1); void run(async (scope) => {
         const listed = await scope.control.list()
         scope.assertCurrent()
         setManual(listed)
@@ -450,7 +465,7 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
           const names = grant.sources.map(collectionName).filter((name) => name !== null)
           const shown = names.length > 2 ? [...names.slice(0, 2), `+${names.length - 2} more`] : names
           const parts = [accessName(grant), ...(shown.length ? [shown.join(', ')] : []),
-            approval === 'approved' ? PHASE_NAMES[grant.phase] : APPROVAL_NAMES[approval]]
+            approval === 'approved' || approval === null ? PHASE_NAMES[grant.phase] : APPROVAL_NAMES[approval]]
           return <li key={grant.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-sm">
             <div className="min-w-0 space-y-1">
               <p className="break-words"><span className="font-medium">{grant.label}</span>{parts.map((part) => ` · ${part}`).join('')}</p>
@@ -480,6 +495,7 @@ function ManageShares({ session, enabled, automatic, live }: { session: Session;
             const { writeGrantApproval } = await import('./approval')
             await writeGrantApproval(approve.grant, scope)
             scope.assertCurrent()
+            confirmedAt.current.set(approve.grant.id, Date.now())
             setApprove(null)
             setApprovalRound((round) => round + 1)
             // The approval is saved; a failed refresh only leaves the last listed status in place.
