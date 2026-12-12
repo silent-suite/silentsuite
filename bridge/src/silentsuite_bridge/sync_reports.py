@@ -245,7 +245,7 @@ def generation_current(user, owner):
 
 
 def record(user, owner, at, fields, *, recovered_services=(), recovered_start=None):
-    """Append one accepted terminal outcome. Failure of local I/O is optional."""
+    """Return True after storing an accepted terminal outcome."""
     if owner is None:
         return None
     try:
@@ -294,6 +294,7 @@ def record(user, owner, at, fields, *, recovered_services=(), recovered_start=No
                 else:
                     entries.append(decoded)
                 _write(path, epoch, entries[-LIMIT:])
+                return True
     except (OSError, ValueError):
         return None
 

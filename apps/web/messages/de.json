@@ -162,6 +162,8 @@
     "formatAnyway": "Trotzdem formatieren",
     "formatAnywayHint": "Dieser Tab reagiert möglicherweise nicht mehr, während die Notiz formatiert wird.",
     "offlineMessage": "Du bist offline. Änderungen an einer geöffneten Notiz werden verschlüsselt auf diesem Gerät gespeichert und synchronisiert, sobald du wieder verbunden bist – außer die Notiz wurde anderswo geändert oder der Editor zeigt „Nicht gespeichert“. Neue Notizen und Verschiebungen brauchen eine Verbindung, daher sind „Neue Notiz“ und die Notizbuchauswahl deaktiviert.",
+    "storageWarningNotSaved": "Dieser Browser kann diesen Text löschen, wenn du an sieben Tagen surfst, ohne SilentSuite zu verwenden. Mit „Als Kopie speichern“ behältst du ihn als neue, verschlüsselte Notiz.",
+    "storageWarningOffline": "Dieser Browser kann Änderungen, die auf diesem Gerät gespeichert sind, löschen, wenn du an sieben Tagen surfst, ohne SilentSuite zu verwenden.",
     "backToNotes": "Zurück zu den Notizen",
     "subscriptionRequired": "Abonnement erforderlich",
     "noWritableNotebook": "Kein beschreibbares Notizbuch angezeigt",
@@ -488,7 +490,8 @@
       "next7": "Nächste 7 Tage",
       "later": "Später",
       "none": "Ohne Datum",
-      "closed": "Erledigt oder abgebrochen"
+      "completed": "Erledigt",
+      "cancelled": "Abgebrochen"
     },
     "emptyTitle": "Noch keine Aufgaben",
     "emptyDescription": "Füge oben deine erste Aufgabe hinzu."
@@ -704,12 +707,22 @@
     "noCalendar": "Kein Kalender verfügbar",
     "showScheduled": "Aufgaben mit dem Label „{label}“ anzeigen",
     "showScheduledTasks": "Eingeplante Aufgaben anzeigen",
-    "armedHint": "Klicke auf ein Zeitfenster, um die Aufgabe einzuplanen. Drücke Esc zum Abbrechen.",
     "cancelPlacing": "Einplanen von {title} abbrechen",
     "placeTask": "{title} einplanen",
     "adding": "Wird hinzugefügt …",
     "place": "Einplanen",
     "cancel": "Abbrechen",
+    "placeForm": {
+      "date": "Datum",
+      "start": "Beginn",
+      "duration": "Dauer",
+      "minutes": "Minuten",
+      "calendar": "Kalender",
+      "add": "Hinzufügen",
+      "orClickSlot": "Oder klicke auf ein Zeitfenster.",
+      "slotError": "Wähle ein Datum und eine Startzeit.",
+      "durationError": "Gib eine ganze Zahl von Minuten zwischen {min} und {max} ein."
+    },
     "untitled": "Ohne Titel",
     "empty": "Keine offenen Aufgaben zum Einplanen.",
     "due": {

@@ -28,6 +28,12 @@ class Grant(models.Model):
     # Uids rather than foreign keys, so a removed calendar makes the share stale
     # instead of silently shrinking the busy time it covers.
     busy_source_uids = models.JSONField(default=list)
+    source_kind = models.CharField(max_length=8, default="events")
+    # Full detail only. Keep the chosen order and retain missing source UIDs so
+    # a deleted collection invalidates the publication instead of shrinking it.
+    extra_sources = models.JSONField(default=list)
+    access_level = models.CharField(max_length=10, default="read_write")
+    publish_failure = models.CharField(max_length=20, blank=True)
     # {calendar uid: stoken uid} at the last publication, busy-add or copy.
     published_stokens = models.JSONField(default=dict)
 
@@ -35,6 +41,7 @@ class Grant(models.Model):
 class Resource(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     grant = models.ForeignKey(Grant, on_delete=models.CASCADE)
+    source_index = models.PositiveSmallIntegerField(default=0)
     href = models.CharField(max_length=128)
     uid = models.CharField(max_length=1024)
     # Null for a scheduler booking that no owner app has copied yet.
@@ -54,15 +61,16 @@ class Resource(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=("grant", "href"), name="outbound_resource_href"),
-            models.UniqueConstraint(fields=("grant", "uid"), name="outbound_resource_uid"),
-            models.UniqueConstraint(fields=("grant", "native_uid"), name="outbound_resource_native"),
+            models.UniqueConstraint(fields=("grant", "source_index", "href"), name="outbound_resource_href"),
+            models.UniqueConstraint(fields=("grant", "source_index", "uid"), name="outbound_resource_uid"),
+            models.UniqueConstraint(fields=("grant", "source_index", "native_uid"), name="outbound_resource_native"),
         ]
 
 
 class Intent(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     grant = models.ForeignKey(Grant, on_delete=models.CASCADE)
+    source_index = models.PositiveSmallIntegerField(default=0)
     kind = models.CharField(max_length=7)
     generation = models.PositiveBigIntegerField()
     source_token = models.CharField(max_length=43)
@@ -85,12 +93,12 @@ class Intent(models.Model):
 
     class Meta:
         indexes = [
-            models.Index(fields=["grant", "href_digest", "finished_at"], name="outbound_intent_href"),
+            models.Index(fields=["grant", "source_index", "href_digest", "finished_at"], name="outbound_intent_href"),
             models.Index(fields=["status", "expires_at"], name="outbound_intent_pending"),
             models.Index(fields=["retain_until"], name="outbound_intent_retention"),
         ]
         constraints = [
             models.UniqueConstraint(
-                fields=("grant", "href_digest"), condition=Q(status=102), name="outbound_one_pending_href"
+                fields=("grant", "source_index", "href_digest"), condition=Q(status=102), name="outbound_one_pending_href"
             )
         ]

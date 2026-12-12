@@ -76,4 +76,17 @@ Use Safari.
 4. On iPadOS 26 or later, leave **Open as Web App** turned on.
 5. Tap **Add**.
 
+### Safari or the Home Screen app
+
+- **Use the Home Screen app for Notes.** Safari deletes a website's stored data after seven days of Safari use without a tap, click or key press on that website. WebKit says a web app added to the Home Screen is exempt.
+- **The two keep separate data.** Text marked **Not saved** in a Safari tab is not in the Home Screen app. In Safari, save it first, or use **Save as a copy**.
+
 The installed web app does not sync SilentSuite data into the native iOS Calendar, Contacts, or Reminders apps. See [SilentSuite for iOS](./ios.md) for what is on the roadmap.
+
+## Offline
+
+Once you have opened SilentSuite online, the browser keeps a copy of each app page you opened, so the web app also opens there without a connection, in a tab or installed. When you move to a page inside the app, the browser fetches that page once more in the background to keep it. A page waits up to 3 seconds for the server, then opens from the copy. Without a connection, the start page opens Calendar. If the server does not answer at all, the start page and then Calendar each wait 3 seconds. A page you have not opened online yet, Calendar included, shows that you are offline. The sign-in pages are not part of the copy.
+
+The copy is the app itself: it holds none of your events, contacts, tasks or notes, and no account details, so logging out leaves it in place, together with the times pages were last saved to it or opened from it. To open your account offline, the browser must still hold your sign-in ([What a Signed-In Browser Keeps](../encryption-explained.md#what-a-signed-in-browser-keeps) says when it does). Your items appear once the app reaches the server again; for notes, see [Offline](../notes.md#offline) in the Notes guide. After an update, or when you change the language, the browser fetches the kept pages again in the background.
+
+On a self-hosted server, this needs HTTPS: browsers keep pages for offline use only on a secure connection, which plain HTTP is not except on `localhost`.

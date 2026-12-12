@@ -101,6 +101,12 @@ Text the browser has not stored yet, such as typing in the last moments before t
 
 A note whose last save is still running opens read-only until that save ends.
 
+Safari can delete the text this browser keeps, which includes edits waiting to sync:
+
+- **The rule.** Safari deletes a website's stored data after seven days of Safari use without a tap, click or key press on that website. Scrolling does not count.
+- **The Home Screen app.** On iPhone and iPad, SilentSuite opened from the Home Screen as a web app is exempt from that rule. See [Safari or the Home Screen app](./apps/web.md#safari-or-the-home-screen-app).
+- **The notice.** In Safari, and in other browsers built on Apple's WebKit engine, such as Chrome and Firefox on iPhone, a note marked **Not saved** shows a notice that says so and offers **Save as a copy**.
+
 ### Log Out
 
 Logging out deletes this browser's offline storage, and the account key and notebook names the browser keeps while you are signed in ([What a Signed-In Browser Keeps](./encryption-explained.md#what-a-signed-in-browser-keeps) explains where they are kept).
@@ -151,7 +157,7 @@ The sign-in page then says how many changes are kept and until when they can be 
 - **Delete now** deletes the changes it counted, after one confirmation, then says they were deleted. **Log out** deletes them too.
   - Changes kept after it counted, for example when a session ends in another tab, stay kept, and the notice then shows them.
   - If a sign-in in another tab put them back first, to be sent, nothing is deleted, and the page says so.
-- They are deleted **30 days** after the session ended, the next time SilentSuite opens in this browser. Safari on iPhone and iPad can delete them sooner: it deletes a website's storage after seven days of use without a visit to that website, unless the website was added to the Home Screen.
+- They are deleted **30 days** after the session ended, the next time SilentSuite opens in this browser. Safari can delete them sooner: it deletes a website's storage after seven days of Safari use without a tap, click or key press on that website, unless on iPhone or iPad the website runs from the Home Screen.
 
 A note save refused because the session ended takes you to the sign-in page, which says what was kept, unless the browser could not store the note's text or keep the changes, as described in this section.
 
@@ -271,9 +277,11 @@ What happens to a note's links:
 
 Edits made while offline to a note that is already open are encrypted locally and sent when you reconnect, unless the note changed somewhere else in the meantime. Then your edit stays in this browser and is not sent (see [When a Note Changes in Two Places](#when-a-note-changes-in-two-places)). A note you delete while offline leaves the list at once, and the delete is sent when you reconnect. If the note has changes still waiting in this browser, the delete does not happen while you are offline, and no message says why. On the hosted service with "Keep me signed in on this device" off (the default), edits and deletes still waiting when you close the tab can be lost: opening SilentSuite in a new tab while you are online and no other tab is signed in to the same account signs you out and deletes them, as it does text that was not saved (see [Text That Was Not Saved](#text-that-was-not-saved)).
 
+In Safari and other WebKit-based browsers, such as Chrome and Firefox on iPhone, the offline banner adds that the browser can delete edits kept on this device after seven days of browsing without using SilentSuite. See [Text That Was Not Saved](#text-that-was-not-saved).
+
 In the web app, creating a note, moving one to another notebook, saving one as a copy, and deleting a notebook need a connection. While you are offline, **New note** and the notebook menu in the editor are turned off, and the page says why. They turn on again when the connection returns. In the Android app, a move works offline and is sent at the next sync.
 
-Reloading the web app while offline cannot show your note list.
+Reloading the web app while offline opens the app ([Offline](./apps/web.md#offline) in the web app guide), but it cannot show your note list.
 
 ## Sharing
 

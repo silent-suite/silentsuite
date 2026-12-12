@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from etebase import Account, Client
 from etebase import etebase_python as _etebase_sdk
 
-from . import config, etebase_transport
+from . import activity, config, etebase_transport
 from .accounts import store_authenticated_account
 from .local_cache import CacheServerIdentityError
 from .privacy_logging import log_bounded_failure
@@ -109,6 +109,18 @@ def _auth_error_message(exc):
     return SIGN_IN_FAILED_MESSAGE
 
 
+def _record_sign_in_failure(exc, message=None):
+    if isinstance(exc, etebase_transport.ClientCertificateError):
+        code = "sign_in_failed_certificate"
+    else:
+        code = {
+            WRONG_CREDENTIALS_MESSAGE: "sign_in_failed_credentials",
+            UNREACHABLE_MESSAGE: "sign_in_failed_unreachable",
+            NOT_SILENTSUITE_MESSAGE: "sign_in_failed_not_silentsuite",
+        }.get(message, "sign_in_failed_other")
+    activity.observe(code)
+
+
 def authenticate_and_store_account(email, password, server_url=None):
     """Authenticate with Etebase and persist one bridge account."""
     email = (email or "").strip()
@@ -119,13 +131,15 @@ def authenticate_and_store_account(email, password, server_url=None):
     try:
         stored_session = etebase_transport.login_session(Account, Client, server_url, email, password)
     except Exception as exc:
-        raise AuthenticationError(_auth_error_message(exc)) from exc
+        message = _auth_error_message(exc)
+        _record_sign_in_failure(exc, message)
+        raise AuthenticationError(message) from exc
 
-    result = store_authenticated_account(
-        email,
-        stored_session,
-        server_url,
-    )
+    try:
+        result = store_authenticated_account(email, stored_session, server_url)
+    except Exception as exc:
+        _record_sign_in_failure(exc)
+        raise
     # Update the process default only after account validation and persistence.
     if server_url != config.ETEBASE_SERVER_URL:
         config.ETEBASE_SERVER_URL = server_url

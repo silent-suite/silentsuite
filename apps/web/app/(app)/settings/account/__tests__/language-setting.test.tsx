@@ -65,6 +65,34 @@ describe('Account language preference', () => {
     expect(refresh).not.toHaveBeenCalled()
   })
 
+  it('asks the service worker to fetch its kept pages again in the new language', () => {
+    const postMessage = vi.fn()
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { controller: { postMessage } } })
+    try {
+      renderAccount()
+      const group = within(screen.getByRole('group', { name: 'Language' }))
+      fireEvent.click(group.getByRole('button', { name: 'English' }))
+      expect(postMessage).not.toHaveBeenCalled()
+      fireEvent.click(group.getByRole('button', { name: 'Deutsch' }))
+      expect(cookieWrites).toHaveLength(1)
+      expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'REFRESH_APP_SHELL' })
+    } finally {
+      delete (navigator as unknown as Record<string, unknown>).serviceWorker
+    }
+  })
+
+  it('changes the language without a service worker', () => {
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { controller: null } })
+    try {
+      renderAccount()
+      fireEvent.click(within(screen.getByRole('group', { name: 'Language' })).getByRole('button', { name: 'Deutsch' }))
+      expect(cookieWrites).toHaveLength(1)
+      expect(refresh).toHaveBeenCalledTimes(1)
+    } finally {
+      delete (navigator as unknown as Record<string, unknown>).serviceWorker
+    }
+  })
+
   it.each([
     ['en', 'Language', 'English', 'Deutsch', 'de'],
     ['en', 'Language', 'English', 'Italiano', 'it'],

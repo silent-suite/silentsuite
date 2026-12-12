@@ -32,7 +32,7 @@ from radicale.storage import (
     ComponentNotFoundError,
 )
 
-from .. import birthdays, config, external_dav, sync_reports
+from .. import activity, birthdays, config, external_dav, sync_reports
 from ..local_cache import (
     CollectionIntegrityError,
     DavUnresolvedItemsError,
@@ -376,10 +376,23 @@ class SyncThread(threading.Thread):
 
     def _persist_report(self, observation, *, recovered_services=(), recovered_start=None):
         if observation is not None:
-            sync_reports.record(
+            recorded = sync_reports.record(
                 self.user, observation.owner, observation.at, observation.fields,
                 recovered_services=recovered_services, recovered_start=recovered_start,
             )
+            fields = observation.fields
+            if fields["kind"] == "recovered":
+                code = "sync_recovered" if recorded is True else "sync_completed"
+            else:
+                code = {
+                    "reauth_required": "reauth_required",
+                    "timeout": "sync_timed_out",
+                    "stopped": "sync_stopped",
+                }.get(fields["reason"])
+                if code is None:
+                    service = fields.get("service")
+                    code = f"{service}_sync_failed" if service else "sync_failed"
+            activity.observe(code, observation.owner.generation)
 
     def _publish_failure(self, status, report, message):
         if not self._stop_sync.is_set() and status["generation"] >= self._visible_generation:
@@ -540,38 +553,46 @@ class SyncThread(threading.Thread):
             self._force_sync.wait(self.interval)
 
 
-def start_sync_thread(user):
+def start_sync_thread(user, *, report_start_failure=True):
     """Start a SyncThread for the given user if one isn't already running.
 
     Returns the SyncThread instance.
     """
-    with _sync_threads_lock:
-        thread = _sync_threads.get(user)
-        stop_event = getattr(thread, "_stop_sync", None)
-        is_stopping = stop_event is not None and stop_event.is_set() is True
-        if (
-            thread is not None
-            and thread.is_alive()
-            and not is_stopping
-        ):
+    owner = None
+    try:
+        with _sync_threads_lock:
+            thread = _sync_threads.get(user)
+            stop_event = getattr(thread, "_stop_sync", None)
+            is_stopping = stop_event is not None and stop_event.is_set() is True
+            if thread is not None and thread.is_alive() and not is_stopping:
+                return thread
+            if report_start_failure:
+                owner = activity.capture_owner(user)
+            thread = SyncThread(user, daemon=True)
+            _sync_threads[user] = thread
+            thread.start()
+            logger.info("Started SyncThread (interval=%ds)", thread.interval)
             return thread
-        thread = SyncThread(user, daemon=True)
-        _sync_threads[user] = thread
-        thread.start()
-        logger.info("Started SyncThread (interval=%ds)", thread.interval)
-        return thread
+    except Exception:
+        activity.observe_current("sync_start_failed", user, owner)
+        raise
 
 
 def refresh_sync_thread(user):
     """Replace one user's worker after credentials changed."""
-    with _sync_threads_lock:
-        existing = _sync_threads.get(user)
-    if existing is not None and existing.is_alive():
-        existing.stop()
+    owner = activity.capture_owner(user)
+    try:
+        with _sync_threads_lock:
+            existing = _sync_threads.get(user)
+        if existing is not None and existing.is_alive():
+            existing.stop()
 
-    forget_etesync_user(user)
-    update_status("syncing", account=user)
-    return start_sync_thread(user)
+        forget_etesync_user(user)
+        update_status("syncing", account=user)
+        return start_sync_thread(user, report_start_failure=False)
+    except Exception:
+        activity.observe_current("sync_start_failed", user, owner)
+        raise
 
 
 def stop_sync_thread(user, timeout=2.0):
@@ -938,6 +959,7 @@ class Collection(BaseCollection):
             self.uid = resolve_dav_collection_uid(config.dav_account(attributes[0]), attributes[-1])
             self.collection = self.etesync.get(self.uid)
             col_type = self.collection.col_type
+            activity.note_dav_collection(self._path, col_type)
 
             if col_type == config.EXTERNAL_CALENDAR_TYPE:
                 self.external = external_dav.ExternalDavView(
@@ -1746,6 +1768,8 @@ class Storage(BaseStorage):
             # Default to calendar
             col_type = "etebase.vevent"
             meta_mappings = MetaMappingCalendar()
+
+        activity.note_dav_collection("/".join(attributes), col_type)
 
         # Map Radicale props to Etebase meta
         meta = {}

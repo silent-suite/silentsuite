@@ -10,6 +10,8 @@ export const SYNCED_PREFERENCE_KEYS = [
   'dayStartHour',
   'dayEndHour',
   'lastSeenReleaseNotes',
+  'tasksCompletedExpanded',
+  'tasksCancelledExpanded',
 ] as const;
 
 export type SyncedPreferenceKey = typeof SYNCED_PREFERENCE_KEYS[number];
@@ -34,6 +36,9 @@ export interface SyncedPreferenceValues {
   dayStartHour: DayBoundaryHour;
   dayEndHour: DayBoundaryHour;
   lastSeenReleaseNotes: string;
+  // Whether the Completed and Cancelled sections of the Tasks page are open.
+  tasksCompletedExpanded: boolean;
+  tasksCancelledExpanded: boolean;
 }
 
 export interface VersionedPreference<T> {
@@ -56,6 +61,8 @@ export interface SyncedPreferencesV1 {
     dayStartHour: VersionedPreference<DayBoundaryHour>;
     dayEndHour: VersionedPreference<DayBoundaryHour>;
     lastSeenReleaseNotes: VersionedPreference<string>;
+    tasksCompletedExpanded: VersionedPreference<boolean>;
+    tasksCancelledExpanded: VersionedPreference<boolean>;
   };
 }
 
@@ -73,6 +80,8 @@ export const DEFAULT_SYNCED_PREFERENCES: SyncedPreferenceValues = {
   dayStartHour: 7,
   dayEndHour: 23,
   lastSeenReleaseNotes: '',
+  tasksCompletedExpanded: false,
+  tasksCancelledExpanded: false,
 };
 
 const DEFAULT_TIMESTAMPS: SyncedPreferenceTimestamps = {
@@ -87,6 +96,8 @@ const DEFAULT_TIMESTAMPS: SyncedPreferenceTimestamps = {
   dayStartHour: 0,
   dayEndHour: 0,
   lastSeenReleaseNotes: 0,
+  tasksCompletedExpanded: 0,
+  tasksCancelledExpanded: 0,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -136,6 +147,10 @@ function dayBoundaryHour(value: unknown, fallback: DayBoundaryHour): DayBoundary
     : fallback;
 }
 
+function flag(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
 function normalizeDayBounds(start: DayBoundaryHour, end: DayBoundaryHour): { dayStartHour: DayBoundaryHour; dayEndHour: DayBoundaryHour } {
   if (start < end) return { dayStartHour: start, dayEndHour: end };
   return {
@@ -160,6 +175,8 @@ function valuesWithDefaults(values: Partial<SyncedPreferenceValues> = {}): Synce
     feedbackPromptOff: values.feedbackPromptOff === true,
     ...dayBounds,
     lastSeenReleaseNotes: typeof values.lastSeenReleaseNotes === 'string' ? values.lastSeenReleaseNotes : '',
+    tasksCompletedExpanded: flag(values.tasksCompletedExpanded, DEFAULT_SYNCED_PREFERENCES.tasksCompletedExpanded),
+    tasksCancelledExpanded: flag(values.tasksCancelledExpanded, DEFAULT_SYNCED_PREFERENCES.tasksCancelledExpanded),
   };
 }
 
@@ -182,6 +199,8 @@ export function createSyncedPreferences(
     dayStartHour: timestamp(timestamps.dayStartHour, now),
     dayEndHour: timestamp(timestamps.dayEndHour, now),
     lastSeenReleaseNotes: timestamp(timestamps.lastSeenReleaseNotes, normalizedValues.lastSeenReleaseNotes ? now : 0),
+    tasksCompletedExpanded: timestamp(timestamps.tasksCompletedExpanded, now),
+    tasksCancelledExpanded: timestamp(timestamps.tasksCancelledExpanded, now),
   };
   const updatedAt = Math.max(...SYNCED_PREFERENCE_KEYS.map((key) => normalizedTimestamps[key]));
 
@@ -200,6 +219,8 @@ export function createSyncedPreferences(
       dayStartHour: { value: normalizedValues.dayStartHour, updatedAt: normalizedTimestamps.dayStartHour },
       dayEndHour: { value: normalizedValues.dayEndHour, updatedAt: normalizedTimestamps.dayEndHour },
       lastSeenReleaseNotes: { value: normalizedValues.lastSeenReleaseNotes, updatedAt: normalizedTimestamps.lastSeenReleaseNotes },
+      tasksCompletedExpanded: { value: normalizedValues.tasksCompletedExpanded, updatedAt: normalizedTimestamps.tasksCompletedExpanded },
+      tasksCancelledExpanded: { value: normalizedValues.tasksCancelledExpanded, updatedAt: normalizedTimestamps.tasksCancelledExpanded },
     },
   };
 }
@@ -223,6 +244,8 @@ export function normalizeSyncedPreferences(input: unknown): SyncedPreferencesV1 
   // local copy may show the release notes once more. Accepted on purpose: unknown
   // fields are not preserved.
   const seen = isRecord(fields.lastSeenReleaseNotes) ? fields.lastSeenReleaseNotes : {};
+  const tasksCompletedField = isRecord(fields.tasksCompletedExpanded) ? fields.tasksCompletedExpanded : {};
+  const tasksCancelledField = isRecord(fields.tasksCancelledExpanded) ? fields.tasksCancelledExpanded : {};
 
   return createSyncedPreferences(
     {
@@ -239,6 +262,8 @@ export function normalizeSyncedPreferences(input: unknown): SyncedPreferencesV1 
       feedbackPromptFirstSeenAt: epochMs(feedbackFirstSeenField.value),
       feedbackPromptLastShownAt: epochMs(feedbackLastShownField.value),
       feedbackPromptOff: feedbackOffField.value === true,
+      tasksCompletedExpanded: flag(tasksCompletedField.value, DEFAULT_SYNCED_PREFERENCES.tasksCompletedExpanded),
+      tasksCancelledExpanded: flag(tasksCancelledField.value, DEFAULT_SYNCED_PREFERENCES.tasksCancelledExpanded),
     },
     {
       timeFormat: timestamp(timeFormatField.updatedAt, rootUpdatedAt),
@@ -255,6 +280,11 @@ export function normalizeSyncedPreferences(input: unknown): SyncedPreferencesV1 
       dayEndHour: timestamp(dayEndHourField.updatedAt, rootUpdatedAt),
       // Older clients omit this field when saving another preference.
       lastSeenReleaseNotes: timestamp(seen.updatedAt, 0),
+      // These fields were added after the format shipped. Older app versions rewrite the item
+      // without them, so a missing field counts as never set (0), not as set at the item's
+      // updatedAt, which would let such a rewrite reset the value on every device.
+      tasksCompletedExpanded: timestamp(tasksCompletedField.updatedAt, 0),
+      tasksCancelledExpanded: timestamp(tasksCancelledField.updatedAt, 0),
     },
     0,
   );
@@ -274,6 +304,8 @@ export function getSyncedPreferenceValues(preferences: SyncedPreferencesV1): Syn
     dayStartHour: normalized.fields.dayStartHour.value,
     dayEndHour: normalized.fields.dayEndHour.value,
     lastSeenReleaseNotes: normalized.fields.lastSeenReleaseNotes.value,
+    tasksCompletedExpanded: normalized.fields.tasksCompletedExpanded.value,
+    tasksCancelledExpanded: normalized.fields.tasksCancelledExpanded.value,
   };
 }
 
@@ -291,6 +323,8 @@ export function getSyncedPreferenceTimestamps(preferences: SyncedPreferencesV1):
     dayStartHour: normalized.fields.dayStartHour.updatedAt,
     dayEndHour: normalized.fields.dayEndHour.updatedAt,
     lastSeenReleaseNotes: normalized.fields.lastSeenReleaseNotes.updatedAt,
+    tasksCompletedExpanded: normalized.fields.tasksCompletedExpanded.updatedAt,
+    tasksCancelledExpanded: normalized.fields.tasksCancelledExpanded.updatedAt,
   };
 }
 

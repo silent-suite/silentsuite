@@ -83,6 +83,13 @@ tail -f ~/Library/Logs/SilentSuiteBridge/bridge.error.log
 
 If you start the Bridge from Terminal instead, both kinds of output appear in that Terminal window.
 
+When Contacts stalls during setup or first sync, look for `DAV request` lines around that time.
+`target` identifies the kind of resource, `level` shows how far a request asks to search,
+and `report` identifies a sync or contact lookup. Check `status` and `duration` on the
+completion line. On a home or root listing, `addressbooks=0` means the returned resource
+types showed no address books. If the response contains no resource type values, Bridge omits
+the field.
+
 ### Connection refused
 
 Make sure the SilentSuite Bridge is running. Open the dashboard URL shown by the bridge:
