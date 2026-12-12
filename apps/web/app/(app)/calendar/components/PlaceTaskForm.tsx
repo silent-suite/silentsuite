@@ -128,7 +128,7 @@ export function PlaceTaskForm({ calendars, defaultCalendarId, defaultDuration, w
       <div className="flex items-center gap-2">
         <button
           type="submit"
-          className="no-min-size rounded-md bg-emerald-600 px-2.5 py-0.5 text-xs font-medium text-white hover:bg-emerald-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
+          className="no-min-size rounded-md bg-[rgb(var(--primary-strong))] px-2.5 py-0.5 text-xs font-medium text-white hover:bg-[rgb(var(--primary-strong-hover))] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
         >
           {t('add')}
         </button>
