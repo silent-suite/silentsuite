@@ -8,6 +8,7 @@ import ExternalSharingPage from './page'
 
 const fixture = vi.hoisted(() => ({
   source: vi.fn(), canWrite: vi.fn(() => true), getContents: vi.fn(), reconcile: vi.fn(),
+  approve: vi.fn(async () => undefined), unapprove: vi.fn(async () => undefined),
   account: { serverUrl: 'https://native.fixture.invalid/', authToken: 'synthetic-owner-auth', getCollectionManager: vi.fn() },
 }))
 
@@ -36,6 +37,9 @@ vi.mock('@silentsuite/core', async () => {
 vi.mock('@/app/lib/outbound-caldav/publisher', async (importOriginal) => ({
   ...await importOriginal<object>(), reconcileCopies: fixture.reconcile,
 }))
+vi.mock('@/app/lib/outbound-caldav/approval', async (importOriginal) => ({
+  ...await importOriginal<object>(), writeGrantApproval: fixture.approve, deleteGrantApproval: fixture.unapprove,
+}))
 vi.mock('@/app/lib/outbound-caldav/projection', () => ({
   projectBusy: () => ({ available: true, busy: [] }), parseBookingInterval: () => null,
 }))
@@ -54,6 +58,8 @@ function renderSettings() {
 beforeEach(() => {
   localStorage.clear()
   fixture.reconcile.mockReset()
+  fixture.approve.mockClear()
+  fixture.unapprove.mockClear()
   useEtebaseStore.setState({ collections: { calendar: [{ uid: 'owned' }, { uid: 'shared' }, { uid: 'birthdays' }, { uid: 'replica' }] } } as never)
   vi.stubGlobal('isSecureContext', true)
   fixture.canWrite.mockReturnValue(true)
@@ -96,6 +102,7 @@ it('makes no automatic request while disabled in a read-only session, then lists
   expect(send.mock.calls.map(([url, init]) => [String(url).split('/outbound-caldav')[1], init?.method])).toEqual([
     ['/grants?kinds=1', 'GET'], ['/grants/share-1?kinds=1', 'DELETE'],
   ])
+  expect(fixture.unapprove).toHaveBeenCalledWith('share-1', expect.objectContaining({ account: fixture.account }))
 })
 
 it('uses only verified owned calendars, requires consent, then discards credentials that arrive after toggle-off', async () => {
@@ -238,6 +245,10 @@ it('puts access first and builds a scheduling share from the ticked calendars', 
   expect(JSON.parse(write.body as string)).toEqual({
     sourceUid: 'cal-b', mode: 'scheduler', zone: 'UTC', label: 'Synthetic recipient', busySourceUids: ['cal-a'],
   })
+  // The new share is approved for exactly the calendars the server confirmed.
+  expect(fixture.approve).toHaveBeenCalledWith(expect.objectContaining({
+    id: 'share-1', mode: 'scheduler', sources: [{ uid: 'cal-b', token: 'token-b', kind: 'events' }, { uid: 'cal-a', token: 'token-a', kind: 'events' }],
+  }), expect.objectContaining({ account: fixture.account }))
 })
 
 it('ticks nothing when more than 8 calendars are eligible and allows at most 8', async () => {
