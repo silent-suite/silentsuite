@@ -196,15 +196,27 @@ class Publisher:
         self.work_after = {}
         # Grant id -> the generations for which an unapproved grant was already reported.
         self.refused = {}
+        # Grant id -> whether the owner's approval covers it. Unchecked grants are absent.
+        self.approved = {}
+        self.approvals_after = 0
         self.status = (0, None)
 
     def _updated(self):
         self.status = (self.status[0], time.time())
 
+    def _count(self, active):
+        self.status = (sum(self.approved.get(grant_id) is True for grant_id in active), self.status[1])
+
     def _approved(self, grant, approvals, owner):
         """Check the owner's approval before reading any source of the grant."""
         grant_id = grant["id"]
-        if sharing_approvals.allows(approvals(), grant):
+        try:
+            allowed = sharing_approvals.allows(approvals(), grant)
+        except sharing_approvals.ApprovalsUnavailableError:
+            self.approved.pop(grant_id, None)
+            raise
+        self.approved[grant_id] = allowed
+        if allowed:
             self.refused.pop(grant_id, None)
             return True
         # Re-check later in case the owner confirms the share; report it once per generation.
@@ -262,7 +274,8 @@ class Publisher:
         self.refresh_after = {uid: value for uid, value in self.refresh_after.items() if uid in active}
         self.work_after = {uid: value for uid, value in self.work_after.items() if uid in active}
         self.refused = {uid: value for uid, value in self.refused.items() if uid in active}
-        self.status = (len(active.keys() - self.refused.keys()), self.status[1])
+        self.approved = {uid: value for uid, value in self.approved.items() if uid in active}
+        self._count(active)
         if not active:
             return REFRESH_RETRY
 
@@ -277,9 +290,20 @@ class Publisher:
                     raise
                 except Exception:  # noqa: BLE001 - SDK may include private data in errors
                     loaded.append(None)
+                    self.approvals_after = time.monotonic() + REFRESH_RETRY
             if loaded[0] is None:
                 raise sharing_approvals.ApprovalsUnavailableError()
             return loaded[0]
+
+        # Establish the approval of newly listed grants so the status counts only approved ones.
+        if active.keys() - self.approved.keys() and time.monotonic() >= self.approvals_after:
+            try:
+                book = approvals()
+            except sharing_approvals.ApprovalsUnavailableError:
+                self.approved.clear()
+            else:
+                for grant_id, listed in active.items():
+                    self.approved.setdefault(grant_id, sharing_approvals.allows(book, listed))
 
         due = []
         # Check for short-lived writes across all grants before scanning any collection.
@@ -326,7 +350,7 @@ class Publisher:
                 pass
             finally:
                 self.refresh_after[grant_id] = time.monotonic() + REFRESH_RETRY
-        self.status = (len(active.keys() - self.refused.keys()), self.status[1])
+        self._count(active)
         return POLL_INTERVAL
 
 

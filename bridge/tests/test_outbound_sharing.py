@@ -529,3 +529,36 @@ def test_one_failing_grant_does_not_stop_the_others(owner):
         outbound_sharing.POLL_INTERVAL
     )
     assert [path for path, _ in _posts(owner.calls)] == ["/grants/sample-grant/publish"]
+
+
+def test_status_counts_only_grants_with_an_established_approval(owner, monkeypatch):
+    # A recently published read-only share needs no work, yet its approval is still established.
+    owner.state["grant"].update(
+        accessLevel="read_only", phase="fresh", lastPublishedAt=datetime.now(timezone.utc).isoformat(),
+    )
+    publisher = outbound_sharing.Publisher()
+    publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert publisher.status[0] == 1
+    owner.collections.fetch.assert_not_called()
+
+    owner.approvals["sample-grant"] = []
+    unapproved = outbound_sharing.Publisher()
+    unapproved.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert unapproved.status[0] == 0
+
+
+def test_unreadable_approvals_count_no_share_and_are_retried_later(owner, monkeypatch):
+    clock = [100]
+    monkeypatch.setattr(outbound_sharing.time, "monotonic", lambda: clock[0])
+    publisher = outbound_sharing.Publisher()
+    publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert publisher.status[0] == 1
+
+    sharing_approvals.load.side_effect = sharing_approvals.ApprovalsUnavailableError()
+    clock[0] = 200
+    publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert publisher.status[0] == 0
+    loads = sharing_approvals.load.call_count
+    clock[0] = 205
+    publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert sharing_approvals.load.call_count == loads

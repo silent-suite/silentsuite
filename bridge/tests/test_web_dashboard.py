@@ -1368,6 +1368,41 @@ assert.equal(outboundSharingStatusText(status(true, 3, '2026-12-12T17:42:09+00:0
 
 
 @pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
+def test_dashboard_external_sharing_status_refreshes_while_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CREDS_FILE", str(tmp_path / "creds.json"))
+    timer = _extract_js_function(_render_dashboard(), "pollDashboard")
+    _run_sharing_card_js("var outboundSharingTicks = 0;\n" + timer + r"""
+let progress = 0;
+global.pollProgress = () => { progress += 1; };
+const counts = [1];
+let reads = 0;
+global.fetch = async (url) => {
+    assert.equal(url, '/.web/api/settings');
+    reads += 1;
+    return reply(true, status(true, counts[0], '2026-12-12T09:30:00+00:00'));
+};
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+(async () => {
+    // The publisher started after the page loaded with "Publishing 0 shares".
+    elements.outboundSharingStatus.textContent = 'Publishing 0 shares';
+    for (let tick = 0; tick < 4; tick++) pollDashboard();
+    await flush();
+    assert.equal(reads, 0);
+    pollDashboard();
+    await flush();
+    assert.equal(progress, 5);
+    assert.equal(reads, 1);
+    assert.equal(elements.outboundSharingStatus.textContent, 'Publishing 1 share \u00b7 last update 09:30');
+    // Nothing is read while the setting is off.
+    elements.outboundSharingEnabled.checked = false;
+    for (let tick = 0; tick < 10; tick++) pollDashboard();
+    await flush();
+    assert.equal(reads, 1);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is required to execute dashboard JavaScript")
 @pytest.mark.parametrize("post,read_back,checked,message,shown", [
     # Saved and confirmed.
     ("ok", "on", True, "Saved", "Publishing 2 shares \u00b7 last update 09:30"),

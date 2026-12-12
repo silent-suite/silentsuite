@@ -1677,8 +1677,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                     }
                 }).catch(function() { /* ignore — next poll retries */ });
             }
+            var outboundSharingTicks = 0;
+            function pollDashboard() {
+                pollProgress();
+                // Every 10 s while External sharing is on, so a publisher that starts or
+                // changes after the page loaded shows up without a reload.
+                var box = document.getElementById('outboundSharingEnabled');
+                outboundSharingTicks += 1;
+                if (outboundSharingTicks % 5 === 0 && box && box.checked && !box.disabled) {
+                    showOutboundSharingStatus();
+                }
+            }
             pollProgress();
-            setInterval(pollProgress, 2000);
+            setInterval(pollDashboard, 2000);
             Array.prototype.forEach.call(
                 document.querySelectorAll('#birthdaysSettings input[data-birthdays-account]'),
                 function(box) { readBirthdays(box); }
