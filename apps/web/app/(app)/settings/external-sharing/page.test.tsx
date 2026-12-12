@@ -4,6 +4,7 @@ import { bumpAccountEpoch, getAccountEpoch } from '@/app/lib/account-epoch'
 import { ExternalSharingPublisher } from '@/app/lib/outbound-caldav/mount'
 import { ExternalSharingLink, ExternalSharingSetting } from '@/app/lib/outbound-caldav/settings-entry'
 import { useOutboundStatusStore } from '@/app/lib/outbound-caldav/session'
+import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useExperimentalStore } from '@/app/stores/use-experimental-store'
 import ExternalSharingPage from './page'
@@ -865,4 +866,46 @@ it('names the kind of each collection, the warnings and the booking calendar bef
   expect(scheduling.text).toContain('Bookings go to Home')
   expect(scheduling.notes).toEqual([expect.stringContaining('combined busy times from 2 calendars and the bookings')])
   expect(approval.write).not.toHaveBeenCalled()
+})
+
+it('lists and revokes but never confirms a share in a session that cannot write', async () => {
+  fixture.canWrite.mockReturnValue(false)
+  useMixedCollections()
+  const contactsOnly = { ...mixedGrant, id: 'share-2', label: 'Contacts app', sourceUid: 'book-a', sourceToken: 'token-c', accessLevel: 'read_write',
+    sources: [{ uid: 'book-a', token: 'token-c', kind: 'contacts', davPath: '/outbound-caldav/addressbooks/share-2/contacts-1/' }] }
+  mixedFetch([mixedGrant, contactsOnly])
+  approval.state.mockReturnValue('needs_confirmation')
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  await waitFor(() => expect(rowText('Claude agent')).toContain('Needs your confirmation'))
+  expect(screen.queryByRole('button', { name: /^Confirm share for/ })).not.toBeInTheDocument()
+  expect(approval.write).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Revoke access for Contacts app' }))
+  expect(screen.getByRole('button', { name: 'Revoke access', exact: true })).toBeEnabled()
+})
+
+it('refuses to save an approval when the account loses write access before the upload', async () => {
+  useMixedCollections()
+  mixedFetch([mixedGrant])
+  approval.state.mockReturnValue('needs_confirmation')
+  const uploaded: string[] = []
+  approval.write.mockImplementation(async (saved, context) => {
+    // The subscription ends just before the approval would be uploaded.
+    fixture.canWrite.mockReturnValue(false)
+    useAuthStore.setState({})
+    ;(context as { assertCurrent: () => void }).assertCurrent()
+    uploaded.push(saved.id)
+  })
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm share for Claude agent' }))
+  const confirm = within(screen.getByText('Confirm that this share may include:').parentElement!).getByRole('button', { name: 'Confirm', exact: true })
+  await waitFor(() => expect(confirm).toBeEnabled())
+  fireEvent.click(confirm)
+  await screen.findByText('Could not confirm the change. Check your connection and list shares again.')
+  expect(approval.write).toHaveBeenCalledTimes(1)
+  expect(uploaded).toEqual([])
+  expect(confirm).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument()
+  expect(rowText('Claude agent')).toContain('Needs your confirmation')
 })

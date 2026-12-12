@@ -7,6 +7,7 @@ import type { ApprovalState } from './approval'
 import { ControlError, MAX_SCHEDULER_SOURCES, type CreateGrant, type Grant, type GrantCredentials, type GrantSource } from '@/app/lib/outbound-caldav/control'
 import { SOURCE_FORMAT, SOURCE_KINDS, type SourceKind } from '@/app/lib/outbound-caldav/kinds'
 import { openOwnerScope, useCanShare, useExternalSharingEnabled, useOutboundSession, useOutboundStatus } from '@/app/lib/outbound-caldav/session'
+import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 
 type Session = NonNullable<ReturnType<typeof useOutboundSession>>
@@ -397,6 +398,8 @@ function ManageShares({ session, enabled, automatic, refused, live, created }: {
   const [uncopied, setUncopied] = useState<number | 'unknown' | null>(null)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
+  // Listing and revoking stay available to an account that can no longer write; confirming a share does not.
+  const canWrite = useAuthStore((s) => s.isAuthenticated && s.canWrite())
   const active = useRef<Scope | null>(null)
   useEffect(() => () => { active.current?.close(); active.current = null }, [session])
 
@@ -504,7 +507,7 @@ function ManageShares({ session, enabled, automatic, refused, live, created }: {
                 : 'A collection in this share is no longer available. Revoke this share and create a new one.'}</p>}
             </div>
             <div className="flex gap-2">
-              {approval === 'needs_confirmation' && <button type="button" className={OUTLINE} aria-label={`Confirm share for ${grant.label}`}
+              {approval === 'needs_confirmation' && canWrite && <button type="button" className={OUTLINE} aria-label={`Confirm share for ${grant.label}`}
                 disabled={working} onClick={() => openApproval(grant)}>Confirm</button>}
               <button type="button" className={OUTLINE} aria-label={`Revoke access for ${grant.label}`} disabled={working}
                 onClick={() => { setConfirm(grant); setApprove(null); setUncopied(null) }}>Revoke</button>
@@ -528,9 +531,13 @@ function ManageShares({ session, enabled, automatic, refused, live, created }: {
           </>}
         </>}
         <div className="flex gap-2">
-          {!approve.missing && <button type="button" className={OUTLINE} disabled={working || !approve.names} onClick={() => { void run(async (scope) => {
+          {!approve.missing && <button type="button" className={OUTLINE} disabled={working || !approve.names || !canWrite} onClick={() => { void run(async (scope) => {
             const { writeGrantApproval } = await import('./approval')
-            await writeGrantApproval(approve.grant, scope)
+            // An approval lets publishers publish the share, so it is saved in a scope that ends as soon as
+            // the account can no longer write, which the save checks again before each upload.
+            const writer = openOwnerScope(session, 'passive')
+            try { await writeGrantApproval(approve.grant, writer) }
+            finally { writer.close() }
             scope.assertCurrent()
             confirmedAt.current.set(approve.grant.id, Date.now())
             setApprove(null)
