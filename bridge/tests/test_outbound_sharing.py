@@ -562,3 +562,38 @@ def test_unreadable_approvals_count_no_share_and_are_retried_later(owner, monkey
     clock[0] = 205
     publisher.poll(owner.session, lambda: None, Mock(), request=owner.request)
     assert sharing_approvals.load.call_count == loads
+
+
+def test_status_follows_every_approval_load_across_grants(owner, monkeypatch):
+    # A due read-write share and a recently published read-only share that needs no work.
+    fresh = {
+        **owner.state["grant"], "id": "fresh-grant", "accessLevel": "read_only", "phase": "fresh",
+        "lastPublishedAt": datetime.now(timezone.utc).isoformat(),
+    }
+    owner.approvals["fresh-grant"] = owner.approvals["sample-grant"]
+
+    def request(endpoint, method, path, body):
+        if path == "/grants?kinds=1":
+            return {"grants": [owner.state["grant"], fresh]}
+        return owner.request(endpoint, method, path, body)
+
+    clock = [100]
+    monkeypatch.setattr(outbound_sharing.time, "monotonic", lambda: clock[0])
+    publisher = outbound_sharing.Publisher()
+
+    def poll(now):
+        clock[0] = now
+        publisher.poll(owner.session, lambda: None, Mock(), request=request)
+        return publisher.status[0]
+
+    assert poll(100) == 2
+    # The renewal of the due share finds the approvals unreadable: neither share counts.
+    sharing_approvals.load.side_effect = sharing_approvals.ApprovalsUnavailableError()
+    assert poll(120) == 0
+    # They are readable again but no longer cover the read-only share.
+    sharing_approvals.load.side_effect = lambda *_: owner.approvals
+    del owner.approvals["fresh-grant"]
+    assert poll(140) == 1
+    # The owner confirms it again; the next renewal of the other share picks that up.
+    owner.approvals["fresh-grant"] = owner.approvals["sample-grant"]
+    assert poll(160) == 2

@@ -210,11 +210,7 @@ class Publisher:
     def _approved(self, grant, approvals, owner):
         """Check the owner's approval before reading any source of the grant."""
         grant_id = grant["id"]
-        try:
-            allowed = sharing_approvals.allows(approvals(), grant)
-        except sharing_approvals.ApprovalsUnavailableError:
-            self.approved.pop(grant_id, None)
-            raise
+        allowed = sharing_approvals.allows(approvals(), grant)
         self.approved[grant_id] = allowed
         if allowed:
             self.refused.pop(grant_id, None)
@@ -283,14 +279,21 @@ class Publisher:
 
         def approvals():
             # Read the approval records at most once per poll, and only when a grant needs them.
+            # Every load re-decides the status of all listed grants, and a failed one leaves none approved.
             if not loaded:
                 try:
-                    loaded.append(sharing_approvals.load(session.etebase, check))
+                    book = sharing_approvals.load(session.etebase, check)
                 except _PausedError:
                     raise
                 except Exception:  # noqa: BLE001 - SDK may include private data in errors
                     loaded.append(None)
+                    self.approved = {}
                     self.approvals_after = time.monotonic() + REFRESH_RETRY
+                else:
+                    loaded.append(book)
+                    self.approved = {
+                        grant_id: sharing_approvals.allows(book, listed) for grant_id, listed in active.items()
+                    }
             if loaded[0] is None:
                 raise sharing_approvals.ApprovalsUnavailableError()
             return loaded[0]
@@ -298,12 +301,9 @@ class Publisher:
         # Establish the approval of newly listed grants so the status counts only approved ones.
         if active.keys() - self.approved.keys() and time.monotonic() >= self.approvals_after:
             try:
-                book = approvals()
+                approvals()
             except sharing_approvals.ApprovalsUnavailableError:
-                self.approved.clear()
-            else:
-                for grant_id, listed in active.items():
-                    self.approved.setdefault(grant_id, sharing_approvals.allows(book, listed))
+                pass
 
         due = []
         # Check for short-lived writes across all grants before scanning any collection.
