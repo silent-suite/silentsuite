@@ -402,3 +402,130 @@ def test_unreadable_approvals_publish_nothing_and_report_nothing(owner):
     outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
     owner.collections.fetch.assert_not_called()
     assert _posts(owner.calls) == []
+
+
+def _rejection(owner):
+    method, path, body = owner.calls[-1]
+    assert (method, path) == ("POST", "/grants/sample-grant/work/live-intent/reject")
+    return body["reason"]
+
+
+def _event(uid):
+    return FLOATING.replace("UID:floating", "UID:" + uid)
+
+
+def test_created_event_uid_must_be_unused_in_the_collection(owner):
+    manager = owner.managers["events-source"][1]
+    created = _native_item("new-item", b"")
+    manager.create.return_value = created
+    manager.cache_save.return_value = _pack_item(created, None)
+
+    owner.state["work"] = [_work("events", content=_event("floating"))]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert _rejection(owner) == "conflict"
+    manager.create.assert_not_called()
+
+    owner.state["work"] = [_work("events", content=_event("another"))]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert owner.calls[-1][1] == "/grants/sample-grant/work/live-intent/commit"
+
+
+def test_unreadable_neighbour_rejects_the_change_as_unavailable(owner):
+    manager = owner.managers["events-source"][1]
+    manager.fetch.return_value.content = b"private malformed event"
+    created = _native_item("new-item", b"")
+    manager.create.return_value = created
+    manager.cache_save.return_value = _pack_item(created, None)
+    owner.state["work"] = [_work("events", content=_event("another"))]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert _rejection(owner) == "unavailable"
+    manager.create.assert_not_called()
+    assert "private malformed event" not in repr(owner.calls)
+
+
+@pytest.mark.parametrize("overrides", [
+    {"sourceUid": "unknown-source"},
+    {"sourceKind": "tasks"},
+    {"kind": "rename"},
+    {"href": "../escape.md"},
+    {"href": "wrong-extension.ics"},
+])
+def test_mismatched_work_rows_are_rejected_as_conflicts(owner, overrides):
+    owner.state["work"] = [_work("notes", content="Body", **overrides)]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert _rejection(owner) == "conflict"
+    owner.managers["notes-source"][1].create.assert_not_called()
+
+
+def test_unaddressable_work_row_is_left_alone(owner):
+    owner.state["work"] = [_work("notes", content="Body", id="not/an id")]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert all(method == "GET" for method, *_ in owner.calls)
+
+
+def test_local_pending_edits_reject_the_change_as_unavailable(owner, monkeypatch):
+    def pending(*_):
+        raise outbound_sharing._PendingEditsError()
+
+    monkeypatch.setattr(outbound_sharing, "_require_idle", pending)
+    owner.state["work"] = [_work("notes", content="Body")]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert _rejection(owner) == "unavailable"
+    owner.collections.fetch.assert_not_called()
+
+
+def test_moved_source_rejects_the_change_as_conflict(owner):
+    owner.managers["notes-source"][0].stoken = "moved-ahead"
+    owner.state["work"] = [_work("notes", content="Body")]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert _rejection(owner) == "conflict"
+
+
+def test_oversized_commit_is_rejected_as_unavailable(owner, monkeypatch):
+    manager = owner.managers["notes-source"][1]
+    created = _native_item("new-item", b"")
+    manager.create.return_value = created
+    manager.cache_save.return_value = _pack_item(created, None)
+    monkeypatch.setattr(outbound_sharing, "MAX_BYTES", 64)
+    owner.state["work"] = [_work("notes", content="Body")]
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=owner.request)
+    assert _rejection(owner) == "unavailable"
+
+
+@pytest.mark.parametrize("status,code,reason", [
+    (413, "capacity", "share_too_large"),
+    (413, None, "share_too_large"),
+    (400, "invalid_request", "invalid_item"),
+    (422, None, "invalid_item"),
+    (422, "item_too_large", None),
+    (400, "invalid_item", None),
+    (409, "stale", None),
+    (500, None, None),
+])
+def test_publish_refusals_match_the_web_publisher(owner, status, code, reason):
+    def request(*args):
+        if args[2].endswith("/publish?kinds=1"):
+            owner.calls.append(("POST", "/grants/sample-grant/publish", None))
+            raise scheduler_busy._Refused(status, code)
+        return owner.request(*args)
+
+    outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=request)
+    unavailable = [body["reason"] for path, body in _posts(owner.calls) if path.endswith("/unavailable")]
+    assert unavailable == ([reason] if reason else [])
+
+
+def test_one_failing_grant_does_not_stop_the_others(owner):
+    broken = {**owner.state["grant"], "id": "broken-grant"}
+
+    def request(endpoint, method, path, body):
+        if path == "/grants?kinds=1":
+            owner.calls.append((method, "/grants", None))
+            return {"grants": [broken, owner.state["grant"]]}
+        if path.startswith("/grants/broken-grant/"):
+            raise OSError("network failure")
+        return owner.request(endpoint, method, path, body)
+
+    assert outbound_sharing.Publisher().poll(owner.session, lambda: None, Mock(), request=request) == (
+        outbound_sharing.POLL_INTERVAL
+    )
+    assert [path for path, _ in _posts(owner.calls)] == ["/grants/sample-grant/publish"]

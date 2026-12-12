@@ -74,3 +74,8 @@ def test_note_frontmatter_counts_towards_item_limit():
 def test_note_requires_a_supported_title_scalar_when_frontmatter_is_present():
     with pytest.raises(ProjectionError):
         read_note("---\ntitle: first\n  second\n---\nBody\n")
+
+
+def test_escaped_surrogate_pairs_become_one_character():
+    content = '---\ntitle: "\\ud83d\\ude00 \\uD83D\\uDE00 lone \\ud83d"\n---\nBody\n'
+    assert read_note(content) == ("😀 😀 lone \ufffd", "Body\n")

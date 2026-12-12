@@ -245,10 +245,13 @@ def _read_yaml_title(value):
         if not re.fullmatch(r'"(?:[^"\\]|\\(?:"|\\|[nrt]|u[0-9A-Fa-f]{4}))*"', value):
             raise ProjectionError()
         reverse = {escaped: char for char, escaped in _YAML_ESCAPES.items()}
-        return _YAML_ESCAPE_PATTERN.sub(
+        text = _YAML_ESCAPE_PATTERN.sub(
             lambda match: chr(int(match[0][2:], 16)) if match[0].startswith(r"\u") else reverse[match[0]],
             value[1:-1],
         )
+        # Escapes are UTF-16 code units as in JavaScript: join surrogate pairs into one
+        # character and turn a lone surrogate into U+FFFD, which UTF-8 cannot carry.
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     if value.startswith("'"):
         if not re.fullmatch(r"'(?:[^']|'')*'", value):
             raise ProjectionError()

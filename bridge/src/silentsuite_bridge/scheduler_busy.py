@@ -45,6 +45,10 @@ _TIMEOUT = 8
 _MAX_RESPONSE = 4 * 1024 * 1024
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _TOKEN = re.compile(r"[A-Za-z0-9]{40}")
+# Fixed error codes of the External sharing owner API that callers act on.
+_ERROR_CODES = (
+    "capacity", "invalid_request", "item_too_large", "share_too_large", "invalid_item", "source_unavailable",
+)
 _RECURRENCE = ("rrule", "rdate", "exdate", "exrule", "recurrence-id")
 # Offsets in force this close to a wall time are all tried (see _instants).
 _PROBE = timedelta(hours=3)
@@ -152,7 +156,7 @@ def _request(endpoint, method, path, body=None):
         if path.endswith("?kinds=1") and len(data) <= 128:
             try:
                 body = json.loads(data)
-                if isinstance(body, dict) and body.get("code") in ("capacity", "invalid_request"):
+                if isinstance(body, dict) and body.get("code") in _ERROR_CODES:
                     code = body["code"]
             except ValueError:
                 pass

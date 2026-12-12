@@ -34,6 +34,7 @@ COLLECTION_TYPES = {
 }
 MAX_BYTES = 2 * 1024 * 1024
 MAX_OBJECTS = 2_000
+PUBLISH_FAILURES = ("item_too_large", "share_too_large", "invalid_item", "source_unavailable")
 PAGE_SIZE = 64
 MAX_PAGES = 34
 POLL_INTERVAL = 1.5
@@ -68,6 +69,14 @@ def _forget_publisher(user, stopped):
 
 class _PausedError(Exception):
     """The account, setting or native revision changed during the operation."""
+
+
+class _PendingEditsError(_PausedError):
+    """Local edits to a shared collection have not been uploaded yet."""
+
+
+class _SourceMovedError(_PausedError):
+    """A shared collection changed after the server reported its token."""
 
 
 class _IntentError(Exception):
@@ -301,7 +310,7 @@ class Publisher:
                     due.append((grant_id, state))
             except _PausedError:
                 check()
-            except (scheduler_busy._Refused, sharing_approvals.ApprovalsUnavailableError):
+            except Exception:  # noqa: BLE001 - one share's failure must not stop the others
                 # A concurrent publisher, revoked share or lost response is reconciled on the next poll.
                 pass
 
@@ -313,7 +322,7 @@ class Publisher:
                     self._updated()
             except _PausedError:
                 check()
-            except (scheduler_busy._Refused, sharing_approvals.ApprovalsUnavailableError):
+            except Exception:  # noqa: BLE001 - retried after REFRESH_RETRY
                 pass
             finally:
                 self.refresh_after[grant_id] = time.monotonic() + REFRESH_RETRY
@@ -327,12 +336,12 @@ def _require_idle(session, uids):
             (models.CollectionEntity.local_user == session.user) & models.CollectionEntity.uid.in_(tuple(uids))
         )
         if collections.where(models.CollectionEntity.new | models.CollectionEntity.dirty).exists():
-            raise _PausedError()
+            raise _PendingEditsError()
         if models.ItemEntity.select().where(
             models.ItemEntity.collection.in_(collections.select(models.CollectionEntity.id))
             & (models.ItemEntity.new | models.ItemEntity.dirty)
         ).exists():
-            raise _PausedError()
+            raise _PendingEditsError()
 
 
 def _open_source(session, check, source):
@@ -341,7 +350,7 @@ def _open_source(session, check, source):
     collection = manager.fetch(source["uid"])
     check()
     if collection.stoken != source["token"]:
-        raise _PausedError()
+        raise _SourceMovedError()
     if (
         collection.uid != source["uid"]
         or collection.deleted
@@ -469,13 +478,13 @@ def _refresh(session, check, owner, state):
             owner("POST", path + "/publish", payload)
             return True
         except scheduler_busy._Refused as error:
-            # Validation failures already recorded on the server need no second mutation.
-            if error.code == "capacity" and error.status == 413:
-                reason = "share_too_large"
-            elif error.code == "invalid_request" and error.status == 400:
-                reason = "invalid_item"
-            else:
+            if error.status not in (400, 413, 422):
                 raise
+            # The server already recorded a fixed validation failure under the same guard.
+            if error.code in PUBLISH_FAILURES:
+                return False
+            # Rejected before parsing, such as 413 capacity: record a reason like the web publisher.
+            reason = "share_too_large" if error.status == 413 else "invalid_item"
     owner("POST", path + "/unavailable", {**_guard(grant), "reason": reason})
     return False
 
@@ -524,6 +533,16 @@ def _prepare_work(session, check, source, work, bound):
             _, current_uid = project(kind, _content(manager, item, check), {})
             if incoming_uid != current_uid:
                 raise _IntentError("conflict")
+        # Another item of the collection may already use this UID.
+        for other in _list_source(collection, manager, check):
+            if other.uid == uid:
+                continue
+            try:
+                _, other_uid = project(kind, _content(manager, other, check), {})
+            except ProjectionError:
+                raise _IntentError("unavailable") from None
+            if other_uid == incoming_uid:
+                raise _IntentError("conflict")
     meta["mtime"] = time.time_ns() // 1_000_000
     if creating:
         item = manager.create(meta, data)
@@ -539,21 +558,33 @@ def _process_work(session, check, owner, state, work):
     grant = state["grant"]
     sources = _sources(grant)
     source_uid = work["sourceUid"]
-    source = sources.get(source_uid)
-    if (
-        source is None or work["sourceKind"] != source["kind"]
-        or work["kind"] not in {"create", "replace", "delete"}
-        or not _ID.fullmatch(work["id"]) or not _valid_href(work["href"], source["kind"])
-    ):
+    if not isinstance(work["id"], str) or not _ID.fullmatch(work["id"]) or not isinstance(source_uid, str):
         return False
 
+    # A malformed state is not this change's fault; the next poll reads it again.
+    _, by_href = _bindings(state, sources)
     expires = _seconds(work["expiresAt"])
     path = f"/grants/{grant['id']}/work/{work['id']}"
-    _require_idle(session, [source_uid])
+    # Rejections use the same reasons as the web publisher, so a change never waits for its expiry.
     try:
-        _, by_href = _bindings(state, sources)
+        source = sources.get(source_uid)
+        if (
+            source is None or work["sourceKind"] != source["kind"]
+            or work["kind"] not in {"create", "replace", "delete"}
+            or not _valid_href(work["href"], source["kind"])
+        ):
+            raise _IntentError("conflict")
+        _require_idle(session, [source_uid])
         item = _prepare_work(session, check, source, work, by_href.get((source_uid, work["href"])))
-        payload = _encode({**_guard(grant), "sourceUid": source_uid, "item": item})
+        try:
+            payload = _encode({**_guard(grant), "sourceUid": source_uid, "item": item})
+        except ProjectionError:
+            raise _IntentError("unavailable") from None
+        _require_idle(session, [source_uid])
+    except _PendingEditsError:
+        reason = "unavailable"
+    except _SourceMovedError:
+        reason = "conflict"
     except _PausedError:
         raise
     except _IntentError as error:
@@ -563,7 +594,6 @@ def _process_work(session, check, owner, state, work):
     except Exception:  # noqa: BLE001 - SDK may include private data in errors
         reason = "unavailable"
     else:
-        _require_idle(session, [source_uid])
         if expires is not None and expires > time.time():
             return owner("POST", path + "/commit", payload).get("committed") is True
         return False
