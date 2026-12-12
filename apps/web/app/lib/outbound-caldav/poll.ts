@@ -1,4 +1,5 @@
 import { ControlError, type Grant } from './control'
+import type { SourceKind } from './kinds'
 import { enforceApproval, hasLiveWork, nextWork, processWork, refreshSnapshot, refusedGrants, type PublisherContext } from './publisher'
 
 const POLL_INTERVAL_MS = 1_500
@@ -13,6 +14,8 @@ export interface PublisherStatus {
   grants?: Grant[]
   /** Shares this publisher refused because their approval did not cover the server's state, with the time it checked. */
   refused?: Record<string, number>
+  /** Kinds the server can share; absent when it shares single calendars only. */
+  kinds?: readonly SourceKind[]
 }
 
 // What the owner's approval covers; a share is checked again when this changes.
@@ -41,6 +44,7 @@ export function startPolling(
   // The approval key each share was last checked at, and when a check last started.
   const checked = new Map<string, string>()
   const latestCheck = new Map<string, number>()
+  let kinds: readonly SourceKind[] | undefined
   let listing = false
   let enabled = passive
   let stopped = false
@@ -110,13 +114,13 @@ export function startPolling(
     try {
       assertCurrent()
       if (!enabled) {
-        await control.capability()
+        kinds = (await control.capability()).kinds
         enabled = true
       }
       const listed = await control.list()
       assertCurrent()
       grants = listed
-      update({ availability: 'ready', grants, refused: refusedGrants(control) })
+      update({ availability: 'ready', grants, refused: refusedGrants(control), kinds })
       const current = new Set(grants.map((grant) => grant.id))
       for (const known of [latestAttempt, checked, latestCheck]) for (const id of known.keys()) if (!current.has(id)) known.delete(id)
       const kept = passive ? grants.filter((grant) => grant.mode === 'scheduler') : grants
@@ -134,7 +138,7 @@ export function startPolling(
         stop()
       } else {
         // Keep known refusals with the cached grants, so a refused share never reads as published.
-        update({ availability: 'unavailable', grants, refused: refusedGrants(control) })
+        update({ availability: 'unavailable', grants, refused: refusedGrants(control), kinds })
       }
     } finally {
       listing = false

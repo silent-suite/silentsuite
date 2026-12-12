@@ -21,6 +21,9 @@ const WARNING = 'rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-
 const utcDisplay = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long', timeZone: 'UTC' })
 
 const ACCESS: Access[] = ['full', 'read_only', 'scheduler']
+// A server without per-kind sharing takes one calendar with full access, or a scheduling share, in the original request shape.
+const LEGACY_ACCESS: Access[] = ['full', 'scheduler']
+const LEGACY_HINT = 'This server can share one calendar with full access, or calendars with scheduling access.'
 const READ_ONLY_HINT = "The recipient can see everything in these collections but can't add, change or delete anything."
 const KINDS: Record<SourceKind, { group: string; untitled: string }> = {
   events: { group: 'Calendars', untitled: 'Untitled calendar' },
@@ -92,14 +95,14 @@ export function ExternalSharingPage() {
       {enabled && status?.availability === 'unavailable' && <p role="status" className="text-sm">Could not check the current status of external sharing.</p>}
       {enabled && !canShare && <p role="status" className="text-sm">Creating shares requires an online connection and write access.</p>}
       {session && <div key={`${session.epoch}:${session.fingerprint}:${session.userId}`} className="space-y-4">
-        {enabled && canShare && status?.availability === 'ready' && <CreateShare session={session} />}
+        {enabled && canShare && status?.availability === 'ready' && <CreateShare session={session} kinds={status.kinds} />}
         <ManageShares session={session} enabled={enabled} automatic={status?.grants} refused={status?.refused} live={status?.availability === 'ready'} />
       </div>}
     </section>
   )
 }
 
-function CreateShare({ session }: { session: Session }) {
+function CreateShare({ session, kinds }: { session: Session; kinds?: readonly SourceKind[] }) {
   const calendarsInStore = useEtebaseStore((s) => s.collections.calendar)
   const tasksInStore = useEtebaseStore((s) => s.collections.tasks)
   const contactsInStore = useEtebaseStore((s) => s.collections.contacts)
@@ -118,6 +121,9 @@ function CreateShare({ session }: { session: Session }) {
   const [credentials, setCredentials] = useState<GrantCredentials | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const legacy = !kinds
+  const accessChoices = legacy ? LEGACY_ACCESS : ACCESS
+  const maxPicked = legacy ? 1 : MAX_SCHEDULER_SOURCES
 
   useEffect(() => {
     const scope = openOwnerScope(session, 'write')
@@ -127,10 +133,11 @@ function CreateShare({ session }: { session: Session }) {
 
   useEffect(() => {
     const scope = openOwnerScope(session, 'write')
-    const stores: [SourceKind, { uid: string }[] | undefined][] = [
+    const listed: [SourceKind, { uid: string }[] | undefined][] = [
       ['events', calendarsInStore], ['tasks', tasksInStore], ['contacts', contactsInStore],
       ...(notesEnabled ? [['notes', notesInStore] as [SourceKind, { uid: string }[] | undefined]] : []),
     ]
+    const stores = listed.filter(([kind]) => (kinds ?? ['events']).includes(kind))
     void (async () => {
       const owned = new Set(await scope.control.sources())
       scope.assertCurrent()
@@ -157,7 +164,7 @@ function CreateShare({ session }: { session: Session }) {
       if (!scope.signal.aborted) setError('Could not load your collections. Reload the page to try again.')
     })
     return () => scope.close()
-  }, [session, calendarsInStore, tasksInStore, contactsInStore, notesInStore, notesEnabled])
+  }, [session, kinds, calendarsInStore, tasksInStore, contactsInStore, notesInStore, notesEnabled])
 
   const busyUids = ticked ?? []
   const scheduler = access === 'scheduler'
@@ -165,7 +172,7 @@ function CreateShare({ session }: { session: Session }) {
   const selected = calendars.find((calendar) => calendar.uid === sourceUid && busyUids.includes(calendar.uid))
   const chosen = collections?.filter((item) => picked.includes(item.uid)) ?? []
   const chosenKinds = SOURCE_KINDS.filter((kind) => chosen.some((item) => item.kind === kind))
-  const ready = scheduler ? !!selected : chosen.length > 0
+  const ready = accessChoices.includes(access) && (scheduler ? !!selected : chosen.length > 0 && chosen.length <= maxPicked)
   const showZone = scheduler || chosenKinds.includes('events') || chosenKinds.includes('tasks')
   const toggleCalendar = (uid: string, checked: boolean) => {
     setTicked(checked ? [...busyUids, uid] : busyUids.filter((item) => item !== uid))
@@ -210,10 +217,12 @@ function CreateShare({ session }: { session: Session }) {
       }
       const input: CreateGrant = scheduler && selected
         ? { sourceUid: selected.uid, mode: 'scheduler', label: label.trim(), zone: validZone, busySourceUids: busyUids.filter((uid) => uid !== selected.uid) }
-        : {
-          mode: 'full', label: label.trim(), zone: validZone, accessLevel: access === 'read_only' ? 'read_only' : 'read_write',
-          sources: chosen.map(({ uid, kind }) => ({ uid, kind })),
-        }
+        : legacy
+          ? { mode: 'full', sourceUid: chosen[0]!.uid, label: label.trim(), zone: validZone }
+          : {
+            mode: 'full', label: label.trim(), zone: validZone, accessLevel: access === 'read_only' ? 'read_only' : 'read_write',
+            sources: chosen.map(({ uid, kind }) => ({ uid, kind })),
+          }
       const result = await scope.control.create(input)
       scope.assertCurrent()
       setCredentials(result)
@@ -239,14 +248,15 @@ function CreateShare({ session }: { session: Session }) {
             <div className="space-y-1">
               <label className="block space-y-1 text-sm">Access
                 <select className={FIELD} value={access} onChange={(e) => {
-                  setAccess(ACCESS.find((value) => value === e.target.value) ?? 'full'); selectCalendar(''); setConsent(false)
+                  setAccess(accessChoices.find((value) => value === e.target.value) ?? 'full'); selectCalendar(''); setConsent(false)
                 }}>
                   <option value="full">Full access</option>
-                  <option value="read_only">Read only</option>
+                  {!legacy && <option value="read_only">Read only</option>}
                   <option value="scheduler">Scheduling access</option>
                 </select>
               </label>
               {access === 'read_only' && <p className="text-sm text-[rgb(var(--muted))]">{READ_ONLY_HINT}</p>}
+              {legacy && <p className="text-sm text-[rgb(var(--muted))]">{LEGACY_HINT}</p>}
             </div>
             {scheduler ? (
               <>
@@ -280,7 +290,7 @@ function CreateShare({ session }: { session: Session }) {
                     {items.map((item) => {
                       const checked = picked.includes(item.uid)
                       return <label key={item.uid} className="flex items-start gap-2">
-                        <input type="checkbox" checked={checked} disabled={!checked && chosen.length >= MAX_SCHEDULER_SOURCES}
+                        <input type="checkbox" checked={checked} disabled={!checked && chosen.length >= maxPicked}
                           onChange={(e) => togglePick(item.uid, e.target.checked)} />
                         <span>{item.name}</span>
                       </label>

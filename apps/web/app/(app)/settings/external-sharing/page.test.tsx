@@ -131,7 +131,7 @@ it('uses only verified owned calendars, requires consent, then discards credenti
   const pending = new Promise<Response>((resolve) => { finishCreate = resolve })
   const send = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
     if (init?.method === 'POST') return pending
-    if (new URL(String(url)).pathname.endsWith('/capability')) return Response.json({ enabled: true })
+    if (new URL(String(url)).pathname.endsWith('/capability')) return Response.json({ enabled: true, kinds: ['events', 'tasks', 'contacts', 'notes'] })
     if (new URL(String(url)).pathname.endsWith('/sources')) return Response.json({ sourceUids: ['owned', 'birthdays', 'replica'] })
     return Response.json({ grants: [] })
   })
@@ -527,7 +527,7 @@ it('sends UTC for a share without calendars or task lists and shows only the add
   send.mockImplementation(async (url, init) => {
     if (init?.method === 'POST') return Response.json({ grant: contactsOnly, username: 'test-user', password: 'synthetic-share-secret', davUrl: 'https://dav.fixture.invalid/outbound-caldav/' })
     if (new URL(String(url)).pathname.endsWith('/sources')) return Response.json({ sourceUids: Object.values(MIXED).flat() })
-    if (new URL(String(url)).pathname.endsWith('/capability')) return Response.json({ enabled: true })
+    if (new URL(String(url)).pathname.endsWith('/capability')) return Response.json({ enabled: true, kinds: ['events', 'tasks', 'contacts', 'notes'] })
     return Response.json({ grants: [] })
   })
   await openForm()
@@ -767,3 +767,36 @@ it('reports an unapproved published scheduling share in a session without the op
   await waitFor(() => expect(reports()).toEqual([{ generation: 1, sourceToken: 'token-a' }]))
 })
 
+it('creates a single full-access calendar share in the original request shape on a server without kinds', async () => {
+  useMixedCollections()
+  useEtebaseStore.setState({ collections: { calendar: [named('cal-a'), named('cal-b')], tasks: [named('task-a')], contacts: [named('book-a')] } } as never)
+  const legacyGrant = { ...grant, sourceUid: 'cal-a', sourceToken: 'token-a', phase: 'unpublished', lastPublishedAt: null }
+  const send = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+    const endpoint = new URL(String(url)).pathname
+    if (init?.method === 'POST') return Response.json({ grant: legacyGrant, username: 'test-user', password: 'synthetic-share-secret', davUrl: 'https://dav.fixture.invalid/caldav/' })
+    if (endpoint.endsWith('/capability')) return Response.json({ enabled: true })
+    if (endpoint.endsWith('/sources')) return Response.json({ sourceUids: ['cal-a', 'cal-b', 'task-a', 'book-a'] })
+    return Response.json({ grants: [] })
+  })
+  vi.stubGlobal('fetch', send)
+  await openForm()
+  // Only calendars, one at a time, and no read-only access, which this server would grant as full access.
+  expect(screen.queryByRole('checkbox', { name: 'task-a' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('checkbox', { name: 'book-a' })).not.toBeInTheDocument()
+  const access = screen.getByLabelText('Access', { exact: true }) as HTMLSelectElement
+  expect([...access.options].map((option) => option.value)).toEqual(['full', 'scheduler'])
+  expect(screen.getByText('This server can share one calendar with full access, or calendars with scheduling access.')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'cal-a' }))
+  expect(screen.getByRole('checkbox', { name: 'cal-b' })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Recipient label'), { target: { value: 'Calendar app' } })
+  fireEvent.change(screen.getByLabelText('Timezone for events without a timezone'), { target: { value: 'UTC' } })
+  fireEvent.click(screen.getByRole('checkbox', { name: 'I confirm these collections, recipient and access.' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Create share' }))
+  await screen.findByDisplayValue('synthetic-share-secret')
+  const write = send.mock.calls.find(([, init]) => init?.method === 'POST')![1]!
+  expect(JSON.parse(write.body as string)).toEqual({ sourceUid: 'cal-a', mode: 'full', zone: 'UTC', label: 'Calendar app' })
+  expect(approval.write).toHaveBeenCalledWith(expect.objectContaining({
+    id: 'share-1', mode: 'full', accessLevel: 'read_write', sources: [{ uid: 'cal-a', token: 'token-a', kind: 'events' }],
+  }), expect.objectContaining({ account: fixture.account }))
+  expect((screen.getByLabelText('CalDAV address for calendars and task lists') as HTMLInputElement).value).toBe('https://dav.fixture.invalid/caldav/')
+})
