@@ -684,3 +684,30 @@ it('shows a share the publisher refused as changed, except for a refusal from be
   report({ 'share-1': Date.now() + 1000 })
   await waitFor(() => expect(rowText('Claude agent')).toContain('Not published: the shared collections changed.'))
 })
+
+it('keeps Cancel available while naming collections but not while the approval is saved', async () => {
+  useMixedCollections()
+  mixedFetch([mixedGrant])
+  approval.state.mockReturnValue('needs_confirmation')
+  let finishLookup!: () => void
+  const lookup = new Promise<void>((resolve) => { finishLookup = resolve })
+  const fetchCollection = fixture.source.getMockImplementation()!
+  fixture.source.mockImplementation(async (uid: string) => { if (uid === 'note-a') await lookup; return fetchCollection(uid) })
+  let finishWrite!: () => void
+  approval.write.mockImplementation(() => new Promise<void>((resolve) => { finishWrite = resolve }))
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm share for Claude agent' }))
+  const note = screen.getByText('Confirm that this share may include:').parentElement!
+  const confirm = within(note).getByRole('button', { name: 'Confirm', exact: true })
+  expect(confirm).toBeDisabled()
+  expect(within(note).getByRole('button', { name: 'Cancel' })).toBeEnabled()
+  await act(async () => finishLookup())
+  await waitFor(() => expect(confirm).toBeEnabled())
+  fireEvent.click(confirm)
+  await waitFor(() => expect(approval.write).toHaveBeenCalledTimes(1))
+  // Cancelling now could not stop the save, so it is not offered until the save ends.
+  expect(within(note).getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  await act(async () => finishWrite())
+  await waitFor(() => expect(screen.queryByText('Confirm that this share may include:')).not.toBeInTheDocument())
+})

@@ -503,7 +503,8 @@ function ManageShares({ session, enabled, automatic, refused, live }: {
             scope.assertCurrent()
             if (listed) setManual(listed)
           }) }}>Confirm</button>}
-          <button type="button" className={OUTLINE} onClick={() => setApprove(null)}>Cancel</button>
+          {/* Cancel stays open while names are looked up; once they are shown, work in progress is the save, which it cannot stop. */}
+          <button type="button" className={OUTLINE} disabled={working && !!approve.names} onClick={() => setApprove(null)}>Cancel</button>
         </div>
       </div>}
       {confirm && <div className="space-y-2 rounded-md border border-[rgb(var(--border))] p-3 text-sm">
