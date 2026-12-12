@@ -25,11 +25,11 @@ const ACCESS: Access[] = ['full', 'read_only', 'scheduler']
 const LEGACY_ACCESS: Access[] = ['full', 'scheduler']
 const LEGACY_HINT = 'This server can share one calendar with full access, or calendars with scheduling access.'
 const READ_ONLY_HINT = "The recipient can see everything in these collections but can't add, change or delete anything."
-const KINDS: Record<SourceKind, { group: string; untitled: string }> = {
-  events: { group: 'Calendars', untitled: 'Untitled calendar' },
-  tasks: { group: 'Task lists', untitled: 'Untitled task list' },
-  contacts: { group: 'Address books', untitled: 'Untitled address book' },
-  notes: { group: 'Notebooks', untitled: 'Untitled notebook' },
+const KINDS: Record<SourceKind, { group: string; one: string; untitled: string }> = {
+  events: { group: 'Calendars', one: 'Calendar', untitled: 'Untitled calendar' },
+  tasks: { group: 'Task lists', one: 'Task list', untitled: 'Untitled task list' },
+  contacts: { group: 'Address books', one: 'Address book', untitled: 'Untitled address book' },
+  notes: { group: 'Notebooks', one: 'Notebook', untitled: 'Untitled notebook' },
 }
 const REVOKE_NOTE = 'Revoking access stops future access, but copies the recipient already downloaded stay with them.'
 // [lead, full access, read only]. Read only leaves out what the recipient could change, since the server refuses those writes.
@@ -310,18 +310,7 @@ function CreateShare({ session, kinds, onCreated }: {
             {showZone && <label className="block space-y-1 text-sm">Timezone for events without a timezone
               <input className={FIELD} value={zone} maxLength={100} required onChange={(e) => { setZone(e.target.value); setConsent(false) }} />
             </label>}
-            {scheduler ? (
-              <p role="note" className={WARNING}>
-                <strong>Your busy times will no longer be end-to-end encrypted.</strong>{' '}
-                SilentSuite keeps the combined busy times from {busyUids.length} {busyUids.length === 1 ? 'calendar' : 'calendars'} and the bookings people make in readable form on its servers. Busy times can reveal your schedule.
-              </p>
-            ) : chosenKinds.length > 0 && (
-              <div className="space-y-2">
-                {chosenKinds.map((kind) => <p key={kind} role="note" className={WARNING}>
-                  <strong>{WARNINGS[kind][0]}</strong>{' '}{WARNINGS[kind][access === 'read_only' ? 2 : 1]} {REVOKE_NOTE}
-                </p>)}
-              </div>
-            )}
+            <Warnings scheduler={scheduler} calendars={busyUids.length} kinds={chosenKinds} readOnly={access === 'read_only'} />
             {scheduler && <p className="text-sm">Use Busy to check availability and Bookings as the destination.</p>}
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" required checked={consent} onChange={(e) => setConsent(e.target.checked)} />
@@ -334,6 +323,23 @@ function CreateShare({ session, kinds, onCreated }: {
       {collections === null && !error && <p role="status" className="text-sm">Loading your collections…</p>}
       {collections?.length === 0 && <p role="status" className="text-sm">There are no eligible collections to share.</p>}
       {error && <p role="alert" className="text-sm">{error}</p>}
+    </div>
+  )
+}
+
+// The warnings shown before creating a share, and again before confirming one that has no approval.
+function Warnings({ scheduler, calendars, kinds, readOnly }: { scheduler: boolean; calendars: number; kinds: readonly SourceKind[]; readOnly: boolean }) {
+  if (scheduler) return (
+    <p role="note" className={WARNING}>
+      <strong>Your busy times will no longer be end-to-end encrypted.</strong>{' '}
+      SilentSuite keeps the combined busy times from {calendars} {calendars === 1 ? 'calendar' : 'calendars'} and the bookings people make in readable form on its servers. Busy times can reveal your schedule.
+    </p>
+  )
+  return kinds.length > 0 && (
+    <div className="space-y-2">
+      {kinds.map((kind) => <p key={kind} role="note" className={WARNING}>
+        <strong>{WARNINGS[kind][0]}</strong>{' '}{WARNINGS[kind][readOnly ? 2 : 1]} {REVOKE_NOTE}
+      </p>)}
     </div>
   )
 }
@@ -509,7 +515,17 @@ function ManageShares({ session, enabled, automatic, refused, live, created }: {
       {approve && <div className="space-y-2 rounded-md border border-[rgb(var(--border))] p-3 text-sm">
         {approve.missing ? <p>Some collections in this share can&apos;t be found. Revoke this share and create it again.</p> : <>
           <p>Confirm that this share may include:</p>
-          <ul>{approve.names?.map((name, index) => <li key={approve.grant.sources[index]!.uid}>{name}</li>)}</ul>
+          {/* Each kind was checked against the collection itself, so a calendar and a notebook with one name stay apart. */}
+          <ul>{approve.names?.map((name, index) => {
+            const { uid, kind } = approve.grant.sources[index]!
+            return <li key={uid}>{name} · {KINDS[kind].one}</li>
+          })}</ul>
+          {approve.names && <>
+            {approve.grant.mode === 'scheduler' && <p>Bookings go to {approve.names[0]}</p>}
+            <Warnings scheduler={approve.grant.mode === 'scheduler'} calendars={approve.grant.sources.length}
+              kinds={SOURCE_KINDS.filter((kind) => approve.grant.sources.some((source) => source.kind === kind))}
+              readOnly={approve.grant.accessLevel === 'read_only'} />
+          </>}
         </>}
         <div className="flex gap-2">
           {!approve.missing && <button type="button" className={OUTLINE} disabled={working || !approve.names} onClick={() => { void run(async (scope) => {

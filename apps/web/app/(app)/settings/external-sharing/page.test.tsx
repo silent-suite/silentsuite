@@ -574,7 +574,7 @@ it('asks the owner to confirm a share without an approval, then shows its normal
   expect(approval.state).toHaveBeenCalledWith(expect.objectContaining({ id: 'share-1' }), approval.loaded)
   fireEvent.click(screen.getByRole('button', { name: 'Confirm share for Claude agent' }))
   const note = screen.getByText('Confirm that this share may include:').parentElement!
-  expect((await within(note).findAllByRole('listitem')).map((item) => item.textContent)).toEqual(['cal-a', 'task-a', 'book-a', 'note-a'])
+  expect((await within(note).findAllByRole('listitem')).map((item) => item.textContent)).toEqual(['cal-a · Calendar', 'task-a · Task list', 'book-a · Address book', 'note-a · Notebook'])
   fireEvent.click(within(note).getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByText('Confirm that this share may include:')).not.toBeInTheDocument()
   expect(approval.write).not.toHaveBeenCalled()
@@ -650,7 +650,7 @@ it('confirms only collections it can identify on this device', async () => {
   // A collection missing from this device's lists is named after checking it by its ID.
   fireEvent.click(await screen.findByRole('button', { name: 'Confirm share for Known agent' }))
   const known = screen.getByText('Confirm that this share may include:').parentElement!
-  expect((await within(known).findAllByRole('listitem')).map((item) => item.textContent)).toEqual(['cal-a', 'book-hidden'])
+  expect((await within(known).findAllByRole('listitem')).map((item) => item.textContent)).toEqual(['cal-a · Calendar', 'book-hidden · Address book'])
   await waitFor(() => expect(within(known).getByRole('button', { name: 'Confirm', exact: true })).toBeEnabled())
   fireEvent.click(within(known).getByRole('button', { name: 'Cancel' }))
   // One collection that cannot be checked withholds the confirmation for the whole share.
@@ -826,4 +826,43 @@ it('reads approvals again after creating a share the list already showed', async
   await screen.findByDisplayValue('synthetic-share-secret')
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Confirm share for Claude agent' })).not.toBeInTheDocument())
   expect(approval.load.mock.calls.length).toBeGreaterThan(loads)
+})
+
+it('names the kind of each collection, the warnings and the booking calendar before confirming a share', async () => {
+  const work = (uid: string) => ({ uid, token: `token-${uid}`, kind: uid.startsWith('note') ? 'notes' : 'events',
+    davPath: `/outbound-caldav/${uid.startsWith('note') ? 'notes' : 'calendars'}/share-x/full/` })
+  const calendarShare = { ...mixedGrant, id: 'share-cal', label: 'Calendar agent', sourceUid: 'cal-work', sourceToken: 'token-cal-work', accessLevel: 'read_write',
+    sources: [{ ...work('cal-work'), davPath: '/outbound-caldav/calendars/share-cal/full/' }] }
+  const notebookShare = { ...mixedGrant, id: 'share-note', label: 'Notes agent', sourceUid: 'note-work', sourceToken: 'token-note-work', accessLevel: 'read_write',
+    sources: [{ ...work('note-work'), davPath: '/outbound-caldav/notes/share-note/notes-1/' }] }
+  const schedulingShare = { ...grant, id: 'share-busy', label: 'Cal.com', mode: 'scheduler', sourceUid: 'cal-home', sourceToken: 'composite-token',
+    sources: [{ uid: 'cal-home', token: 'token-home' }, { uid: 'cal-work', token: 'token-cal-work' }] }
+  mixedFetch([calendarShare, notebookShare, schedulingShare])
+  const fetchCollection = fixture.source.getMockImplementation()!
+  fixture.source.mockImplementation(async (uid: string) => {
+    const found = await fetchCollection(uid)
+    return { ...found, getMeta: () => ({ name: uid === 'cal-home' ? 'Home' : 'Work' }) }
+  })
+  approval.state.mockReturnValue('needs_confirmation')
+  renderSettings()
+  fireEvent.click(screen.getByRole('button', { name: 'List shares' }))
+  const confirmation = async (label: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: `Confirm share for ${label}` }))
+    const note = screen.getByText('Confirm that this share may include:').parentElement!
+    await waitFor(() => expect(within(note).getByRole('button', { name: 'Confirm', exact: true })).toBeEnabled())
+    const shown = { items: within(note).getAllByRole('listitem').map((item) => item.textContent), notes: within(note).getAllByRole('note').map((item) => item.textContent) }
+    fireEvent.click(within(note).getByRole('button', { name: 'Cancel' }))
+    return { ...shown, text: note.textContent }
+  }
+  const calendar = await confirmation('Calendar agent')
+  expect(calendar.items).toEqual(['Work · Calendar'])
+  expect(calendar.notes).toEqual([expect.stringMatching(/^This calendar will no longer be end-to-end encrypted\..*can add, change or delete events\./)])
+  const notebook = await confirmation('Notes agent')
+  expect(notebook.items).toEqual(['Work · Notebook'])
+  expect(notebook.notes).toEqual([expect.stringMatching(/^This notebook will no longer be end-to-end encrypted\..*Do not share a notebook that holds passwords/)])
+  const scheduling = await confirmation('Cal.com')
+  expect(scheduling.items).toEqual(['Home · Calendar', 'Work · Calendar'])
+  expect(scheduling.text).toContain('Bookings go to Home')
+  expect(scheduling.notes).toEqual([expect.stringContaining('combined busy times from 2 calendars and the bookings')])
+  expect(approval.write).not.toHaveBeenCalled()
 })
