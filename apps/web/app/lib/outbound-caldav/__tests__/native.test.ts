@@ -803,17 +803,24 @@ describe('owner approvals', () => {
       const send = vi.fn<typeof fetch>().mockImplementation(async (url) => {
         const endpoint = path(url)
         if (endpoint === '/capability') return Response.json({ enabled: true })
-        if (endpoint === '/grants') return Response.json({ grants: [legacyGrant(state.grant)] })
+        if (endpoint === '/grants') return listFails ? new Response(null, { status: 503 }) : Response.json({ grants: [legacyGrant(state.grant)] })
         if (endpoint.endsWith('/state')) return Response.json(legacyState(state))
         return Response.json({ grant: legacyGrant(state.grant) })
       })
       const signal = new AbortController().signal
       const context: PublisherContext = { account, assertCurrent: release, projection, assertSourcesIdle: async () => undefined,
         control: createOwnerControl({ account, signal, assertCurrent: release }, send) }
+      let listFails = false
       const statuses: PublisherStatus[] = []
       const poller = startPolling(context, signal, (status) => statuses.push(status))
       await vi.advanceTimersByTimeAsync(5_000)
       expect(Object.keys(statuses.at(-1)!.refused ?? {})).toEqual(['owner-grant'])
+      // A failed list keeps the last grants, and with them the refusals already known.
+      listFails = true
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(statuses.at(-1)).toMatchObject({ availability: 'unavailable', grants: [expect.objectContaining({ id: 'owner-grant' })] })
+      expect(Object.keys(statuses.at(-1)!.refused ?? {})).toEqual(['owner-grant'])
+      listFails = false
       await native.approve(state.grant)
       poller.wake()
       await vi.advanceTimersByTimeAsync(5_000)

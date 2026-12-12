@@ -118,7 +118,8 @@ export function startPolling(
         update({ availability: 'disabled' })
         stop()
       } else {
-        update({ availability: 'unavailable', grants })
+        // Keep known refusals with the cached grants, so a refused share never reads as published.
+        update({ availability: 'unavailable', grants, refused: refusedGrants(control) })
       }
     } finally {
       listing = false
