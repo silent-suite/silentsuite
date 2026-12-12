@@ -4,11 +4,8 @@ import type { NativeAccount } from '../wire'
 
 const approval = vi.hoisted(() => ({ write: vi.fn(), remove: vi.fn() }))
 vi.mock('../approval', () => ({ writeGrantApproval: approval.write, deleteGrantApproval: approval.remove }))
-vi.mock('@/app/stores/use-auth-store', () => ({ useAuthStore: {} }))
-vi.mock('@/app/stores/use-etebase-store', () => ({ useEtebaseStore: {} }))
-vi.mock('@/app/stores/use-sync-store', () => ({ useSyncStore: {} }))
 
-import { approvingControl } from '../session'
+import { approvingControl } from '../approving-control'
 
 const grant = { id: 'new-grant', mode: 'full', accessLevel: 'read_only', sources: [{ uid: 'source', token: 'token', kind: 'notes' }] } as Grant
 const input = { mode: 'full', label: 'Recipient', zone: 'UTC', accessLevel: 'read_only', sources: [{ uid: 'source', kind: 'notes' }] } as const

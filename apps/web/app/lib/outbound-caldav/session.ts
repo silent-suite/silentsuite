@@ -7,7 +7,8 @@ import { getAll } from '@/app/lib/offline-queue'
 import { useAuthStore } from '@/app/stores/use-auth-store'
 import { useEtebaseStore } from '@/app/stores/use-etebase-store'
 import { useSyncStore } from '@/app/stores/use-sync-store'
-import { createOwnerControl, verifiedNativeOrigin, type ControlScope, type GrantSource, type OwnerControl } from './control'
+import { approvingControl } from './approving-control'
+import { verifiedNativeOrigin, type GrantSource } from './control'
 import { SOURCE_FORMAT } from './kinds'
 import type { PublisherStatus } from './poll'
 import type { NativeAccount } from './wire'
@@ -80,41 +81,6 @@ function holdsSession({ epoch, account, fingerprint, origin, userId }: Session) 
   return window.isSecureContext && isCurrentAccountEpoch(epoch) && native.account === account && native.accountFingerprint === fingerprint
     && native.isInitialized && !native.restoreBlocked && auth.isAuthenticated && auth.user?.id === userId
     && verifiedNativeOrigin(account.serverUrl) === origin
-}
-
-/**
- * Owner control that keeps each share's encrypted approval in step with the server: a new share is
- * approved for exactly the sources the server confirmed, or revoked again, and a revoked share's
- * approval is removed.
- */
-export function approvingControl(
-  scope: ControlScope & { account: NativeAccount }, owner: OwnerControl = createOwnerControl(scope),
-): OwnerControl {
-  const context = { account: scope.account, assertCurrent: scope.assertCurrent }
-  return {
-    ...owner,
-    async create(input) {
-      const created = await owner.create(input)
-      try {
-        const { writeGrantApproval } = await import('./approval')
-        await writeGrantApproval(created.grant, context)
-      } catch (error) {
-        // Publishers never publish a share without an approval, so do not leave one behind.
-        await owner.revoke(created.grant.id).catch(() => undefined)
-        throw error
-      }
-      return created
-    },
-    async revoke(id) {
-      await owner.revoke(id)
-      try {
-        const { deleteGrantApproval } = await import('./approval')
-        await deleteGrantApproval(id, context)
-      } catch {
-        // Best effort: an approval left for a revoked share approves nothing.
-      }
-    },
-  }
 }
 
 // 'passive' keeps existing scheduling shares current in every signed-in session that can write,
